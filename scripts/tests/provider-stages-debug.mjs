@@ -100,7 +100,7 @@ const server = createServer(async (req, res) => {
     const content = JSON.stringify(body.input);
     const reading = functions.length === 1 && functions[0].name === 'session_read';
     const planning = content.includes('Use the available readers to prepare the plan.');
-    const summary = content.includes('Summarize the supplied conversation into a factual handoff');
+    const summary = content.includes("Write a concise Markdown handoff for continuing the user's task");
     const expectedHosted = body.model !== 'stage-disabled' && !reading && !planning;
     assert.equal(hosted.length, expectedHosted ? 1 : 0, 'request stage leaked or lost hosted search');
     if (summary) assert.equal(body.tool_choice, 'none', 'compaction must prohibit execution');
