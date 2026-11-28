@@ -18,8 +18,8 @@ interface Motion {
 
 // Distances in the sprite are native pixels. Travel speed is in CSS pixels per second.
 export const motions: Record<BuiltinPet | 'custom', Motion> = {
-  feiwan:   { octopus: true,  beat: 300, step: 185, speed: 192, look: 1430, scratch: 235, flight: 630, play: 1830, catchAt: [4.5,10], holdAt: [11.5,13.5] },
-  jiangyuan:{ octopus: true,  beat: 610, step: 265, speed: 138, look: 1880, scratch: 345, flight: 810, play: 2190, catchAt: [3.5,14.5], holdAt: [6.5,12.5] },
+  feiwan:   { octopus: true,  beat: 300, step: 185, speed: 192, look: 1430, scratch: 235, flight: 630, play: 1830, catchAt: [2.5,6.5], holdAt: [4.5,8.5] },
+  jiangyuan:{ octopus: true,  beat: 610, step: 265, speed: 138, look: 1880, scratch: 345, flight: 810, play: 2190, catchAt: [2.5,9.5], holdAt: [3.5,11.5] },
   ahuang:   { octopus: false, beat: 350, step: 122, speed: 244, look: 1440, scratch: 245, flight: 570, play: 1940, catchAt: [3.7,5.4], holdAt: [3.3,5.1] },
   sixi:     { octopus: false, beat: 350, step: 196, speed: 165, look: 1580, scratch: 215, flight: 690, play: 1850, catchAt: [3.2,13.5], holdAt: [6.5,13.5] },
   huajuan:  { octopus: false, beat: 350, step: 165, speed: 201, look: 1520, scratch: 270, flight: 650, play: 1990, catchAt: [3,13.5], holdAt: [6.4,13.5] },
