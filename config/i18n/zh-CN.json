@@ -1709,6 +1709,11 @@
     "pet.pose.travel": "沿框移动",
     "pet.pose.play": "正在接球",
     "pet.pose.sleep": "熟睡中",
+    "pet.menu.title": "桌宠菜单",
+    "pet.menu.switch": "切换形象",
+    "pet.menu.sleep": "哄它睡觉",
+    "pet.menu.wake": "叫醒它",
+    "pet.menu.off": "关闭桌宠",
     "pet.unavailable": "插件当前不可用",
     "native.menu.cut": "剪切",
     "native.menu.copy": "拷贝",
@@ -1748,7 +1753,7 @@
     },
     "gui.composerPet": {
       "label": "输入框桌宠",
-      "description": "选择宠物即可开启。移近观察，单击打招呼，长按挠痒，双击抛球，右键睡觉或叫醒。点击输入框上沿可以叫它过来。更多形象可在「插件」中安装和启用。",
+      "description": "选择宠物即可开启。移近观察，单击打招呼，长按挠痒，双击抛球。点击输入框正文或上沿叫它过来。右键宠物可切换形象、关闭桌宠，或让它睡觉和醒来。更多形象可在「插件」中安装和启用。",
       "options": {
         "off": "关闭",
         "feiwan": "绯丸",

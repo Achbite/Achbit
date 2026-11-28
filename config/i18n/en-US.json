@@ -1709,6 +1709,11 @@
     "pet.pose.travel": "Walking along the edge",
     "pet.pose.play": "Catching the ball",
     "pet.pose.sleep": "Asleep",
+    "pet.menu.title": "Pet menu",
+    "pet.menu.switch": "Switch pet",
+    "pet.menu.sleep": "Put to sleep",
+    "pet.menu.wake": "Wake up",
+    "pet.menu.off": "Turn off pet",
     "pet.unavailable": "Plugin unavailable",
     "native.menu.cut": "Cut",
     "native.menu.copy": "Copy",
@@ -1748,7 +1753,7 @@
     },
     "gui.composerPet": {
       "label": "Composer pet",
-      "description": "Choose a pet to turn it on. Move close to get its attention, click to greet, hold to scratch, double-click to toss a ball, or right-click to sleep or wake. Click the top edge of the composer to call it over. Add and enable more pets in Plugins.",
+      "description": "Choose a pet to turn it on. Move close to get its attention, click to greet, hold to scratch, or double-click to toss a ball. Click in the message field or on its top edge to call it over. Right-click the pet to switch, turn it off, put it to sleep, or wake it. Add and enable more pets in Plugins.",
       "options": {
         "off": "Off",
         "feiwan": "Feiwan",

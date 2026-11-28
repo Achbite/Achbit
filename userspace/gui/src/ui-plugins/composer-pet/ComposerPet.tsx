@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { settingText, t, type UiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import { UiPluginSlotView, useDisplayTheme, useUiPlugins } from '../UiPlugins';
@@ -6,6 +6,7 @@ import type { ComposerPetInput } from '../types';
 import { installedPets, isBuiltinPet, PET_SETTING, type BuiltinPet } from './catalog';
 import { atlasCell } from './motion';
 import { initialPetState, mountPerch } from './perch';
+import { PetMenu, type PetMenuPosition } from './PetMenu';
 import './composerPet.css';
 
 const sheets = import.meta.glob<string>('./sprites/*.png', { eager: true, query: '?url', import: 'default' });
@@ -22,14 +23,36 @@ function BuiltinSprite({ id, input }: { id: BuiltinPet; input: ComposerPetInput 
 
 function Perch({ editor, language, id, name, path }: PerchProps & { id?: BuiltinPet; name: string; path?: string }) {
   const rail = useRef<HTMLDivElement>(null);
+  const actor = useRef<HTMLDivElement>(null);
+  const controls = useRef<ReturnType<typeof mountPerch> | null>(null);
+  const menuId = useId();
+  const [menu, setMenu] = useState<PetMenuPosition | null>(null);
   const [state, setState] = useState(initialPetState);
   const theme = useDisplayTheme();
   const input = useMemo<ComposerPetInput>(() => ({ kind: 'composer.pet', ...state, locale: language, theme }), [state, language, theme]);
   useEffect(() => {
-    if (rail.current && editor.current) return mountPerch(rail.current, editor.current, id ?? 'custom', setState);
+    if (!rail.current || !editor.current) return;
+    const mounted = mountPerch(rail.current, editor.current, id ?? 'custom', setState);
+    controls.current = mounted;
+    return () => { controls.current = null; mounted.dispose(); };
   }, [editor, id]);
+  const openMenu = (x: number, y: number) => {
+    const active = document.activeElement;
+    const origin = active instanceof HTMLElement ? active : null;
+    // Repositioning an open menu keeps the original draft or keyboard trigger as its return target.
+    setMenu(current => ({ x, y, origin: current ? current.origin : origin }));
+  };
   return <div className="composer-pet" ref={rail} data-pose={state.pose}>
-    <div className="composer-pet__actor" role="img" aria-label={name + ' · ' + t(language, 'pet.pose.' + state.pose)}>
+    <div ref={actor} className="composer-pet__actor" role="button" tabIndex={0}
+      aria-label={name + ' · ' + t(language, 'pet.pose.' + state.pose)} aria-haspopup="menu" aria-expanded={!!menu}
+      aria-controls={menu ? menuId : undefined}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openMenu(event.clientX, event.clientY); }}
+      onKeyDown={event => {
+        if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey) && event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault(); event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        openMenu(rect.left, rect.bottom);
+      }}>
       <div className="composer-pet__view" aria-hidden="true">
         {id ? <BuiltinSprite id={id} input={input} /> :
           <UiPluginSlotView slot="composer.pet" pluginPath={path} input={input}>{null}</UiPluginSlotView>}
@@ -37,6 +60,8 @@ function Perch({ editor, language, id, name, path }: PerchProps & { id?: Builtin
       {state.pose === 'sleep' && <span className="composer-pet__zzz" aria-hidden="true"><i /><i /><i /></span>}
     </div>
     <span className="composer-pet__ball" aria-hidden="true" hidden />
+    {menu && <PetMenu id={menuId} position={menu} anchor={actor} language={language} sleeping={state.pose === 'sleep'}
+      onSleep={sleep => controls.current?.setSleeping(sleep)} onClose={() => setMenu(null)} />}
   </div>;
 }
 function InstalledPet({ value, ...props }: PerchProps & { value: string }) {

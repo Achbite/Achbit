@@ -1,3 +1,4 @@
+import { isComposerInputTarget } from '../../components/local-agent/conversationComposerBoundary';
 import type { ComposerPetInput, ComposerPetPose } from '../types';
 import { ballPosition, clamp, motions, poseFrame, type PetMotionId } from './motion';
 
@@ -16,6 +17,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   let pose: ComposerPetPose = 'rest', entered = now(), activity = entered, scratchEnds = 0;
   let pinnedSleep = false, visible = true, disposed = false;
   let clock: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined;
+  let selectionFrame = 0;
   let press: { id: number; x: number; y: number } | null = null, consumed = false;
   let previous: PetState | undefined;
   const span = () => Math.max(1, width - 60);
@@ -85,7 +87,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   }
   actor.addEventListener('pointerdown', event => {
     // Keep the draft's caret on a secondary press too. contextmenu arrives after native focus changes.
-    if (event.button === 2) { event.preventDefault(); return; }
+    if (event.button === 2 || event.ctrlKey) { event.preventDefault(); clearPress(true); return; }
     if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     clearPress(); consumed = false;
@@ -100,15 +102,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   actor.addEventListener('pointercancel', () => clearPress(true), { signal });
   actor.addEventListener('lostpointercapture', () => clearPress(true), { signal });
   actor.addEventListener('click', event => {
-    if (event.button !== 0 || consumed) return;
+    if (event.button !== 0 || event.ctrlKey || consumed) return;
     if (event.detail === 2) {
       facing = position >= .5 ? -1 : 1;
       act('play');
     } else if (event.detail <= 1) act('happy');
-  }, { signal });
-  actor.addEventListener('contextmenu', event => {
-    event.preventDefault(); event.stopPropagation();
-    clearPress(true); act(pose === 'sleep' ? 'happy' : 'sleep');
   }, { signal });
   const follow = (event: PointerEvent) => {
     if (!visible || event.pointerType === 'touch' || event.buttons || press || pinnedSleep
@@ -124,16 +122,41 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     if (pose !== 'look' || facing !== direction) { facing = direction; act('look'); }
   };
   rail.ownerDocument.addEventListener('pointermove', follow, { signal, passive: true });
-  // Listen to the existing top edge. The open space above the composer remains available to the transcript.
-  editor.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || !event.isPrimary || !(event.target === editor || event.target instanceof HTMLTextAreaElement)) return;
-    const rect = editor.getBoundingClientRect();
-    const y = (event.clientY - rect.top) * editor.offsetHeight / rect.height;
-    const x = (event.clientX - rect.left) * width / rect.width;
-    if (y < 0 || y > 5 || x < 14 || x > width - 14) return;
-    event.preventDefault();
-    from = position; target = clamp((x - 30) / span(), 0, 1); facing = target >= from ? 1 : -1;
+  function callOver(clientX: number) {
+    const rect = rail.getBoundingClientRect();
+    if (!rect.width) return;
+    const x = (clientX - rect.left) * width / rect.width;
+    from = position;
+    target = clamp((x - 30) / span(), 0, 1);
+    if (Math.abs(xAt(target) - xAt(from)) <= 2) { act('happy'); return; }
+    facing = target > from ? 1 : -1;
     act('travel');
+  }
+  const onRim = (clientY: number) => {
+    const rect = editor.getBoundingClientRect();
+    const y = (clientY - rect.top) * editor.offsetHeight / rect.height;
+    return y >= 0 && y <= 5;
+  };
+  const isWritingSurface = (target: EventTarget | null) => isComposerInputTarget(target, editor.querySelector(':scope > textarea'));
+  // A press on the rim keeps any draft selection. Inside the editor, wait for the native click to finish.
+  editor.addEventListener('pointerdown', event => {
+    cancelAnimationFrame(selectionFrame);
+    if (event.button !== 0 || !event.isPrimary || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey
+      || !isWritingSurface(event.target) || !onRim(event.clientY)) return;
+    event.preventDefault();
+    callOver(event.clientX);
+  }, { signal });
+  editor.addEventListener('click', event => {
+    if (event.button !== 0 || event.detail !== 1 || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey
+      || !isWritingSurface(event.target) || onRim(event.clientY)) return;
+    const field = event.target;
+    if (!(field instanceof HTMLTextAreaElement)) { callOver(event.clientX); return; }
+    // WebKit can collapse the previous selection after click dispatch. A drag keeps its selection.
+    const x = event.clientX;
+    cancelAnimationFrame(selectionFrame);
+    selectionFrame = requestAnimationFrame(() => {
+      if (field.selectionStart === field.selectionEnd) callOver(x);
+    });
   }, { signal });
   editor.addEventListener('input', event => {
     if (event.target instanceof HTMLTextAreaElement) act('alert', false);
@@ -150,8 +173,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   const intersection = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; syncVisibility(); });
   intersection.observe(actor);
   draw();
-  return () => {
-    disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
-    resize.disconnect(); intersection.disconnect();
+  return {
+    setSleeping(sleeping: boolean) { clearPress(true); act(sleeping ? 'sleep' : 'happy'); },
+    dispose() {
+      disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
+      cancelAnimationFrame(selectionFrame); resize.disconnect(); intersection.disconnect();
+    },
   };
 }

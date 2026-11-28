@@ -1,3 +1,4 @@
+import { ContextMenu } from './ContextMenu';
 import { Button } from './Button';
 import { IconButton } from './IconButton';
 import { CloseButton } from './CloseButton';
@@ -14,6 +15,7 @@ import UiIcon from '../icons/registry';
  * remain unchanged, so registration never adds wrappers or resets mounted state.
  */
 export const UI_COMPONENTS = Object.freeze({
+  ContextMenu: { family: 'menu', component: ContextMenu, purpose: 'Viewport-positioned pointer menu with shared dismissal and keyboard navigation.' },
   Button: { family: 'action', component: Button, purpose: 'Native action with shared sizes and visual variants.' },
   IconButton: { family: 'action', component: IconButton, base: 'Button', purpose: 'Named icon-only action.' },
   CloseButton: { family: 'action', component: CloseButton, base: 'IconButton', purpose: 'Owner-controlled close action.' },
@@ -27,7 +29,7 @@ export const UI_COMPONENTS = Object.freeze({
 } as const);
 
 export type UiComponentName = keyof typeof UI_COMPONENTS;
-export { Button, IconButton, CloseButton, PanelHeader, DisclosureSummary, ModalDialog, ToggleSwitch, NativeSelect, ResizeHandle, UiIcon };
+export { ContextMenu, Button, IconButton, CloseButton, PanelHeader, DisclosureSummary, ModalDialog, ToggleSwitch, NativeSelect, ResizeHandle, UiIcon };
 export type { ButtonProps, ButtonVariant, ControlSize } from './Button';
 export type { IconButtonProps } from './IconButton';
 export type { CloseButtonProps } from './CloseButton';

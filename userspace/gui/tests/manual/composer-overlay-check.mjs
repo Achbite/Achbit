@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkComposerPet } from './composer-pet-check.mjs';
 
 // Sample every painted frame, not just two identical endpoints after the popup closes.
 function watchReading() {
@@ -22,6 +23,7 @@ function watchReading() {
 }
 
 export async function checkComposerOverlays({ navigate, evaluate, cmd, until, frame, click, key, record }) {
+  await checkComposerPet({ navigate, evaluate, cmd, until, click, key, record });
   const dock = '.conversation-change-dock', trigger = dock + ' .conversation-changes-heading', list = dock + ' .conversation-change-list';
   const input = '.local-agent__composer > textarea', row = list + ' .conversation-change-file';
   const point = selector => evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);

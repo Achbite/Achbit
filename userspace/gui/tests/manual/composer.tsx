@@ -6,16 +6,21 @@ import { ConversationComposer } from '../../src/components/local-agent/Conversat
 import { InteractionCard } from '../../src/components/local-agent/InteractionCard';
 import { useAgentComposer } from '../../src/components/local-agent/useAgentComposer';
 import { useLocalAgentStore } from '../../src/state/localAgentStore';
+import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { installTextSelectionBoundary } from '../../src/components/shared/textSelection';
 import { InteractionPreview } from './InteractionPreview';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
+import '../../src/achbit-gui/styles/achbitShell.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/theme/builtinFonts.css';
 import '../../src/components/local-agent/localAgentPanel.css';
 import '../../src/components/shared/focus.css';
 
 installPaletteDefaults();
+if (new URLSearchParams(location.search).has('pet')) {
+  useSettingsStore.setState(state => ({ effectiveSettings: { ...state.effectiveSettings, 'gui.composerPet': 'feiwan' } }));
+}
 const plan = { planId: 'plan:preview', revision: 1, title: '内置浏览器交互渲染测试页', steps: [], mutationManifest: [] };
 const reviewedPlan = { ...plan, review: { status: 'completed', decision: 'ask',
   reason: '计划需要修改工作区中的文件，但当前用户要求尚未明确允许这些改动。请核对修改范围后决定是否继续。\n审核说明应完整展示，确认、取消和修改意见应继续针对同一份计划。' } };

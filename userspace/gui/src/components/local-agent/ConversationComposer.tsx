@@ -26,7 +26,7 @@ import { resourceFilename } from './resourceLinks';
 import { imageMediaType } from './documentResources';
 import type { OpenAttachment } from './fileOpening';
 import { QueuedInputPreview } from './QueuedInputPreview';
-import { observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
+import { isComposerInputTarget, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
 import { composerDecisionView } from './composerDecisions';
 
 interface ConversationComposerProps {
@@ -353,7 +353,7 @@ export function ConversationComposer({
             playPressFeedback();
             return;
           }
-          if (target.closest('button, input, select, textarea, label, a, [role="button"], [contenteditable]:not([contenteditable="false"]), [data-native-overlay], [role="dialog"], [role="menu"], [role="listbox"], .local-agent__interaction-panel, .local-agent__decision')) return;
+          if (!isComposerInputTarget(target, textarea)) return;
           event.preventDefault();
           textarea.focus();
           playPressFeedback();
