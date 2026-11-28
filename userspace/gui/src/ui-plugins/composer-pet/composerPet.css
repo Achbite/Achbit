@@ -44,6 +44,7 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+.composer-pet:not([data-positioned]) .composer-pet__actor { visibility: hidden; }
 .composer-pet__view, .composer-pet__view * { pointer-events: none; }
 .composer-pet__actor:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: 2px; }
 .composer-pet-menu__choices { margin-block: 3px; padding-block: 4px; border-block: 1px solid var(--ac-border); }

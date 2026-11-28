@@ -118,6 +118,10 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   await assertParked(arrived);
 
   await record('composer-pet-above-composer-and-menu', { options, draft, selected, start, first, arrived, edge, callY }, true);
+  await navigate('composer', { pet: '1' });
+  await until(`document.querySelector('.composer-pet[data-positioned]')`);
+  await assertParked(arrived);
+  await record('composer-pet-position-after-reload', { arrived, restored: await center() }, true);
   await checkWorkLifecycle({ evaluate, cmd, until, click, key, record });
 }
 

@@ -4,6 +4,17 @@ import { activityBeat, ballPosition, clamp, motions, poseFrame, type PerchPose, 
 export type PetState = Pick<ComposerPetInput, 'frame' | 'facing' | 'reducedMotion'> & { pose: PerchPose };
 export const initialPetState: PetState = { pose: 'rest', frame: 0, facing: 'left', reducedMotion: false };
 
+const perchPositionKey = 'achbit:composer-pet:position';
+let windowPosition = .96;
+
+function readPerchPosition() {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(perchPositionKey) ?? 'null');
+    if (typeof stored === 'number' && Number.isFinite(stored) && stored >= 0 && stored <= 1) return stored;
+  } catch { /* A storage-disabled window still remembers skin changes. */ }
+  return windowPosition;
+}
+
 export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotionId, show: (state: PetState) => void) {
   const callArea = rail.querySelector<HTMLElement>('.composer-pet__call-area')!;
   const actor = rail.querySelector<HTMLElement>('.composer-pet__actor')!;
@@ -14,7 +25,8 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   const motion = motions[id];
   const now = () => performance.now();
   let width = 0, trackLeft = 0, trackWidth = 1;
-  let position = .96, from = position, target = position, facing = -1;
+  let position = readPerchPosition(), from = position, target = position, facing = -1;
+  let savedPosition = position;
   let baseline: PetBaseline = 'rest';
   let pose: PerchPose = baseline, entered = now(), activity = entered, scratchEnds = 0;
   let composing = false;
@@ -24,7 +36,17 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   let press: { id: number; x: number; y: number } | null = null, consumed = false;
   let previous: PetState | undefined;
   const xAt = (fraction: number) => Math.round((trackLeft + fraction * trackWidth) / 2) * 2;
-  const setPose = (next: PerchPose, at: number) => { pose = next; entered = at; };
+  function savePosition() {
+    if (position === savedPosition) return;
+    savedPosition = windowPosition = position;
+    try { window.localStorage.setItem(perchPositionKey, JSON.stringify(position)); }
+    catch { /* Keep the current position for the lifetime of this window. */ }
+  }
+  function setPose(next: PerchPose, at: number) {
+    if (pose === 'travel' && next !== 'travel') savePosition();
+    pose = next;
+    entered = at;
+  }
 
   function draw() {
     clearTimeout(clock);
@@ -175,9 +197,10 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   editor.addEventListener('compositionend', endComposition, { signal });
   editor.addEventListener('focusout', endComposition, { signal });
   function syncVisibility() {
-    if (!visible || document.hidden) clearPress(true);
+    if (!visible || document.hidden) { savePosition(); clearPress(true); }
     draw();
   }
+  window.addEventListener('pagehide', savePosition, { signal });
   window.addEventListener('blur', () => clearPress(true), { signal });
   document.addEventListener('visibilitychange', syncVisibility, { signal });
   media.addEventListener('change', draw, { signal });
@@ -186,6 +209,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     trackLeft = callArea.offsetLeft;
     trackWidth = Math.max(1, callArea.clientWidth);
     draw();
+    if (width) rail.dataset.positioned = 'true';
   }
   const resize = new ResizeObserver(measure);
   resize.observe(rail);
@@ -205,6 +229,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
       clearPress(true); act(sleeping ? 'sleep' : 'happy');
     },
     dispose() {
+      savePosition();
       disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
       resize.disconnect(); intersection.disconnect();
     },
