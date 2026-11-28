@@ -2,16 +2,211 @@
 use super::*;
 use achbit_host_connection::plugin_artifact::skill_frontmatter;
 use achbit_kernel_runtime::file_access::{process_visible_path, SkillReadScope};
-use std::{ffi::OsString, io::Read};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    io::{BufRead, BufReader, Read},
+};
 
-pub(super) fn discover(roots: &[PathBuf], mounts: &MountClaims) -> Vec<PluginCatalogEntry> {
-    let mut skills = BTreeMap::new();
-    for collection in directories(roots) {
-        let Ok(dir) = directory::open(&collection) else {
+/// Only paths under a captured project boundary may introduce nested declarations.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SkillScope {
+    pub roots: Vec<PathBuf>,
+    pub focus: Vec<PathBuf>,
+    pub user: Option<PathBuf>,
+}
+
+impl SkillScope {
+    pub(crate) fn roots(roots: &[PathBuf]) -> Self {
+        Self {
+            roots: roots.to_vec(),
+            ..Self::default()
+        }
+    }
+}
+
+fn scoped_uri(slug: &str, path: &Path) -> String {
+    let digest = Sha256::digest(path.to_string_lossy().as_bytes());
+    format!("plugin://{slug}-S{:x}@project", digest)
+}
+
+#[derive(Clone)]
+struct Site {
+    path: PathBuf,
+    only: Option<PathBuf>,
+}
+
+/// Project manuals may point to a local SKILL.md, a bundle, or a skills collection.
+/// open_entry and directory::open verify every component again when used.
+fn sites(dir: &Path, root: &Path) -> Vec<Site> {
+    let mut result = PROJECT_SKILL_DIRECTORIES
+        .iter()
+        .map(|name| Site {
+            path: dir.join(name),
+            only: None,
+        })
+        .collect::<Vec<_>>();
+    let Some(file) = ["AGENTS.md", "Agents.md"]
+        .iter()
+        .find_map(|name| open_entry(&dir.join(name)).ok())
+    else {
+        return result;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
+    {
+        return result;
+    }
+    let mut text = String::new();
+    if file.take(64 * 1024 + 1).read_to_string(&mut text).is_err() || text.len() > 64 * 1024 {
+        return result;
+    }
+    static LINKS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    for cap in LINKS
+        .get_or_init(|| regex::Regex::new(r"\]\(([^()\r\n]+)\)").unwrap())
+        .captures_iter(&text)
+    {
+        let target = cap[1].trim().trim_matches(['<', '>']);
+        if target.contains("://") || target.contains('#') {
+            continue;
+        }
+        let mut path = dir.to_owned();
+        let mut valid = true;
+        for part in Path::new(target).components() {
+            match part {
+                std::path::Component::Normal(p) => path.push(p),
+                std::path::Component::CurDir => (),
+                std::path::Component::ParentDir if path != root => {
+                    path.pop();
+                }
+                _ => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if !valid || !path.starts_with(root) {
+            continue;
+        }
+        if path.file_name().is_some_and(|p| p == "skills") {
+            result.push(Site { path, only: None });
+        } else {
+            let entry = if path.file_name().is_some_and(|s| s == "SKILL.md") {
+                path
+            } else if path.is_dir() {
+                path.join("SKILL.md")
+            } else {
+                continue;
+            };
+            if let Some(collection) = entry
+                .parent()
+                .and_then(Path::parent)
+                .filter(|p| p.starts_with(root))
+            {
+                result.push(Site {
+                    path: collection.to_owned(),
+                    only: Some(entry),
+                });
+            }
+        }
+    }
+    result
+}
+
+pub(super) fn discover(scope: &SkillScope, mounts: &MountClaims) -> Vec<PluginCatalogEntry> {
+    let mut all = BTreeMap::new();
+    let mut project_names = HashSet::new();
+    // Retain both siblings, but resolve overrides within one directory chain.
+    for root in &scope.roots {
+        let Some(root) = verified_dir(root) else {
             continue;
         };
+        let mut focused: Vec<_> = scope
+            .focus
+            .iter()
+            .filter(|p| p.starts_with(&root))
+            .filter_map(|p| verified_dir(p))
+            .collect();
+        if focused.is_empty() {
+            focused.push(root.clone());
+        }
+        for focus in focused {
+            let mut branch = BTreeMap::new();
+            let chain: Vec<_> = focus
+                .ancestors()
+                .take_while(|p| p.starts_with(&root))
+                .collect();
+            for dir in chain.into_iter().rev() {
+                for site in sites(dir, &root) {
+                    scan(
+                        site,
+                        mounts,
+                        &mut branch,
+                        &mut project_names,
+                        dir != root,
+                        false,
+                    );
+                }
+            }
+            for (slug, source) in branch {
+                let uri = source.public.uri.clone();
+                if all
+                    .get(&uri)
+                    .is_some_and(|p: &PluginSource| p.file_entry() != source.file_entry())
+                {
+                    let mut source = source;
+                    source.public.uri = scoped_uri(&slug, source.file_entry().unwrap());
+                    all.insert(source.public.uri.clone(), source);
+                } else {
+                    all.insert(uri, source);
+                }
+            }
+        }
+    }
+    if let Some(path) = &scope.user {
+        let mut items = BTreeMap::new();
+        scan(
+            Site {
+                path: path.clone(),
+                only: None,
+            },
+            mounts,
+            &mut items,
+            &mut HashSet::new(),
+            false,
+            true,
+        );
+        for (slug, source) in items {
+            if !project_names.contains(&slug) {
+                all.insert(source.public.uri.clone(), source);
+            }
+        }
+    }
+    all.into_values().map(PluginCatalogEntry::Loaded).collect()
+}
+
+fn verified_dir(path: &Path) -> Option<PathBuf> {
+    let canonical = path.canonicalize().ok()?;
+    (canonical.is_dir() && process_visible_path(path) == process_visible_path(&canonical))
+        .then_some(path.to_owned())
+}
+
+fn scan(
+    site: Site,
+    mounts: &MountClaims,
+    skills: &mut BTreeMap<String, PluginSource>,
+    names_seen: &mut HashSet<String>,
+    nested: bool,
+    user: bool,
+) {
+    let collection = site.path;
+    {
+        let Ok(dir) = directory::open(&collection) else {
+            return;
+        };
         let Ok(mut names) = directory::names(&dir, &collection) else {
-            continue;
+            return;
         };
         names.sort();
         for name in names {
@@ -34,7 +229,10 @@ pub(super) fn discover(roots: &[PathBuf], mounts: &MountClaims) -> Vec<PluginCat
                 }
                 _ => continue,
             };
-            if path.to_str().is_none() || mounts.owns(&path) {
+            if site.only.as_ref().is_some_and(|p| p != &path)
+                || path.to_str().is_none()
+                || mounts.disabled(&path)
+            {
                 continue;
             }
             let Ok(file) = directory::file(parent, &path) else {
@@ -58,18 +256,25 @@ pub(super) fn discover(roots: &[PathBuf], mounts: &MountClaims) -> Vec<PluginCat
             if !slug.starts_with(|c: char| c.is_ascii_alphanumeric()) {
                 continue;
             }
+            names_seen.insert(slug.clone());
             if meta.manual_only {
                 skills.remove(&slug); // A nearer manual declaration must not expose a shadowed definition.
                 continue;
             }
-            let Ok(source) = project_skill_source(&path, &slug, name, &description, text, scope)
+            let Ok(mut source) = project_skill_source(&path, &slug, name, &description, scope)
             else {
                 continue;
             };
-            skills.insert(slug, PluginCatalogEntry::Loaded(source));
+            if let Some(uri) = mounts.entries.get(&path) {
+                source.public.uri = uri.clone();
+            } else if user {
+                source.public.uri = format!("plugin://{slug}@user");
+            } else if nested {
+                source.public.uri = scoped_uri(&slug, &path);
+            }
+            skills.insert(slug, source);
         }
     }
-    skills.into_values().collect()
 }
 
 /// A project entry retains its read boundary when an explicit mount supplies the URI.
@@ -104,36 +309,41 @@ pub(super) fn read_entry(file: fs::File) -> std::io::Result<String> {
     if meta.len() > MAX_SKILL_BYTES {
         return Err(oversized());
     }
+    if meta.len() == 0 {
+        return Err(Error::new(ErrorKind::InvalidData, "Empty Skill entry"));
+    }
+    // Peek only the opening delimiter (including optional BOM). Plain registered Markdown
+    // uses its registration label; it has no searchable body-derived description.
+    const LIMIT: u64 = 16 * 1024;
+    let mut reader = BufReader::with_capacity(512, file.take(LIMIT + 1));
+    let prefix = reader.fill_buf()?;
+    let prefix = prefix.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(prefix);
+    if !prefix.starts_with(b"---") {
+        if std::str::from_utf8(prefix).is_err_and(|e| e.error_len().is_some()) {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            ));
+        }
+        return Ok(String::new());
+    }
     let mut text = String::new();
-    file.take(MAX_SKILL_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() > MAX_SKILL_BYTES as usize {
-        return Err(oversized());
+    if reader.read_line(&mut text)? == 0 || text.trim_start_matches('\u{feff}').trim_end() != "---"
+    {
+        return Ok(String::new());
     }
-    Ok(text)
-}
-
-fn directories(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut high_to_low = Vec::new();
-    let mut seen = HashSet::new();
-    for root in roots {
-        // The workspace registry supplies canonical locations (Win32 spelling is also accepted).
-        let Ok(canonical) = root.canonicalize() else {
-            continue;
-        };
-        if !canonical.is_dir() || process_visible_path(root) != process_visible_path(&canonical) {
-            continue;
+    loop {
+        let start = text.len();
+        if reader.read_line(&mut text)? == 0 || text.len() as u64 > LIMIT {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Unclosed or oversized Skill YAML frontmatter",
+            ));
         }
-        for ancestor in canonical.ancestors() {
-            for name in PROJECT_SKILL_DIRECTORIES.iter().rev() {
-                let path = ancestor.join(name);
-                if seen.insert(path.clone()) {
-                    high_to_low.push(path);
-                }
-            }
+        if text[start..].trim_end() == "---" {
+            return Ok(text);
         }
     }
-    high_to_low.reverse();
-    high_to_low
 }
 
 #[cfg(unix)]

@@ -2704,8 +2704,9 @@ fn validate_new_event(
                     "providerToolAliases",
                     "selectedPlugins",
                 ],
-                &[],
+                &["skillReferences"],
             )?;
+            validate_skill_references(&payload["toolView"])?;
         }
         "run.started" => {
             let payload = event.get("payload").expect("validated payload");
@@ -3270,8 +3271,17 @@ fn validate_new_event(
                     "coveredThroughSequence",
                     "summary",
                 ],
-                &[],
+                &["contextFormat"],
             )?;
+            if payload
+                .get("contextFormat")
+                .is_some_and(|v| v != "referencesThenSummary")
+            {
+                return Err(LocalAgentStoreError::new(
+                    "session_event_invalid",
+                    "Unknown checkpoint format.",
+                ));
+            }
             validate_id("compactionId", required_string(payload, "compactionId")?)?;
             validate_id(
                 "providerRequestId",
@@ -5660,6 +5670,36 @@ fn run_provider_runtime_from_connection(
     Ok(provider)
 }
 
+fn validate_skill_references(value: &Value) -> Result<(), LocalAgentStoreError> {
+    let Some(refs) = value.get("skillReferences") else {
+        return Ok(());
+    };
+    let invalid =
+        || LocalAgentStoreError::new("skill_references_invalid", "Invalid Skill reference.");
+    let mut seen = std::collections::HashSet::new();
+    for item in refs.as_array().ok_or_else(invalid)? {
+        exact_object(
+            item,
+            &["uri", "displayName", "shortDescription"],
+            &["workspaceId", "path"],
+        )?;
+        let uri = required_string(item, "uri")?;
+        if !valid_plugin_uri(uri)
+            || !seen.insert(uri)
+            || required_string(item, "displayName")?.trim().is_empty()
+            || required_string(item, "shortDescription")?.trim().is_empty()
+            || item.get("path").is_some() != item.get("workspaceId").is_some()
+        {
+            return Err(invalid());
+        }
+        if item.get("path").is_some() {
+            required_string(item, "path")?;
+            required_string(item, "workspaceId")?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_run_runtime_snapshot(
     value: &Value,
 ) -> Result<RunProviderRuntime, LocalAgentStoreError> {
@@ -5691,8 +5731,10 @@ fn validate_run_runtime_snapshot(
             "codingTools",
             "mode",
             "subagentSettings",
+            "skillReferences",
         ],
     )?;
+    validate_skill_references(value)?;
     if let Some(mode) = value.get("mode") {
         validate_session_mode(mode)?;
     }

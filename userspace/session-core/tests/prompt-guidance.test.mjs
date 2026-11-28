@@ -136,10 +136,10 @@ test('delivery and workflow tool descriptions retain their contracts without add
   assert.deepEqual(delivery.inputSchema.properties.items.items.required, ['artifactId', 'label']);
   assert.match(tools.get('interaction.request').description, /clickable options[\s\S]*silence is not a choice/u);
   assert.match(tools.get('plan.publish').description, /confirmation, execution permission and engineering decisions remain separate/u);
-  assert.match(tools.get('plugin.activate').description, /installation, enablement, task activation and execution permission are separate/u);
+  assert.match(tools.get('plugin.activate').description, /exact discovered URIs.*under their usual permissions/u);
   assert.match(tools.get('session').description, /statement about later work does not schedule/u);
   assert.match(tools.get('agent').description, /tightly coupled work local[\s\S]*verify final results/u);
-  assert.match(tools.get('plugin.activate').description, /one call per response.*[Oo]nly ordinary tools declared for this request.*next request/u);
+  assert.match(tools.get('plugin.activate').description, /one call per response.*ordinary tools declared for this request; they settle first.*declared on the next request/u);
   for (const name of ['artifact.present', 'interaction.request', 'plan.publish', 'session']) {
     assert.match(tools.get(name).description, /Submit alone/u);
   }

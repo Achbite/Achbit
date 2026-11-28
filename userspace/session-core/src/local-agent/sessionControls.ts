@@ -349,7 +349,7 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
     },
     {
       name: SESSION_CONTROL_PLUGIN_ACTIVATE,
-      description: 'Activate exact discovered URIs in one call per response. Only ordinary tools declared for this request may accompany it; they settle first. The result lists prepared capabilities; call new tools only when declared on the next request. Discovery, installation, enablement, task activation and execution permission are separate.',
+      description: 'Prepare tools or Skill entry locations from exact discovered URIs in one call per response. You may include ordinary tools declared for this request; they settle first. Use new tools when declared on the next request, under their usual permissions.',
       inputSchema: { type: 'object', additionalProperties: false, required: ['pluginUris'], properties: {
         pluginUris: { type: 'array', minItems: 1, uniqueItems: true,
           items: { type: 'string', pattern: '^plugin://[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$' } },

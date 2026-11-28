@@ -532,12 +532,14 @@ impl LocalAgentRuntime {
         })?;
         // Provider, permissions, environment and registrations are now captured.
         // Keep only this run's lifecycle gate across out-of-process preparation.
+        let user_skills = gui.paths.directories.config_dir.join("user/local/skills");
         drop(prepared_runs);
         drop(gui);
         drop(_transition);
         // A supplied empty binding list withdraws every project. An omitted list keeps the
         // last captured directories (e.g. a prepare retry without a changed workspace view).
         let mut instruction_roots = Vec::new();
+        let mut skill_bindings = Vec::new();
         let bound_project_roots = match &request.workspace_binding_ids {
             Some(ids) => {
                 let mut roots = Vec::new();
@@ -554,6 +556,16 @@ impl LocalAgentRuntime {
                     {
                         instruction_roots.push(path.clone());
                     }
+                    if request.skill_source_binding_ids.as_ref().map_or_else(
+                        || {
+                            previous
+                                .as_ref()
+                                .is_none_or(|p| p.skill_bindings.iter().any(|(old, _)| old == id))
+                        },
+                        |ids| ids.iter().any(|allowed| allowed == id),
+                    ) {
+                        skill_bindings.push((id.to_owned(), path.clone()));
+                    }
                     roots.push(path);
                 }
                 roots
@@ -563,12 +575,59 @@ impl LocalAgentRuntime {
                 .map(|view| view.bound_project_roots.clone())
                 .unwrap_or_default(),
         };
+        if request.workspace_binding_ids.is_none() {
+            skill_bindings = previous
+                .as_ref()
+                .map(|p| p.skill_bindings.clone())
+                .unwrap_or_default();
+        }
+        let mut skill_scope = crate::local_agent_plugins::SkillScope::roots(
+            &skill_bindings
+                .iter()
+                .map(|(_, p)| p.clone())
+                .collect::<Vec<_>>(),
+        );
+        skill_scope.user = Some(user_skills);
+        let mut focus = if let Some(calls) = &request.skill_read_call_ids {
+            self.kernel
+                .skill_read_focus(&request.session_id, calls, &skill_bindings)
+                .map_err(RunPreparationError::from)?
+        } else {
+            previous
+                .as_ref()
+                .map(|p| p.skill_scope.focus.clone())
+                .unwrap_or_default()
+        };
+        focus.retain(|p| skill_scope.roots.iter().any(|r| p.starts_with(r)));
+        skill_scope.focus = focus;
+        // A confined agent or a foreign file environment cannot advertise native project addresses.
+        let native_skills =
+            recipe.file_scope.is_none() && environment["executionTarget"]["kind"] == "native";
+        if !native_skills {
+            skill_scope = Default::default();
+        }
+        let encountered = request
+            .encountered_skill_uris
+            .clone()
+            .or_else(|| previous.as_ref().map(|v| v.encountered_skill_uris.clone()))
+            .unwrap_or_default();
+        let skill_refs = if native_skills && settings["skills.autoLoad"].as_bool().unwrap_or(true) {
+            crate::local_agent_plugins::skill_references(
+                settings,
+                &skill_scope,
+                &skill_bindings,
+                &encountered,
+            )
+            .map_err(|e| RunPreparationError::new("skill_discovery_failed", e))?
+        } else {
+            Vec::new()
+        };
         let model_requests = request
             .model_activation
             .then(|| request.plugin_selections.clone());
-        let mut plugin_selection = crate::local_agent_plugins::resolve_plugin_selection(
+        let mut plugin_selection = crate::local_agent_plugins::resolve_scoped(
             settings,
-            &bound_project_roots,
+            &skill_scope,
             &mut request.plugin_selections,
             request.refresh_plugins,
             &request.inherited_plugin_selections,
@@ -608,6 +667,8 @@ impl LocalAgentRuntime {
                     settings,
                 )
                 && view.bound_project_roots == bound_project_roots
+                && view.skill_scope == skill_scope
+                && view.response.get("skillReferences") == Some(&json!(skill_refs))
                 && view.plugin_selection.same_inputs(&plugin_selection)
                 && view.response.pointer("/environment/hostBinding")
                     == environment.get("hostBinding")
@@ -795,7 +856,7 @@ impl LocalAgentRuntime {
                         resource_catalog,
                     ))
                     .with_plugin_settings(settings.clone(), agent_context.is_some())
-                    .with_project_skill_roots(bound_project_roots.clone())
+                    .with_skill_scope(skill_scope.clone())
                     .with_computer_use(plugin_selection.computer_use_instance())
                     .with_desktop(
                         self.kernel
@@ -932,6 +993,7 @@ impl LocalAgentRuntime {
             "mode": mode,
             "pluginConfig": plugin_config,
             "selectedPlugins": selected_plugins,
+            "skillReferences": skill_refs,
             "environment": environment,
             "agentCapabilities": agent_capabilities,
             "subagentSettings": subagent_settings,
@@ -969,6 +1031,9 @@ impl LocalAgentRuntime {
                 approval_reviewer_binding,
                 plugin_selection,
                 bound_project_roots,
+                skill_scope,
+                skill_bindings,
+                encountered_skill_uris: encountered,
                 mcp: Some(mcp),
             });
         Ok(response)
@@ -1247,6 +1312,9 @@ struct PreparedRunRecord {
     plugin_selection: crate::local_agent_plugins::ResolvedPluginSelection,
     // Request-owned discovery roots; instructions are frozen separately in the first response.
     bound_project_roots: Vec<std::path::PathBuf>,
+    skill_scope: crate::local_agent_plugins::SkillScope,
+    skill_bindings: Vec<(String, std::path::PathBuf)>,
+    encountered_skill_uris: Vec<String>,
     // None after retirement; immutable response identity remains available for restore/release.
     mcp: Option<crate::local_agent_mcp::McpRuntime>,
     kernel_catalog_snapshot_ref: String,
@@ -1300,6 +1368,12 @@ pub(crate) struct PrepareRunRuntimeRequest {
     workspace_binding_ids: Option<Vec<String>>,
     #[serde(default)]
     project_instruction_binding_ids: Vec<String>,
+    #[serde(default)]
+    skill_source_binding_ids: Option<Vec<String>>,
+    #[serde(default)]
+    skill_read_call_ids: Option<Vec<String>>,
+    #[serde(default)]
+    encountered_skill_uris: Option<Vec<String>>,
     profile_id: Option<String>,
     reasoning_effort_override: Option<String>,
     environment: Option<Value>,

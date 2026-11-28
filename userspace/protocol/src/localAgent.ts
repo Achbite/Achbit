@@ -1001,6 +1001,8 @@ export type ContextCompactionRequestPayload = {
 );
 
 export interface ContextCompactedPayload {
+  /** Older checkpoints keep their original role and bytes. */
+  contextFormat?: 'referencesThenSummary';
   compactionId: string;
   providerRequestId: string;
   trigger: ContextCompactionTrigger;
@@ -2229,7 +2231,18 @@ export interface ProviderToolAlias {
   wireName: string;
 }
 
+export interface SkillReference {
+  uri: string;
+  displayName: string;
+  shortDescription: string;
+  /** Present together for a file inside a bound project. Other entries require activation. */
+  workspaceId?: string;
+  path?: string;
+}
+
 export interface RunRuntimeSnapshot {
+  /** Verified discovery facts, independent of selected plugins and tool permissions. */
+  skillReferences?: SkillReference[];
   /** Delegation settings captured from this Session when the run started. */
   subagentSettings?: AgentSettings;
   /** Captured at run preparation, independent of later Session selections. */
@@ -2271,7 +2284,7 @@ export function providerRuntimeForPurpose(runtime: RunRuntimeSnapshot,
 /** Immutable tool contribution view; Provider and workspace settings remain run-owned. */
 export type PreparedRequestToolView = Pick<RunRuntimeSnapshot,
   'extensionGenerationRef' | 'kernelCatalogSnapshotRef' | 'instructions' | 'tools'
-  | 'toolPromptContributions' | 'providerToolAliases' | 'selectedPlugins'>;
+  | 'toolPromptContributions' | 'providerToolAliases' | 'selectedPlugins' | 'skillReferences'>;
 
 export interface PrepareRunRuntimeRequest {
   /** Session-owned wire names; consumed by the preparation adapter, never sent to Kernel. */
@@ -2285,6 +2298,12 @@ export interface PrepareRunRuntimeRequest {
   workspaceBindingIds?: readonly string[];
   /** Configured source folders at run start. Directory attachments are addressable but do not supply project instructions. */
   projectInstructionBindingIds?: readonly string[];
+  /** Configured sources and explicitly attached project directories, without pasted resources. */
+  skillSourceBindingIds?: readonly string[];
+  /** Ordered calls in the latest verified project-read batch. Kernel resolves its own records. */
+  skillReadCallIds?: readonly string[];
+  /** File-backed registrations already returned by the catalog, revalidated before restoring a reference. */
+  encounteredSkillUris?: readonly string[];
   environment?: JsonObject;
   hostBinding?: { hostInstanceId: string; windowLabel: string };
   restoreEnvironment?: boolean;
