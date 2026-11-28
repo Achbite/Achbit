@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { ConversationSessionSummary } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { hasDesktopNotifications, notifyTaskCompleted } from '../../services/runtimeAdapter';
@@ -8,7 +8,7 @@ import useAppStatusStore from '../../state/appStatusStore';
 import { CompletionNotifications } from './completionNotifications';
 import { captureCompletionAppearance } from '../../theme/completionAppearance';
 
-export function useCompletionNotifications(sessions: ConversationSessionSummary[], language: UiLanguage) {
+export function useCompletionNotifications(sessions: ConversationSessionSummary[], language: UiLanguage, workbench: RefObject<HTMLElement | null>) {
   const foregroundSound = useSettingsStore(state => state.effectiveSettings['gui.completionSound.foreground'] === true);
   const hostReady = useAppStatusStore(state => state.apiStatus === 'connected');
   const tracker = useRef(new CompletionNotifications());
@@ -27,7 +27,7 @@ export function useCompletionNotifications(sessions: ConversationSessionSummary[
       const title = current.sessions.find(session => session.id === event.sessionId)?.title
         || t(current.language, 'achbitGui.nav.newChat');
       void notifyTaskCompleted({ foregroundSound: current.foregroundSound, sessionId: event.sessionId,
-        appearance: captureCompletionAppearance(current.language),
+        appearance: captureCompletionAppearance(current.language, workbench.current),
         title: t(current.language, 'achbitGui.notification.completed'), body: title,
         openLabel: t(current.language, 'achbitGui.notification.open'),
         dismissLabel: t(current.language, 'achbitGui.notification.dismiss'),
@@ -38,7 +38,7 @@ export function useCompletionNotifications(sessions: ConversationSessionSummary[
       if (!controller.signal.aborted) setWatchError(t(latest.current.language, 'achbitGui.notification.failed', { error: String(reason) }));
     });
     return () => controller.abort();
-  }, [hostReady, attempt]);
+  }, [hostReady, attempt, workbench]);
   return { error: watchError ?? error, canRetry: watchError !== null,
     dismiss: () => { setError(null); setWatchError(null); },
     retry: () => { setWatchError(null); setAttempt(value => value + 1); } };

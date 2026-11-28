@@ -1,10 +1,15 @@
 use serde::Deserialize;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
-use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
+mod delivery;
+mod stack;
+use delivery::show_reminder;
+pub(crate) use delivery::{stop, window_gone, work_area_changed, CompletionQueue};
 
-pub const WINDOW: &str = "completion-reminder";
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn notice_id(label: &str) -> Option<u64> {
+    let suffix = label.strip_prefix("completion-reminder-")?;
+    let id = suffix.parse::<u64>().ok()?;
+    (id != 0 && suffix == id.to_string()).then_some(id)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +40,7 @@ fn is_foreground(app: &tauri::AppHandle) -> Result<bool, String> {
     }
     #[cfg(not(target_os = "macos"))]
     for (label, window) in app.windows() {
-        if label != WINDOW && window.is_focused().map_err(|error| error.to_string())? {
+        if notice_id(&label).is_none() && window.is_focused().map_err(|error| error.to_string())? {
             return Ok(true);
         }
     }
@@ -59,69 +64,6 @@ fn reminder_url(reminder: &Reminder) -> Result<tauri::Url, String> {
         url.query_pairs_mut().append_pair("appearance", appearance);
     }
     Ok(url)
-}
-
-fn show_reminder(app: &tauri::AppHandle, reminder: Reminder) -> Result<(), String> {
-    let main = app.get_window("main").ok_or("main_window_unavailable")?;
-    let monitor = main
-        .current_monitor()
-        .map_err(|error| error.to_string())?
-        .ok_or("completion_monitor_unavailable")?;
-    let url = reminder_url(&reminder)?;
-    let window = if let Some(window) = app.get_webview_window(WINDOW) {
-        window.navigate(url).map_err(|error| error.to_string())?;
-        window
-    } else {
-        let builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url))
-            .title("Achbit")
-            .inner_size(360.0, 116.0)
-            .decorations(false)
-            .resizable(false)
-            .maximizable(false)
-            .minimizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .visible_on_all_workspaces(true)
-            .focused(false)
-            .visible(false)
-            .on_navigation(crate::trusted_app_navigation);
-        // A hidden, reused reminder must load its next completion without throttling.
-        #[cfg(target_os = "macos")]
-        let builder = builder
-            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
-        #[cfg(feature = "debug-control")]
-        let builder = builder.initialization_script_for_all_frames(
-            crate::native_browser::debug::initialization_script(),
-        );
-        builder.build().map_err(|error| error.to_string())?
-    };
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let size = window.outer_size().map_err(|error| error.to_string())?;
-    let margin = (20.0 * scale) as i32;
-    window
-        .set_position(PhysicalPosition::new(
-            area.position.x + area.size.width as i32 - size.width as i32 - margin,
-            area.position.y + area.size.height as i32 - size.height as i32 - margin,
-        ))
-        .map_err(|error| error.to_string())?;
-    window.show().map_err(|error| error.to_string())?;
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(Duration::from_secs(8));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if GENERATION.load(Ordering::SeqCst) == generation {
-                if let Some(window) = handle.get_webview_window(WINDOW) {
-                    if let Err(error) = window.hide() {
-                        eprintln!("completion_reminder_hide: {error}");
-                    }
-                }
-            }
-        });
-    });
-    Ok(())
 }
 
 /// GUI presentation only: the caller observes the canonical completed run.
@@ -166,22 +108,16 @@ pub async fn achbit_notify_completed(
 }
 
 #[tauri::command]
-pub fn achbit_dismiss_completion(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|error| error.to_string())
+pub async fn achbit_dismiss_completion(window: tauri::WebviewWindow) -> Result<(), String> {
+    delivery::act(window, None).await
 }
 
 #[tauri::command]
-pub fn achbit_open_completion(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
-    let main = app.get_window("main").ok_or("main_window_unavailable")?;
-    app.emit_to("main", "achbit:completion-open", session_id)
-        .map_err(|error| error.to_string())?;
-    main.unminimize().map_err(|error| error.to_string())?;
-    main.show().map_err(|error| error.to_string())?;
-    main.set_focus().map_err(|error| error.to_string())?;
-    if let Some(window) = app.get_webview_window(WINDOW) {
-        window.hide().map_err(|error| error.to_string())?;
-    }
-    Ok(())
+pub async fn achbit_open_completion(
+    window: tauri::WebviewWindow,
+    session_id: String,
+) -> Result<(), String> {
+    delivery::act(window, Some(session_id)).await
 }
 
 #[cfg(test)]

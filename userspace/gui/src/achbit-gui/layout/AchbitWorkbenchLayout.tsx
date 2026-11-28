@@ -104,7 +104,6 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       },
     };
   }, [currentRun, sessionStatuses]);
-  const completionNotification = useCompletionNotifications(catalog.sessions, language);
   const loading = useLocalAgentStore((state) => state.loading);
   const submitting = useLocalAgentStore((state) => state.submitting);
   const catalogBusy = useLocalAgentStore((state) => state.catalogBusy);
@@ -123,6 +122,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const [modelSettingsTarget, setModelSettingsTarget] = useState<ModelSettingsTarget | null>(null);
   const [navigationCollapsed, setNavigationCollapsed] = useState(() => restoredInterfaceView('navigationCollapsed', false));
   const workbench = useRef<HTMLDivElement>(null);
+  const completionNotification = useCompletionNotifications(catalog.sessions, language, workbench);
   const navigationWidth = usePaneWidth('navigationWidth', PANE_GEOMETRY.navigation, workbench);
   useInterfaceReloadView('navigationCollapsed', navigationCollapsed);
   const [readerLocation, setReaderLocation] = useState<ReaderLocation | null>(() => (

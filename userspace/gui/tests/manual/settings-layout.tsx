@@ -8,6 +8,7 @@ import PluginsSection, { type PluginsView } from '../../src/components/settings-
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installProductUpdateMonitor, type ProductUpdateStatus } from '../../src/services/productUpdates';
 import { installPaletteDefaults } from '../../src/theme/palette';
+import { captureCompletionAppearance } from '../../src/theme/completionAppearance';
 import { PLUGIN_MARKETPLACE_INDEX_URL } from '../../src/services/pluginMarketplace';
 import type { UiLanguage } from '../../src/i18n';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
@@ -32,7 +33,7 @@ const marketplace = {
   installElsewhere: () => inventory.push(echoManifest),
   holdNext: false, finish: undefined as ((result: InstallResult) => void) | undefined,
 };
-Object.assign(window, { marketplaceFixture: marketplace });
+Object.assign(window, { marketplaceFixture: marketplace, captureCompletionAppearance });
 const repository = 'https://github.com/example/achbit-market-fixture';
 const commit = 'a'.repeat(40);
 const artifact = (id: string, kind: string, author: string, name: string) => ({

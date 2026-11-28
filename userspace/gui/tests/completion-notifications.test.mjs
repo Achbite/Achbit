@@ -31,6 +31,16 @@ test('failed and cancelled settlement events do not ring and another successful 
   assert.equal(tracker.accept(settled('failed', 40, 'completed', 'run-recovered')), true);
 });
 
+test('overlapping completions stay independent; repeated or late deliveries cannot steal the current notice', async t => {
+  const { CompletionNotifications } = await loadGuiModule(t, '/src/achbit-gui/layout/completionNotifications.ts');
+  const tracker = new CompletionNotifications();
+  const events = [settled('A', 20), settled('B', 20), settled('A', 20), settled('B', 27, 'cancelled', 'cancelled'),
+    { type: 'ready' }, settled('A', 19, 'completed', 'late'), settled('B', 24, 'completed', 'run-2'), settled('B', 25, 'completed', 'run-2'),
+    settled('C', 30, 'failed'), settled('A', 28, 'completed', 'run-2')];
+  assert.deepEqual(events.filter(e => tracker.accept(e)).map(e => [e.sessionId, e.runId]),
+    [['A', 'run-1'], ['B', 'run-1'], ['B', 'run-2'], ['A', 'run-2']]);
+});
+
 test('desktop completion uses the local native bridge even for a remote host and reports native errors', async t => {
   const previousWindow = globalThis.window;
   const calls = [];
@@ -109,6 +119,10 @@ test('the completion reminder names and opens the exact task, retaining bridge f
   assert.equal(calls[0].args.sessionId, sessionId);
   await part('dismiss').onClick();
   assert.equal(calls[1].command, 'achbit_dismiss_completion');
+  for (const event of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { defaultPrevented: true }]) {
+    actions.escape({ key: 'Escape', ...event });
+  }
+  assert.equal(calls.length, 2, 'composition and already consumed keys do not dismiss the reminder');
   actions.escape({ key: 'Escape' });
   assert.equal(calls[2].command, 'achbit_dismiss_completion');
   globalThis.window.__TAURI__.core.invoke = async () => { throw new Error('original_bridge_failure'); };

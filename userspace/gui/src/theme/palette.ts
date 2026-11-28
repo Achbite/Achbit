@@ -50,6 +50,14 @@ export function resetPaletteTheme(overrides: PaletteOverrides, theme: GuiResolve
   return Object.fromEntries(Object.entries(overrides).filter(([key]) => !removed.has(key)));
 }
 
+/** Choose neutral ink for an sRGB swatch. Callers composite alpha on their own surface. */
+export function paletteContrastInk(red: number, green: number, blue: number): string {
+  const linear = [red, green, blue].map(channel => channel / 255)
+    .map(channel => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4);
+  const luminance = linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
+  return `var(${luminance > .179 ? '--ac-shadow-color' : '--ac-fixed-white'})`;
+}
+
 export function paletteOverrideCss(encoded: string): string {
   const overrides = decodePaletteOverrides(encoded);
   const rules = Object.entries(overrides).map(([key, value]) => `${key}:${value};`);
@@ -57,12 +65,8 @@ export function paletteOverrideCss(encoded: string): string {
   for (const theme of ['light', 'dark'] as const) {
     const color = overrides[paletteToken(theme, 'accent')];
     if (!color) continue;
-    const rgb = [1, 3, 5].map((offset) => {
-      const channel = parseInt(color.slice(offset, offset + 2), 16) / 255;
-      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-    });
-    const luminance = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
-    rules.push(`--ac-custom-${theme}-accent-contrast:var(${luminance > 0.179 ? '--ac-shadow-color' : '--ac-fixed-white'});`);
+    const [r, g, b] = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16));
+    rules.push(`--ac-custom-${theme}-accent-contrast:${paletteContrastInk(r, g, b)};`);
   }
   return `:root{${rules.join('')}}`;
 }
