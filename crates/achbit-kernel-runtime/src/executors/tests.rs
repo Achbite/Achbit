@@ -810,6 +810,69 @@ fn bash_limits_preview_and_preserves_complete_output_for_bounded_reads() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_single_command_archive_can_be_read_at_both_ends_and_reports_its_real_bounds() {
+    let workspace = TempWorkspace::new("read-command-output");
+    let head = "TRACE_BEGIN_141\n";
+    let tail = "\nTRACE_END_141\n";
+    let size = 67_146;
+    let command = format!(
+        "printf '{head}'; printf '%0{}d' 0; printf '{tail}'",
+        size - head.len() - tail.len()
+    );
+    let result = shell_executor()
+        .invoke(
+            invocation(
+                "once",
+                "bash",
+                serde_json::json!({
+                    "command": command, "workspaceMode":"read", "executionScope":"host"
+                }),
+            ),
+            context_with_target(&workspace.0, "."),
+        )
+        .unwrap();
+    assert_eq!(result.outcome, KernelToolExecutionOutcome::Completed);
+    let out = result.output;
+    assert_eq!(out["truncated"], true);
+    let preview = out["stdout"].as_str().unwrap();
+    assert!(!preview.contains(head));
+    assert!(preview.ends_with(tail));
+    assert_eq!(out["previewBytes"]["stdout"], preview.len());
+    assert_eq!(out["fullOutput"]["stdout"]["bytes"], size);
+    let path = out["fullOutput"]["stdout"]["path"].as_str().unwrap();
+    let registry = KernelExecutorRegistry::from_executors(builtin_executors(
+        &KernelToolRegistry::default(),
+        KernelExecutorConfig::default(),
+        Arc::new(EmptySecretProvider),
+    ));
+    let read = |byte| {
+        registry.invoke(
+            invocation(
+                "read-archive",
+                "fs.read",
+                serde_json::json!({
+                    "path": path, "startByte": byte, "maxBytes": 1024
+                }),
+            ),
+            context_with_target(&workspace.0, path),
+        )
+    };
+    assert!(read(0).unwrap().output["content"]
+        .as_str()
+        .unwrap()
+        .starts_with(head));
+    assert_eq!(read(size - tail.len()).unwrap().output["content"], tail);
+    let KernelError::Structured { code, details, .. } = read(size + 1).unwrap_err() else {
+        panic!("missing bounds")
+    };
+    assert_eq!(code, "text_read_range_beyond_end");
+    assert_eq!(details["startByte"], size + 1);
+    assert_eq!(details["fileSizeBytes"], size);
+    assert_eq!(details["lineCount"], 4);
+}
+
 #[test]
 fn file_changes_retain_each_operations_before_and_after_and_deleted_tree_files() {
     let workspace = TempWorkspace::new("stable-changes");
@@ -955,6 +1018,34 @@ fn fs_read_lists_bound_directories_and_preserves_missing_file_errors() {
         .unwrap()
         .output;
     assert_eq!(file["content"], "text");
+    for (field, requested) in [("startLine", 2), ("startByte", 5)] {
+        let error = read(
+            "a.txt",
+            serde_json::json!({"path":"a.txt", (field):requested}),
+        )
+        .unwrap_err();
+        let KernelError::Structured {
+            code,
+            stage,
+            details,
+            ..
+        } = error
+        else {
+            panic!("expected structured range bounds")
+        };
+        assert_eq!(code, "text_read_range_beyond_end");
+        assert_eq!(stage, "read");
+        assert_eq!(
+            details,
+            serde_json::json!({"path":"a.txt", (field):requested, "lineCount":1, "fileSizeBytes":4})
+        );
+    }
+    assert_eq!(
+        read("a.txt", serde_json::json!({"path":"a.txt","startByte":4}))
+            .unwrap()
+            .output["content"],
+        ""
+    );
     let error = read("missing", serde_json::json!({"path":"missing"})).unwrap_err();
     let KernelError::Structured { code, details, .. } = error else {
         panic!("expected a structured IO failure")

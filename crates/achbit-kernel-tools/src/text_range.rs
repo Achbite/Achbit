@@ -6,8 +6,38 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-/// Read a UTF-8 window without allocating the file or even an unbounded line.
-/// Scan the file for UTF-8 validity and range metadata while retaining only the window.
+#[derive(Debug)]
+pub enum TextRangeError {
+    BeyondEnd {
+        start_line: u64,
+        start_byte: Option<u64>,
+        file_lines: u64,
+        file_bytes: u64,
+    },
+    Other(String),
+}
+
+impl std::fmt::Display for TextRangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeyondEnd { start_byte: Some(start), file_bytes, .. } => write!(f, "text_read_range_beyond_end: startByte {start} exceeds file size {file_bytes} bytes"),
+            Self::BeyondEnd { start_line, file_lines, .. } => write!(f, "text_read_range_beyond_end: startLine {start_line} exceeds file length {file_lines} lines"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+impl From<String> for TextRangeError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+impl From<&str> for TextRangeError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+/// Resource readers retain their existing string error contract.
 pub fn read_text_range(
     path: &Path,
     start_line: u64,
@@ -15,6 +45,32 @@ pub fn read_text_range(
     max_lines: usize,
     max_bytes: usize,
 ) -> Result<Value, String> {
+    read_text_window(path, start_line, start_byte, max_lines, max_bytes).map_err(|e| e.to_string())
+}
+
+/// Scan for UTF-8 validity and bounds while retaining only the requested window.
+pub fn read_text_window(
+    path: &Path,
+    start_line: u64,
+    start_byte: Option<u64>,
+    max_lines: usize,
+    max_bytes: usize,
+) -> Result<Value, TextRangeError> {
+    read_text_window_receipt(path, start_line, start_byte, max_lines, max_bytes, false)
+}
+
+/// Fingerprint an explicitly read guidance file in the existing scan, including on a partial read.
+/// The digest identifies the version, not the bytes delivered to the model.
+pub fn read_text_window_receipt(
+    path: &Path,
+    start_line: u64,
+    start_byte: Option<u64>,
+    max_lines: usize,
+    max_bytes: usize,
+    version: bool,
+) -> Result<Value, TextRangeError> {
+    use sha2::{Digest, Sha256};
+    let mut digest = version.then(Sha256::new);
     if start_line == 0
         || max_lines == 0
         || max_lines > 5000
@@ -47,6 +103,9 @@ pub fn read_text_range(
             break;
         }
         let bytes = &chunk[..count];
+        if let Some(digest) = digest.as_mut() {
+            digest.update(bytes);
+        }
         if offset == 0 {
             if binary_magic(bytes).is_some() || has_high_control_byte_ratio(bytes) {
                 return Err("unsupported_file_content: binary_content".into());
@@ -90,13 +149,11 @@ pub fn read_text_range(
     }
     if start_byte.is_some_and(|start| start > offset) || (start_byte.is_none() && start_line > line)
     {
-        return Err(match start_byte {
-            Some(start) => format!(
-                "text_read_range_beyond_end: startByte {start} exceeds file size {offset} bytes"
-            ),
-            None => format!(
-                "text_read_range_beyond_end: startLine {start_line} exceeds file length {line} lines"
-            ),
+        return Err(TextRangeError::BeyondEnd {
+            start_line,
+            start_byte,
+            file_lines: line,
+            file_bytes: offset,
         });
     }
     // A byte window may end inside a scalar; leave that scalar for nextByte.
@@ -128,6 +185,9 @@ pub fn read_text_range(
         "startByte": start, "endByte": end, "maxLines": max_lines, "maxBytes": max_bytes,
         "truncated": truncated, "byteTruncated": byte_truncated, "binary": false,
         "fileClassification": classification });
+    if let Some(digest) = digest {
+        result["contentRevision"] = json!(format!("sha256:{:x}", digest.finalize()));
+    }
     if truncated {
         result["nextByte"] = json!(end);
         if !byte_truncated {

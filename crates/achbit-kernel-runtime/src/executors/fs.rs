@@ -38,6 +38,7 @@ impl KernelToolExecutor for FsReadExecutor {
                 ));
             }
             let mut output = read_directory_page(&target, start_line, max_lines, max_bytes)?;
+            record_project_path(&mut output, &target, &context)?;
             output["workspaceId"] = serde_json::json!(workspace_id(&context)?);
             output["path"] = serde_json::json!(normalize_relative_path(&path));
             return Ok(ok(invocation.id, output));
@@ -57,18 +58,51 @@ impl KernelToolExecutor for FsReadExecutor {
                 return Ok(ok(invocation.id, image));
             }
         }
-        let mut output = achbit_kernel_tools::text_range::read_text_range(
+        use achbit_kernel_tools::text_range::{read_text_window_receipt, TextRangeError};
+        let mut output = read_text_window_receipt(
             &target,
             u64::from(start_line),
             start_byte,
             max_lines as usize,
             max_bytes as usize,
+            target.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")),
         )
-        .map_err(KernelError::InvalidCommand)?;
+        .map_err(|error| match error {
+            TextRangeError::BeyondEnd { start_line, start_byte, file_lines, file_bytes } => {
+                let mut details = serde_json::json!({"path": path, "lineCount": file_lines, "fileSizeBytes": file_bytes});
+                let position = if let Some(byte) = start_byte {
+                    details["startByte"] = serde_json::json!(byte);
+                    format!("byte {byte}")
+                } else {
+                    details["startLine"] = serde_json::json!(start_line);
+                    format!("line {start_line}")
+                };
+                KernelError::Structured { code: "text_read_range_beyond_end", stage: "read",
+                    message: format!("Requested {position} is beyond the end of {path} ({file_lines} lines, {file_bytes} bytes)."), details }
+            }
+            TextRangeError::Other(message) => KernelError::InvalidCommand(message),
+        })?;
+        record_project_path(&mut output, &target, &context)?;
         output["workspaceId"] = serde_json::json!(workspace_id(&context)?);
         output["path"] = serde_json::json!(normalize_relative_path(&path));
         Ok(ok(invocation.id, output))
     }
+}
+
+/// Record only the admitted project-relative address, never an external target or a Debug output reference.
+fn record_project_path(
+    out: &mut Value,
+    target: &Path,
+    context: &KernelToolExecutionContext,
+) -> KernelResult<()> {
+    if let Ok(path) = target.strip_prefix(workspace_root(context)?) {
+        out["verifiedProjectPath"] = serde_json::json!(if path.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            path.to_string_lossy().replace('\\', "/")
+        });
+    }
+    Ok(())
 }
 
 fn read_image(path: &Path) -> KernelResult<Option<Value>> {
