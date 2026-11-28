@@ -11,9 +11,11 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
   if (typeof directory !== 'string' || !directory) return [];
   return [{ id: 'achbit.product-docs', text: [
     '<docs>',
-    'Achbit documentation for the harness itself, its tools, configuration and extensions. Read the relevant guide on demand.',
+    'Built-in Achbit runtime manual: read the relevant guide for tool use, limits and when changes take effect.',
     `- Product guides: ${JSON.stringify(directory)}`,
-    '- operations.md: tools, permissions, Plans, collaboration and outputs',
+    '- README.md: task index for all installed guides',
+    '- ../distribution.md: installation, updates and user files',
+    '- operations.md: tools, permissions, Plans, collaboration, outputs and update timing',
     ...(expanded ? ['  See session-query.md, document-delivery.md and interactive-previews.md for details.'] : []),
     '- model-services.md: models, context and usage',
     ...(expanded ? ['  Includes profiles, authentication and image input.'] : []),
@@ -23,8 +25,9 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
     '- debug-control.md: isolated Debug control',
     '- plugin-development.md: plugin installation and the CLI guide. Full interfaces: ../plugins/README.md',
     ...(expanded ? ['  Includes CLI tools, hosted services and MCP.', '- ui-plugins.md: display plugin interfaces.'] : []),
-    '- Resolve these paths under Product guides. For Host administration, read the installed operations.md with the built-in file reader to obtain this run’s Shell resources.',
-    '- Before implementing harness changes, read the relevant guides and their related references.',
+    '- ../plugins/achbit-frontend-design/SKILL.md: frontend pages, components and previews',
+    '- Resolve entries relative to Product guides, not the project workspace. Listed paths do not grant file access. For Host administration, read the installed operations.md with the built-in file reader to obtain this run’s Shell resources.',
+    '- For project work, follow the project’s Agent Skill conventions. Use these manuals for supplementary Achbit details.',
     ...(expanded ? ['Use current tool declarations and runtime results to establish available behavior.'] : []),
     '</docs>',
   ].join('\n') }];

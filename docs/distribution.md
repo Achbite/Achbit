@@ -14,7 +14,7 @@ The macOS TUI uses the effective GUI selection under **Appearance → Font detai
 
 Use `/font` to inspect the four bundled fonts and the system default, `/font compact` to change the current window, or `/font follow` to reload the GUI selection. Bundled terminal fonts preserve one cell for Latin characters and two for CJK characters. Custom terminal fonts must be monospaced. First launch may request permission to control Terminal; denial is reported. Launch diagnostics distinguish font preparation, window creation, font application, and the first TUI frame. `achbit-tui --in-place`, pipes, help, and `--smoke` use the current terminal without opening another window. See [Reading and appearance](product/operations.md#reading-and-appearance).
 
-The macOS package contains `Achbit.app` and its separately signed helper, `Contents/Helpers/Achbit Computer Use.app`. Complete application updates replace the main app, helper, and runtime resources together. The helper performs desktop capture and interaction and needs Accessibility and Screen Recording permissions on first use. `computer.control status` reports the actual executing process. `bash build.sh --stage computer-use` updates the helper separately; before the next call, the Host shared by GUI, CLI, and TUI stops the old helper and starts the new one. Obtain new observations after replacement. Tool definitions and built-in guides are provided by the Kernel build.
+The macOS package contains `Achbit.app` and its separately signed helper, `Contents/Helpers/Achbit Computer Use.app`. Complete application updates replace the main app, helper, and runtime resources together. The helper performs desktop capture and interaction and needs Accessibility and Screen Recording permissions on first use. `computer.control status` reports the actual executing process. `bash build.sh --stage computer-use` updates the helper separately; before the next call, the Host shared by GUI, CLI, and TUI stops the old helper and starts the new one. Obtain new observations after replacement. Replacing the helper alone does not update Kernel tool definitions or the packaged runtime manual.
 
 Use the same signing identity for macOS updates to retain the helper's permissions. First installation or a change from an ad-hoc signature may require authorization once. Routine updates should not reset permissions. Permission retention is separate from macOS reminders to continue allowing capture: the system may show another reminder for direct window capture without a signature failure. See [macOS signing](product/operations.md#macos-signing).
 
@@ -70,19 +70,7 @@ A persistent Host started with `achbit-cli start-host` blocks automatic installa
 
 If Windows Setup cannot replace program files, it retains the previous application or its recovery files and writes the original error to `%LOCALAPPDATA%\Achbit\Logs\installer-error.log`. The error dialog shows this path.
 
-| Change | When it takes effect |
-| --- | --- |
-| Saved GUI fonts, sizes, and colors | Immediately in the GUI. Use `/font follow` in an existing macOS TUI window; new windows read the current selection. |
-| Compiled UI plugin entrypoint or manifest at its installed path | The current GUI reloads it after saving. Source-directory changes require reinstalling through the plugin's Update action. TypeScript must be compiled to the declared JavaScript entrypoint. |
-| Selected Skill or CLI plugin content | Prepared again before the next model request. In-flight requests, pending approvals, and executing calls retain their original content and bindings. |
-| CLI plugin registration, Skill mounts, MCP configuration, and tool plugin enablement | Refreshed before the next model request in the current run. Already-issued calls retain their bindings. |
-| Provider profile configuration, permission defaults, and execution environment settings | The next run, subject to the conversation's saved selection and permissions. |
-| Conversation model, reasoning effort and subagent settings | New root conversations copy the last explicitly edited selection. Sending in an older conversation does not change the defaults. Each existing conversation retains its saved configuration; a new run captures that conversation’s values. An active run retains its declaration, delegation and quota snapshot. Saving does not cancel tasks or rewrite other conversations. |
-| Updated GUI resources | Reload with Cmd+Shift+R on macOS or Ctrl+Shift+R elsewhere. |
-| TUI binary, bundled terminal fonts, or native launcher scripts | Update the platform package and reopen the TUI. Reloading the GUI does not replace a running TUI. |
-| Session, Kernel, native programs, or built-in product guides | Install the corresponding build and restart the affected processes. Source edits do not change the running application. |
-
-Skills, CLI plugins, and run settings follow these boundaries across GUI, CLI, and TUI; UI plugins affect the GUI only. Reopen Achbit after a complete program update. See [UI plugins](product/ui-plugins.md) and [Model services](product/model-services.md).
+Reopen Achbit after a complete program update. For individual changes, see [when a setting, plugin, guide or executable takes effect](product/operations.md#updates); not every change needs a restart.
 
 PDF reading uses the bundled web reader and local Rust PDF plugin. The Documents plugin exports PDFs through the bundled Rust Typst renderer with self-contained Typst input. HTML and Markdown exports preserve their formats. Users do not need to install or configure Python.
 
