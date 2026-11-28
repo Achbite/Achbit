@@ -121,7 +121,7 @@ The host positions the view on the rim, handles the mouse, draws the ball and ad
 
 Starting work wakes a sleeping pet. Work and waiting stay active throughout gaps between updates. Mouse gestures briefly take over, then return to the current session state. Typing leaves travel, scratching and catching the ball free to finish. An active composition keeps the typing pose awake. The sleep menu action becomes available again after the run ends.
 
-The source checkout includes an installable Feiwan skin in `examples/plugins/composer-pet`. Install the folder in Settings → Plugins, then select **绯丸 · 插件示例** in Appearance. Its standalone module contains two transparent sprite sheets. To make a new pet, give the manifest its own ID and name, replace the sheets, and map the incoming pose and frame to your artwork in `update(input)`.
+The source checkout includes an installable Feiwan skin in `examples/plugins/composer-pet`. Install the folder in Settings → Plugins, then select **绯丸 · 插件示例** in Appearance. Its standalone module contains two transparent sprite sheets. Feiwan and Jiangyuan artwork may be shared and adapted under CC BY-NC 4.0. See the terms for official in-app use and commercial reuse. [Pet artwork license](composer-pet-art-license.md) To make a new pet, give the manifest its own ID and name, replace the sheets, and map the incoming pose and frame to your artwork in `update(input)`.
 
 ## Preview surfaces
 

@@ -142,4 +142,6 @@ bash ./test.sh required  # 标准检查
 
 ## 许可证
 
-[MIT](LICENSE)。[致谢](ATTRIBUTION.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [引用信息](CITATION.cff)
+软件代码采用 MIT 许可。绯丸和绛渊的桌宠美术采用 CC BY-NC 4.0，另明确允许在官方 Achbit 中正常使用，包括企业内部办公。[软件许可](LICENSE) · [桌宠美术许可](docs/product/composer-pet-art-license.md)
+
+[致谢](ATTRIBUTION.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [引用信息](CITATION.cff)
