@@ -11,7 +11,7 @@ import { productDocumentation } from '../dist/local-agent/productInstructions.js
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { readConversation } from '../dist/local-agent/conversationRead.js';
 import { toolResultContent } from '../dist/local-agent/modelToolResult.js';
-import { createProviderToolAliases } from '../dist/local-agent/providerToolCodec.js';
+import { createProviderToolAliases, decodeProviderToolInput } from '../dist/local-agent/providerToolCodec.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { assertRuntimeContract } from './support/runtimeContract.mjs';
 import { fakeRunPreparation, runtimeSnapshot, createSession, workspaceBinding, emptyKernel, completedExecutionReply,
@@ -139,6 +139,36 @@ for (const mode of ['minimal', 'full']) test(`attachments supplement the default
     /default working directory.*primary|primary.*default working directory/iu);
 });
 
+test('two same-name pastes keep their addresses on addition, replay and compaction of the original input', async () => {
+  const runId = 'run:pastes', sessionId = 'session:pastes', runtime = runtimeSnapshot(runId, { tools, permissions });
+  runtime.coreToolInterface = 'shared'; runtime.toolSelection = { controls: [], plugins: false };
+  runtime.providerToolAliases = createProviderToolAliases(tools.map(t => t.name), [], 'shared');
+  const path = 'user-input.txt';
+  const refs = ['A','B'].map(key => ({ referenceId: `ref:${key}`, workspaceId: `paste:${key}`, logicalPath: path,
+    displayName: path, kind: 'file', mediaType: 'text/plain', byteLength: 10, source: 'pastedText' }));
+  const bindings = refs.map(ref => ({ workspaceId: ref.workspaceId, displayName: path }));
+  const message = (sequence, id, ref) => ({ type: 'message.committed', sessionId, runId, sequence,
+    payload: { role: 'user', messageId: id, content: '', filesystemReferences: [ref] } });
+  const initial = [message(1, 'initial', refs[0]), { type: 'run.started', sessionId, runId, sequence: 2,
+    payload: { inputMessageId: 'initial', workspaceBindings: [workspaceBinding, bindings[0]], runtimeSnapshot: runtime } }];
+  const request = async (events, files) => buildAgentProviderRequest({ events, sessionId, runId, runtime,
+    workspaceBindings: [workspaceBinding, ...files], directoryBindings: [workspaceBinding], providerRequestId: 'req:' + events.length, responseConstraint: 'normal' });
+  const address = (view, label) => {
+    const source = view.request.messages.find(m => m.role === 'user' && m.content.includes(`"referenceId":"ref:${label}"`));
+    assert.ok(source); assert.doesNotMatch(source.content, /paste:[AB]/);
+    const [{ workspace, path: name }] = JSON.parse(source.content.split('User-attached resources.\n').at(-1));
+    assert.equal(name, path); assert.deepEqual(decodeProviderToolInput(view.toolCodec, 'fs.read', { path: name, workspace }), { path, workspaceId: `paste:${label}` });
+    return workspace;
+  };
+  const first = await request(initial, bindings.slice(0, 1)); assert.equal(address(first, 'A'), 'workspace2');
+  const events = [...initial, { type: 'context.composed', sessionId, runId, sequence: 3, payload: first.receipt }, message(4, 'addition', refs[1])];
+  const second = await request(events, bindings); assert.equal(address(second, 'B'), 'workspace3');
+  assert.equal(address(second, 'A'), 'workspace2');
+  const compact = await request([...events, { type: 'context.composed', sessionId, runId, sequence: 5, payload: second.receipt },
+    { type: 'context.compacted', sessionId, runId, sequence: 6, payload: { compactionId: 'compact', coveredThroughSequence: 4, summary: 'Older material summarized.' } }], bindings);
+  assert.equal(address(compact, 'A'), 'workspace2');
+});
+
 for (const mode of ['coding', 'full']) test(`file path guidance and original NotFound reach the model in ${mode} context`, async t => {
   const path = 'assets/missing.tres', error = { code: 'fs_read_metadata_failed', message: 'Cannot inspect assets/missing.tres' };
   const output = { stage: 'metadata', details: { path, ioKind: 'NotFound', osCode: 2 } };
@@ -162,7 +192,10 @@ for (const mode of ['coding', 'full']) test(`file path guidance and original Not
   const replies = requests[1].messages.filter(message => message.role === 'tool');
   assert.deepEqual(replies.map(message => message.providerCallId), ['read-missing', 'read-preset']);
   assert.equal(replies[1].content, content);
-  assert.deepEqual(JSON.parse(replies[0].content), { error, result: output });
+  const miss = JSON.parse(replies[0].content);
+  const { workspace, recovery, ...facts } = miss.result;
+  assert.deepEqual({ error: miss.error, result: facts }, { error, result: output });
+  assert.equal(workspace, 'primary'); assert.match(recovery, /source reference or listing/);
   const instructions = requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
   const directRead = instructions.indexOf('Read paths observed');
   assert.ok(directRead >= 0 && instructions.indexOf('For unknown paths') > directRead);

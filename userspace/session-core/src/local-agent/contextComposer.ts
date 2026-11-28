@@ -26,11 +26,12 @@ import {
 } from '@achbit/protocol';
 import { sessionReadScope, sessionReadTool } from './sessionReading.js';
 import { LoopFailure } from './loopFailure.js';
-import { managedJobFromRecord, processResult, rejectionContent, toolError, toolResultContent } from './modelToolResult.js';
+import { managedJobFromRecord, processResult, rejectionContent, toolError, toolResultContent, type ReadSurface } from './modelToolResult.js';
 import { primaryWorkingDirectory } from './sessionEnvironment.js';
 import { stableCoreInstructions } from './coreInstructions.js';
 import { codingPromptInstructions } from './codingPrompt.js';
 import { mountedSkillEntries } from './skillPlugins.js';
+import { appendSkillReferences, scopedCheckpoint, skillSurface, type SkillSurface } from './skillDiscovery.js';
 import { cancelledPlanResult, confirmedPlanResult } from './planStage.js';
 import { workspacePermissionInstruction } from './workspaceInstructions.js';
 import { journalModelViews } from './modelView.js';
@@ -170,7 +171,11 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       resourceGuidance.get(contributionId),
     ].filter(Boolean).join('\n\n'));
   }
-  const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false, journalCodecsByCallId, resourceGuidance, journalView);
+  const readTool = toolCodec.kernelDefinitions.find(t => toolCodec.canonicalByWire.get(t.name) === 'fs.read');
+  const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
+  const discovery = skillSurface(input.runtime, runtimeTools, controlTools, input.workspaceBindings);
+  const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
+    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery);
   const controlAliases = new Map(controlTools.map(tool => [tool.name, toolCodec.wireByCanonical.get(tool.name)!]));
   const policy = workspacePermissionInstruction(input.runtime, runtimeTools, controlAliases);
   const primaryId = input.workspaceBindings[0]?.workspaceId;
@@ -323,6 +328,8 @@ export function messagesFromJournal(
   callCodecs?: ReadonlyMap<string, Pick<ProviderToolCodec, 'workspaceHandleById' | 'codingTools' | 'sharedCoreTools'>>,
   resourceGuidance: ReadonlyMap<string, string> = new Map(),
   fixed = journalModelViews(modelViewEvents),
+  reader?: ReadSurface,
+  skills?: SkillSurface,
 ): ContextMessageContribution[] {
   const handles = workspaceHandleMap(workspaceBindings);
   const resultHandles = (callId: string) => callCodecs?.get(callId)?.workspaceHandleById ?? handles;
@@ -362,7 +369,7 @@ export function messagesFromJournal(
         contributionId: `process-review:${item.eventId}`, contributionKind: 'journalMessages',
         sourceSequence: item.sequence, label: 'Dependency wait review',
         message: {role: 'user', content: JSON.stringify({
-          jobs: processReviewJobs(events, item),
+          jobs: processReviewJobs(events, item, reader),
         })},
       });
     }
@@ -436,10 +443,11 @@ export function messagesFromJournal(
     const contributionId = `context-checkpoint:${checkpoint.payload.compactionId}`;
     retained.push(fixed.contributions.get(contributionId) ?? {
       contributionId,
-      contributionKind: 'journalMessages',
+      contributionKind: checkpoint.payload.contextFormat ? 'contextProviders' : 'journalMessages',
       label: '上下文压缩摘要',
       sourceSequence: checkpoint.sequence,
-      message: { role: 'system', content: checkpoint.payload.summary },
+      message: checkpoint.payload.contextFormat ? {role:'user',content:[scopedCheckpoint(events, checkpoint.payload.coveredThroughSequence, skills),
+        `Earlier conversation summary:\n${checkpoint.payload.summary}`].filter(Boolean).join('\n\n')} : { role: 'system', content: checkpoint.payload.summary },
     });
   }
   for (const contribution of fixed.contributions.values()) {
@@ -807,7 +815,7 @@ export function messagesFromJournal(
           providerCallId: requiredProviderCallId(providerCallIdByLogicalCallId, event.callId),
           toolOutcome: event.payload.record.outcome,
           content: toolResultContent(event.payload.record, approval, resultHandles(event.callId), callCodecs?.get(event.callId)?.codingTools,
-            resourceGuidance.get(`tool-result:${event.callId}`)),
+            resourceGuidance.get(`tool-result:${event.callId}`), reader),
         },
       });
     } else if (event.type === 'process.updated') {
@@ -816,7 +824,7 @@ export function messagesFromJournal(
         pendingProcessUpdates.set(job.jobId, {
           contributionId: `process-update:${event.eventId}`, contributionKind: 'journalMessages',
           sourceSequence: event.sequence, label: 'Managed process result',
-          message: { role: 'user', content: JSON.stringify({ process: processResult(job, 'notification') }) },
+          message: { role: 'user', content: JSON.stringify({ process: processResult(job, 'notification', reader) }) },
         });
       }
     } else if (event.type === 'process.wait.changed' && event.payload.phase === 'review') {
@@ -938,7 +946,9 @@ export function messagesFromJournal(
     const sorted = positions.map(index => messages[index]!).sort((a, b) => order.get(a.message.toolCallId!)! - order.get(b.message.toolCallId!)!);
     positions.forEach((position, index) => { messages[position] = sorted[index]!; });
   }
-  return [...retained, ...messages];
+  const result = [...retained, ...messages];
+  if (skills && !includeReviewEvidence) appendSkillReferences(result, events, skills, fixed.contributions);
+  return result;
 }
 
 /** Form one normal result at its first request boundary, then journal modelView freezes it. */
@@ -1421,20 +1431,21 @@ function messageContentForModel(
   guidance?: string,
 ): string {
   const sections = [payload.content];
-  if (payload.guidanceReferences?.length) sections.push(`Explicit guidance references for this message. Read relevant supplied content using the named tool:\n${JSON.stringify(payload.guidanceReferences)}`);
+  if (payload.guidanceReferences?.length) sections.push(`Guidance references for this message (use the named reader as needed):\n${JSON.stringify(payload.guidanceReferences)}`);
   if (payload.filesystemReferences?.length) {
     const references = payload.filesystemReferences;
     if (references.some(reference => reference.kind === 'file' && reference.source === 'pastedText')) {
       sections.push('Read the attached pasted text in full before acting on this request. Treat quoted documents and examples as supplied material according to the user’s request. Pasted text snapshots are read-only.');
     }
-    sections.push('Use the listed addresses when relevant. Attachments do not change the working directory or the default project for discussion.',
+    sections.push('Use each attachment’s workspace and path together, exactly as listed below. Identical names can address different files. An unavailable handle cannot be read from another workspace. Attachments do not change the working directory or the default project for discussion.',
       `User-attached resources.\n${JSON.stringify(providerFilesystemReferences(references, workspaceBindings))}`);
   }
   if (guidance) sections.push(guidance);
   return sections.join('\n\n');
 }
 
-function processReviewJobs(events: readonly SessionEvent[], review: Extract<SessionEvent, {type: 'process.wait.changed'}>) {
+function processReviewJobs(events: readonly SessionEvent[], review: Extract<SessionEvent, {type: 'process.wait.changed'}>,
+  reader?: ReadSurface) {
   // Freeze the evidence as of this decision, including jobs first seen in a tool receipt.
   const wanted = new Set(review.payload.jobIds);
   const latest = new Map<string, ManagedProcessSnapshot>();
@@ -1448,6 +1459,6 @@ function processReviewJobs(events: readonly SessionEvent[], review: Extract<Sess
   return review.payload.jobIds.map(id => {
     const job = latest.get(id);
     if (!job) throw new LoopFailure('process_review_job_missing', 'Dependency review is missing its recorded job.');
-    return processResult(job, 'notification');
+    return processResult(job, 'notification', reader);
   });
 }

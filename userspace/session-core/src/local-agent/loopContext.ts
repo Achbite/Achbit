@@ -118,6 +118,7 @@ export async function performContextCompaction(
         trigger: requestEvent.payload.trigger,
         coveredThroughSequence: cutoff,
         summary: compacted.summary,
+        ...(runtime.skillReferences !== undefined ? {contextFormat:'referencesThenSummary' as const} : {}),
       },
     });
     await commit(facts);
