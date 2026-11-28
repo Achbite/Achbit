@@ -71,7 +71,7 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   }
   await until(`document.querySelector('${menu}')`);
   const options = await evaluate(`[...document.querySelectorAll('${menu} [role="menuitemradio"]')].map(row=>row.textContent)`);
-  assert.deepEqual(options, ['绯丸','绯丸 · 只换胡须','绯丸 · 胡须和短手','绛渊','绛渊 · 只换胡须','绛渊 · 胡须和短手','阿黄','四喜','花卷']);
+  assert.deepEqual(options, ['绯丸','绛渊','阿黄','四喜','花卷']);
   assert.equal(await evaluate(`document.querySelector('${menu} [aria-checked="true"]').textContent`), '绯丸');
   assert.ok(await evaluate(`document.querySelector('${menu}').textContent.includes('关闭桌宠')`));
   // Right-click the uncovered part of the same pet while the menu owns focus.
@@ -160,8 +160,24 @@ async function checkWorkLifecycle({ evaluate, cmd, until, click, key, record }) 
   const sleepButton = await menu();
   assert.equal(await evaluate(`document.querySelector('${sleepButton}').disabled`), true);
   await key('Escape');
+  const sprite = "document.querySelector('.composer-pet__sprite').style";
+  const position = () => evaluate(sprite + '.backgroundPositionX');
   await click(input); await cmd('Input.insertText', { text: 'a' });
-  await expectPose('alert'); await expectPose('working');
+  await expectPose('alert');
+  assert.equal(await evaluate(sprite + '.backgroundSize'), '300% 100%');
+  const firstHand = await position();
+  assert.ok(['0%', '50%'].includes(firstHand));
+  await until(sprite + ".backgroundPositionX === '100%'");
+  await cmd('Input.insertText', { text: 'b' });
+  assert.equal(await position(), firstHand === '0%' ? '50%' : '0%', 'next input strikes with the opposite arm');
+  await expectPose('working');
+  assert.equal(await evaluate(sprite + '.backgroundSize'), '200% 500%');
+  const face = await evaluate(`(() => { const r = document.querySelector('${actor}').getBoundingClientRect(); return { x:r.x + r.width / 2, y:r.y + r.height / 2 }; })()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...face });
+  await expectPose('scratch');
+  assert.equal(await evaluate(sprite + '.backgroundSize'), '300% 400%');
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...face });
+  await expectPose('working');
   await click(actor); await expectPose('happy');
   await runMode('waiting'); await expectPose('waiting');
   await runMode('releasing'); await expectPose('working');

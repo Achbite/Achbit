@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { loadGuiModules } from './gui-projection-contract.mjs';
 
 test('several pet skins can be enabled and selected by manifest ID without relaxing unrelated view conflicts', async t => {
@@ -66,4 +67,28 @@ test('the active conversation determines the sustained pose and older skins get 
   for (const pose of ['rest', 'alert', 'look', 'sleep', 'happy', 'travel', 'play', 'scratch']) {
     assert.deepEqual(skinPose(pose), { pose });
   }
+});
+
+test('the selected octopuses keep stored skin choices and separate input, work, waiting and scratching artwork', async t => {
+  const [{ BUILTIN_PETS, canonicalPetSelection }, { atlasCell }] = await loadGuiModules(t, [
+    '/src/ui-plugins/composer-pet/catalog.ts', '/src/ui-plugins/composer-pet/motion.ts',
+  ]);
+  assert.deepEqual(BUILTIN_PETS, ['feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan']);
+  for (const id of ['feiwan', 'jiangyuan']) {
+    for (const suffix of ['', '-beard', '-beard-hands']) assert.equal(canonicalPetSelection(id + suffix), id);
+    for (const frame of [0, 1, 2]) {
+      assert.deepEqual(atlasCell(id, 'alert', frame), { sheet: 'typing', row: 0, col: frame, cols: 3, rows: 1 });
+      assert.deepEqual(atlasCell(id, 'scratch', frame), { sheet: 'play', row: 1, col: frame, cols: 3, rows: 4 });
+    }
+    for (const frame of [0, 1]) {
+      assert.deepEqual(atlasCell(id, 'alert', frame, 'working'), { sheet: 'base', row: 1, col: frame, cols: 2, rows: 5 });
+      assert.deepEqual(atlasCell(id, 'look', frame + 1, 'waiting'), { sheet: 'base', row: 4, col: frame, cols: 2, rows: 5 });
+    }
+    for (const [suffix, width, height] of [['',48,100], ['-typing',72,20], ['-play',72,80]]) {
+      const png = await readFile(new URL('../src/ui-plugins/composer-pet/sprites/' + id + suffix + '.png', import.meta.url));
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width,height]);
+    }
+  }
+  for (const choice of ['off', 'ahuang', 'plugin:feiwan-beard', 'new-pet']) assert.equal(canonicalPetSelection(choice), choice);
+  assert.equal(atlasCell('ahuang', 'alert', 1).sheet, 'base');
 });
