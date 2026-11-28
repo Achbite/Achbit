@@ -8,6 +8,10 @@
 | --- | --- | --- |
 | 绯丸 / Feiwan | `feiwan.png` | `feiwan-play.png` |
 | 绛渊 / Jiangyuan | `jiangyuan.png` | `jiangyuan-play.png` |
+| 绯丸 · 方正 / Feiwan · Square | `feiwan-square.png` | `feiwan-square-play.png` |
+| 绯丸 · 圆润 / Feiwan · Rounded | `feiwan-round.png` | `feiwan-round-play.png` |
+| 绛渊 · 方正 / Jiangyuan · Square | `jiangyuan-square.png` | `jiangyuan-square-play.png` |
+| 绛渊 · 圆润 / Jiangyuan · Rounded | `jiangyuan-round.png` | `jiangyuan-round-play.png` |
 | 阿黄 / Ahuang | `ahuang.png` | `ahuang-play.png` |
 | 四喜 / Sixi | `sixi.png` | `sixi-play.png` |
 | 花卷 / Huajuan | `huajuan.png` | `huajuan-play.png` |

@@ -17,9 +17,14 @@ interface Motion {
 }
 
 // Distances in the sprite are native pixels. Travel speed is in CSS pixels per second.
+const feiwan: Motion = { octopus: true, beat: 300, step: 185, speed: 192, look: 1430, scratch: 235, flight: 630, play: 1830, catchAt: [2.5,6.5], holdAt: [4.5,8.5] };
+const jiangyuan: Motion = { octopus: true, beat: 610, step: 265, speed: 138, look: 1880, scratch: 345, flight: 810, play: 2190, catchAt: [2.5,9.5], holdAt: [3.5,11.5] };
+// Ball anchors below use the original 24 by 20 coordinate space for all skins.
+const feiwanShortArms: Motion = { ...feiwan, catchAt: [2.4,7.2], holdAt: [3.2,8.8] };
+const jiangyuanShortArms: Motion = { ...jiangyuan, catchAt: [2.4,7.2], holdAt: [3.2,8.8] };
 export const motions: Record<BuiltinPet | 'custom', Motion> = {
-  feiwan:   { octopus: true,  beat: 300, step: 185, speed: 192, look: 1430, scratch: 235, flight: 630, play: 1830, catchAt: [2.5,6.5], holdAt: [4.5,8.5] },
-  jiangyuan:{ octopus: true,  beat: 610, step: 265, speed: 138, look: 1880, scratch: 345, flight: 810, play: 2190, catchAt: [2.5,9.5], holdAt: [3.5,11.5] },
+  feiwan, 'feiwan-square': feiwanShortArms, 'feiwan-round': feiwanShortArms,
+  jiangyuan, 'jiangyuan-square': jiangyuanShortArms, 'jiangyuan-round': jiangyuanShortArms,
   ahuang:   { octopus: false, beat: 350, step: 122, speed: 244, look: 1440, scratch: 245, flight: 570, play: 1940, catchAt: [3.7,5.4], holdAt: [3.3,5.1] },
   sixi:     { octopus: false, beat: 350, step: 196, speed: 165, look: 1580, scratch: 215, flight: 690, play: 1850, catchAt: [3.2,13.5], holdAt: [6.5,13.5] },
   huajuan:  { octopus: false, beat: 350, step: 165, speed: 201, look: 1520, scratch: 270, flight: 650, play: 1990, catchAt: [3,13.5], holdAt: [6.4,13.5] },
@@ -80,7 +85,8 @@ const arc = (t: number, height: number) => 4 * t * (1 - t) * height;
 // Coordinates are the center of the ball, measured from the left edge and upwards from the rim.
 export function ballPosition(id: PetMotionId, age: number, reduced: boolean, x: number, width: number, facing: number) {
   const m = motions[id];
-  const toRim = ([cx, cy]: Point) => ({ x: x + (12 - cx) * 2 * facing, y: (16 - cy) * 2 });
+  const unit = m.octopus ? 2.5 : 2;
+  const toRim = ([cx, cy]: Point) => ({ x: x + (12 - cx) * unit * facing, y: (16 - cy) * unit });
   const first = toRim(m.catchAt), last = toRim(m.holdAt);
   if (reduced) return last;
   if (age < m.flight) {
@@ -94,6 +100,6 @@ export function ballPosition(id: PetMotionId, age: number, reduced: boolean, x: 
     const end = clamp(first.x + facing * Math.min(62, width * .18), 6, width - 6);
     return { x: mix(first.x, end, t), y: mix(first.y, 5, t) + arc(t, 24) + arc(clamp((contact - 760) / 300, 0, 1), 6) };
   }
-  const t = clamp((contact - 60) / (id === 'jiangyuan' ? 460 : 300), 0, 1);
+  const t = clamp((contact - 60) / (id.startsWith('jiangyuan') ? 460 : 300), 0, 1);
   return { x: mix(first.x, last.x, t), y: mix(first.y, last.y, t) + (id === 'feiwan' ? arc(t, 2) : 0) };
 }

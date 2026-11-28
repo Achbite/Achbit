@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 
 export async function checkComposerPet({ navigate, evaluate, cmd, until, click, key, record }) {
-  await navigate('composer', { pet: '1' });
-  await evaluate(`(() => { const mode = document.querySelector('select[aria-label="检查模式"]'); mode.value = 'message'; mode.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  async function openComposer() {
+    await navigate('composer', { pet: '1' });
+    await evaluate(`(() => { const mode = document.querySelector('select[aria-label="检查模式"]'); mode.value = 'message'; mode.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  }
+  await openComposer();
   const input = '.local-agent__composer > textarea';
   const actor = '.composer-pet__actor';
   const menu = '[role="menu"].composer-pet-menu';
@@ -68,7 +71,7 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   }
   await until(`document.querySelector('${menu}')`);
   const options = await evaluate(`[...document.querySelectorAll('${menu} [role="menuitemradio"]')].map(row=>row.textContent)`);
-  assert.deepEqual(options, ['绯丸','绛渊','阿黄','四喜','花卷']);
+  assert.deepEqual(options, ['绯丸','绯丸 · 方正','绯丸 · 圆润','绛渊','绛渊 · 方正','绛渊 · 圆润','阿黄','四喜','花卷']);
   assert.equal(await evaluate(`document.querySelector('${menu} [aria-checked="true"]').textContent`), '绯丸');
   assert.ok(await evaluate(`document.querySelector('${menu}').textContent.includes('关闭桌宠')`));
   // Right-click the uncovered part of the same pet while the menu owns focus.
@@ -118,7 +121,7 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   await assertParked(arrived);
 
   await record('composer-pet-above-composer-and-menu', { options, draft, selected, start, first, arrived, edge, callY }, true);
-  await navigate('composer', { pet: '1' });
+  await openComposer();
   await until(`document.querySelector('.composer-pet[data-positioned]')`);
   await assertParked(arrived);
   await record('composer-pet-position-after-reload', { arrived, restored: await center() }, true);

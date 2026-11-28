@@ -1760,7 +1760,11 @@
       "options": {
         "off": "关闭",
         "feiwan": "绯丸",
+        "feiwan-square": "绯丸 · 方正",
+        "feiwan-round": "绯丸 · 圆润",
         "jiangyuan": "绛渊",
+        "jiangyuan-square": "绛渊 · 方正",
+        "jiangyuan-round": "绛渊 · 圆润",
         "ahuang": "阿黄",
         "sixi": "四喜",
         "huajuan": "花卷"

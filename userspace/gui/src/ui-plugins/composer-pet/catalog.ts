@@ -1,7 +1,7 @@
 import type { UiPluginEntry } from '../runtime';
 
 export const PET_SETTING = 'gui.composerPet';
-export const BUILTIN_PETS = ['feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan'] as const;
+export const BUILTIN_PETS = ['feiwan', 'feiwan-square', 'feiwan-round', 'jiangyuan', 'jiangyuan-square', 'jiangyuan-round', 'ahuang', 'sixi', 'huajuan'] as const;
 export type BuiltinPet = typeof BUILTIN_PETS[number];
 
 export function isBuiltinPet(value: unknown): value is BuiltinPet {

@@ -1,5 +1,8 @@
 /* Reserve space above the editor so the call area cannot cover text or the change dock. */
 .composer-pet {
+  --pet-width: 48px;
+  --pet-height: 40px;
+  --pet-overhang: 6px;
   position: relative;
   z-index: 4;
   pointer-events: none;
@@ -7,6 +10,7 @@
   flex: 0 0 16px;
   margin-inline: auto;
 }
+.composer-pet[data-octopus] { --pet-width: 60px; --pet-height: 50px; --pet-overhang: 8px; }
 .composer-pet__call-area {
   position: absolute;
   inset: 0 30px 4px;
@@ -34,8 +38,8 @@
   position: absolute;
   left: calc(100% - 42px);
   bottom: 0;
-  width: 48px;
-  height: 34px;
+  width: var(--pet-width);
+  height: calc(var(--pet-height) - var(--pet-overhang));
   transform: translateX(-50%);
   cursor: pointer;
   pointer-events: auto;
@@ -51,8 +55,8 @@
 .composer-pet-menu button { justify-content: flex-start; }
 .composer-pet-menu button > svg { margin-inline-start: auto; }
 .composer-pet-menu__error { padding: 6px 9px; color: var(--ac-danger); overflow-wrap: anywhere; }
-/* The artwork overhangs the rim by 6px. Its mouse target ends at the rim. */
-.composer-pet__view { width: 100%; height: 40px; overflow: hidden; contain: strict; }
+/* The artwork overhangs the rim. Its mouse target ends at the rim. */
+.composer-pet__view { width: 100%; height: var(--pet-height); overflow: hidden; contain: strict; }
 .composer-pet__view > .ui-plugin-view, .composer-pet__sprite { display: block; width: 100%; height: 100%; }
 .composer-pet__sprite { background-repeat: no-repeat; image-rendering: pixelated; }
 .composer-pet__ball {
