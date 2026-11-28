@@ -142,6 +142,6 @@ Project files and conversation records are stored locally. Prompts, selected con
 
 ## License
 
-The software is available under MIT. The Feiwan and Jiangyuan pet artwork is available under CC BY-NC 4.0, with an additional permission for use in the official application, including at work. [Software license](LICENSE) · [Pet artwork license](docs/product/composer-pet-art-license.md)
+The software is available under MIT. The sprite sheets and animation frames of the five built-in pets are available under CC BY-NC 4.0, with an additional permission for use in the official application, including at work. [Software license](LICENSE) · [Pet artwork license](docs/product/composer-pet-art-license.md)
 
 [Attributions](ATTRIBUTION.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Citation](CITATION.cff)
