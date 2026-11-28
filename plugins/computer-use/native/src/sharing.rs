@@ -30,7 +30,7 @@ pub fn request(mut input: Value, binding: &Value) -> Result<Value, String> {
 /// Immutable presentation cache only; never dispatches to the AppKit queue.
 pub fn preview(binding: &Value, input: &Value) -> Result<Value, String> {
     let encoded =
-        CString::new(json!({"binding":binding,"afterSequence":input["afterSequence"]}).to_string())
+        CString::new(json!({"binding":binding,"afterSequence":input["afterSequence"],"afterSequences":input["afterSequences"]}).to_string())
             .map_err(|error| error.to_string())?;
     decode(unsafe { ac_sharing_preview(encoded.as_ptr()) })
 }

@@ -143,16 +143,36 @@ impl DesktopHost {
         run: &str,
         after_sequence: Option<u64>,
     ) -> Result<Value, NativeError> {
+        self.read_preview(
+            session,
+            run,
+            json!({"action":"computer:preview", "afterSequence":after_sequence}),
+        )
+    }
+
+    pub(crate) fn preview_windows(
+        &self,
+        session: &str,
+        run: &str,
+        cursors: &std::collections::BTreeMap<u64, u64>,
+    ) -> Result<Value, NativeError> {
+        self.read_preview(
+            session,
+            run,
+            json!({"action":"computer:preview", "afterSequences":cursors}),
+        )
+    }
+
+    fn read_preview(&self, session: &str, run: &str, input: Value) -> Result<Value, NativeError> {
         if !self.owns_run(session, run)? {
-            return Ok(json!({"state":"inactive"}));
+            return Ok(if input["afterSequences"].is_object() {
+                json!({"windows":[]})
+            } else {
+                json!({"state":"inactive"})
+            });
         }
         let executor = self.executor.as_ref().map_err(Clone::clone)?;
-        match executor.try_call_existing(
-            &self.binding(session, run),
-            &json!({
-                "action":"computer:preview", "afterSequence":after_sequence,
-            }),
-        )? {
+        match executor.try_call_existing(&self.binding(session, run), &input)? {
             Some(response) => decode(response),
             None => Ok(json!({"pending":true})),
         }
