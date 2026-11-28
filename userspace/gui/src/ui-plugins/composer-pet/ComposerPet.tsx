@@ -43,6 +43,7 @@ function Perch({ editor, language, id, name, path }: PerchProps & { id?: Builtin
     setMenu(current => ({ x, y, origin: current ? current.origin : origin }));
   };
   return <div className="composer-pet" ref={rail} data-pose={state.pose}>
+    <span className="composer-pet__call-area" aria-hidden="true" />
     <div ref={actor} className="composer-pet__actor" role="button" tabIndex={0}
       aria-label={name + ' · ' + t(language, 'pet.pose.' + state.pose)} aria-haspopup="menu" aria-expanded={!!menu}
       aria-controls={menu ? menuId : undefined}

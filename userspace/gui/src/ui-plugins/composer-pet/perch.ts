@@ -1,4 +1,3 @@
-import { isComposerInputTarget } from '../../components/local-agent/conversationComposerBoundary';
 import type { ComposerPetInput, ComposerPetPose } from '../types';
 import { ballPosition, clamp, motions, poseFrame, type PetMotionId } from './motion';
 
@@ -6,6 +5,7 @@ export type PetState = Pick<ComposerPetInput, 'pose' | 'frame' | 'facing' | 'red
 export const initialPetState: PetState = { pose: 'rest', frame: 0, facing: 'left', reducedMotion: false };
 
 export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotionId, show: (state: PetState) => void) {
+  const callArea = rail.querySelector<HTMLElement>('.composer-pet__call-area')!;
   const actor = rail.querySelector<HTMLElement>('.composer-pet__actor')!;
   const ball = rail.querySelector<HTMLElement>('.composer-pet__ball')!;
   const controller = new AbortController();
@@ -13,15 +13,15 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   const motion = motions[id];
   const now = () => performance.now();
-  let width = rail.clientWidth, position = .96, from = position, target = position, facing = -1;
+  let width = 0, trackLeft = 0, trackWidth = 1;
+  let position = .96, from = position, target = position, facing = -1;
   let pose: ComposerPetPose = 'rest', entered = now(), activity = entered, scratchEnds = 0;
   let pinnedSleep = false, visible = true, disposed = false;
   let clock: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined;
-  let selectionFrame = 0;
+  let callPress: PointerEvent | undefined;
   let press: { id: number; x: number; y: number } | null = null, consumed = false;
   let previous: PetState | undefined;
-  const span = () => Math.max(1, width - 60);
-  const xAt = (fraction: number) => Math.round((30 + fraction * span()) / 2) * 2;
+  const xAt = (fraction: number) => Math.round((trackLeft + fraction * trackWidth) / 2) * 2;
   const setPose = (next: ComposerPetPose, at: number) => { pose = next; entered = at; };
 
   function draw() {
@@ -30,7 +30,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     const at = now(), reduced = media.matches;
     const age = at - entered;
     if (pose === 'travel') {
-      const distance = Math.abs(target - from) * span();
+      const distance = Math.abs(target - from) * trackWidth;
       const progress = reduced || distance === 0 ? 1 : Math.min(1, age * motion.speed / 1000 / distance);
       position = from + (target - from) * progress;
       if (progress === 1 && (!reduced || age >= 450)) setPose('rest', at);
@@ -43,7 +43,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     const frame = poseFrame(id, pose, ms, reduced);
     const lift = !reduced && pose === 'travel' && frame === 1 ? (id === 'huajuan' ? 4 : id === 'ahuang' ? 2 : 0) : 0;
     actor.style.left = x + 'px';
-    actor.style.bottom = (lift - 6) + 'px';
+    actor.style.bottom = lift + 'px';
     ball.hidden = pose !== 'play';
     if (!ball.hidden) {
       const point = ballPosition(id, ms, reduced, x, width, facing);
@@ -115,7 +115,8 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     const conversation = editor.closest('.local-agent') ?? editor.parentElement;
     if (!(event.target instanceof Node) || !conversation?.contains(event.target)) return;
     const rect = rail.getBoundingClientRect();
-    if (!rect.width || Math.abs(event.clientY - rect.top) > 45) return;
+    const above = rect.bottom - event.clientY;
+    if (!rect.width || above < 0 || above > 45) return;
     const delta = (event.clientX - rect.left) * width / rect.width - xAt(position);
     if (Math.abs(delta) < 4 || Math.abs(delta) > Math.min(135, width * .43)) return;
     const direction = delta < 0 ? -1 : 1;
@@ -127,36 +128,30 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     if (!rect.width) return;
     const x = (clientX - rect.left) * width / rect.width;
     from = position;
-    target = clamp((x - 30) / span(), 0, 1);
+    target = clamp((x - trackLeft) / trackWidth, 0, 1);
     if (Math.abs(xAt(target) - xAt(from)) <= 2) { act('happy'); return; }
     facing = target > from ? 1 : -1;
     act('travel');
   }
-  const onRim = (clientY: number) => {
-    const rect = editor.getBoundingClientRect();
-    const y = (clientY - rect.top) * editor.offsetHeight / rect.height;
-    return y >= 0 && y <= 5;
-  };
-  const isWritingSurface = (target: EventTarget | null) => isComposerInputTarget(target, editor.querySelector(':scope > textarea'));
-  // A press on the rim keeps any draft selection. Inside the editor, wait for the native click to finish.
-  editor.addEventListener('pointerdown', event => {
-    cancelAnimationFrame(selectionFrame);
-    if (event.button !== 0 || !event.isPrimary || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey
-      || !isWritingSurface(event.target) || !onRim(event.clientY)) return;
-    event.preventDefault();
-    callOver(event.clientX);
+  const plainMouse = (event: PointerEvent) => event.pointerType === 'mouse' && event.isPrimary && event.button === 0
+    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  const withinClick = (event: PointerEvent) => callPress?.pointerId === event.pointerId
+    && Math.hypot(event.clientX - callPress.clientX, event.clientY - callPress.clientY) <= 5;
+  callArea.addEventListener('pointerdown', event => {
+    callPress = plainMouse(event) ? event : undefined;
+    if (callPress) event.preventDefault(); // Keep the current draft focus and selection.
   }, { signal });
-  editor.addEventListener('click', event => {
-    if (event.button !== 0 || event.detail !== 1 || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey
-      || !isWritingSurface(event.target) || onRim(event.clientY)) return;
-    const field = event.target;
-    if (!(field instanceof HTMLTextAreaElement)) { callOver(event.clientX); return; }
-    // WebKit can collapse the previous selection after click dispatch. A drag keeps its selection.
-    const x = event.clientX;
-    cancelAnimationFrame(selectionFrame);
-    selectionFrame = requestAnimationFrame(() => {
-      if (field.selectionStart === field.selectionEnd) callOver(x);
-    });
+  callArea.addEventListener('pointermove', event => {
+    if (event.pointerType !== 'mouse') return;
+    callArea.style.setProperty('--call-x', Math.round(event.offsetX / 2) * 2 + 'px');
+    if (callPress && !withinClick(event)) callPress = undefined;
+  }, { signal, passive: true });
+  const cancelCall = () => { callPress = undefined; };
+  callArea.addEventListener('pointerleave', cancelCall, { signal });
+  callArea.addEventListener('pointercancel', cancelCall, { signal });
+  callArea.addEventListener('pointerup', event => {
+    if (plainMouse(event) && withinClick(event)) callOver(event.clientX);
+    cancelCall();
   }, { signal });
   editor.addEventListener('input', event => {
     if (event.target instanceof HTMLTextAreaElement) act('alert', false);
@@ -168,16 +163,22 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   window.addEventListener('blur', () => clearPress(true), { signal });
   document.addEventListener('visibilitychange', syncVisibility, { signal });
   media.addEventListener('change', draw, { signal });
-  const resize = new ResizeObserver(() => { width = rail.clientWidth; draw(); });
+  function measure() {
+    width = rail.clientWidth;
+    trackLeft = callArea.offsetLeft;
+    trackWidth = Math.max(1, callArea.clientWidth);
+    draw();
+  }
+  const resize = new ResizeObserver(measure);
   resize.observe(rail);
   const intersection = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; syncVisibility(); });
   intersection.observe(actor);
-  draw();
+  measure();
   return {
     setSleeping(sleeping: boolean) { clearPress(true); act(sleeping ? 'sleep' : 'happy'); },
     dispose() {
       disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
-      cancelAnimationFrame(selectionFrame); resize.disconnect(); intersection.disconnect();
+      resize.disconnect(); intersection.disconnect();
     },
   };
 }

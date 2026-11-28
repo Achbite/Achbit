@@ -1,19 +1,41 @@
-/* A zero-height sibling sits below the change dock and composer popovers. Only the pet receives hits above the edge. */
+/* Reserve space above the editor so the call area cannot cover text or the change dock. */
 .composer-pet {
   position: relative;
   z-index: 4;
   pointer-events: none;
-  width: min(760px, 100%);
-  height: 0;
-  flex: 0 0 0;
+  width: 100%;
+  flex: 0 0 16px;
   margin-inline: auto;
+}
+.composer-pet__call-area {
+  position: absolute;
+  inset: 0 30px 4px;
+  overflow: hidden;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .composer-pet__call-area:hover::after {
+    content: '';
+    position: absolute;
+    left: var(--call-x, -8px);
+    bottom: 1px;
+    width: 6px;
+    height: 4px;
+    transform: translateX(-50%);
+    background: var(--ac-muted);
+    clip-path: polygon(0 0, 100% 0, 100% 50%, 67% 50%, 67% 100%, 33% 100%, 33% 50%, 0 50%);
+    pointer-events: none;
+  }
 }
 .composer-pet__actor {
   position: absolute;
   left: calc(100% - 42px);
-  bottom: -6px;
+  bottom: 0;
   width: 48px;
-  height: 40px;
+  height: 34px;
   transform: translateX(-50%);
   cursor: pointer;
   pointer-events: auto;
@@ -28,7 +50,8 @@
 .composer-pet-menu button { justify-content: flex-start; }
 .composer-pet-menu button > svg { margin-inline-start: auto; }
 .composer-pet-menu__error { padding: 6px 9px; color: var(--ac-danger); overflow-wrap: anywhere; }
-.composer-pet__view { width: 100%; height: 100%; overflow: hidden; contain: strict; }
+/* The artwork overhangs the rim by 6px. Its mouse target ends at the rim. */
+.composer-pet__view { width: 100%; height: 40px; overflow: hidden; contain: strict; }
 .composer-pet__view > .ui-plugin-view, .composer-pet__sprite { display: block; width: 100%; height: 100%; }
 .composer-pet__sprite { background-repeat: no-repeat; image-rendering: pixelated; }
 .composer-pet__ball {
