@@ -23,8 +23,8 @@ const jiangyuan: Motion = { octopus: true, beat: 610, step: 265, speed: 138, loo
 const feiwanShortArms: Motion = { ...feiwan, catchAt: [2.4,7.2], holdAt: [3.2,8.8] };
 const jiangyuanShortArms: Motion = { ...jiangyuan, catchAt: [2.4,7.2], holdAt: [3.2,8.8] };
 export const motions: Record<BuiltinPet | 'custom', Motion> = {
-  feiwan, 'feiwan-square': feiwanShortArms, 'feiwan-round': feiwanShortArms,
-  jiangyuan, 'jiangyuan-square': jiangyuanShortArms, 'jiangyuan-round': jiangyuanShortArms,
+  feiwan, 'feiwan-beard': feiwan, 'feiwan-beard-hands': feiwanShortArms,
+  jiangyuan, 'jiangyuan-beard': jiangyuan, 'jiangyuan-beard-hands': jiangyuanShortArms,
   ahuang:   { octopus: false, beat: 350, step: 122, speed: 244, look: 1440, scratch: 245, flight: 570, play: 1940, catchAt: [3.7,5.4], holdAt: [3.3,5.1] },
   sixi:     { octopus: false, beat: 350, step: 196, speed: 165, look: 1580, scratch: 215, flight: 690, play: 1850, catchAt: [3.2,13.5], holdAt: [6.5,13.5] },
   huajuan:  { octopus: false, beat: 350, step: 165, speed: 201, look: 1520, scratch: 270, flight: 650, play: 1990, catchAt: [3,13.5], holdAt: [6.4,13.5] },

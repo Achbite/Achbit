@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | 绯丸 / Feiwan | `feiwan.png` | `feiwan-play.png` |
 | 绛渊 / Jiangyuan | `jiangyuan.png` | `jiangyuan-play.png` |
-| 绯丸 · 方正 / Feiwan · Square | `feiwan-square.png` | `feiwan-square-play.png` |
-| 绯丸 · 圆润 / Feiwan · Rounded | `feiwan-round.png` | `feiwan-round-play.png` |
-| 绛渊 · 方正 / Jiangyuan · Square | `jiangyuan-square.png` | `jiangyuan-square-play.png` |
-| 绛渊 · 圆润 / Jiangyuan · Rounded | `jiangyuan-round.png` | `jiangyuan-round-play.png` |
+| 绯丸 · 只换胡须 / Feiwan · Beard only | `feiwan-beard.png` | `feiwan-beard-play.png` |
+| 绯丸 · 胡须和短手 / Feiwan · Beard and short arms | `feiwan-beard-hands.png` | `feiwan-beard-hands-play.png` |
+| 绛渊 · 只换胡须 / Jiangyuan · Beard only | `jiangyuan-beard.png` | `jiangyuan-beard-play.png` |
+| 绛渊 · 胡须和短手 / Jiangyuan · Beard and short arms | `jiangyuan-beard-hands.png` | `jiangyuan-beard-hands-play.png` |
 | 阿黄 / Ahuang | `ahuang.png` | `ahuang-play.png` |
 | 四喜 / Sixi | `sixi.png` | `sixi-play.png` |
 | 花卷 / Huajuan | `huajuan.png` | `huajuan-play.png` |

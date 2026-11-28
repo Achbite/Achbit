@@ -71,7 +71,7 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   }
   await until(`document.querySelector('${menu}')`);
   const options = await evaluate(`[...document.querySelectorAll('${menu} [role="menuitemradio"]')].map(row=>row.textContent)`);
-  assert.deepEqual(options, ['绯丸','绯丸 · 方正','绯丸 · 圆润','绛渊','绛渊 · 方正','绛渊 · 圆润','阿黄','四喜','花卷']);
+  assert.deepEqual(options, ['绯丸','绯丸 · 只换胡须','绯丸 · 胡须和短手','绛渊','绛渊 · 只换胡须','绛渊 · 胡须和短手','阿黄','四喜','花卷']);
   assert.equal(await evaluate(`document.querySelector('${menu} [aria-checked="true"]').textContent`), '绯丸');
   assert.ok(await evaluate(`document.querySelector('${menu}').textContent.includes('关闭桌宠')`));
   // Right-click the uncovered part of the same pet while the menu owns focus.

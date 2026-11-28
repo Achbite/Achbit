@@ -1760,11 +1760,11 @@
       "options": {
         "off": "Off",
         "feiwan": "Feiwan",
-        "feiwan-square": "Feiwan · Square",
-        "feiwan-round": "Feiwan · Rounded",
+        "feiwan-beard": "Feiwan · Beard only",
+        "feiwan-beard-hands": "Feiwan · Beard and short arms",
         "jiangyuan": "Jiangyuan",
-        "jiangyuan-square": "Jiangyuan · Square",
-        "jiangyuan-round": "Jiangyuan · Rounded",
+        "jiangyuan-beard": "Jiangyuan · Beard only",
+        "jiangyuan-beard-hands": "Jiangyuan · Beard and short arms",
         "ahuang": "Ahuang",
         "sixi": "Sixi",
         "huajuan": "Huajuan"
