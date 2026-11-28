@@ -123,8 +123,10 @@ def main():
         root = Path(tmp)
         project = root / 'base'; project.mkdir()
         added = root / 'second' / 'project'; added.mkdir(parents=True)
-        # The selected bundle is an ancestor resource, outside either bound workspace.
-        entry = added.parent / '.agents/skills/saffron/SKILL.md'; entry.parent.mkdir(parents=True)
+        # Explicitly attaching a project exposes that project, not its ancestors.
+        outer = added.parent / '.agents/skills/outside/SKILL.md'; outer.parent.mkdir(parents=True)
+        outer.write_text(ENTRY.replace('saffron-added', 'saffron-added-outside'))
+        entry = added / '.agents/skills/saffron/SKILL.md'; entry.parent.mkdir(parents=True)
         entry.write_text(ENTRY); (entry.parent / 'reference.txt').write_text('saffron reference')
         (project / 'AGENTS.md').write_text(ORIGINAL)
         daemon = h.OwnedDaemon(root / 'host')
@@ -147,6 +149,11 @@ def main():
                 with closing(h.sqlite_read_only(daemon.config_root/'data/agent-runtime/session.sqlite3')) as db:
                     rows = [(kind, rid, json.loads(raw)) for kind, rid, raw in db.execute(
                         'SELECT event_type,run_id,payload_json FROM session_events WHERE session_id=? ORDER BY sequence', (state.sid,))]
+                # The read receipt, not discovery/activation, proves which version and bytes arrived.
+                import hashlib
+                entry_read = next(p['record']['output'] for k,_,p in rows if k == 'tool.completed' and p['record']['input'].get('path') == str(entry))
+                require(entry_read['startByte'] == 0 and entry_read['endByte'] == len(ENTRY.encode()) and not entry_read['truncated'], 'missing complete entry range')
+                require(entry_read['contentRevision'] == 'sha256:' + hashlib.sha256(ENTRY.encode()).hexdigest(), 'entry version mismatch')
                 runs = [(rid, p['runtimeSnapshot']) for kind,rid,p in rows if kind == 'run.started']
                 require(len(runs) == 2 and all(not v['selectedPlugins']['plugins'] for _,v in runs), 'unexpected initial selection')
                 views = [p['toolView'] for kind,rid,p in rows if kind == 'run.tools.prepared' and rid == runs[0][0]]
@@ -165,7 +172,7 @@ def main():
                     ('session.plugins.activated', lambda p: p['providerCallId'] == 'activate')]]
                 require(ordered == sorted(ordered), 'published plugin view before independent read completed')
                 require(state.turn == 9, 'missing fixture request')
-                print('[project-skills-cli] PASS 2 runs, 9 provider requests: attach/detach, captured searches, activation, ancestor reads, frozen instructions, release')
+                print('[project-skills-cli] PASS 2 runs, 9 provider requests: attach/detach, captured searches, activation, bounded bundle reads, frozen instructions, release')
 
                 state.entries = {}
                 for stem, name in [('build', '构建'), ('release', '发布'), ('ascii', 'plugin')]:
