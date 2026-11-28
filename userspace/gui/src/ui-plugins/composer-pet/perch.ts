@@ -1,0 +1,157 @@
+import type { ComposerPetInput, ComposerPetPose } from '../types';
+import { ballPosition, clamp, motions, poseFrame, type PetMotionId } from './motion';
+
+export type PetState = Pick<ComposerPetInput, 'pose' | 'frame' | 'facing' | 'reducedMotion'>;
+export const initialPetState: PetState = { pose: 'rest', frame: 0, facing: 'left', reducedMotion: false };
+
+export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotionId, show: (state: PetState) => void) {
+  const actor = rail.querySelector<HTMLElement>('.composer-pet__actor')!;
+  const ball = rail.querySelector<HTMLElement>('.composer-pet__ball')!;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const motion = motions[id];
+  const now = () => performance.now();
+  let width = rail.clientWidth, position = .96, from = position, target = position, facing = -1;
+  let pose: ComposerPetPose = 'rest', entered = now(), activity = entered, scratchEnds = 0;
+  let pinnedSleep = false, visible = true, disposed = false;
+  let clock: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined;
+  let press: { id: number; x: number; y: number } | null = null, consumed = false;
+  let previous: PetState | undefined;
+  const span = () => Math.max(1, width - 60);
+  const xAt = (fraction: number) => Math.round((30 + fraction * span()) / 2) * 2;
+  const setPose = (next: ComposerPetPose, at: number) => { pose = next; entered = at; };
+
+  function draw() {
+    clearTimeout(clock);
+    if (disposed || !visible || document.hidden || !width) return;
+    const at = now(), reduced = media.matches;
+    const age = at - entered;
+    if (pose === 'travel') {
+      const distance = Math.abs(target - from) * span();
+      const progress = reduced || distance === 0 ? 1 : Math.min(1, age * motion.speed / 1000 / distance);
+      position = from + (target - from) * progress;
+      if (progress === 1 && (!reduced || age >= 450)) setPose('rest', at);
+    } else if ((pose === 'alert' || pose === 'happy') && at - activity >= 1900
+      || pose === 'look' && age >= motion.look || pose === 'scratch' && at >= scratchEnds
+      || pose === 'play' && age >= motion.play) setPose('rest', at);
+    if (pose === 'rest' && at - activity >= 9000) setPose('sleep', at);
+
+    const ms = at - entered, x = xAt(position);
+    const frame = poseFrame(id, pose, ms, reduced);
+    const lift = !reduced && pose === 'travel' && frame === 1 ? (id === 'huajuan' ? 4 : id === 'ahuang' ? 2 : 0) : 0;
+    actor.style.left = x + 'px';
+    actor.style.bottom = (lift - 6) + 'px';
+    ball.hidden = pose !== 'play';
+    if (!ball.hidden) {
+      const point = ballPosition(id, ms, reduced, x, width, facing);
+      ball.style.left = Math.round(point.x / 2) * 2 - 5 + 'px';
+      ball.style.bottom = Math.round(point.y / 2) * 2 - 5 + 'px';
+    }
+    const next: PetState = { pose, frame, facing: facing === -1 ? 'left' : 'right', reducedMotion: reduced };
+    if (!previous || previous.pose !== pose || previous.frame !== frame || previous.facing !== next.facing || previous.reducedMotion !== reduced) {
+      previous = next;
+      show(next);
+    }
+    let delay = 55;
+    if (pose === 'rest') {
+      const blink = ms % 3100;
+      delay = Math.min(9000 - (at - activity), reduced ? Infinity : (blink < 2920 ? 2920 : 3100) - blink);
+    } else if (pose === 'sleep') {
+      if (reduced) return;
+      delay = 1050 - ms % 1050;
+    } else if (reduced) {
+      if (pose === 'scratch' && !Number.isFinite(scratchEnds)) return;
+      const end = pose === 'scratch' ? scratchEnds : pose === 'play' ? entered + motion.play
+        : pose === 'look' ? entered + motion.look : pose === 'travel' ? entered + 450 : activity + 1900;
+      delay = end - at;
+    }
+    clock = setTimeout(draw, Math.max(16, delay));
+  }
+  function act(next: ComposerPetPose, restart = true) {
+    activity = now();
+    pinnedSleep = next === 'sleep';
+    if (pose !== next || restart) setPose(next, activity);
+    draw();
+  }
+  function clearPress(cancelled = false) {
+    clearTimeout(hold);
+    if (!press) return;
+    const pointerId = press.id;
+    press = null;
+    if (cancelled) consumed = true;
+    if (actor.hasPointerCapture(pointerId)) actor.releasePointerCapture(pointerId);
+    if (pose === 'scratch') { activity = now(); scratchEnds = activity + 720; draw(); }
+  }
+  actor.addEventListener('pointerdown', event => {
+    // Keep the draft's caret on a secondary press too. contextmenu arrives after native focus changes.
+    if (event.button === 2) { event.preventDefault(); return; }
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    clearPress(); consumed = false;
+    press = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    actor.setPointerCapture(event.pointerId);
+    hold = setTimeout(() => { consumed = true; scratchEnds = Infinity; act('scratch'); }, 470);
+  }, { signal });
+  actor.addEventListener('pointermove', event => {
+    if (press && !consumed && press.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) clearPress(true);
+  }, { signal });
+  actor.addEventListener('pointerup', event => { if (press?.id === event.pointerId) clearPress(); }, { signal });
+  actor.addEventListener('pointercancel', () => clearPress(true), { signal });
+  actor.addEventListener('lostpointercapture', () => clearPress(true), { signal });
+  actor.addEventListener('click', event => {
+    if (event.button !== 0 || consumed) return;
+    if (event.detail === 2) {
+      facing = position >= .5 ? -1 : 1;
+      act('play');
+    } else if (event.detail <= 1) act('happy');
+  }, { signal });
+  actor.addEventListener('contextmenu', event => {
+    event.preventDefault(); event.stopPropagation();
+    clearPress(true); act(pose === 'sleep' ? 'happy' : 'sleep');
+  }, { signal });
+  const follow = (event: PointerEvent) => {
+    if (!visible || event.pointerType === 'touch' || event.buttons || press || pinnedSleep
+      || !(pose === 'rest' || pose === 'look' || pose === 'sleep')) return;
+    // The workbench can mount the composer in a detached slot before placing it beside the transcript.
+    const conversation = editor.closest('.local-agent') ?? editor.parentElement;
+    if (!(event.target instanceof Node) || !conversation?.contains(event.target)) return;
+    const rect = rail.getBoundingClientRect();
+    if (!rect.width || Math.abs(event.clientY - rect.top) > 45) return;
+    const delta = (event.clientX - rect.left) * width / rect.width - xAt(position);
+    if (Math.abs(delta) < 4 || Math.abs(delta) > Math.min(135, width * .43)) return;
+    const direction = delta < 0 ? -1 : 1;
+    if (pose !== 'look' || facing !== direction) { facing = direction; act('look'); }
+  };
+  rail.ownerDocument.addEventListener('pointermove', follow, { signal, passive: true });
+  // Listen to the existing top edge. The open space above the composer remains available to the transcript.
+  editor.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary || !(event.target === editor || event.target instanceof HTMLTextAreaElement)) return;
+    const rect = editor.getBoundingClientRect();
+    const y = (event.clientY - rect.top) * editor.offsetHeight / rect.height;
+    const x = (event.clientX - rect.left) * width / rect.width;
+    if (y < 0 || y > 5 || x < 14 || x > width - 14) return;
+    event.preventDefault();
+    from = position; target = clamp((x - 30) / span(), 0, 1); facing = target >= from ? 1 : -1;
+    act('travel');
+  }, { signal });
+  editor.addEventListener('input', event => {
+    if (event.target instanceof HTMLTextAreaElement) act('alert', false);
+  }, { signal });
+  function syncVisibility() {
+    if (!visible || document.hidden) clearPress(true);
+    draw();
+  }
+  window.addEventListener('blur', () => clearPress(true), { signal });
+  document.addEventListener('visibilitychange', syncVisibility, { signal });
+  media.addEventListener('change', draw, { signal });
+  const resize = new ResizeObserver(() => { width = rail.clientWidth; draw(); });
+  resize.observe(rail);
+  const intersection = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; syncVisibility(); });
+  intersection.observe(actor);
+  draw();
+  return () => {
+    disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
+    resize.disconnect(); intersection.disconnect();
+  };
+}

@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadGuiModules } from './gui-projection-contract.mjs';
+
+test('several pet skins can be enabled and selected by manifest ID without relaxing unrelated view conflicts', async t => {
+  const [{ UiPluginRuntime }, { installedPets }] = await loadGuiModules(t, [
+    '/src/ui-plugins/runtime.ts', '/src/ui-plugins/composer-pet/catalog.ts',
+  ]);
+  const runtime = new UiPluginRuntime(async () => ({
+    apply(ctx) { for (const slot of ctx.slots) ctx.register(slot, () => ({ update() {}, dispose() {} })); },
+  }), () => () => {});
+  t.after(() => runtime.dispose());
+  const plugin = (id, slots = ['composer.pet']) => ({
+    path: '/installed/' + id, enabled: true, manifest: { id, name: id, entry: 'pet.mjs', slots }, source: id, error: null,
+  });
+  const a = plugin('a'), b = plugin('b');
+  const petIds = () => installedPets(runtime.getSnapshot()).map(p => p.value);
+  await runtime.replace([a,b]);
+  assert.deepEqual(petIds(), ['plugin:a','plugin:b']);
+  const first = runtime.getSnapshot().find(entry => entry.manifest.id === 'a');
+  let released = 0;
+  runtime.attachView(first, () => { released++; });
+  await runtime.replace([{...a, enabled: false},b]);
+  assert.equal(released,1);
+  assert.deepEqual(petIds(),['plugin:b']);
+  await runtime.replace([a,{ ...a, path: '/another/a' }]);
+  assert(runtime.getSnapshot().every(entry => entry.status === 'error' && /Duplicate/.test(entry.error)));
+  await runtime.replace([plugin('a', ['composer.pet','message.plain']),plugin('b',['composer.pet','message.plain'])]);
+  assert(runtime.getSnapshot().every(entry => entry.status === 'error' && /slot already selected/.test(entry.error)));
+});
+
+test('all built-in pets use their original eight poses and freeze on expressive frames in reduced motion', async t => {
+  const [{ BUILTIN_PETS }, { poseFrame, atlasCell, ballPosition, motions }] = await loadGuiModules(t, [
+    '/src/ui-plugins/composer-pet/catalog.ts', '/src/ui-plugins/composer-pet/motion.ts',
+  ]);
+  for (const id of BUILTIN_PETS) {
+    for (const pose of ['rest','alert','happy','sleep','look','scratch','travel','play']) {
+      const still = poseFrame(id,pose,0,true);
+      assert.equal(poseFrame(id,pose,1260,true), still);
+      const cell = atlasCell(id,pose,still);
+      assert(cell.col >= 0 && cell.col < cell.cols && cell.row >= 0 && cell.row < cell.rows);
+    }
+    assert.notEqual(poseFrame(id,'sleep',0,false), poseFrame(id,'sleep',1100,false));
+    assert.equal(atlasCell(id,'sleep',0).row,motions[id].octopus ? 3 : 2);
+    const left = ballPosition(id,100,true,160,320,-1), right = ballPosition(id,100,true,160,320,1);
+    assert.equal(left.x + right.x,320);
+    assert.deepEqual(left, ballPosition(id,1600,true,160,320,-1));
+  }
+});

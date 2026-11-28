@@ -19,6 +19,7 @@ import {
   normalizeGuiThemePreference,
 } from '../theme/achbitGuiTheme';
 import { activeT, settingText } from '../i18n';
+import { BUILTIN_PETS, PET_SETTING } from '../ui-plugins/composer-pet/catalog';
 
 export type SettingControlType = 'boolean' | 'number' | 'text' | 'textarea' | 'select';
 
@@ -76,6 +77,7 @@ interface SettingsActions {
 type SettingsStore = SettingsStateData & SettingsActions;
 
 const SETTING_DEFINITION_SCHEMAS: SettingDefinitionSchema[] = [
+  { key: PET_SETTING, group: 'gui', control: 'select', options: ['off', ...BUILTIN_PETS] },
   { key: 'gui.showReasoning', group: 'gui', control: 'boolean' },
   { key: 'gui.autoUpdate', group: 'gui', control: 'boolean' },
   { key: 'workbench.preventIdleSleep', group: 'workbench', control: 'boolean' },

@@ -6,6 +6,7 @@
   "activity.summary": { "region": "Activity summary" },
   "activity.detail": { "region": "Activity details" },
   "composer.layout": { "region": "Composer layout" },
+  "composer.pet": { "view": "Selected composer pet appearance" },
   "composer.model": { "region": "Model selection" },
   "composer.attachments": { "region": "Composer attachments" },
   "composer.actions": { "region": "Composer actions" },

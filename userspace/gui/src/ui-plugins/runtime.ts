@@ -169,6 +169,7 @@ export class UiPluginRuntime {
             other.path !== file.path &&
             other.enabled &&
             other.manifest?.slots.some((slot) => file.manifest?.slots.includes(slot)
+              && slot !== 'composer.pet' // Appearance selects one pet renderer by manifest ID.
               && !isSettingsContributionSlot(slot)
               && (slot !== 'tool.result' || other.manifest?.toolId === file.manifest?.toolId)),
         );

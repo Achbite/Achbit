@@ -1,4 +1,5 @@
 import { UiRegion } from '../../ui-plugins/UiRegion';
+import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
 import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { BrowserAnnotationDraft } from './browserReview';
@@ -54,6 +55,7 @@ export function ConversationComposer({
 }: ConversationComposerProps) {
   const identity = useUiOwner('composer.controls', undefined, { conversationKey: composer.conversationKey });
   const [childInline, setChildInline] = useState(false);
+  const editorSurface = useRef<HTMLDivElement>(null);
   const refresh = useLocalAgentStore(state => state.refresh);
   const showingShellWait = Boolean(foregroundShells?.length);
   const boundaryCleanup = useRef<(() => void) | undefined>(undefined);
@@ -337,7 +339,10 @@ export function ConversationComposer({
       {!childInline && <div id={decisionContentId} className="local-agent__composer-content">
       <ComposerQuestionPrompt language={language} composer={visibleComposer} />
       {projection && showingShellWait && foregroundShells && <BlockingShellPrompt key={`${projection.sessionId}:${projection.run?.runId}`} sessionId={projection.sessionId} shells={foregroundShells} language={language} />}
+      {inputMode === 'message' && !readerInputCollapsed && !showingShellWait && !composer.editingMessage &&
+        <ComposerPet editor={editorSurface} language={language} />}
       <div
+        ref={editorSurface}
         className={`local-agent__composer local-agent__composer--${inputMode}${readerInputCollapsed ? ' local-agent__composer--collapsed' : ''}`}
         data-press-feedback={pressFeedback ?? undefined}
         onMouseDown={(event) => {

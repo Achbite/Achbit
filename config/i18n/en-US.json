@@ -1701,6 +1701,15 @@
     "native.menu.close": "Close Window",
     "native.menu.undo": "Undo",
     "native.menu.redo": "Redo",
+    "pet.pose.rest": "Resting",
+    "pet.pose.alert": "Listening",
+    "pet.pose.happy": "Greeting",
+    "pet.pose.look": "Looking",
+    "pet.pose.scratch": "Getting a scratch",
+    "pet.pose.travel": "Walking along the edge",
+    "pet.pose.play": "Catching the ball",
+    "pet.pose.sleep": "Asleep",
+    "pet.unavailable": "Plugin unavailable",
     "native.menu.cut": "Cut",
     "native.menu.copy": "Copy",
     "native.menu.paste": "Paste",
@@ -1735,6 +1744,18 @@
         "blue": "Blue",
         "purple": "Purple",
         "green": "Green"
+      }
+    },
+    "gui.composerPet": {
+      "label": "Composer pet",
+      "description": "Choose a pet to turn it on. Move close to get its attention, click to greet, hold to scratch, double-click to toss a ball, or right-click to sleep or wake. Click the top edge of the composer to call it over. Add and enable more pets in Plugins.",
+      "options": {
+        "off": "Off",
+        "feiwan": "Feiwan",
+        "jiangyuan": "Jiangyuan",
+        "ahuang": "Ahuang",
+        "sixi": "Sixi",
+        "huajuan": "Huajuan"
       }
     },
     "gui.navigationDensity": {

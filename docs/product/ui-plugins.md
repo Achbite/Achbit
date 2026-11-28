@@ -51,11 +51,12 @@ export default {
 | `workbench.layout`, `navigation`, `conversation.header` | Layout, navigation and selected conversation |
 | `activity.row`, `activity.summary`, `activity.detail` | Existing activities and disclosure state |
 | `composer.layout`, `composer.model`, `composer.attachments`, `composer.actions` | Draft, selection, attachments and send/stop availability |
+| `composer.pet` | Selected pet sprite, pose, frame, facing and display preferences |
 | `task.panel`, `artifact.panel` | Todo and explicitly delivered resources |
 | `reader.layout`, `reader.toolbar`, `reader.tree` | Tabs, controls and actual resource roots |
 | `settings.navigation`, `usage.widget` | Settings navigation or current usage display |
 
-Replacement slots have one owner (`tool.result` per operation); settings panel contributions compose. Conflicts are errors, not an implicit priority order.
+Replacement slots have one owner per view. Tool renderers are selected per operation and composer pets by the skin chosen in Appearance. Settings panel contributions compose. Conflicting registrations report an error.
 
 Declare only supported capabilities:
 
@@ -101,6 +102,20 @@ export default {
   }
 };
 ```
+
+## Composer pets
+
+In Settings → Appearance → Composer pet, select a built-in pet or an enabled display plugin. The default is Off. To add a skin, install its folder in Settings → Plugins and enable it there. Multiple pet skins can be enabled together. Appearance remembers the selected manifest ID. Disabling or removing the selected plugin hides the pet and enabling that ID restores it.
+
+Declare `"slots": ["composer.pet"]` in `achbit-ui.json`. This view receives `kind: 'composer.pet'`, `pose`, zero-based `frame`, `facing` (`left` or `right`), `reducedMotion`, `locale` and `theme`. Paint within the 48 × 40 CSS pixel box. The built-ins use 24 × 20 artwork at 2×. The host positions the view on the rim, handles the mouse, draws the ball and adds floating pixel Zs during sleep. Reduced motion uses a fixed pose and stationary Zs. A view only needs to paint and release its own resources.
+
+| Pose | Trigger | Frame indices |
+| --- | --- | --- |
+| `rest`, `alert`, `happy` | Idle, typing in the composer, single click to greet | 0–1 |
+| `look`, `scratch`, `travel`, `play` | Move the pointer near the pet, hold the primary button, click the top edge, double-click the pet | 0–2 |
+| `sleep` | About nine seconds of inactivity or right-click on the pet. Right-click again to wake it | 0–1 |
+
+The source checkout includes an installable Feiwan skin in `examples/plugins/composer-pet`. Install the folder in Settings → Plugins, then select **绯丸 · 插件示例** in Appearance. Its standalone module contains two transparent sprite sheets. To make a new pet, give the manifest its own ID and name, replace the sheets, and map the incoming pose and frame to your artwork in `update(input)`.
 
 ## Preview surfaces
 

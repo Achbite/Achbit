@@ -90,7 +90,10 @@ for (const language of ['zh-CN', 'en-US']) test(`settings retain their eight pag
   assert.deepEqual(entries.filter(entry => entry.category === 'general').map(entry => entry.id), generalKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'agent').map(entry => entry.id), agentKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'permissions').map(entry => entry.id), accessKeys);
-  assert.deepEqual(entries.filter(entry => entry.category === 'gui').map(entry => entry.id), ['gui.colorTheme', 'gui.accentColor']);
+  assert.deepEqual(entries.filter(entry => entry.category === 'gui').map(entry => entry.id), ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet']);
+  assert.equal(DEFAULT_USER_SETTINGS['gui.composerPet'], 'off');
+  assert.match(appearance.html, language === 'zh-CN' ? /输入框桌宠/ : /Composer pet/);
+  for (const pet of ['off', 'feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan']) assert.ok(appearance.html.includes('value="' + pet + '"'));
   initial.errorMessage = 'settings_write_failed: permission denied';
   for (const Component of [GuiSettingsSection, AgentSettingsSection]) {
     const html = renderToStaticMarkup(createElement(Component, { apiStatus: 'connected' }));
