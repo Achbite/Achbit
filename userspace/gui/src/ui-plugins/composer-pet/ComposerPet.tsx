@@ -12,11 +12,11 @@ import './composerPet.css';
 const sheets = import.meta.glob<string>('./sprites/*.png', { eager: true, query: '?url', import: 'default' });
 type PerchProps = { editor: RefObject<HTMLDivElement | null>; language: UiLanguage; baseline: PetBaseline };
 function BuiltinSprite({ id, input }: { id: BuiltinPet; input: ComposerPetInput }) {
-  const cell = atlasCell(id, input.pose, input.frame);
-  const url = sheets['./sprites/' + id + (cell.sheet === 'play' ? '-play' : '') + '.png'];
+  const cell = atlasCell(id, input.pose, input.frame, input.activity);
+  const url = sheets['./sprites/' + id + (cell.sheet === 'base' ? '' : '-' + cell.sheet) + '.png'];
   return <span className="composer-pet__sprite" style={{
     backgroundImage: 'url("' + url + '")', backgroundSize: cell.cols * 100 + '% ' + cell.rows * 100 + '%',
-    backgroundPosition: cell.col * 100 / (cell.cols - 1) + '% ' + cell.row * 100 / (cell.rows - 1) + '%',
+    backgroundPosition: cell.col * 100 / (cell.cols - 1) + '% ' + (cell.rows === 1 ? 0 : cell.row * 100 / (cell.rows - 1)) + '%',
     transform: input.facing === 'right' ? 'scaleX(-1)' : undefined,
   }} />;
 }

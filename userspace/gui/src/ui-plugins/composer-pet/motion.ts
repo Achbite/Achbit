@@ -17,14 +17,10 @@ interface Motion {
 }
 
 // Distances in the sprite are native pixels. Travel speed is in CSS pixels per second.
-const feiwan: Motion = { octopus: true, beat: 300, step: 185, speed: 192, look: 1430, scratch: 235, flight: 630, play: 1830, catchAt: [2.5,6.5], holdAt: [4.5,8.5] };
-const jiangyuan: Motion = { octopus: true, beat: 610, step: 265, speed: 138, look: 1880, scratch: 345, flight: 810, play: 2190, catchAt: [2.5,9.5], holdAt: [3.5,11.5] };
-// Ball anchors below use the original 24 by 20 coordinate space for all skins.
-const feiwanShortArms: Motion = { ...feiwan, catchAt: [2.4,7.2], holdAt: [3.2,8.8] };
-const jiangyuanShortArms: Motion = { ...jiangyuan, catchAt: [2.4,7.2], holdAt: [3.2,8.8] };
+const feiwan: Motion = { octopus: true, beat: 300, step: 185, speed: 192, look: 1430, scratch: 235, flight: 630, play: 1830, catchAt: [3,5], holdAt: [3.2,7.7] };
+const jiangyuan: Motion = { octopus: true, beat: 610, step: 265, speed: 138, look: 1880, scratch: 345, flight: 810, play: 2190, catchAt: [4,5.5], holdAt: [4.2,8.3] };
 export const motions: Record<BuiltinPet | 'custom', Motion> = {
-  feiwan, 'feiwan-beard': feiwan, 'feiwan-beard-hands': feiwanShortArms,
-  jiangyuan, 'jiangyuan-beard': jiangyuan, 'jiangyuan-beard-hands': jiangyuanShortArms,
+  feiwan, jiangyuan,
   ahuang:   { octopus: false, beat: 350, step: 122, speed: 244, look: 1440, scratch: 245, flight: 570, play: 1940, catchAt: [3.7,5.4], holdAt: [3.3,5.1] },
   sixi:     { octopus: false, beat: 350, step: 196, speed: 165, look: 1580, scratch: 215, flight: 690, play: 1850, catchAt: [3.2,13.5], holdAt: [6.5,13.5] },
   huajuan:  { octopus: false, beat: 350, step: 165, speed: 201, look: 1520, scratch: 270, flight: 650, play: 1990, catchAt: [3,13.5], holdAt: [6.4,13.5] },
@@ -70,12 +66,14 @@ export function poseFrame(id: PetMotionId, pose: PerchPose, ms: number, reduced:
 }
 
 const extraRows = ['look', 'scratch', 'travel', 'play'];
-export function atlasCell(id: BuiltinPet, pose: ComposerPetPose, frame: number) {
+export function atlasCell(id: BuiltinPet, pose: ComposerPetPose, frame: number, activity?: RunActivity) {
+  const octopus = motions[id].octopus;
+  if (octopus && activity === 'waiting') return { sheet: 'base', col: frame - 1, row: 4, cols: 2, rows: 5 };
+  if (octopus && pose === 'alert' && !activity) return { sheet: 'typing', col: frame, row: 0, cols: 3, rows: 1 };
   const row = extraRows.indexOf(pose);
   if (row >= 0) return { sheet: 'play', col: frame, row, cols: 3, rows: 4 };
-  const rows = motions[id].octopus ? 4 : 3;
-  const baseRow = pose === 'sleep' ? rows - 1 : pose === 'rest' ? 0 : pose === 'happy' && motions[id].octopus ? 2 : 1;
-  return { sheet: 'base', col: pose === 'happy' ? 1 - frame : frame, row: baseRow, cols: 2, rows };
+  const baseRow = pose === 'sleep' ? (octopus ? 3 : 2) : pose === 'rest' ? 0 : pose === 'happy' && octopus ? 2 : 1;
+  return { sheet: 'base', col: pose === 'happy' ? 1 - frame : frame, row: baseRow, cols: 2, rows: octopus ? 5 : 3 };
 }
 
 export const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high, n));

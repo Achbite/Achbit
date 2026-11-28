@@ -30,6 +30,9 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   let baseline: PetBaseline = 'rest';
   let pose: PerchPose = baseline, entered = now(), activity = entered, scratchEnds = 0;
   let composing = false;
+  let typingHand = 1, lastStroke = -Infinity;
+  const contactMs = 125;
+  const typingLinger = motion.octopus ? 720 : 1900;
   let pinnedSleep = false, visible = true, disposed = false;
   let clock: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined;
   let callPress: PointerEvent | undefined;
@@ -58,13 +61,14 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
       const progress = reduced || distance === 0 ? 1 : Math.min(1, age * motion.speed / 1000 / distance);
       position = from + (target - from) * progress;
       if (progress === 1 && (!reduced || age >= 450)) setPose(composing ? 'alert' : baseline, at);
-    } else if ((pose === 'happy' || pose === 'alert' && !composing) && at - activity >= 1900
+    } else if (pose === 'happy' && at - activity >= 1900 || pose === 'alert' && !composing && at - activity >= typingLinger
       || pose === 'look' && age >= motion.look || pose === 'scratch' && at >= scratchEnds
       || pose === 'play' && age >= motion.play) setPose(composing ? 'alert' : baseline, at);
     if (pose === 'rest' && at - entered >= 9000) setPose('sleep', at);
 
     const ms = at - entered, x = xAt(position);
-    const frame = poseFrame(id, pose, ms, reduced);
+    let frame = poseFrame(id, pose, ms, reduced);
+    if (motion.octopus && pose === 'alert') frame = reduced ? 0 : at < lastStroke + contactMs ? typingHand : 2;
     const lift = !reduced && pose === 'travel' && frame === 1 ? (id === 'huajuan' ? 4 : id === 'ahuang' ? 2 : 0) : 0;
     actor.style.left = x + 'px';
     actor.style.bottom = lift + 'px';
@@ -90,6 +94,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     } else if (pose === 'sleep') {
       if (reduced) return;
       delay = 1050 - ms % 1050;
+    } else if (motion.octopus && pose === 'alert') {
+      const contactLeft = lastStroke + contactMs - at;
+      if (!reduced && contactLeft > 0) delay = contactLeft;
+      else if (composing) return;
+      else delay = activity + typingLinger - at;
     } else if (reduced) {
       if (pose === 'scratch' && !Number.isFinite(scratchEnds) || pose === 'alert' && composing) return;
       const end = pose === 'scratch' ? scratchEnds : pose === 'play' ? entered + motion.play
@@ -184,6 +193,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   function respondToTyping(event: Event) {
     if (!(event.target instanceof HTMLTextAreaElement)) return;
     if (pose === 'travel' || pose === 'play' || pose === 'scratch') return;
+    const at = now();
+    if (motion.octopus && (pose !== 'alert' || at - lastStroke >= contactMs / 2)) {
+      typingHand = 1 - typingHand;
+      lastStroke = at;
+    }
     act('alert', false);
   }
   editor.addEventListener('input', respondToTyping, { signal });
@@ -192,7 +206,9 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   }, { signal });
   const endComposition = (event: Event) => {
     if (!composing) return;
-    composing = false; respondToTyping(event);
+    composing = false;
+    if (event.type === 'compositionend') respondToTyping(event);
+    else draw();
   };
   editor.addEventListener('compositionend', endComposition, { signal });
   editor.addEventListener('focusout', endComposition, { signal });

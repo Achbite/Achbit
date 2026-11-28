@@ -19,7 +19,7 @@ import {
   normalizeGuiThemePreference,
 } from '../theme/achbitGuiTheme';
 import { activeT, settingText } from '../i18n';
-import { BUILTIN_PETS, PET_SETTING } from '../ui-plugins/composer-pet/catalog';
+import { BUILTIN_PETS, PET_SETTING, canonicalPetSelection } from '../ui-plugins/composer-pet/catalog';
 
 export type SettingControlType = 'boolean' | 'number' | 'text' | 'textarea' | 'select';
 
@@ -268,6 +268,7 @@ function getDefaultValue(key: string): UserSettingValue {
 
 function normalizeSettingValue(key: string, value: unknown): UserSettingValue {
   const defaultValue = getDefaultValue(key);
+  if (key === PET_SETTING && typeof value === 'string') return canonicalPetSelection(value);
   if (key === 'gui.colorTheme') {
     return normalizeGuiThemePreference(value);
   }

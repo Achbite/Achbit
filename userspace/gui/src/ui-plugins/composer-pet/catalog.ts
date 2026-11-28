@@ -1,8 +1,14 @@
 import type { UiPluginEntry } from '../runtime';
 
 export const PET_SETTING = 'gui.composerPet';
-export const BUILTIN_PETS = ['feiwan', 'feiwan-beard', 'feiwan-beard-hands', 'jiangyuan', 'jiangyuan-beard', 'jiangyuan-beard-hands', 'ahuang', 'sixi', 'huajuan'] as const;
+export const BUILTIN_PETS = ['feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan'] as const;
 export type BuiltinPet = typeof BUILTIN_PETS[number];
+
+export function canonicalPetSelection(value: string) {
+  if (value === 'feiwan-beard' || value === 'feiwan-beard-hands') return 'feiwan';
+  if (value === 'jiangyuan-beard' || value === 'jiangyuan-beard-hands') return 'jiangyuan';
+  return value;
+}
 
 export function isBuiltinPet(value: unknown): value is BuiltinPet {
   return BUILTIN_PETS.some(id => id === value);
