@@ -9,6 +9,7 @@ import { t } from '../../i18n';
 export function HostRebind({ run }: { run: RunProjection | null }) {
   const language = useUiLanguage();
   const rebind = useLocalAgentStore(state => state.rebindHost);
+  const sessionId = useLocalAgentStore(state => state.sessionId);
   const [current, setCurrent] = useState<HostWindowBinding>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,13 +23,14 @@ export function HostRebind({ run }: { run: RunProjection | null }) {
     return () => { active = false; };
   }, [run?.runId, run?.status, run?.hostBinding?.hostInstanceId, run?.hostBinding?.windowLabel]);
   if (error) return <p role="alert" className="local-agent__resource-error">{error}</p>;
-  if (!current || !run?.hostBinding || run.status !== 'waiting'
-    || current.hostInstanceId === run.hostBinding.hostInstanceId && current.windowLabel === run.hostBinding.windowLabel) return null;
+  const binding = run?.hostBinding;
+  if (!sessionId || !current || !binding || run?.status !== 'waiting'
+    || current.hostInstanceId === binding.hostInstanceId && current.windowLabel === binding.windowLabel) return null;
   return <div className="local-agent__host-rebind">
     <span>{t(language, 'agent.hostRebind.description')}</span>
     <button type="button" disabled={busy} onClick={() => {
       setBusy(true);
-      void rebind(current).catch(reason => setError(String(reason))).finally(() => setBusy(false));
+      void rebind(current, { sessionId, runId: run.runId, binding }).catch(reason => setError(String(reason))).finally(() => setBusy(false));
     }}>{t(language, 'agent.hostRebind.action')}</button>
   </div>;
 }

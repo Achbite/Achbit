@@ -93,13 +93,14 @@ export function StoppedRunStatus({ projection, language, onError }: {
   projection: TranscriptRun; language: UiLanguage; onError(message: string | null): void;
 }) {
   const busy = useLocalAgentStore(state => state.submitting);
-  if (projection.run?.status !== 'cancelled' || projection.terminalError || projection.failureSnapshot?.error) return null;
+  const run = projection.run;
+  if (run?.status !== 'cancelled' || projection.terminalError || projection.failureSnapshot?.error) return null;
   return <aside className="local-agent__continuity-line local-agent__stopped-status" role="status">
     <UiIcon name="stop" size={15} /><span>{language === 'zh-CN' ? '已停止' : 'Stopped'}</span>
     <Button size="compact" disabled={busy} onClick={() => {
       const store = useLocalAgentStore.getState();
       if (store.sessionId !== projection.sessionId) return;
-      void store.sendMessage(t(language, 'agent.continue.input'))
+      void store.continueRun(projection.sessionId, run.runId, t(language, 'agent.continue.input'))
         .then(() => onError(null), error => onError(String(error)));
     }}>{language === 'zh-CN' ? '继续' : 'Continue'}</Button>
   </aside>;
@@ -153,10 +154,10 @@ export function RunFailureDetails({ projection, language, onError }: {
       if (inNewSession) {
         const projectId = store.catalog.sessions.find((item) => item.id === projection.sessionId)?.projectId;
         store.startNewSession(projectId ?? null);
+        await useLocalAgentStore.getState().sendMessage(t(language, 'agent.handoff.input', { sessionId: projection.sessionId }));
+      } else {
+        await store.continueRun(projection.sessionId, run.runId, t(language, 'agent.continue.input'));
       }
-      await useLocalAgentStore.getState().sendMessage(inNewSession
-        ? t(language, 'agent.handoff.input', { sessionId: projection.sessionId })
-        : t(language, 'agent.continue.input'));
       onError(null);
     } catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
@@ -166,7 +167,7 @@ export function RunFailureDetails({ projection, language, onError }: {
       <UiIcon name={switching ? 'network' : run.status === 'cancelled' ? 'stop' : error ? 'warning' : 'check'} size={15} />
       <span>{label}</span>
       {canContinue && <Button size="compact" disabled={busy} onClick={() => void continueTask(false)}>{scheduledLabel || (reading ? (zh ? '重试接手' : 'Retry handoff') : (zh ? '继续' : 'Continue'))}</Button>}
-      {switching && <Button size="compact" disabled={busy} onClick={() => void useLocalAgentStore.getState().cancelRun().catch(cause => onError(String(cause)))}>{zh ? '停止' : 'Stop'}</Button>}
+      {switching && <Button size="compact" disabled={busy} onClick={() => void useLocalAgentStore.getState().cancelRun(projection.sessionId, run.runId).catch(cause => onError(String(cause)))}>{zh ? '停止' : 'Stop'}</Button>}
       {(error || snapshot) && <Button size="compact" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{zh ? '详情' : 'Details'}</Button>}
     </div>
     {error && <p className="local-agent__failure-reason" data-expanded={expanded || undefined}>{localizedError(language, error.message, error.code)}</p>}

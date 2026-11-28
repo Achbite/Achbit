@@ -201,18 +201,21 @@ export const MarkdownInline = memo(function MarkdownInline({ children }: { child
 });
 
 /** Smooth snapshot-sized deltas over a short, bounded window without a character-rate backlog. */
-export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIdentity, streaming = true, onDisplayed }: {
+export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIdentity, streaming = true, active = true, onDisplayed }: {
   text: string;
   streamIdentity: string;
   streaming?: boolean;
+  active?: boolean;
   onDisplayed?(identity: string, text: string): void;
 }) {
   // Mounting a row (including a restored live draft) is not a text delta.
   // Only additions observed by this mounted stream should animate.
-  const [playback] = useState(() => ({ identity: streamIdentity, buffer: new StreamingTextBuffer(text) }));
+  const [playback] = useState(() => ({ identity: streamIdentity, active, buffer: new StreamingTextBuffer(text) }));
   const [visible, setVisible] = useState(() => ({ identity: streamIdentity, text }));
   useLayoutEffect(() => {
-    if (playback.identity !== streamIdentity) {
+    if (!active) { playback.active = false; return; }
+    if (!playback.active || playback.identity !== streamIdentity) {
+      playback.active = true;
       playback.identity = streamIdentity;
       playback.buffer = new StreamingTextBuffer(text);
     }
@@ -229,11 +232,12 @@ export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIde
     publish();
     if (!buffer.complete) frame = requestAnimationFrame(tick);
     return () => { if (frame !== null) cancelAnimationFrame(frame); };
-  }, [playback, streamIdentity, text]);
-  const displayed = visible.identity === streamIdentity && text.startsWith(visible.text) ? visible.text : text;
+  }, [playback, streamIdentity, text, active]);
+  // A retained node becoming visible again starts at the received prefix, not an animation backlog.
+  const displayed = playback.active && visible.identity === streamIdentity && text.startsWith(visible.text) ? visible.text : text;
   const caughtUp = displayed === text;
   useLayoutEffect(() => {
-    if (!streaming && caughtUp) onDisplayed?.(streamIdentity, displayed);
-  }, [streaming, caughtUp, streamIdentity, displayed, onDisplayed]);
-  return <MarkdownContent key={streamIdentity} streaming={streaming || !caughtUp}>{displayed}</MarkdownContent>;
+    if (active && !streaming && caughtUp) onDisplayed?.(streamIdentity, displayed);
+  }, [active, streaming, caughtUp, streamIdentity, displayed, onDisplayed]);
+  return <MarkdownContent key={streamIdentity} active={active} streaming={streaming || !caughtUp}>{displayed}</MarkdownContent>;
 });

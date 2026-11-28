@@ -113,7 +113,12 @@ export function useAgentComposer(
     const { runId, planId, revision } = pendingPlan;
     return submitPlan(response, { sessionId, runId, planId, revision }, submissionId);
   }, [pendingPlan, sessionId, submitPlan]);
-  const cancelRun = useLocalAgentStore((state) => state.cancelRun);
+  const stop = useLocalAgentStore((state) => state.cancelRun);
+  const visibleRunId = projection?.run?.runId;
+  const cancelRun = useCallback(async () => {
+    if (!sessionId || !visibleRunId) throw new Error('conversation_run_missing');
+    return stop(sessionId, visibleRunId);
+  }, [sessionId, visibleRunId, stop]);
   const saveModelChoice = useLocalAgentStore(state => state.selectModel);
   const reasoningEffortOverride = useLocalAgentStore((state) => state.reasoningEffortOverride);
   const modelSettingsBusy = useLocalAgentStore((state) => state.modelSettingsBusy);

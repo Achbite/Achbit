@@ -16,7 +16,7 @@ test('returning to a text-only reply starts at the received prefix, both live an
   }
 });
 
-test('a cached active reply is refreshed before reentry, even if the journal revision did not move', async t => {
+test('reentry immediately shows the received live prefix and then adopts the fresh draft at the same revision', async t => {
   const journal = new InMemoryCommandJournal(), id = 'session:reply', second = 'session:other';
   await createSession(journal, id); await createSession(journal, second);
   let releaseProvider;
@@ -48,7 +48,9 @@ test('a cached active reply is refreshed before reentry, even if the journal rev
   await store.getState().activateSession(id); assert.equal(store.getState().projection.assistantDraft.blocks[0].content,'Old received reply');
   await store.getState().activateSession(second);
   const opening=store.getState().activateSession(id);
-  assert.equal(store.getState().projection,null,'an old live draft is not repainted while waiting');
+  assert.equal(store.getState().projection?.sessionId,id);
+  assert.equal(store.getState().projection.assistantDraft.blocks[0].content,'Old received reply');
+  assert.equal(store.getState().loading,false); assert.equal(reads,2);
   releaseRead(); await opening;
   assert.equal(store.getState().projection.assistantDraft.blocks[0].content,later.assistantDraft.blocks[0].content);
 });

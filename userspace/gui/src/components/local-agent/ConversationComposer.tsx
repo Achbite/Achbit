@@ -57,6 +57,7 @@ export function ConversationComposer({
   const [childInline, setChildInline] = useState(false);
   const editorSurface = useRef<HTMLDivElement>(null);
   const refresh = useLocalAgentStore(state => state.refresh);
+  const canRetryProjection = useLocalAgentStore(state => state.errorSource === 'projection' && !!state.projection);
   const showingShellWait = Boolean(foregroundShells?.length);
   const boundaryCleanup = useRef<(() => void) | undefined>(undefined);
   const setComposerShell = useCallback((shell: HTMLElement | null) => {
@@ -272,7 +273,9 @@ export function ConversationComposer({
             void composer.submitPlanDecision({ kind: 'cancel' });
           }
         }}>
-      {error && <DismissibleError language={language} onDismiss={composer.clearError}>{error}</DismissibleError>}
+      {error && <DismissibleError language={language} onDismiss={composer.clearError}>{canRetryProjection
+        ? <>{error} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
+        : error}</DismissibleError>}
       {composer.retiredSkillNotice && <p className="local-agent__profile-notice" role="status">{composer.retiredSkillNotice}</p>}
       {attachmentError && <DismissibleError language={language} onDismiss={composer.clearAttachmentError}>{attachmentError}</DismissibleError>}
       {uiActionError && <DismissibleError language={language} onDismiss={onDismissUiActionError}>{uiActionError.includes('\n')
@@ -674,7 +677,7 @@ export function ConversationComposer({
                 className="local-agent__send local-agent__send--stop"
                 aria-label={t(language, 'agent.composer.stopCurrentRun')}
                 title={t(language, 'agent.composer.stop')}
-                onClick={() => void cancelRun()}
+                onClick={() => void cancelRun().catch(() => { /* The store owns the stop or revalidation error. */ })}
               ><AchbitShellIcon name="stop" /></button>}
               {(!showStopAction || composer.textDecision) && <button
                 {...identity.action('submit', 'click')}
