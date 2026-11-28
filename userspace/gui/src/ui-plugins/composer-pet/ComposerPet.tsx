@@ -4,13 +4,13 @@ import { useSettingsStore } from '../../state/settingsStore';
 import { UiPluginSlotView, useDisplayTheme, useUiPlugins } from '../UiPlugins';
 import type { ComposerPetInput } from '../types';
 import { installedPets, isBuiltinPet, PET_SETTING, type BuiltinPet } from './catalog';
-import { atlasCell } from './motion';
+import { atlasCell, skinPose, type PetBaseline } from './motion';
 import { initialPetState, mountPerch } from './perch';
 import { PetMenu, type PetMenuPosition } from './PetMenu';
 import './composerPet.css';
 
 const sheets = import.meta.glob<string>('./sprites/*.png', { eager: true, query: '?url', import: 'default' });
-type PerchProps = { editor: RefObject<HTMLDivElement | null>; language: UiLanguage };
+type PerchProps = { editor: RefObject<HTMLDivElement | null>; language: UiLanguage; baseline: PetBaseline };
 function BuiltinSprite({ id, input }: { id: BuiltinPet; input: ComposerPetInput }) {
   const cell = atlasCell(id, input.pose, input.frame);
   const url = sheets['./sprites/' + id + (cell.sheet === 'play' ? '-play' : '') + '.png'];
@@ -21,21 +21,23 @@ function BuiltinSprite({ id, input }: { id: BuiltinPet; input: ComposerPetInput 
   }} />;
 }
 
-function Perch({ editor, language, id, name, path }: PerchProps & { id?: BuiltinPet; name: string; path?: string }) {
+function Perch({ editor, language, baseline, id, name, path }: PerchProps & { id?: BuiltinPet; name: string; path?: string }) {
   const rail = useRef<HTMLDivElement>(null);
   const actor = useRef<HTMLDivElement>(null);
   const controls = useRef<ReturnType<typeof mountPerch> | null>(null);
   const menuId = useId();
   const [menu, setMenu] = useState<PetMenuPosition | null>(null);
-  const [state, setState] = useState(initialPetState);
+  const [state, setState] = useState<typeof initialPetState>(() => ({ ...initialPetState, pose: baseline }));
   const theme = useDisplayTheme();
-  const input = useMemo<ComposerPetInput>(() => ({ kind: 'composer.pet', ...state, locale: language, theme }), [state, language, theme]);
+  const input = useMemo<ComposerPetInput>(() => ({ kind: 'composer.pet', ...state, ...skinPose(state.pose), locale: language, theme }), [state, language, theme]);
+  // The editor is the rail's following sibling. Its ref is attached after the rail's layout effects.
   useEffect(() => {
     if (!rail.current || !editor.current) return;
     const mounted = mountPerch(rail.current, editor.current, id ?? 'custom', setState);
     controls.current = mounted;
     return () => { controls.current = null; mounted.dispose(); };
   }, [editor, id]);
+  useEffect(() => { controls.current?.setBaseline(baseline); }, [baseline, editor, id]);
   const openMenu = (x: number, y: number) => {
     const active = document.activeElement;
     const origin = active instanceof HTMLElement ? active : null;
@@ -61,7 +63,7 @@ function Perch({ editor, language, id, name, path }: PerchProps & { id?: Builtin
       {state.pose === 'sleep' && <span className="composer-pet__zzz" aria-hidden="true"><i /><i /><i /></span>}
     </div>
     <span className="composer-pet__ball" aria-hidden="true" hidden />
-    {menu && <PetMenu id={menuId} position={menu} anchor={actor} language={language} sleeping={state.pose === 'sleep'}
+    {menu && <PetMenu id={menuId} position={menu} anchor={actor} language={language} sleeping={state.pose === 'sleep'} canSleep={baseline === 'rest'}
       onSleep={sleep => controls.current?.setSleeping(sleep)} onClose={() => setMenu(null)} />}
   </div>;
 }

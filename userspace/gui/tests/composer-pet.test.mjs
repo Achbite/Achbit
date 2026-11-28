@@ -47,3 +47,23 @@ test('all built-in pets use their original eight poses and freeze on expressive 
     assert.deepEqual(left, ballPosition(id,1600,true,160,320,-1));
   }
 });
+
+test('the active conversation determines the sustained pose and older skins get supported frames', async t => {
+  const [{ baselineForRun, poseFrame, skinPose }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/motion.ts']);
+  for (const status of ['running', 'releasing']) assert.equal(baselineForRun(status), 'working');
+  assert.equal(baselineForRun('waiting'), 'waiting');
+  for (const status of [undefined, 'completed', 'cancelled', 'failed', 'indeterminate', 'releaseFailed']) {
+    assert.equal(baselineForRun(status), 'rest');
+  }
+  for (const [activity, pose, frames] of [['working', 'alert', [0, 1]], ['waiting', 'look', [1, 2]]]) {
+    assert.deepEqual(skinPose(activity), { pose, activity });
+    for (const id of ['feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan', 'custom']) {
+      const samples = new Set([0, 650, 1300, 1700, 2500, 3300].map(ms => poseFrame(id, activity, ms, false)));
+      assert.deepEqual([...samples].sort(), frames);
+      assert.equal(poseFrame(id, activity, 0, true), poseFrame(id, activity, 90000, true));
+    }
+  }
+  for (const pose of ['rest', 'alert', 'look', 'sleep', 'happy', 'travel', 'play', 'scratch']) {
+    assert.deepEqual(skinPose(pose), { pose });
+  }
+});

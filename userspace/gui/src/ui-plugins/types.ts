@@ -75,6 +75,8 @@ export type ComposerPetPose = 'rest' | 'alert' | 'happy' | 'sleep' | 'look' | 's
 export interface ComposerPetInput {
   kind: 'composer.pet';
   pose: ComposerPetPose;
+  /** Present while displaying the session's continuous working or waiting animation. */
+  activity?: 'working' | 'waiting';
   frame: number;
   facing: 'left' | 'right';
   reducedMotion: boolean;

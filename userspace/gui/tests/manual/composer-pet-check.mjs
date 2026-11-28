@@ -118,4 +118,68 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   await assertParked(arrived);
 
   await record('composer-pet-above-composer-and-menu', { options, draft, selected, start, first, arrived, edge, callY }, true);
+  await checkWorkLifecycle({ evaluate, cmd, until, click, key, record });
+}
+
+async function checkWorkLifecycle({ evaluate, cmd, until, click, key, record }) {
+  const actor = '.composer-pet__actor', input = '.local-agent__composer > textarea';
+  const pose = "document.querySelector('.composer-pet')?.dataset.pose";
+  const expectPose = value => until(`${pose} === ${JSON.stringify(value)}`);
+  async function runMode(value) {
+    await evaluate(`(() => { const field = document.querySelector('select[aria-label="检查模式"]');
+      field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  }
+  const pause = ms => evaluate(`new Promise(resolve => setTimeout(resolve, ${ms}))`);
+  async function menu() {
+    const point = await evaluate(`(() => { const r = document.querySelector('${actor}').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await cmd('Input.dispatchMouseEvent', { type, button: 'right', clickCount: 1, ...point });
+    await until("document.querySelector('.composer-pet-menu')");
+    return '.composer-pet-menu [role="menuitem"]';
+  }
+  await click(await menu());
+  await expectPose('sleep');
+  await runMode('running');
+  await expectPose('working');
+  const samples = await evaluate(`new Promise(resolve => {
+    const rail = document.querySelector('.composer-pet'), sprite = rail.querySelector('.composer-pet__sprite');
+    const states = new Set([rail.dataset.pose]), frames = new Set([sprite.style.backgroundPosition]);
+    const observer = new MutationObserver(() => { states.add(rail.dataset.pose); frames.add(sprite.style.backgroundPosition); });
+    observer.observe(rail, { attributes: true, attributeFilter: ['data-pose'] });
+    observer.observe(sprite, { attributes: true, attributeFilter: ['style'] });
+    setTimeout(() => { observer.disconnect(); resolve({ states: [...states], frames: [...frames] }); }, 9800);
+  })`);
+  assert.deepEqual(samples.states, ['working']);
+  assert.equal(samples.frames.length, 2, 'the pet keeps working past the idle sleep deadline');
+  const sleepButton = await menu();
+  assert.equal(await evaluate(`document.querySelector('${sleepButton}').disabled`), true);
+  await key('Escape');
+  await click(input); await cmd('Input.insertText', { text: 'a' });
+  await expectPose('alert'); await expectPose('working');
+  await click(actor); await expectPose('happy');
+  await runMode('waiting'); await expectPose('waiting');
+  await runMode('releasing'); await expectPose('working');
+
+  // Writing during a summon must leave the explicit movement free to arrive.
+  await click(input);
+  const call = await evaluate(`(() => {
+    const r = document.querySelector('.local-agent__composer').getBoundingClientRect();
+    const a = document.querySelector('${actor}').getBoundingClientRect();
+    return { x: a.x > r.x + r.width / 2 ? r.x + 40 : r.right - 40, y:r.top - 9 };
+  })()`);
+  for (const type of ['mousePressed','mouseReleased']) await cmd('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...call });
+  await expectPose('travel');
+  await cmd('Input.insertText', { text: 'b' });
+  await expectPose('travel'); await expectPose('working');
+  const center = await evaluate(`(() => {const r=document.querySelector('${actor}').getBoundingClientRect();return r.left+r.width/2;})()`);
+  assert.ok(Math.abs(center - call.x) <= 2);
+
+  await runMode('cancelled'); await expectPose('rest');
+  await evaluate(`document.querySelector('${input}').dispatchEvent(new CompositionEvent('compositionstart', { bubbles:true }))`);
+  await expectPose('alert'); await pause(2200); await expectPose('alert');
+  await evaluate(`document.querySelector('${input}').dispatchEvent(new CompositionEvent('compositionend', { bubbles:true }))`);
+  await expectPose('rest');
+  await pause(400); await expectPose('rest');
+  await pause(9000); await expectPose('sleep');
+  assert.equal(await evaluate("document.querySelectorAll('.composer-pet__zzz i').length"), 3);
+  await record('composer-pet-work-lifecycle', { samples, travelX: center, idleSleep: true }, true);
 }

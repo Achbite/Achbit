@@ -1,5 +1,6 @@
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
+import { baselineForRun } from '../../ui-plugins/composer-pet/motion';
 import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { BrowserAnnotationDraft } from './browserReview';
@@ -343,7 +344,7 @@ export function ConversationComposer({
       <ComposerQuestionPrompt language={language} composer={visibleComposer} />
       {projection && showingShellWait && foregroundShells && <BlockingShellPrompt key={`${projection.sessionId}:${projection.run?.runId}`} sessionId={projection.sessionId} shells={foregroundShells} language={language} />}
       {inputMode === 'message' && !readerInputCollapsed && !showingShellWait && !composer.editingMessage &&
-        <ComposerPet editor={editorSurface} language={language} />}
+        <ComposerPet key={composer.conversationKey} editor={editorSurface} language={language} baseline={baselineForRun(projection?.run?.status)} />}
       <div
         ref={editorSurface}
         className={`local-agent__composer local-agent__composer--${inputMode}${readerInputCollapsed ? ' local-agent__composer--collapsed' : ''}`}

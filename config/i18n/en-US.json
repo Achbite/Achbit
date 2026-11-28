@@ -1703,6 +1703,8 @@
     "native.menu.undo": "Undo",
     "native.menu.redo": "Redo",
     "pet.pose.rest": "Resting",
+    "pet.pose.working": "Working",
+    "pet.pose.waiting": "Waiting for you",
     "pet.pose.alert": "Listening",
     "pet.pose.happy": "Greeting",
     "pet.pose.look": "Looking",
@@ -1754,7 +1756,7 @@
     },
     "gui.composerPet": {
       "label": "Composer pet",
-      "description": "Choose a pet to turn it on. Move close to get its attention, click to greet, hold to scratch, or double-click to toss a ball. Move just above the message box and click where the pixel arrow appears to call your pet there. Right-click the pet to switch, turn it off, put it to sleep, or wake it. Add and enable more pets in Plugins.",
+      "description": "Choose a pet to turn it on. Move close to get its attention, click to greet, hold to scratch, or double-click to toss a ball. Move just above the message box and click where the pixel arrow appears to call your pet there. Right-click the pet to switch, turn it off, put it to sleep, or wake it. Your pet stays awake while the conversation is running or waiting for you. Add and enable more pets in Plugins.",
       "options": {
         "off": "Off",
         "feiwan": "Feiwan",

@@ -109,13 +109,17 @@ In Settings → Appearance → Composer pet, select a built-in pet or an enabled
 
 Click the narrow strip just above the composer to call the pet to that column. A small pixel arrow marks the destination on hover. The strip preserves the draft’s focus and selection. Clicking or dragging inside the composer edits the draft, and typing changes the pet’s expression in place.
 
-Declare `"slots": ["composer.pet"]` in `achbit-ui.json`. This view receives `kind: 'composer.pet'`, `pose`, zero-based `frame`, `facing` (`left` or `right`), `reducedMotion`, `locale` and `theme`. Paint within the 48 × 40 CSS pixel box. The built-ins use 24 × 20 artwork at 2×. The host positions the view on the rim, handles the mouse, draws the ball and adds floating pixel Zs during sleep. Reduced motion uses a fixed pose and stationary Zs. A view only needs to paint and release its own resources.
+Declare `"slots": ["composer.pet"]` in `achbit-ui.json`. This view receives `kind: 'composer.pet'`, `pose`, zero-based `frame`, `facing` (`left` or `right`), `reducedMotion`, `locale` and `theme`. Paint within the 48 × 40 CSS pixel box. The built-ins use 24 × 20 artwork at 2×. The optional `activity` field identifies a continuous session animation. During work (`running` or `releasing`) the host sends `activity: 'working'` with `pose: 'alert'` and frames 0–1. While waiting it sends `activity: 'waiting'` with `pose: 'look'` and frames 1–2. Existing skins can use their ordinary pose frames.
+
+The host positions the view on the rim, handles the mouse, draws the ball and adds floating pixel Zs during sleep. Reduced motion uses a fixed pose and stationary Zs. A view only needs to paint and release its own resources.
 
 | Pose | Trigger | Frame indices |
 | --- | --- | --- |
 | `rest`, `alert`, `happy` | Idle, typing in the composer, single click to greet | 0–1 |
 | `look`, `scratch`, `travel`, `play` | Move the pointer near the pet, hold the primary button, click the strip above the composer, double-click the pet | 0–2 |
-| `sleep` | About nine seconds of inactivity or choose Put to sleep in the pet menu. Choose Wake up to wake it | 0–1 |
+| `sleep` | After nine seconds at rest following the last action or finished run, or choose Put to sleep in an idle conversation | 0–1 |
+
+Starting work wakes a sleeping pet. Work and waiting stay active throughout gaps between updates. Mouse gestures briefly take over, then return to the current session state. Typing leaves travel, scratching and catching the ball free to finish. An active composition keeps the typing pose awake. The sleep menu action becomes available again after the run ends.
 
 The source checkout includes an installable Feiwan skin in `examples/plugins/composer-pet`. Install the folder in Settings → Plugins, then select **绯丸 · 插件示例** in Appearance. Its standalone module contains two transparent sprite sheets. To make a new pet, give the manifest its own ID and name, replace the sheets, and map the incoming pose and frame to your artwork in `update(input)`.
 

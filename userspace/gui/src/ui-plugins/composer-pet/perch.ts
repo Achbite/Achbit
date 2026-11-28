@@ -1,7 +1,7 @@
-import type { ComposerPetInput, ComposerPetPose } from '../types';
-import { ballPosition, clamp, motions, poseFrame, type PetMotionId } from './motion';
+import type { ComposerPetInput } from '../types';
+import { activityBeat, ballPosition, clamp, motions, poseFrame, type PerchPose, type PetBaseline, type PetMotionId } from './motion';
 
-export type PetState = Pick<ComposerPetInput, 'pose' | 'frame' | 'facing' | 'reducedMotion'>;
+export type PetState = Pick<ComposerPetInput, 'frame' | 'facing' | 'reducedMotion'> & { pose: PerchPose };
 export const initialPetState: PetState = { pose: 'rest', frame: 0, facing: 'left', reducedMotion: false };
 
 export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotionId, show: (state: PetState) => void) {
@@ -15,14 +15,16 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   const now = () => performance.now();
   let width = 0, trackLeft = 0, trackWidth = 1;
   let position = .96, from = position, target = position, facing = -1;
-  let pose: ComposerPetPose = 'rest', entered = now(), activity = entered, scratchEnds = 0;
+  let baseline: PetBaseline = 'rest';
+  let pose: PerchPose = baseline, entered = now(), activity = entered, scratchEnds = 0;
+  let composing = false;
   let pinnedSleep = false, visible = true, disposed = false;
   let clock: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined;
   let callPress: PointerEvent | undefined;
   let press: { id: number; x: number; y: number } | null = null, consumed = false;
   let previous: PetState | undefined;
   const xAt = (fraction: number) => Math.round((trackLeft + fraction * trackWidth) / 2) * 2;
-  const setPose = (next: ComposerPetPose, at: number) => { pose = next; entered = at; };
+  const setPose = (next: PerchPose, at: number) => { pose = next; entered = at; };
 
   function draw() {
     clearTimeout(clock);
@@ -33,11 +35,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
       const distance = Math.abs(target - from) * trackWidth;
       const progress = reduced || distance === 0 ? 1 : Math.min(1, age * motion.speed / 1000 / distance);
       position = from + (target - from) * progress;
-      if (progress === 1 && (!reduced || age >= 450)) setPose('rest', at);
-    } else if ((pose === 'alert' || pose === 'happy') && at - activity >= 1900
+      if (progress === 1 && (!reduced || age >= 450)) setPose(composing ? 'alert' : baseline, at);
+    } else if ((pose === 'happy' || pose === 'alert' && !composing) && at - activity >= 1900
       || pose === 'look' && age >= motion.look || pose === 'scratch' && at >= scratchEnds
-      || pose === 'play' && age >= motion.play) setPose('rest', at);
-    if (pose === 'rest' && at - activity >= 9000) setPose('sleep', at);
+      || pose === 'play' && age >= motion.play) setPose(composing ? 'alert' : baseline, at);
+    if (pose === 'rest' && at - entered >= 9000) setPose('sleep', at);
 
     const ms = at - entered, x = xAt(position);
     const frame = poseFrame(id, pose, ms, reduced);
@@ -56,21 +58,25 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
       show(next);
     }
     let delay = 55;
-    if (pose === 'rest') {
+    if (pose === 'working' || pose === 'waiting') {
+      if (reduced) return;
+      const beat = activityBeat(id, pose);
+      delay = beat - ms % beat;
+    } else if (pose === 'rest') {
       const blink = ms % 3100;
-      delay = Math.min(9000 - (at - activity), reduced ? Infinity : (blink < 2920 ? 2920 : 3100) - blink);
+      delay = Math.min(9000 - ms, reduced ? Infinity : (blink < 2920 ? 2920 : 3100) - blink);
     } else if (pose === 'sleep') {
       if (reduced) return;
       delay = 1050 - ms % 1050;
     } else if (reduced) {
-      if (pose === 'scratch' && !Number.isFinite(scratchEnds)) return;
+      if (pose === 'scratch' && !Number.isFinite(scratchEnds) || pose === 'alert' && composing) return;
       const end = pose === 'scratch' ? scratchEnds : pose === 'play' ? entered + motion.play
         : pose === 'look' ? entered + motion.look : pose === 'travel' ? entered + 450 : activity + 1900;
       delay = end - at;
     }
     clock = setTimeout(draw, Math.max(16, delay));
   }
-  function act(next: ComposerPetPose, restart = true) {
+  function act(next: PerchPose, restart = true) {
     activity = now();
     pinnedSleep = next === 'sleep';
     if (pose !== next || restart) setPose(next, activity);
@@ -153,9 +159,21 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     if (plainMouse(event) && withinClick(event)) callOver(event.clientX);
     cancelCall();
   }, { signal });
-  editor.addEventListener('input', event => {
-    if (event.target instanceof HTMLTextAreaElement) act('alert', false);
+  function respondToTyping(event: Event) {
+    if (!(event.target instanceof HTMLTextAreaElement)) return;
+    if (pose === 'travel' || pose === 'play' || pose === 'scratch') return;
+    act('alert', false);
+  }
+  editor.addEventListener('input', respondToTyping, { signal });
+  editor.addEventListener('compositionstart', event => {
+    composing = true; respondToTyping(event);
   }, { signal });
+  const endComposition = (event: Event) => {
+    if (!composing) return;
+    composing = false; respondToTyping(event);
+  };
+  editor.addEventListener('compositionend', endComposition, { signal });
+  editor.addEventListener('focusout', endComposition, { signal });
   function syncVisibility() {
     if (!visible || document.hidden) clearPress(true);
     draw();
@@ -175,7 +193,17 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   intersection.observe(actor);
   measure();
   return {
-    setSleeping(sleeping: boolean) { clearPress(true); act(sleeping ? 'sleep' : 'happy'); },
+    setBaseline(next: PetBaseline) {
+      if (baseline === next) return;
+      baseline = next;
+      pinnedSleep = false;
+      if (pose === 'rest' || pose === 'sleep' || pose === 'working' || pose === 'waiting') setPose(next, now());
+      draw();
+    },
+    setSleeping(sleeping: boolean) {
+      if (sleeping && baseline !== 'rest') return;
+      clearPress(true); act(sleeping ? 'sleep' : 'happy');
+    },
     dispose() {
       disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
       resize.disconnect(); intersection.disconnect();

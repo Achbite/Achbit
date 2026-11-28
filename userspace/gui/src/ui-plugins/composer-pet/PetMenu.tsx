@@ -7,9 +7,9 @@ import { BUILTIN_PETS, installedPets, PET_SETTING } from './catalog';
 
 export interface PetMenuPosition { x: number; y: number; origin: HTMLElement | null }
 
-export function PetMenu({ id, position, anchor, language, sleeping, onSleep, onClose }: {
+export function PetMenu({ id, position, anchor, language, sleeping, canSleep, onSleep, onClose }: {
   id: string; position: PetMenuPosition; anchor: RefObject<HTMLDivElement | null>; language: UiLanguage;
-  sleeping: boolean; onSleep(sleep: boolean): void; onClose(): void;
+  sleeping: boolean; canSleep: boolean; onSleep(sleep: boolean): void; onClose(): void;
 }) {
   const { entries } = useUiPlugins();
   const selected = useSettingsStore(state => state.effectiveSettings[PET_SETTING]);
@@ -49,7 +49,7 @@ export function PetMenu({ id, position, anchor, language, sleeping, onSleep, onC
   return <ContextMenu id={id} x={position.x} y={position.y} anchor={anchor}
     className="achbit-gui-session-context-menu composer-pet-menu" label={t(language, 'pet.menu.title')}
     onClose={reason => { restore.current = reason === 'escape'; onClose(); }}>
-    <Button size="compact" role="menuitem" disabled={saving} onClick={() => { onSleep(!sleeping); onClose(); }}>
+    <Button size="compact" role="menuitem" disabled={saving || !canSleep} onClick={() => { onSleep(!sleeping); onClose(); }}>
       {t(language, sleeping ? 'pet.menu.wake' : 'pet.menu.sleep')}
     </Button>
     <div className="composer-pet-menu__choices" role="group" aria-label={t(language, 'pet.menu.switch')}>

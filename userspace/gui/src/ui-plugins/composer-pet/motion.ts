@@ -1,5 +1,6 @@
 import type { BuiltinPet } from './catalog';
-import type { ComposerPetPose } from '../types';
+import type { RunProjectionStatus } from '@achbit/protocol';
+import type { ComposerPetInput, ComposerPetPose } from '../types';
 
 type Point = readonly [number, number];
 interface Motion {
@@ -26,10 +27,30 @@ export const motions: Record<BuiltinPet | 'custom', Motion> = {
 };
 export type PetMotionId = keyof typeof motions;
 const cycle = [0, 1, 2, 1];
+type RunActivity = NonNullable<ComposerPetInput['activity']>;
+export type PetBaseline = 'rest' | RunActivity;
+export type PerchPose = ComposerPetPose | RunActivity;
+export function baselineForRun(status?: RunProjectionStatus): PetBaseline {
+  if (status === 'waiting') return 'waiting';
+  if (status === 'running' || status === 'releasing') return 'working';
+  return 'rest';
+}
 
-export function poseFrame(id: PetMotionId, pose: ComposerPetPose, ms: number, reduced: boolean): number {
+export function skinPose(pose: PerchPose): Pick<ComposerPetInput, 'pose' | 'activity'> {
+  if (pose === 'working') return { pose: 'alert', activity: pose };
+  if (pose === 'waiting') return { pose: 'look', activity: pose };
+  return { pose };
+}
+
+export function activityBeat(id: PetMotionId, pose: RunActivity) {
+  return pose === 'working' ? motions[id].beat * 2 : 1600;
+}
+
+export function poseFrame(id: PetMotionId, pose: PerchPose, ms: number, reduced: boolean): number {
   const m = motions[id];
   switch (pose) {
+    case 'working': return reduced ? 0 : Math.floor(ms / activityBeat(id, pose)) % 2;
+    case 'waiting': return reduced ? 2 : 1 + Math.floor(ms / activityBeat(id, pose)) % 2;
     case 'rest': return !reduced && ms % 3100 >= 2920 ? 1 : 0;
     case 'alert': case 'happy': return reduced ? 0 : Math.floor(ms / (m.beat + (pose === 'happy' ? 80 : 0))) % 2;
     case 'sleep': return reduced ? 0 : Math.floor(ms / 1050) % 2;
