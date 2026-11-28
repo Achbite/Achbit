@@ -3,6 +3,7 @@ import development from '../../../../docs/development.md?raw';
 import React from 'react';
 import { changeOverlaySession } from './changeOverlaySession';
 import { attachmentWorkbench } from './attachmentWorkbench';
+import { artifactOpeningSession } from './artifactOpeningSession';
 import { InteractionPreview } from './InteractionPreview';
 import { emptySessionState, projectSession } from '../../../session-core/src/local-agent/reducer';
 import { createRoot } from 'react-dom/client';
@@ -130,13 +131,16 @@ host.selectedFilePath = async path => path;
 host.readLocalFile = async path => new Blob(['# ' + path], { type: 'text/plain' });
 host.openFile = async path => { opened.push(path); };
 const overlayCase = new URLSearchParams(location.search).get('changeOverlay');
-const InputPolicy = overlayCase || cards ? InteractionPreview : React.Fragment;
+const artifactCase = new URLSearchParams(location.search).get('artifactOpening');
+const InputPolicy = overlayCase || cards || artifactCase ? InteractionPreview : React.Fragment;
 if (overlayCase === 'split') saveViewState('panel-width', 62);
 saveViewState(sessionId + ':selection', file('Agent.md'));
-saveViewState(sessionId + ':visible', !cards && overlayCase !== 'wide');
+saveViewState(sessionId + ':visible', !cards && !artifactCase && overlayCase !== 'wide');
 saveViewState('file-tree', false);
+const base = projectSession(emptySessionState(sessionId));
 useLocalAgentStore.setState({ sessionId, runtimeReady: true, profileRead: { phase: 'ready' },
-  projection: overlayCase ? changeOverlaySession(projectSession(emptySessionState(sessionId)), host) : projectSession(emptySessionState(sessionId)) });
+  projection: artifactCase ? artifactOpeningSession(base, host, artifactCase === 'sample')
+    : overlayCase ? changeOverlaySession(base, host) : base });
 if (cards) attachmentWorkbench(host, sessionId, cards);
 Object.assign(window, { readerWorkbench: { open: (name: string) => requestReader(sessionId, file(name)), openDiff, progressiveSource, imageReads, saves, copies, longCode, manyCodeLines, opened, folders, external, watching,
   changeDirectory() { treeGeneration++; directoryListeners.forEach(update => update()); },

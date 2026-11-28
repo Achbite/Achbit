@@ -6,6 +6,7 @@ import { useConversationHost } from '../../src/components/local-agent/Conversati
 import { Button } from '../../src/ui-components';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { typographyStyles } from '../../src/theme/typography';
+import { boundaryDocuments } from './preview-boundary-documents';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/components/shared/focus.css';
@@ -25,8 +26,12 @@ function artifact(id: string): ArtifactProjection {
 }
 const host = useConversationHost();
 const previousRead = host.readArtifact;
+const counts = new Map<string, number>();
+const sampleExists = (id: string) => Object.hasOwn(samples, id) || Object.hasOwn(boundaryDocuments, id);
 host.readArtifact = async (session, id, signal) => {
-  if (session !== sessionId || !Object.hasOwn(samples, id)) return previousRead(session, id, signal);
+  if (session !== sessionId || !sampleExists(id)) return previousRead(session, id, signal);
+  counts.set(id, (counts.get(id) ?? 0) + 1);
+  if (Object.hasOwn(boundaryDocuments, id)) return new Blob([boundaryDocuments[id]], { type: 'text/html' });
   const css = samples[id as keyof typeof samples];
   const html = `<!doctype html><style>body{margin:0}button{display:block}${css}</style><button>打开</button>
     <script>document.querySelector('button').onclick=()=>parent.postMessage('layout:activate','*')</script>`;
@@ -45,19 +50,19 @@ function configure(width: number, font: number, zoom: number) {
     style.setProperty(key, String(value));
   }
 }
-Object.assign(window, { previewLayout: { configure, activations: () => activations } });
+Object.assign(window, { previewLayout: { configure, activations: () => activations, reads: (id: string) => counts.get(id) ?? 0 } });
 installPaletteDefaults();
 configure(1100, 14, 1);
 function Fixture() {
-  const reader = new URLSearchParams(location.search).get('reader');
+  const query = new URLSearchParams(location.search), reader = query.get('reader'), single = query.get('inline');
   const pane: React.CSSProperties = { width: 'min(100%, var(--fixture-width))', height: 'calc(var(--fixture-height) - 40px)', marginInline: 'auto', padding: 0 };
-  if (reader && Object.hasOwn(samples, reader)) return <main className="local-agent" style={{ ...pane, display: 'flex', flexDirection: 'column' }}>
+  if (reader && sampleExists(reader)) return <main className="local-agent" style={{ ...pane, display: 'flex', flexDirection: 'column' }}>
     <ArtifactInteractivePreview sessionId={sessionId} artifact={artifact(reader)} />
   </main>;
   return <><Button id="outside">对话</Button><main style={{ ...pane, display: 'block' }} className="local-agent local-agent--expanded local-agent--workbench">
     <div className="local-agent__body"><div className="local-agent__transcript"><article className="local-agent__message local-agent__message--assistant">
       <div className="local-agent__message-content"><div className="conversation-markdown">
-        {Object.keys(samples).map(id => <ArtifactInteractivePreview key={id} inline sessionId={sessionId} artifact={artifact(id)} />)}
+        {(single && sampleExists(single) ? [single] : Object.keys(samples)).map(id => <ArtifactInteractivePreview key={id} inline sessionId={sessionId} artifact={artifact(id)} />)}
       </div></div>
     </article></div></div>
   </main></>;

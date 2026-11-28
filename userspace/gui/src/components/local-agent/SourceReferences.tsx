@@ -1,5 +1,6 @@
 import type { ProjectionMessage } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
+import './readingLinks.css';
 
 export function SourceReferences({ references, language }: {
   references: ProjectionMessage['sourceReferences']; language: UiLanguage;

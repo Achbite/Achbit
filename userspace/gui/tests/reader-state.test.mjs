@@ -111,6 +111,29 @@ test('file routing distinguishes workspaces and paths while archive-only and exp
     'an explicitly requested interactive component is not converted into a static file view');
 });
 
+// TCR: .task-artifacts/T-044-Floating_Motion-20261128/multi-window/package-and-open/TCR.md
+// Opening a delivered artifact selects a version, unlike opening the same file from disk.
+test('an HTML delivery selects the exact interactive archive, not its mutable file or a similarly named output', async t => {
+  const { artifactReaderTarget, readerTargetKey, selectReaderTarget, readReaderViewState } = await setup(t);
+  const a = { artifactId: 'artifact:v1', sessionId: 's', contentType: 'text/html', contentMode: 'fixed',
+    workspaceId: 'w', logicalPath: 'study/demo.html', label: '交互演示' };
+  const b = { ...a, artifactId: 'artifact:v2' };
+  const first = artifactReaderTarget(a, 'delivery');
+  assert.deepEqual(first, { kind: 'artifact', artifact: a, interactive: true });
+  assert.equal(readerTargetKey(first), 'preview:artifact:v1');
+  const file = artifactReaderTarget(a, 'document');
+  assert.deepEqual(file, { kind: 'workspace', workspaceId: 'w', logicalPath: 'study/demo.html' });
+  let state = selectReaderTarget(readReaderViewState('s'), 's', file);
+  for (const artifact of [a, b, a]) state = selectReaderTarget(state, 's', artifactReaderTarget(artifact, 'delivery'));
+  assert.equal(state.tabs.length, 3, 'one file and two immutable versions; reopening v1 reuses its tab');
+  assert.equal(state.activeId, readerTargetKey(first));
+  const withoutPath = { ...b, workspaceId: undefined, logicalPath: undefined, contentType: 'Text/HTML; charset=utf-8' };
+  assert.deepEqual(artifactReaderTarget(withoutPath, 'delivery'), { kind: 'artifact', artifact: withoutPath, interactive: true });
+  for (const other of [{ ...a, contentMode: 'live' }, ...['text/plain', 'text/markdown', 'application/pdf', 'application/octet-stream', 'image/svg+xml', 'text/html-suffix'].map(contentType => ({ ...a, contentType }))]) {
+    assert.deepEqual(artifactReaderTarget(other, 'delivery'), file, 'a label or suffix cannot opt into script execution');
+  }
+});
+
 test('the Reader reuses one physical file across manual picks, tree, body links and overlapping workspaces', async t => {
   const { readReaderViewState, selectReaderTarget, identifyReaderFiles } = await setup(t);
   const session = 'session:main', canonical = '/private/tmp/project/notes/a.txt';

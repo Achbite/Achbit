@@ -69,9 +69,14 @@ export function removeReaderTab(state: ReaderViewState, id: string, selectRemain
     : state.activeId;
   return { ...state, tabs, activeId };
 }
-/** File-backed outputs and body links use the file manager's ordinary target.
- * Inline component previews keep their explicit archived HTML placement. */
-export function artifactReaderTarget(artifact: ArtifactProjection): ResolvedReaderTarget {
+/** Only a declared, immutable HTML artifact can enter the script-enabled preview. Never infer this from a filename. */
+export function isArchivedHtml(artifact: Pick<ArtifactProjection, 'contentMode' | 'contentType'>): boolean {
+  return artifact.contentMode === 'fixed' && artifact.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html';
+}
+
+/** A delivery opens the archived HTML version; a document reference keeps ordinary file identity. */
+export function artifactReaderTarget(artifact: ArtifactProjection, intent: 'document' | 'delivery' = 'document'): ResolvedReaderTarget {
+  if (intent === 'delivery' && isArchivedHtml(artifact)) return { kind: 'artifact', artifact, interactive: true };
   return artifact.workspaceId && artifact.logicalPath
     ? { kind: 'workspace', workspaceId: artifact.workspaceId, logicalPath: artifact.logicalPath }
     : { kind: 'artifact', artifact };

@@ -10,7 +10,7 @@ import { useUiLanguage } from '../../useUiLanguage';
 import { useConversationHost } from './ConversationHost';
 import { useConversationRowState, useRetainConversationPreview } from './ConversationVirtualRow';
 import { readDocumentText } from './documentResources';
-import { requestReader } from './readerState';
+import { artifactReaderTarget, isArchivedHtml, requestReader } from './readerState';
 import { CodeContent } from './RichContent';
 import { interactivePreviewDocument, previewArtifactId } from './interactivePreviewFrame';
 import './interactivePreview.css';
@@ -30,7 +30,7 @@ export function InlineInteractivePreview({ source, pending }: { source: string; 
   const artifact = scope.artifacts.find(item => item.artifactId === artifactId);
   const error = !artifactId ? (chinese ? '预览引用格式无效。' : 'Invalid preview reference.')
     : !artifact ? (chinese ? '找不到此预览制品。' : 'Preview artifact not found.')
-      : artifact.contentMode !== 'fixed' || artifact.contentType !== 'text/html'
+      : !isArchivedHtml(artifact)
         ? (chinese ? '正文预览需要已归档的 HTML。' : 'Inline previews require archived HTML.') : null;
   if (error) return <div className="interactive-preview" role="alert">{error}</div>;
   return <ArtifactInteractivePreview key={`${scope.sessionId}:${artifactId}`} sessionId={scope.sessionId} artifact={artifact!} inline />;
@@ -55,6 +55,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const [height, setHeight] = useConversationRowState<number | null>(`preview:${artifact.artifactId}:flowHeight`, null);
   const [page, setPage] = useConversationRowState(`preview:${artifact.artifactId}:viewportPage`, false);
   const [widths, setWidths] = useConversationRowState(`preview:${artifact.artifactId}:widths`, { preferred: 0, minimum: 0 });
+  const slot = useRef<HTMLElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const available = usePreviewSurfaceSize(surface, !page && !showSource && widths.minimum > 0);
   const scale = !page && available.width > 0 && widths.minimum > available.width ? available.width / widths.minimum : 1;
@@ -94,7 +95,8 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         setWidths(old => old.preferred === preferred && old.minimum === minimum ? old : { preferred, minimum });
         // A 100vh page can simply echo its viewport. Leave responsive sizing in
         // charge; content shorter or longer than the frame supplies a real height.
-        if (data.viewport !== true && data.height > 0 && data.height !== data.viewportHeight) setHeight(data.height);
+        if (data.useRoomHeight === true) setHeight(null);
+        else if (data.viewport !== true && data.height > 0 && data.height !== data.viewportHeight) setHeight(data.height);
       } else if (data.kind === 'ready') {
         setReady(true); setPreviouslyLoaded(true); retain();
       } else if (data.kind === 'focus' && inline) {
@@ -106,6 +108,19 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, [inline, retain, setPage, setHeight, setWidths, setPreviouslyLoaded]);
+  // The outer card spans the conversation/Reader allocation. The surface and
+  // iframe *inside* it instead reflect our last fit, so neither is a reset key.
+  useLayoutEffect(() => {
+    const element = slot.current, child = frame.current?.contentWindow;
+    if (!ready || showSource || !element || !child) return;
+    let previous = 0;
+    const sync = () => {
+      const width = element.clientWidth;
+      if (width > 0 && width !== previous) { previous = width; child.postMessage({ type: 'achbit:preview-space', width }, '*'); }
+    };
+    sync(); const observer = new ResizeObserver(sync); observer.observe(element);
+    return () => observer.disconnect();
+  }, [ready, showSource, revision, document]);
   const sourceLabel = chinese ? (showSource ? '返回预览' : '查看源码') : (showSource ? 'Return to preview' : 'View source');
   const reloadLabel = chinese ? '重新载入预览' : 'Reload preview';
   const openLabel = chinese ? '在侧栏打开' : 'Open in sidebar';
@@ -119,7 +134,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
       <IconButton {...identity.action('reload', 'click')} icon="refresh" size={inline ? 'compact' : 'standard'} aria-label={reloadLabel}
         onClick={() => { setRevision(value => value + 1); setReloaded(false); retain(); finishTool(); }} />
   </>;
-  return <section {...identity.part('frame')} aria-label={title} tabIndex={inline ? 0 : undefined}
+  return <section ref={slot} {...identity.part('frame')} aria-label={title} tabIndex={inline ? 0 : undefined}
     data-frame-focused={inline && frameFocused || undefined} data-preview-ready={ready} data-preview-revision={revision}
     className={`interactive-preview interactive-preview${inline ? '--inline' : '--reader'}`} data-preview-artifact={artifact.artifactId}
     style={!page && !showSource && widths.preferred > 0 ? { '--preview-ideal-width': `${widths.preferred + (inline ? 2 : 0)}px` } as React.CSSProperties : undefined}
@@ -129,7 +144,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
       <IconButton {...identity.action('more', 'click')} ref={trigger} icon="more" size="compact" aria-label={moreLabel}
         aria-expanded={toolsOpen} aria-controls={toolsId} onClick={() => setToolsOpen(open => !open)} />
       <IconButton {...identity.action('open-reader', 'click')} icon="expand" size="compact" aria-label={openLabel}
-        onClick={() => { setToolsOpen(false); requestReader(sessionId, { kind: 'artifact', artifact, interactive: true }); }} />
+        onClick={() => { setToolsOpen(false); requestReader(sessionId, artifactReaderTarget(artifact, 'delivery')); }} />
     </div> : <header className="interactive-preview__toolbar"><strong>{title}</strong>{actions}</header>}
     <div className="interactive-preview__body">
       {error && <p className="interactive-preview__status" role="alert">{error}</p>}

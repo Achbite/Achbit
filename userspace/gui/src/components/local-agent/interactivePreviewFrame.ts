@@ -21,7 +21,24 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     addEventListener('blur', () => send({ kind: 'focus', focused: false }));
   }
   let scheduled = 0, previous = '';
-  let lastViewport = 0, lastNatural = 0, preferredWidth = 0;
+  let lastHeight: { width: number; viewport: number; content: number } | undefined, useRoomHeight = false;
+  let slotWidth = 0, lastViewport = 0, lastNatural = 0, measuredAt = 0, preferredWidth = 0, followSlot = false;
+  let responsiveDocument = false, awaitSlot = false, verifyAtSlot: { natural: number; sampled: boolean } | undefined;
+  // Only the host knows the width *before* fitting the iframe. A fit changes
+  // innerWidth, but must not start a new negotiation in the same outer slot.
+  addEventListener('message', event => {
+    const data = event.data;
+    if (event.source !== parent || data?.type !== 'achbit:preview-space' || !Number.isFinite(data.width)
+      || data.width <= 0 || data.width === slotWidth) return;
+    // Responsive layouts must see the *new* wide pane, not their old narrow
+    // canvas. A known intrinsic button/poster need not flash full-width first.
+    if (responsiveDocument || verifyAtSlot) {
+      awaitSlot = Math.abs(innerWidth - data.width) > 2;
+      followSlot = false; lastViewport = measuredAt = 0; verifyAtSlot = undefined;
+    }
+    slotWidth = data.width;
+    schedule();
+  });
   // scrollWidth includes the live viewport floor. Ask CSS for the actual
   // preferred and minimum contributions; restore before paint, without cloning
   // the page, remounting its controls, or changing the archived document.
@@ -52,19 +69,47 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     const height = Math.max(box, extent > innerHeight + 1 ? extent : 0);
     let minimumWidth = 0;
     if (!viewport) {
-      const { natural, minimum } = intrinsicWidths(root);
-      // A viewport-dependent length is not an intrinsic cap. Avoid feeding
-      // shrinking vw units or breakpoint changes back into the same layout.
-      if (innerWidth !== lastViewport || natural !== lastNatural) {
-        const viewportDriven = lastViewport > 0 && innerWidth !== lastViewport && natural !== lastNatural;
-        preferredWidth = viewportDriven || !preferredWidth && Math.abs(natural - innerWidth) <= 1 ? 0 : natural;
-        lastViewport = innerWidth; lastNatural = natural;
+      // The inline card has a border. Compare CSS pixels before any zoom/scale.
+      const atSlot = slotWidth > 0 && Math.abs(innerWidth - slotWidth) <= 2;
+      if (awaitSlot && !atSlot) preferredWidth = 0;
+      else if (!followSlot) {
+        awaitSlot = false;
+        const { natural, minimum } = intrinsicWidths(root);
+        const changed = Math.abs(natural - lastNatural) > 1;
+        if (verifyAtSlot) {
+          // The fitted content changed *after* resize delivery. Recheck at the
+          // independent slot, allowing its resize handler to finish a layout.
+          if (atSlot) {
+            if (Math.abs(natural - verifyAtSlot.natural) > 1) { followSlot = true; verifyAtSlot = undefined; }
+            else if (verifyAtSlot.sampled) { verifyAtSlot = undefined; measuredAt = innerWidth; }
+            else { verifyAtSlot.sampled = true; schedule(); }
+          }
+        } else if (lastViewport && changed && innerWidth !== measuredAt) {
+          if (innerWidth !== lastViewport) followSlot = true;
+          else if (slotWidth && !atSlot) verifyAtSlot = { natural, sampled: false };
+        }
+        if (followSlot) responsiveDocument = true;
+        const release = followSlot || !!verifyAtSlot;
+        preferredWidth = release || (!preferredWidth && minimum < natural && Math.abs(natural - innerWidth) <= 1) ? 0 : natural;
+        minimumWidth = Math.min(minimum, preferredWidth);
+        if (!release && (!measuredAt || changed)) { measuredAt = innerWidth; lastNatural = natural; }
+        lastViewport = innerWidth;
       }
-      minimumWidth = Math.min(minimum, preferredWidth);
-    } else { preferredWidth = 0; lastViewport = 0; }
-    const next = [viewport ? 'viewport' : height, preferredWidth, minimumWidth].join(':');
+    } else { preferredWidth = lastViewport = measuredAt = 0; followSlot = awaitSlot = responsiveDocument = false; verifyAtSlot = undefined; }
+    // Detect a flow document echoing a fraction or offset of its own fitted
+    // height. Keep its horizontal policy independent. Real content changes at
+    // unchanged viewport geometry must still be allowed to grow or shrink.
+    if (viewport || !lastHeight || lastHeight.width !== innerWidth) useRoomHeight = false;
+    else if (lastHeight.content !== height) {
+      if (lastHeight.viewport === innerHeight) useRoomHeight = false;
+      else if (Math.abs(innerHeight - lastHeight.content) <= 1 &&
+        (Math.abs((height - innerHeight) - (lastHeight.content - lastHeight.viewport)) <= 1 ||
+         Math.abs(height - innerHeight * lastHeight.content / lastHeight.viewport) <= 1)) useRoomHeight = true;
+    }
+    lastHeight = viewport ? undefined : { width: innerWidth, viewport: innerHeight, content: height };
+    const next = [viewport ? 'viewport' : useRoomHeight ? 'room' : height, preferredWidth, minimumWidth].join(':');
     if (next !== previous && (viewport || height > 0)) {
-      previous = next; send({ kind: 'resize', viewport, height, viewportHeight: innerHeight, preferredWidth, minimumWidth });
+      previous = next; send({ kind: 'resize', viewport, useRoomHeight, height, viewportHeight: innerHeight, preferredWidth, minimumWidth });
     }
   };
   const schedule = () => { if (!scheduled) scheduled = requestAnimationFrame(measure); };
@@ -74,8 +119,21 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   const start = () => {
     const observer = new ResizeObserver(schedule);
     observer.observe(document.body); observer.observe(document.documentElement);
+    // Width-only replacements may not resize either observed box (for example,
+    // changing text in a single-line button). The bridge probes html.style, so
+    // observe authored content below it, never the bridge's own measurements.
+    const content = new MutationObserver(schedule);
+    content.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['class', 'style', 'width', 'height', 'hidden', 'open'] });
     document.addEventListener('load', schedule, true);
+    document.fonts?.addEventListener('loadingdone', schedule);
     addEventListener('resize', schedule);
+    addEventListener('pagehide', event => {
+      if (event.persisted) return;
+      observer.disconnect(); content.disconnect(); cancelAnimationFrame(scheduled);
+      document.removeEventListener('load', schedule, true); document.fonts?.removeEventListener('loadingdone', schedule);
+      removeEventListener('resize', schedule);
+    });
     send({ kind: 'ready' });
     schedule();
   };

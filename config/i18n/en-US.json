@@ -1216,6 +1216,7 @@
     "content.code.copied": "Copied",
     "content.code.highlightError": "Syntax highlighting unavailable: {error}",
     "reader.artifactMissing": "This referenced artifact is unavailable.",
+    "reader.openInteractivePreview": "Open interactive preview",
     "content.image.save": "Save as image",
     "content.image.saving": "Saving image…",
     "content.image.saveError": "Image save failed: {error}",

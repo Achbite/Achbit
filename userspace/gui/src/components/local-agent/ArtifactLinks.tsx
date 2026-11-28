@@ -7,7 +7,7 @@ import { useUiLanguage } from '../../useUiLanguage';
 import React from 'react';
 import type { ArtifactProjection } from '@achbit/protocol';
 import { workspaceResourceLink } from './documentResources';
-import { requestReader, artifactReaderTarget } from './readerState';
+import { requestReader, artifactReaderTarget, isArchivedHtml } from './readerState';
 import { useConversationHost } from './ConversationHost';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { ImageReview } from './ImageReview';
@@ -20,6 +20,7 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
 }) {
   const identity = useUiOwner('conversation.artifacts', undefined, { location });
   const host = useConversationHost();
+  const language = useUiLanguage();
   const [error, setError] = React.useState<string | null>(null);
   return <div className="document-artifacts document-artifacts--compact">
     {artifacts.map((artifact) => {
@@ -31,13 +32,14 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
       const imagePreview = artifact.contentType.startsWith('image/') && fixed;
       const label = artifact.label.split(/[\\/]/u).at(-1) ?? artifact.label;
       const resourceLocation = artifact.logicalPath ?? artifact.uri ?? artifact.label;
-      const title = `${resourceLocation}\n${formatArtifactTime('updatedAt' in artifact ? String(artifact.updatedAt) : artifact.createdAt)}`;
+      const title = [isArchivedHtml(artifact) ? t(language, 'reader.openInteractivePreview') : null, resourceLocation,
+        formatArtifactTime('updatedAt' in artifact ? String(artifact.updatedAt) : artifact.createdAt)].filter(Boolean).join('\n');
       const trigger = identity.action('open', 'click', { sessionId: artifact.sessionId, artifactId: artifact.artifactId });
       if (imagePreview) return <ArtifactImageLink trigger={trigger} key={artifact.artifactId} artifact={artifact} label={label} title={title} />;
-      const content = <><span className="document-artifacts__thumbnail"><AchbitShellIcon name={artifact.contentType === 'text/html' ? 'browser' : 'artifact'} /></span><strong>{label}</strong></>;
+      const content = <><span className="document-artifacts__thumbnail"><AchbitShellIcon name={isArchivedHtml(artifact) || artifact.contentType === 'text/html' ? 'browser' : 'artifact'} /></span><strong>{label}</strong></>;
       return fixed || resource || external ? <button {...trigger} type="button" className="achbit-gui-output-item document-artifacts__item" key={artifact.artifactId}
         aria-label={label} title={title}
-        onClick={() => { setError(null); if(fixed) {requestReader(artifact.sessionId, artifactReaderTarget(artifact));return;} void (resource ? onOpen(resource.workspaceId, resource.logicalPath) : host.openExternalLink(external!))
+        onClick={() => { setError(null); if (fixed) { requestReader(artifact.sessionId, artifactReaderTarget(artifact, 'delivery')); return; } void (resource ? onOpen(resource.workspaceId, resource.logicalPath) : host.openExternalLink(external!))
           .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }}>{content}</button>
         : <div className="achbit-gui-output-item document-artifacts__item" title={resourceLocation} key={artifact.artifactId}>{content}</div>;
     })}

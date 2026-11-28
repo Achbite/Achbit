@@ -104,7 +104,7 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
         if (id !== requestId.current) return;
         const artifact = artifacts.find(item => item.artifactId === href.slice('artifact://'.length));
         if (!artifact) throw new Error(t(language, 'reader.artifactMissing'));
-        if (artifact.contentMode === 'fixed') requestReader(sessionId, artifactReaderTarget(artifact));
+        if (artifact.contentMode === 'fixed') requestReader(sessionId, artifactReaderTarget(artifact, document ? 'document' : 'delivery'));
         else if (artifact.uri && /^https?:\/\//i.test(artifact.uri)) await host.openExternalLink(artifact.uri);
         else if (artifact.workspaceId && artifact.logicalPath) await openBound(sessionId, artifact.workspaceId, artifact.logicalPath, id);
       } else await host.openExternalLink(href);
