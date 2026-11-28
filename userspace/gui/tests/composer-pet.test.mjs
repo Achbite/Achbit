@@ -46,6 +46,8 @@ test('all built-in pets use their original eight poses and freeze on expressive 
     const left = ballPosition(id,100,true,160,320,-1), right = ballPosition(id,100,true,160,320,1);
     assert.equal(left.x + right.x,320);
     assert.deepEqual(left, ballPosition(id,1600,true,160,320,-1));
+    const rimY = motions[id].octopus ? 20 : 16, scale = motions[id].octopus ? 2.5 : 2;
+    assert.equal(left.y, (rimY - motions[id].holdAt[1]) * scale);
   }
 });
 

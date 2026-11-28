@@ -165,6 +165,8 @@ async function checkWorkLifecycle({ evaluate, cmd, until, click, key, record }) 
   await click(input); await cmd('Input.insertText', { text: 'a' });
   await expectPose('alert');
   assert.equal(await evaluate(sprite + '.backgroundSize'), '300% 100%');
+  assert.ok(await evaluate(`document.querySelector('.composer-pet__sprite').getBoundingClientRect().bottom + 4 <=
+    document.querySelector('.local-agent__composer').getBoundingClientRect().top`), 'the bottom keyboard row stays above the draft');
   const firstHand = await position();
   assert.ok(['0%', '50%'].includes(firstHand));
   await until(sprite + ".backgroundPositionX === '100%'");

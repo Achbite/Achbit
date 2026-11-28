@@ -84,7 +84,8 @@ const arc = (t: number, height: number) => 4 * t * (1 - t) * height;
 export function ballPosition(id: PetMotionId, age: number, reduced: boolean, x: number, width: number, facing: number) {
   const m = motions[id];
   const unit = m.octopus ? 2.5 : 2;
-  const toRim = ([cx, cy]: Point) => ({ x: x + (12 - cx) * unit * facing, y: (16 - cy) * unit });
+  const rimRow = m.octopus || id === 'custom' ? 20 : 16;
+  const toRim = ([cx, cy]: Point) => ({ x: x + (12 - cx) * unit * facing, y: (rimRow - cy) * unit });
   const first = toRim(m.catchAt), last = toRim(m.holdAt);
   if (reduced) return last;
   if (age < m.flight) {

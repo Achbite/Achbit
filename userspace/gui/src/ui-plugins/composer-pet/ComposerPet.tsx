@@ -44,7 +44,7 @@ function Perch({ editor, language, baseline, id, name, path }: PerchProps & { id
     // Repositioning an open menu keeps the original draft or keyboard trigger as its return target.
     setMenu(current => ({ x, y, origin: current ? current.origin : origin }));
   };
-  return <div className="composer-pet" ref={rail} data-octopus={id && motions[id].octopus || undefined} data-pose={state.pose}>
+  return <div className="composer-pet" ref={rail} data-octopus={id ? motions[id].octopus : undefined} data-pose={state.pose}>
     <span className="composer-pet__call-area" aria-hidden="true" />
     <div ref={actor} className="composer-pet__actor" role="button" tabIndex={0}
       aria-label={name + ' · ' + t(language, 'pet.pose.' + state.pose)} aria-haspopup="menu" aria-expanded={!!menu}

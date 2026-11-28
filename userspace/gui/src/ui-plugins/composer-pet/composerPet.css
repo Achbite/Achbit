@@ -2,7 +2,8 @@
 .composer-pet {
   --pet-width: 48px;
   --pet-height: 40px;
-  --pet-overhang: 6px;
+  --pet-overhang: 0px;
+  --pet-rim-gap: 4px;
   position: relative;
   z-index: 4;
   pointer-events: none;
@@ -10,7 +11,10 @@
   flex: 0 0 16px;
   margin-inline: auto;
 }
-.composer-pet[data-octopus] { --pet-width: 60px; --pet-height: 50px; --pet-overhang: 8px; }
+.composer-pet[data-octopus="true"] { --pet-width: 60px; --pet-height: 50px; }
+.composer-pet[data-octopus="false"] { --pet-overhang: 6px; --pet-rim-gap: 0px; }
+/* Keep the bottom pixel row above the editor's raised border and align the ball with the wrists. */
+.composer-pet__actor, .composer-pet__ball { margin-bottom: var(--pet-rim-gap); }
 .composer-pet__call-area {
   position: absolute;
   inset: 0 30px 4px;
@@ -55,7 +59,7 @@
 .composer-pet-menu button { justify-content: flex-start; }
 .composer-pet-menu button > svg { margin-inline-start: auto; }
 .composer-pet-menu__error { padding: 6px 9px; color: var(--ac-danger); overflow-wrap: anywhere; }
-/* The artwork overhangs the rim. Its mouse target ends at the rim. */
+/* Only the dogs hang below the rim. Keyboard keys and plugin artwork use the entire frame above it. */
 .composer-pet__view { width: 100%; height: var(--pet-height); overflow: hidden; contain: strict; }
 .composer-pet__view > .ui-plugin-view, .composer-pet__sprite { display: block; width: 100%; height: 100%; }
 .composer-pet__sprite { background-repeat: no-repeat; image-rendering: pixelated; }
