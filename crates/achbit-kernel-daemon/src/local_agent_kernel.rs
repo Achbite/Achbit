@@ -1288,6 +1288,71 @@ impl LocalAgentKernel {
         self.records.read(call_id)
     }
 
+    /// Project just the evidence needed for discovery; never deserialize file/terminal bodies into a catalog.
+    pub(crate) fn skill_read_focus(
+        &self,
+        session: &str,
+        calls: &[String],
+        bindings: &[(String, PathBuf)],
+    ) -> Result<Vec<PathBuf>, LocalAgentKernelError> {
+        let db = self.records.connection.lock().map_err(|_| {
+            LocalAgentKernelError::new(
+                "tool_record_lock_failed",
+                "Cannot read verified Skill scope",
+            )
+        })?;
+        let failure = |e: rusqlite::Error| {
+            LocalAgentKernelError::new("tool_record_read_failed", e.to_string())
+        };
+        let mut query = db.prepare(
+            "SELECT workspace_id, json_extract(record_json, '$.output.verifiedProjectPath'),
+                    coalesce(json_type(record_json, '$.output.entries')='array',0)
+             FROM tool_records WHERE session_id=?1 AND call_id=?2 AND outcome='completed'
+               AND tool_name='fs.read' AND json_extract(record_json, '$.preparedEffect.origin')='coreBuiltin'
+               AND workspace_id IS NOT NULL AND json_type(record_json, '$.output.verifiedProjectPath')='text'
+             ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        ).map_err(failure)?;
+        let mut focus = Vec::new();
+        for call in calls {
+            validate_id("callId", call)?;
+            let row = query
+                .query_row(params![session, call], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(failure)?;
+            let Some((id, relative, directory)) = row else {
+                continue;
+            };
+            if !achbit_kernel_abi::valid_logical_path(&relative) {
+                continue;
+            }
+            let Some((_, root)) = bindings.iter().find(|(bound, _)| bound == &id) else {
+                continue;
+            };
+            let path = if relative == "." {
+                root.clone()
+            } else {
+                root.join(relative)
+            };
+            let dir = if directory {
+                path.as_path()
+            } else if let Some(dir) = path.parent() {
+                dir
+            } else {
+                continue;
+            };
+            if !focus.iter().any(|p| p == dir) {
+                focus.push(dir.to_owned());
+            }
+        }
+        Ok(focus)
+    }
+
     pub(crate) fn current_archive_owner(
         &self,
         ids: &std::collections::HashSet<&str>,

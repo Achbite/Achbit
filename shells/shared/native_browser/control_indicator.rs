@@ -1,7 +1,9 @@
 //! Windows embedded-page feedback consumes Session run facts between page calls.
 //! Native Computer Use resources are released separately by the Kernel.
-use super::{publish, NativeBrowser};
-use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use super::publish;
+use super::NativeBrowser;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -9,7 +11,8 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 use tauri::Manager;
 
-#[derive(Clone, Default, Serialize)]
+#[cfg(windows)]
+#[derive(Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ControlState {
     active_runs: HashSet<String>,
@@ -90,6 +93,7 @@ pub(super) struct ControlIndicator {
     key: RunKey,
 }
 
+#[cfg(windows)]
 pub(super) fn publish_current(app: &tauri::AppHandle, preview_id: &str) -> Result<(), String> {
     let state = app.state::<NativeBrowser>();
     let pages = state
@@ -117,6 +121,9 @@ impl ControlIndicator {
             .runs
             .lock()
             .map_err(|_| "native_control_state_unavailable")?;
+        #[cfg(not(windows))]
+        let _ = preview_id;
+        #[cfg(windows)]
         if let Some(id) = preview_id {
             let mut pages = state
                 .pages
@@ -192,6 +199,14 @@ pub(super) fn start(
                     for key in finished {
                         if let Ok(mut pages) = state.pages.lock() {
                             for page in pages.values_mut() {
+                                if page.session_id.as_deref() != Some(&key.session_id) {
+                                    continue;
+                                }
+                                if page.preview_run_id.as_deref() == Some(&key.run_id) {
+                                    page.preview_run_id = None;
+                                    page.preview_sequence = 0;
+                                }
+                                #[cfg(windows)]
                                 if page.control.active_runs.remove(&key.run_id) {
                                     publish(&app, page);
                                 }

@@ -4,7 +4,7 @@ Achbit is an independent local-first AI coding workbench.
 
 Copyright (c) 2026 DeepCode Team.
 
-Achbit is licensed under the MIT License. See `LICENSE` for the license text.
+Achbit software is licensed under MIT. The five built-in pets’ sprite sheets and animation frames are licensed under CC BY-NC 4.0 with an additional permission for official in-app use. [Software license](LICENSE) · [Artwork license](docs/product/composer-pet-art-license.md)
 
 ## No Official Affiliation
 

@@ -1,4 +1,5 @@
 import { RunTiming } from './runTiming.js';
+import { skillScopeInputs } from './skillDiscovery.js';
 import { recipeForMode } from './sessionMode.js';
 import { capturedPresentation } from './codingPrompt.js';
 import type { SessionMode } from '@achbit/protocol';
@@ -1106,6 +1107,7 @@ export class SessionActor {
       runId,
       workspaceBindingIds: runWorkspaceBindings.map(binding => binding.workspaceId),
       projectInstructionBindingIds: before.state.creationWorkspaceBindings.map(binding => binding.workspaceId),
+      ...skillScopeInputs(before.events, before.state.creationWorkspaceBindings),
       previousProviderToolAliases: previousView?.providerToolAliases,
       ...(readerSelections.length ? {
         inheritedPluginSelections: readerSelections.map(uri => ({
@@ -1605,7 +1607,7 @@ export class SessionActor {
             const explicit = queued.flatMap(input => input.pluginSelections);
             // A previously selected project can disappear when the user changes directories,
             // even while another new selection is required by a queued input.
-            const optional = initialSelections.filter(s => explicit.length && s.uri.endsWith('@project') && !explicit.some(e => e.uri === s.uri));
+            const optional = initialSelections.filter(s => explicit.length && (s.uri.endsWith('@project') || s.uri.endsWith('@user')) && !explicit.some(e => e.uri === s.uri));
             const selections = [...new Map([...initialSelections.filter(s => !optional.includes(s)), ...explicit]
               .map((selection) => [selection.uri, selection])).values()];
             const recipe = recipeForMode(current.state.recipe, current.state.mode);
@@ -1613,19 +1615,21 @@ export class SessionActor {
             const directories = queued.flatMap(input => input.filesystemReferences.filter(ref => ref.kind === 'directory'));
             const bindingIds = (bindings: typeof current.state.workspaceBindings) => appendResourceBindings(bindings, directories).map(b => b.workspaceId);
             if (current.state.run?.runId !== runId) throw new Error('run_runtime_preparation_stale');
-            return { queued, runtime, activeView, selections, optional, linked, bindingIds, initialIds: bindingIds(current.state.run.workspaceBindings) };
+            return { queued, runtime, activeView, selections, optional, linked, bindingIds, initialIds: bindingIds(current.state.run.workspaceBindings),
+              discovery: skillScopeInputs(current.events, current.state.creationWorkspaceBindings) };
           });
           const { runtime, activeView, selections, linked } = captured;
           signal.throwIfAborted();
           // Preparation owns run resources. Drain admitted I/O before cancellation
           // releases the run; never hold the Actor write queue while it is pending.
-          const prepare = (workspaceBindingIds: string[]) => selections.length || activeView.selectedPlugins.plugins.length
+          const prepare = (workspaceBindingIds: string[]) => activeView.skillReferences !== undefined || selections.length || activeView.selectedPlugins.plugins.length
             || activeView.tools.some(tool => tool.name === 'plugin.search' && tool.availability === 'callable')
             ? this.prepareRun({
               sessionId: this.sessionId, runId, profileId: runtime.provider.profileId,
               environment: runtime.environment,
               ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
               workspaceBindingIds,
+              ...captured.discovery,
               pluginSelections: selections,
               inheritedPluginSelections: [...captured.optional, ...linked.map(uri => ({
                 selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160),

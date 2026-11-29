@@ -8,6 +8,7 @@ pub(crate) struct PreviewRequest {
     session_id: String,
     run_id: String,
     after_sequence: Option<u64>,
+    after_sequences: Option<std::collections::BTreeMap<u64, u64>>,
 }
 
 #[derive(Deserialize)]
@@ -25,8 +26,9 @@ pub(crate) async fn preview(
 ) -> Json<Value> {
     let desktop = state.local_agent.kernel.desktop.clone();
     reply(
-        tokio::task::spawn_blocking(move || {
-            desktop.preview(&input.session_id, &input.run_id, input.after_sequence)
+        tokio::task::spawn_blocking(move || match input.after_sequences {
+            Some(cursors) => desktop.preview_windows(&input.session_id, &input.run_id, &cursors),
+            None => desktop.preview(&input.session_id, &input.run_id, input.after_sequence),
         })
         .await,
     )

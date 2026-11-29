@@ -38,6 +38,11 @@ window.fetch = async (input, init) => {
   const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
   if (path.endsWith('/conversation/events')) return new Response(new ReadableStream({ start(c) {
     c.enqueue(new TextEncoder().encode('event: ready\ndata: {}\n\n'));
+    const change = (e: Event) => {
+      const sessionId = (e as CustomEvent<string>).detail;
+      if (views.has(sessionId)) c.enqueue(new TextEncoder().encode(`event: change\ndata: ${JSON.stringify({ sessionId })}\n\n`));
+    };
+    window.addEventListener('handoff-fixture-change', change, { signal: init?.signal ?? undefined });
     init?.signal?.addEventListener('abort', () => c.close(), { once: true });
   } }), { headers: { 'Content-Type': 'text/event-stream' } });
   if (path.endsWith('/statuses')) { counts.statuses++; changed(); return ok(statuses); }

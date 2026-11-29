@@ -1,4 +1,6 @@
 import { UiRegion } from '../../ui-plugins/UiRegion';
+import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
+import { baselineForRun } from '../../ui-plugins/composer-pet/motion';
 import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { BrowserAnnotationDraft } from './browserReview';
@@ -25,7 +27,7 @@ import { resourceFilename } from './resourceLinks';
 import { imageMediaType } from './documentResources';
 import type { OpenAttachment } from './fileOpening';
 import { QueuedInputPreview } from './QueuedInputPreview';
-import { observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
+import { isComposerInputTarget, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
 import { composerDecisionView } from './composerDecisions';
 
 interface ConversationComposerProps {
@@ -54,7 +56,9 @@ export function ConversationComposer({
 }: ConversationComposerProps) {
   const identity = useUiOwner('composer.controls', undefined, { conversationKey: composer.conversationKey });
   const [childInline, setChildInline] = useState(false);
+  const editorSurface = useRef<HTMLDivElement>(null);
   const refresh = useLocalAgentStore(state => state.refresh);
+  const canRetryProjection = useLocalAgentStore(state => state.errorSource === 'projection' && !!state.projection);
   const showingShellWait = Boolean(foregroundShells?.length);
   const boundaryCleanup = useRef<(() => void) | undefined>(undefined);
   const setComposerShell = useCallback((shell: HTMLElement | null) => {
@@ -270,7 +274,9 @@ export function ConversationComposer({
             void composer.submitPlanDecision({ kind: 'cancel' });
           }
         }}>
-      {error && <DismissibleError language={language} onDismiss={composer.clearError}>{error}</DismissibleError>}
+      {error && <DismissibleError language={language} onDismiss={composer.clearError}>{canRetryProjection
+        ? <>{error} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
+        : error}</DismissibleError>}
       {composer.retiredSkillNotice && <p className="local-agent__profile-notice" role="status">{composer.retiredSkillNotice}</p>}
       {attachmentError && <DismissibleError language={language} onDismiss={composer.clearAttachmentError}>{attachmentError}</DismissibleError>}
       {uiActionError && <DismissibleError language={language} onDismiss={onDismissUiActionError}>{uiActionError.includes('\n')
@@ -337,7 +343,10 @@ export function ConversationComposer({
       {!childInline && <div id={decisionContentId} className="local-agent__composer-content">
       <ComposerQuestionPrompt language={language} composer={visibleComposer} />
       {projection && showingShellWait && foregroundShells && <BlockingShellPrompt key={`${projection.sessionId}:${projection.run?.runId}`} sessionId={projection.sessionId} shells={foregroundShells} language={language} />}
+      {inputMode === 'message' && !readerInputCollapsed && !showingShellWait && !composer.editingMessage &&
+        <ComposerPet key={composer.conversationKey} editor={editorSurface} language={language} baseline={baselineForRun(projection?.run?.status)} />}
       <div
+        ref={editorSurface}
         className={`local-agent__composer local-agent__composer--${inputMode}${readerInputCollapsed ? ' local-agent__composer--collapsed' : ''}`}
         data-press-feedback={pressFeedback ?? undefined}
         onMouseDown={(event) => {
@@ -348,7 +357,7 @@ export function ConversationComposer({
             playPressFeedback();
             return;
           }
-          if (target.closest('button, input, select, textarea, label, a, [role="button"], [contenteditable]:not([contenteditable="false"]), [data-native-overlay], [role="dialog"], [role="menu"], [role="listbox"], .local-agent__interaction-panel, .local-agent__decision')) return;
+          if (!isComposerInputTarget(target, textarea)) return;
           event.preventDefault();
           textarea.focus();
           playPressFeedback();
@@ -669,7 +678,7 @@ export function ConversationComposer({
                 className="local-agent__send local-agent__send--stop"
                 aria-label={t(language, 'agent.composer.stopCurrentRun')}
                 title={t(language, 'agent.composer.stop')}
-                onClick={() => void cancelRun()}
+                onClick={() => void cancelRun().catch(() => { /* The store owns the stop or revalidation error. */ })}
               ><AchbitShellIcon name="stop" /></button>}
               {(!showStopAction || composer.textDecision) && <button
                 {...identity.action('submit', 'click')}

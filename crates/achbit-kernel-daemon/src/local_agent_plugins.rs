@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod project_skill_tests;
 mod project_skills;
+pub(crate) use project_skills::SkillScope;
 
 use crate::local_agent_mcp::McpServerSource;
 use achbit_host_connection::plugin_artifact::skill_metadata;
@@ -15,9 +16,8 @@ use std::sync::Arc;
 const MAX_SKILL_BYTES: u64 = 512 * 1024;
 
 /// Project Skill directories inside one workspace directory, lowest precedence first.
-/// `.agents/skills` is the shared convention (Codex, DeepSeek Harness); `.achbit/skills`
-/// is this product's own directory and wins when both define the same Skill.
-const PROJECT_SKILL_DIRECTORIES: [&str; 2] = [".agents/skills", ".achbit/skills"];
+/// Prefer the project's Agent Skill convention over the product fallback.
+const PROJECT_SKILL_DIRECTORIES: [&str; 2] = [".achbit/skills", ".agents/skills"];
 /// URI authority for Skills discovered in a bound workspace rather than installed.
 const PROJECT_SKILL_SCOPE: &str = "project";
 
@@ -152,6 +152,22 @@ impl PluginSource {
         self.public == other.public
             && self.implementation == other.implementation
             && self.content == other.content
+            && match (&self.contribution, &other.contribution) {
+                (
+                    PluginContribution::Skill {
+                        project_read: a,
+                        manual_only: x,
+                    },
+                    PluginContribution::Skill {
+                        project_read: b,
+                        manual_only: y,
+                    },
+                ) => a == b && x == y,
+                (PluginContribution::Skill { .. }, _) | (_, PluginContribution::Skill { .. }) => {
+                    false
+                }
+                _ => true,
+            }
     }
 }
 
@@ -271,7 +287,7 @@ impl ResolvedPluginSelection {
 }
 
 pub(crate) fn plugin_catalog_projection(settings: &Value) -> Result<Value, String> {
-    let (revision, sources, _) = plugin_catalog(settings, &[])?;
+    let (revision, sources, _) = plugin_catalog(settings, &SkillScope::default())?;
     let mut plugins: Vec<Value> = sources
         .into_values()
         .map(|source| {
@@ -326,9 +342,8 @@ pub(crate) fn plugin_allowed_for_session(uri: &str, is_child_agent: bool) -> boo
     !is_child_agent || uri != "plugin://computer-use@builtin"
 }
 
-/// Discovery covers installed plugins, user Skill mounts and the run's project Skill roots.
-/// `project_skill_roots` are the bound workspace directories whose ancestors may hold
-/// `.agents/skills` or `.achbit/skills`; an unrelated caller passes none.
+#[cfg(test)]
+/// Catalog fixture with explicit project boundaries and no nested observation.
 pub(crate) fn search_plugins(
     settings: &Value,
     project_skill_roots: &[PathBuf],
@@ -337,7 +352,24 @@ pub(crate) fn search_plugins(
     offset: usize,
     is_child_agent: bool,
 ) -> Result<Value, String> {
-    let (revision, sources, _) = plugin_catalog(settings, project_skill_roots)?;
+    search_scoped(
+        settings,
+        &SkillScope::roots(project_skill_roots),
+        query,
+        limit,
+        offset,
+        is_child_agent,
+    )
+}
+pub(crate) fn search_scoped(
+    settings: &Value,
+    scope: &SkillScope,
+    query: &str,
+    limit: usize,
+    offset: usize,
+    is_child_agent: bool,
+) -> Result<Value, String> {
+    let (revision, sources, _) = plugin_catalog(settings, scope)?;
     let words = query.to_lowercase();
     let mut matches = Vec::new();
     for source in sources.into_values() {
@@ -405,7 +437,7 @@ pub(crate) fn plugin_uri_for_activation_media_type(
     settings: &Value,
     media_type: &str,
 ) -> Result<Option<String>, String> {
-    let (_, sources, _) = plugin_catalog(settings, &[])?;
+    let (_, sources, _) = plugin_catalog(settings, &SkillScope::default())?;
     for entry in sources.into_values() {
         let source = entry.public();
         if source.enabled
@@ -429,6 +461,7 @@ pub(crate) const REGISTRATION_KEYS: &[&str] = &[
     "plugins.sources",
     "plugins.disabled",
     "skills.mounts",
+    "skills.autoLoad",
     "mcp.servers",
 ];
 
@@ -452,11 +485,27 @@ pub(crate) fn same_registration_settings(left: &Value, right: &Value) -> bool {
         .all(|key| left.get(*key) == right.get(*key))
 }
 
+#[cfg(any(test, feature = "debug-control"))]
 /// Admission of explicit, refreshed and inherited selections against this run's catalog.
 /// Project selections resolve against the directories captured for this request.
 pub(crate) fn resolve_plugin_selection(
     settings: &Value,
     project_skill_roots: &[PathBuf],
+    selections: &mut Vec<PluginSelectionInput>,
+    refresh: bool,
+    inherited: &[PluginSelectionInput],
+) -> Result<ResolvedPluginSelection, String> {
+    resolve_scoped(
+        settings,
+        &SkillScope::roots(project_skill_roots),
+        selections,
+        refresh,
+        inherited,
+    )
+}
+pub(crate) fn resolve_scoped(
+    settings: &Value,
+    scope: &SkillScope,
     selections: &mut Vec<PluginSelectionInput>,
     refresh: bool,
     inherited: &[PluginSelectionInput],
@@ -472,15 +521,10 @@ pub(crate) fn resolve_plugin_selection(
     let needs_projects = selections
         .iter()
         .chain(inherited)
-        .any(|s| s.uri.ends_with("@project"));
-    let (revision, sources, mcp_sources) = plugin_catalog(
-        settings,
-        if needs_projects {
-            project_skill_roots
-        } else {
-            &[]
-        },
-    )?;
+        .any(|s| s.uri.ends_with("@project") || s.uri.ends_with("@user"));
+    let empty = SkillScope::default();
+    let (revision, sources, mcp_sources) =
+        plugin_catalog(settings, if needs_projects { scope } else { &empty })?;
     if refresh {
         selections.retain(|selection| {
             sources
@@ -595,7 +639,7 @@ pub(crate) fn selected_plugin_snapshot(
 
 fn plugin_catalog(
     settings: &Value,
-    project_skill_roots: &[PathBuf],
+    scope: &SkillScope,
 ) -> Result<
     (
         String,
@@ -635,7 +679,7 @@ fn plugin_catalog(
             plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:computer-use".into()],
-            capability_summary: guide.clone(),
+            capability_summary: "Inspect and interact with browser pages; use authorized desktop controls and screenshots.".into(),
             tool_prompt_provider: None,
             contribution: PluginContribution::Host,
             implementation: json!({"host":"native","plugin":"computer-use"}),
@@ -688,7 +732,7 @@ fn plugin_catalog(
             plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:documents".into()],
-            capability_summary: guide.into(),
+            capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
             tool_prompt_provider: None,
             contribution: PluginContribution::Document,
             implementation: json!({"host":"native","plugin":"documents"}),
@@ -726,8 +770,10 @@ fn plugin_catalog(
     for source in registered {
         insert_plugin_source(&mut sources, source)?;
     }
-    for source in project_skills::discover(project_skill_roots, &claims) {
-        insert_plugin_source(&mut sources, source)?;
+    for source in project_skills::discover(scope, &claims) {
+        if !sources.contains_key(&source.public().uri) {
+            insert_plugin_source(&mut sources, source)?;
+        }
     }
     let mcp_sources = crate::local_agent_mcp::available_server_sources(settings)
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
@@ -830,18 +876,79 @@ fn frontend_design_skill(disabled: &[String]) -> Result<PluginCatalogEntry, Stri
     }))
 }
 
+/// A task-scoped discovery observation; addresses are data, never read grants.
+/// Keep explicit registrations on their original URI even when the project names the same file.
+pub(crate) fn skill_references(
+    settings: &Value,
+    scope: &SkillScope,
+    bindings: &[(String, PathBuf)],
+    encountered: &[String],
+) -> Result<Vec<Value>, String> {
+    let (mounted, claims) = skill_catalog_entries(settings, &disabled_plugin_ids(settings)?)?;
+    let mut active = scope.clone();
+    if active.focus.is_empty() {
+        active.roots.truncate(1);
+    } else {
+        active
+            .roots
+            .retain(|r| active.focus.iter().any(|p| p.starts_with(r)));
+    }
+    let mut seen = BTreeSet::new();
+    let mut refs = Vec::new();
+    let wanted: HashSet<_> = encountered.iter().map(String::as_str).collect();
+    let encountered = mounted.into_iter().filter_map(|item| match item {
+        PluginCatalogEntry::Skill(locator)
+            if locator.public.enabled
+                && wanted.contains(locator.public.uri.as_str())
+                && project_skills::mounted_scope(&locator.path).is_none() =>
+        {
+            skill_plugin(&locator)
+                .ok()
+                .filter(|p| !p.manual_only())
+                .map(PluginCatalogEntry::Loaded)
+        }
+        _ => None,
+    });
+    for item in project_skills::discover(&active, &claims)
+        .into_iter()
+        .chain(encountered)
+    {
+        let PluginCatalogEntry::Loaded(source) = item else {
+            continue;
+        };
+        let Some(entry) = source.file_entry() else {
+            continue;
+        };
+        if !seen.insert(entry.to_owned()) {
+            continue;
+        }
+        let mut item = json!({"uri":source.public.uri,"displayName":source.public.display_name,"shortDescription":source.public.short_description});
+        if let Some((id, root)) = bindings
+            .iter()
+            .filter(|(_, p)| entry.starts_with(p))
+            .max_by_key(|(_, p)| p.components().count())
+        {
+            item["workspaceId"] = json!(id);
+            item["path"] = json!(entry
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/"));
+        }
+        refs.push(item);
+    }
+    Ok(refs)
+}
+
 #[derive(Default)]
 struct MountClaims {
-    entries: HashSet<PathBuf>,
+    entries: BTreeMap<PathBuf, String>,
     disabled: Vec<PathBuf>,
 }
 
 impl MountClaims {
     fn disabled(&self, entry: &Path) -> bool {
         self.disabled.iter().any(|root| entry.starts_with(root))
-    }
-    fn owns(&self, entry: &Path) -> bool {
-        self.entries.contains(entry) || self.disabled(entry)
     }
 }
 
@@ -914,8 +1021,10 @@ fn skill_catalog_entries(
     for (index, (path, (mount_id, activation_media_types))) in files.into_iter().enumerate() {
         // Preserve the index and URI assigned by explicit registration, even on overlap.
         let enabled = !claims.disabled(&path);
-        claims.entries.insert(path.clone());
         let id = skill_id(&mount_id, &path, index);
+        claims
+            .entries
+            .insert(path.clone(), format!("plugin://{}@skill", plugin_slug(&id)));
         entries.push(PluginCatalogEntry::Skill(SkillLocator {
             public: PublicPluginCatalogItem {
                 uri: format!("plugin://{}@skill", plugin_slug(&id)),
@@ -940,7 +1049,6 @@ fn project_skill_source(
     slug: &str,
     name: &str,
     description: &str,
-    instructions: String,
     scope: SkillReadScope,
 ) -> Result<PluginSource, String> {
     let id = format!("{PROJECT_SKILL_SCOPE}-{slug}");
@@ -959,14 +1067,14 @@ fn project_skill_source(
         plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
         plugin_instance_ref: String::new(),
         capability_refs: vec![format!("skill:{id}")],
-        capability_summary: instructions.clone(),
+        capability_summary: truncate_utf8(description, 240),
         tool_prompt_provider: None,
         contribution: PluginContribution::Skill {
             project_read: Some(scope),
             manual_only: false,
         },
         implementation: json!({"id": id, "path": path}),
-        content: Arc::from(instructions.as_bytes()),
+        content: Arc::from([]),
     })
 }
 
@@ -981,9 +1089,6 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
     let instructions = file
         .and_then(project_skills::read_entry)
         .map_err(|error| format!("读取 Skill {} 失败：{error}", path.display()))?;
-    if instructions.trim().is_empty() {
-        return Err(format!("Skill 文件 {} 不能为空", path.display()));
-    }
     let declared = achbit_host_connection::plugin_artifact::skill_frontmatter(&instructions)?
         .unwrap_or_default();
     let manual_only = declared.manual_only;
@@ -991,6 +1096,7 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
         achbit_host_connection::plugin_artifact::skill_labels(path, &instructions, declared);
     let display_name = truncate_utf8(&name, 160);
     let short_description = truncate_utf8(&description, 240);
+    let capability_summary = short_description.clone();
     path.to_str()
         .ok_or_else(|| format!("Skill 路径不是 UTF-8：{}", path.display()))?;
     let plugin_artifact_ref = crate::utils::new_runtime_ref("plugin-artifact")?;
@@ -1004,14 +1110,14 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
         plugin_artifact_ref,
         plugin_instance_ref: String::new(),
         capability_refs: vec![format!("skill:{}", locator.id)],
-        capability_summary: instructions.clone(),
+        capability_summary,
         tool_prompt_provider: None,
         contribution: PluginContribution::Skill {
             project_read,
             manual_only,
         },
         implementation: json!({"id": locator.id, "path": path}),
-        content: Arc::from(instructions.as_bytes()),
+        content: Arc::from([]),
     })
 }
 
@@ -1467,11 +1573,14 @@ mod tests {
         let plugins = catalog["plugins"].as_array().unwrap();
         let good = plugins
             .iter()
-            .find(|plugin| plugin["displayName"] == "Good Skill")
+            .find(|plugin| plugin["displayName"] == "good")
             .unwrap();
         assert_eq!(good["available"], true);
-        let found =
-            search_plugins(&settings, &[], "Good Skill selected document", 10, 0, false).unwrap();
+        let found = search_plugins(&settings, &[], "good", 10, 0, false).unwrap();
+        assert_eq!(
+            search_plugins(&settings, &[], "selected document", 10, 0, false).unwrap()["total"],
+            0
+        );
         assert_eq!(found["total"], 1);
         for key in ["uri", "displayName", "shortDescription"] {
             assert_eq!(found["plugins"][0][key], good[key]);
@@ -1482,9 +1591,27 @@ mod tests {
             uri: plugin["uri"].as_str().unwrap().into(),
             label: plugin["displayName"].as_str().unwrap().into(),
         };
-        for (directory_name, expected_name, expected_description) in [
-            ("good", "Good Skill", "Read the selected document."),
-            ("metadata", "metadata-skill", "Use the declared capability."),
+        for (
+            directory_name,
+            expected_name,
+            expected_description,
+            catalog_name,
+            catalog_description,
+        ) in [
+            (
+                "good",
+                "Good Skill",
+                "Read the selected document.",
+                "good",
+                "提供任务方法与指导资料。",
+            ),
+            (
+                "metadata",
+                "metadata-skill",
+                "Use the declared capability.",
+                "metadata-skill",
+                "Use the declared capability.",
+            ),
         ] {
             let path = directory.0.join(directory_name).join("SKILL.md");
             let inspected =
@@ -1495,27 +1622,21 @@ mod tests {
             assert_eq!(inspected["description"], expected_description);
             let listed = plugins
                 .iter()
-                .find(|plugin| plugin["displayName"] == expected_name)
+                .find(|plugin| plugin["displayName"] == catalog_name)
                 .unwrap();
-            assert_eq!(listed["shortDescription"], inspected["description"]);
-            let found = search_plugins(&settings, &[], expected_name, 10, 0, false).unwrap();
+            assert_eq!(listed["shortDescription"], catalog_description);
+            let found = search_plugins(&settings, &[], catalog_name, 10, 0, false).unwrap();
             assert_eq!(found["total"], 1);
             assert_eq!(found["plugins"][0]["uri"], listed["uri"]);
-            assert_eq!(
-                found["plugins"][0]["shortDescription"],
-                inspected["description"]
-            );
+            assert_eq!(found["plugins"][0]["shortDescription"], catalog_description);
             let selected =
                 resolve_plugin_selection(&settings, &[], &mut vec![selection(listed)], false, &[])
                     .unwrap();
             let config = local_agent_plugin_config(&settings, &selected).unwrap();
-            assert_eq!(
-                config["selectedPlugins"][0]["displayName"],
-                inspected["name"]
-            );
+            assert_eq!(config["selectedPlugins"][0]["displayName"], catalog_name);
             assert_eq!(
                 config["selectedPlugins"][0]["capabilitySummary"],
-                fs::read_to_string(&path).unwrap()
+                catalog_description
             );
         }
         let selected =
@@ -1564,6 +1685,10 @@ mod tests {
                 .unwrap();
         assert_eq!(
             selected_after_content_change.plugins[0].capability_summary,
+            selected.plugins[0].capability_summary
+        );
+        assert_eq!(
+            fs::read_to_string(directory.0.join("good/SKILL.md")).unwrap(),
             revised_instructions
         );
         assert!(plugins
@@ -1701,10 +1826,6 @@ mod tests {
             project_skills,
             vec![
                 ("flat".into(), "Flat file guidance.".into()),
-                (
-                    "from-workspace".into(),
-                    "Shared guidance for every project below this directory.".into()
-                ),
                 ("override".into(), "Nearest variant.".into()),
             ]
         );
@@ -1714,7 +1835,16 @@ mod tests {
             .iter()
             .any(|plugin| plugin["uri"] == "plugin://override@project"));
 
-        // The first bound workspace wins; the shadowed variant is not discoverable.
+        let scoped = SkillScope {
+            roots: vec![workspace.clone()],
+            focus: vec![project.clone()],
+            user: None,
+        };
+        assert_eq!(
+            search_scoped(&settings, &scoped, "from-workspace", 20, 0, false).unwrap()["total"],
+            1
+        );
+        // Separate roots must retain distinct addresses, even when the names match.
         let shared = search_plugins(
             &settings,
             &[project.clone(), other.clone()],
@@ -1724,7 +1854,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(!shared["plugins"]
+        assert!(shared["plugins"]
             .as_array()
             .unwrap()
             .iter()
@@ -1758,10 +1888,7 @@ mod tests {
                 .unwrap();
         assert_eq!(selected.plugins.len(), 1);
         assert_eq!(selected.plugins[0].public.uri, "plugin://override@project");
-        assert_eq!(
-            selected.plugins[0].capability_summary,
-            fs::read_to_string(project.join(".agents/skills/override/SKILL.md")).unwrap()
-        );
+        assert_eq!(selected.plugins[0].capability_summary, "Nearest variant.");
         let snapshot = selected_plugin_snapshot(&selected, "extension-generation:test");
         let entry = snapshot["plugins"][0]["skillEntryPath"].as_str().unwrap();
         assert!(
@@ -1863,7 +1990,7 @@ mod tests {
         for (name, id) in &first {
             assert_eq!(uri(name, &second), *id);
         }
-        for (path, name, _) in &entries {
+        for (path, name, description) in &entries {
             let mut selections = vec![PluginSelectionInput {
                 selection_id: "user:selection".into(),
                 uri: uri(name, &first),
@@ -1879,10 +2006,8 @@ mod tests {
             .unwrap();
             assert_eq!(selected.plugins.len(), 1, "{name}");
             assert_eq!(selected.plugins[0].public.uri, uri(name, &first));
-            assert_eq!(
-                selected.plugins[0].capability_summary,
-                fs::read_to_string(path).unwrap()
-            );
+            assert_eq!(selected.plugins[0].file_entry(), Some(path.as_path()));
+            assert_eq!(selected.plugins[0].capability_summary, *description);
         }
     }
 }

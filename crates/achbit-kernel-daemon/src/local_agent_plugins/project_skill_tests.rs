@@ -19,9 +19,13 @@ impl Project {
         path
     }
     fn catalog(&self, settings: &Value) -> Vec<Value> {
-        search_plugins(
+        search_scoped(
             settings,
-            &[self.root.join("work")],
+            &SkillScope {
+                roots: vec![self.root.clone()],
+                focus: vec![self.root.join("work")],
+                user: None,
+            },
             "fixture-skill",
             30,
             0,
@@ -33,9 +37,13 @@ impl Project {
             .clone()
     }
     fn resolve(&self, settings: &Value, uri: &str) -> Result<ResolvedPluginSelection, String> {
-        resolve_plugin_selection(
+        resolve_scoped(
             settings,
-            &[self.root.join("work")],
+            &SkillScope {
+                roots: vec![self.root.clone()],
+                focus: vec![self.root.join("work")],
+                user: None,
+            },
             &mut vec![selection(uri)],
             false,
             &[],
@@ -51,6 +59,84 @@ fn selection(uri: &str) -> PluginSelectionInput {
 }
 const TEXT: &str = "---\nname: fixture-skill\ndescription: |\n  Line one\n  and line two.\n---\n\nUnmodified body.\n";
 const PROJECT: &str = "plugin://fixture-skill@project";
+
+#[test]
+fn discovery_reads_the_closed_header_only_and_follows_bounded_project_guidance() {
+    let p = Project::new();
+    let custom = p.root.join("custom/guide/SKILL.md");
+    fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    let header = "\u{feff}---\r\nname: custom-guide\r\ndescription: verified summary\r\n---\r\n";
+    let mut bytes = header.as_bytes().to_vec();
+    bytes.extend_from_slice(&[0xff; 200_000]);
+    fs::write(&custom, &bytes).unwrap();
+    let scope = SkillScope::roots(std::slice::from_ref(&p.root));
+    let refs = || {
+        skill_references(
+            &json!({}),
+            &scope,
+            &[("project".into(), p.root.clone())],
+            &[],
+        )
+        .unwrap()
+    };
+    assert!(refs().is_empty());
+    fs::write(
+        p.root.join("AGENTS.md"),
+        "[Use the project guide](custom/guide/SKILL.md) [not a source](../outside/SKILL.md)",
+    )
+    .unwrap();
+    assert_eq!(refs()[0]["path"], "custom/guide/SKILL.md");
+    assert_eq!(refs().len(), 1);
+    assert_eq!(
+        project_skills::read_entry(project_skills::open_entry(&custom).unwrap()).unwrap(),
+        header
+    );
+    let uri = refs()[0]["uri"].as_str().unwrap().to_owned();
+    assert!(resolve_scoped(&json!({}), &scope, &mut vec![selection(&uri)], false, &[]).is_ok());
+    fs::write(
+        custom,
+        format!("---\nname: huge\ndescription: {}\n---\n", "a".repeat(18000)),
+    )
+    .unwrap();
+    assert!(refs().is_empty());
+}
+
+#[test]
+fn project_convention_overrides_native_user_registration_and_body_only_words_do_not_match() {
+    let p = Project::new();
+    let user = p.root.join("config/user/local/skills");
+    fs::create_dir_all(&user).unwrap();
+    let skill = |summary: &str| {
+        format!("---\nname: build\ndescription: {summary}\n---\nprivate-body-marker\n")
+    };
+    fs::write(user.join("build.md"), skill("user")).unwrap();
+    let scope = SkillScope {
+        roots: vec![p.root.clone()],
+        focus: vec![],
+        user: Some(user.clone()),
+    };
+    let query = |q: &str| search_scoped(&json!({}), &scope, q, 20, 0, false).unwrap();
+    assert_eq!(query("plugin://build@user")["total"], 1);
+    let fallback = p.root.join(".achbit/skills/build.md");
+    fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+    fs::write(&fallback, skill("fallback")).unwrap();
+    let entry = p.put("build.md", &skill("project"));
+    assert_eq!(
+        query("plugin://build@project")["plugins"][0]["shortDescription"],
+        "project"
+    );
+    assert_eq!(query("plugin://build@user")["total"], 0);
+    assert_eq!(query("private-body-marker")["total"], 0);
+    fs::write(
+        entry,
+        skill("project").replace(
+            "description:",
+            "disable-model-invocation: true\ndescription:",
+        ),
+    )
+    .unwrap();
+    assert_eq!(query("plugin://build@")["total"], 0);
+}
 
 #[test]
 fn discovery_and_admission_share_complete_yaml_and_model_invocation_policy() {
@@ -73,6 +159,10 @@ fn discovery_and_admission_share_complete_yaml_and_model_invocation_policy() {
     );
     assert_eq!(
         p.resolve(&json!({}), PROJECT).unwrap().plugins[0].capability_summary,
+        "Line one and line two."
+    );
+    assert_eq!(
+        fs::read_to_string(p.root.join(".agents/skills/valid.md")).unwrap(),
         TEXT
     );
     assert!(p
@@ -128,25 +218,26 @@ fn localized_identity_survives_reordering_edits_and_an_ascii_lookalike() {
         let id = &found[name];
         assert!(achbit_kernel_abi::valid_plugin_uri(id));
         let matches =
-            search_plugins(&settings, &[p.root.join("work")], name, 30, 0, false).unwrap();
+            search_plugins(&settings, std::slice::from_ref(&p.root), name, 30, 0, false).unwrap();
         assert!(matches["plugins"]
             .as_array()
             .unwrap()
             .iter()
             .any(|item| item["displayName"] == name && item["uri"] == id.as_str()));
         let selected = p.resolve(&settings, id).unwrap();
-        assert_eq!(
-            selected.plugins[0].capability_summary,
-            fs::read_to_string(&path).unwrap()
-        );
+        assert_eq!(selected.plugins[0].capability_summary, "fixture-skill");
+        assert_eq!(selected.plugins[0].file_entry(), Some(path.as_path()));
         assert_eq!(selected.project_reads(), [SkillReadScope::Entry(path)]);
     }
     // A nearer declaration shadows the same localized name only, including a manual-only one.
     let near = p.root.join("work/.achbit/skills/build/SKILL.md");
     fs::create_dir_all(near.parent().unwrap()).unwrap();
     fs::write(&near, text("构建", "nearer")).unwrap();
+    let near_uri = by_name()["构建"].clone();
+    assert_ne!(&near_uri, uri);
+    assert!(p.resolve(&settings, uri).is_err());
     assert_eq!(
-        p.resolve(&settings, uri).unwrap().plugins[0].file_entry(),
+        p.resolve(&settings, &near_uri).unwrap().plugins[0].file_entry(),
         Some(near.as_path())
     );
     fs::write(

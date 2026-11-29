@@ -11,9 +11,11 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
   if (typeof directory !== 'string' || !directory) return [];
   return [{ id: 'achbit.product-docs', text: [
     '<docs>',
-    'Achbit documentation for the harness itself, its tools, configuration and extensions. Read the relevant guide on demand.',
+    'Built-in Achbit runtime manual: read the relevant guide for tool use, limits and when changes take effect.',
     `- Product guides: ${JSON.stringify(directory)}`,
-    '- operations.md: tools, permissions, Plans, collaboration and outputs',
+    '- README.md: task index for all installed guides',
+    '- ../distribution.md: installation, updates and user files',
+    '- operations.md: tools, permissions, Plans, collaboration, outputs and update timing',
     ...(expanded ? ['  See session-query.md, document-delivery.md and interactive-previews.md for details.'] : []),
     '- model-services.md: models, context and usage',
     ...(expanded ? ['  Includes profiles, authentication and image input.'] : []),
@@ -23,8 +25,9 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
     '- debug-control.md: isolated Debug control',
     '- plugin-development.md: plugin installation and the CLI guide. Full interfaces: ../plugins/README.md',
     ...(expanded ? ['  Includes CLI tools, hosted services and MCP.', '- ui-plugins.md: display plugin interfaces.'] : []),
-    '- Resolve these paths under Product guides. For Host administration, read the installed operations.md with the built-in file reader to obtain this run’s Shell resources.',
-    '- Before implementing harness changes, read the relevant guides and their related references.',
+    '- ../plugins/achbit-frontend-design/SKILL.md: frontend pages, components and previews',
+    '- Resolve entries relative to Product guides, not the project workspace. Listed paths do not grant file access. For Host administration, read the installed operations.md with the built-in file reader to obtain this run’s Shell resources.',
+    '- For project work, follow the project’s Agent Skill conventions. Use these manuals for supplementary Achbit details.',
     ...(expanded ? ['Use current tool declarations and runtime results to establish available behavior.'] : []),
     '</docs>',
   ].join('\n') }];
@@ -83,7 +86,7 @@ Present materials that need user review as clickable links and register them in 
 Keep simple explanations inline. Routine source references can be file links without a separate document. Keep temporary scripts, raw logs and observation images intermediate unless selected for review; summarize relevant evidence in the delivered report.` },
   { id: 'achbit.rich-replies', enabledByDefault: true, text: `Prefer a fenced Mermaid diagram labeled mermaid when it makes a flow, interaction sequence, or state transition easier to follow.
 Prefer a Markdown table when comparing items across the same fields. Use prose or a short list when clearer.
-Standalone components can be previewed interactively within a reply. Frontend Design covers the design, and interactive-previews.md under Product guides describes the format.` },
+Standalone components can be previewed interactively within a reply. For self-contained HTML demos and design reviews, make the inline preview the default: put the delivered artifact URI alone in an achbit-preview fence where the user should try it. Use a sidebar browser for an actual application, development server or cross-page workflow, not just to show another scene. Frontend Design covers the design; interactive-previews.md under Product guides describes optional scene navigation and quick adjustments.` },
   { id: 'achbit.product-operations', enabledByDefault: true, environmentInstructions: productDocumentation, toolGuidance: productShellGuidance },
   replyFormatInstruction,
   { id: 'achbit.session-environment', environmentInstructions: environment => [environmentInstruction(environment)] },

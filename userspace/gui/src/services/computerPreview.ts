@@ -6,16 +6,22 @@ export function computerPreviewSources(platform: string) {
 
 export type PreviewSource = 'desktop' | 'browser';
 /** Workbench-local display state only, separate from Host targets and Session facts. */
-export type PreviewDismissals = Record<string, { runId: string; sources: readonly PreviewSource[] }>;
-export function isPreviewDismissed(state: PreviewDismissals, sessionId: string | null, runId: string | null, source: PreviewSource) {
+// Keys may name a source diagnostic or one exact window in that source.
+export type PreviewDismissals = Record<string, { runId: string; sources: readonly string[] }>;
+export function isPreviewDismissed(state: PreviewDismissals, sessionId: string | null, runId: string | null, source: string) {
   const entry = sessionId ? state[sessionId] : undefined;
   return Boolean(entry && entry.runId === runId && entry.sources.includes(source));
 }
-export function dismissPreview(state: PreviewDismissals, sessionId: string, runId: string, source: PreviewSource): PreviewDismissals {
+export function dismissPreview(state: PreviewDismissals, sessionId: string, runId: string, source: string): PreviewDismissals {
   const previous = state[sessionId];
   const sources = previous?.runId === runId ? previous.sources : [];
   if (sources.includes(source)) return state;
   return { ...state, [sessionId]: { runId, sources: [...sources, source] } };
+}
+
+export function restoreWindowPreview(state: PreviewDismissals, sessionId: string, runId: string, key: string): PreviewDismissals {
+  if (!isPreviewDismissed(state, sessionId, runId, key)) return state;
+  return { ...state, [sessionId]: { runId, sources: state[sessionId].sources.filter(id => id !== key) } };
 }
 
 export interface PreviewFrame { sequence: number; capturedAt: string; width: number; height: number; dataUrl: string; contentKind?: 'image' | 'viewport' }
@@ -27,7 +33,7 @@ export function previewFrameConstraints(frame: PreviewFrame | undefined, width: 
   return { width: frame.contentKind === 'image' ? Math.min(width, height * frame.width / frame.height) : width, maxHeight: height };
 }
 export interface DesktopPreviewTarget { windowId: number; generation?: number; observationId?: string; pid: number; app: string; title: string; width: number; height: number }
-export interface BrowserPreviewTarget { previewId: string; url: string; hostInstanceId: string; windowLabel: string; sessionId: string }
+export interface BrowserPreviewTarget { previewId: string; url: string; title?: string; hostInstanceId: string; windowLabel: string; sessionId: string }
 export interface ComputerPreview<T = DesktopPreviewTarget> {
   state: string;
   reason?: string;
@@ -50,8 +56,30 @@ export function acceptPreview<T extends DesktopPreviewTarget | BrowserPreviewTar
   if (next.state === 'closed' || next.state === 'stopped') return null;
   if (next.pending) return previous ?? { state: 'starting' };
   if (next.state !== 'active' || !next.target) return { ...next, frame: undefined, pointer: undefined };
-  const frame = next.frame ?? (!next.frameError && targetIdentity(previous?.target) === targetIdentity(next.target) ? previous?.frame : undefined);
+  const samePage = !('previewId' in next.target) || (previous?.target && 'previewId' in previous.target && next.target.url === previous.target.url);
+  const frame = next.frame ?? (!next.frameError && samePage && previous?.state === 'active' && targetIdentity(previous.target) === targetIdentity(next.target) ? previous.frame : undefined);
   return { ...next, frame, pointer: next.pointer?.sharing && next.pointer.sharing.state !== 'active' ? undefined : next.pointer };
+}
+
+export type PreviewWindowTarget = DesktopPreviewTarget | BrowserPreviewTarget;
+export type PreviewReply<T extends PreviewWindowTarget> = ComputerPreview<T> | { windows: ComputerPreview<T>[]; sampledPreviewId?: string };
+/** Card identity survives a new observation; frame and activation authority still require the exact generation. */
+export function windowPreviewKey(source: PreviewSource, target?: PreviewWindowTarget) {
+  return !target ? source : JSON.stringify('previewId' in target ? [source, target.hostInstanceId, target.windowLabel, target.sessionId, target.previewId]
+    : [source, target.app, target.pid, target.windowId]);
+}
+export function reconcilePreviewWindows<T extends PreviewWindowTarget>(source: PreviewSource, previous: Map<string, ComputerPreview<T>>, reply: PreviewReply<T>) {
+  if ('pending' in reply && reply.pending) return previous;
+  const result = new Map<string, ComputerPreview<T>>();
+  for (const next of 'windows' in reply ? reply.windows : [reply]) {
+    const key = windowPreviewKey(source, next.target), old = previous.get(key);
+    // A roster entry not sampled this turn retains its own verified pixels, never a previous URL/generation.
+    const same = old?.target && next.target && targetIdentity(old.target) === targetIdentity(next.target)
+      && (!('url' in next.target) || ('url' in old.target && old.target.url === next.target.url));
+    const view = next.pending && next.target ? (same && old ? old : { state: 'starting', target: next.target }) : acceptPreview(old ?? null, next);
+    if (view && (view.target || view.reason || view.frameError) && !(view.state === 'inactive' && !view.reason)) result.set(key, view);
+  }
+  return result;
 }
 
 async function request<T>(path: string, input: object, signal?: AbortSignal): Promise<T> {
@@ -66,6 +94,11 @@ async function request<T>(path: string, input: object, signal?: AbortSignal): Pr
 
 export function readDesktopPreview(sessionId: string, runId: string, afterSequence: number | undefined, signal: AbortSignal) {
   return request<ComputerPreview>('', { sessionId, runId, afterSequence }, signal);
+}
+export function readDesktopWindows(sessionId: string, runId: string, views: Map<string, ComputerPreview>, signal: AbortSignal) {
+  const afterSequences: Record<string, number> = {};
+  for (const { target, frame } of views.values()) if (target?.generation && frame) afterSequences[target.generation] = frame.sequence;
+  return request<PreviewReply<DesktopPreviewTarget>>('', { sessionId, runId, afterSequences }, signal);
 }
 export function activateDesktopPreview(sessionId: string, runId: string, target: DesktopPreviewTarget, signal: AbortSignal) {
   return request<{ activated: boolean }>('/activate', { sessionId, runId, windowId: target.windowId, generation: target.generation }, signal);

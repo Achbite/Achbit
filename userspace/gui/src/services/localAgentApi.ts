@@ -415,7 +415,7 @@ export async function readConversationImage(sessionId: string, workspaceId: stri
 }
 
 export class ConversationRequestError extends Error {
-  constructor(public readonly code: string, message: string) {
+  constructor(public readonly code: string, message: string, public readonly status?: number) {
     super(message === code ? code : `${code}:${message}`);
     this.name = 'ConversationRequestError';
   }
@@ -446,11 +446,11 @@ async function envelopeData<T>(response: Response): Promise<T> {
   try {
     envelope = await response.json() as ApiEnvelope<T>;
   } catch {
-    throw new Error(`conversation_response_invalid:HTTP ${response.status}`);
+    throw new ConversationRequestError('conversation_response_invalid', `HTTP ${response.status}`, response.status);
   }
   if (!response.ok || !envelope.ok || envelope.data === undefined || envelope.data === null) {
     throw new ConversationRequestError(
-      envelope.error ?? 'conversation_request_failed', envelope.message ?? `HTTP ${response.status}`,
+      envelope.error ?? 'conversation_request_failed', envelope.message ?? `HTTP ${response.status}`, response.status,
     );
   }
   return envelope.data;

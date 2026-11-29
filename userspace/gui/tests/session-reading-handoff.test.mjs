@@ -1,4 +1,5 @@
 import { reader, history } from './complete-reading-fixture.mjs';
+import { waitUntil } from '../../session-core/tests/local-agent-fixtures.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
@@ -67,6 +68,81 @@ test('visited reading surfaces share the snapshot LRU and drop invalidated histo
   fixture.store.getState().observeHistory('closed');
   assert.deepEqual(ids(), []);
 });
+for (const changed of [false, true]) test(`return to a live body displays A before revalidation and shares its read (changed=${changed})`, async t => {
+  const a = history('a', 1), b = history('b', 1);
+  a.run.status = 'running';
+  a.assistantDraft = { runId: a.run.runId, turnId: 'turn:live', blocks: [{ kind: 'message', streamId: 'stream:live', content: 'before' }] };
+  const later = structuredClone(a); later.assistantDraft.blocks[0].content = 'same revision, new delta';
+  const held = Promise.withResolvers(); let reads = 0;
+  const f = await reader(t, [a, b], id => id === 'b' ? b : ++reads === 1 ? a : held.promise);
+  const last = (await f.open('a')).projection;
+  await f.open('b');
+  if (changed) {
+    f.store.getState().observeHistory('change', 'a');
+    await waitUntil(() => reads === 2, 'A to start reading while B is selected');
+    assert.equal(f.store.getState().projection.sessionId, 'b');
+  } else assert.equal(reads, 1, 'navigation alone does not read a hidden Session');
+  assert.ok(f.store.getState().retainedProjections().includes(last));
+  const opening = f.open('a'), polling = f.store.getState().refresh();
+  assert.equal(f.store.getState().projection, last);
+  assert.equal(f.store.getState().loading, false);
+  held.resolve(later); await Promise.all([opening, polling]);
+  assert.equal(reads, 2);
+  assert.equal(f.store.getState().projection.assistantDraft.blocks[0].content, 'same revision, new delta');
+});
+
+test('a change during the return read requires a new sample even at the same revision', async t => {
+  const a = history('a', 1), b = history('b', 1); a.run.status = 'waiting';
+  const held = Promise.withResolvers(); let reads = 0;
+  const later = structuredClone(a); later.messages[1].content = 'after change';
+  const f = await reader(t, [a, b], id => id === 'b' ? b : [a, held.promise, later][reads++]);
+  await f.open('a'); await f.open('b'); const opening = f.open('a');
+  f.store.getState().observeHistory('change', 'a'); held.resolve(a); await opening;
+  assert.equal(reads, 3); assert.equal(f.store.getState().projection.messages[1].content, 'after change');
+});
+
+test('cached controls cannot stop, continue or approve a successor while the return read is outstanding', async t => {
+  const a = history('a'), b = history('b'); a.run.status = 'waiting';
+  const later = structuredClone(a); later.run = { ...a.run, runId: 'successor', status: 'running' };
+  const held = Promise.withResolvers(); let reads = 0, commands = 0;
+  const f = await reader(t, [a, b], id => id === 'b' ? b : ++reads === 1 ? a : held.promise,
+    () => { commands++; throw Error('unexpected command'); });
+  await f.open('a'); await f.open('b'); const opening = f.open('a');
+  const s = f.store.getState(), id = a.run.runId;
+  const pending = Promise.allSettled([s.cancelRun('a', id), s.cancelTool('a', id, 'old-call'), s.continueProvider('a', id),
+    s.respondApproval('allow', undefined, { sessionId: 'a', runId: id, callId: 'old-call', approvalId: 'old-approval' }),
+    s.continueRun('a', id, 'Continue'), s.rebindHost({ hostInstanceId: 'other', windowLabel: 'new' },
+      { sessionId: 'a', runId: id, binding: { hostInstanceId: 'old', windowLabel: 'main' } })]);
+  assert.equal(commands, 0); held.resolve(later); await opening;
+  assert.ok((await pending).every(item => item.status === 'rejected')); assert.equal(commands, 0);
+});
+
+test('a temporary error keeps the live body; dismissing it never verifies a stale control', async t => {
+  const a = history('a', 1), b = history('b', 1); a.run.status = 'running';
+  let reads = 0, commands = 0, restored = false;
+  const f = await reader(t, [a, b], id => {
+    if (id === 'b') return b;
+    if (++reads > 1 && !restored) return new Response('temporary error', { status: 503 });
+    return a;
+  }, () => { commands++; throw Error('unexpected command'); });
+  const last = (await f.open('a')).projection; await f.open('b'); await f.open('a');
+  assert.equal(f.store.getState().projection, last);
+  assert.equal(f.store.getState().errorSource, 'projection');
+  f.store.getState().clearError();
+  await assert.rejects(f.store.getState().cancelRun('a', a.run.runId), /503/);
+  assert.equal(commands, 0); assert.equal(reads, 3);
+  restored = true; await f.open('a'); assert.equal(reads, 4); assert.equal(f.store.getState().error, null);
+});
+
+for (const code of [403, 404]) test(`a ${code} withdraws the cached body rather than offering stale controls`, async t => {
+  const a = history('a', 1), b = history('b', 1); a.run.status = 'running'; let reads = 0;
+  const f = await reader(t, [a, b], id => id === 'b' ? b : ++reads === 1 ? a : new Response(null, { status: code }));
+  await f.open('a'); await f.open('b'); await f.open('a');
+  assert.equal(f.store.getState().projection, null);
+  assert.ok(!f.store.getState().retainedProjections().some(p => p.sessionId === 'a'));
+  assert.equal(f.store.getState().errorSource, 'projection');
+});
+
 test('the catalog selection can read before an independent statuses request settles',async t=>{
   const p=history('a'),hold=Promise.withResolvers(),f=await reader(t,[p],undefined,async url=>{assert.ok(url.pathname.endsWith('/statuses'));await hold.promise;return ok([])});
   const refreshing=f.store.getState().refresh();await f.open('a');assert.deepEqual(f.store.getState().projection.messages,p.messages);

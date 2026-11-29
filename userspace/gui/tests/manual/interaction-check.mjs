@@ -13,12 +13,17 @@ import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
 import { checkSendEcho } from './send-echo-check.mjs';
 import { checkComposerPluginMentions } from './composer-plugin-mentions-check.mjs';
+import { checkPreviewDesign } from './preview-design-check.mjs';
 import { checkPreviewLayout } from './preview-layout-check.mjs';
+import { checkLiveWindows } from './live-windows-check.mjs';
+import { checkArtifactOpening } from './artifact-opening-check.mjs';
 import { checkRichFormatBoundaries } from './rich-format-boundary-check.mjs';
 import { checkFileAttachmentCards } from './file-attachment-cards-check.mjs';
 import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
+import { checkCompletionSeal } from './completion-seal-check.mjs';
+import { checkFlatCompletion } from './completion-flat-check.mjs';
 const preview = resolve(process.env.UI_FIXTURE_ROOT ?? fileURLToPath(new URL('../../../../.task-artifacts/manual-preview', import.meta.url)));
 const product = process.env.UI_PRODUCT_ROOT ? resolve(process.env.UI_PRODUCT_ROOT) : preview;
 const out = process.env.UI_EVIDENCE_DIR ? resolve(process.env.UI_EVIDENCE_DIR) : await mkdtemp(join(tmpdir(), 'achbit-ui-results-'));
@@ -119,14 +124,35 @@ try {
     return result.result.value;
   };
   const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record };
-  await checkViewportFollow(controls);
-  await checkFileAttachmentCards(controls);
-  if (process.argv.includes('--composer-checks')) {
-    await checkComposerOverlays(controls);
-    await checkAttachmentThumbnails(controls);
-  } else await fullSuite();
+  async function completionChecks() {
+    await checkFlatCompletion({ ...controls, navigateEntry });
+    await checkCompletionWindow({ ...controls, navigateEntry });
+    await checkCompletionSeal({ ...controls, navigateEntry });
+  }
+  if (process.argv.includes('--artifact-opening-checks')) {
+    await checkArtifactOpening(controls);
+    if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
+  } else if (process.argv.includes('--live-window-checks')) {
+    await checkLiveWindows(controls);
+  } else if (process.argv.includes('--design-checks')) {
+    await checkPreviewDesign(controls);
+  } else if (process.argv.includes('--preview-checks')) {
+    await checkPreviewLayout(controls);
+  } else if (process.argv.includes('--completion-checks')) {
+    await completionChecks();
+  } else {
+    await checkViewportFollow(controls);
+    await checkFileAttachmentCards(controls);
+    if (process.argv.includes('--composer-checks')) {
+      await checkComposerOverlays(controls);
+      await checkAttachmentThumbnails(controls);
+    } else await fullSuite();
+    await checkSendEcho({ ...controls, type });
+  }
   async function fullSuite() {
-  await checkCompletionWindow({ navigateEntry, evaluate, cmd, click, until, key, record });
+  await checkArtifactOpening(controls);
+  await checkLiveWindows(controls);
+  await completionChecks();
   await checkSettingsPages(controls);
   await checkComposerPluginMentions({ navigate, evaluate, cmd, frame, click, key, type, record });
   await checkReaderFileMenu({ navigate, evaluate, until, click, key, record });
@@ -272,10 +298,9 @@ try {
   const plugin = await evaluate(`(()=>{const s=document.activeElement;return {control:s.dataset.uiComponent,open:s.parentElement.open,arrows:s.querySelectorAll('svg').length}})()`);
   await record('plugin-disclosure', plugin, plugin.control==='DisclosureSummary' && plugin.open && plugin.arrows===1);
   await checkPluginMarketplace({ navigate, evaluate, cmd, until, click, frame, key, type, selectFixture, record });
-  await checkPreviewLayout({ navigate, evaluate, cmd, until, frame, click, key, record });
+  await checkPreviewLayout(controls);
   await checkRichFormatBoundaries({ navigate, evaluate, cmd, until, frame, record });
   }
-  await checkSendEcho({ ...controls, type });
   assert.ok(results.every(result => result.pass), 'see the retained browser result for failed invariants');
   await call('Browser.close');
 } finally {

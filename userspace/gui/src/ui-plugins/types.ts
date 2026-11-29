@@ -71,7 +71,20 @@ export interface UiPluginFile extends UiPluginSource {
   source: string | null;
   error: string | null;
 }
+export type ComposerPetPose = 'rest' | 'alert' | 'happy' | 'sleep' | 'look' | 'scratch' | 'travel' | 'play';
+export interface ComposerPetInput {
+  kind: 'composer.pet';
+  pose: ComposerPetPose;
+  /** Present while displaying the session's continuous working or waiting animation. */
+  activity?: 'working' | 'waiting';
+  frame: number;
+  facing: 'left' | 'right';
+  reducedMotion: boolean;
+  locale: string;
+  theme: string;
+}
 export type UiPluginInput = Readonly<
+  | ComposerPetInput
   | { kind: 'region'; slot: UiRegionSlot; regionNames: readonly string[]; data?: Readonly<UiRegionData>; locale: string; theme: string }
   | { kind: 'usage.widget'; labels: UsageWidgetLabels; costDisplay: UsageCostDisplay; connection: ModelConnection | null; modelId: string | null; visibility: 'summary' | 'collapsed' | 'hidden'; expanded: boolean; revision: number; locale: string; theme: string }
   | { kind: 'composer.model'; profiles: readonly LlmProviderProfile[]; connections: readonly ModelConnection[]; selectedProfileId: string | null; reasoningEffort: LlmReasoningEffort | null; confirmed: boolean; busy: boolean; locale: string; theme: string }

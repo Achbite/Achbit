@@ -1,14 +1,48 @@
-/* The desktop shell owns the window, placement and lifetime; this view only lays out its contents. */
+/* One edge-to-edge surface per native notice. Only its content moves, never its hit area. */
 * { box-sizing: border-box; }
-:root[data-product='achbit-gui'] body { margin: 0; background: var(--ac-surface-raised); color: var(--ac-foreground); }
-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; align-content: center; gap: 8px; min-height: 100vh; padding: 10px 12px; border: 1px solid var(--ac-border); }
-.reminder-mark { display: grid; place-items: center; width: 26px; height: 26px; margin-top: 4px; border-radius: 50%; color: var(--ac-success); background: var(--ac-success-soft); font: var(--ac-weight-semibold) var(--ac-font-body)/1 var(--ac-font-ui); }
-#open { display: grid; align-content: center; justify-content: stretch; text-align: start; padding: 3px 5px; gap: 2px; min-width: 0; }
-#open > * { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#body { font-size: var(--ac-font-body-large); line-height: var(--ac-line-tight); font-weight: var(--ac-weight-semibold); }
-.reminder-context, #id { color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: var(--ac-line-tight); }
-#id { font-family: var(--ac-font-mono); }
-#dismiss { align-self: start; }
-#open:focus-visible, #dismiss:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-#error { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; color: var(--ac-danger); font-size: var(--ac-font-caption); }
+:root[data-product='achbit-gui'] body { margin: 0; background: var(--ac-surface); color: var(--ac-foreground); }
+.reminder-card {
+  height: 100vh; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  background: var(--ac-surface-raised);
+}
+#open, #dismiss { grid-area: 1 / 1; }
+#open { justify-content: start; gap: 12px; min-height: 0; padding: 10px 16px; text-align: start; border-radius: 0; }
+#dismiss { place-self: start end; margin: 6px; }
+.reminder-mark {
+  position: relative; isolation: isolate; display: grid; place-items: center; flex: none;
+  width: 29px; height: 29px; border-radius: 50%; background: var(--reminder-stamp-paper, var(--ac-surface-raised));
+  color: var(--reminder-stamp-ink, var(--ac-surface-raised));
+}
+.reminder-stamp-fill { position: absolute; inset: 0; border-radius: inherit; background: var(--ac-success); }
+.reminder-mark svg { position: relative; stroke-width: 2.45; }
+.reminder-mark path { stroke-dasharray: 26; stroke-dashoffset: 0; }
+.reminder-copy { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.reminder-heading { min-width: 0; display: flex; align-items: center; gap: 4px; padding-inline-end: 18px; color: var(--ac-muted); }
+#body {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+  color: var(--ac-foreground-strong); font: var(--ac-weight-semibold) var(--ac-font-body-large)/var(--ac-line-tight) var(--ac-font-ui);
+}
+.reminder-context { min-width: 0; display: flex; align-items: baseline; gap: 5px; white-space: nowrap; color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: var(--ac-line-tight); }
+/* Small status text stays legible even with a very pale custom success color. */
+#title { color: var(--ac-foreground-strong); color: color-mix(in srgb, var(--ac-foreground-strong) 75%, var(--ac-success)); }
+/* Leave the distinguishing end of a long identity visible, with the full value on hover and for AT. */
+#id { min-width: 0; max-width: 10ch; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; font: var(--ac-font-micro)/var(--ac-line-tight) var(--ac-font-mono); }
+#open:focus-visible, #dismiss:focus-visible, #error:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+#error { grid-area: 2 / 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; margin: 0 8px 3px; color: var(--ac-danger); font-size: var(--ac-font-caption); line-height: var(--ac-line-tight); }
 #error:empty { display: none; }
+.reminder-card:has(#error:not(:empty)) { grid-template-rows: auto minmax(0, 1fr); }
+.reminder-card:has(#error:not(:empty)) #body { -webkit-line-clamp: 1; }
+
+/* Default declarations above are the finished seal. No timers or animation events drive an action. */
+@media (prefers-reduced-motion: no-preference) {
+  .reminder-mark, .reminder-copy { animation: reminder-seat 245ms var(--ac-ease-out) backwards; }
+  .reminder-stamp-fill { animation: reminder-imprint 275ms cubic-bezier(.16,.86,.3,1) 25ms backwards; }
+  .reminder-mark path { animation: reminder-sign 235ms cubic-bezier(.22,.08,.32,1) 160ms backwards; }
+  @keyframes reminder-seat { from { transform: translateY(5px); } }
+  @keyframes reminder-imprint { from { transform: scale(.16); } 78% { transform: scale(1.045); } to { transform: scale(1); } }
+  @keyframes reminder-sign { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
+}
+@media (forced-colors: active) {
+  .reminder-mark { forced-color-adjust: none; color: HighlightText; background: Canvas; }
+  .reminder-stamp-fill { background: Highlight; }
+}

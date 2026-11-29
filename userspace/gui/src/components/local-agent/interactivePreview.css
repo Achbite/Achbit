@@ -18,7 +18,7 @@
   min-height: var(--preview-controls-height);
 }
 .interactive-preview__options:not([hidden]) { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px; }
-.interactive-preview--inline:not(:focus-within, [data-frame-focused]) > .interactive-preview__controls { visibility: hidden; }
+.interactive-preview--inline:not([data-preview-design], :focus-within, [data-frame-focused]) > .interactive-preview__controls { visibility: hidden; }
 .interactive-preview--inline .interactive-preview__status { min-height: 36px; }
 .interactive-preview--reader > .interactive-preview__body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 @container conversation (min-height: 1px) {

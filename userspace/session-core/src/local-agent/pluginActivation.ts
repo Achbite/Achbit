@@ -12,7 +12,8 @@ type PendingActivation = NonNullable<LoopSnapshot['state']['pendingPluginActivat
 export function preparedToolView(runtime: RunRuntimeSnapshot): PreparedRequestToolView {
   const { extensionGenerationRef, kernelCatalogSnapshotRef, instructions, tools, toolPromptContributions,
     providerToolAliases, selectedPlugins } = runtime;
-  return { extensionGenerationRef, kernelCatalogSnapshotRef, instructions, tools, toolPromptContributions, providerToolAliases, selectedPlugins };
+  return { extensionGenerationRef, kernelCatalogSnapshotRef, instructions, tools, toolPromptContributions, providerToolAliases, selectedPlugins,
+    ...(runtime.skillReferences !== undefined ? {skillReferences:runtime.skillReferences} : {}) };
 }
 
 /** A durable preparing marker crosses the point where Kernel may have acquired resources. */

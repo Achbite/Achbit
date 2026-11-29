@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, WebviewUrl};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod control_indicator;
 #[cfg(feature = "debug-control")]
 pub mod debug;
@@ -19,8 +19,10 @@ mod navigation;
 mod preview_image;
 mod services;
 mod viewport;
+#[cfg(any(windows, target_os = "macos"))]
+use control_indicator::ControlIndicator;
 #[cfg(windows)]
-use control_indicator::{ControlIndicator, ControlState};
+use control_indicator::ControlState;
 use viewport::Viewport;
 
 /// tauri-runtime-wry 2.11 passes three +1 Objective-C references via into_raw in
@@ -122,7 +124,7 @@ pub struct NativeBrowser {
     services: Mutex<HashMap<String, services::DevelopmentService>>,
     self_bootstrap: String,
     on_stop: Box<dyn Fn() + Send + Sync>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     controls: control_indicator::ControlRuns,
 }
 
@@ -131,7 +133,7 @@ impl NativeBrowser {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         control_indicator::wake_on_stop(self);
         (self.on_stop)();
         if let Ok(mut services) = self.services.lock() {
@@ -146,7 +148,7 @@ pub fn start(
     host_instance_id: String,
     token: String,
     self_bootstrap: String,
-    #[cfg(windows)] read_control_statuses: Box<
+    #[cfg(any(windows, target_os = "macos"))] read_control_statuses: Box<
         dyn Fn(&[String]) -> Result<Value, String> + Send + Sync,
     >,
     on_stop: Box<dyn Fn() + Send + Sync>,
@@ -161,7 +163,7 @@ pub fn start(
         .map_err(|error| error.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     app.manage(NativeBrowser {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         controls: control_indicator::ControlRuns::default(),
         directories,
         binding: HostBinding {
@@ -177,7 +179,7 @@ pub fn start(
         self_bootstrap,
         on_stop,
     });
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     control_indicator::start(app.clone(), read_control_statuses);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -608,7 +610,7 @@ async fn execute_request(
     let session_id = binding["sessionId"].as_str().map(str::to_string);
     let preview_run_id = binding["runId"].as_str().map(str::to_string);
     let tool_request = binding["runId"].is_string();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let control_binding = binding.clone();
     let binding = checked_binding(&app, &binding)?;
     let action = string(&input, "action")?;
@@ -723,7 +725,7 @@ async fn execute_request(
             }
             drop(opening);
             bind_preview_target(&app, &page.preview_id, preview_run_id.as_deref())?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let _control = if tool_request {
                 Some(ControlIndicator::begin(
                     &app,
@@ -887,7 +889,7 @@ async fn execute_request(
         publish(&app, &page);
         drop(opening);
         if tool_request {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let _control = ControlIndicator::begin(&app, &control_binding, Some(&id))?;
             return serde_json::to_value(ready_page(app.clone(), id).await?)
                 .map_err(|error| error.to_string());
@@ -908,7 +910,7 @@ async fn execute_request(
     {
         bind_preview_target(&app, id, preview_run_id.as_deref())?;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _control = if tool_request
         && matches!(
             action,
@@ -966,7 +968,12 @@ async fn execute_request(
             .map_err(|error| error.to_string());
         }
         "activateControlPreview" => {
-            if tool_request || page.preview_run_id.as_deref() != input["runId"].as_str() {
+            if tool_request
+                || session_id.is_none()
+                || page.session_id != session_id
+                || input["runId"].as_str().is_none()
+                || page.preview_run_id.as_deref() != input["runId"].as_str()
+            {
                 return Err("native_browser_preview_target_changed".into());
             }
             let result = activate(app.clone(), page).await?;
@@ -1299,13 +1306,13 @@ fn bind_preview_target(app: &tauri::AppHandle, id: &str, run: Option<&str>) -> R
         .ok_or("native_browser_page_closed")?
         .session_id
         .clone();
-    // One actual tool target per Session/run. Closing it must not resurrect an older page.
+    // Keep already-admitted pages available to the read-only roster. Legacy reads still have just one current page.
     for page in pages.values_mut() {
         if page.preview_id != id
             && page.session_id == session
             && page.preview_run_id.as_deref() == Some(run)
         {
-            page.preview_run_id = None;
+            page.preview_sequence = 0;
         }
     }
     let page = pages.get_mut(id).ok_or("native_browser_page_closed")?;
@@ -1327,14 +1334,61 @@ async fn control_preview(
     let Ok(_capture_owner) = state.previewing.try_lock() else {
         return Ok(json!({"pending":true}));
     };
-    let page = state
-        .pages
-        .lock()
-        .map_err(|_| "native_browser_state_unavailable")?
-        .values()
-        .filter(|page| page.session_id == session && page.preview_run_id.as_deref() == Some(run))
-        .max_by_key(|page| page.preview_sequence)
-        .cloned();
+    let roster = || -> Result<Vec<Page>, String> {
+        let mut pages: Vec<_> = state
+            .pages
+            .lock()
+            .map_err(|_| "native_browser_state_unavailable")?
+            .values()
+            .filter(|p| p.session_id == session && p.preview_run_id.as_deref() == Some(run))
+            .cloned()
+            .collect();
+        pages.sort_by(|a, b| a.preview_id.cmp(&b.preview_id));
+        Ok(pages)
+    };
+    let pages = roster()?;
+    if input["allWindows"] == true {
+        // One existing WebView snapshot per turn. A busy/erroring page never takes its sibling's identity.
+        let after = input["afterPreviewId"].as_str().unwrap_or_default();
+        let sample = pages
+            .iter()
+            .find(|p| p.preview_id.as_str() > after)
+            .or(pages.first());
+        let captured = if let Some(page) = sample {
+            Some(capture_control_page(&app, page).await)
+        } else {
+            None
+        };
+        let mut windows = Vec::new();
+        for p in roster()? {
+            let target = preview_target(&p);
+            if let Some(old) = sample.filter(|s| {
+                s.preview_id == p.preview_id
+                    && s.url == p.url
+                    && s.preview_sequence == p.preview_sequence
+                    && s.status == p.status
+                    && s.surface.generation == p.surface.generation
+                    && s.surface.sequence == p.surface.sequence
+                    && s.surface.viewport_revision == p.surface.viewport_revision
+            }) {
+                match captured.as_ref().expect("sampled page") {
+                    Ok(view) => windows.push(view.clone()),
+                    Err(error) => windows.push(
+                        json!({"state":"failed","target":preview_target(old),"frameError":error}),
+                    ),
+                }
+            } else if p.status != "ready" {
+                windows.push(json!({"state":"updating","target":target,"reason":p.status}));
+            } else {
+                windows.push(json!({"state":"starting","target":target,"pending":true}));
+            }
+        }
+        return Ok(json!({"windows":windows,"sampledPreviewId":sample.map(|p|&p.preview_id)}));
+    }
+    let page = pages
+        .iter()
+        .filter(|p| p.preview_sequence != 0)
+        .max_by_key(|p| p.preview_sequence);
     let Some(page) = page else {
         return Ok(if input["expectedPreviewId"].is_string() {
             json!({"state":"closed","reason":"native_browser_page_closed"})
@@ -1342,8 +1396,16 @@ async fn control_preview(
             json!({"state":"inactive"})
         });
     };
-    let target = json!({"previewId":page.preview_id,"url":page.url,"hostInstanceId":page.binding.host_instance_id,
-        "windowLabel":page.binding.window_label,"sessionId":page.session_id});
+    capture_control_page(&app, page).await
+}
+
+fn preview_target(page: &Page) -> Value {
+    json!({"previewId":page.preview_id,"title":page.navigation.title,"url":page.url,"hostInstanceId":page.binding.host_instance_id,
+        "windowLabel":page.binding.window_label,"sessionId":page.session_id})
+}
+
+async fn capture_control_page(app: &tauri::AppHandle, page: &Page) -> Result<Value, String> {
+    let target = preview_target(page);
     if page.status != "ready" {
         return Ok(json!({"state":"updating","target":target,"reason":page.status}));
     }

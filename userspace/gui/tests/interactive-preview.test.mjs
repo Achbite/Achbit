@@ -34,7 +34,7 @@ test('the shipped frame bridge measures flow but does not mistake a viewport she
   const { interactivePreviewDocument } = await loadGuiModule(t, '/src/components/local-agent/interactivePreviewFrame.ts');
   let script, measured, scheduled, height = 84, extent = 0, overflowY = 'visible';
   const original = globalThis.DOMParser;
-  globalThis.DOMParser = class { parseFromString() { return { createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
+  globalThis.DOMParser = class { parseFromString() { return { querySelector: () => null, createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
   t.after(() => { if (original) globalThis.DOMParser = original; else delete globalThis.DOMParser; });
   interactivePreviewDocument('<main>Fixture</main>');
   const messages = [];
@@ -48,7 +48,7 @@ test('the shipped frame bridge measures flow but does not mistake a viewport she
   const context = { document: page, parent: { postMessage(value) { messages.push(value); } }, innerWidth: 700, innerHeight: 420,
     getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY }), addEventListener() {},
     requestAnimationFrame(fn) { scheduled = fn; return 1; }, ResizeObserver: class { constructor(f) { measured = f; } observe() {} } };
-  context.window = context;
+  context.MutationObserver = class { observe() {} }; context.window = context;
   vm.runInNewContext(script, context); scheduled();
   assert.equal(messages.at(-1).preferredWidth, 200, 'the Reader receives the intrinsic width for centering flow content');
   assert.equal(messages.at(-1).height, 84, 'short content does not inherit the document viewport floor');
@@ -59,13 +59,22 @@ test('the shipped frame bridge measures flow but does not mistake a viewport she
   assert.equal(messages.length, count, 'fitting the app canvas does not feed its new viewport back into host layout');
   overflowY = 'visible'; height = 96; extent = 0; measured(); scheduled();
   assert.equal(messages.at(-1).viewport, false); assert.equal(messages.at(-1).height, 96);
+  // Fitting calc(100vh - 3px) back as intrinsic height otherwise eats 3px on each frame.
+  context.innerHeight = 500; height = 497; measured(); scheduled();
+  context.innerHeight = 497; height = 494; measured(); scheduled();
+  assert.equal(messages.at(-1).useRoomHeight, true, 'viewport-derived height is bounded by the host, not fed back');
+  context.innerHeight = 500; height = 497; measured(); scheduled();
+  const stable = messages.length; measured(); scheduled(); assert.equal(messages.length, stable);
+  height = 75; measured(); scheduled(); assert.equal(messages.at(-1).useRoomHeight, false, 'a real content-height change is not pinned to the room');
+  assert.equal(messages.at(-1).height, 75);
 });
 
 test('inline geometry distinguishes natural, wrappable and viewport-relative widths without a resize loop', async t => {
   const { interactivePreviewDocument } = await loadGuiModule(t, '/src/components/local-agent/interactivePreviewFrame.ts');
   let script, scheduled, observer, declaration = 'auto', priority = '', ideal = 368, min = 120;
   const original = globalThis.DOMParser;
-  globalThis.DOMParser = class { parseFromString() { return { createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
+  const parentListeners = [];
+  globalThis.DOMParser = class { parseFromString() { return { querySelector: () => null, createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
   t.after(() => { if (original) globalThis.DOMParser = original; else delete globalThis.DOMParser; });
   interactivePreviewDocument('<main>Intrinsic size fixture</main>', true);
   const messages = [];
@@ -75,16 +84,41 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
     getBoundingClientRect: () => ({ width: declaration === 'max-content' ? ideal : declaration === 'min-content' ? min : env.innerWidth }) };
   const env = { innerWidth: 840, innerHeight: 360, parent: { postMessage(v) { messages.push(v); } },
     document: { readyState: 'complete', documentElement: root, addEventListener() {}, body: { scrollHeight: 96, getBoundingClientRect: () => ({ height: 96 }) } },
-    addEventListener() {}, getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY: 'visible' }),
+    addEventListener(name, listener) { if (name === 'message') parentListeners.push(listener); },
+    getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY: 'visible' }),
     requestAnimationFrame(f) { scheduled = f; return 1; }, ResizeObserver: class { constructor(f) { observer = f; } observe() {} } };
-  env.window = env; vm.runInNewContext(script, env); scheduled();
+  env.MutationObserver = class { observe() {} }; env.window = env; vm.runInNewContext(script, env); scheduled();
   const sample = () => { observer(); scheduled(); return messages.at(-1); };
+  const space = (width, source = env.parent) => parentListeners.forEach(f => f({source, data:{type:'achbit:preview-space',width}}));
+  space(840);
   assert.deepEqual([sample().preferredWidth, sample().minimumWidth, sample().height], [368, 120, 96]);
   const n = messages.length; env.innerWidth = ideal; sample(); assert.equal(messages.length, n, 'fitting is not another size request');
   env.innerWidth = 280; assert.equal(sample().preferredWidth, 368, 'a narrower pane does not become the new natural width');
   min = ideal; assert.equal(sample().minimumWidth, 368, 'only intrinsically wide content asks for a larger minimum canvas');
   ideal = min = 224; sample(); env.innerWidth = 224; ideal = min = 180;
   assert.equal(sample().preferredWidth, 0, 'viewport-dependent lengths release the cap instead of shrinking recursively');
+  // T-044: an asynchronous grid can change its suggestion again after the host widens it.
+  env.innerWidth = 840; ideal = 526; min = 255; sample();
+  for (const late of [529, 522, 526, 531]) {
+    ideal = late;
+    assert.equal(sample().preferredWidth, 0, 'a late grid measurement must not restart the fit loop');
+  }
+  space(840); ideal = 533; assert.equal(sample().preferredWidth, 0, 'same allocation must remain settled');
+  space(333, {}); ideal = 519; assert.equal(sample().preferredWidth, 0, 'another frame cannot reset this fit');
+  space(0); ideal = 523; assert.equal(sample().preferredWidth, 0, 'a hidden slot is not a new constraint');
+  space(560); env.innerWidth = 560; ideal = 380; min = 110;
+  assert.equal(sample().preferredWidth, 380, 'a real change of outer space can fit a wrappable component again');
+  env.innerWidth = 380; sample(); ideal = min = 300;
+  assert.equal(sample().preferredWidth, 0, 'verify an ambiguous late size at the real outer space');
+  env.innerWidth = 560; sample(); assert.equal(sample().preferredWidth, 300, 'a real change remains measurable even at the outer width');
+  env.innerWidth = 300; sample(); ideal = min = 4096; sample(); env.innerWidth = 560; sample(); const large = sample();
+  assert.deepEqual([large.preferredWidth, large.minimumWidth], [4096,4096], 'a new fixed canvas retains its minimum');
+  space(900); env.innerWidth = 4096; assert.equal(sample().preferredWidth, 0, 'new outer space is not measured through the old fitted canvas');
+  env.innerWidth = 900; ideal = 410; min = 115;
+  assert.equal(sample().preferredWidth, 410, 'measure at the new independent constraint');
+  env.innerWidth = 410; sample(); ideal = 350; assert.equal(sample().preferredWidth, 0, 'late responsive change verifies at the outer width');
+  env.innerWidth = 900; ideal = 419; sample(); ideal = 422;
+  assert.equal(sample().preferredWidth, 0, 'different intrinsic width on recheck follows the slot, not another cap');
   assert.equal(declaration, 'auto'); assert.equal(priority, '', 'the author declaration and priority are restored');
 });
 

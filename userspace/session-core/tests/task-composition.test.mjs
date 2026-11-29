@@ -200,7 +200,8 @@ test('coding tool results expose literal text, concrete effects, and recoverable
     executionScope: 'host', environment: { writeScope: 'hostUser' }, fullOutput: { stdout: { path: '/archive/stdout', bytes: 9000 } } };
   assert.deepEqual(JSON.parse(result('bash', {}, shell)), { stdout: 'output', exitCode: 0 });
   assert.deepEqual(JSON.parse(result('bash', {}, { ...shell, truncated: true })), {
-    stdout: 'output', exitCode: 0, truncated: true, fullOutput: shell.fullOutput });
+    stdout: 'output', exitCode: 0, truncated: true, fullOutput: shell.fullOutput,
+    outputRecovery: { stdout: { omittedBytes: 8994 } } });
   const error = { code: 'powershell_exit_nonzero', message: 'Native command failed.' };
   const failed = JSON.parse(result('powershell', {}, { ...shell, exitCode: 7, stderr: 'failure' }, error));
   assert.deepEqual(failed, { error, result: { exitCode: 7, stdout: 'output', stderr: 'failure', fullOutput: shell.fullOutput } });

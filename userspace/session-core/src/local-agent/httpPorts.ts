@@ -1,4 +1,5 @@
 import { permissionSettings, decodeAgentCapabilities, decodeAgentSettings, decodeAgentModelParameters, decodeContextManagementSettings, isLlmReasoningEffort } from '@achbit/protocol';
+import { validLogicalPath } from './workspaceBindings.js';
 import { isManagedProcessSnapshot, type ManagedProcessSnapshot, type ProcessReadRequest } from '@achbit/protocol';
 import { isLocalAgentErrorValue, decodeProviderNativeReplay } from '@achbit/protocol';
 import type {
@@ -620,7 +621,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       'environment',
       'agentCapabilities',
       'contextManagement',
-    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt', 'mode', 'subagentSettings'])) throw new Error('run_runtime_prepared_invalid');
+    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt', 'mode', 'subagentSettings', 'skillReferences'])) throw new Error('run_runtime_prepared_invalid');
     if (
       value.schemaVersion !== LOCAL_AGENT_PROTOCOL_VERSION
       || value.type !== 'run.runtime.prepared'
@@ -709,6 +710,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
           toolPromptContributions: toolPromptContributions as PreparedToolPromptContribution[],
           providerToolAliases,
           selectedPlugins,
+          ...(value.skillReferences === undefined ? {} : { skillReferences: decodeSkillReferences(value.skillReferences) }),
         }),
       };
     } catch (error) {
@@ -850,6 +852,21 @@ function decodeWebSearchBinding(
     && !kernelSearchCallable
   ) return Object.freeze({ owner: 'unavailable' });
   throw new Error('run_runtime_web_search_binding_invalid');
+}
+
+function decodeSkillReferences(value: unknown): import('@achbit/protocol').SkillReference[] {
+  if (!Array.isArray(value)) throw new Error('skill_references_invalid');
+  const seen = new Set<string>();
+  return value.map(item => {
+    if (!isExactRecord(item, ['uri','displayName','shortDescription'], ['workspaceId','path'])
+      || !isNonEmptyText(item.uri) || !/^plugin:\/\/[\w.-]+@[\w.-]+$/u.test(item.uri) || seen.has(item.uri)
+      || !isNonEmptyText(item.displayName) || !isNonEmptyText(item.shortDescription)
+      || (item.workspaceId === undefined) !== (item.path === undefined)
+      || item.path !== undefined && (!isNonEmptyText(item.workspaceId) || !isNonEmptyText(item.path) || !validLogicalPath(item.path))) throw new Error('skill_reference_invalid');
+    seen.add(item.uri);
+    return {uri:item.uri, displayName:item.displayName, shortDescription:item.shortDescription,
+      ...(isNonEmptyText(item.workspaceId) && isNonEmptyText(item.path) ? {workspaceId:item.workspaceId,path:item.path} : {})};
+  });
 }
 
 function decodeSelectedPluginSnapshot(

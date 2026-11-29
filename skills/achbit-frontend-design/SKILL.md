@@ -19,6 +19,8 @@ Use the project's existing component family and semantic variants. Compose share
 
 Let the feature own its data, labels and operation. For asynchronous work, identify its trigger, pending state, success, failure, cancellation and cleanup as applicable. Keep the result with its initiating object when the visible selection changes.
 
+For a self-contained demonstration, put the interactive result alongside the explanation when the environment supports it. Let the host supply scene navigation and quick adjustments via its documented authoring format. Design a few meaningful parameters and their actual local effects for this work. Distinguish switching scenes, stepping within a scene and changing a parameter; keep a single small component at its natural size. Use a full browser when the task requires the real application or navigation between URLs.
+
 ## Feedback and floating surfaces
 
 Choose the surface from the affected object, the cost of missing the message, whether a response is required and where the user is working.

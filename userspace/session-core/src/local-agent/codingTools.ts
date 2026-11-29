@@ -54,7 +54,7 @@ export function codingToolGuidance(canonical: string, name: string): { snippet: 
       snippet: 'Read file or directory contents', guidelines: [],
       additionalGuidelines: [
         'Read generated output after its producing command has completed.',
-        'Follow returned cursors or full-output paths when truncated.',
+        'Follow returned cursors or full-output paths when truncated. Keep the same workspace and path; read the recorded stream instead of rerunning a command.',
       ],
     };
     case 'bash': case 'powershell': return {
@@ -144,14 +144,6 @@ export function encodeCodingRead(input: JsonObject, kernelBudget = false): JsonO
   return { ...rest, ...(startLine !== undefined ? { offset: startLine } : {}), ...(maxLines !== undefined ? { limit: maxLines } : {}) };
 }
 
-function stdoutText(out: JsonObject): string {
-  const text = typeof out.stdout === 'string' ? out.stdout : '';
-  if (!out.truncated) return text;
-  const files = record(out.fullOutput) ? Object.values(out.fullOutput)
-    .filter(record).filter(file => Number(file.bytes) > 0 && typeof file.path === 'string').map(file => file.path) : [];
-  return [text, files.length ? `[Output truncated. Full output: ${files.join(', ')}]` : '[Output truncated]'].filter(Boolean).join('\n');
-}
-
 function readText(out: JsonObject): string | undefined {
   let text: string;
   if (typeof out.content === 'string') text = out.content;
@@ -173,8 +165,8 @@ export function codingToolText(call: ToolExecutionRecord): string | undefined {
     if (out.job || !('stdout' in out || 'stderr' in out)) return;
     // Separate pipes have no recorded cross-stream order. Keep the structured shell result
     // when stderr has content; a PTY has already merged its output into stdout in order.
-    if (out.stderr) return;
-    const text = stdoutText(out);
+    if (out.stderr || out.truncated) return; // Stream tails and their recovery addresses travel together.
+    const text = typeof out.stdout === 'string' ? out.stdout : '';
     if (call.outcome === 'completed') return text || '(no output)';
     if (call.outcome === 'failed') {
       const error = 'error' in call ? call.error : undefined;

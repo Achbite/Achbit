@@ -16,27 +16,7 @@ Download a package offered for your platform from [Achbit Releases](https://gith
 
 Packages include their runtime. Windows portable packages require WebView2; Linux GUI requires GTK/WebKitGTK. See [installation details](../distribution.md).
 
-For a source build, install Docker and GNU Make; on Windows use WSL2 with Docker integration. macOS packaging also requires Xcode Command Line Tools, the repository's Rust toolchain, and Node.js on the Mac host.
-
-**On the host:**
-
-```bash
-git clone --branch main https://github.com/Achbite/Achbit.git Achbit
-cd Achbit
-# macOS only, once before packaging; skip on Windows and Linux:
-bash scripts/setup-macos-signing.sh
-make shell
-```
-
-`make shell` builds or updates the development image, creates or reuses the checkout's container, and enters it. On macOS it also starts the native build bridge. **Inside the container**, run the matching command:
-
-| Target | Build command | Output |
-| --- | --- | --- |
-| macOS Apple Silicon | `bash ./build.sh --stage package-macos` | `bin/macos-arm64/` |
-| Windows x64 | `bash ./build.sh --stage package-windows` | `bin/win64/` |
-| Linux, matching the container architecture | `bash ./build.sh --stage package-linux` | `bin/linux-x64/` or `bin/linux-arm64/` |
-
-Run `exit` after a successful build. **Back on the host**, open the GUI or terminal launcher from that output directory; for example, `open bin/macos-arm64/Achbit.app` on macOS. Open Windows outputs from Windows, not inside the Linux build container. See [build details](https://github.com/Achbite/Achbit#build-from-source) for all launch commands.
+If you are running Achbit from source instead, follow [Build from a source checkout](operations.md#build-from-a-source-checkout), then continue with the connection setup below.
 
 ## 2. Save a DeepSeek connection and model
 
@@ -59,7 +39,7 @@ Get an API key from the [DeepSeek Platform](https://platform.deepseek.com/).
 | More options → Image input | Enabled |
 | Web search | Off |
 
-Use `deepseek-flash` as the API model name. DeepSeek's [October 17, 2026 update](https://api-docs.deepseek.com/updates/) routes that name to V4.1 Flash-1017 without changing the API address or model name. `DeepSeek Flash` is the display label.
+Use `deepseek-flash` as the API model name. `DeepSeek Flash` is the display label. For changes to the model served under that API name, consult [DeepSeek's updates](https://api-docs.deepseek.com/updates/).
 
 DeepSeek documents a **1M-token context window** and **up to 384K output tokens**. The settings above are Achbit's token budgets. Context includes both input and generated output, and a maximum output budget does not request that many output tokens. The built-in preset enables Thinking and image input and sets reasoning effort to `max`. Existing saved profiles retain their settings. See [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/).
 

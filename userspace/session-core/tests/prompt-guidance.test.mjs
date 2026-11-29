@@ -100,6 +100,7 @@ test('minimal AC is an ordered subset of full ABC from the same prompt producers
   assert.match(rich.get('instruction:achbit.rich-replies'), /Mermaid/u);
   // TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
   assert.match(rich.get('instruction:achbit.rich-replies'), /Standalone components can be previewed interactively[\s\S]*Frontend Design/u);
+  assert.match(rich.get('instruction:achbit.rich-replies'), /self-contained HTML[\s\S]*inline preview the default[\s\S]*achbit-preview fence[\s\S]*sidebar browser/u);
   assert.doesNotMatch(rich.get('instruction:achbit.rich-replies'), /artifact\.prepare|artifact\.present|browser\.open/u,
     'the product slice discovers the capability; workflow details remain on demand');
   assert.deepEqual([...rich].filter(([id]) => id !== 'instruction:achbit.rich-replies'), [...minimal],
@@ -129,6 +130,7 @@ test('delivery and workflow tool descriptions retain their contracts without add
   ].sort());
   const delivery = tools.get('artifact.present');
   assert.match(delivery.description, /outputs table[\s\S]*clickable Markdown links/u);
+  assert.match(delivery.description, /HTML demo[\s\S]*inline[\s\S]*achbit-preview fence[\s\S]*returned artifact URI/u);
   assert.match(delivery.description, /Writing or archiving a file alone does not deliver/u);
   assert.match(delivery.description, /Re-prepare changed files.*reuse deliveryId/u);
   assert.match(delivery.description, /does not load pixels/u);
@@ -136,10 +138,10 @@ test('delivery and workflow tool descriptions retain their contracts without add
   assert.deepEqual(delivery.inputSchema.properties.items.items.required, ['artifactId', 'label']);
   assert.match(tools.get('interaction.request').description, /clickable options[\s\S]*silence is not a choice/u);
   assert.match(tools.get('plan.publish').description, /confirmation, execution permission and engineering decisions remain separate/u);
-  assert.match(tools.get('plugin.activate').description, /installation, enablement, task activation and execution permission are separate/u);
+  assert.match(tools.get('plugin.activate').description, /exact discovered URIs.*under their usual permissions/u);
   assert.match(tools.get('session').description, /statement about later work does not schedule/u);
   assert.match(tools.get('agent').description, /tightly coupled work local[\s\S]*verify final results/u);
-  assert.match(tools.get('plugin.activate').description, /one call per response.*[Oo]nly ordinary tools declared for this request.*next request/u);
+  assert.match(tools.get('plugin.activate').description, /one call per response.*ordinary tools declared for this request; they settle first.*declared on the next request/u);
   for (const name of ['artifact.present', 'interaction.request', 'plan.publish', 'session']) {
     assert.match(tools.get(name).description, /Submit alone/u);
   }

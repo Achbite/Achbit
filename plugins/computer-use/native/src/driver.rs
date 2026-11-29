@@ -148,7 +148,11 @@ pub fn preview(binding: &Value, input: &Value) -> Result<Value, String> {
         .as_ref()
     {
         if owner == binding && crate::protocol::check_observation_age(at.elapsed()).is_ok() {
-            return Ok(metadata.clone());
+            return Ok(if input["afterSequences"].is_object() {
+                json!({"windows":[metadata]})
+            } else {
+                metadata.clone()
+            });
         }
     }
     crate::sharing::preview(binding, input)
@@ -839,7 +843,7 @@ unsafe fn observe(
         let request = if let Some(generation) = input.get("expectedGeneration") {
             json!({"operation":"validate","windowId":window_id,"generation":generation})
         } else {
-            json!({"operation":"ensure","windowId":window_id})
+            json!({"operation":"ensure","windowId":window_id,"pid":pid})
         };
         let sharing = crate::sharing::request(request, binding)?;
         let generation = sharing["generation"]
@@ -1683,7 +1687,7 @@ fn activate_shared_target(
         .filter(|value| *value > 0)
         .ok_or("Invalid preview generation")?;
     let shared = crate::sharing::request(
-        json!({"operation":"validate", "windowId":window, "generation":generation}),
+        json!({"operation":"validatePreview", "windowId":window, "generation":generation}),
         binding,
     )?;
     let pid = shared["pid"]
@@ -1693,7 +1697,10 @@ fn activate_shared_target(
         .ok_or("Shared window has no process identity")?;
     let binding = binding.clone();
     with_accessibility(gui, pid, move |root| unsafe {
-        crate::sharing::validate(&binding, window, generation)?;
+        crate::sharing::request(
+            json!({"operation":"validatePreview","windowId":window,"generation":generation}),
+            &binding,
+        )?;
         let (element, _, _) = select_window(root, Some(window), pid)?;
         if value_attribute(element.0, "AXMinimized")? == Some(json!(true)) {
             return Err("The shared window is minimized".into());

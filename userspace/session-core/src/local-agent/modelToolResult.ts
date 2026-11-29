@@ -1,4 +1,4 @@
-import { isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
+import { isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
 import { encodeWorkspaceIdentity } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
 import { codingToolText } from './codingTools.js';
@@ -49,7 +49,40 @@ export function rejectionContent(error: LocalAgentError & { issues?: ToolInputIs
   return JSON.stringify({ ...fields, error: toolError(error, handles) });
 }
 
-function shellOutput(value: JsonObject, incomplete: boolean): JsonObject {
+/** Only suggest an invocation the current request actually declares. No grant or rerun is implied. */
+export type ReadSurface = { tool: ProviderToolDefinition; handles: Handles } | null;
+const byteCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+function readArguments(reader: ReadSurface, path: string, startByte: number, workspace?: string) {
+  const props = reader?.tool.inputSchema.properties;
+  if (!reader || !object(props) || !props.path || (startByte && !props.startByte) || (workspace && !props.workspace)) return;
+  return { tool: reader.tool.name, input: { path, ...(workspace ? { workspace } : {}), ...(props.startByte ? { startByte } : {}) } };
+}
+
+function outputRecovery(value: JsonObject, reader: ReadSurface | undefined, totals?: JsonObject): JsonObject {
+  if (value.truncated !== true) return {};
+  const files = object(value.fullOutput) ? value.fullOutput : {};
+  const sizes = object(value.previewBytes) ? value.previewBytes : {};
+  const preview: JsonObject = {};
+  for (const key of ['stdout', 'stderr'] as const) {
+    const stream = files[key], file = object(stream) ? stream : undefined;
+    const text = value[key];
+    const total = file?.bytes ?? totals?.[`${key}Bytes`];
+    if (total === 0 || !file && total === undefined) continue; // A global truncation flag does not identify a pipe.
+    // Old records and sampled job tails can contain lossy UTF-8. Only count original bytes when known.
+    const visible = sizes[key] ?? (typeof text === 'string' && !text.includes('\uFFFD') ? Buffer.byteLength(text) : undefined);
+    const omitted = byteCount(total) && byteCount(visible) && total >= visible ? total - visible : undefined;
+    if (omitted === 0) continue;
+    const path = typeof file?.path === 'string' && file.path;
+    const read = path && reader && !file?.textReadError && readArguments(reader, path, 0);
+    preview[key] = { ...(omitted === undefined ? {} : { omittedBytes: omitted }),
+      ...(read ? { read } : file?.textReadError ? { reason: file.textReadError } : !path ? { reason: 'No full archive path was reported for this stream.' }
+        : reader === null ? { reason: 'No file reader is callable in this request.' } : {}) };
+  }
+  return Object.keys(preview).length ? { outputRecovery: preview } : !Object.keys(files).length
+    ? { outputRecovery: { reason: 'No full output archive was reported.' } } : {};
+}
+
+function shellOutput(value: JsonObject, incomplete: boolean, reader?: ReadSurface, totals?: JsonObject): JsonObject {
   return {
     ...fields(value, 'exitCode'),
     ...(value.stdout ? { stdout: value.stdout } : {}),
@@ -57,6 +90,7 @@ function shellOutput(value: JsonObject, incomplete: boolean): JsonObject {
     ...(value.timedOut === true ? { timedOut: true } : {}),
     ...(value.truncated === true ? { truncated: true } : {}),
     ...(value.truncated === true || incomplete ? fields(value, 'fullOutput') : {}),
+    ...outputRecovery(value, reader, totals),
     ...(incomplete ? fields(value, 'details') : {}),
   };
 }
@@ -80,7 +114,7 @@ function containerProcessFields(native: JsonObject): JsonObject {
 }
 
 /** A status request or a wake delivers the same bounded command result as a foreground call. */
-export function processResult(job: ManagedProcessSnapshot, view: 'start' | 'requested' | 'notification'): JsonObject {
+export function processResult(job: ManagedProcessSnapshot, view: 'start' | 'requested' | 'notification', reader?: ReadSurface): JsonObject {
   const result: JsonObject = { jobId: job.jobId, status: job.status };
   if (view === 'start' && job.status === 'active') return result;
   if (!['bash', 'powershell', 'container'].includes(job.toolName)) {
@@ -92,9 +126,10 @@ export function processResult(job: ManagedProcessSnapshot, view: 'start' | 'requ
   const tail = view === 'notification';
   const native = object(job.result) ? job.result : {};
   const clipped = out.truncated || native.truncated === true || tail && (out.stdout.length > 2000 || out.stderr.length > 2000);
-  const commandResult = { ...native, stdout: tail ? out.stdout.slice(-2000) : out.stdout,
-    stderr: tail ? out.stderr.slice(-2000) : out.stderr, truncated: clipped };
-  return { ...result, ...shellOutput(commandResult, job.status === 'failed' || job.status === 'cancelled'),
+  // Do not start a notification inside a UTF-16 surrogate pair. Its tail can differ from the Kernel's preview.
+  const preview = (s: string) => tail && s.length > 2000 ? s.slice(-2000).replace(/^[\uDC00-\uDFFF]/u, '') : s;
+  const commandResult = { ...native, previewBytes: undefined, stdout: preview(out.stdout), stderr: preview(out.stderr), truncated: clipped };
+  return { ...result, ...shellOutput(commandResult, job.status === 'failed' || job.status === 'cancelled', reader, { stdoutBytes: out.stdoutBytes, stderrBytes: out.stderrBytes }),
     ...(job.toolName === 'container' ? containerProcessFields(native) : {}),
     ...(job.error ? { error: errorDetails(job.error) } : {}) };
 }
@@ -136,10 +171,10 @@ function extensionOutput(tool: string, out: JsonObject): JsonObject {
 }
 
 /** The owning tool selects model-visible fields while its full record remains immutable. */
-function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Handles): unknown {
+function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Handles, reader?: ReadSurface): unknown {
   if (!object(out)) return out;
   const job = managedJobFromRecord(record);
-  if (job) return processResult(job, record.toolName === 'process' && record.input.action === 'status' ? 'requested' : 'start');
+  if (job) return processResult(job, record.toolName === 'process' && record.input.action === 'status' ? 'requested' : 'start', reader);
   if (record.preparedEffect.origin !== 'coreBuiltin') {
     const output = extensionOutput(record.toolName, out);
     if (record.toolName === 'computer.control' && record.input.action !== 'status' && object(output.diagnostics) && object(output.diagnostics.native)) {
@@ -151,14 +186,21 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
   switch (record.toolName) {
     case 'fs.read':
       if (Array.isArray(out.entries)) return { entries: entries(out.entries, 'name', 'kind'), ...fields(out, 'nextStartLine') };
-      if (typeof out.content === 'string') return out.truncated
-        ? { content: out.content, ...fields(out, 'nextByte', 'nextStartLine') } : out.content;
+      if (typeof out.content === 'string') {
+        if (!out.truncated) return out.content;
+        const id = record.preparedEffect.workspaceId ?? record.input.workspaceId;
+        const workspace = typeof id === 'string' ? reader?.handles.get(id) : undefined;
+        const path = record.input.path;
+        const next = reader && workspace && typeof path === 'string' && byteCount(out.nextByte)
+          && readArguments(reader, path, out.nextByte, workspace);
+        return { content: out.content, ...fields(out, 'nextByte', 'nextStartLine'), ...(next ? { continueWith: next } : {}) };
+      }
       if (Array.isArray(out.artifacts)) return { artifacts: resourceList(out.artifacts) };
       if (record.outcome !== 'completed') {
         const failure = fields(out, 'stage', 'details');
         // Only a relative metadata miss in a recorded, addressable binding is evidence
         // about that workspace. An absolute target does not become relative to the selected root.
-        if (handles.size > 1 && record.outcome === 'failed' && record.error.code === 'fs_read_metadata_failed'
+        if (record.outcome === 'failed' && record.error.code === 'fs_read_metadata_failed'
           && out.stage === 'metadata' && object(out.details) && out.details.ioKind === 'NotFound') {
           const path = out.details.path, id = record.preparedEffect.workspaceId;
           const workspace = id && handles.get(id);
@@ -171,7 +213,7 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
       }
       throw new LoopFailure('file_read_result_invalid', 'File read returned neither text, directory entries nor a resource.');
     case 'fs.write': case 'fs.edit': case 'fs.delete': return fileResult(record, out);
-    case 'bash': case 'powershell': return shellOutput(out, record.outcome !== 'completed');
+    case 'bash': case 'powershell': return shellOutput(out, record.outcome !== 'completed', reader);
     case 'process':
       if (record.outcome !== 'completed') return fields(out, 'details');
       throw new LoopFailure('process_result_invalid', 'Managed process result has no valid job.');
@@ -209,12 +251,12 @@ function body(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-export function toolResultContent(record: ToolExecutionRecord, approval: Approval | undefined, handles: Handles, codingTools = false, guidance?: string): string {
+export function toolResultContent(record: ToolExecutionRecord, approval: Approval | undefined, handles: Handles, codingTools = false, guidance?: string, reader?: ReadSurface): string {
   if (codingTools && !approval) {
     const text = codingToolText(record);
     if (text !== undefined) return text;
   }
-  const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles) : undefined;
+  const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader) : undefined;
   const grant = approval?.decision === 'allow' && approval.authorizationScope ? { grantedScope: approval.authorizationScope } : undefined;
   if (record.outcome === 'completed') {
     if (grant) return body({ result: output, ...grant, ...(guidance ? { guidance } : {}) });

@@ -16,6 +16,7 @@ export default defineConfig({
       sendEcho: fileURLToPath(new URL('./send-echo.html', import.meta.url)),
       sessionHandoff: fileURLToPath(new URL('./session-handoff.html', import.meta.url)),
       readerWorkbench: fileURLToPath(new URL('./reader-workbench.html', import.meta.url)),
+      liveWindows: fileURLToPath(new URL('./live-windows.html', import.meta.url)),
       reader: fileURLToPath(new URL('./reader.html', import.meta.url)),
       approvalModel: fileURLToPath(new URL('./approval-model.html', import.meta.url)),
       contextSettings: fileURLToPath(new URL('./context-settings.html', import.meta.url)),

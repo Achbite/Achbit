@@ -152,11 +152,44 @@ static void ThumbnailFailureKeepsToolFrame(void) {
     assert(!owner.toolFrame && !owner.latestFrame);
     puts("[macOS Computer Use] PASS: thumbnail failure preserves a readable full-size post-barrier frame; stale samples cannot publish");
 }
+static NSDictionary *WindowBatch(NSDictionary *cursors) {
+    NSDictionary *request=@{@"binding":@{@"sessionId":@"s",@"runId":@"r"},@"afterSequences":cursors};
+    NSData *encoded=[NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+    char *raw=ac_sharing_preview([[[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] UTF8String]);
+    NSDictionary *reply=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)] options:0 error:nil];
+    ac_sharing_free(raw); assert([reply[@"ok"] boolValue]); return reply[@"data"];
+}
+static void ConcurrentWindows(void) {
+    NSString *key=@"s\nr"; NSDictionary *binding=@{@"sessionId":@"s",@"runId":@"r"};
+    Shares=[NSMutableDictionary new]; PreviewSources=[NSMutableDictionary new]; ParkedWindows=nil;
+    ACShare *a=[ACShare new],*b=[ACShare new]; StopRecorder *as=[StopRecorder new],*bs=[StopRecorder new];
+    for(ACShare *s in @[a,b]) { s.key=key; s.window=s==a?31:32; s.pid=17; s.generation=NextGeneration();
+        s.stream=(id)(s==a?as:bs); s.imageContext=(id)[FrameRenderer new]; s.phase=@"active"; }
+    SelectWindowSource(key,a); uint64_t old=a.generation; SelectWindowSource(key,b);
+    assert(a.previewOnly && !b.previewOnly && as.calls==0 && bs.calls==0 && a.generation!=old);
+    uint64_t t=mach_absolute_time(); DeliverFrame(a,a.stream,t); DeliverFrame(b,b.stream,t+1);
+    NSArray *batch=WindowBatch(@{})[@"windows"]; assert(batch.count==2 && !a.toolFrame && b.toolFrame);
+    NSNumber *sa=a.latestFrame[@"sequence"], *sb=b.latestFrame[@"sequence"]; assert(sa && sb && ![sa isEqual:sb]);
+    DeliverFrame(a,a.stream,t+2); DeliverFrame(b,b.stream,t+3);
+    assert([a.latestFrame[@"sequence"] unsignedLongLongValue]>sa.unsignedLongLongValue && [b.latestFrame[@"sequence"] unsignedLongLongValue]>sb.unsignedLongLongValue);
+    batch=WindowBatch(@{[@(a.generation) stringValue]:a.latestFrame[@"sequence"]})[@"windows"];
+    for(NSDictionary *v in batch) assert((v[@"frame"]!=nil)==([v[@"target"][@"windowId"] intValue]==32));
+    ACReply *input=[ACReply new],*reveal=[ACReply new];
+    NSDictionary *exact=@{@"binding":binding,@"windowId":@31,@"generation":@(a.generation)};
+    NSMutableDictionary *req=[exact mutableCopy];req[@"operation"]=@"validate";HandleRequest(req,input);
+    req[@"operation"]=@"validatePreview";HandleRequest(req,reveal);assert(![input.value[@"ok"] boolValue] && [reveal.value[@"ok"] boolValue]);
+    [a streamDidBecomeInactive:a.stream]; assert(as.calls==1 && bs.calls==0);[as finish:nil];
+    DeliverFrame(b,b.stream,t+4);assert(!a.latestFrame && [b.phase isEqual:@"active"] && b.latestFrame);
+    ACReply *release=Release();assert(bs.calls==1 && !release.value);[bs finish:nil];
+    assert([release.value[@"data"][@"released"] boolValue] && ![WindowBatch(@{})[@"windows"] count]);
+    puts("[macOS Computer Use] PASS: independent live frames, per-generation cursors, parked preview != input target, independent stop and aggregate release");
+}
 int main(void) { @autoreleasepool {
     // Do not display the system picker during deterministic callback tests.
     Method m = class_getInstanceMethod(SCContentSharingPicker.class, @selector(setActive:));
     assert(m); method_setImplementation(m, imp_implementationWithBlock(^(id picker, BOOL active) {}));
     NSError *already = [NSError errorWithDomain:SCStreamErrorDomain code:-3808 userInfo:nil];
+    ConcurrentWindows();
     FrameAndSemanticBoundaries();
     ThumbnailFailureKeepsToolFrame();
     Scenario(NO, already, NO); Scenario(YES, nil, NO);

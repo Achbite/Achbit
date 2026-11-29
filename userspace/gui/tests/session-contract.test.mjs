@@ -3521,7 +3521,7 @@ test('GUI ordinary input queues during a decision without answering it or changi
   const sending = store.getState().sendMessage('Preserve this second supplement too.');
   await messageReceived;
   assert.equal(store.getState().submitting, true);
-  await Promise.all([store.getState().cancelRun(), store.getState().cancelRun()]);
+  await Promise.all([store.getState().cancelRun(sessionId, waiting.run.runId), store.getState().cancelRun(sessionId, waiting.run.runId)]);
   assert.equal(commands.filter((command) => command.type === 'run.cancel').length, 1, 'repeated stop uses the existing command flight');
   assert.equal(store.getState().projection.run.status, 'cancelled');
   assert.equal(store.getState().submitting, true, 'a pending ordinary submission retains its own lifecycle');

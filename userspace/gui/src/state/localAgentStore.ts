@@ -68,6 +68,8 @@ const EMPTY_PLUGIN_CATALOG: PluginCatalogProjection = { revision: 'plugin-catalo
 interface RetainedMessageResources {
   /** GUI error ownership; excluded from command construction. */
   submissionId?: string;
+  /** A Continue button belongs to the terminal run that rendered it. Never sent on the wire. */
+  afterRun?: { sessionId: string; runId: string };
   filesystemReferences?: FilesystemReference[];
   guidanceReferences?: GuidanceReference[];
 }
@@ -175,13 +177,14 @@ export interface LocalAgentState {
   attachSessionDirectory(canonicalRoot: string): Promise<void>;
   detachSessionDirectory(workspaceId: string): Promise<void>;
   respondInteraction(response: string, interactionId?: string, submissionId?: string): Promise<CommandReply>;
-  rebindHost(hostBinding: HostWindowBinding): Promise<CommandReply>;
+  rebindHost(hostBinding: HostWindowBinding, target: { sessionId: string; runId: string; binding: HostWindowBinding }): Promise<CommandReply>;
   setPermissions(patches: UserSettings): Promise<CommandReply>;
   revokeAuthorization(authorityId: string): Promise<CommandReply>;
   respondApproval(decision: 'allow' | 'deny', authorizationScope: ShellAuthorizationScope | undefined, target: ApprovalIdentity & { sessionId: string }): Promise<CommandReply>;
   respondPlan(response: PlanResponse, target: PlanTarget, submissionId?: string): Promise<CommandReply>;
   continueProvider(sessionId: string, runId: string): Promise<CommandReply>;
-  cancelRun(): Promise<CommandReply>;
+  continueRun(sessionId: string, runId: string, text: string): Promise<CommandReply>;
+  cancelRun(sessionId: string, runId: string): Promise<CommandReply>;
   cancelTool(sessionId: string, runId: string, callId: string): Promise<CommandReply>;
   createProject(title: string, workspacePaths?: string[]): Promise<void>;
   updateProject(projectId: string, input: { title?: string; workspacePaths?: string[] }): Promise<void>;
@@ -231,6 +234,8 @@ const childOutputs = new ChildDeliveryIndex();
 // A complete read that crosses a known Host gap can still be displayed immediately.
 let observationGap = 0;
 const needsRevalidation = new WeakSet<SessionProjection>();
+// A failed cold read has no projection to mark. Dismissing its banner must not authorize commands.
+let failedReadGeneration: number | undefined;
 function observeConnection(ready: boolean) {
   if (childOutputs.connected) observationGap++;
   childOutputs.connection(ready);
@@ -245,9 +250,81 @@ function advanceView(): number {
 }
 // Draft deltas do not advance the journal revision. Serialize reads across
 // polling, navigation and command reconciliation so responses cannot rewind them.
-const projectionReadQueues = new Map<string, { tail?: Promise<void>; signal?: AbortSignal }>();
+const projectionReadQueues = new Map<string, { tail?: Promise<void>; signal?: AbortSignal; changes: number }>();
 const projectionCache = new Map<string, CachedSessionView>();
-let openingFlight: { sessionId: string; generation: number; promise: Promise<void> } | null = null;
+let openingFlight: { sessionId: string; generation: number; readsProjection: boolean; promise: Promise<void> } | null = null;
+// The Host sends invalidations, not transcript deltas. Sample only visited live bodies,
+// batching bursts on one background lane. Foreground reads never queue behind another ID.
+const HIDDEN_READ_BATCH_MS = 150;
+const hiddenChanges = new Set<string>();
+let hiddenRead: { id: string; controller: AbortController; promise: Promise<CachedSessionView> } | undefined;
+let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleHiddenRead() {
+  if (hiddenRead || hiddenTimer !== undefined || !hiddenChanges.size) return;
+  hiddenTimer = setTimeout(() => {
+    hiddenTimer = undefined;
+    for (const id of hiddenChanges) {
+      hiddenChanges.delete(id);
+      const state = store.getState();
+      if (state.sessionId === id || !state.runtimeReady || !childOutputs.connected || !projectionCache.has(id)
+        || !state.catalog.sessions.some(session => session.id === id)) continue;
+      const controller = new AbortController();
+      const flight = hiddenRead = { id, controller, promise: readSessionView(id, controller.signal) };
+      const finish = () => {
+        if (hiddenRead !== flight) return;
+        hiddenRead = undefined;
+        scheduleHiddenRead();
+      };
+      // The canonical reader handles access loss. A transient hidden failure does not
+      // change the foreground error or retry without another change or navigation.
+      void flight.promise.then(finish, finish);
+      break;
+    }
+  }, HIDDEN_READ_BATCH_MS);
+}
+function queueHiddenChange(id: string) {
+  hiddenChanges.add(id);
+  scheduleHiddenRead();
+}
+function forgetProjection(id: string) {
+  projectionCache.delete(id);
+  hiddenChanges.delete(id);
+  if (hiddenRead?.id === id) {
+    hiddenRead.controller.abort();
+    hiddenRead = undefined;
+    scheduleHiddenRead();
+  }
+}
+function clearProjectionCache() {
+  hiddenChanges.clear();
+  clearTimeout(hiddenTimer);
+  hiddenTimer = undefined;
+  hiddenRead?.controller.abort();
+  hiddenRead = undefined;
+  projectionCache.clear();
+}
+function readOnSelection(id: string, signal: AbortSignal) {
+  hiddenChanges.delete(id);
+  const flight = hiddenRead;
+  if (flight?.id !== id) return readSessionView(id, signal);
+  // This same-session sample now belongs to navigation, including its cancellation.
+  hiddenRead = undefined;
+  scheduleHiddenRead();
+  const abort = () => flight.controller.abort(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  return flight.promise.finally(() => signal.removeEventListener('abort', abort));
+}
+function invalidateProjection(id: string, keepLive: boolean) {
+  const queue = projectionReadQueues.get(id);
+  if (queue) queue.changes++;
+  const cached = projectionCache.get(id)?.projection;
+  const visible = store.getState().projection;
+  if (visible?.sessionId === id) needsRevalidation.add(visible);
+  if (keepLive && childOutputs.connected && cached && hasLiveContent(cached)) {
+    needsRevalidation.add(cached);
+    if (store.getState().sessionId !== id) queueHiddenChange(id);
+  } else forgetProjection(id);
+}
 function cacheProjection(projection: SessionProjection, observedAt: number | null, selectedId = store.getState().sessionId): CachedSessionView {
   const cached = projectionCache.get(projection.sessionId);
   const active = store.getState();
@@ -256,43 +333,76 @@ function cacheProjection(projection: SessionProjection, observedAt: number | nul
   const view = previous && !shouldApplyProjection(previous.projection, projection) ? previous : sessionView(projection, previous);
   if (observedAt === observationGap) needsRevalidation.delete(view.projection);
   else needsRevalidation.add(view.projection);
-  projectionCache.delete(projection.sessionId);
+  // A hidden update is not a visit: never promote it, or re-admit an evicted slot.
+  if (!cached && projection.sessionId !== selectedId) return view;
+  if (projection.sessionId === selectedId) projectionCache.delete(projection.sessionId);
   projectionCache.set(projection.sessionId, view);
   if (projectionCache.size > 6) {
     const oldest = [...projectionCache.keys()].find(id => id !== selectedId);
-    if (oldest) projectionCache.delete(oldest);
+    if (oldest) forgetProjection(oldest);
   }
   return view;
 }
 function readSessionView(sessionId: string, signal?: AbortSignal): Promise<CachedSessionView> {
   const previous = projectionReadQueues.get(sessionId);
-  const queue = previous && !previous.signal?.aborted ? previous : { signal, tail: undefined };
+  const queue = previous && !previous.signal?.aborted ? previous : { signal, changes: 0, tail: undefined };
   projectionReadQueues.set(sessionId, queue);
   const checkOwner = () => {
     signal?.throwIfAborted();
     if (projectionReadQueues.get(sessionId) !== queue) throw new Error('conversation_session_not_found');
   };
+  const revisionFloor = () => Math.max(store.getState().sessionStatuses[sessionId]?.revision ?? 0,
+    projectionCache.get(sessionId)?.projection.revision ?? 0);
   const fetchView = async () => {
+    checkOwner();
+    let observedAt = observationAtRead(), changes = queue.changes;
+    let projection = await getDesktopSessionProjection(sessionId, signal);
+    checkOwner();
+    if (projection.revision < revisionFloor() || changes !== queue.changes) {
+      // Coalesce events that crossed the read, even when a draft did not advance revision.
+      changes = queue.changes;
+      observedAt = observationAtRead();
+      projection = await getDesktopSessionProjection(sessionId, signal);
       checkOwner();
-      const observedAt = observationAtRead();
-      let projection = await getDesktopSessionProjection(sessionId, signal);
-      checkOwner();
-      const observed = store.getState().sessionStatuses[sessionId]?.revision ?? 0;
-      if (projection.revision < observed) {
-        projection = await getDesktopSessionProjection(sessionId, signal);
-        checkOwner();
-        if (projection.revision < observed) throw new Error('session_projection_revision_behind');
-      }
-      const visible = store.getState().projection;
-      const previous = projectionCache.get(sessionId)?.projection ?? (visible?.sessionId === sessionId ? visible : undefined);
-      const current = cacheProjection(projection, observedAt);
-      const notice = runHandoffNotice(previous, current.projection,
-        store.getState().profiles.find(profile => profile.id === current.projection.contextHandoff?.profileId)?.name,
-        normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']));
-      if (notice) uiEvents.publish(notice);
-      return current;
+      if (projection.revision < revisionFloor()) throw new Error('session_projection_revision_behind');
+    }
+    const visible = store.getState().projection;
+    const previous = projectionCache.get(sessionId)?.projection ?? (visible?.sessionId === sessionId ? visible : undefined);
+    const current = cacheProjection(projection, observedAt);
+    if (changes !== queue.changes) needsRevalidation.add(current.projection);
+    else hiddenChanges.delete(sessionId); // This sample covers even a burst that crossed the first read.
+    if (store.getState().sessionId !== sessionId) return current;
+    failedReadGeneration = undefined;
+    const notice = runHandoffNotice(previous, current.projection,
+      store.getState().profiles.find(profile => profile.id === current.projection.contextHandoff?.profileId)?.name,
+      normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']));
+    if (notice) uiEvents.publish(notice);
+    return current;
   };
-  const read = queue.tail ? queue.tail.then(fetchView) : fetchView();
+  const read = (queue.tail ? queue.tail.then(fetchView) : fetchView()).catch(error => {
+    checkOwner();
+    const visible = store.getState().projection;
+    if (visible?.sessionId === sessionId) needsRevalidation.add(visible);
+    const lostWindow = error instanceof ConversationRequestError && error.status === 401;
+    const lostSession = error instanceof ConversationRequestError && (error.status === 403 || error.status === 404
+      || error.code === 'conversation_session_not_found' || error.code === 'session_not_found');
+    if (lostWindow) {
+      clearProjectionCache();
+      projectionReadQueues.clear();
+      // A pending selection must neither republish its body nor mask the actual auth error.
+      viewReadController.abort(error);
+      viewReadController = new AbortController();
+    } else if (lostSession) {
+      forgetProjection(sessionId);
+      projectionReadQueues.delete(sessionId);
+    }
+    if (lostWindow || store.getState().sessionId === sessionId) {
+      failedReadGeneration = generation;
+      store.setState({ ...(lostWindow || lostSession ? { projection: null, contextWindowReading: null } : {}),
+        error: errorMessage(error), errorSource: 'projection' });
+    } else if (lostSession) store.setState({}); // Retire the hidden DOM along with its cache entry.
+    throw error;
+  });
   const tail = queue.tail = read.then(() => undefined, () => undefined);
   void tail.then(() => {
     if (projectionReadQueues.get(sessionId) === queue && queue.tail === tail) projectionReadQueues.delete(sessionId);
@@ -304,13 +414,15 @@ async function freshRun(id: string): Promise<SessionProjection | null> {
   if (!store.getState().runtimeReady) await waitForExecution(signal);
   const previousInput = acceptedInputs.get(id);
   if (previousInput) await previousInput;
-  if (openingFlight?.sessionId === id) await openingFlight.promise;
+  if (openingFlight?.sessionId === id && openingFlight.generation === generation) await openingFlight.promise;
+  signal.throwIfAborted();
   const state = store.getState();
   if (state.sessionId !== id) throw new Error('conversation_session_changed');
-  if (state.errorSource === 'projection') {
+  if (state.errorSource === 'projection' || failedReadGeneration === generation || (state.projection && needsRevalidation.has(state.projection))) {
     const current = await readSessionView(id, signal);
     signal.throwIfAborted();
     store.setState({ ...current, ...projectModelSettings(current.projection), error: null, errorSource: null });
+    if (needsRevalidation.has(current.projection)) throw new Error('session_projection_not_verified');
     return current.projection;
   }
   return state.projection;
@@ -417,18 +529,22 @@ const store = create<LocalAgentState>((set, get) => ({
     if (seq !== undefined) writePosition(id, { ...anchor, sequence: seq, createdAt: session.createdAt });
   },
   childOutputs,
-  retainedProjections: () => Array.from(projectionCache.values(), view => view.projection).filter(canRestoreProjection),
+  retainedProjections: () => Array.from(projectionCache.values(), view => view.projection),
   observeHistory: (event, id) => {
     const previousSize = projectionCache.size;
     if (event === 'change' && id) {
       childOutputs.changed(id);
-      projectionCache.delete(id);
+      invalidateProjection(id, true);
       for (const [key, view] of projectionCache) {
         if (view.projection.agentChildren?.some(child => child.agentSessionId === id)
-          || view.projection.agentContext?.ownerSessionId === id) projectionCache.delete(key);
+          || view.projection.agentContext?.ownerSessionId === id) invalidateProjection(key, false);
       }
     } else {
-      if (childOutputs.connected || event === 'closed') projectionCache.clear();
+      if (childOutputs.connected || event === 'closed') {
+        const current = get().projection;
+        if (current) needsRevalidation.add(current);
+        clearProjectionCache();
+      }
       observeConnection(event === 'ready');
     }
     if (projectionCache.size !== previousSize) set({});
@@ -445,7 +561,7 @@ const store = create<LocalAgentState>((set, get) => ({
     if (runtimeReady) {
       observeConnection(false);
       projectionReadQueues.clear();
-      projectionCache.clear();
+      clearProjectionCache();
       set({ profileRead: reading, runtimeReady: false, projection: null, contextWindowReading: null, sessionStatuses: {} });
       const gate: Promise<void> = runtimeReady.then(() => {
         if (executionReady === gate) set({ runtimeReady: true });
@@ -646,9 +762,11 @@ const store = create<LocalAgentState>((set, get) => ({
         return;
       }
     }
-    const retained = projectionCache.get(sessionId);
-    const cached = retained && canRestoreProjection(retained.projection) ? retained : undefined;
+    const cached = projectionCache.get(sessionId);
     const status = get().sessionStatuses[sessionId];
+    const readsProjection = !cached || hasLiveContent(cached.projection) || needsRevalidation.has(cached.projection)
+      || Boolean(status && (status.revision > cached.projection.revision || isLiveRun(status.run)));
+    if (cached && readsProjection) needsRevalidation.add(cached.projection);
     if (cached) {
       projectionCache.delete(sessionId);
       projectionCache.set(sessionId, cached);
@@ -662,15 +780,14 @@ const store = create<LocalAgentState>((set, get) => ({
       error: null, errorSource: null,
     });
     const open = async () => {
-      if (cached && !needsRevalidation.has(cached.projection)
-        && (!status || status.revision <= cached.projection.revision && !isLiveRun(status.run))) return;
+      if (!readsProjection) return;
       if (!get().runtimeReady) await waitForExecution(signal);
-      const view = await readSessionView(sessionId, signal);
+      const view = await readOnSelection(sessionId, signal);
       if (owner === generation && get().sessionId === sessionId) {
         set({ ...view, ...projectModelSettings(view.projection), loading: false, loadingPurpose: null });
       }
     };
-    const flight = { sessionId, generation: owner, promise: open() };
+    const flight = { sessionId, generation: owner, readsProjection, promise: open() };
     openingFlight = flight;
     try { await flight.promise; } catch (error) {
       if (owner === generation) set({ loading: false, loadingPurpose: null, error: errorMessage(error), errorSource: 'projection' });
@@ -735,11 +852,20 @@ const store = create<LocalAgentState>((set, get) => ({
       return await projectionRefreshFlight.promise;
     }
 
+    const openingAtStart = openingFlight;
     const promise = (async () => {
       const statuses = observeStatuses(set, refreshGeneration, signal);
       try {
         const items = await statuses;
+        // A cold open owns its first read; refreshing sidebar status must not wait for that transport.
         if (!sessionId || generation !== refreshGeneration || (get().loading && !get().projection)) return;
+        const opening = openingAtStart ?? openingFlight;
+        if (opening?.readsProjection && opening.sessionId === sessionId && opening.generation === refreshGeneration) {
+          await opening.promise;
+          if (generation !== refreshGeneration) return;
+          const p = get().projection;
+          if (p && !needsRevalidation.has(p) && p.revision >= (get().sessionStatuses[sessionId]?.revision ?? 0)) return;
+        }
         const cachedView = projectionCache.get(sessionId);
         const cached = cachedView?.projection;
         const status = items?.find((item) => item.sessionId === sessionId);
@@ -896,10 +1022,10 @@ const store = create<LocalAgentState>((set, get) => ({
     }
   },
 
-  rebindHost: async (hostBinding) => {
-    const { sessionId } = get();
-    const run = sessionId ? (await freshRun(sessionId))?.run : null;
-    if (!sessionId || run?.status !== 'waiting' || !run.hostBinding) throw new Error('host_rebind_not_waiting');
+  rebindHost: async (hostBinding, { sessionId, runId, binding }) => {
+    const run = (await freshRun(sessionId))?.run;
+    if (run?.status !== 'waiting' || run.runId !== runId || !run.hostBinding
+      || run.hostBinding.hostInstanceId !== binding.hostInstanceId || run.hostBinding.windowLabel !== binding.windowLabel) throw new Error('host_rebind_not_waiting');
     return submitCommandAndReconcile(set, get, {
       schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'run.host.rebind', commandId: `command:${crypto.randomUUID()}`,
       sessionId, runId: run.runId, expectedHostBinding: run.hostBinding, hostBinding,
@@ -908,9 +1034,11 @@ const store = create<LocalAgentState>((set, get) => ({
   respondInteraction: async (response, interactionId, submissionId) => {
     const state = get();
     const sessionId = requiredSession(state);
+    const shown = state.projection?.pendingInteraction;
     const current = await freshRun(sessionId);
     const interaction = current?.pendingInteraction;
-    if (interactionId && interaction?.interactionId !== interactionId) throw new Error('interaction_response_missing');
+    if (!shown || shown.runId !== interaction?.runId || shown.callId !== interaction.callId
+      || (interactionId ?? shown.interactionId) !== interaction.interactionId) throw new Error('interaction_response_missing');
     if (!interaction || interaction.status !== 'pending' || !response.trim()) throw new Error('interaction_response_missing');
     return await submitDecision(
       set,
@@ -973,19 +1101,32 @@ const store = create<LocalAgentState>((set, get) => ({
 
   respondPlan: async (response, target, submissionId) => submitPlanResponse(set, get, response, target, submissionId),
 
-  cancelTool: async (sessionId, runId, callId) => submitDecision(set, get, `cancel-tool:${sessionId}:${callId}`, () => ({
-    schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'tool.cancel', commandId: nextId('command'), sessionId, runId, callId,
-  })),
+  cancelTool: async (sessionId, runId, callId) => {
+    const view = await freshRun(sessionId);
+    if (view?.run?.runId !== runId || !view.activities.some(a => a.kind === 'tool' && a.runId === runId
+      && a.callId === callId && a.status === 'active')) throw new Error('tool_not_active');
+    return submitDecision(set, get, `cancel-tool:${sessionId}:${runId}:${callId}`, () => ({
+      schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'tool.cancel', commandId: nextId('command'), sessionId, runId, callId,
+    }));
+  },
 
-  continueProvider: (sessionId, runId) => submitDecision(set, get, `continue-provider:${sessionId}:${runId}`, () => ({
-    schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'provider.continue', commandId: nextId('command'), sessionId, runId,
-  })),
+  continueProvider: async (sessionId, runId) => {
+    const run = (await freshRun(sessionId))?.run;
+    if (run?.runId !== runId || run.status !== 'failed') throw new Error('run_not_current');
+    return submitDecision(set, get, `continue-provider:${sessionId}:${runId}`, () => ({
+      schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'provider.continue', commandId: nextId('command'), sessionId, runId,
+    }));
+  },
 
-  cancelRun: async () => {
-    const state = get();
-    const sessionId = requiredSession(state);
-    const runId = (await freshRun(sessionId))?.run?.runId;
-    if (!runId) throw new Error('conversation_run_missing');
+  continueRun: (sessionId, runId, text) => submitNewRun(set, get, 'message.submit', text, [], [], [], undefined, [], undefined,
+    { afterRun: { sessionId, runId } }),
+
+  cancelRun: async (sessionId, runId) => {
+    const run = (await freshRun(sessionId))?.run;
+    if (!run || run.runId !== runId || !isLiveRun(run)) {
+      if (get().sessionId === sessionId) set({ error: t(normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']), 'tui.childDecisionChanged'), errorSource: 'command' });
+      throw new Error('run_not_current');
+    }
     return await submitDecision(set, get, `cancel:${sessionId}:${runId}`, () => ({
       schemaVersion: CONVERSATION_COMMAND_VERSION,
       type: 'run.cancel',
@@ -1070,7 +1211,7 @@ const store = create<LocalAgentState>((set, get) => ({
     const projectId = summary.projectId;
     await mutateCatalog(set, async () => await deleteSessionRequest(sessionId));
     writePosition(sessionId, null);
-    projectionCache.delete(sessionId);
+    forgetProjection(sessionId);
     uiEvents.clear(sessionId);
     set(state => ({ localInputs: state.localInputs.filter(input => input.sessionId !== sessionId) }));
     if (get().sessionId === sessionId) get().startNewSession(projectId ?? null);
@@ -1164,6 +1305,8 @@ async function submitNewRun(
     const controls = selected ? await freshRun(selected) : null;
     if (generation !== submissionGeneration || get().sessionId !== selected) throw new Error('conversation_session_changed');
     const activeRun = controls?.run;
+    if (retained.afterRun && (selected !== retained.afterRun.sessionId || activeRun?.runId !== retained.afterRun.runId
+      || !['failed', 'cancelled'].includes(activeRun.status))) throw new Error('run_not_current');
     const queuedMessage = type === 'message.submit' && activeRun && ['running', 'waiting'].includes(activeRun.status);
     if (queuedMessage || !idleForEcho(get())) hideLocal();
     else showLocal();
@@ -1366,7 +1509,7 @@ async function sendAndReconcile(set: StoreSet, get: StoreGet, command: Conversat
   };
   const reconcile = async () => {
     if (isSendReceipt && (generation !== commandGeneration || get().sessionId !== command.sessionId)) {
-      projectionCache.delete(command.sessionId);
+      invalidateProjection(command.sessionId, true);
       globalThis.window?.__ACHBIT_DEBUG_UI__?.observe?.('conversation.composer', 'send.projection', {
         sessionId: reply.sessionId, commandId: reply.commandId, replyRevision: reply.revision, phase: 'inactive' });
       return;
@@ -1556,8 +1699,8 @@ function idleForEcho({ sessionId, projection, sessionStatuses }: LocalAgentState
   const observed = sessionStatuses[sessionId];
   return !observed || observed.revision < projection.revision || !isLiveRun(observed.run);
 }
-function canRestoreProjection(projection: SessionProjection) {
-  return !projection.assistantDraft && !isLiveRun(projection.run);
+function hasLiveContent(projection: SessionProjection) {
+  return Boolean(projection.assistantDraft) || isLiveRun(projection.run);
 }
 function shouldApplyProjection(
   current: SessionProjection | null,
@@ -1621,6 +1764,11 @@ function errorMessage(error: unknown): string {
 // timeline, a new live reading, or another conversation behind this read-only lookup.
 let historyLookup: { key: string; controller: AbortController } | null = null;
 store.subscribe((state, previous) => {
+  if (previous.sessionId && state.sessionId !== previous.sessionId && childOutputs.connected) {
+    // A change can precede the click that cancels its foreground refresh.
+    const left = projectionCache.get(previous.sessionId)?.projection;
+    if (left && hasLiveContent(left) && needsRevalidation.has(left)) queueHiddenChange(previous.sessionId);
+  }
   if (state.projection !== previous.projection || state.localInputs !== previous.localInputs) {
     const localInputs = stillLocal(state.localInputs, state.projection);
     if (localInputs !== state.localInputs) store.setState({ localInputs });
@@ -1634,9 +1782,13 @@ store.subscribe((state, previous) => {
       const id = before.id;
       if (now.has(id) && now.get(id) === before.createdAt) continue;
       writePosition(id, null);
-      if (openingFlight?.sessionId === id && openingFlight.generation === generation) viewReadController.abort(new Error('conversation_session_not_found'));
       projectionReadQueues.delete(id);
-      projectionCache.delete(id);
+      forgetProjection(id);
+      if (store.getState().sessionId === id) {
+        advanceView();
+        store.setState({ projection: null, contextWindowReading: null, loading: false, loadingPurpose: null,
+          error: 'conversation_session_not_found', errorSource: 'projection' });
+      }
       if (store.getState().localInputs.some(input => input.sessionId === id)) {
         store.setState(current => ({ localInputs: current.localInputs.filter(input => input.sessionId !== id) }));
       }

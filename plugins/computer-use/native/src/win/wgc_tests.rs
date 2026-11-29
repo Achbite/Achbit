@@ -473,6 +473,14 @@ fn real_window_capture_preview_pointer_and_release() {
     let cover = desktop::snapshot(fixture.cover).unwrap();
     let switched_generation = sharing.ensure(&binding, &cover).unwrap();
     let switched = sharing.preview(&binding, None).unwrap();
+    let roster = sharing.previews(&binding, &json!({})).unwrap();
+    let entries = roster["windows"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for id in [window.id, cover.id] {
+        assert!(entries
+            .iter()
+            .any(|w| w["target"]["windowId"] == id && w["frame"]["dataUrl"].is_string()));
+    }
     assert_eq!(switched["target"]["windowId"], cover.id);
     assert_ne!(switched_generation, next_generation);
     assert!(

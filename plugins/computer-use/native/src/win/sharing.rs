@@ -39,7 +39,7 @@ struct Pointer {
 
 struct Source {
     window: Window,
-    generation: u64,
+    generation: AtomicU64,
     capture: wgc::Capture,
     pointer: Mutex<Option<Pointer>>,
     encoded: Mutex<Option<Value>>,
@@ -47,7 +47,19 @@ struct Source {
 
 #[derive(Default)]
 pub struct Sharing {
-    sources: Mutex<HashMap<Run, Arc<Source>>>,
+    sources: Mutex<HashMap<Run, RunWindows>>,
+}
+
+#[derive(Default)]
+struct RunWindows {
+    current: u32,
+    windows: HashMap<u32, Arc<Source>>,
+}
+
+impl Source {
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
 }
 
 impl Sharing {
@@ -57,30 +69,57 @@ impl Sharing {
             .lock()
             .map_err(|_| "Windows sharing state unavailable")?
             .get(&run(binding))
+            .and_then(|owned| owned.windows.get(&owned.current))
             .cloned())
     }
 
     pub fn ensure(&self, binding: &Value, window: &Window) -> Result<u64, String> {
-        if let Some(source) = self.source(binding)? {
-            if wgc::same_window(&source.window, window) && source.capture.latest().is_ok() {
-                return Ok(source.generation);
+        // The execute lane serializes acquire/release. Never hold the preview registry during WGC startup.
+        let existing = self.exact(binding, window.id)?;
+        let source = if let Some(source) = existing {
+            if !wgc::same_window(&source.window, window) {
+                return Err("The captured window owner changed".into());
             }
-            self.release(binding)?;
+            source.capture.latest()?; // A stopped OS source is not permission to restart it.
+            source
+        } else {
+            Arc::new(Source {
+                window: window.clone(),
+                capture: wgc::Capture::start(window, 720)?,
+                generation: AtomicU64::new(GENERATION.fetch_add(1, Ordering::Relaxed)),
+                pointer: Mutex::new(None),
+                encoded: Mutex::new(None),
+            })
+        };
+        let mut all = self
+            .sources
+            .lock()
+            .map_err(|_| "Windows sharing state unavailable")?;
+        let owned = all.entry(run(binding)).or_default();
+        if owned.current != window.id {
+            if let Some(old) = owned.windows.get(&owned.current) {
+                old.generation.store(
+                    GENERATION.fetch_add(1, Ordering::Relaxed),
+                    Ordering::Release,
+                );
+                *old.pointer
+                    .lock()
+                    .map_err(|_| "Windows pointer state unavailable")? = None;
+            }
+            owned.current = window.id;
         }
-        let capture = wgc::Capture::start(window, 720)?;
-        let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-        let source = Arc::new(Source {
-            window: window.clone(),
-            generation,
-            capture,
-            pointer: Mutex::new(None),
-            encoded: Mutex::new(None),
-        });
-        self.sources
+        owned.windows.insert(window.id, Arc::clone(&source));
+        Ok(source.generation())
+    }
+
+    fn exact(&self, binding: &Value, window: u32) -> Result<Option<Arc<Source>>, String> {
+        Ok(self
+            .sources
             .lock()
             .map_err(|_| "Windows sharing state unavailable")?
-            .insert(run(binding), source);
-        Ok(generation)
+            .get(&run(binding))
+            .and_then(|owned| owned.windows.get(&window))
+            .cloned())
     }
 
     pub fn validate(
@@ -92,7 +131,7 @@ impl Sharing {
         let source = self
             .source(binding)?
             .ok_or("The captured target has been released; observe again")?;
-        if source.generation != generation || !wgc::same_window(&source.window, window) {
+        if source.generation() != generation || !wgc::same_window(&source.window, window) {
             return Err("The captured target changed; observe again".into());
         }
         source.capture.latest()?;
@@ -118,31 +157,50 @@ impl Sharing {
     }
 
     pub fn release(&self, binding: &Value) -> Result<(), String> {
-        let source = self
-            .sources
-            .lock()
-            .map_err(|_| "Windows sharing state unavailable")?
-            .remove(&run(binding));
-        let stopped = source.map_or(Ok(()), |source| source.capture.stop());
-        let indicated = indicator::finish_run(binding);
-        stopped.and(indicated)
+        let sources = self.roster(binding)?;
+        let mut errors = Vec::new();
+        for source in sources {
+            if let Err(e) = source.capture.stop() {
+                errors.push(e);
+                continue;
+            }
+            let mut all = self
+                .sources
+                .lock()
+                .map_err(|_| "Windows sharing state unavailable")?;
+            if let Some(owned) = all.get_mut(&run(binding)) {
+                if owned
+                    .windows
+                    .get(&source.window.id)
+                    .is_some_and(|s| Arc::ptr_eq(s, &source))
+                {
+                    owned.windows.remove(&source.window.id);
+                }
+                if owned.windows.is_empty() {
+                    all.remove(&run(binding));
+                }
+            }
+        }
+        if errors.is_empty() {
+            indicator::finish_run(binding)
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
-        let sources = std::mem::take(
-            &mut *self
-                .sources
-                .lock()
-                .map_err(|_| "Windows sharing state unavailable")?,
-        );
+        let sources: Vec<_> = self
+            .sources
+            .lock()
+            .map_err(|_| "Windows sharing state unavailable")?
+            .keys()
+            .cloned()
+            .collect();
         let mut errors = Vec::new();
-        for ((host, session, run), source) in sources {
-            if let Err(error) = source.capture.stop() {
-                errors.push(error);
-            }
-            if let Err(error) = indicator::finish_run(
-                &json!({"hostInstanceId":host,"sessionId":session,"runId":run}),
-            ) {
+        for (host, session, run) in sources {
+            if let Err(error) =
+                self.release(&json!({"hostInstanceId":host,"sessionId":session,"runId":run}))
+            {
                 errors.push(error);
             }
         }
@@ -154,8 +212,14 @@ impl Sharing {
     }
 
     pub fn activate(&self, binding: &Value, input: &Value) -> Result<Value, String> {
-        let source = self.source(binding)?.ok_or("No active captured target")?;
-        if input["windowId"] != source.window.id || input["generation"] != source.generation {
+        let window = input["windowId"]
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or("Invalid preview windowId")?;
+        let source = self
+            .exact(binding, window)?
+            .ok_or("No active captured target")?;
+        if input["generation"] != source.generation() {
             return Err("The preview target changed".into());
         }
         source.capture.latest()?;
@@ -164,16 +228,51 @@ impl Sharing {
             return Err("The preview window identity changed".into());
         }
         desktop::focus(&window)?;
-        Ok(json!({"activated":true,"windowId":window.id,"generation":source.generation}))
+        Ok(json!({"activated":true,"windowId":window.id,"generation":source.generation()}))
     }
 
     pub fn preview(&self, binding: &Value, after: Option<u64>) -> Result<Value, String> {
         let Some(source) = self.source(binding)? else {
             return Ok(json!({"state":"inactive"}));
         };
+        self.preview_source(binding, &source, after)
+    }
+
+    fn roster(&self, binding: &Value) -> Result<Vec<Arc<Source>>, String> {
+        Ok(self
+            .sources
+            .lock()
+            .map_err(|_| "Windows sharing state unavailable")?
+            .get(&run(binding))
+            .map(|owned| owned.windows.values().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    pub(super) fn previews(&self, binding: &Value, cursors: &Value) -> Result<Value, String> {
+        let mut windows = Vec::new();
+        for source in self.roster(binding)? {
+            let view = self.preview_source(
+                binding,
+                &source,
+                cursors[source.generation().to_string()].as_u64(),
+            )?;
+            if view["state"] != "inactive" {
+                windows.push(view);
+            }
+        }
+        Ok(json!({"windows":windows}))
+    }
+
+    fn preview_source(
+        &self,
+        binding: &Value,
+        source: &Arc<Source>,
+        after: Option<u64>,
+    ) -> Result<Value, String> {
+        let generation = source.generation();
         let mut value = json!({"state":"starting","target": {
             "windowId":source.window.id,"pid":source.window.pid,"app":source.window.app,
-            "title":source.window.title,"generation":source.generation,
+            "title":source.window.title,"generation":generation,
             "width":source.window.bounds.width,"height":source.window.bounds.height }});
         let observed = (|| -> Result<(), String> {
             let window = desktop::snapshot(source.window.id)?;
@@ -224,15 +323,11 @@ impl Sharing {
         })();
         if let Err(error) = observed {
             source.capture.stop()?;
-            let sources = self
-                .sources
-                .lock()
-                .map_err(|_| "Windows sharing state unavailable")?;
-            if sources
-                .get(&run(binding))
-                .is_some_and(|current| Arc::ptr_eq(current, &source))
+            if self
+                .exact(binding, source.window.id)?
+                .is_some_and(|s| Arc::ptr_eq(&s, source))
             {
-                indicator::finish_run(binding)?;
+                indicator::finish_window(binding, source.window.id)?;
             } else {
                 return Ok(json!({"state":"inactive"}));
             }
@@ -240,8 +335,10 @@ impl Sharing {
         }
         // An in-flight read cannot republish a released or superseded source.
         if !self
-            .source(binding)?
-            .is_some_and(|current| Arc::ptr_eq(&current, &source))
+            .exact(binding, source.window.id)?
+            .is_some_and(|current| {
+                Arc::ptr_eq(&current, source) && current.generation() == generation
+            })
         {
             return Ok(json!({"state":"inactive"}));
         }
@@ -285,6 +382,9 @@ fn read_preview(
     }
     if request["input"]["action"] != "computer:preview" {
         return Err("computer_preview_action_invalid".into());
+    }
+    if request["input"]["afterSequences"].is_object() {
+        return sharing.previews(&request["binding"], &request["input"]["afterSequences"]);
     }
     sharing.preview(
         &request["binding"],

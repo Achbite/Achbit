@@ -2,6 +2,12 @@
 // commit can use the same measurement as ResizeObserver, without a fixed reveal delay.
 const boundaries = new WeakMap<HTMLElement, () => void>();
 
+// Blank composer chrome delegates to the draft. Nested controls keep their own hit targets.
+export function isComposerInputTarget(target: EventTarget | null, textarea: HTMLTextAreaElement | null): boolean {
+  if (!textarea || textarea.disabled || !(target instanceof Element) || !textarea.parentElement?.contains(target)) return false;
+  return target === textarea || !target.closest('button, input, select, textarea, label, a, [role="button"], [contenteditable]:not([contenteditable="false"]), [data-native-overlay], [role="dialog"], [role="menu"], [role="listbox"], .local-agent__interaction-panel, .local-agent__decision');
+}
+
 export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
   // The composer can commit into a detached UiRegion. A zero scrollHeight there is
   // not the natural size: keep the native rows until the real surface is measurable.

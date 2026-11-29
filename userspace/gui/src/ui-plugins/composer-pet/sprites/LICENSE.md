@@ -1,0 +1,3 @@
+# 内置桌宠美术 / Built-in pet artwork
+
+The base (`<id>.png`), interaction (`<id>-play.png`) and octopus typing (`<id>-typing.png`) sheets for Feiwan (`feiwan`), Jiangyuan (`jiangyuan`), Ahuang (`ahuang`), Sixi (`sixi`) and Huajuan (`huajuan`), including the beard-only and beard-and-short-arms variants of both octopuses and every animation frame, are credited to **Achbit Team** and licensed under **CC BY-NC 4.0**. Noncommercial sharing and adaptations are allowed with attribution. Official in-app use, including at work, is expressly permitted. Other commercial reuse requires separate written permission. [Artwork terms](../../../../../../docs/product/composer-pet-art-license.md) · [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)

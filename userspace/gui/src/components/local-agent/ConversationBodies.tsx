@@ -22,7 +22,8 @@ type ReadingView = ReadingBodyProps & { mount: number; agentNavigation: ReturnTy
 /** Keep the original DOM, including decoded thumbnails and sandboxed preview frames,
  * for visited histories that the Session store can still serve from memory. */
 export function ConversationBodies(props: ReadingBodyProps) {
-  const retained = useLocalAgentStore(useShallow(state => state.retainedProjections()));
+  const retained = useLocalAgentStore(useShallow(state => state.retainedProjections().map(p => p.sessionId)));
+  const sessions = useLocalAgentStore(state => state.catalog.sessions);
   const previous = useRef<ReadingView[]>([]);
   const serial = useRef(0);
   // Creating the first Session promotes the existing draft body; later Catalog arrival is not a switch.
@@ -34,7 +35,9 @@ export function ConversationBodies(props: ReadingBodyProps) {
   const views: ReadingView[] = [];
   for (const view of previous.current) {
     if (view === source) views.push(current);
-    else if (view.sessionId !== current.sessionId && view.projection && retained.includes(view.projection)) views.push(view);
+    else if (view.sessionId !== current.sessionId && view.projection && view.createdAt
+      && view.sessionId && retained.includes(view.sessionId)
+      && sessions.some(s => s.id === view.sessionId && s.createdAt === view.createdAt)) views.push(view);
   }
   if (!views.includes(current)) views.push(current);
   useLayoutEffect(() => { previous.current = views; });

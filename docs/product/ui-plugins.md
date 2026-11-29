@@ -51,11 +51,12 @@ export default {
 | `workbench.layout`, `navigation`, `conversation.header` | Layout, navigation and selected conversation |
 | `activity.row`, `activity.summary`, `activity.detail` | Existing activities and disclosure state |
 | `composer.layout`, `composer.model`, `composer.attachments`, `composer.actions` | Draft, selection, attachments and send/stop availability |
+| `composer.pet` | Selected pet sprite, pose, frame, facing and display preferences |
 | `task.panel`, `artifact.panel` | Todo and explicitly delivered resources |
 | `reader.layout`, `reader.toolbar`, `reader.tree` | Tabs, controls and actual resource roots |
 | `settings.navigation`, `usage.widget` | Settings navigation or current usage display |
 
-Replacement slots have one owner (`tool.result` per operation); settings panel contributions compose. Conflicts are errors, not an implicit priority order.
+Replacement slots have one owner per view. Tool renderers are selected per operation and composer pets by the skin chosen in Appearance. Settings panel contributions compose. Conflicting registrations report an error.
 
 Declare only supported capabilities:
 
@@ -101,6 +102,26 @@ export default {
   }
 };
 ```
+
+## Composer pets
+
+In Settings → Appearance → Composer pet, select a built-in pet or an enabled display plugin. The default is Off. To add a skin, install its folder in Settings → Plugins and enable it there. Right-click the pet to choose another enabled skin, turn the pet off, or put it to sleep and wake it. Both entry points save the same appearance setting. Multiple pet skins can be enabled together. Appearance remembers the selected manifest ID. Disabling or removing the selected plugin hides the pet and enabling that ID restores it.
+
+Click the narrow strip just above the composer to call the pet to that column. A small pixel arrow marks the destination on hover. The rail remembers the pet’s relative horizontal position when you switch skins, turn it off and back on, or reopen the desktop app. The strip preserves the draft’s focus and selection. Clicking or dragging inside the composer edits the draft, and typing makes a built-in octopus alternate its side arms on a small keyboard in place. Holding the pet rubs its cheeks.
+
+Declare `"slots": ["composer.pet"]` in `achbit-ui.json`. This view receives `kind: 'composer.pet'`, `pose`, zero-based `frame`, `facing` (`left` or `right`), `reducedMotion`, `locale` and `theme`. Plugin skins have a 48 × 40 CSS pixel box. The three built-in dogs use that size. The two built-in octopuses display at 60 × 50 CSS pixels. Both have dedicated typing, working and waiting artwork. The optional `activity` field identifies a continuous session animation. During work (`running` or `releasing`) the host sends `activity: 'working'` with `pose: 'alert'` and frames 0–1. While waiting it sends `activity: 'waiting'` with `pose: 'look'` and frames 1–2. Existing skins can use their ordinary pose frames.
+
+The host positions the view on the rim, handles the mouse, draws the ball and adds floating pixel Zs during sleep. Reduced motion uses a fixed pose and stationary Zs. A view only needs to paint and release its own resources.
+
+| Pose | Trigger | Frame indices |
+| --- | --- | --- |
+| `rest`, `alert`, `happy` | Idle, typing in the composer, single click to greet | 0–1 |
+| `look`, `scratch`, `travel`, `play` | Move the pointer near the pet, hold the primary button, click the strip above the composer, double-click the pet | 0–2 |
+| `sleep` | After nine seconds at rest following the last action or finished run, or choose Put to sleep in an idle conversation | 0–1 |
+
+Starting work wakes a sleeping pet. Work and waiting stay active throughout gaps between updates. Mouse gestures briefly take over, then return to the current session state. Typing leaves travel, scratching and catching the ball free to finish. An active composition keeps the typing pose awake. The sleep menu action becomes available again after the run ends.
+
+The source checkout includes an installable Feiwan skin in `examples/plugins/composer-pet`. Install the folder in Settings → Plugins, then select **绯丸 · 插件示例** in Appearance. Its standalone module contains transparent base, interaction and typing sheets. The sprite sheets and animation frames of the five built-in pets may be shared and adapted under CC BY-NC 4.0. See the terms for official in-app use and commercial reuse. [Pet artwork license](composer-pet-art-license.md) To make a new pet, give the manifest its own ID and name, replace the sheets, and map the incoming pose and frame to your artwork in `update(input)`.
 
 ## Preview surfaces
 

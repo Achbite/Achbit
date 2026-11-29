@@ -26,9 +26,9 @@ export interface PreparedContextCompaction {
   receipt: Extract<ContextCompositionReceipt, { purpose: 'agent' | 'contextCompaction' }>;
 }
 
-const COMPACTION_INSTRUCTIONS = `Summarize the supplied conversation into a factual handoff for continuing the user's task.
-Preserve the user's goal, confirmed decisions and plans, constraints, unresolved questions, necessary identifiers, paths, commands, errors, completed and pending work, and relevant tool results.
-Separate facts, inferences, and unknowns. Keep exact evidence references and note which conclusions were superseded; historical observations are not refreshed state. Do not answer the task, call tools, or take action. Return only the concise Markdown summary; omit internal runtime phases, repeated progress snapshots, repetitive logs, and obsolete details.`;
+const COMPACTION_INSTRUCTIONS = `Write a concise Markdown handoff for continuing the user's task.
+Preserve the goal, confirmed decisions and plans, constraints, open questions, completed and pending work, and the identifiers, paths, commands, errors and tool results needed to continue.
+Distinguish facts, inferences and unknowns. Keep exact evidence references, note superseded conclusions, and describe past observations as past. Return only the handoff.`;
 
 export function prepareContextCompaction(input: {
   sessionId: string;
@@ -65,7 +65,7 @@ export function prepareContextCompaction(input: {
     optionalControlTools: input.optionalControlTools,
     toolGuidance: input.toolGuidance,
     summaryInstruction: COMPACTION_INSTRUCTIONS + (focus
-      ? `\n\nPrioritize existing facts relevant to the following future-work focus, but do not answer it:\n${focus}` : ''),
+      ? `\n\nFocus the handoff on existing evidence relevant to:\n${focus}` : ''),
   });
   signal?.throwIfAborted();
   return { request, receipt };

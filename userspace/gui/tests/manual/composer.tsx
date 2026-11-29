@@ -6,16 +6,21 @@ import { ConversationComposer } from '../../src/components/local-agent/Conversat
 import { InteractionCard } from '../../src/components/local-agent/InteractionCard';
 import { useAgentComposer } from '../../src/components/local-agent/useAgentComposer';
 import { useLocalAgentStore } from '../../src/state/localAgentStore';
+import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { installTextSelectionBoundary } from '../../src/components/shared/textSelection';
 import { InteractionPreview } from './InteractionPreview';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
+import '../../src/achbit-gui/styles/achbitShell.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/theme/builtinFonts.css';
 import '../../src/components/local-agent/localAgentPanel.css';
 import '../../src/components/shared/focus.css';
 
 installPaletteDefaults();
+if (new URLSearchParams(location.search).has('pet')) {
+  useSettingsStore.setState(state => ({ effectiveSettings: { ...state.effectiveSettings, 'gui.composerPet': 'feiwan' } }));
+}
 const plan = { planId: 'plan:preview', revision: 1, title: '内置浏览器交互渲染测试页', steps: [], mutationManifest: [] };
 const reviewedPlan = { ...plan, review: { status: 'completed', decision: 'ask',
   reason: '计划需要修改工作区中的文件，但当前用户要求尚未明确允许这些改动。请核对修改范围后决定是否继续。\n审核说明应完整展示，确认、取消和修改意见应继续针对同一份计划。' } };
@@ -83,7 +88,8 @@ function Preview() {
       : next === 'plan-workspace' ? workspacePlan
       : next === 'plan-review' ? { ...plan, review: { status: 'reviewing' } } : null;
     useLocalAgentStore.setState({ projection: { ...useLocalAgentStore.getState().projection,
-      run: next === 'review' || next === 'questions' || next === 'plan-review' ? { runId: 'run:preview', status: 'running' }
+      run: ['running', 'waiting', 'releasing', 'cancelled'].includes(next) ? { runId: 'run:preview', status: next }
+        : next === 'review' || next === 'questions' || next === 'plan-review' ? { runId: 'run:preview', status: 'running' }
         : pendingPlan ? { runId: 'run:preview', status: 'waiting', waitingReason: 'plan' }
         : ['interaction', 'blocking', 'questions-three'].includes(next) ? { runId: 'run:preview', status: 'waiting', waitingReason: 'userInput' }
         : ['approval', 'concurrent'].includes(next) ? { runId: 'run:preview', status: 'waiting', waitingReason: 'approval' } : null,
@@ -168,7 +174,9 @@ function Preview() {
   return <>
     <style>{`*{box-sizing:border-box}html,body,#root{margin:0;min-height:100%;font-family:var(--ac-font-ui);color:var(--ac-foreground);background:var(--ac-surface)}.fixture-toolbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:16px 24px;max-width:920px;margin:auto;font-size:14px}.fixture-toolbar select,.fixture-toolbar button{font:inherit}.fixture-main{height:calc(100dvh - 190px);min-height:380px;width:100%;max-width:960px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden}.fixture-context{flex:1;min-height:0;overflow:auto;padding:24px 44px;color:var(--ac-muted);font-size:14px}.fixture-context strong{display:block;color:var(--ac-foreground);font-size:18px;margin-bottom:18px}.fixture-result{max-width:800px;margin:16px auto;font-size:14px}.local-agent__composer-shell{width:100%;flex-shrink:0}.fixture-context article{margin:20px 0}`}</style>
     <nav className="fixture-toolbar"><span>输入区检查</span><select aria-label="检查模式" value={mode} onChange={(e) => setDecision(e.target.value)}>
-      <option value="message">普通输入</option><option value="approval">权限确认</option><option value="review">工具自动审核</option><option value="plan">Plan 确认</option>
+      <option value="message">普通输入</option>
+      {new URLSearchParams(location.search).has('pet') && ['running', 'waiting', 'releasing', 'cancelled'].map(status =>
+        <option key={status} value={status}>{status}</option>)}<option value="approval">权限确认</option><option value="review">工具自动审核</option><option value="plan">Plan 确认</option>
       <option value="plan-reviewed">审核后人工确认</option><option value="plan-workspace">工作区授权确认</option><option value="plan-review">计划自动审核</option>
       <option value="interaction">方案选择</option><option value="blocking">阻塞问题</option><option value="concurrent">问题与权限并存</option><option value="questions">执行中多个问题</option><option value="questions-three">三组待答问题</option>
     </select><select aria-label="配色模式" defaultValue="light" onChange={(e) => { document.documentElement.dataset.theme = e.target.value; }}><option value="light">浅色</option><option value="dark">深色</option></select>

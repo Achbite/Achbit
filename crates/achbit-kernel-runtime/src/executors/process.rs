@@ -706,7 +706,7 @@ fn invoke_terminal_shell(
                 "networkAccess": execution_scope == "host" || context.file_access.network_access
             }
         });
-        archive.finish(&mut output)?;
+        archive.finish(&mut output, &stdout.bytes, &[])?;
         if cancelled {
             Ok(known_failure(
                 invocation_id,
@@ -1859,24 +1859,30 @@ impl ShellOutputArchive {
         fs::File::create(self.directory.join(format!("{stream}.log"))).map_err(output_archive_error)
     }
 
-    fn finish(mut self, output: &mut Value) -> KernelResult<()> {
+    fn finish(mut self, output: &mut Value, stdout: &[u8], stderr: &[u8]) -> KernelResult<()> {
         {
             let mut paths = serde_json::Map::new();
-            for stream in ["stdout", "stderr"] {
+            for (stream, preview) in [("stdout", stdout), ("stderr", stderr)] {
                 let path = self.directory.join(format!("{stream}.log"));
                 match fs::metadata(&path) {
                     Ok(metadata) => {
-                        paths.insert(
-                            stream.to_string(),
-                            serde_json::json!({
-                                "path": path, "bytes": metadata.len(),
-                            }),
-                        );
+                        let mut file = serde_json::json!({"path": path, "bytes": metadata.len()});
+                        // Lossy display text cannot establish original byte counts or encoding.
+                        if preview.contains(&0) || std::str::from_utf8(preview).is_err() {
+                            file["textReadError"] = serde_json::json!(
+                                "The archive contains non-text or invalid UTF-8 bytes."
+                            );
+                        }
+                        paths.insert(stream.to_string(), file);
                     }
                     Err(error)
                         if error.kind() == std::io::ErrorKind::NotFound && stream == "stderr" => {}
                     Err(error) => return Err(output_archive_error(error)),
                 }
+            }
+            if output["truncated"] == true {
+                output["previewBytes"] =
+                    serde_json::json!({"stdout": stdout.len(), "stderr": stderr.len()});
             }
             output["fullOutput"] = Value::Object(paths);
             self.retained = true;
@@ -2709,7 +2715,7 @@ fn complete_shell_output(
         "exitCode": exit_code, "success": success, "timedOut": timed_out,
         "truncated": truncated, "capturedBytes": captured_bytes, "durationMs": duration_ms,
     });
-    archive.finish(&mut output)?;
+    archive.finish(&mut output, &stdout.bytes, &stderr.bytes)?;
     if cancelled {
         Ok(known_failure(
             invocation_id,

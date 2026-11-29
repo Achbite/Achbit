@@ -163,7 +163,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     if (!identity) throw new Error('conversation_timeline_stream_missing');
     // Custom presentation renderers retain their output; the builtin Markdown keeps its stream node.
     if (!React.isValidElement(committed) || committed.type !== MarkdownContent) return <CommittedPresentation identity={identity} text={content} onDisplayed={onDisplayed}>{committed}</CommittedPresentation>;
-    return <BufferedMarkdown text={content} streamIdentity={identity} streaming={false} onDisplayed={onDisplayed} />;
+    return <BufferedMarkdown active={active} text={content} streamIdentity={identity} streaming={false} onDisplayed={onDisplayed} />;
   };
 
   const copyMessage = useCallback(async (messageId: string, content: string) => {
@@ -273,9 +273,9 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
             ? undefined
             : 'local-agent__message-content'}
           >
-            {item.block.kind === 'narrative' ? <BufferedMarkdown
+            {item.block.kind === 'narrative' ? <BufferedMarkdown active={active}
               text={item.block.displayContent ?? item.block.content} streamIdentity={item.block.streamId} />
-              : <div className="local-agent__message-text"><BufferedMarkdown
+              : <div className="local-agent__message-text"><BufferedMarkdown active={active}
                 text={item.block.displayContent ?? item.block.content} streamIdentity={item.block.streamId} /></div>}
           </div>
         </article>

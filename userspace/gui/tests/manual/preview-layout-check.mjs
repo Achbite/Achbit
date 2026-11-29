@@ -1,5 +1,7 @@
 // Assertions are specific to the interactive preview's two documented placements.
 import assert from 'node:assert/strict';
+import { checkPreviewDesign } from './preview-design-check.mjs';
+import { checkPreviewBoundaries } from './preview-boundary-check.mjs';
 
 const surface = '.interactive-preview__surface';
 const controls = '.interactive-preview__controls';
@@ -24,7 +26,8 @@ function observe(selector) {
     controls: toolbar && box(toolbar), visible: toolbar && getComputedStyle(toolbar).visibility === 'visible',
   };
 }
-export async function checkPreviewLayout({ navigate, evaluate, cmd, until, frame, click, key, record }) {
+export async function checkPreviewLayout(driver) {
+  const { navigate, evaluate, cmd, until, frame, click, key, record } = driver;
   const ids = ['small', 'fixed', 'application'];
   const metrics = id => evaluate(`(${observe})(${JSON.stringify(card(id))})`);
   const configure = async ({ pane, width, height, font, zoom }) => {
@@ -114,4 +117,6 @@ export async function checkPreviewLayout({ navigate, evaluate, cmd, until, frame
         && await evaluate('document.querySelector("iframe").contentWindow === window.readerFrame'));
     }
   }
+  await checkPreviewBoundaries(driver);
+  await checkPreviewDesign(driver);
 }

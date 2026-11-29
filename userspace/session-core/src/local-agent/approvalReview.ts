@@ -141,7 +141,9 @@ export function prepareApprovalReview(snapshot: LoopSnapshot, runtime: RunRuntim
   const readsEnabled = !final && !correctFormat && toolCodec.definitions.length > 0;
   const responseConstraint = readsEnabled ? 'normal' as const : 'answerOnly' as const;
   const journalCodecs = evidenceEvents.length ? providerMessageCodecsByCallId([...snapshot.events, ...evidenceEvents]) : new Map();
-  const replay = messagesFromJournal(evidenceEvents, approval.runId, workspaceBindings, [], true, journalCodecs);
+  const reader = readsEnabled && toolCodec.kernelDefinitions.find(t => toolCodec.canonicalByWire.get(t.name) === 'fs.read');
+  const replay = messagesFromJournal(evidenceEvents, approval.runId, workspaceBindings, [], true, journalCodecs,
+    undefined, undefined, reader ? { tool: reader, handles } : null);
   const compose = () => {
     const content = JSON.stringify(packet);
     const contributions: ContextMessageContribution[] = [

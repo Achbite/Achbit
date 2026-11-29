@@ -105,6 +105,7 @@ void ac_computer_install_pointer_content(void *window) {
 @property NSString *title;
 @property uint64_t generation;
 @property BOOL selectedByUser;
+@property BOOL previewOnly;
 @property BOOL pointerSource;
 // Tool bitmap and display timestamp are replaced together; preview JPEG is separate.
 @property NSDictionary *toolFrame;
@@ -137,9 +138,11 @@ static atomic_uint_fast64_t FrameSequence = 0;
 @end
 static ACPicker *PickerObserver;
 
+#include "preview_windows.h"
+
 static void UpdatePicker(void) {
     BOOL active = NO;
-    for (ACShare *share in Shares.allValues) if (share.stream || share.pointer.stream) active = YES;
+    for (ACShare *share in OwnedWindows(nil)) if (share.stream || share.pointer.stream) active = YES;
     SCContentSharingPicker.sharedPicker.active = active;
 }
 static void StopSingle(ACShare *share, void (^complete)(NSError *)) {
@@ -278,7 +281,7 @@ static void Stop(ACShare *share, void (^complete)(NSError *)) {
                 ([self.phase isEqual:@"active"] || [self.phase isEqual:@"starting"])) {
                 // The complete surface is the tool image; a missing thumbnail or encoding only
                 // affects the GUI preview and must not discard a frame an observation can use.
-                self.toolFrame = tool;
+                self.toolFrame = self.previewOnly ? nil : tool;
                 self.latestFrame = frame;
                 self.frameError = frame ? nil : previewError;
             }
@@ -315,7 +318,7 @@ static SCStreamConfiguration *Configuration(SCContentFilter *filter, BOOL previe
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker didUpdateWithFilter:(SCContentFilter *)filter forStream:(SCStream *)stream {
     Main(^{
         ACShare *share = nil;
-        for (ACShare *candidate in Shares.allValues) {
+        for (ACShare *candidate in OwnedWindows(nil)) {
             if (candidate.stream == stream) { share = candidate; break; }
             if (candidate.pointer.stream == stream) { share = candidate.pointer; break; }
         }
@@ -332,6 +335,11 @@ static SCStreamConfiguration *Configuration(SCContentFilter *filter, BOOL previe
             share.reason = @"Select exactly one window"; Stop(share, ^(NSError *error) {}); return;
         }
         SCWindow *window = filter.includedWindows.firstObject;
+        if (share.previewOnly || (FindWindowSource(share.key, window.windowID) && FindWindowSource(share.key, window.windowID) != share)) {
+            // A background preview must not adopt a different input target (or duplicate an existing stream).
+            share.reason = @"The system picker changed this preview selection";
+            Stop(share, ^(NSError *error) {}); return;
+        }
         ac_computer_feedback_clear(share.window, share.generation);
         share.pointerPosition = nil;
         @synchronized (share) { share.latestFrame = nil; share.frameError = nil; }
@@ -407,11 +415,7 @@ static void Begin(NSString *key, SCWindow *window, SCContentFilter *filter, ACRe
     share.outputQueue = dispatch_queue_create("com.achbite.achbit.control-preview", DISPATCH_QUEUE_SERIAL);
     share.notBefore = mach_absolute_time();
     SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:Configuration(filter, NO) delegate:share];
-    share.stream = stream; Shares[key] = share;
-    @synchronized (ACShare.class) {
-        if (!PreviewSources) PreviewSources = [NSMutableDictionary new];
-        PreviewSources[key] = share;
-    }
+    share.stream = stream; SelectWindowSource(key, share);
     NSError *outputError = nil;
     if (![stream addStreamOutput:share type:SCStreamOutputTypeScreen sampleHandlerQueue:share.outputQueue error:&outputError]) {
         [share ended:NativeError(outputError)]; [reply finish:NativeFailure(@"addStreamOutput", outputError)]; return;
@@ -464,14 +468,13 @@ static NSDictionary *Preview(ACShare *share, NSDictionary *request) {
 static void HandleRequest(NSDictionary *request, ACReply *reply) {
     if (!Shares) Shares = [NSMutableDictionary new];
     if ([request[@"operation"] isEqual:@"shutdown"]) {
-        NSArray<ACShare *> *owned = Shares.allValues;
+        NSArray<ACShare *> *owned = OwnedWindows(nil);
         if (!owned.count) { [reply finish:Success(@{ @"released": @YES })]; return; }
         __block NSUInteger remaining = owned.count;
         NSMutableArray *failures = [NSMutableArray new];
         for (ACShare *entry in owned) Stop(entry, ^(NSError *error) {
             if (error) [failures addObject:NativeError(error)]; else {
-                [Shares removeObjectForKey:entry.key];
-                @synchronized (ACShare.class) { [PreviewSources removeObjectForKey:entry.key]; }
+                ForgetWindowSource(entry);
             }
             if (--remaining == 0) [reply finish:failures.count ? Failure([failures componentsJoinedByString:@"; "]) : Success(@{ @"released": @YES })];
         }); return;
@@ -486,6 +489,7 @@ static void HandleRequest(NSDictionary *request, ACReply *reply) {
     ACShare *share = Shares[key];
     if ([operation isEqual:@"status"]) {
         NSMutableDictionary *value = [share.snapshot mutableCopy] ?: [@{@"state":@"inactive"} mutableCopy];
+        if (!share && OwnedWindows(key).count) value = [@{@"state":@"failed", @"reason":@"A preview source still needs release"} mutableCopy];
         value[@"executorCaptureCounts"] = CaptureCounts(); [reply finish:Success(value)]; return;
     }
     if ([operation isEqual:@"frame"]) {
@@ -493,24 +497,25 @@ static void HandleRequest(NSDictionary *request, ACReply *reply) {
     }
     if ([operation isEqual:@"preview"]) { [reply finish:Success(Preview(share, request))]; return; }
     if ([operation isEqual:@"release"] || [operation isEqual:@"enterAX"]) {
-        if (!share) { [reply finish:Success(@{ @"released": @YES })]; return; }
-        if (([operation isEqual:@"enterAX"] || [request[@"forImageReplacement"] boolValue]) && (![share.phase isEqual:@"active"] || share.selectedByUser ||
-                (share.pointer && ![share.pointer.phase isEqual:@"active"] && ![share.pointer.phase isEqual:@"starting"]))) {
-            [reply finish:Failure(@"Sharing was stopped, changed or unavailable. Finish this run; its selection will not be restarted.")]; return;
-        }
-        Stop(share, ^(NSError *error) {
-            if (!error && Shares[key] == share) {
-                [Shares removeObjectForKey:key];
-                @synchronized (ACShare.class) { [PreviewSources removeObjectForKey:key]; }
+        NSArray<ACShare *> *owned = OwnedWindows(key);
+        if (!owned.count) { [reply finish:Success(@{ @"released": @YES })]; return; }
+        if ([operation isEqual:@"enterAX"] || [request[@"forImageReplacement"] boolValue]) for (ACShare *entry in owned) {
+            if (![entry.phase isEqual:@"active"] || entry.selectedByUser || (entry.pointer && ![entry.pointer.phase isEqual:@"active"] && ![entry.pointer.phase isEqual:@"starting"])) {
+                [reply finish:Failure(@"Sharing was stopped, changed or unavailable. Finish this run; its selection will not be restarted.")]; return;
             }
-            if (error) { [reply finish:NativeFailure(@"stopCapture", error)]; return; }
-            NSMutableDictionary *receipt = [@{ @"released": @YES } mutableCopy];
-            if (share.stopDiagnostic) receipt[@"targetStop"] = share.stopDiagnostic;
-            if (share.pointer.stopDiagnostic) receipt[@"pointerStop"] = share.pointer.stopDiagnostic;
-            [reply finish:Success(receipt)];
+        }
+        __block NSUInteger remaining = owned.count;
+        __block NSError *failure = nil;
+        NSMutableDictionary *receipt = [@{ @"released": @YES } mutableCopy];
+        for (ACShare *entry in owned) Stop(entry, ^(NSError *error) {
+            if (error) { if (!failure) failure = error; } else ForgetWindowSource(entry);
+            if (entry.stopDiagnostic) receipt[@"targetStop"] = entry.stopDiagnostic;
+            if (entry.pointer.stopDiagnostic) receipt[@"pointerStop"] = entry.pointer.stopDiagnostic;
+            if (--remaining == 0) [reply finish:failure ? NativeFailure(@"stopCapture", failure) : Success(receipt)];
         }); return;
     }
-    if ([operation isEqual:@"validate"]) {
+    if ([operation isEqual:@"validatePreview"]) share = FindWindowSource(key, [request[@"windowId"] unsignedIntValue]);
+    if ([operation isEqual:@"validate"] || [operation isEqual:@"validatePreview"]) {
         BOOL valid = [share.phase isEqual:@"active"] && share.window == [request[@"windowId"] unsignedIntValue]
             && share.generation == [request[@"generation"] unsignedLongLongValue];
         [reply finish:valid ? Success(share.snapshot) : Failure([NSString stringWithFormat:@"Sharing changed or stopped: %@", share.snapshot ?: @{}])]; return;
@@ -525,9 +530,15 @@ static void HandleRequest(NSDictionary *request, ACReply *reply) {
     if (share && ![share.phase isEqual:@"active"]) {
         [reply finish:Failure([NSString stringWithFormat:@"Sharing is unavailable: %@", share.snapshot])]; return;
     }
-    if (share && share.window == windowID && ensure) { [reply finish:Success(share.snapshot)]; return; }
     if (share.selectedByUser && share.window != windowID) {
         [reply finish:Failure([NSString stringWithFormat:@"Use the window selected by the user: %@", share.snapshot])]; return;
+    }
+    ACShare *existing = ensure ? FindWindowSource(key, windowID) : nil;
+    if (existing) {
+        if (![existing.phase isEqual:@"active"] || (request[@"pid"] && [request[@"pid"] intValue] != existing.pid)) {
+            [reply finish:Failure(@"The exact shared window was stopped or changed; it will not be restarted")]; return;
+        }
+        SelectWindowSource(key, existing); [reply finish:Success(existing.snapshot)]; return;
     }
     uint64_t generation = share.generation;
     atomic_fetch_add(&Enumerations, 1);
@@ -554,9 +565,10 @@ static void HandleRequest(NSDictionary *request, ACReply *reply) {
                     return !share || (Shares[key] == share && share.generation == generation && [share.phase isEqual:@"active"]);
                 }); return;
             }
-            if (share) Stop(share, ^(NSError *stopError) {
-                if (stopError) [reply finish:NativeFailure(@"stopCapture", stopError)]; else Begin(key, window, filter, reply);
-            }); else Begin(key, window, filter, reply);
+            if (request[@"pid"] && [request[@"pid"] intValue] != window.owningApplication.processID) {
+                [reply finish:Failure(@"Capture window owner changed")]; return;
+            }
+            Begin(key, window, filter, reply);
         });
     }];
 }
@@ -572,9 +584,17 @@ char *ac_sharing_preview(const char *json) {
             response = Failure(@"Missing preview run binding");
         } else {
             NSString *key = [@[session, run] componentsJoinedByString:@"\n"];
-            ACShare *share;
-            @synchronized (ACShare.class) { share = PreviewSources[key]; }
-            response = Success(Preview(share, request));
+            @synchronized (ACShare.class) {
+                NSDictionary *cursors = request[@"afterSequences"];
+                if ([cursors isKindOfClass:NSDictionary.class]) {
+                    NSMutableArray *windows = [NSMutableArray new];
+                    for (ACShare *entry in OwnedWindows(key)) {
+                        NSNumber *after = cursors[[@(entry.generation) stringValue]];
+                        [windows addObject:Preview(entry, after ? @{@"afterSequence":after} : @{})];
+                    }
+                    response = Success(@{@"windows":windows});
+                } else response = Success(Preview(PreviewSources[key], request));
+            }
         }
         NSData *data = [NSJSONSerialization dataWithJSONObject:response options:0 error:nil];
         return strdup([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);

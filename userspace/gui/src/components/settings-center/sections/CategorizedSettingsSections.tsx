@@ -27,7 +27,7 @@ interface RuntimeProps {
   category?: 'general' | 'appearance' | 'about';
 }
 
-const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor'] as const;
+const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet'] as const;
 const GENERAL_GROUPS = [
   { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning'] },
   { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },

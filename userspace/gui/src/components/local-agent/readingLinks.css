@@ -1,0 +1,35 @@
+/* Inline prose and the sibling source list share ink, not navigation policy.
+   Mix with the actual reading surface's semantic text, not the global button accent. */
+:is(.conversation-markdown, .local-agent__source-references) a[href] {
+  color: var(--ac-muted);
+  color: color-mix(in srgb, var(--ac-muted), var(--ac-reading-link-tint));
+  font-weight: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 64%, transparent);
+  text-underline-offset: .19em;
+  text-decoration-skip-ink: auto;
+  overflow-wrap: anywhere;
+}
+:is(.conversation-markdown, .local-agent__source-references) a[href]:visited {
+  color: color-mix(in srgb, var(--ac-muted), var(--ac-reading-link-visited-tint));
+}
+:is(.conversation-markdown, .local-agent__source-references) a[href]:hover {
+  color: color-mix(in srgb, var(--ac-foreground), var(--ac-reading-link-hover-tint));
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1.5px;
+}
+/* The workbench suppresses generic outlines; reading links need a visible keyboard cue. */
+:root[data-product='achbit-gui'] :is(.conversation-markdown, .local-agent__source-references) a[href]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+  text-decoration-color: currentColor;
+}
+.local-agent__source-references { min-width: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+@media (forced-colors: active) {
+  :is(.conversation-markdown, .local-agent__source-references) a[href],
+  :is(.conversation-markdown, .local-agent__source-references) a[href]:hover { color: LinkText; text-decoration-color: currentColor; }
+  :is(.conversation-markdown, .local-agent__source-references) a[href]:visited { color: VisitedText; }
+  :root[data-product='achbit-gui'] :is(.conversation-markdown, .local-agent__source-references) a[href]:focus-visible { outline-color: Highlight; }
+}

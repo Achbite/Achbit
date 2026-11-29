@@ -5116,8 +5116,8 @@ async function verifyExplicitFocusCompaction() {
         assert.deepEqual(request.messages.slice(0, requests[0].messages.length), requests[0].messages,
           'summary must preserve the preceding conversation prefix');
         assert.equal(request.messages.at(-1).role, 'user');
-        assert.match(request.messages.at(-1).content, /^Summarize the supplied conversation into a factual handoff/);
-        assert.match(request.messages.at(-1).content, /future-work focus, but do not answer it:\nPreserve the selected facts\.$/);
+        assert.match(request.messages.at(-1).content, /^Write a concise Markdown handoff for continuing the user's task/ );
+        assert.match(request.messages.at(-1).content, /Focus the handoff on existing evidence relevant to:\nPreserve the selected facts\.$/);
         yield providerEvent(request.requestId, 'assistant.message', {
           messageId: 'provider-message:focus-summary',
           content: 'Durable focus summary.',

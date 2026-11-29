@@ -1,0 +1,100 @@
+/* Reserve space above the editor so the call area cannot cover text or the change dock. */
+.composer-pet {
+  --pet-width: 48px;
+  --pet-height: 40px;
+  --pet-overhang: 0px;
+  --pet-rim-gap: 4px;
+  position: relative;
+  z-index: 4;
+  pointer-events: none;
+  width: 100%;
+  flex: 0 0 16px;
+  margin-inline: auto;
+}
+.composer-pet[data-octopus="true"] { --pet-width: 60px; --pet-height: 50px; }
+.composer-pet[data-octopus="false"] { --pet-overhang: 6px; --pet-rim-gap: 0px; }
+/* Keep the bottom pixel row above the editor's raised border and align the ball with the wrists. */
+.composer-pet__actor, .composer-pet__ball { margin-bottom: var(--pet-rim-gap); }
+.composer-pet__call-area {
+  position: absolute;
+  inset: 0 30px 4px;
+  overflow: hidden;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .composer-pet__call-area:hover::after {
+    content: '';
+    position: absolute;
+    left: var(--call-x, -8px);
+    bottom: 1px;
+    width: 6px;
+    height: 4px;
+    transform: translateX(-50%);
+    background: var(--ac-muted);
+    clip-path: polygon(0 0, 100% 0, 100% 50%, 67% 50%, 67% 100%, 33% 100%, 33% 50%, 0 50%);
+    pointer-events: none;
+  }
+}
+.composer-pet__actor {
+  position: absolute;
+  left: calc(100% - 42px);
+  bottom: 0;
+  width: var(--pet-width);
+  height: calc(var(--pet-height) - var(--pet-overhang));
+  transform: translateX(-50%);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.composer-pet:not([data-positioned]) .composer-pet__actor { visibility: hidden; }
+.composer-pet__view, .composer-pet__view * { pointer-events: none; }
+.composer-pet__actor:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: 2px; }
+.composer-pet-menu__choices { margin-block: 3px; padding-block: 4px; border-block: 1px solid var(--ac-border); }
+.composer-pet-menu button { justify-content: flex-start; }
+.composer-pet-menu button > svg { margin-inline-start: auto; }
+.composer-pet-menu__error { padding: 6px 9px; color: var(--ac-danger); overflow-wrap: anywhere; }
+/* Only the dogs hang below the rim. Keyboard keys and plugin artwork use the entire frame above it. */
+.composer-pet__view { width: 100%; height: var(--pet-height); overflow: hidden; contain: strict; }
+.composer-pet__view > .ui-plugin-view, .composer-pet__sprite { display: block; width: 100%; height: 100%; }
+.composer-pet__sprite { background-repeat: no-repeat; image-rendering: pixelated; }
+.composer-pet__ball {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: url('./ball.png') center / 100% 100% no-repeat;
+  image-rendering: pixelated;
+}
+.composer-pet__ball[hidden] { display: none; }
+.composer-pet__zzz {
+  position: absolute;
+  top: -11px;
+  right: -5px;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  color: var(--ac-foreground);
+  filter: drop-shadow(0 1px var(--ac-surface));
+  pointer-events: none;
+}
+.composer-pet__zzz i {
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  clip-path: polygon(0 0,100% 0,100% 40%,80% 40%,80% 60%,60% 60%,60% 80%,100% 80%,100% 100%,0 100%,0 80%,20% 80%,20% 60%,40% 60%,40% 40%,60% 40%,60% 20%,0 20%);
+  animation: composer-pet-breathe 2s steps(3, end) infinite;
+}
+.composer-pet__zzz i:nth-child(2) { margin-bottom: 4px; animation-delay: -.38s; }
+.composer-pet__zzz i:nth-child(3) { width: 10px; height: 10px; margin-bottom: 6px; animation-delay: -.76s; }
+@keyframes composer-pet-breathe {
+  0%, 100% { transform: translateY(1px); opacity: .72; }
+  50% { transform: translateY(-3px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-pet__zzz i { animation: none; }
+}

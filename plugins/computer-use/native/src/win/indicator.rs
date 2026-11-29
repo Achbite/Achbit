@@ -194,6 +194,22 @@ pub fn show(window: &Window, binding: &Value, cursor: Option<(f64, f64)>) -> Res
     Ok(())
 }
 
+pub fn finish_window(binding: &Value, window: u32) -> Result<(), String> {
+    let mut targets = TARGETS.lock().map_err(|_| "Indicator state unavailable")?;
+    let key = run_key(binding);
+    for target in targets.0.iter_mut().filter(|t| t.window.id == window) {
+        target.runs.remove(&key);
+        if target.cursor_owner.as_ref() == Some(&key) {
+            target.cursor = None;
+            target.cursor_owner = None;
+        }
+    }
+    targets.0.retain(|target| !target.runs.is_empty());
+    drop(targets);
+    post_refresh();
+    Ok(())
+}
+
 pub fn finish_run(binding: &Value) -> Result<(), String> {
     TARGETS
         .lock()

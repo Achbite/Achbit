@@ -1,4 +1,8 @@
-import { IconButton } from '../../ui-components';
+import { Button, IconButton, UiIcon, type IconButtonProps } from '../../ui-components';
+import { hasNativeBrowser } from '../../services/nativeBrowser';
+import { useLocalAgentStore } from '../../state/localAgentStore';
+import { t } from '../../i18n';
+import { PreviewDesignDock, type PreviewPanel } from './PreviewDesignDock';
 import { useAutoDismiss } from '../shared/useAutoDismiss';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { focusOpenedPanel, returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
@@ -10,7 +14,7 @@ import { useUiLanguage } from '../../useUiLanguage';
 import { useConversationHost } from './ConversationHost';
 import { useConversationRowState, useRetainConversationPreview } from './ConversationVirtualRow';
 import { readDocumentText } from './documentResources';
-import { requestReader } from './readerState';
+import { artifactReaderTarget, isArchivedHtml, requestReader } from './readerState';
 import { CodeContent } from './RichContent';
 import { interactivePreviewDocument, previewArtifactId } from './interactivePreviewFrame';
 import './interactivePreview.css';
@@ -30,10 +34,14 @@ export function InlineInteractivePreview({ source, pending }: { source: string; 
   const artifact = scope.artifacts.find(item => item.artifactId === artifactId);
   const error = !artifactId ? (chinese ? '预览引用格式无效。' : 'Invalid preview reference.')
     : !artifact ? (chinese ? '找不到此预览制品。' : 'Preview artifact not found.')
-      : artifact.contentMode !== 'fixed' || artifact.contentType !== 'text/html'
+      : !isArchivedHtml(artifact)
         ? (chinese ? '正文预览需要已归档的 HTML。' : 'Inline previews require archived HTML.') : null;
   if (error) return <div className="interactive-preview" role="alert">{error}</div>;
   return <ArtifactInteractivePreview key={`${scope.sessionId}:${artifactId}`} sessionId={scope.sessionId} artifact={artifact!} inline />;
+}
+
+function PreviewAction({ labelled, icon, ...props }: IconButtonProps & { labelled: boolean }) {
+  return labelled ? <Button {...props}><UiIcon name={icon} size={14} />{props['aria-label']}</Button> : <IconButton icon={icon} {...props} />;
 }
 
 /** Both placements read the same immutable artifact; each view owns its temporary interaction state. */
@@ -55,10 +63,13 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const [height, setHeight] = useConversationRowState<number | null>(`preview:${artifact.artifactId}:flowHeight`, null);
   const [page, setPage] = useConversationRowState(`preview:${artifact.artifactId}:viewportPage`, false);
   const [widths, setWidths] = useConversationRowState(`preview:${artifact.artifactId}:widths`, { preferred: 0, minimum: 0 });
+  const slot = useRef<HTMLElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const available = usePreviewSurfaceSize(surface, !page && !showSource && widths.minimum > 0);
   const scale = !page && available.width > 0 && widths.minimum > available.width ? available.width / widths.minimum : 1;
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [panel, setPanel] = useState<PreviewPanel>(null);
+  const selectedSession = useLocalAgentStore(state => state.sessionId);
   const [frameFocused, setFrameFocused] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null), tools = useRef<HTMLDivElement>(null);
   const toolsId = useId(), interaction = useInteractionFocus();
@@ -76,13 +87,14 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const title = artifact.label.split(/[\\/]/u).at(-1) || (chinese ? '交互预览' : 'Interactive preview');
   useEffect(() => {
     const controller = new AbortController();
-    setContent(null); setError(null); setReady(false); setFrameFocused(false);
+    setContent(null); setError(null); setReady(false); setFrameFocused(false); setPanel(null);
     void host.readArtifact(sessionId, artifact.artifactId, controller.signal).then(readDocumentText).then(text => {
       if (!controller.signal.aborted) setContent(text);
     }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
     return () => controller.abort();
   }, [host, sessionId, artifact.artifactId, revision]);
-  const document = useMemo(() => content === null ? undefined : interactivePreviewDocument(content, inline), [content, inline]);
+  const prepared = useMemo(() => content === null ? undefined : interactivePreviewDocument(content, inline), [content, inline]);
+  const design = prepared?.design; const document = prepared?.srcDoc;
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (!frame.current || event.source !== frame.current.contentWindow || event.data?.type !== 'achbit:preview') return;
@@ -94,42 +106,63 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         setWidths(old => old.preferred === preferred && old.minimum === minimum ? old : { preferred, minimum });
         // A 100vh page can simply echo its viewport. Leave responsive sizing in
         // charge; content shorter or longer than the frame supplies a real height.
-        if (data.viewport !== true && data.height > 0 && data.height !== data.viewportHeight) setHeight(data.height);
+        if (data.useRoomHeight === true) setHeight(null);
+        else if (data.viewport !== true && data.height > 0 && data.height !== data.viewportHeight) setHeight(data.height);
       } else if (data.kind === 'ready') {
         setReady(true); setPreviouslyLoaded(true); retain();
       } else if (data.kind === 'focus' && inline) {
         setFrameFocused(data.focused === true && frame.current.ownerDocument.activeElement === frame.current);
       } else if (data.kind === 'interaction') {
-        retain(); setReloaded(false); setToolsOpen(false);
+        retain(); setReloaded(false); setToolsOpen(false); setPanel(null);
       } else if (data.kind === 'error' && typeof data.message === 'string') setError(data.message);
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, [inline, retain, setPage, setHeight, setWidths, setPreviouslyLoaded]);
+  // The outer card spans the conversation/Reader allocation. The surface and
+  // iframe *inside* it instead reflect our last fit, so neither is a reset key.
+  useLayoutEffect(() => {
+    const element = slot.current, child = frame.current?.contentWindow;
+    if (!ready || showSource || !element || !child) return;
+    let previous = 0;
+    const sync = () => {
+      const width = element.clientWidth;
+      if (width > 0 && width !== previous) { previous = width; child.postMessage({ type: 'achbit:preview-space', width }, '*'); }
+    };
+    sync(); const observer = new ResizeObserver(sync); observer.observe(element);
+    return () => observer.disconnect();
+  }, [ready, showSource, revision, document]);
   const sourceLabel = chinese ? (showSource ? '返回预览' : '查看源码') : (showSource ? 'Return to preview' : 'View source');
   const reloadLabel = chinese ? '重新载入预览' : 'Reload preview';
-  const openLabel = chinese ? '在侧栏打开' : 'Open in sidebar';
+  const openLabel = t(language, 'preview.design.reader');
   const moreLabel = chinese ? '更多预览操作' : 'More preview actions';
+  const labelled = inline && !!design;
+  const readerAction = <PreviewAction labelled={labelled} {...identity.action('open-reader', 'click')} icon="expand" size="compact" aria-label={openLabel}
+    onClick={() => { setToolsOpen(false); requestReader(sessionId, artifactReaderTarget(artifact, 'delivery')); }} />;
+  const appUrl = design?.applicationUrl;
   const actions = <>
-      <IconButton {...identity.action('toggle-source', 'click')} icon="code" size={inline ? 'compact' : 'standard'}
+      <PreviewAction labelled={labelled} {...identity.action('toggle-source', 'click')} icon="code" size={inline ? 'compact' : 'standard'}
         aria-label={sourceLabel} aria-pressed={showSource} disabled={content === null}
-        onClick={() => { setShowSource(value => !value); retain(); finishTool(); }} />
-      <ContentImageSave {...identity.action('save', 'click')} disabled={!ready || showSource}
+        onClick={() => { setShowSource(value => !value); setPanel(null); retain(); finishTool(); }} />
+      <ContentImageSave withLabel={labelled} {...identity.action('save', 'click')} disabled={!ready || showSource}
         createImage={signal => previewImage(frame.current?.contentWindow ?? null, title, signal)} />
-      <IconButton {...identity.action('reload', 'click')} icon="refresh" size={inline ? 'compact' : 'standard'} aria-label={reloadLabel}
+      <PreviewAction labelled={labelled} {...identity.action('reload', 'click')} icon="refresh" size={inline ? 'compact' : 'standard'} aria-label={reloadLabel}
         onClick={() => { setRevision(value => value + 1); setReloaded(false); retain(); finishTool(); }} />
+      {inline && design && readerAction}
+      {appUrl && selectedSession === sessionId && hasNativeBrowser() && <Button {...identity.action('open-application', 'click')} size="compact" title={appUrl}
+        onClick={() => { finishTool(); requestReader(sessionId, { kind: 'browser', url: appUrl }); }}>{t(language, 'preview.design.app', { host: new URL(appUrl).host })}</Button>}
   </>;
-  return <section {...identity.part('frame')} aria-label={title} tabIndex={inline ? 0 : undefined}
+  return <section ref={slot} {...identity.part('frame')} aria-label={title} tabIndex={inline ? 0 : undefined}
     data-frame-focused={inline && frameFocused || undefined} data-preview-ready={ready} data-preview-revision={revision}
     className={`interactive-preview interactive-preview${inline ? '--inline' : '--reader'}`} data-preview-artifact={artifact.artifactId}
     style={!page && !showSource && widths.preferred > 0 ? { '--preview-ideal-width': `${widths.preferred + (inline ? 2 : 0)}px` } as React.CSSProperties : undefined}
-    data-viewport-page={inline && page || undefined} data-show-source={showSource || undefined}>
+    data-viewport-page={inline && page || undefined} data-show-source={showSource || undefined} data-preview-design={!!design || undefined}>
     {inline ? <div className="interactive-preview__controls" role="group" aria-label={title}>
-      <div ref={tools} id={toolsId} className="interactive-preview__options" role="group" aria-label={moreLabel} tabIndex={-1} hidden={!toolsOpen}>{actions}</div>
+      {design && <strong className="interactive-preview__name" title={title}>{title}</strong>}
+      <div ref={tools} id={toolsId} data-native-overlay={labelled && toolsOpen ? '' : undefined} className="interactive-preview__options" role="group" aria-label={moreLabel} tabIndex={-1} hidden={!toolsOpen}>{actions}</div>
       <IconButton {...identity.action('more', 'click')} ref={trigger} icon="more" size="compact" aria-label={moreLabel}
         aria-expanded={toolsOpen} aria-controls={toolsId} onClick={() => setToolsOpen(open => !open)} />
-      <IconButton {...identity.action('open-reader', 'click')} icon="expand" size="compact" aria-label={openLabel}
-        onClick={() => { setToolsOpen(false); requestReader(sessionId, { kind: 'artifact', artifact, interactive: true }); }} />
+      {!design && readerAction}
     </div> : <header className="interactive-preview__toolbar"><strong>{title}</strong>{actions}</header>}
     <div className="interactive-preview__body">
       {error && <p className="interactive-preview__status" role="alert">{error}</p>}
@@ -144,5 +177,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
             height: `${100 / scale}%`, transformOrigin: 'top left', transform: `scale(${scale})` } : undefined} />}
       </div>
     </div>
+    {design && ready && !error && <PreviewDesignDock key={revision} design={design} frame={frame} visible={!showSource}
+      language={language} identity={identity} panel={panel} setPanel={setPanel} retain={retain} />}
   </section>;
 }

@@ -1,12 +1,15 @@
 import { Button } from '../../ui-components';
 import AppearanceConfiguration from './AppearanceConfiguration';
+import SettingsField from './SettingsField';
+import { installedPets, PET_SETTING } from '../../ui-plugins/composer-pet/catalog';
+import { useUiPlugins } from '../../ui-plugins/UiPlugins';
 import { PALETTE_SETTING, decodePaletteOverrides, paletteToken } from '../../theme/palette';
 import GuiPaletteSettings from './GuiPaletteSettings';
 import { useSettingsSearchTarget } from './settingsSearch';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { useSettingsHelp } from './SettingsHelp';
 import React from 'react';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import {
   useSettingsStore,
   type SettingDefinition,
@@ -63,11 +66,18 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
   const patchUserSettingsBatch = useSettingsStore((state) => state.patchUserSettingsBatch);
   const themeDefinition = definitions.find((definition) => definition.key === 'gui.colorTheme');
   const accentDefinition = definitions.find((definition) => definition.key === 'gui.accentColor');
+  const petDefinition = definitions.find(definition => definition.key === PET_SETTING);
+  const { entries } = useUiPlugins();
+  const petOptions = [...(petDefinition?.options ?? []), ...installedPets(entries).map(pet => ({ value: pet.value, label: pet.name }))];
+  const selectedPet = effectiveSettings[PET_SETTING];
+  if (typeof selectedPet === 'string' && selectedPet.startsWith('plugin:') && !petOptions.some(option => option.value === selectedPet)) {
+    petOptions.push({ value: selectedPet, label: selectedPet.slice(7) + ' · ' + t(language, 'pet.unavailable') });
+  }
   const theme = normalizeGuiThemePreference(effectiveSettings['gui.colorTheme']);
   const accent = normalizeGuiAccentColor(effectiveSettings['gui.accentColor']);
   const themeDisabled = loading;
   const accentDisabled = loading;
-  if (!themeDefinition && !accentDefinition) return null;
+  if (!themeDefinition && !accentDefinition && !petDefinition) return null;
 
   const selectTheme = (value: GuiThemePreference, disabled: boolean) => {
     if (!disabled && value !== theme) void patchUserSetting('gui.colorTheme', value);
@@ -143,6 +153,10 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
         )}
       </div>
     </div>
+    {petDefinition && <div className="settings-card settings-card__body">
+      <SettingsField definition={{ ...petDefinition, options: petOptions }} value={selectedPet} language={language}
+        disabled={loading} onChange={patchUserSetting} compact />
+    </div>}
     <AppearanceConfiguration language={language} />
     <GuiPaletteSettings language={language} />
     </>

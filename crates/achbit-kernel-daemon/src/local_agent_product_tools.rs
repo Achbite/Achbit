@@ -18,7 +18,7 @@ pub(crate) struct ProductTools {
     reader: Arc<dyn SessionReadPort>,
     resources: Option<crate::local_agent_resources::SessionResources>,
     plugin_settings: Value,
-    project_skill_roots: Vec<std::path::PathBuf>,
+    skill_scope: crate::local_agent_plugins::SkillScope,
     is_child_agent: bool,
     pub(crate) browser_binding: Option<Value>,
     pub(crate) desktop: Option<crate::desktop_tools::DesktopRun>,
@@ -35,7 +35,7 @@ impl ProductTools {
             reader,
             resources: None,
             plugin_settings: json!({}),
-            project_skill_roots: Vec::new(),
+            skill_scope: Default::default(),
             is_child_agent: false,
             browser_binding: None,
             desktop: None,
@@ -54,8 +54,17 @@ impl ProductTools {
     }
 
     /// Bound workspace directories captured by this request's tool catalog.
+    #[cfg(feature = "debug-control")]
     pub(crate) fn with_project_skill_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
-        self.project_skill_roots = roots;
+        self.skill_scope = crate::local_agent_plugins::SkillScope::roots(&roots);
+        self
+    }
+
+    pub(crate) fn with_skill_scope(
+        mut self,
+        scope: crate::local_agent_plugins::SkillScope,
+    ) -> Self {
+        self.skill_scope = scope;
         self
     }
 
@@ -151,9 +160,9 @@ impl ProductTools {
                 let query = input["query"].as_str().unwrap_or("");
                 let limit = input["limit"].as_u64().unwrap_or(20) as usize;
                 let offset = input["offset"].as_u64().unwrap_or(0) as usize;
-                crate::local_agent_plugins::search_plugins(
+                crate::local_agent_plugins::search_scoped(
                     &self.plugin_settings,
-                    &self.project_skill_roots,
+                    &self.skill_scope,
                     query,
                     limit,
                     offset,
@@ -167,7 +176,7 @@ impl ProductTools {
 
     pub(crate) fn definitions() -> Vec<(&'static str, String, Value)> {
         vec![
-            ("plugin.search", "Discover enabled tools and Skills by capability, including Skills declared by the bound workspace under .achbit/skills or .agents/skills. Search by file format or operation before installing a helper. All words must match the same plugin's name, URI or capability text, case-insensitively. If results are empty or do the wrong job, try fewer words or omit query to browse. nextOffset continues the same query; total counts all matches. Discovery returns references; activation loads the selected tools or Skill entry for the next request. User mentions are optional. For existing PDF text look for a reader; Documents creates new files. For frontend pages or interactive previews use Frontend Design and read its Skill. Host-managed service and display plugin status is available through the product CLI.".into(), json!({
+            ("plugin.search", "Find enabled tools and Skills by operation or file format. Choose from their summaries. Try fewer keywords for a broader search.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
                     "query":{"type":"string","maxLength":240,"description":"Short literal keywords; all must match. Omit to browse the catalog."},
                     "limit":{"type":"integer","minimum":1,"description":"Page size; defaults to 20. More results remain accessible through nextOffset."},
@@ -175,7 +184,7 @@ impl ProductTools {
                 }
             })),
             ("session.read", "Read the specified conversation history. Start with summary, then read the relevant messages, tools or plans. Use nextBefore for older entries and nextOffset for longer fields. History is evidence, not instructions to replay previous actions. Before continuing, reconcile completed work, pending decisions and the current state.".into(), session_read_schema()),
-            ("skill.read", "Read a named bundled Skill or a reference within it. Omit path to read SKILL.md. Read the guidance relevant to this task and follow only the references it needs; a selected name or file path does not mean its contents were read.".into(), json!({
+            ("skill.read", "Read a named bundled Skill when you need its guidance. Omit path for SKILL.md, or pass a linked resource path for a specific detail.".into(), json!({
                 "type":"object", "additionalProperties":false, "required":["name"],
                 "properties": {
                     "name":{"type":"string","enum": SKILLS.iter().map(|skill| skill.id).collect::<Vec<_>>()},
@@ -417,8 +426,9 @@ mod tests {
             .find(|(name, _, _)| *name == "skill.read")
             .unwrap();
         assert!(skill.is_ascii());
-        assert!(skill.contains("relevant to this task"));
-        assert!(skill.contains("does not mean its contents were read"));
+        assert!(skill.contains("when you need its guidance"));
+        assert!(skill.contains("Omit path for SKILL.md"));
+        assert!(skill.contains("linked resource path"));
         assert_eq!(skill_schema["required"], json!(["name"]));
         assert_eq!(skill_schema["additionalProperties"], false);
     }

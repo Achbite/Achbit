@@ -1,0 +1,9 @@
+{
+  "id": "example.feiwan",
+  "name": "绯丸 · 插件示例",
+  "description": "用现成的两张透明精灵图演示 Achbit 桌宠视图。",
+  "entry": "index.mjs",
+  "slots": [
+    "composer.pet"
+  ]
+}

@@ -374,7 +374,7 @@ fn main() {
         })
         .register_uri_scheme_protocol(ssh_auth::SCHEME, |_ctx, _request| ssh_auth::page())
         .invoke_handler(move |invoke| {
-            if invoke.message.webview_ref().label() == notifications::WINDOW {
+            if notifications::notice_id(invoke.message.webview_ref().label()).is_some() {
                 return completion_handler(invoke);
             }
             if invoke.message.webview_ref().label() == "ssh-auth" {
@@ -409,7 +409,7 @@ fn main() {
             achbit_host_connection::startup::timing("gui.target");
             let mut host_tokens = HostConnectionTokens::resolve()?;
             let registration = Arc::clone(&host_tokens.browser_registration);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let control_registration = Arc::clone(&host_tokens.browser_registration);
             let browser_id = host_tokens.browser_instance_id.clone();
             let callback_token = host_tokens.browser_token.clone();
@@ -420,7 +420,7 @@ fn main() {
                     host_tokens.browser_instance_id.clone(),
                     host_tokens.browser_token.clone(),
                     host_bootstrap_script(&target, &host_tokens, true),
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     Box::new(move |sessions| {
                         let (host, port, token, _) = control_registration
                             .lock()
@@ -518,6 +518,7 @@ fn main() {
             app.manage(HostProcessGroup::new(None));
             app.manage(HostStartupStatusStore::new());
             app.manage(ssh_auth::AuthUi::default());
+            app.manage(notifications::CompletionQueue::default());
             product_update::start(app.handle())?;
             // Host startup and WebView initialization are independent. A cold
             // WebView2 profile must not delay the daemon's startup work.
@@ -560,6 +561,7 @@ fn main() {
             | WindowEvent::ScaleFactorChanged { .. }
                 if window.label() == "main" =>
             {
+                notifications::work_area_changed(window.app_handle());
                 if let Some(state) = window.try_state::<window_state::WindowState>() {
                     if let Err(error) = state.observe(window) {
                         eprintln!("[window-state] {error}");
@@ -567,6 +569,12 @@ fn main() {
                 }
             }
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                if let Some(id) = notifications::notice_id(window.label()) {
+                    if matches!(event, WindowEvent::Destroyed) {
+                        notifications::window_gone(window.app_handle(), id);
+                    }
+                    return;
+                }
                 if window.label() == "ssh-auth" {
                     window.state::<ssh_auth::AuthUi>().close_prompt();
                     return;
@@ -577,6 +585,7 @@ fn main() {
                 if matches!(event, WindowEvent::CloseRequested { .. }) {
                     window_state::save_main(window.app_handle());
                 }
+                notifications::stop(window.app_handle());
                 window.state::<ssh_auth::AuthUi>().cancel();
                 if let Some(browser) = window.try_state::<native_browser::NativeBrowser>() {
                     browser.stop();
@@ -594,6 +603,7 @@ fn main() {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 window_state::save_main(app_handle);
             }
+            notifications::stop(app_handle);
             if let Some(auth) = app_handle.try_state::<ssh_auth::AuthUi>() {
                 auth.cancel();
             }
