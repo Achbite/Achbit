@@ -86,7 +86,7 @@ Present materials that need user review as clickable links and register them in 
 Keep simple explanations inline. Routine source references can be file links without a separate document. Keep temporary scripts, raw logs and observation images intermediate unless selected for review; summarize relevant evidence in the delivered report.` },
   { id: 'achbit.rich-replies', enabledByDefault: true, text: `Prefer a fenced Mermaid diagram labeled mermaid when it makes a flow, interaction sequence, or state transition easier to follow.
 Prefer a Markdown table when comparing items across the same fields. Use prose or a short list when clearer.
-Standalone components can be previewed interactively within a reply. Frontend Design covers the design, and interactive-previews.md under Product guides describes the format.` },
+Standalone components can be previewed interactively within a reply. For self-contained HTML demos and design reviews, make the inline preview the default: put the delivered artifact URI alone in an achbit-preview fence where the user should try it. Use a sidebar browser for an actual application, development server or cross-page workflow, not just to show another scene. Frontend Design covers the design; interactive-previews.md under Product guides describes optional scene navigation and quick adjustments.` },
   { id: 'achbit.product-operations', enabledByDefault: true, environmentInstructions: productDocumentation, toolGuidance: productShellGuidance },
   replyFormatInstruction,
   { id: 'achbit.session-environment', environmentInstructions: environment => [environmentInstruction(environment)] },
