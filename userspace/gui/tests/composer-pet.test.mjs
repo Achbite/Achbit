@@ -86,7 +86,7 @@ test('the selected octopuses keep stored skin choices and separate input, work, 
       assert.deepEqual(atlasCell(id, 'alert', frame, 'working'), { sheet: 'base', row: 1, col: frame, cols: 2, rows: 5 });
       assert.deepEqual(atlasCell(id, 'look', frame + 1, 'waiting'), { sheet: 'base', row: 4, col: frame, cols: 2, rows: 5 });
     }
-    for (const [suffix, width, height] of [['',48,100], ['-typing',72,20], ['-play',72,80]]) {
+    for (const [suffix, width, height] of [['',240,500], ['-typing',360,100], ['-play',360,400]]) {
       const png = await readFile(new URL('../src/ui-plugins/composer-pet/sprites/' + id + suffix + '.png', import.meta.url));
       assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width,height]);
     }
