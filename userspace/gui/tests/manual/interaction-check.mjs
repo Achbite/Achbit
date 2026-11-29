@@ -13,6 +13,7 @@ import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
 import { checkSendEcho } from './send-echo-check.mjs';
 import { checkComposerPluginMentions } from './composer-plugin-mentions-check.mjs';
+import { checkPreviewDesign } from './preview-design-check.mjs';
 import { checkPreviewLayout } from './preview-layout-check.mjs';
 import { checkLiveWindows } from './live-windows-check.mjs';
 import { checkArtifactOpening } from './artifact-opening-check.mjs';
@@ -133,6 +134,8 @@ try {
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
   } else if (process.argv.includes('--live-window-checks')) {
     await checkLiveWindows(controls);
+  } else if (process.argv.includes('--design-checks')) {
+    await checkPreviewDesign(controls);
   } else if (process.argv.includes('--preview-checks')) {
     await checkPreviewLayout(controls);
   } else if (process.argv.includes('--completion-checks')) {

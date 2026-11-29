@@ -33,8 +33,10 @@ const progressiveSource = ['# Progressive document', '[Go to final heading](#las
   '| left | right |', '|---|---|', '| A &amp; B | &copy; |', '', ...Array.from({ length: 1250 }, (_, n) => 'Paragraph ' + n + ' with **formatted text** and a named reference [end].\n'),
   '## Last section', 'FINAL-READER-MARKER $x^2$', '', '[end]: ../Agent.md'].join('\n');
 const saves: { bytes: number; type: string; width: number; height: number }[] = [];
+const designImages: Blob[] = [];
 host.saveImage = async ({ blob }) => {
   const image = await createImageBitmap(blob);
+  if (artifactCase === 'design') designImages.push(blob);
   saves.push({ bytes: blob.size, type: blob.type, width: image.width, height: image.height });
   image.close();
 };
@@ -134,15 +136,16 @@ const overlayCase = new URLSearchParams(location.search).get('changeOverlay');
 const artifactCase = new URLSearchParams(location.search).get('artifactOpening');
 const InputPolicy = overlayCase || cards || artifactCase ? InteractionPreview : React.Fragment;
 if (overlayCase === 'split') saveViewState('panel-width', 62);
-saveViewState(sessionId + ':selection', file('Agent.md'));
+// Delivery scenarios start with an unopened Reader; document/layout fixtures start with Agent.md.
+saveViewState(sessionId + ':selection', artifactCase ? null : file('Agent.md'));
 saveViewState(sessionId + ':visible', !cards && !artifactCase && overlayCase !== 'wide');
 saveViewState('file-tree', false);
 const base = projectSession(emptySessionState(sessionId));
 useLocalAgentStore.setState({ sessionId, runtimeReady: true, profileRead: { phase: 'ready' },
-  projection: artifactCase ? artifactOpeningSession(base, host, artifactCase === 'sample')
+  projection: artifactCase ? artifactOpeningSession(base, host, artifactCase)
     : overlayCase ? changeOverlaySession(base, host) : base });
 if (cards) attachmentWorkbench(host, sessionId, cards);
-Object.assign(window, { readerWorkbench: { open: (name: string) => requestReader(sessionId, file(name)), openDiff, progressiveSource, imageReads, saves, copies, longCode, manyCodeLines, opened, folders, external, watching,
+Object.assign(window, { readerWorkbench: { open: (name: string) => requestReader(sessionId, file(name)), openDiff, progressiveSource, imageReads, saves, designImages, copies, longCode, manyCodeLines, opened, folders, external, watching,
   changeDirectory() { treeGeneration++; directoryListeners.forEach(update => update()); },
   directoryMemory: () => ({ reads: treeResources.length, removed: treeResources.filter(item => item.generation < treeGeneration).length,
     retained: treeResources.filter(item => item.generation < treeGeneration && item.ref.deref()).map(item => item.generation) }),

@@ -1,3 +1,4 @@
+import { parsePreviewDesign } from './previewDesign';
 import imageRenderer from 'html-to-image/dist/html-to-image.js?raw';
 import { renderElementPng, rasterizeSvg } from './contentImage';
 
@@ -45,7 +46,13 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   const intrinsicWidths = (root: HTMLElement) => {
     const style = root.style, width = style.getPropertyValue('width'), priority = style.getPropertyPriority('width');
     const authoredBox = root.getBoundingClientRect().width, viewportWidth = root.clientWidth;
+    // Probing min-content can wrap a perfectly fitting button and create a classic
+    // vertical scrollbar. Preserve the live gutter policy before restoring the
+    // width, or the next frame measures that probe-induced wrap as real content.
+    const noGutter = viewportWidth === innerWidth;
+    const overflow = style.getPropertyValue('overflow-y'), overflowPriority = style.getPropertyPriority('overflow-y');
     try {
+      if (noGutter) style.setProperty('overflow-y', 'hidden', 'important');
       style.setProperty('width', 'max-content', 'important');
       const natural = Math.ceil(Math.abs(authoredBox - viewportWidth) > 1 ? authoredBox : root.getBoundingClientRect().width);
       style.setProperty('width', 'min-content', 'important');
@@ -53,6 +60,9 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
       return { natural, minimum };
     } finally {
       if (width) style.setProperty('width', width, priority); else style.removeProperty('width');
+      if (noGutter) {
+        if (overflow) style.setProperty('overflow-y', overflow, overflowPriority); else style.removeProperty('overflow-y');
+      }
     }
   };
   const measure = () => {
@@ -141,10 +151,24 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   else start();
 }
 
-export function interactivePreviewDocument(content: string, inline = false): string {
+/** Only a user-operated host view sends this event to its own sandbox. No reverse action channel. */
+function installDesignView() {
+  addEventListener('message', event => {
+    const data = event.data;
+    if (event.source !== parent || data?.type !== 'achbit:preview-view') return;
+    if (typeof data.page === 'string') {
+      for (const node of document.querySelectorAll<HTMLElement>('[data-achbit-page]')) node.hidden = node.dataset.achbitPage !== data.page;
+    }
+    dispatchEvent(new CustomEvent('achbit:preview-change', { detail: { page: data.page, values: data.values } }));
+  });
+}
+
+export function interactivePreviewDocument(content: string, inline = false) {
   const document = new DOMParser().parseFromString(content, 'text/html');
+  const design = parsePreviewDesign(document.querySelector('script[type="application/json"]#achbit-preview-design')?.textContent);
   const bridge = document.createElement('script');
   bridge.textContent = imageRenderer + ';\n(' + installPreviewBridge.toString() + ')(' + renderElementPng.toString() + ',htmlToImage.toSvg,' + rasterizeSvg.toString() + ',' + inline + ');';
+  if (design) bridge.textContent += ';(' + installDesignView.toString() + ')();';
   document.head.prepend(bridge);
-  return '<!doctype html>\n' + document.documentElement.outerHTML;
+  return { srcDoc: '<!doctype html>\n' + document.documentElement.outerHTML, design };
 }

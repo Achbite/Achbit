@@ -34,7 +34,7 @@ test('the shipped frame bridge measures flow but does not mistake a viewport she
   const { interactivePreviewDocument } = await loadGuiModule(t, '/src/components/local-agent/interactivePreviewFrame.ts');
   let script, measured, scheduled, height = 84, extent = 0, overflowY = 'visible';
   const original = globalThis.DOMParser;
-  globalThis.DOMParser = class { parseFromString() { return { createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
+  globalThis.DOMParser = class { parseFromString() { return { querySelector: () => null, createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
   t.after(() => { if (original) globalThis.DOMParser = original; else delete globalThis.DOMParser; });
   interactivePreviewDocument('<main>Fixture</main>');
   const messages = [];
@@ -74,7 +74,7 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
   let script, scheduled, observer, declaration = 'auto', priority = '', ideal = 368, min = 120;
   const original = globalThis.DOMParser;
   const parentListeners = [];
-  globalThis.DOMParser = class { parseFromString() { return { createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
+  globalThis.DOMParser = class { parseFromString() { return { querySelector: () => null, createElement: () => ({}), head: { prepend: node => { script = node.textContent; } }, documentElement: { outerHTML: '' } }; } };
   t.after(() => { if (original) globalThis.DOMParser = original; else delete globalThis.DOMParser; });
   interactivePreviewDocument('<main>Intrinsic size fixture</main>', true);
   const messages = [];

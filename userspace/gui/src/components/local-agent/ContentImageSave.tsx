@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
-import { IconButton } from '../../ui-components';
+import { Button, IconButton, UiIcon } from '../../ui-components';
 import { t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
 import { useConversationHost } from './ConversationHost';
@@ -30,8 +30,8 @@ async function waitForCompleteContent(control: HTMLElement, signal: AbortSignal)
 }
 
 /** One local save operation per control; cancellation is a normal Host completion. */
-export function ContentImageSave({ createImage, disabled, ...props }: {
-  createImage(signal: AbortSignal): Promise<ContentImage>; disabled?: boolean;
+export function ContentImageSave({ createImage, disabled, withLabel = false, ...props }: {
+  createImage(signal: AbortSignal): Promise<ContentImage>; disabled?: boolean; withLabel?: boolean;
 } & Omit<ComponentProps<typeof IconButton>, 'icon' | 'aria-label' | 'onClick'>) {
   const language = useUiLanguage();
   const host = useConversationHost();
@@ -54,9 +54,11 @@ export function ContentImageSave({ createImage, disabled, ...props }: {
     catch (reason) { if (mounted.current && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { pending.current = null; if (mounted.current) setBusy(false); }
   };
+  const label = t(language, busy ? 'content.image.saving' : 'content.image.save');
+  const action = { ...props, disabled: disabled || busy, 'aria-busy': busy, 'aria-label': label, onClick: () => { void save(); } };
   return <span ref={control} className="content-image-action" data-image-export-exclude="">
-    <IconButton {...props} icon="download" size="compact" disabled={disabled || busy} aria-busy={busy}
-      aria-label={t(language, busy ? 'content.image.saving' : 'content.image.save')} onClick={() => { void save(); }} />
+    {withLabel ? <Button {...action} size="compact"><UiIcon name="download" size={14} />{label}</Button>
+      : <IconButton {...action} icon="download" size="compact" />}
     {error && <small className="content-image-error" role="alert">{t(language, 'content.image.saveError', { error })}</small>}
   </span>;
 }

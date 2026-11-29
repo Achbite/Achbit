@@ -7,6 +7,13 @@ import { Button } from '../../src/ui-components';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { typographyStyles } from '../../src/theme/typography';
 import { boundaryDocuments } from './preview-boundary-documents';
+import conversationDesign from '../../../../examples/inline-design-preview/conversation.html?raw';
+
+const designSamples: Record<string, string> = {
+  scenes: conversationDesign,
+  comparison: '<script type="application/json" id="achbit-preview-design">{"version":1,"navigation":"segments","pages":[{"id":"a","label":"方案 A"},{"id":"b","label":"方案 B"}]}</script><button data-achbit-page="a">First</button><button data-achbit-page="b" hidden>Second</button>',
+  invalid: '<script type="application/json" id="achbit-preview-design">{"version":5}</script><button onclick="this.textContent=42">Still interactive</button>',
+};
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/components/shared/focus.css';
@@ -21,16 +28,17 @@ const samples = {
 };
 const sessionId = 'session:preview-layout';
 function artifact(id: string): ArtifactProjection {
-  return { sessionId, artifactId: id, label: id + '.html', runId: 'run:layout', callId: 'call:layout',
+  return { sessionId, artifactId: id, label: id === 'scenes' ? '一句话的旅程' : id + '.html', runId: 'run:layout', callId: 'call:layout',
     recordId: 'record:' + id, createdAt: '2026-01-01T00:00:00Z', contentType: 'text/html', contentMode: 'fixed' };
 }
 const host = useConversationHost();
 const previousRead = host.readArtifact;
 const counts = new Map<string, number>();
-const sampleExists = (id: string) => Object.hasOwn(samples, id) || Object.hasOwn(boundaryDocuments, id);
+const sampleExists = (id: string) => Object.hasOwn(samples, id) || Object.hasOwn(boundaryDocuments, id) || Object.hasOwn(designSamples, id);
 host.readArtifact = async (session, id, signal) => {
   if (session !== sessionId || !sampleExists(id)) return previousRead(session, id, signal);
   counts.set(id, (counts.get(id) ?? 0) + 1);
+  if (Object.hasOwn(designSamples, id)) return new Blob([designSamples[id]], { type: 'text/html' });
   if (Object.hasOwn(boundaryDocuments, id)) return new Blob([boundaryDocuments[id]], { type: 'text/html' });
   const css = samples[id as keyof typeof samples];
   const html = `<!doctype html><style>body{margin:0}button{display:block}${css}</style><button>打开</button>
