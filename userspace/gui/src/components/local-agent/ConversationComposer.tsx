@@ -29,11 +29,13 @@ import type { OpenAttachment } from './fileOpening';
 import { QueuedInputPreview } from './QueuedInputPreview';
 import { isComposerInputTarget, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
 import { composerDecisionView } from './composerDecisions';
+import { observeComposerAccessories } from './composerAccessoryLayout';
 
 interface ConversationComposerProps {
   foregroundShells?: readonly BlockingShell[];
   showChildDecisions?: boolean;
   changeBar?: React.ReactNode;
+  onAccessoryDock?(dock: HTMLElement | null): void;
   conversationBodyRef?: React.RefObject<HTMLDivElement | null>;
   readerExpanded?: boolean;
   language: UiLanguage;
@@ -45,7 +47,7 @@ interface ConversationComposerProps {
 }
 
 export function ConversationComposer({
-  foregroundShells, showChildDecisions = false, changeBar,
+  foregroundShells, showChildDecisions = false, changeBar, onAccessoryDock,
   conversationBodyRef,
   readerExpanded = false,
   language,
@@ -57,6 +59,9 @@ export function ConversationComposer({
   const identity = useUiOwner('composer.controls', undefined, { conversationKey: composer.conversationKey });
   const [childInline, setChildInline] = useState(false);
   const editorSurface = useRef<HTMLDivElement>(null);
+  const mountAccessories = useCallback((dock: HTMLDivElement | null) => {
+    if (dock) return observeComposerAccessories(dock, onAccessoryDock);
+  }, [onAccessoryDock]);
   const refresh = useLocalAgentStore(state => state.refresh);
   const canRetryProjection = useLocalAgentStore(state => state.errorSource === 'projection' && !!state.projection);
   const showingShellWait = Boolean(foregroundShells?.length);
@@ -301,7 +306,7 @@ export function ConversationComposer({
         </button>
         {!composer.canRestoreFailedDraft && <small>{language === 'zh-CN' ? '发送或清空当前草稿后可恢复。' : 'Send or clear the current draft to restore this one.'}</small>}
       </details>)}
-      <div className="conversation-change-dock" aria-live="polite">
+      <div className="conversation-change-dock" ref={mountAccessories} aria-live="polite">
         {changeBar}
         {canCollapseInput && <IconButton
           {...identity.action('toggle-expanded', 'click')}

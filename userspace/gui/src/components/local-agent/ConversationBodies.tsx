@@ -53,7 +53,15 @@ const ReadingBody = memo(function ReadingBody({ view, active }: { view: ReadingV
     node.current = element;
     if (element && active) {
       bodyRef.current = element;
-      return () => { if (bodyRef.current === element) bodyRef.current = null; };
+      // Paint the top edge from this body's actual scroll, including restored and cached views.
+      const syncEdge = () => element.toggleAttribute('data-fade-start', element.scrollTop > 1);
+      syncEdge();
+      element.addEventListener('scroll', syncEdge, { passive: true });
+      return () => {
+        element.removeEventListener('scroll', syncEdge);
+        element.removeAttribute('data-fade-start');
+        if (bodyRef.current === element) bodyRef.current = null;
+      };
     }
   }, [active, bodyRef]);
   useLayoutEffect(() => {

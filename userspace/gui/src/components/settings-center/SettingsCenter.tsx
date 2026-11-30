@@ -25,6 +25,7 @@ interface SettingsCenterProps {
   apiStatus: string;
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
+  workbenchNavigation?: { id: string; hidden: boolean };
   initialModelTarget?: ModelSettingsTarget | null;
 }
 
@@ -32,6 +33,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   apiStatus,
   serverVersion,
   navigationTarget,
+  workbenchNavigation,
   initialModelTarget,
 }) => {
   const inheritedInteraction = useInteractionFocus();
@@ -161,7 +163,9 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     <InteractionFocusContext.Provider value={interaction}><SettingsSearchTargets.Provider value={targets.current}><SettingsSearchContext.Provider value={register}><div className="settings-center"
       onPointerDownCapture={inheritedInteraction ? undefined : event => interaction.pointerDown(event.target)}
       onKeyDownCapture={inheritedInteraction ? undefined : event => interaction.keyDown(event.key)}>
-      {navigationTarget ? createPortal(navigation, navigationTarget) : navigation}
+      {workbenchNavigation
+        ? <div className="settings-navigation-slot" id={workbenchNavigation.id} hidden={workbenchNavigation.hidden} inert={workbenchNavigation.hidden}>{navigation}</div>
+        : navigationTarget ? createPortal(navigation, navigationTarget) : navigation}
 
       <section className="settings-body" ref={scrollRef}>
         {searching && <div className="settings-search-results">

@@ -109,6 +109,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
     timelineExtentKey,
   });
   const { bodyRef, showJumpToLatest, scrollToLatest } = viewport;
+  const [accessoryDock, setAccessoryDock] = useState<HTMLElement | null>(null);
   const composer = useAgentComposer(language, viewport.setLatestFollowMode);
   const hasQuestionDraft = current?.interactions.some(question => question.status === 'pending');
   const hasUnappliedInput = current?.queuedInputs.some(input => input.status === 'notApplied');
@@ -146,7 +147,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           toggleTree: resourcePreview.toggleTree,
         }} regions={{ heading: <div className="local-agent__header-conversation">
         <div className="local-agent__heading">
-          <span className="local-agent__heading-mark"><AchbitShellIcon name="session" /></span>
+          {!headerTarget && <span className="local-agent__heading-mark"><AchbitShellIcon name="session" /></span>}
           <div>
             <strong>{title}</strong>
             {!headerTarget && activeProject && <span>{activeProject.title}</span>}
@@ -160,6 +161,11 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         </div> }} />
       </header>
   );
+
+  // The transcript still owns following and the action, even if a layout plugin replaces the editor.
+  const jump = showJumpToLatest && hasConversationContent && !resourcePreview.expanded &&
+    <button type="button" className="local-agent__jump-latest" onClick={scrollToLatest}
+      aria-label={t(language, 'agent.jumpLatest')} title={t(language, 'agent.jumpLatest')}><AchbitShellIcon name="chevronDown" /></button>;
 
   return (
     <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.visible ? ' local-agent--reading' : ''}${resourcePreview.expanded ? ' local-agent--expanded' : ''}`} style={readerLayout}>
@@ -199,17 +205,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           title={t(language, 'achbitGui.outputs.title')} artifacts={display.artifacts}
           onOpen={resourcePreview.openWorkspaceResource} />}
       </ConversationBodies>
-      {showJumpToLatest && hasConversationContent && (
-          <button
-            type="button"
-            className="local-agent__jump-latest"
-            aria-label={t(language, 'agent.jumpLatest')}
-            title={t(language, 'agent.jumpLatest')}
-            onClick={scrollToLatest}
-          >
-            <AchbitShellIcon name="chevronDown" />
-          </button>
-        )}
+      {jump && (accessoryDock?.isConnected ? createPortal(jump, accessoryDock) : jump)}
       </div>
 
       {updates.error && <DismissibleError language={language} onDismiss={updates.dismiss}>{updates.error}
@@ -218,7 +214,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
       <ConversationComposer key={`composer:${sessionId}`}
         showChildDecisions={hostReady && current?.sessionId === sessionId}
         foregroundShells={foregroundShells}
-        conversationBodyRef={bodyRef}
+        conversationBodyRef={bodyRef} onAccessoryDock={setAccessoryDock}
         readerExpanded={resourcePreview.visible}
         onEditBrowserReview={resourcePreview.editBrowserReview}
         onOpenAttachment={async (...args) => {

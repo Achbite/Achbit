@@ -28,10 +28,10 @@ function boundaryFixture(t) {
     },
     set scrollTop(_value) { assert.fail('layout measurement does not own scrolling'); },
   };
-  const surface = { getBoundingClientRect: () => ({ top: geometry.surfaceTop }) };
+  const surface = { matches: () => false, getBoundingClientRect: () => ({ top: geometry.surfaceTop, bottom: geometry.surfaceTop + 100, height: 100 }) };
   const panel = { querySelector(selector) { assert.equal(selector, ':scope > .local-agent__viewport'); return viewport; } };
   const shell = {
-    children: [],
+    matches: () => false, children: [],
     closest(selector) { assert.equal(selector, '.local-agent'); return panel; },
     querySelector(selector) { if (selector === ':scope > .conversation-change-dock') return null; assert.equal(selector, '.local-agent__composer'); return surface; },
   };
@@ -72,6 +72,15 @@ test('transcript boundary follows the actual input through accessories, resizing
   stop();
   assert.equal(fixture.observers[0].disconnected, true);
   assert.equal(fixture.properties.size, 0, 'unmount releases its owned CSS geometry');
+});
+
+test('ordinary messages fade to ten pixels above the editor bottom and keep the last answer scrollable clear of it', async t => {
+  const { observeConversationComposerBoundary } = await loadGuiModule(t, '/src/components/local-agent/conversationComposerBoundary.ts');
+  const f = boundaryFixture(t); f.surface.matches = s => s === '.local-agent__composer--message';
+  const stop = observeConversationComposerBoundary(f.shell, f.viewport); t.after(stop);
+  assert.equal(f.value(), '130px'); assert.equal(f.properties.get('--reading-clearance'), '100px');
+  f.shell.matches = () => true; f.observers[0].callback();
+  assert.equal(f.value(), '40px'); assert.equal(f.properties.has('--reading-clearance'), false);
 });
 
 test('only in-flow footer rows reserve reading space; hovering, pinning or expanding the list leaves its boundary unchanged', async t => {

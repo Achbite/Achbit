@@ -16,7 +16,7 @@ export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
   const height = textarea.scrollHeight;
   if (height > textarea.clientHeight) textarea.style.height = `${height}px`;
 }
-/** Only the unoccupied part of the composer row is available for reading. */
+/** Allow ordinary text to fade behind the editor; decisions and queued actions still reserve space. */
 export function observeConversationComposerBoundary(shell: HTMLElement, viewport: HTMLElement | null, showingShellWait = false, childInline = false): () => void {
   // UiRegion commits the composer into a detached portal host before attaching it.
   // The conversation owner supplies its viewport; ancestor lookup here is too early.
@@ -36,18 +36,30 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
       if (input) resizeComposerTextarea(input);
     }
     let overlap = 0;
+    let clearance = 0;
     if (ready) {
       const bottom = viewport.getBoundingClientRect().bottom;
-      overlap = Math.max(0, surface.getBoundingClientRect().top - bottom);
+      const box = surface.getBoundingClientRect();
+      const readingBehindEditor = !childInline && !showingShellWait && surface.matches('.local-agent__composer--message')
+        && !shell.matches('.local-agent__composer-shell--decision');
+      overlap = Math.max(0, (readingBehindEditor ? box.bottom - Math.min(10, box.height / 5) : box.top) - bottom);
+      clearance = readingBehindEditor ? box.height : 0;
       // Only in-flow footer rows own reading space. A popup may cover the
       // transcript; its position, scrolling and async content must not resize it.
       for (const row of shell.children) {
-        if (row === dock && !dock.childElementCount) continue; // transparent spacer
+        if (row === dock && !dock.childElementCount) continue;
+        if (clearance && row.classList.contains('local-agent__composer-content')
+          && !row.querySelector('.local-agent__shell-wait, [data-agent-review="inline"]')) continue;
         const { position } = getComputedStyle(row);
         if (position === 'absolute' || position === 'fixed') continue;
         const rect = row.getBoundingClientRect();
         if (rect.height > 0 && rect.width > 0) overlap = Math.min(overlap, rect.top - bottom);
       }
+    }
+    const safe = clearance ? `${Math.ceil(clearance)}px` : '';
+    if (viewport.style.getPropertyValue('--reading-clearance') !== safe) {
+      if (safe) viewport.style.setProperty('--reading-clearance', safe);
+      else viewport.style.removeProperty('--reading-clearance');
     }
     const value = `${overlap}px`;
     if (viewport.style.getPropertyValue(property) !== value) viewport.style.setProperty(property, value);
@@ -65,6 +77,10 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
   return () => {
     children.disconnect();
     resize.disconnect();
-    if (boundaries.get(viewport) === update) { boundaries.delete(viewport); viewport.style.removeProperty(property); }
+    if (boundaries.get(viewport) === update) {
+      boundaries.delete(viewport);
+      viewport.style.removeProperty(property);
+      viewport.style.removeProperty('--reading-clearance');
+    }
   };
 }

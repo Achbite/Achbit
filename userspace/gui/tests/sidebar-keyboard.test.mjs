@@ -64,3 +64,17 @@ test('empty sidebar preserves loading and errors; project disclosure and show-mo
   assert.match(render({ projects: [project], sessions }), />展开更多<\/button>/);
   assert.doesNotMatch(render({ projects: [project], sessions }), /展开更多（/);
 });
+
+test('folding retains named rail actions and scopes the disclosure to the directory', async t => {
+  const { default: Sidebar } = await loadGuiModule(t, '/src/achbit-gui/layout/AchbitSidebar.tsx');
+  const data = { projects: [], sessions: [{ id: 'chat:1', title: 'A conversation' }], language: 'en-US',
+    sessionStatuses: {}, readRunMarkers: {}, collapsedProjectIds: new Set(), activeSessionId: 'chat:1', catalogStatus: 'ready' };
+  const html = renderToStaticMarkup(createElement(Sidebar, { ...data, collapsed: true }));
+  assert.match(html, /<section[^>]*id="achbit-navigation-content"[^>]*hidden=""[^>]*inert=""/);
+  assert.match(html, /<button[^>]*data-ui-target="[^>]*primary[^>]*aria-label="New chat"/i);
+  assert.match(html, /<button[^>]*data-ui-action="navigation.sidebar.settings"[^>]*aria-label="Settings"/);
+  assert.match(html, /<button[^>]*data-ui-action="navigation.sidebar.open-session"[^>]*aria-current="page"/);
+  assert.doesNotMatch(html, /navigation.sidebar.collapse|achbit-gui-project-count|achbit-gui-sidebar-count|achbit-gui-sidebar-workspace|Achbit GUI \d|data-ui-icon="session"/);
+  assert.match(html, />Chats</);
+  assert.match(html, />A conversation</);
+});

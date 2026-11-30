@@ -86,10 +86,12 @@ test('the mounted composer connects and releases its own transcript boundary mea
     removeProperty: name => properties.delete(name),
   } };
   conversationBodyRef.current = { parentElement: viewport };
-  const shell = { closest: () => null, children: [],
-    querySelector: selector => selector === '.local-agent__composer' ? { getBoundingClientRect: () => ({ top: 448 }) } : null };
+  const shell = { closest: () => null, matches: () => false, children: [],
+    querySelector: selector => selector === '.local-agent__composer' ? { matches: s => s === '.local-agent__composer--message',
+      getBoundingClientRect: () => ({ top: 448, bottom: 548, height: 100 }) } : null };
   footer.props.ref(shell);
-  assert.equal(properties.get('--conversation-composer-overlap'), '48px');
+  assert.equal(properties.get('--conversation-composer-overlap'), '138px');
+  assert.equal(properties.get('--reading-clearance'), '100px');
   assert.equal(observed, 3);
   footer.props.ref(null);
   assert.equal(disconnected, 1);

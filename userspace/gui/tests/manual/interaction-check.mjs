@@ -8,6 +8,10 @@ import { resolve, join, extname, relative, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { checkNavigationRail } from './navigation-rail-check.mjs';
+import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
+import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
+import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
@@ -130,11 +134,25 @@ try {
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
   }
-  if (process.argv.includes('--artifact-opening-checks')) {
+  if (process.argv.includes('--settings-hover')) {
+    await checkSettingsFill(controls);
+  } else if (process.argv.includes('--composer-accessories')) {
+    await checkComposerAccessories({ ...controls, type }, process.argv.includes('--baseline'));
+  } else if (process.argv.includes('--reader-details')) {
+    await checkReaderLocationAndSize(controls);
+  } else if (process.argv.includes('--workbench-edges')) {
+    await checkWorkbenchEdges({ ...controls, type });
+  } else if (process.argv.includes('--navigation-checks')) {
+    await checkNavigationRail({ ...controls, type });
+    await checkReaderSplit(controls);
+    await checkSendEcho({ ...controls, type });
+  } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
   } else if (process.argv.includes('--live-window-checks')) {
-    await checkLiveWindows(controls);
+    await checkLiveWindows(controls, process.argv.includes('--baseline'));
+  } else if (process.argv.includes('--composer-overlays')) {
+    await checkComposerOverlays(controls);
   } else if (process.argv.includes('--unapplied-reminders')) {
     await checkUnappliedReminders(controls);
   } else if (process.argv.includes('--design-checks')) {
@@ -153,6 +171,10 @@ try {
     await checkSendEcho({ ...controls, type });
   }
   async function fullSuite() {
+  await checkNavigationRail({ ...controls, type });
+  await checkWorkbenchEdges({ ...controls, type });
+  await checkComposerAccessories({ ...controls, type });
+  await checkReaderLocationAndSize(controls);
   await checkArtifactOpening(controls);
   await checkLiveWindows(controls);
   await completionChecks();

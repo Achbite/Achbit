@@ -28,7 +28,15 @@ let p = blank(id);
 const otherView = blank(other);
 const run = { runId: 'run:fixture', profileId: profile.id, status: 'running' as const, workspaceBindings: [] };
 const summary = (sid: string) => ({ id: sid, title: sid, createdAt: epoch, updatedAt: epoch, workspaceBindings: [], profileId: profile.id });
-const catalog = () => ({ projects: [], sessions: [summary(other), ...(created ? [summary(id)] : [])] });
+// Representative navigation data goes through the real catalog, projection and selection paths.
+const navProjects = ['工作台设计', '资料归档'].map((title, n) => ({ id: `project:${n}`, title, createdAt: epoch, updatedAt: epoch, workspaceBindings: [] }));
+const navCatalog = { projects: navProjects, sessions: [
+  { ...summary(id), projectId: navProjects[0].id, title: '左侧导航与设置入口' },
+  ...['窗口与布局', '阅读栏联动', '会话交接', '文件缩略图', '键盘回焦', '项目整理'].map((title, n) => ({ ...summary(`session:nav:${n}`), projectId: navProjects[0].id, title })),
+  { ...summary(other), title: '一条独立对话' },
+  ...Array.from({ length: 24 }, (_, n) => ({ ...summary(`session:loose:${n}`), title: `笔记 ${n + 1}` })),
+] };
+const catalog = () => scenario === 'navigation' ? navCatalog : { projects: [], sessions: [summary(other), ...(created ? [summary(id)] : [])] };
 let created = scenario !== 'new', serial = 0;
 function message(commandId: string, text: string, messageId = `server:${++serial}`, runId?: string) {
   const sequence = p.revision + 1;
@@ -72,6 +80,10 @@ window.fetch = async (input, init) => {
   }
   if (path.endsWith('/projection')) {
     if (decodeURIComponent(path).includes('/'+other+'/')) return ok(otherView);
+    if (scenario === 'navigation') {
+      const sid = decodeURIComponent(path.split('/').at(-2) ?? '');
+      if (sid !== id && navCatalog.sessions.some(s => s.id === sid)) return ok(blank(sid));
+    }
     if (readGate) await readGate.promise;
     return ok(p);
   }

@@ -209,8 +209,11 @@ textarea {
 }
 .achbit-gui-titlebar .local-agent__header-conversation { padding: 0 8px 0 16px; gap: 8px; }
 .achbit-gui-titlebar .local-agent__header-preview { padding: 0 10px 0 8px; gap: 6px; }
-.achbit-gui-titlebar .local-agent__heading-mark { display: none; }
-.achbit-gui-titlebar .local-agent__heading strong { font-size: calc(14px * var(--ac-ui-font-scale, 1)); font-weight: var(--ac-weight-semibold); font-synthesis-weight: auto; }
+.achbit-gui-titlebar .local-agent__heading strong {
+  color: var(--ac-foreground-strong);
+  font: var(--ac-weight-semibold) var(--ac-font-body)/1.4 var(--ac-font-ui);
+  font-synthesis-weight: auto;
+}
 .achbit-gui-titlebar .local-agent__run-label { flex: none; padding-inline: 4px; }
 .achbit-gui-titlebar .local-agent__header-actions { flex: none; gap: 4px; }
 .achbit-gui-titlebar .window-controls { margin-left: 0; padding-right: 8px; }
@@ -249,7 +252,7 @@ textarea {
 
 .achbit-gui-brand {
   color: var(--ac-foreground-strong);
-  font-size: calc(25px * var(--ac-ui-font-scale, 1));
+  font-size: calc(19px * var(--ac-ui-font-scale, 1));
   line-height: 1.2;
   letter-spacing: -.7px;
   font-weight: var(--ac-weight-semibold);
@@ -257,14 +260,16 @@ textarea {
 
 .achbit-gui-brand__mark {
   display: grid;
-  width: 33px;
-  height: 33px;
-  flex: 0 0 33px;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 7px;
+  background: var(--ac-foreground-strong);
   place-items: center;
-  color: var(--ac-foreground-strong);
+  color: var(--ac-surface);
 }
 
-.achbit-gui-brand__mark svg { width: 33px; height: 33px; display: block; }
+.achbit-gui-brand__mark svg { width: 21px; height: 21px; display: block; }
 
 .achbit-gui-sidebar-brand {
   display: flex;
@@ -272,5 +277,10 @@ textarea {
   justify-content: space-between;
   gap: 8px;
   flex: 0 0 auto;
-  padding: 0 4px 10px;
+  min-height: 32px;
+  padding: 0 3px;
 }
+.achbit-gui-sidebar-brand .achbit-gui-brand { font-size: calc(25px * var(--ac-ui-font-scale, 1)); }
+.achbit-gui-sidebar-brand .achbit-gui-brand__mark { color: var(--ac-foreground-strong); background: transparent; border-radius: 0; }
+.achbit-gui-sidebar-brand .achbit-gui-brand__mark svg { width: 29px; height: 29px; }
+.achbit-gui-left-rail[data-collapsed] .achbit-gui-brand > span:not(.achbit-gui-brand__mark) { display: none; }

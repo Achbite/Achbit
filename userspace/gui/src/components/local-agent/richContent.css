@@ -164,16 +164,22 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .local-agent .local-agent__tool-file-heading > button[aria-expanded] { flex: none; }
 .conversation-diff-editor { flex: 1; min-height: 0; }
 
-/* A fixed composer slot owns the live capsule; transcript growth cannot move it. */
-.conversation-change-dock { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding-block: 4px 8px; flex: none; position: relative; z-index: 5; width: min(760px, 100%); margin-inline: auto; }
+/* A fixed composer slot owns the change action; transcript growth cannot move it. */
+.conversation-change-dock { display: flex; align-items: flex-end; justify-content: center; gap: 8px; box-sizing: border-box; min-height: 40px; padding-block-end: 6px; flex: none; position: relative; z-index: 5; width: min(760px, 100%); margin-inline: auto; translate: 0 calc(-1 * var(--accessory-rise, 0px)); }
 .conversation-change-dock:empty { pointer-events: none; }
 .local-agent--empty .conversation-change-dock:empty { display: none; }
-.conversation-change-dock .conversation-changes--compact { margin: 0; border: 1px solid var(--ac-border); border-radius: 18px; background: var(--ac-surface); }
-.conversation-change-dock .conversation-changes-heading { min-height: 28px; padding: 4px 11px; gap: 7px; border-radius: 18px; }
+/* Center the list on the pane, not on a trigger whose neighbors change as the user scrolls. */
+.conversation-change-dock .conversation-changes--compact { position: static; min-width: 0; margin: 0; }
+.conversation-change-dock .conversation-changes-heading { position: relative; box-sizing: border-box; min-height: 28px; width: fit-content; max-width: 100%; padding: 3px 11px; gap: 7px; border: 1px solid var(--ac-border); border-radius: 999px; background: var(--ac-surface-raised); color: var(--ac-foreground); box-shadow: 0 1px 3px color-mix(in srgb, var(--ac-foreground) 8%, transparent); }
+.conversation-change-dock .conversation-changes-heading:is(:hover,:focus-visible,[aria-expanded='true']) { background: var(--ac-surface-hover); }
+.conversation-change-dock .conversation-changes-heading:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: 2px; }
+@media (forced-colors: active) { .conversation-change-dock .conversation-changes-heading { border-color: ButtonText; } }
 .conversation-change-dock .conversation-changes-heading strong { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 400; white-space: nowrap; }
-.conversation-change-dock:has(.local-agent__composer-disclosure) .conversation-changes--compact { max-width: calc(100% - 32px); }
 .conversation-change-dock .conversation-changes-heading > svg { display: none; }
-.conversation-change-dock .conversation-change-list { top: auto; bottom: 100%; left: 50%; transform: translateX(-50%); width: min(480px, 100cqi); overscroll-behavior-y: contain; }
+.conversation-change-dock .conversation-changes-heading > .conversation-disclosure-chevron { display: block; width: 11px; height: 11px; }
+.conversation-change-dock .conversation-change-list { box-sizing: border-box; top: auto; bottom: calc(100% + var(--file-list-rise, 0px)); left: 50%; transform: translateX(-50%); width: min(480px, 100%); max-height: min(240px, var(--file-list-room, 240px)); overscroll-behavior-y: contain; }
+/* If a pet is beside the trigger but under its wider list, the pointer can still cross to the list. */
+.conversation-change-dock .conversation-changes-heading[aria-expanded='true']::before { content: ''; position: absolute; inset: auto 0 100%; height: var(--file-list-bridge, 0px); }
 .conversation-diff-counts { display: inline-flex; flex: none; align-items: center; gap: 5px; font-size: calc(12px * var(--ac-ui-font-scale, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .conversation-diff-counts .is-added { color: var(--ac-success); }
 .conversation-diff-counts .is-removed { color: var(--ac-danger); }

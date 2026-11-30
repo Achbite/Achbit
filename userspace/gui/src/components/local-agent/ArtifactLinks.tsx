@@ -1,5 +1,5 @@
 import { whenPreviewVisible } from './visibleImageReads';
-import { DisclosureSummary } from '../../ui-components';
+import { Button, DisclosureSummary } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { t } from '../../i18n';
@@ -37,10 +37,10 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
       const trigger = identity.action('open', 'click', { sessionId: artifact.sessionId, artifactId: artifact.artifactId });
       if (imagePreview) return <ArtifactImageLink trigger={trigger} key={artifact.artifactId} artifact={artifact} label={label} title={title} />;
       const content = <><span className="document-artifacts__thumbnail"><AchbitShellIcon name={isArchivedHtml(artifact) || artifact.contentType === 'text/html' ? 'browser' : 'artifact'} /></span><strong>{label}</strong></>;
-      return fixed || resource || external ? <button {...trigger} type="button" className="achbit-gui-output-item document-artifacts__item" key={artifact.artifactId}
+      return fixed || resource || external ? <Button {...trigger} size="compact" className="achbit-gui-output-item document-artifacts__item" key={artifact.artifactId}
         aria-label={label} title={title}
         onClick={() => { setError(null); if (fixed) { requestReader(artifact.sessionId, artifactReaderTarget(artifact, 'delivery')); return; } void (resource ? onOpen(resource.workspaceId, resource.logicalPath) : host.openExternalLink(external!))
-          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }}>{content}</button>
+          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }}>{content}</Button>
         : <div className="achbit-gui-output-item document-artifacts__item" title={resourceLocation} key={artifact.artifactId}>{content}</div>;
     })}
     {error && <p role="alert" className="local-agent__resource-error">{error}</p>}

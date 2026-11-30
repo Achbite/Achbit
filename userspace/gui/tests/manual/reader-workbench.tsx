@@ -2,6 +2,8 @@ import readme from '../../../../README.md?raw';
 import development from '../../../../docs/development.md?raw';
 import React from 'react';
 import { changeOverlaySession } from './changeOverlaySession';
+import { BrowserChrome } from '../../src/components/local-agent/BrowserChrome';
+import type { BrowserViewport, NativePage } from '../../src/services/nativeBrowser';
 import { attachmentWorkbench } from './attachmentWorkbench';
 import { artifactOpeningSession } from './artifactOpeningSession';
 import { InteractionPreview } from './InteractionPreview';
@@ -12,6 +14,7 @@ import { ConversationDisplayProvider } from '../../src/components/local-agent/Co
 import { useConversationHost } from '../../src/components/local-agent/ConversationHost';
 import { requestReader, saveViewState } from '../../src/components/local-agent/readerState';
 import { useLocalAgentStore } from '../../src/state/localAgentStore';
+import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { UiPluginsProvider } from '../../src/ui-plugins/UiPlugins';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
@@ -65,6 +68,7 @@ const documents = new Map([
   ['README.md', readme], ['docs/development.md', development],
   ['notes/encoded#?.md', '# Same\n\n' + 'filler paragraph\n\n'.repeat(60) + '## Same\n\nEnd.'],
   ['Agent.md', '# Agent file opened from a workspace'],
+  ['responsive.html', '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}main{display:grid;grid-template-columns:repeat(2,1fr)}@media(max-width:720px){main{grid-template-columns:1fr}}</style><main><p>Panel width</p><p>Second column</p></main>'],
 ]);
 for (const file of largeFiles) documents.set(file.name, '# Document ' + file.name);
 host.resolveResource = async (_session, workspace, path) => {
@@ -99,7 +103,7 @@ host.resources = { ...host.resources,
     }
     const text = documents.get(reference.logicalPath);
     if (text === undefined) throw new Error('missing ' + reference.logicalPath);
-    return new Blob([text], { type: 'text/markdown' });
+    return new Blob([text], { type: reference.logicalPath.endsWith('.html') ? 'text/html' : 'text/markdown' });
   },
   async watchResources(_session, references, signal, changed) {
     const key = references[0].logicalPath;
@@ -134,6 +138,13 @@ host.readLocalFile = async path => new Blob(['# ' + path], { type: 'text/plain' 
 host.openFile = async path => { opened.push(path); };
 const overlayCase = new URLSearchParams(location.search).get('changeOverlay');
 const artifactCase = new URLSearchParams(location.search).get('artifactOpening');
+const surfaceReview = new URLSearchParams(location.search).has('surfaceReview');
+if (surfaceReview) {
+  // The isolated settings source must also serve the user-settings watcher during startup.
+  const settings = { ...useSettingsStore.getState().effectiveSettings, 'gui.composerPet': new URLSearchParams(location.search).get('surfacePet') ?? 'feiwan' };
+  useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings,
+    loadUserSettings: async () => { useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings }); } });
+}
 const InputPolicy = overlayCase || cards || artifactCase ? InteractionPreview : React.Fragment;
 if (overlayCase === 'split') saveViewState('panel-width', 62);
 // Delivery scenarios start with an unopened Reader; document/layout fixtures start with Agent.md.
@@ -145,6 +156,21 @@ useLocalAgentStore.setState({ sessionId, runtimeReady: true, profileRead: { phas
   projection: artifactCase ? artifactOpeningSession(base, host, artifactCase)
     : overlayCase ? changeOverlaySession(base, host) : base });
 if (cards) attachmentWorkbench(host, sessionId, cards);
+if (surfaceReview && overlayCase) {
+  const full = useLocalAgentStore.getState().projection!;
+  Object.assign(window, { setSurfacePlan(show: boolean) {
+    const now='2026-11-30T00:00:00Z';
+    useLocalAgentStore.setState(s=>({projection:{...s.projection!,revision:s.projection!.revision+1,
+      run:show?{...full.run!,status:'waiting',waitingReason:'plan'}:full.run,
+      pendingPlan:show?{planId:'p:geometry',runId:full.run!.runId,callId:'c:geometry',title:'检查输入项',summary:'等候确认',sequence:5,status:'published',responseMode:'confirmReviseOrCancel',revision:1,steps:[],mutationManifest:[],createdAt:now,updatedAt:now}:null}}));
+  }, setSurfaceQueue(show: boolean) {
+    useLocalAgentStore.setState(s => ({ projection: { ...s.projection!, revision:s.projection!.revision+1,
+      queuedInputs:show ? [{commandId:'queued:accessories',messageId:'queued:1',status:'queued',text:'稍后发送的草稿',sequence:4,createdAt:'2026-11-30T00:00:00Z',runId:full.run!.runId,filesystemReferences:[],pluginSelections:[]}] : [] } }));
+  }, setSurfaceFileCount(count: number) {
+    useLocalAgentStore.setState(s => ({ projection: { ...full, revision: s.projection!.revision + 1,
+      activities: full.activities.map(a => !a.tool?.fileChanges ? a : { ...a, tool: { ...a.tool, fileChanges: a.tool.fileChanges.slice(0, count) } }) } }));
+  } });
+}
 Object.assign(window, { readerWorkbench: { open: (name: string) => requestReader(sessionId, file(name)), openDiff, progressiveSource, imageReads, saves, designImages, copies, longCode, manyCodeLines, opened, folders, external, watching,
   changeDirectory() { treeGeneration++; directoryListeners.forEach(update => update()); },
   directoryMemory: () => ({ reads: treeResources.length, removed: treeResources.filter(item => item.generation < treeGeneration).length,
@@ -152,8 +178,20 @@ Object.assign(window, { readerWorkbench: { open: (name: string) => requestReader
   openDocument: (path = doc) => requestReader(sessionId, { kind: 'workspace', workspaceId: 'fixture', logicalPath: path }) } });
 installPaletteDefaults();
 
-createRoot(document.getElementById('root')!).render(
-  <InputPolicy><UiPluginsProvider><ConversationDisplayProvider>
+function PageToolsFixture({ viewport }: { viewport: BrowserViewport }) {
+  const page: NativePage = { hostInstanceId:'local', windowLabel:'main', previewId:'fixture:native', sessionId, kind:'page',
+    url:'https://example.test/', status:'ready', visible:true, serviceOwner:'fixture', viewport, zoom:1, loadError:null,
+    navigation:{ title:'Browser fixture', canGoBack:false, canGoForward:false },
+    surface:{ generation:1, sequence:1, activationId:0, activationAck:0, reason:'visible', bounds:null } };
+  const actions: Record<string,unknown>[] = []; Object.assign(window, { pageToolActions:actions });
+  return <BrowserChrome page={page} active language="zh-CN" busy={false} reviewing={false}
+    onAction={async action=>{actions.push(action);return page;}} onExitReview={()=>{}} onClose={async()=>{}}
+    onFind={async()=>({found:false})} onEndFind={async()=>{}} onFocusPage={()=>{}} onFocusChrome={async()=>{}} onError={message=>{throw Error(message);}} />;
+}
+const toolsFixture = new URLSearchParams(location.search).get('pageTools');
+createRoot(document.getElementById('root')!).render(toolsFixture
+  ? <PageToolsFixture viewport={toolsFixture === 'fixed' ? { mode:'fixed',width:1440,height:900 } : { mode:'adaptive' }} />
+  : <InputPolicy><UiPluginsProvider><ConversationDisplayProvider>
     <AchbitWorkbenchLayout apiStatus="checking" />
   </ConversationDisplayProvider></UiPluginsProvider></InputPolicy>,
 );
