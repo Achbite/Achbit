@@ -1487,8 +1487,7 @@ async function sendAndReconcile(set: StoreSet, get: StoreGet, command: Conversat
   if (generation === commandGeneration && pending?.commandId === reply.commandId && pending.sessionId === reply.sessionId) {
     set({ messageSubmission: reply.status === 'rejected' ? null : { ...pending, phase: 'accepted', revision: reply.revision } });
   }
-  if ((reply.status === 'accepted' || reply.status === 'replayed') && previousReminders.length
-    && typeof sessionStorage !== 'undefined') {
+  if ((reply.status === 'accepted' || reply.status === 'replayed') && previousReminders.length) {
     try {
       dismissUnappliedInputs(command.sessionId, previousReminders);
     } catch (error) {

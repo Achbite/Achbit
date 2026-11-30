@@ -430,7 +430,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       {content && <UiEventStack sessionId={content.sessionId} language={language} />}
       {runView && <StoppedRunStatus projection={runView} language={language} onError={setUiActionError} />}
       {runView && <RunFailureDetails key={runView.run?.runId} projection={runView} language={language} onError={setUiActionError} />}
-      {runView && <UnappliedInputs key={`unapplied:${runView.sessionId}`} sessionId={runView.sessionId} inputs={runView.queuedInputs} language={language} recovery={unappliedRecovery}
+      {active && runView && <UnappliedInputs key={`unapplied:${runView.sessionId}`} sessionId={runView.sessionId} inputs={runView.queuedInputs} language={language} recovery={unappliedRecovery}
         copiedId={copiedMessageId} onCopy={(id, text) => void copyMessage(id, text)}
         onOpenReference={reference => { void openAttachment(retainedAttachment(runView.sessionId, reference), reference.kind, reference.mediaType).catch(reason => setUiActionError(String(reason))); }} />}
       <div ref={active ? messageEndRef : undefined} />

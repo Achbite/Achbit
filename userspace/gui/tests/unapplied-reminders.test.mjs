@@ -9,11 +9,17 @@ import { findReactElement, installGuiFetch, loadGuiModules } from './gui-project
 const input = id => ({ commandId: id, messageId: `message:${id}`, runId: 'run:ended', status: 'notApplied',
   text: `Unsent ${id}`, filesystemReferences: [], pluginSelections: [], sequence: 2, createdAt: '2026-11-15T00:00:00Z' });
 function storage(t) {
-  const previous = globalThis.sessionStorage, values = new Map();
-  globalThis.sessionStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value),
-    removeItem: key => values.delete(key) };
-  t.after(() => { globalThis.sessionStorage = previous; });
-  return values;
+  const keys = ['sessionStorage', 'localStorage'];
+  const original = keys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  function memoryStore() {
+    const values = new Map();
+    return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  }
+  for (const key of keys) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: memoryStore() });
+  t.after(() => keys.forEach((key, index) => {
+    if (original[index]) Object.defineProperty(globalThis, key, original[index]); else delete globalThis[key];
+  }));
+  return { restart() { globalThis.sessionStorage = memoryStore(); } };
 }
 function mounted(Component, props) {
   const slots = []; let cursor = 0, tree;
@@ -60,24 +66,75 @@ test('details toggles explicitly; restore confirmation and cancellation do not t
   assert.deepEqual(inputs, before);
 });
 
-test('dismissal survives remounts, stays session-scoped, and never hides later input identities', async t => {
-  storage(t);
+test('dismissal survives remounts and a fresh window, stays session-scoped, and never hides later input identities', async t => {
+  const environment = storage(t);
   const [{ UnappliedInputs }] = await loadGuiModules(t, ['/src/components/local-agent/UnappliedInputs.tsx']);
   const inputs = [input('one')], before = structuredClone(inputs), props = propsFor(inputs);
   const view = mounted(UnappliedInputs, props);
   assert.match(view.render(), /1 条消息未处理/);
   view.click('dismiss'); assert.equal(view.render(), '');
   assert.equal(renderToStaticMarkup(createElement(UnappliedInputs, props)), '', 'a refresh reads the saved UI receipt');
+  environment.restart();
+  const [{ UnappliedInputs: Reopened }] = await loadGuiModules(t, ['/src/components/local-agent/UnappliedInputs.tsx']);
+  assert.equal(renderToStaticMarkup(createElement(Reopened, props)), '', 'a fresh JS context and window must not reopen a dismissed prompt');
   assert.match(renderToStaticMarkup(createElement(UnappliedInputs, { ...props, sessionId: 'session:other' })), /1 条消息未处理/);
   const next = renderToStaticMarkup(createElement(UnappliedInputs, { ...props, inputs: [...inputs, input('later')] }));
   assert.match(next, /1 条消息未处理/); assert.match(next, /Unsent later/); assert.doesNotMatch(next, /Unsent one/);
   assert.deepEqual(inputs, before);
 });
 
+test('seeing is not dismissal: a later visit offers quiet recovery, while a new batch is independently actionable', async t => {
+  const environment = storage(t);
+  const [{ UnappliedInputs }, receipts] = await loadGuiModules(t, ['/src/components/local-agent/UnappliedInputs.tsx', '/src/state/unappliedInputReminders.ts']);
+  const calls = [], first = input('first'), sameText = { ...input('later'), text: first.text };
+  const props = { ...propsFor([first]), recovery: { restoredIds: [], inDecision: false, canUndo: false, undo() {},
+    restore(items) { calls.push(items.map(input => input.commandId)); } } };
+  const visit = mounted(UnappliedInputs, props);
+  assert.match(visit.render(), /1 条消息未处理/);
+  visit.click('toggle'); assert.match(visit.render(), /1 条消息未处理/, 'a presentation receipt does not take the live action away');
+  assert.deepEqual(receipts.readSeenUnappliedInputs(props.sessionId), ['first']);
+  assert.deepEqual(receipts.readDismissedUnappliedInputs(props.sessionId), []);
+  environment.restart();
+  const next = mounted(UnappliedInputs, props);
+  assert.match(next.render(), /未发送消息记录（1）/);
+  assert.doesNotMatch(next.render(), /条消息未处理|恢复到草稿|role="alert"|aria-modal/);
+  next.click('history'); assert.match(next.render(), /恢复到草稿/);
+  next.click('restore-all'); assert.deepEqual(calls, [['first']]);
+  assert.deepEqual(receipts.readDismissedUnappliedInputs(props.sessionId), []);
+  const mixed = mounted(UnappliedInputs, { ...props, inputs: [first, sameText] });
+  assert.match(mixed.render(), /1 条消息未处理/);
+  mixed.click('dismiss'); assert.match(mixed.render(), /未发送消息记录（1）/);
+  assert.deepEqual(receipts.readDismissedUnappliedInputs(props.sessionId), ['later'], 'closing the new batch must not close quiet history');
+  mixed.click('history'); mixed.render(); mixed.click('dismiss'); assert.equal(mixed.render(), '');
+  assert.deepEqual(receipts.readSeenUnappliedInputs('session:other'), []);
+});
+
+test('a background, offscreen or unmounted recovery offer does not consume its one presentation', async t => {
+  const [{ whenRecoveryOfferIsVisible }] = await loadGuiModules(t, ['/src/components/local-agent/visibleRecoveryOffer.ts']);
+  const doc = new EventTarget(), win = new EventTarget(), label = {};
+  let focused = false, receive, disconnected = false, delivered = 0;
+  doc.visibilityState = 'hidden'; doc.hasFocus = () => focused;
+  const replace = (key, value) => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
+  };
+  replace('document', doc); replace('window', win);
+  replace('IntersectionObserver', class { constructor(callback) { receive = callback; } observe(node) { assert.equal(node, label); } disconnect() { disconnected = true; } });
+  const start = () => whenRecoveryOfferIsVisible(label, () => { delivered++; });
+  const intersect = ratio => receive([{ target: label, isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+  const cancel = start(); intersect(1); cancel();
+  doc.visibilityState = 'visible'; doc.dispatchEvent(new Event('visibilitychange')); assert.equal(delivered, 0);
+  start(); intersect(1); assert.equal(delivered, 0, 'background window');
+  intersect(0); focused = true; win.dispatchEvent(new Event('focus')); assert.equal(delivered, 0, 'scrolled away');
+  disconnected = false; intersect(0.8); assert.equal(delivered, 1); assert.equal(disconnected, true);
+  intersect(1); win.dispatchEvent(new Event('focus')); assert.equal(delivered, 1);
+});
+
 test('failed reminder storage retains the prompt and exposes the original error', async t => {
   storage(t);
   const [{ UnappliedInputs }] = await loadGuiModules(t, ['/src/components/local-agent/UnappliedInputs.tsx']);
-  globalThis.sessionStorage.setItem = () => { throw Error('storage_unavailable'); };
+  globalThis.localStorage.setItem = () => { throw Error('storage_unavailable'); };
   const view = mounted(UnappliedInputs, propsFor([input('one')]));
   view.render(); view.click('dismiss');
   assert.match(view.render(), /无法保存关闭状态: storage_unavailable/);
@@ -151,7 +208,7 @@ test('reminder storage failure cannot turn an accepted message into a failed sub
   const projection = { ...projectSession(emptySessionState(sessionId)), queuedInputs: [input('old')] };
   store.setState({ sessionId, projection, selectedProfileId: 'profile:test', profiles: [{ id: 'profile:test', enabled: true }],
     refreshCatalog: async () => {}, refreshPluginCatalog: async () => {} });
-  globalThis.sessionStorage.setItem = () => { throw Error('storage_unavailable'); };
+  globalThis.localStorage.setItem = () => { throw Error('storage_unavailable'); };
   installGuiFetch(t, async (url, init) => {
     if (url.pathname.endsWith('/commands')) return Response.json({ ok: true, data: { schemaVersion: COMMAND_REPLY_VERSION,
       status: 'accepted', sessionId, commandId: JSON.parse(init.body).commandId, revision: projection.revision } });

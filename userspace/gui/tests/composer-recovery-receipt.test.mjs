@@ -34,10 +34,12 @@ test('recovery consumes the successful Session receipt, retaining failed drafts 
     '/src/components/local-agent/useAgentComposer.ts', '/src/state/localAgentStore.ts',
     '/src/components/local-agent/composerRecovery.ts', '/src/components/local-agent/UnappliedInputs.tsx',
   ]);
-  const previous = { storage: globalThis.sessionStorage, document: globalThis.document }, saved = new Map();
+  const previous = { storage: globalThis.sessionStorage, local: globalThis.localStorage, document: globalThis.document };
+  const saved = new Map(), receipts = new Map();
+  globalThis.localStorage = { getItem: key => receipts.get(key) ?? null, setItem: (key, value) => receipts.set(key, value) };
   globalThis.sessionStorage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
   globalThis.document = { activeElement: null };
-  t.after(() => { globalThis.sessionStorage = previous.storage; globalThis.document = previous.document; });
+  t.after(() => { globalThis.sessionStorage = previous.storage; globalThis.localStorage = previous.local; globalThis.document = previous.document; });
   let failed = true, releaseReply, commandAccepted = false;
   const receiptGate = new Promise(resolve => { releaseReply = resolve; });
   installGuiFetch(t, async (url, init) => {

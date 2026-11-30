@@ -23,6 +23,7 @@ import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
 import { checkCompletionSeal } from './completion-seal-check.mjs';
+import { checkUnappliedReminders } from './unapplied-reminders-check.mjs';
 import { checkFlatCompletion } from './completion-flat-check.mjs';
 const preview = resolve(process.env.UI_FIXTURE_ROOT ?? fileURLToPath(new URL('../../../../.task-artifacts/manual-preview', import.meta.url)));
 const product = process.env.UI_PRODUCT_ROOT ? resolve(process.env.UI_PRODUCT_ROOT) : preview;
@@ -134,6 +135,8 @@ try {
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
   } else if (process.argv.includes('--live-window-checks')) {
     await checkLiveWindows(controls);
+  } else if (process.argv.includes('--unapplied-reminders')) {
+    await checkUnappliedReminders(controls);
   } else if (process.argv.includes('--design-checks')) {
     await checkPreviewDesign(controls);
   } else if (process.argv.includes('--preview-checks')) {
@@ -153,6 +156,7 @@ try {
   await checkArtifactOpening(controls);
   await checkLiveWindows(controls);
   await completionChecks();
+  await checkUnappliedReminders(controls);
   await checkSettingsPages(controls);
   await checkComposerPluginMentions({ navigate, evaluate, cmd, frame, click, key, type, record });
   await checkReaderFileMenu({ navigate, evaluate, until, click, key, record });

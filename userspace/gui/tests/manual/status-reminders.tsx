@@ -37,7 +37,7 @@ function Preview() {
   const [activationCount, setActivationCount] = useState(0);
   const [outcome, setOutcome] = useState('');
   const reset = () => {
-    for (const id of [sessionA, sessionB]) sessionStorage.removeItem(`achbit:unapplied-dismissed:${id}`);
+    for (const id of [sessionA, sessionB]) for (const receipt of ['dismissed', 'seen']) localStorage.removeItem(`achbit:unapplied-${receipt}:${id}`);
     setInputs([makeInput('old')]); setDraft(emptyComposerState()); setOutcome(''); setSessionId(sessionA); setEpoch(value => value + 1);
   };
   Object.assign(window, { __statusRecovery: { snapshot: () => ({ sessionId, inputs, draft, outcome, activationCount }) } });
