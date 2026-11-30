@@ -2,32 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { findReactElement, loadGuiModules } from './gui-projection-contract.mjs';
+import { loadGuiModules } from './gui-projection-contract.mjs';
 
-test('HTML viewport retains desktop geometry across split and expanded Reader areas', async t => {
-  const [{ fitBrowserViewport, DEFAULT_BROWSER_VIEWPORT }, { HtmlDocumentFrame }] = await loadGuiModules(t, [
-    '/src/components/local-agent/browserViewport.ts', '/src/components/local-agent/HtmlDocumentFrame.tsx',
-  ]);
-  for (const width of [480, 1030, 1500]) {
-    const layout = fitBrowserViewport(DEFAULT_BROWSER_VIEWPORT, width, 820);
-    assert.equal(layout.width, 1280); assert.equal(layout.height, 800);
-    assert.ok(layout.width * layout.scale <= width);
-    assert.ok(layout.height * layout.scale <= 820);
-  }
-  assert.deepEqual(fitBrowserViewport({ mode: 'adaptive' }, 480, 820), { width: 480, height: 820, scale: 1, left: 0 });
-  const html = renderToStaticMarkup(createElement(HtmlDocumentFrame, { title: 'sample', content: '<p>content</p>', viewport: DEFAULT_BROWSER_VIEWPORT }));
+// TCR: T-054 / R11. Manual documents follow the panel, not a scaled desktop canvas.
+// Actual split/expanded iframe client widths and native page tools are exercised in the Reader browser checks.
+test('HTML document frame retains script and origin isolation without imposing desktop dimensions', async t => {
+  const [{ HtmlDocumentFrame }] = await loadGuiModules(t, ['/src/components/local-agent/HtmlDocumentFrame.tsx']);
+  const html = renderToStaticMarkup(createElement(HtmlDocumentFrame, { title: 'sample', content: '<p>content</p>' }));
   assert.match(html, /sandbox=""/); assert.match(html, /srcDoc="&lt;p&gt;content&lt;\/p&gt;"/i);
-  assert.match(html, /width:1280px;height:800px/);
+  assert.doesNotMatch(html, /1280px|800px|transform:scale|allow-same-origin|allow-scripts/);
 });
 
-test('viewport selector preserves explicit dimensions and exposes adaptive mode', async t => {
-  const [{ BrowserViewportControl }] = await loadGuiModules(t, ['/src/components/local-agent/BrowserViewportControl.tsx']);
-  const changes = [], value = { mode: 'fixed', width: 1440, height: 900 };
-  const tree = BrowserViewportControl({ value, language: 'zh-CN', onChange: next => changes.push(next) });
-  const select = findReactElement(tree, node => node.type === 'select');
-  select.props.onChange({ target: { value: 'adaptive' } });
-  select.props.onChange({ target: { value: 'fixed' } });
-  assert.deepEqual(changes, [{ mode: 'adaptive' }, value]);
-  const html = renderToStaticMarkup(tree);
-  assert.match(html, /1440 × 900/); assert.match(html, /自适应/); assert.match(html, /页面尺寸/);
+test('neither language offers a viewport picker in the HTML document toolbar; source and download remain', async t => {
+  const [{ DocumentPreview }] = await loadGuiModules(t, ['/src/components/local-agent/DocumentPreview.tsx']);
+  for (const [language, source, download] of [['zh-CN','查看源码','下载文档'],['en-US','View source','Download']]) {
+    const html = renderToStaticMarkup(createElement(DocumentPreview, { blob: new Blob(['<p>file</p>']), format: 'html', filename: 'sample.html', language }));
+    assert.doesNotMatch(html, /<select|<option|Page viewport|页面尺寸|1280 × 800/);
+    assert.ok(html.includes(`aria-label="${source}"`) && html.includes(`aria-label="${download}"`));
+  }
 });

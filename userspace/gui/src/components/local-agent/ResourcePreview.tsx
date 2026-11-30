@@ -32,6 +32,7 @@ import { documentImageLoader, ReaderImageScope } from './documentImages';
 import { READER_OPEN_EVENT, readViewState, saveViewState, readReaderViewState, reconcileReaderPages, removeReaderTab, selectReaderTarget, identifyReaderFiles, isReaderFile, type ReaderFileTarget, type ReaderViewState, type ReaderTab, type ResolvedReaderTarget, type ReaderTarget, readerTargetKey as targetKey } from './readerState';
 import { NativeBrowserPreview } from './NativeBrowserPreview';
 import { browserAddressError } from './BrowserChrome';
+import { ReaderFileLocation } from './ReaderFileLocation';
 import { useUiLanguage } from '../../useUiLanguage';
 import {
   hasNativeBrowser,
@@ -169,7 +170,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
       const binding = await nativeHostBinding();
       if (!binding) throw new Error('Native browser requires the desktop GUI Host.');
       const page = await nativeBrowserCommand<NativePage>({ ...binding, sessionId }, target.selfPreview
-        ? { action: 'openSelf' }
+        ? { action: 'openSelf', viewport: { mode: 'adaptive' } }
         : { action: 'open', viewport: { mode: 'adaptive' }, ...(target.filePath ? { filePath: target.filePath } : nativeNavigationInput(target.url ?? '')) });
       if (currentSession.current === sessionId) selectTarget({ kind: 'browser', previewId: page.previewId });
     };
@@ -680,8 +681,7 @@ function ReaderDocument({
   const [state, setState] = useState<DocumentState>({ status: 'loading' }),
     [revision, setRevision] = useState(0),
     [startByte, setStartByte] = useState<number>();
-  const [location, setLocation] = useState<string | null>(null),
-    [locationError, setLocationError] = useState<string | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const path = target.kind === 'resource' ? (target.resource.logicalPath || target.name) : target.kind === 'workspace' ? target.logicalPath : target.kind === 'file' ? target.path : target.artifact.label,
     key = sessionId + ':' + targetKey(target) + (target.kind === 'workspace' && target.line ? `:${target.line}:${target.column ?? 1}` : '');
@@ -794,36 +794,7 @@ function ReaderDocument({
           onClick={() => { const next = !wrap; setWrap(next); saveViewState(key + ':wrap', next); }}
           title={chinese ? '按面板宽度折行，保留原文与行号' : 'Wrap to panel width without changing the source'}
         >{chinese ? '自动换行' : 'Word wrap'}</button>}
-        <details
-          className="reader-location"
-          data-native-overlay
-          onToggle={(event) => {
-            if (event.currentTarget.open) {
-              setLocationError(null);
-              void resolve()
-                .then(setLocation)
-                .catch((reason) => setLocationError(String(reason)));
-            }
-          }}
-        >
-          <summary className="reader-icon-button" aria-label={chinese ? '文件位置' : 'File location'} title={chinese ? '文件位置' : 'File location'}><AchbitShellIcon name="info" /></summary>
-          <div className="reader-location-detail">
-            <code>{locationError ?? location ?? (chinese ? '正在读取…' : 'Loading…')}</code>
-            {location && !locationError && (
-              <button
-                type="button"
-                className="settings-button"
-                onClick={() =>
-                  void navigator.clipboard
-                    .writeText(location)
-                    .catch((reason) => setLocationError(String(reason)))
-                }
-              >
-                {chinese ? '复制位置' : 'Copy location'}
-              </button>
-            )}
-          </div>
-        </details>
+        <ReaderFileLocation key={key} active={active} chinese={chinese} resolve={resolve} copy={host.copyText} />
         {sessionId && target.kind !== 'artifact' && hasNativeBrowser() && /\.html?$/i.test(path) && (
           <button
             className="settings-button"
