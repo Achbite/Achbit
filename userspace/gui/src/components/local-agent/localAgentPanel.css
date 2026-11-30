@@ -165,8 +165,11 @@
 /* Read through empty accessory space; only persistent footer rows bound the transcript. */
 .local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body {
   height: calc(100% + var(--conversation-composer-overlap, 0px));
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  /* Feather the entire conversation pane, including wide content beside the input.
+     Only the last few pixels soften; even a dark preview keeps its contrast. */
+  --conversation-edge-mask: linear-gradient(to bottom, #000 calc(100% - 6px), rgb(0 0 0 / 90%));
+  -webkit-mask-image: var(--conversation-edge-mask);
+  mask-image: var(--conversation-edge-mask);
 }
 
 /* This viewport keeps keyboard scrolling and restored focus without a control outline. */
@@ -1627,6 +1630,12 @@
   transform-origin: center bottom;
   transition: transform var(--ac-motion-reveal) var(--ac-ease-out),
     background-color var(--ac-motion-feedback) ease;
+}
+
+/* A fine rim and downward contact shadow separate the normal editor from the page. */
+.local-agent__composer--message:not(.local-agent__composer--collapsed)::before {
+  border: 1px solid color-mix(in srgb, var(--ac-border) 60%, transparent);
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--ac-shadow-color) 16%, transparent);
 }
 
 .local-agent__composer:not(.local-agent__composer--approval):hover::before {
