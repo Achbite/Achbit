@@ -8,6 +8,67 @@ use achbit_kernel_client::{
 };
 use serde_json::json;
 
+/// Apply the user's explicit shortcut through Session, before admitting the first message.
+/// This is a mode switch, not the Host's permission-bearing minimal creation preset.
+pub async fn start_minimal(
+    language: Language,
+    client: &HttpKernelClient,
+    p: &SessionProjection,
+    command_id: &str,
+) -> Result<SessionProjection, String> {
+    let cmd = contextual_input_command(language, p, "/simloop", command_id, None, &[], &[])?;
+    let ack = client
+        .submit_conversation_command(&p.session_id, &cmd)
+        .await
+        .map_err(|e| e.to_string())?;
+    if ack.status == "rejected" {
+        return Err(ack
+            .error
+            .map(|e| format!("{}: {}", e.code, e.message))
+            .unwrap_or_else(|| language.text("cli.commandRejected").into()));
+    }
+    let updated = client
+        .conversation_projection(&p.session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if updated.mode.as_deref() != Some("minimal") {
+        return Err("session_mode_not_applied".into());
+    }
+    Ok(updated)
+}
+
+/// Never turn a stale stop gesture into cancellation of a newer run.
+pub async fn cancel_displayed_run(
+    client: &HttpKernelClient,
+    session: &str,
+    run: &str,
+    command_id: &str,
+) -> Result<bool, String> {
+    let fresh = client
+        .conversation_projection(session)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !fresh
+        .run
+        .as_ref()
+        .is_some_and(|r| r.run_id == run && matches!(r.status.as_str(), "running" | "waiting"))
+    {
+        return Ok(false);
+    }
+    let cmd = achbit_kernel_client::cancel_command(session, command_id, run);
+    let ack = client
+        .submit_conversation_command(session, &cmd)
+        .await
+        .map_err(|e| e.to_string())?;
+    if ack.status == "rejected" {
+        return Err(ack
+            .error
+            .map(|e| format!("{}: {}", e.code, e.message))
+            .unwrap_or_else(|| "cancel_rejected".into()));
+    }
+    Ok(true)
+}
+
 /// A leading space escapes commands; callers must pass the original input.
 pub fn slash_command(text: &str) -> Option<(&str, &str)> {
     let command = text.strip_prefix('/')?;

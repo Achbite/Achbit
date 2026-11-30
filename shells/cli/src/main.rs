@@ -1,6 +1,7 @@
 #[path = "../../shared/conversation_input.rs"]
 mod conversation_input;
 // CLI retains its existing Chinese messages; TUI also uses the shared locale loader.
+mod chat_editor;
 #[cfg(feature = "debug-control")]
 mod debug;
 mod gui_attach;
@@ -8,11 +9,19 @@ mod gui_attach;
 #[path = "../../shared/i18n.rs"]
 mod i18n;
 mod model_services;
+mod path_env;
 mod plugins;
+mod regular;
 mod render;
 #[path = "../../shared/session_navigation.rs"]
 mod session_navigation;
 mod ssh;
+#[path = "../../shared/terminal_approval.rs"]
+mod terminal_approval;
+#[path = "../../shared/terminal_editor.rs"]
+mod terminal_editor;
+#[path = "../../shared/terminal_mentions.rs"]
+mod terminal_mentions;
 
 use achbit_kernel_client::{
     cancel_command, is_terminal_run_status, plan_cancel_command, CreateConversationSessionRequest,
@@ -51,6 +60,14 @@ fn language() -> i18n::Language {
         .or_else(|| OFFLINE_LANGUAGE.get())
         .copied()
         .unwrap_or_default()
+}
+
+fn print_help() {
+    println!(
+        "{}\n\n{}",
+        language().text("cli.help"),
+        language().text("terminal.launchHelp")
+    );
 }
 
 #[tokio::main]
@@ -92,6 +109,13 @@ async fn main() {
         return;
     }
     let values: Vec<String> = env::args().skip(1).collect();
+    if values.first().is_some_and(|s| s == "path") {
+        if let Err(e) = path_env::run(&values[1..]) {
+            eprintln!("{e}");
+            std::process::exit(EXIT_BAD_ARGS)
+        }
+        return;
+    }
     #[cfg(feature = "debug-control")]
     if values.first().map(String::as_str) == Some("debug") {
         match debug::run(&values[1..]).await {
@@ -112,7 +136,7 @@ async fn main() {
         .iter()
         .any(|value| matches!(value.as_str(), "--help" | "-h"))
     {
-        println!("{}", language().text("cli.help"));
+        print_help();
         return;
     }
     let args = match Args::parse(values) {
@@ -123,7 +147,7 @@ async fn main() {
         }
     };
     if matches!(args.command, Command::Help) {
-        println!("{}", language().text("cli.help"));
+        print_help();
         return;
     }
     if matches!(args.command, Command::GuiAttach)
@@ -254,6 +278,7 @@ struct Args {
     plugins: Vec<String>,
     files: Vec<String>,
     directories: Vec<String>,
+    minimal: bool,
     command: Command,
 }
 
@@ -269,6 +294,7 @@ impl Args {
         let mut plain = false;
         let mut profile_id = None;
         let mut recipe = None;
+        let mut minimal = false;
         let mut plugins = Vec::new();
         let mut files = Vec::new();
         let mut directories = Vec::new();
@@ -312,6 +338,7 @@ impl Args {
                     }
                     recipe = Some(value);
                 }
+                "--minimal" => minimal = true,
                 "--model" => {
                     index += 1;
                     profile_id = Some(required_arg(&values, index, "--model")?.to_owned());
@@ -519,6 +546,13 @@ impl Args {
                 }
             }
         };
+        if minimal
+            && (session_id.is_some()
+                || recipe.is_some()
+                || !matches!(command, Command::Chat | Command::Ask(_)))
+        {
+            return Err(language().text("terminal.minimalOptions").into());
+        }
         if !read_query.is_empty() && !matches!(command, Command::Read { .. }) {
             return Err(crate::language().text("cli.readOptions").into());
         }
@@ -536,6 +570,7 @@ impl Args {
             plain,
             profile_id,
             recipe,
+            minimal,
             plugins,
             files,
             directories,
@@ -758,6 +793,7 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
                 args.workspace.as_ref(),
                 args.profile_id.as_deref(),
                 args.recipe.as_ref(),
+                args.minimal,
             )
             .await?;
             let filesystem_references = resolve_cli_filesystem_references(
@@ -791,6 +827,7 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
                 &args.plugins,
                 args.profile_id.as_deref(),
                 args.recipe.as_ref(),
+                args.minimal,
             )
             .await
         }
@@ -937,6 +974,7 @@ async fn open_session(
     workspace: Option<&PathBuf>,
     profile_id: Option<&str>,
     recipe: Option<&Value>,
+    minimal: bool,
 ) -> Result<SessionProjection, String> {
     if let Some(session_id) = session_id {
         if recipe.is_some() {
@@ -960,7 +998,7 @@ async fn open_session(
             .to_string()]),
         None => None,
     };
-    client
+    let created = client
         .create_conversation_session(&CreateConversationSessionRequest {
             subagent_settings: None,
             recipe: recipe.cloned(),
@@ -970,7 +1008,15 @@ async fn open_session(
             profile_id: profile_id.map(str::to_owned),
         })
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if minimal {
+        let id = new_id("command");
+        conversation_input::start_minimal(language(), client, &created, &id)
+            .await
+            .map_err(|e| format!("{}: {e}", created.session_id))
+    } else {
+        Ok(created)
+    }
 }
 
 async fn submit_input_and_wait(
@@ -1162,12 +1208,20 @@ async fn run_chat(
     initial_plugin_uris: &[String],
     initial_profile_id: Option<&str>,
     recipe: Option<&Value>,
+    minimal: bool,
 ) -> Result<Outcome, String> {
     if !io::stdin().is_terminal() {
         return Err(crate::language().text("cli.chatTerminal").to_string());
     }
-    let mut projection =
-        open_session(client, session_id, workspace, initial_profile_id, recipe).await?;
+    let mut projection = open_session(
+        client,
+        session_id,
+        workspace,
+        initial_profile_id,
+        recipe,
+        minimal,
+    )
+    .await?;
     let mut plugin_catalog = client
         .conversation_plugin_catalog()
         .await
@@ -1178,13 +1232,25 @@ async fn run_chat(
         plugin_binding_from_catalog(plugin_catalog.clone(), initial_plugin_uris)?.selections
     };
     println!("session: {}", projection.session_id);
+    if projection.mode.as_deref() == Some("minimal") {
+        println!("{}", language().format("cli.nextMode", &["minimal".into()]))
+    }
     render_projection(&mut io::stdout().lock(), &projection).map_err(|error| error.to_string())?;
     println!("{}", crate::language().text("cli.navigationHelp"));
     println!("{}", crate::language().text("cli.chatHelp"));
     render_action_required_if_any(&mut io::stdout().lock(), &projection)
         .map_err(|error| error.to_string())?;
     render_pending_agent_decisions(client, &projection).await?;
-    let mut input_lines = chat_input_lines()?;
+    let rich = io::stdout().is_terminal();
+    let mut editor = chat_editor::ChatEditor::default();
+    editor.editor.draft.extra_plugins = std::mem::take(&mut selected_plugins);
+    let (mut screen, mut keys, mut lines) = if rich {
+        println!("{}", language().text("terminal.keys"));
+        let (s, rx) = regular::Regular::enter().map_err(|e| e.to_string())?;
+        (Some(s), Some(rx), None)
+    } else {
+        (None, None, Some(chat_input_lines()?))
+    };
     let mut refresh = tokio::time::interval(POLL_INTERVAL);
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut output = CliRenderState::after(&projection);
@@ -1195,25 +1261,64 @@ async fn run_chat(
     let mut prompt_needed = true;
     loop {
         if prompt_needed {
-            print!("achbit> ");
-            io::stdout().flush().map_err(|error| error.to_string())?;
+            if let Some(s) = screen.as_mut() {
+                s.draw(
+                    &editor.editor,
+                    &editor.rows(&plugin_catalog),
+                    &editor.notice,
+                )
+                .map_err(|e| e.to_string())?
+            } else {
+                print!("achbit> ");
+                io::stdout().flush().map_err(|error| error.to_string())?;
+            }
             prompt_needed = false;
         }
         let line = tokio::select! {
-            line = input_lines.recv() => line,
+            line = async { lines.as_mut().unwrap().recv().await }, if !rich => line,
+            event = async { keys.as_mut().unwrap().recv().await }, if rich => {
+                match event.transpose().map_err(|e| e.to_string())? {
+                    None => None,
+                    Some(event) => match editor.key(event, client, &projection, &plugin_catalog).await {
+                        chat_editor::Action::Redraw => { prompt_needed = true; continue; }
+                        chat_editor::Action::Quit => return Ok(Outcome::Done),
+                        chat_editor::Action::Submit(text) => {
+                            screen.as_mut().unwrap().finish_tail().map_err(|e| e.to_string())?;
+                            if !text.trim().is_empty() { println!("achbit> {text}"); }
+                            Some(Ok(text))
+                        }
+                    },
+                }
+            },
             _ = refresh.tick() => {
                 let updated = refresh_projection(client, &projection.session_id).await?;
-                output.render(&mut io::stdout().lock(), &updated).map_err(|error| error.to_string())?;
+                let mut live=Vec::new();let mut errors=Vec::new();
+                output.render(&mut live, &updated).map_err(|error| error.to_string())?;
                 if updated.revision != rendered_revision {
                     if updated.run.as_ref().is_some_and(|run| is_terminal_run_status(&run.status)) {
-                        output.finish_run(&mut io::stdout().lock(), &updated).map_err(|error| error.to_string())?;
-                        render_run_state(&mut io::stdout().lock(), &updated).map_err(|error| error.to_string())?;
-                        render_terminal_error(&mut io::stderr().lock(), &updated).map_err(|error| error.to_string())?;
+                        output.finish_run(&mut live, &updated).map_err(|error| error.to_string())?;
+                        render_run_state(&mut live, &updated).map_err(|error| error.to_string())?;
+                        render_terminal_error(&mut errors, &updated).map_err(|error| error.to_string())?;
                     } else {
-                        output.render_action_required(&mut io::stdout().lock(), &updated).map_err(|error| error.to_string())?;
+                        output.render_action_required(&mut live, &updated).map_err(|error| error.to_string())?;
                     }
                 }
+                if let Some(screen) = screen.as_mut() {
+                    if !live.is_empty() || !errors.is_empty() {
+                        screen.output(&live).map_err(|e| e.to_string())?;
+                        prompt_needed = true;
+                    }
+                    prompt_needed |= editor.tick().await;
+                } else {
+                    let mut out = io::stdout().lock();
+                    out.write_all(&live).and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+                }
+                if !errors.is_empty() {
+                    if let Some(screen) = screen.as_mut() { screen.finish_tail().map_err(|e| e.to_string())?; }
+                    io::stderr().write_all(&errors).map_err(|e| e.to_string())?;
+                }
                 if updated.pending_agent_decisions != rendered_agent_decisions {
+                    if let Some(s)=screen.as_mut(){s.finish_tail().map_err(|e|e.to_string())?;prompt_needed=true;}
                     output.finish_text(&mut io::stdout().lock()).map_err(|error| error.to_string())?;
                     render_pending_agent_decisions(client, &updated).await?;
                     rendered_agent_decisions = updated.pending_agent_decisions.clone();
@@ -1261,6 +1366,16 @@ async fn run_chat(
         // Only an unescaped registered command can claim this input.
         match if line.starts_with('/') { input } else { "" } {
             "/quit" | "/exit" => return Ok(Outcome::Done),
+            "/help" => println!(
+                "{}\n{}",
+                language().text("cli.chatHelp"),
+                language().text("terminal.keys")
+            ),
+            "/decision" => {
+                render_action_required_if_any(&mut io::stdout().lock(), &projection)
+                    .map_err(|e| e.to_string())?;
+                render_pending_agent_decisions(client, &projection).await?;
+            }
             "/sessions" | "/resume" => {
                 session_list = None;
                 match client.conversation_catalog().await {
@@ -1297,6 +1412,7 @@ async fn run_chat(
                     if target.is_none() { workspace } else { None },
                     None,
                     if target.is_none() { recipe } else { None },
+                    minimal && target.is_none(),
                 )
                 .await
                 {
@@ -1310,7 +1426,7 @@ async fn run_chat(
                             println!("{notice}");
                         }
                         projection = next;
-                        selected_plugins.clear();
+                        editor = chat_editor::ChatEditor::default();
                         next_message_profile_id = None;
                         output = CliRenderState::after(&projection);
                         rendered_revision = projection.revision;
@@ -1387,14 +1503,23 @@ async fn run_chat(
                     .map_err(|error| error.to_string())?;
                 println!("{}", crate::language().text("cli.chatDetached"));
             }
-            _ if input.starts_with('@') => {
+            _ if input.starts_with('@')
+                && editor.editor.draft.marks.is_empty()
+                && (!rich
+                    || input == "@"
+                    || plugin_catalog.plugins.iter().any(|p| {
+                        p.uri == input[1..].trim()
+                            || p.display_name.eq_ignore_ascii_case(input[1..].trim())
+                    })) =>
+            {
                 let query = input.trim_start_matches('@').trim();
                 if query.is_empty() {
                     plugin_catalog = client
                         .conversation_plugin_catalog()
                         .await
                         .map_err(|error| error.to_string())?;
-                    print_plugin_catalog(&plugin_catalog, &selected_plugins, "");
+                    print_plugin_catalog(&plugin_catalog, &editor.editor.draft.extra_plugins, "");
+                    editor.editor.reset_text();
                     continue;
                 }
                 let exact = plugin_catalog.plugins.iter().find(|plugin| {
@@ -1405,8 +1530,10 @@ async fn run_chat(
                         println!("{error}");
                         continue;
                     }
-                    if selected_plugins
-                        .iter()
+                    if editor
+                        .editor
+                        .draft
+                        .plugins()
                         .any(|selection| selection.uri == plugin.uri)
                     {
                         println!(
@@ -1415,11 +1542,15 @@ async fn run_chat(
                                 .format("cli.nextPlugin", &[plugin.display_name.to_string()])
                         );
                     } else {
-                        selected_plugins.push(PluginSelectionInput {
-                            selection_id: new_id("plugin-selection"),
-                            uri: plugin.uri.clone(),
-                            label: plugin.display_name.clone(),
-                        });
+                        editor
+                            .editor
+                            .draft
+                            .extra_plugins
+                            .push(PluginSelectionInput {
+                                selection_id: new_id("plugin-selection"),
+                                uri: plugin.uri.clone(),
+                                label: plugin.display_name.clone(),
+                            });
                         println!(
                             "{}",
                             crate::language()
@@ -1427,7 +1558,11 @@ async fn run_chat(
                         );
                     }
                 } else {
-                    print_plugin_catalog(&plugin_catalog, &selected_plugins, query);
+                    print_plugin_catalog(
+                        &plugin_catalog,
+                        &editor.editor.draft.extra_plugins,
+                        query,
+                    );
                 }
             }
             _ => {
@@ -1446,6 +1581,7 @@ async fn run_chat(
                     continue;
                 }
                 let consumes_plugins = conversation_input::consumes_plugin_selections(text);
+                let selected_plugins: Vec<_> = editor.editor.draft.plugins().cloned().collect();
                 let plugin_binding = if selected_plugins.is_empty() || !consumes_plugins {
                     None
                 } else {
@@ -1468,7 +1604,7 @@ async fn run_chat(
                     }
                 };
                 let target = child.as_ref().unwrap_or(&projection);
-                let command = match contextual_input_command(
+                let mut command = match contextual_input_command(
                     target,
                     line.trim_end_matches(['\r', '\n']),
                     next_message_profile_id.as_deref(),
@@ -1481,12 +1617,32 @@ async fn run_chat(
                         continue;
                     }
                 };
+                let task = matches!(
+                    command["type"].as_str(),
+                    Some("message.submit" | "context.focus")
+                );
+                if task && editor.editor.draft.files().next().is_some() {
+                    if let Err(e) = terminal_mentions::attach(
+                        client,
+                        target,
+                        &editor.editor.draft,
+                        &mut command,
+                    )
+                    .await
+                    {
+                        eprintln!("{e}");
+                        continue;
+                    }
+                }
                 if let Err(error) = submit_checked(client, &target.session_id, &command).await {
                     eprintln!("{error}");
                     continue;
                 }
-                if consumes_plugins {
-                    selected_plugins.clear();
+                if task {
+                    if rich {
+                        editor.editor.remember(editor.editor.draft.clone())
+                    }
+                    editor.editor.draft.extra_plugins.clear();
                 }
                 if command["type"] == "session.mode.set" {
                     println!(
@@ -1499,6 +1655,9 @@ async fn run_chat(
                 }
                 projection = refresh_projection(client, &projection.session_id).await?;
             }
+        }
+        if rich {
+            editor.editor.reset_text();
         }
     }
 }
@@ -1913,6 +2072,24 @@ mod tests {
         assert_eq!(args.files, ["/tmp/report.pdf", "/tmp/notes.txt"]);
         assert_eq!(args.directories, ["/tmp/project"]);
         assert_eq!(args.command, Command::Ask("检查引用".to_string()));
+    }
+
+    #[test]
+    fn minimal_startup_is_explicit_and_never_rebinds_an_existing_session() {
+        assert!(Args::parse(vec!["--minimal".into(), "ask".into(), "explain".into()]).is_ok());
+        assert!(Args::parse(vec![
+            "--minimal".into(),
+            "--session".into(),
+            "session:test".into()
+        ])
+        .is_err());
+        assert!(Args::parse(vec![
+            "--minimal".into(),
+            "read".into(),
+            "--session".into(),
+            "session:test".into()
+        ])
+        .is_err());
     }
 
     #[test]

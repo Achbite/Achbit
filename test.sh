@@ -119,6 +119,7 @@ run_cli_e2e() {
   python3 -I -S ./scripts/tests/subagent-cli.py
   python3 -I -S ./scripts/tests/subagent-capacity-cli.py
   python3 -I -S ./scripts/tests/conversation-storage.py
+  python3 -I -S ./scripts/tests/terminal-interaction.py
   python3 -I -S ./scripts/tests/large-journal-cli.py
 }
 

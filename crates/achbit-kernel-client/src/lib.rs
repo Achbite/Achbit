@@ -15,7 +15,9 @@ mod conversation;
 mod model_services;
 pub use model_services::*;
 
+mod shell_resources;
 use conversation::invalid_filesystem_references;
+pub use shell_resources::ShellResourceEntry;
 
 pub use bootstrap::{DaemonStatus, KernelBootstrap, KernelBootstrapGuard, KernelBootstrapOptions};
 pub use conversation::{

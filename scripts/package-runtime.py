@@ -160,7 +160,7 @@ def assemble(args, windows_identity=None):
     if windows:
         windows_tui_resources(root, resources)
         (stage / 'libexec').mkdir()
-        for script in ('windows-environment.ps1', 'windows-command-path.ps1'):
+        for script in ('windows-environment.ps1', 'windows-command-path.ps1', 'windows-register-path.ps1'):
             shutil.copy2(root / 'scripts/installers' / script, stage / 'libexec' / script)
         if not debug:
             # Keep the case-insensitive Windows command search away from the GUI's Achbit.exe.
