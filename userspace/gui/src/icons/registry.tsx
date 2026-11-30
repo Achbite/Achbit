@@ -56,6 +56,7 @@ export const UI_ICON_GLYPHS = {
   newFile: <><path d="M10 21H5V3h9l4 4v4M14 3v5h4M17 14v8m-4-4h8" /></>,
   newFolder: <><path d="M10 20H3V5h6l2 2h10v5M17 14v8m-4-4h8" /></>,
   minus: <><path d="M5 12h14" /></>,
+  showWindow: <><path d="M13 4h7v7M20 4l-9 9M9 6H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/></>,
   maximize: <><rect x="5" y="5" width="14" height="14" rx="1" /></>,
   chevronLeft: <><path d="m15 6-6 6 6 6" /></>,
 } as const;

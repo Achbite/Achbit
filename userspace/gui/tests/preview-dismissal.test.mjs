@@ -60,8 +60,9 @@ test('close is a sibling control; Escape is scoped to the card and composition i
     return card;
   }
   const html = renderToStaticMarkup(createElement(Probe));
-  assert.equal((html.match(/<button\b/g) ?? []).length, 2);
-  assert.match(html, /<\/button><button[^>]*data-ui-part="close"/);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 1, 'a drag-only status header is not a keyboard button');
+  assert.match(html, /<div[^>]*data-ui-part="move"[^>]*class="computer-target-preview__grip"/);
+  assert.match(html, /<button[^>]*data-ui-part="close"/);
   assert.match(html, /real preview error/, 'hidden cards retain the original error rather than dropping it');
   assert.equal(stopped, 3);
 });

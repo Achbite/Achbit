@@ -19,12 +19,12 @@ const projection={...base,run:{runId,status:'running'} as NonNullable<typeof bas
 useLocalAgentStore.setState({sessionId,projection,runtimeReady:true});
 Object.defineProperty(navigator,'platform',{configurable:true,value:'MacIntel'});
 const activations: string[]=[];
-let showB=true,versionA=1,versionB=1,reads=0;
-const frame=(n:number,color:string)=>({sequence:n,width:320,height:160,capturedAt:String(n),dataUrl:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"><rect width="320" height="160" fill="${color}"/><text x="20" y="90" fill="white" font-size="36">${n}</text></svg>`)});
+let showB=true,showPage=true,portrait=false,rejectOpen=false,versionA=1,versionB=1,reads=0;
+const frame=(n:number,color:string,width=320,height=160)=>({sequence:n,width,height,capturedAt:String(n),dataUrl:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="320" height="160" fill="${color}"/><text x="20" y="90" fill="white" font-size="36">${n}</text></svg>`)});
 const nativeFetch=window.fetch;
 window.fetch=async (input,init)=>{
   const url=String(input);if(!url.includes('/host/computer-preview'))return nativeFetch(input,init);
-  const q=JSON.parse(String(init?.body));if(url.endsWith('/activate')){activations.push(`desk:${q.windowId}:${q.generation}`);return Response.json({ok:true,data:{activated:true}});}
+  const q=JSON.parse(String(init?.body));if(url.endsWith('/activate')){activations.push(`desk:${q.windowId}:${q.generation}`);return rejectOpen ? Response.json({ok:false,error:'window_generation_changed'},{status:409}) : Response.json({ok:true,data:{activated:true}});}
   reads++;
   const windows=[...showB?[11,22]:[11]].map(id=>{const generation=id+100,n=id===11?versionA:versionB;return {state:'active',target:{windowId:id,generation,pid:7,app:'TextEdit',title:'同名手记',width:320,height:160},...(q.afterSequences?.[generation]===n?{}:{frame:frame(n,id===11?'#426452':'#805544')})};});
   return Response.json({ok:true,data:{windows}});
@@ -33,10 +33,10 @@ Object.assign(window,{__TAURI__:{core:{invoke:async (key:string,args?:{input:Rec
   if(key==='achbit_browser_host')return {hostInstanceId:'h',windowLabel:'main'};
   if(key==='achbit_browser_command'){
     if(args?.input.action==='activateControlPreview'){activations.push('browser:'+args.input.previewId);return {activated:true};}
-    return {windows:[{state:'active',target:{hostInstanceId:'h',windowLabel:'main',sessionId,previewId:'p',title:'展厅平面图',url:'https://gallery.test'},frame:frame(3,'#586773')}],sampledPreviewId:'p'};
+    return {windows:showPage?[{state:'active',target:{hostInstanceId:'h',windowLabel:'main',sessionId,previewId:'p',title:'展厅平面图',url:'https://gallery.test'},frame:portrait?frame(4,'#586773',120,240):frame(3,'#586773')}]:[],sampledPreviewId:'p'};
   }
   throw Error('Unexpected fixture command '+key);
-}}},windowFixture:{activations,reads:()=>reads,next:()=>{versionA+=2;versionB+=3;},closeB:()=>{showB=false;},
+}}},windowFixture:{activations,reads:()=>reads,next:()=>{versionA+=2;versionB+=3;},closeB:()=>{showB=false;},page:(on:boolean)=>{showPage=on;},portrait:()=>{portrait=true;},reject:(on:boolean)=>{rejectOpen=on;},
  settle:()=>useLocalAgentStore.setState({projection:{...projection,run:{...projection.run,status:'releasing'}}})}});
 function Fixture(){const [bounds,setBounds]=useState<HTMLDivElement|null>(null),[reader,setReader]=useState(false),[full,setFull]=useState(false),[settings,setSettings]=useState(false);
  const layout:ConversationReaderLayout={conversationBounds:bounds,visible:reader,expanded:full};
