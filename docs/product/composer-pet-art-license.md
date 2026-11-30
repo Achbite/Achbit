@@ -14,6 +14,8 @@
 
 两只章鱼的打字图集 `feiwan-typing.png`、`jiangyuan-typing.png` 及绯丸示例插件 `examples/plugins/composer-pet/index.mjs` 内嵌的三张图集同样适用本许可。历次公开的 `*-beard.png`、`*-beard-hands.png` 及其 `-play.png` 变体继续按本许可使用。
 
+独立 TUI 的会话头像和选择器预览从同一图集的第一张静止帧裁取，缩小并转换为带色字符格；这些改编同样署名 Achbit Team，沿用本许可。
+
 **非商业分享和改编。** 这些美术采用知识共享署名—非商业性使用 4.0 国际许可协议（CC BY-NC 4.0）。你可以按协议复制、分享和改编。分享原图或改编版本时，请署名 **Achbit Team**，附上项目和许可链接，保留随附的署名和许可信息，并标明所作修改。非商业性的含义以协议正文为准。[项目](https://github.com/Achbite/Achbit) · [中文许可说明](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) · [随包许可全文](licenses/CC-BY-NC-4.0.txt)
 
 **在官方 Achbit 中使用。** 作为一项额外许可，个人和组织均可以安装、运行官方发行的 Achbit，并在其中启用和显示随附桌宠，包括在公司内部用于有偿工作。上述使用无需另行申请美术授权。
@@ -23,6 +25,8 @@
 ## English
 
 This notice covers the base and interaction sprite sheets listed above, the two octopus typing sheets and the earlier beard and short-arm variants for all five named pets, every frame in those sheets (including individually extracted frames), and copies embedded in official Achbit distributions. The three Feiwan sheets embedded in the standalone example plugin are also covered. The software that draws and animates the artwork is licensed under MIT.
+
+The standalone TUI reply stamps and picker previews crop the first rest frame of these sheets, downsample it and render it as colored character cells. These adaptations are credited to Achbit Team under the same artwork license.
 
 **Noncommercial sharing and adaptation.** The artwork is licensed under Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0). When sharing the artwork or an adaptation, credit **Achbit Team**, link to the project and the license, retain the supplied attribution and license information, and indicate any changes. The legal code defines NonCommercial and the other license terms. [Project](https://github.com/Achbite/Achbit) · [License](https://creativecommons.org/licenses/by-nc/4.0/) · [Bundled legal code](licenses/CC-BY-NC-4.0.txt)
 
