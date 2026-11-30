@@ -6,7 +6,9 @@ Achbit provides a GUI, CLI, and TUI. All three share model settings, conversatio
 
 The application supports macOS 12 and later. Native desktop capture and interaction require macOS 15.2 or later. On macOS 12–15.1, Achbit reports the requirement before enabling desktop control; chat, file tools, and browser tools remain available.
 
-Open `Achbit-<version>-macos-arm64.pkg` to install for the current user. The app is installed at `~/Applications/Achbit.app`; `achbit`, `achbit-cli`, and `achbit-tui` are installed in `~/.local/bin`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell startup file, then open a new terminal. The current user owns the application directory, so automatic updates do not require administrator privileges.
+Open `Achbit-<version>-macos-arm64.pkg` to install for the current user. The app is installed at `~/Applications/Achbit.app`; `achbit`, `achbit-cli`, and `achbit-tui` are installed in `~/.local/bin`. If `achbit` is already on your PATH, no registration is necessary. Otherwise, run `~/.local/bin/achbit path install --shell zsh` once and open a new terminal. The current user owns the application directory, so automatic updates do not require administrator privileges.
+
+For the portable archive, use `./Achbit-CLI.command path install --shell zsh` from its extracted directory and keep the package there. See [terminal command registration](#terminal-command-registration) below for status and removal.
 
 For the portable archive, open `Achbit.app`, `Achbit-CLI.command`, or `Achbit-TUI.command`. Keep their relative locations when moving the package. User files are stored separately, as listed below.
 
@@ -31,6 +33,13 @@ The Windows TUI opens a dedicated console and uses the GUI's terminal font and c
 ## Linux
 
 For automatic updates, download the `.AppImage` for your architecture, place it in a directory writable by your user, make it executable, and run it. Add `--cli` or `--tui` for terminal entrypoints. The tar.gz archive provides `Achbit`, `achbit-cli`, and `achbit-tui` and is updated by manual replacement. The desktop environment still needs GTK, WebKitGTK, and ALSA (`libasound2`, for completion sounds). AppImage contains the application update unit, not a complete set of system desktop libraries. See [Execution environments](product/execution-environments.md) for workspace shell requirements.
+
+## Terminal command registration
+
+- **macOS and Linux:** Registration is opt-in and applies to the selected shell. On Linux, start with `./achbit-cli path install --shell bash` from the archive or `./Achbit.AppImage --cli path install --shell bash` (substitute the actual AppImage filename). `achbit path status --shell bash` distinguishes the entry saved in that shell's profile from the PATH inherited by this process. `achbit path remove --shell bash` removes only Achbit's marked entry; open a new terminal after install or remove. Use `zsh` or `fish` for those shells instead. Wrappers in `~/.local/share/achbit/commands` may serve multiple shells and are retained on removal. Unrelated launchers and symlinked profiles are not overwritten.
+- **Windows:** Setup normally registers the commands already. With a portable package, run `.\achbit-cli.bat path install` in its extracted directory. `achbit path status` distinguishes the saved user PATH from the current process PATH. `achbit path remove` undoes an entry owned by that installation, not an unrelated manual registration. Reopen the terminal to pick up changes.
+
+Once the commands are available, try `achbit --minimal -C .` (chat), `achbit-tui --minimal -C .` (full-screen), or `achbit --minimal ask "Explain this project" -C .` (one answer). No system-wide PATH or global runtime variables are required.
 
 ## User directories
 

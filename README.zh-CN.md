@@ -71,13 +71,23 @@ Achbit 是一个本地优先的编程 Agent，提供桌面 GUI、TUI 和 CLI。�
 
 ## 终端
 
-通过 macOS PKG 或 Windows Setup 安装后，可以运行：
+通过 macOS PKG 安装后，如果终端找不到 `achbit`，可运行 `~/.local/bin/achbit path install --shell zsh`，再新开终端。Windows Setup 已注册用户 PATH。用 `achbit path status` 区分注册配置与当前终端的生效状态；`achbit path remove` 撤销该注册。
 
 ```sh
 achbit-cli connections
 achbit-cli --model <profile-id> chat -C /path/to/project
 achbit-tui -C /path/to/project
 ```
+
+在项目目录中，按需要任选一种极简入口：
+
+```sh
+achbit --minimal -C .                       # 普通终端对话
+achbit-tui --minimal -C .                   # 全屏对话
+achbit --minimal ask "解释这个项目" -C .    # 一次性提问
+```
+
+`--minimal` 在新会话的首个任务前应用 `/simloop`，不改全局设置或权限。已有会话可用 `/simloop` 切入，或用 `/fullloop` 恢复该会话创建时的配置。
 
 从 `connections` 复制保存的模型配置 ID。TUI 中使用 `/model` 选择模型，使用 `/sessions` 继续已有会话。GUI、TUI 和 CLI 共享连接与 Session 状态。解压版启动器见[分发说明](docs/distribution.md)。
 

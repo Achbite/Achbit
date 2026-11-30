@@ -71,13 +71,23 @@ See [Computer Use](plugins/computer-use/README.md) and [Chrome integration](plug
 
 ## Terminal
 
-After installing the macOS PKG or Windows Setup, run:
+After installing the macOS PKG, if your terminal cannot find `achbit`, run `~/.local/bin/achbit path install --shell zsh` and open a new terminal. Windows Setup already registers the user PATH. `achbit path status` distinguishes saved registration from the current terminal's PATH; `achbit path remove` undoes that registration.
 
 ```sh
 achbit-cli connections
 achbit-cli --model <profile-id> chat -C /path/to/project
 achbit-tui -C /path/to/project
 ```
+
+To start in minimal mode from your project directory, choose one:
+
+```sh
+achbit --minimal -C .                             # chat in the current terminal
+achbit-tui --minimal -C .                         # full-screen chat
+achbit --minimal ask "Explain this project" -C .  # one-shot question
+```
+
+`--minimal` applies `/simloop` before the new session's first task. It changes neither global settings nor permissions. In an existing session, use `/simloop` to switch or `/fullloop` to restore the session's creation recipe.
 
 Copy the saved profile ID from `connections`. In TUI, use `/model` to choose a model and `/sessions` to continue a conversation. GUI, TUI, and CLI share connections and Session state. Portable launchers are listed in the [distribution guide](docs/distribution.md).
 
