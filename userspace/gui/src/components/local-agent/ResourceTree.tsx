@@ -3,6 +3,7 @@ import { ResourceTreeRows } from './ResourceTreeRows';
 import { ResourceTreeMenu, type AttachTreeResource } from './ResourceTreeMenu';
 import { asyncDataLoaderFeature, hotkeysCoreFeature, createTree, type TreeConfig, type ItemInstance } from '@headless-tree/core';
 import { useConversationHost } from './ConversationHost';
+import { openReferencedFile } from './fileOpening';
 import { resourceKey, type ResourceEntry, type ResourceReference } from '../../services/conversationResources';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSettingsStore } from '../../state/settingsStore';
@@ -53,7 +54,7 @@ export function ResourceTree(props: ResourceTreeProps) {
 
 function ResourceTreeContents({ sessionId, language, openTarget, visible, activeTarget, onAttach }: ResourceTreeProps) {
   const interaction = useInteractionFocus();
-  const { resources } = useConversationHost();
+  const host = useConversationHost(), { resources } = host;
   const chinese = language === 'zh-CN';
   const [filter, setFilter] = useState('');
   const [menu, setMenu] = useState<{ entry: ResourceEntry; x: number; y: number } | null>(null);
@@ -89,8 +90,16 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
     state.projection?.workspaceBindings, state.projection?.shellAuthorizations,
   ]));
   useEffect(() => { const controller = new AbortController(); lifetime.current = controller; return () => controller.abort(); }, []);
-  const open = (entry?: ResourceEntry) => {
-    if (entry?.kind === 'file') openTarget({ kind: 'resource', resource: entry.resource, name: entry.name });
+  const openSequence = useRef(0);
+  const open = (entry?: ResourceEntry, previewOnly = false) => {
+    const id = ++openSequence.current;
+    if (entry?.kind !== 'file') return;
+    setActionError('');
+    const target = { kind: 'resource' as const, resource: entry.resource, name: entry.name };
+    if (previewOnly) return openTarget(target);
+    const current = () => id === openSequence.current && !lifetime.current?.signal.aborted;
+    void openReferencedFile(host, sessionId, target, openTarget, current)
+      .catch(reason => { if (current()) setActionError(String(reason)); });
   };
   const activeTree = useRef<ReturnType<typeof createTree<Node>> | null>(null);
   const { tree, replace } = useResourceTree({
@@ -284,7 +293,7 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
   return <aside ref={treeAnchor} className="resource-tree" hidden={!visible} aria-label={chinese ? '文件树' : 'File tree'}>
     {actionError && <p className="local-agent__resource-error" role="alert">{actionError}</p>}
     {visible && menu && <ResourceTreeMenu {...menu} sessionId={sessionId} language={language}
-      onOpen={() => open(menu.entry)} onAttach={onAttach} onClose={closeMenu} onError={setActionError} />}
+      onOpen={() => open(menu.entry, true)} onAttach={onAttach} onClose={closeMenu} onError={setActionError} />}
     <UiRegion slot="reader.tree" data={{ kind: 'resourceTree', visible, filter, showRuntime, watchError,
       selectedId: selected ?? null, get items() { return displayed.map(item => {
         const data = item.getItemData();

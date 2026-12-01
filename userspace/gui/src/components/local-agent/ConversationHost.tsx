@@ -23,6 +23,13 @@ export interface ConversationHost {
   locatePath?(path: string): Promise<void>;
 }
 
+export function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob), link = document.createElement('a');
+  link.href = url; link.download = filename;
+  document.body.append(link);
+  try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
+}
+
 const desktopInvoke = typeof window === 'undefined' ? undefined : window.__TAURI__?.core?.invoke;
 const defaultHost: ConversationHost = {
   resources,
@@ -31,11 +38,7 @@ const defaultHost: ConversationHost = {
     if (desktopInvoke) return desktopInvoke<void>('achbit_save_image', {
       filename, data: Array.from(new Uint8Array(await blob.arrayBuffer())),
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url; link.download = filename;
-    document.body.append(link);
-    try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
+    downloadBlob(blob, filename);
   },
   openExternalLink: openExternalUrl,
   selectedFilePath: async (path) => {
@@ -69,10 +72,8 @@ const defaultHost: ConversationHost = {
     if (!invoke) throw new Error('Open in VS Code requires the desktop Host.');
     await invoke('achbit_open_file', { path, line: position?.line, column: position?.column });
   },
-  locatePath: isRemoteHost() ? undefined : async (path) => {
-    const invoke = window.__TAURI__?.core?.invoke;
-    if (!invoke) throw new Error('Manual file location requires the desktop Host.');
-    await invoke('achbit_locate_path', { path });
+  locatePath: !desktopInvoke || isRemoteHost() ? undefined : async (path) => {
+    await desktopInvoke('achbit_locate_path', { path });
   },
   readChange: readFileChange,
   readConversation,

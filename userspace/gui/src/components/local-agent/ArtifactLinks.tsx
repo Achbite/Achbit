@@ -7,7 +7,8 @@ import { useUiLanguage } from '../../useUiLanguage';
 import React from 'react';
 import type { ArtifactProjection } from '@achbit/protocol';
 import { workspaceResourceLink } from './documentResources';
-import { requestReader, artifactReaderTarget, isArchivedHtml } from './readerState';
+import { requestReader, isArchivedHtml } from './readerState';
+import { openFixedArtifact } from './fileOpening';
 import { useConversationHost } from './ConversationHost';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { ImageReview } from './ImageReview';
@@ -22,6 +23,9 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
   const host = useConversationHost();
   const language = useUiLanguage();
   const [error, setError] = React.useState<string | null>(null);
+  const sequence = React.useRef(0);
+  const owner = artifacts[0]?.sessionId;
+  React.useLayoutEffect(() => () => { sequence.current++; }, [owner]);
   return <div className="document-artifacts document-artifacts--compact">
     {artifacts.map((artifact) => {
       const fixed = artifact.contentMode === 'fixed';
@@ -39,8 +43,13 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
       const content = <><span className="document-artifacts__thumbnail"><AchbitShellIcon name={isArchivedHtml(artifact) || artifact.contentType === 'text/html' ? 'browser' : 'artifact'} /></span><strong>{label}</strong></>;
       return fixed || resource || external ? <Button {...trigger} size="compact" className="achbit-gui-output-item document-artifacts__item" key={artifact.artifactId}
         aria-label={label} title={title}
-        onClick={() => { setError(null); if (fixed) { requestReader(artifact.sessionId, artifactReaderTarget(artifact, 'delivery')); return; } void (resource ? onOpen(resource.workspaceId, resource.logicalPath) : host.openExternalLink(external!))
-          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }}>{content}</Button>
+        onClick={() => {
+          const id = ++sequence.current, current = () => sequence.current === id;
+          setError(null);
+          const open = fixed ? openFixedArtifact(host, artifact.sessionId, artifact, 'delivery', target => requestReader(artifact.sessionId, target), current)
+            : resource ? onOpen(resource.workspaceId, resource.logicalPath) : host.openExternalLink(external!);
+          void open.catch(reason => { if (current()) setError(reason instanceof Error ? reason.message : String(reason)); });
+        }}>{content}</Button>
         : <div className="achbit-gui-output-item document-artifacts__item" title={resourceLocation} key={artifact.artifactId}>{content}</div>;
     })}
     {error && <p role="alert" className="local-agent__resource-error">{error}</p>}

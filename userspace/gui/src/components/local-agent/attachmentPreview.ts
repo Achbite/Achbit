@@ -1,6 +1,6 @@
 import type { FilesystemReference } from '@achbit/protocol';
 import type { ConversationHost } from './ConversationHost';
-import { documentFormat, imageMediaType, readDocumentText } from './documentResources';
+import { documentFormat, imageMediaType, isUnpreviewableBinary, readDocumentText } from './documentResources';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
 
 /** A picker selection has no Session authority. A retained reference never becomes a picker path. */
@@ -17,8 +17,7 @@ export function thumbnailFormat(path: string, mediaType = ''): ThumbnailFormat {
   const format = documentFormat(path, mediaType);
   if (format === 'pdf' || format === 'html') return format;
   if (format === 'markdown' || mediaType.startsWith('text/')) return 'text';
-  if (/\.(?:zip|7z|gz|tar|rar|exe|dll|dylib|wasm|woff2?|ttf|mp[34]|mov|docx?|xlsx?|pptx?)$/iu.test(path)
-    || /^(?:audio|video|font)\//u.test(mediaType)) return 'binary';
+  if (isUnpreviewableBinary(path, mediaType)) return 'binary';
   return 'text'; // Let the bounded, strict decoder decide for unknown and extensionless files.
 }
 

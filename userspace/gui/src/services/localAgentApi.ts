@@ -421,6 +421,11 @@ export class ConversationRequestError extends Error {
   }
 }
 
+export function isBinaryResourceReadError(error: unknown): boolean {
+  return error instanceof ConversationRequestError && error.code === 'conversation_resource_read_failed'
+    && /^conversation_resource_read_failed:unsupported_file_content: (binary_content|binary_extension)$/u.test(error.message);
+}
+
 export function isBinaryFileChange(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error
     && error.code === 'file_change_binary_content';
