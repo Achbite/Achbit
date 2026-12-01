@@ -1743,6 +1743,15 @@
   -webkit-text-fill-color: var(--ac-foreground);
 }
 
+/* The live editor sizes itself without an intermediate three-row layout on every key.
+   Content sizing ignores rows, so retain the ordinary three-line starting surface. */
+@supports (field-sizing: content) {
+  .local-agent__composer > textarea { field-sizing: content; }
+  .local-agent__composer--message:not(.local-agent__composer--collapsed) > textarea {
+    min-height: max(72px, calc(3lh + 21px));
+  }
+}
+
 .local-agent__composer textarea::placeholder {
   color: var(--ac-faint);
   -webkit-text-fill-color: var(--ac-faint);

@@ -9,12 +9,30 @@ export function isComposerInputTarget(target: EventTarget | null, textarea: HTML
 }
 
 export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
-  // The composer can commit into a detached UiRegion. A zero scrollHeight there is
-  // not the natural size: keep the native rows until the real surface is measurable.
-  if (textarea.style.height !== 'auto') textarea.style.height = 'auto';
-  if (!textarea.isConnected || textarea.clientWidth === 0) return;
-  const height = textarea.scrollHeight;
-  if (height > textarea.clientHeight) textarea.style.height = `${height}px`;
+  const parent = textarea.parentElement;
+  if (!parent || !textarea.isConnected) return;
+  const style = getComputedStyle(textarea);
+  if (style.getPropertyValue('field-sizing') === 'content' || !textarea.clientWidth) return;
+  // Measuring the live editor at `height:auto` briefly gives those rows back to
+  // the transcript. The browser clamps its scrollTop before follow can catch up.
+  // Measure the same wrapping/row styles out of flow; never resize a focused
+  // textarea merely to discover that its final size has not changed.
+  const probe = textarea.ownerDocument.createElement('textarea');
+  probe.inert = true;
+  probe.rows = textarea.rows;
+  probe.wrap = textarea.wrap;
+  probe.dir = textarea.dir;
+  probe.placeholder = textarea.placeholder;
+  probe.value = textarea.value;
+  probe.style.cssText = 'position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;height:auto;overflow:hidden';
+  probe.style.width = style.width;
+  parent.appendChild(probe);
+  try {
+    const content = probe.scrollHeight;
+    const cap = Number.parseFloat(style.maxHeight);
+    const height = content > probe.clientHeight ? `${Math.min(content, Number.isFinite(cap) ? cap : Infinity)}px` : '';
+    if (textarea.style.height !== height) textarea.style.height = height;
+  } finally { probe.remove(); }
 }
 /** Allow ordinary text to fade behind the editor; decisions and queued actions still reserve space. */
 export function observeConversationComposerBoundary(shell: HTMLElement, viewport: HTMLElement | null, showingShellWait = false, childInline = false): () => void {
