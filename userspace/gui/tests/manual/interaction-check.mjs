@@ -129,12 +129,37 @@ try {
     return result.result.value;
   };
   const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record };
+  async function checkReasoningSliderReopen() {
+    // TCR: .task-artifacts/T-058-Reasoning_Slider_Motion-20261201/TCR.md
+    const trigger = '.achbit-session-model__selector';
+    for (const effort of ['high', 'max']) {
+      await navigate('model-panel', { control: 'slider' });
+      await click(trigger);
+      if (effort === 'max') {
+        await evaluate("document.querySelector('.achbit-reasoning-slider input').focus()");
+        await key('End');
+      }
+      await until(`window.__modelPanel.snapshot().effort === '${effort}'`);
+      const layer = effort === 'max' ? '[data-energized]' : '[data-flowing]';
+      const rates = `document.querySelector('.achbit-reasoning-slider${layer}')?.getAnimations({subtree:true}).map(animation => animation.playbackRate)`;
+      await click('.achbit-session-model__subagents');
+      await until(`${rates}?.some(rate => rate > 0 && rate < 1)`);
+      await click(trigger);
+      await click(trigger);
+      const reopenedRates = await evaluate(rates);
+      const writes = await evaluate("window.__modelPanel.snapshot().writes.filter(write => write.type === 'session.subagent-settings.set').length");
+      await record('reasoning-slider-reopen-' + effort, { reopenedRates, writes },
+        reopenedRates?.length > 0 && reopenedRates.every(rate => rate === 1) && writes === 1);
+    }
+  }
   async function completionChecks() {
     await checkFlatCompletion({ ...controls, navigateEntry });
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
   }
-  if (process.argv.includes('--settings-hover')) {
+  if (process.argv.includes('--reasoning-slider')) {
+    await checkReasoningSliderReopen();
+  } else if (process.argv.includes('--settings-hover')) {
     await checkSettingsFill(controls);
   } else if (process.argv.includes('--composer-accessories')) {
     await checkComposerAccessories({ ...controls, type }, process.argv.includes('--baseline'));
@@ -204,6 +229,7 @@ try {
   })()`);
   assert.ok(emptyGroups.focusReachedChats && emptyGroups.projectSpace > 0 && emptyGroups.chatSpace > 0,
     'empty groups retain space and keyboard access: ' + JSON.stringify(emptyGroups));
+  await checkReasoningSliderReopen();
   await navigate('composer');
   await evaluate(`(()=>{const select=document.querySelector('select[aria-label="检查模式"]');select.value='message';select.dispatchEvent(new Event('change',{bubbles:true}))})()`); await frame();
   await evaluate(`(()=>{const input=document.querySelector('[data-ui-action="composer.controls.input"]');input.focus();const data=new DataTransfer();data.setData('text/plain',Array.from({length:80},(_,n)=>'line '+n+' alpha beta gamma delta').join('\\n'));input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))})()`); await frame();

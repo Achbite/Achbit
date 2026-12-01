@@ -30,6 +30,7 @@ let defaultProfileId = profiles[0]!.id;
 const defaults: AgentSettings = { enabled: false, profileId: '', reasoningEffort: '', maxConcurrent: 3, maxCallsPerRun: 11,
   maxMembersPerSession: 2, allowMemberAnalysis: true, allowFullConfiguration: true, presets: '[]' };
 let settings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...Object.fromEntries(Object.entries(defaults).map(([key, value]) => [`agent.subagents.${key}`, value])) };
+if (new URLSearchParams(location.search).get('control') === 'slider') settings['gui.reasoningEffortControl'] = 'slider';
 const usage = { providerCallCount: 0, reportedCallCount: 0, inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0,
   cacheMissInputTokens: 0, cacheAvailable: false, cacheComplete: false, cacheHitRatio: null };
 let projection: SessionProjection = { schemaVersion: SESSION_PROJECTION_VERSION, sessionId: 'session:panel', revision: 1,
