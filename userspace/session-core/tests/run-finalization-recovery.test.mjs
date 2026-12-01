@@ -238,3 +238,138 @@ test('cancel retries failed finalization without restoring a tool executor or ch
   assert.equal(events.filter(event => event.type === 'run.runtime.release_failed').length, 1);
   assert.equal((await actor.snapshot()).run.status, 'failed');
 });
+
+for (const status of ['running', 'releasing', 'releaseFailed']) {
+  test(`cold stop admits cancellation before ordinary recovery of a ${status} run`, async t => {
+    const journal = new InMemoryCommandJournal(), sessionId = 'session:cold-stop', runId = 'run:cold-stop';
+    const preparation = fakeRunPreparation();
+    const expected = { outcome: 'failed', error: { code: 'original_failure', message: 'Keep this error' } };
+    if (status === 'running') {
+      await createSession(journal, sessionId);
+      await appendStartedRun(journal, sessionId, runId);
+    } else {
+      const { runtime } = await finishingRun(journal, sessionId, runId);
+      if (status === 'releaseFailed') await recordReleaseFailure(journal, sessionId, runId, runtime);
+    }
+    const cmd = { schemaVersion: 'achbit.command.v3', type: 'run.cancel', commandId: 'command:cold-stop', sessionId, runId };
+    let providerCalls = 0;
+    const service = new SessionService(journal, { async create() { return { composition: {
+      provider: { async *stream() { providerCalls++; throw new Error('unexpected_provider_call'); } },
+      kernel: emptyKernel(), runPreparation: preparation.port, async dispose() {},
+    } }; } });
+    t.after(() => service.dispose());
+    const reply = await service.submit(cmd);
+    assert.equal(reply.status, 'accepted', JSON.stringify(reply));
+    assert.equal(preparation.prepared.length, 0, 'stopping does not restore the executor');
+    assert.equal(preparation.released.length, 1);
+    assert.equal(providerCalls, 0);
+    assert.deepEqual((await readEvents(journal, sessionId)).findLast(event => event.type === 'run.settled')?.payload,
+      status === 'running' ? { outcome: 'cancelled' } : expected);
+    assert.equal((await service.submit(cmd)).status, 'replayed');
+    assert.equal(preparation.released.length, 1);
+  });
+}
+
+test('cold stop validates the target, serializes concurrent commands and protects in-flight cleanup', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:cold-stop-order', runId = 'run:current';
+  await createSession(journal, sessionId);
+  await appendStartedRun(journal, sessionId, runId);
+  const preparation = fakeRunPreparation();
+  let entered, release;
+  const cleaning = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
+  const service = new SessionService(journal, { async create() { return { composition: {
+    provider: noProvider, kernel: emptyKernel(), async dispose() {},
+    runPreparation: { ...preparation.port, async release(input) {
+      entered(); await gate; return preparation.port.release(input);
+    } },
+  } }; } });
+  t.after(async () => { release(); await service.dispose(); });
+  const stop = { schemaVersion: 'achbit.command.v3', type: 'run.cancel', commandId: 'command:stop', sessionId, runId };
+  const wrong = { ...stop, runId: 'run:other', commandId: 'command:wrong' };
+  assert.equal((await service.submit(wrong)).error.code, 'run_not_current');
+  assert.equal((await service.submit({ ...stop, commandId: wrong.commandId })).error.code, 'command_id_conflict');
+  assert.equal((await service.snapshot(sessionId)).run.status, 'running');
+  assert.equal(preparation.prepared.length, 0);
+  assert.equal(preparation.released.length, 0);
+  const stopping = service.submit(stop);
+  await cleaning;
+  const repeated = service.submit(stop);
+  const mode = { schemaVersion: 'achbit.command.v3', type: 'session.mode.set', sessionId, commandId: 'command:mode', mode: 'minimal' };
+  const queued = service.submit(mode);
+  await assert.rejects(service.deleteSession(sessionId), { message: `session_delete_active_run:${sessionId}` });
+  assert.equal(await journal.readCommand(sessionId, mode.commandId), null);
+  release();
+  const [first, replay, after] = await Promise.all([stopping, repeated, queued]);
+  assert.deepEqual([first.status, replay.status, after.status], ['accepted', 'replayed', 'accepted']);
+  assert.equal(preparation.prepared.length, 0);
+  assert.equal(preparation.released.length, 1);
+});
+
+for (const retry of [false, true]) {
+  test(retry ? 'cold family stop can retry failed child cleanup and collect the result'
+    : 'cold family stop drains its failed child lease before shutdown', async t => {
+    const journal = new InMemoryCommandJournal(), parent = 'session:family-stop', child = 'session:family-stop-child';
+    const parentRun = 'run:parent', childRun = 'run:child';
+    const capabilities = { messaging: false, continuation: false, delegation: false };
+    const { settlement } = await finishingRun(journal, parent, parentRun, async () => {
+      await journal.createSession({ sessionId: child, displayTitle: 'Child', workspaceBindings: [], agentContext: {
+        ownerSessionId: parent, parentSessionId: parent, parentRunId: parentRun, parentCallId: 'call:spawn', capabilities,
+      } });
+      await journal.append({ type: 'agent.task.created', sessionId: parent, runId: parentRun, callId: 'call:spawn',
+        payload: { taskId: 'task:child', agentSessionId: child, capabilities, createsAgent: true, displayName: 'Child', text: 'Task', delivery: 'async' } });
+      await appendStartedRun(journal, child, childRun);
+      await journal.append({ type: 'agent.task.started', sessionId: parent, runId: parentRun,
+        payload: { taskId: 'task:child', childRunId: childRun } });
+    });
+    const preparation = fakeRunPreparation(), attempts = [];
+    const service = new SessionService(journal, { async create() { return { composition: {
+      provider: noProvider, kernel: emptyKernel(), async dispose() {},
+      runPreparation: { ...preparation.port, async release(input) {
+        attempts.push(input.sessionId);
+        if (input.sessionId === child && attempts.filter(id => id === child).length === 1) throw new Error('fixture_child_busy');
+        return preparation.port.release(input);
+      } },
+    } }; } }, {});
+    t.after(() => service.dispose());
+    const stop = { schemaVersion: 'achbit.command.v3', type: 'run.cancel', commandId: 'command:stop', sessionId: parent, runId: parentRun };
+    assert.equal((await service.submit(stop)).status, 'accepted');
+    const beforeRetry = await Promise.all([child, parent].map(id => readEvents(journal, id)));
+    for (const history of beforeRetry) {
+      assert.equal(history.filter(event => event.type === 'run.runtime.release_failed').length, 1);
+      assert.equal(history.some(event => event.type === 'run.settled'), false);
+    }
+    assert.match(JSON.stringify(beforeRetry[0].at(-1).payload.error), /fixture_child_busy/);
+    assert.equal((await service.submit(stop)).status, 'replayed');
+    assert.equal(attempts.length, 2, 'replaying the admission must not retry either release');
+    assert.deepEqual(await service.activity(), { active: false, keepAwake: false });
+    if (!retry) {
+      await service.dispose();
+      assert.deepEqual(await service.activity(), { active: false, keepAwake: false });
+      return;
+    }
+    assert.equal((await service.submit({ ...stop, commandId: 'command:retry' })).status, 'accepted');
+    const [childHistory, parentHistory] = await Promise.all([child, parent].map(id => readEvents(journal, id)));
+    assert.deepEqual(childHistory.at(-1).payload, { outcome: 'cancelled' });
+    assert.deepEqual(parentHistory.at(-1).payload, settlement);
+    assert.equal(parentHistory.filter(event => event.type === 'agent.task.completed').length, 1);
+    assert.equal(preparation.prepared.length, 0);
+    assert.deepEqual(attempts.toSorted(), [child, child, parent, parent].toSorted());
+  });
+}
+
+test('cold stop preserves both command and Actor disposal errors', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:two-failures', runId = 'run:two-failures';
+  await createSession(journal, sessionId);
+  await appendStartedRun(journal, sessionId, runId);
+  const commandError = new Error('stop_journal_read_failed'), disposeError = new Error('composition_dispose_failed');
+  journal.readCommand = async () => { throw commandError; };
+  const service = new SessionService(journal, { async create() { return { composition: {
+    provider: noProvider, kernel: emptyKernel(), runPreparation: fakeRunPreparation().port,
+    async dispose() { throw disposeError; },
+  } }; } });
+  t.after(() => service.dispose());
+  const cmd = { schemaVersion: 'achbit.command.v3', type: 'run.cancel', commandId: 'command:stop', sessionId, runId };
+  const contains = (error, expected) => error === expected
+    || error instanceof AggregateError && error.errors.some(part => contains(part, expected));
+  await assert.rejects(service.submit(cmd), error => contains(error, commandError) && contains(error, disposeError));
+});
