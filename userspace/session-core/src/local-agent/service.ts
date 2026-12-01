@@ -230,7 +230,7 @@ export class SessionService implements ConversationPort {
           }
           // An explicit retry can keep its command pending until cleanup finishes. Refuse it
           // now rather than waiting for that retry and then deleting underneath its caller.
-          if (projection.run?.status === 'releaseFailed' && this.#submissions.has(id)) await this.assertDeletableRun(projection);
+          if (this.#submissions.has(id)) await this.assertDeletableRun(projection);
           const children = new Set((projection.agentChildren ?? []).map(child => child.agentSessionId));
           for (const childId of children) await visit(childId, id);
           deletionOrder.push(id);
@@ -242,7 +242,7 @@ export class SessionService implements ConversationPort {
         }
       }
       // Check physical owners for the entire tree before disposing even its first child.
-      // A releaseFailed journal alone is neither a live resource nor proof of release.
+      // An unfinished journal can outlive its Host; physical ownership is checked even for cold archives.
       await this.journal.assertSessionsDeletable(deletionOrder);
       for (const id of deletionOrder) {
         const actorPromise = this.#actors.get(id);
@@ -277,15 +277,12 @@ export class SessionService implements ConversationPort {
   }
 
   private async assertDeletableRun({ sessionId, run }: SessionProjection): Promise<void> {
-    if (!run) return;
-    if (run.status === 'releaseFailed') {
-      // Recovery keeps the old failure in the journal throughout the physical retry.
-      // Inspect only an existing Actor: opening one here would itself retry cleanup.
-      if (!this.#openingActors.has(sessionId)) {
-        const actor = await this.#actors.get(sessionId);
-        if (!actor || !await actor.hasActiveWork()) return;
-      }
-    } else if (!['running', 'waiting', 'releasing'].includes(run.status)) return;
+    if (!run || !['running', 'waiting', 'releasing', 'releaseFailed'].includes(run.status)) return;
+    // Opening an Actor would recover the archived run. Inspect only work already owned by this service.
+    if (!this.#openingActors.has(sessionId)) {
+      const actor = await this.#actors.get(sessionId);
+      if (!actor || !await actor.hasActiveWork()) return;
+    }
     throw new Error(`session_delete_active_run:${sessionId}`);
   }
 

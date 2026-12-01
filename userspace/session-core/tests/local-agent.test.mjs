@@ -3444,6 +3444,8 @@ test('Session service owns Host activity through background completion', async (
   assert.deepEqual(await service.activity(), { active: false, keepAwake: false });
   await service.submit(messageCommand(sessionId, 'command:host-background', 'Complete this work.'));
   assert.deepEqual(await service.activity(), { active: true, keepAwake: true });
+  await assert.rejects(service.deleteSession(sessionId), { message: `session_delete_active_run:${sessionId}` });
+  assert.equal(preparation.released.length, 0, 'deletion leaves the live Provider and its runtime intact');
   finish();
   await waitUntil(async () => !(await service.activity()).active, 'background completion releases Host without a shell snapshot');
   assert.deepEqual(await service.activity(), { active: false, keepAwake: false });
