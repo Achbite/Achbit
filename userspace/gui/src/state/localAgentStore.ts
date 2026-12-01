@@ -1123,7 +1123,7 @@ const store = create<LocalAgentState>((set, get) => ({
 
   cancelRun: async (sessionId, runId) => {
     const run = (await freshRun(sessionId))?.run;
-    if (!run || run.runId !== runId || !isLiveRun(run)) {
+    if (!run || run.runId !== runId || (!isLiveRun(run) && run.status !== 'releaseFailed')) {
       if (get().sessionId === sessionId) set({ error: t(normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']), 'tui.childDecisionChanged'), errorSource: 'command' });
       throw new Error('run_not_current');
     }
