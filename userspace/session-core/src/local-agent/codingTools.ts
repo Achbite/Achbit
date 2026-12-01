@@ -63,7 +63,7 @@ export function codingToolGuidance(canonical: string, name: string): { snippet: 
     case 'fs.edit': return {
       snippet: 'Make precise file edits with exact text replacement, including multiple disjoint edits in one call',
       guidelines: [`Use ${name} for targeted changes. Batch changes to one file in a single call.`,
-        'Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.'],
+        'Each edits[].oldText must exactly and uniquely match the original file. Include enough nearby text to distinguish repeated matches. Skip unchanged replacements. Keep edits non-overlapping; merge nearby changes without including large unchanged regions.'],
       additionalGuidelines: ['Read the relevant content before editing.'],
     };
     case 'fs.write': return {
