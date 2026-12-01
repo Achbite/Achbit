@@ -170,10 +170,17 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .local-agent--empty .conversation-change-dock:empty { display: none; }
 /* Center the list on the pane, not on a trigger whose neighbors change as the user scrolls. */
 .conversation-change-dock .conversation-changes--compact { position: static; min-width: 0; margin: 0; }
-.conversation-change-dock .conversation-changes-heading { position: relative; box-sizing: border-box; min-height: 28px; width: fit-content; max-width: 100%; padding: 3px 11px; gap: 7px; border: 1px solid var(--ac-border); border-radius: 999px; background: var(--ac-surface-raised); color: var(--ac-foreground); box-shadow: 0 1px 3px color-mix(in srgb, var(--ac-foreground) 8%, transparent); }
-.conversation-change-dock .conversation-changes-heading:is(:hover,:focus-visible,[aria-expanded='true']) { background: var(--ac-surface-hover); }
+.conversation-change-dock button.conversation-changes-heading {
+  --change-capsule-surface: rgb(from var(--ac-surface) r g b / 1);
+  position: relative; box-sizing: border-box; min-height: 28px; width: fit-content; max-width: 100%; padding: 3px 11px; gap: 7px;
+  border: 0; border-radius: 999px; background: var(--change-capsule-surface); color: var(--ac-foreground);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ac-foreground) 8%, transparent);
+}
+.conversation-change-dock button.conversation-changes-heading:is(:hover,:focus-visible,[aria-expanded='true']) {
+  background: linear-gradient(var(--ac-surface-hover), var(--ac-surface-hover)) var(--change-capsule-surface);
+}
 .conversation-change-dock .conversation-changes-heading:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: 2px; }
-@media (forced-colors: active) { .conversation-change-dock .conversation-changes-heading { border-color: ButtonText; } }
+@media (forced-colors: active) { .conversation-change-dock button.conversation-changes-heading { border: 1px solid ButtonText; } }
 .conversation-change-dock .conversation-changes-heading strong { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 400; white-space: nowrap; }
 .conversation-change-dock .conversation-changes-heading > svg { display: none; }
 .conversation-change-dock .conversation-changes-heading > .conversation-disclosure-chevron { display: block; width: 11px; height: 11px; }
