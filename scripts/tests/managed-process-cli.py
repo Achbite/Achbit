@@ -219,7 +219,6 @@ def check(mode):
                 require('managed-process-cli-complete' in stdout and len(state.requests) == 8, stdout)
             require(sum(message.get('content') == 'process-progress' for message in done['messages']) == 1,
                     'Valid generated text must persist while owned processes prevent settlement')
-            daemon.shutdown()
             with closing(fixture.sqlite_read_only(daemon.config_root / 'data/agent-runtime/session.sqlite3')) as database:
                 events = [(kind, json.loads(payload)) for kind, payload in database.execute(
                     'SELECT event_type,payload_json FROM session_events WHERE session_id=? ORDER BY sequence', (session,))]
@@ -242,6 +241,13 @@ def check(mode):
                 require(any(kind == 'message.committed' and payload.get('messageId') == final_message_id
                             and payload.get('content') == 'managed-process-cli-complete' for kind, payload in events),
                         'Settlement must reference the answer generated after the process result')
+            if mode == 'user-stop':
+                fixture.api_json(daemon.base_url, f'/api/conversation/sessions/{session}',
+                                 token=daemon.token, method='DELETE', timeout=10)
+                catalog = fixture.api_json(daemon.base_url, '/api/conversation/catalog', token=daemon.token)
+                require(all(item['id'] != session for item in catalog['sessions']),
+                        'The same Host retained the cancelled conversation after deletion')
+            daemon.shutdown()
             print(f'[managed-process-cli] PASS: {mode}, actual process exit, archived output, shared projection, {len(state.requests)} model calls, owned shutdown')
         except BaseException:
             print(daemon.log_tail())
