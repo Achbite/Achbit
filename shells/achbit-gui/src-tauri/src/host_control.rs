@@ -47,12 +47,139 @@ pub(super) fn local_host(app: &AppHandle) -> Result<Option<Host>, String> {
     if state.active_startups > 0 || state.shutting_down {
         return Err("Host startup or shutdown is in progress".into());
     }
-    Ok(state.children.as_ref().map(|children| Host {
-        host: children.daemon_host.clone(),
-        port: children.daemon_port.clone(),
-        token: children.daemon_token.clone(),
-        identity: children.daemon_identity.clone(),
-    }))
+    Ok(state.attached_host())
+}
+
+impl super::HostProcessState {
+    fn attached_host(&self) -> Option<Host> {
+        self.children.as_ref().map(|children| Host {
+            host: children.daemon_host.clone(),
+            port: children.daemon_port.clone(),
+            token: children.daemon_token.clone(),
+            identity: children.daemon_identity.clone(),
+        })
+    }
+}
+
+impl HostProcessGroup {
+    // The GUI shutdown action must remain reachable while another native call
+    // is winding down. A busy registry permits closing only this desktop.
+    fn quit_state(&self) -> Option<std::sync::MutexGuard<'_, super::HostProcessState>> {
+        let deadline = Instant::now() + Duration::from_millis(200);
+        loop {
+            match self.state.try_lock() {
+                Ok(state) => return Some(state),
+                Err(std::sync::TryLockError::Poisoned(error)) => return Some(error.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                    return None
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+            }
+        }
+    }
+
+    fn finish_quit(&self, id: &str, force: bool) -> Result<(), String> {
+        let Some(mut state) = self.quit_state() else {
+            return if force {
+                eprintln!("quit_host_unconfirmed: desktop process registry is busy");
+                exit_desktop()
+            } else {
+                Err("Desktop process registry is busy".into())
+            };
+        };
+        if state
+            .attached_host()
+            .map(|h| h.identity.instance_id)
+            .unwrap_or_else(desktop_id)
+            != id
+        {
+            return Err("quit_host_changed".into());
+        }
+        state.shutting_down = true;
+        // A verified explicit quit now owns this GUI and its private proxy.
+        // Bound the GUI even if a driver or a native exit callback itself blocks.
+        arm_desktop_exit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let Some(mut children) = state.children.take() else {
+            while state.active_startups > 0 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    eprintln!("quit_host_unconfirmed: local startup rollback timed out");
+                    break;
+                }
+                state = self
+                    .startup_idle
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            return Ok(());
+        };
+        drop(state);
+        // Reclaim both independently. The Host may already be gone, or the OS
+        // may decline termination. Neither can leave the private proxy untried.
+        std::thread::scope(|scope| {
+            let proxy = &mut children.proxy;
+            scope.spawn(move || {
+                if let Err(error) =
+                    achbit_host_connection::process::terminate_owned_process_tree_until(
+                        proxy, deadline,
+                    )
+                {
+                    eprintln!("quit_proxy_exit_unconfirmed: {error}");
+                }
+            });
+            if force {
+                match children
+                    .client_lease
+                    .as_ref()
+                    .and_then(|lease| lease.desktop_process.as_ref())
+                {
+                    Some(process) => {
+                        if let Err(error) = process.terminate_tree(deadline) {
+                            eprintln!("quit_host_exit_unconfirmed: {id}: {error}");
+                        }
+                    }
+                    None => eprintln!(
+                        "quit_host_exit_unconfirmed: {id}: original OS identity unavailable"
+                    ),
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+fn desktop_id() -> String {
+    format!("desktop:{}", std::process::id())
+}
+
+fn exit_desktop() -> ! {
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0);
+        std::process::exit(0);
+    }
+}
+
+fn arm_desktop_exit() {
+    if let Err(error) = std::thread::Builder::new()
+        .name("achbit-gui-quit".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(7));
+            eprintln!("quit_desktop_timeout: native exit has not completed; ending this GUI");
+            exit_desktop();
+        })
+    {
+        eprintln!("quit_desktop_watchdog_unavailable: {error}");
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -62,7 +189,13 @@ pub(super) fn local_host(app: &AppHandle) -> Result<Option<Host>, String> {
     rename_all_fields = "camelCase"
 )]
 pub(super) enum QuitOutcome {
-    ConfirmationRequired { host_id: String, active: bool },
+    ConfirmationRequired {
+        host_id: String,
+        active: bool,
+        desktop_only: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        force_reason: Option<String>,
+    },
     Exiting,
 }
 
@@ -74,17 +207,26 @@ fn quit_local_host(
     unsaved: bool,
 ) -> Result<QuitOutcome, String> {
     let id = &host.identity.instance_id;
-    if confirmation.is_some_and(|selected| selected != id) {
-        return Err("quit_host_changed".into());
-    }
     let ask = |active| QuitOutcome::ConfirmationRequired {
         host_id: id.clone(),
         active,
+        desktop_only: false,
+        force_reason: None,
+    };
+    // All desktop quit checks share a short deadline; a slow endpoint must
+    // yield the user's force choice. Updater/CLI shutdown budgets stay separate.
+    let deadline = Instant::now() + Duration::from_secs(if confirmation.is_some() { 8 } else { 3 });
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let update = |action: &str, token: Option<u64>, manual: bool| {
+        host.post(
+        "/api/host/update",
+        json!({"action":action, "token":token, "expectedIdentity":host.identity, "manual":manual, "confirmed":false}),
+        remaining(),
+    )
     };
     if confirmation.is_none() {
-        let status: HostQuitStatus =
-            serde_json::from_value(host.request("quitStatus", None, false, false)?)
-                .map_err(|error| error.to_string())?;
+        let status: HostQuitStatus = serde_json::from_value(update("quitStatus", None, false)?)
+            .map_err(|error| error.to_string())?;
         match status {
             HostQuitStatus::InitializationFailed { code, message } => {
                 eprintln!("{code}: {message}");
@@ -100,14 +242,14 @@ fn quit_local_host(
         host.post(
             "/api/host/shutdown?cancelActiveRuns=true",
             json!({"expectedIdentity":host.identity}),
-            Duration::from_millis(achbit_kernel_abi::HOST_SHUTDOWN_RECEIPT_TIMEOUT_MILLIS),
+            remaining(),
         )?
     } else {
-        let prepared = host.request("prepare", None, true, false)?;
+        let prepared = update("prepare", None, true)?;
         match (prepared["prepared"].as_bool(), prepared["reason"].as_str()) {
             (Some(false), Some("tasks")) => return Ok(ask(true)),
             (Some(false), Some("requests")) => {
-                let busy = host.request("status", None, false, false)?["active"]
+                let busy = update("status", None, false)?["active"]
                     .as_bool()
                     .ok_or("Invalid Host activity response")?;
                 return Ok(ask(busy));
@@ -121,13 +263,13 @@ fn quit_local_host(
         let token = prepared["token"]
             .as_u64()
             .ok_or("Host shutdown preparation token is missing")?;
-        host.request("commit", Some(token), true, false)?
+        update("commit", Some(token), true)?
     };
     let receipt: HostShutdownReceipt = serde_json::from_value(result).map_err(|e| e.to_string())?;
     if !receipt.accepts_shutdown_of(&host.identity) {
         return Err("The Host shutdown receipt did not match the requested instance".into());
     }
-    wait_for_process_exit(host.identity.pid, Duration::from_secs(30)).map_err(|e| e.to_string())?;
+    wait_for_process_exit(host.identity.pid, remaining()).map_err(|e| e.to_string())?;
     if !receipt.cleanup_complete {
         // An incomplete cleanup is not a live Host. Preserve the failure, but don't
         // strand the user in a disconnected window after an explicit Quit.
@@ -144,20 +286,76 @@ pub(super) async fn achbit_quit(
     app: AppHandle,
     confirm_host_id: Option<String>,
     has_unsaved_changes: bool,
+    force: Option<bool>,
 ) -> Result<QuitOutcome, String> {
     if app.state::<super::LaunchTarget>().ssh.is_some()
         || super::env_truthy("ACHBIT_SHELL_CONNECT_ONLY")
     {
         return Err("Quit Achbit requires a local desktop Host".into());
     }
-    let host = local_host(&app)?.ok_or("No local desktop Host is attached")?;
+    let processes = app.state::<HostProcessGroup>();
+    if force == Some(true) {
+        let id = confirm_host_id.ok_or("Missing confirmation for this desktop")?;
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            handle.state::<HostProcessGroup>().finish_quit(&id, true)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        eprintln!("quit_forced: ending this desktop; task cleanup is unconfirmed");
+        exit_desktop();
+    }
+    let Some(host) = processes.quit_state().map(|state| state.attached_host()) else {
+        return Ok(QuitOutcome::ConfirmationRequired {
+            host_id: desktop_id(),
+            active: false,
+            desktop_only: true,
+            force_reason: Some("Desktop process registry is busy".into()),
+        });
+    };
+    let id = host
+        .as_ref()
+        .map(|host| host.identity.instance_id.clone())
+        .unwrap_or_else(desktop_id);
+    if confirm_host_id
+        .as_ref()
+        .is_some_and(|selected| selected != &id)
+    {
+        return Err("quit_host_changed".into());
+    }
+    let Some(host) = host else {
+        return Ok(QuitOutcome::ConfirmationRequired {
+            host_id: id,
+            active: false,
+            desktop_only: true,
+            force_reason: Some("No local Host is attached".into()),
+        });
+    };
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         quit_local_host(&host, confirm_host_id.as_deref(), has_unsaved_changes)
     })
     .await
-    .map_err(|e| e.to_string())??;
-    if matches!(outcome, QuitOutcome::Exiting) {
-        app.exit(0);
+    .map_err(|e| e.to_string())?;
+    match outcome {
+        Ok(QuitOutcome::Exiting) => {
+            // Reap the private proxy before asking Tauri to run ordinary exit
+            // callbacks. A blocked native callback must not keep the GUI alive
+            // after this explicit quit has already stopped the selected Host.
+            let handle = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                handle.state::<HostProcessGroup>().finish_quit(&id, false)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            app.exit(0);
+            Ok(QuitOutcome::Exiting)
+        }
+        Ok(outcome) => Ok(outcome),
+        Err(reason) => Ok(QuitOutcome::ConfirmationRequired {
+            host_id: id,
+            active: false,
+            desktop_only: false,
+            force_reason: Some(reason),
+        }),
     }
-    Ok(outcome)
 }

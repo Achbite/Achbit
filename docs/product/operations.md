@@ -130,7 +130,7 @@ achbit-cli start-host
 achbit-cli stop-host
 ```
 
-GUI, CLI and TUI share the Host. After a local desktop window connects, closing the window or quitting the GUI leaves that Host running. Reopening the app reconnects to it. To stop both the desktop and its local shared Host, choose **Settings → About Achbit → Quit Achbit**. If work is active or settings edits are unsaved, confirm before exiting; this affects other clients of that Host too. The action does not shut down a remote SSH Host. `achbit-cli stop-host` also explicitly stops the selected Host.
+GUI, CLI and TUI share the Host. After a local desktop window connects, closing the window or quitting the GUI leaves that Host running. Reopening the app reconnects to it. To stop both the desktop and its local shared Host, choose **Settings → About Achbit → Quit Achbit**. If work is active or settings edits are unsaved, confirm before exiting; this affects other clients of that Host too. If the local Host stops responding or normal shutdown fails, the dialog offers **Force Quit**. Confirming interrupts work on that Host and closes the desktop. Interrupted runs may still need cleanup after the next launch. The action does not shut down a remote SSH Host. `achbit-cli stop-host` also explicitly stops the selected Host.
 
 A Host used only by ordinary CLI/TUI clients still exits after the last client disconnects and no work remains. Running tasks, in-flight cleanup and tasks waiting for decisions remain work. A recorded cleanup failure by itself does not keep an automatic Host alive or count as a successful release. An explicitly persistent `start-host` still requires explicit shutdown. Reading history does not resume execution or recover lost runtime bindings.
 

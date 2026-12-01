@@ -4,6 +4,7 @@ mod user_directories;
 pub use user_directories::UserDirectories;
 mod paths;
 pub use paths::{configure_runtime_child, configured_path, runtime_root};
+pub mod attached_process;
 mod client_lease;
 #[cfg(any(target_os = "macos", windows))]
 pub mod computer_use;
