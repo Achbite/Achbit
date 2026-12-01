@@ -8,23 +8,27 @@ export function isComposerInputTarget(target: EventTarget | null, textarea: HTML
   return target === textarea || !target.closest('button, input, select, textarea, label, a, [role="button"], [contenteditable]:not([contenteditable="false"]), [data-native-overlay], [role="dialog"], [role="menu"], [role="listbox"], .local-agent__interaction-panel, .local-agent__decision');
 }
 
+const sizeProbes = new WeakMap<HTMLTextAreaElement, HTMLTextAreaElement>();
+
 export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
   const parent = textarea.parentElement;
-  if (!parent || !textarea.isConnected) return;
+  if (!parent || !textarea.isConnected || !textarea.clientWidth) return;
   const style = getComputedStyle(textarea);
-  if (style.getPropertyValue('field-sizing') === 'content' || !textarea.clientWidth) return;
-  // Measuring the live editor at `height:auto` briefly gives those rows back to
-  // the transcript. The browser clamps its scrollTop before follow can catch up.
-  // Measure the same wrapping/row styles out of flow; never resize a focused
-  // textarea merely to discover that its final size has not changed.
-  const probe = textarea.ownerDocument.createElement('textarea');
-  probe.inert = true;
+  // Both a live height:auto measurement and native content sizing can briefly
+  // return rows to the transcript while the browser replaces a selection. Only
+  // the committed draft should affect its scroll range, even for cap-to-cap edits.
+  let probe = sizeProbes.get(textarea);
+  if (!probe) {
+    probe = textarea.ownerDocument.createElement('textarea');
+    probe.inert = true;
+    probe.style.cssText = 'position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;height:auto;overflow:hidden';
+    sizeProbes.set(textarea, probe);
+  }
   probe.rows = textarea.rows;
   probe.wrap = textarea.wrap;
   probe.dir = textarea.dir;
   probe.placeholder = textarea.placeholder;
   probe.value = textarea.value;
-  probe.style.cssText = 'position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;height:auto;overflow:hidden';
   probe.style.width = style.width;
   parent.appendChild(probe);
   try {
@@ -32,8 +36,12 @@ export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
     const cap = Number.parseFloat(style.maxHeight);
     const height = content > probe.clientHeight ? `${Math.min(content, Number.isFinite(cap) ? cap : Infinity)}px` : '';
     if (textarea.style.height !== height) textarea.style.height = height;
-  } finally { probe.remove(); }
+  } finally {
+    probe.remove();
+    probe.value = ''; // Do not retain the user's draft in the detached measuring node.
+  }
 }
+
 /** Allow ordinary text to fade behind the editor; decisions and queued actions still reserve space. */
 export function observeConversationComposerBoundary(shell: HTMLElement, viewport: HTMLElement | null, showingShellWait = false, childInline = false): () => void {
   // UiRegion commits the composer into a detached portal host before attaching it.

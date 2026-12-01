@@ -164,14 +164,13 @@ test('the first connected resize measures the composer', async t => {
 
 test('a detached input never publishes a false zero height; its true draft size is in the first connected reading boundary', async t => {
   const {resizeComposerTextarea, observeConversationComposerBoundary}=await loadGuiModule(t,'/src/components/local-agent/conversationComposerBoundary.ts');
-  const f=boundaryFixture(t);let reads=0, height=88, assigned='', mounted=false;
+  const f=boundaryFixture(t);let reads=0, height=88, assigned='', mounted=false, created=0, measured;
   const writes=[]; const previous=globalThis.getComputedStyle;
-  let native=false;
-  globalThis.getComputedStyle=()=>({width:'780px',maxHeight:'220px',getPropertyValue:()=>native?'content':'fixed'});
+  globalThis.getComputedStyle=()=>({width:'780px',maxHeight:'220px'});
   t.after(()=>{globalThis.getComputedStyle=previous;});
-  const input={style:{get height(){return assigned;},set height(v){writes.push(v); assigned=v;}},isConnected:false,clientWidth:0,
-    parentElement:{appendChild(n){assert.equal(n.inert,true);assert.match(n.style.cssText,/position:absolute/);mounted=true;}},
-    ownerDocument:{createElement(){return {style:{},clientHeight:72,get scrollHeight(){assert.ok(mounted);reads++;return height;},remove(){mounted=false;}};}}};
+  const input={style:{get height(){return assigned;},set height(v){writes.push(v); assigned=v;}},value:'restored draft',isConnected:false,clientWidth:0,
+    parentElement:{appendChild(n){assert.equal(n.inert,true);assert.match(n.style.cssText,/position:absolute/);assert.equal(n.value,input.value);mounted=true;}},
+    ownerDocument:{createElement(){created++;measured={style:{},clientHeight:72,get scrollHeight(){assert.ok(mounted);reads++;return height;},remove(){mounted=false;}};return measured;}}};
   resizeComposerTextarea(input);assert.equal(input.style.height,'');assert.equal(reads,0);
   f.surface.isConnected=false;f.surface.querySelector=s=>{assert.equal(s,':scope > textarea');return input;};
   const stop=observeConversationComposerBoundary(f.shell,f.viewport);t.after(stop);
@@ -185,8 +184,8 @@ test('a detached input never publishes a false zero height; its true draft size 
   assert.deepEqual(writes,['88px','173px','220px'],'the capped editor owns its internal scroll');
   height=72;resizeComposerTextarea(input);assert.equal(input.style.height,'','short drafts return to native rows');
   assert.equal(mounted,false);
-  native=true;height=320;const before=reads;resizeComposerTextarea(input);
-  assert.equal(reads,before,'native content sizing performs no measuring writes or probe reads');
+  assert.equal(created,1,'repeated edits and restores reuse the same measuring node');
+  assert.equal(measured.value,'','the detached probe does not retain draft content');
 });
 
 test('a standalone composer without a transcript installs no observer', async t => {
