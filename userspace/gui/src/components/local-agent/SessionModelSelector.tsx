@@ -9,7 +9,7 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useDisplayTheme } from '../../ui-plugins/UiPlugins';
 import { UiIcon as AchbitShellIcon, IconButton } from '../../ui-components';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
-import ReasoningEffortSlider from './ReasoningEffortSlider';
+import ReasoningEffortSlider, { FLOW_EXIT_MS } from './ReasoningEffortSlider';
 import { REASONING_CONTROL_SETTING, reasoningControlStyle, type ReasoningControlStyle } from './reasoningControlStyle';
 import { useOpenModelSettings } from '../settings-center/modelSettingsNavigation';
 import { useSettingsHelp } from '../settings-center/SettingsHelp';
@@ -38,7 +38,14 @@ interface SessionModelSelectorProps {
 export default function SessionModelSelector({ language, profiles, connections = [], selectedProfileId,
   reasoningEffortOverride, contextUsage, contextCompositions, retainedReading, busy = false, confirmed, requestedPanel, onSelect }: SessionModelSelectorProps) {
   const identity = useUiOwner('composer.modelSelector');
-  const [open, setOpen] = useState(false);
+  const [panelState, setPanelState] = useState<'closed' | 'open' | 'exiting'>('closed');
+  const open = panelState === 'open';
+  const [sliderMount, setSliderMount] = useState(0);
+  useEffect(() => {
+    if (panelState !== 'exiting') return;
+    const timer = window.setTimeout(() => setPanelState('closed'), FLOW_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [panelState]);
   const interaction = useInteractionFocus();
   const [choosingModel, setChoosingModel] = useState(false);
   const [candidateId, setCandidateId] = useState<string | null>(null);
@@ -49,16 +56,17 @@ export default function SessionModelSelector({ language, profiles, connections =
     if (!requestedPanel) return;
     setCandidateId(null);
     setContextOpen(requestedPanel.kind === 'context');
-    setOpen(requestedPanel.kind === 'model');
+    setPanelState(requestedPanel.kind === 'model' ? 'open' : 'closed');
     setChoosingModel(requestedPanel.kind === 'model');
   }, [requestedPanel]);
   const defaults = useSettingsStore(state => state.effectiveSettings);
   const subagents = useConversationSubagents();
+  const [subagentEnableRequest, setSubagentEnableRequest] = useState(0);
   useInterfaceReloadGuard(false, t(language, 'settings.subagents.title'), subagents.saving);
   let controlStyle: ReasoningControlStyle | null = null, styleError: string | null = null;
   try { controlStyle = reasoningControlStyle(defaults[REASONING_CONTROL_SETTING]); } catch (cause) { styleError = String(cause); }
   const rootRef = useRef<HTMLDivElement>(null), menuRef = useRef<HTMLDivElement>(null), triggerRef = useRef<HTMLButtonElement>(null);
-  useViewportBounds(menuRef, open);
+  useViewportBounds(menuRef, panelState !== 'closed');
   const menuId = useId(), theme = useDisplayTheme(), chinese = language === 'zh-CN';
   const selected = profiles.find(profile => profile.id === selectedProfileId);
   const effectiveEffort = selected?.thinking === 'disabled' ? null : reasoningEffortOverride ?? selected?.reasoningEffort ?? null;
@@ -73,14 +81,26 @@ export default function SessionModelSelector({ language, profiles, connections =
   const toggleSubagents = async () => {
     if (subagents.busy || !subagents.settings) return;
     setActionError(null);
-    try { await subagents.save({ enabled: !subagents.settings.enabled }); }
-    catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
+    const enabled = !subagents.settings.enabled;
+    if (enabled && confirmed && candidate?.id === selectedProfileId) {
+      setSubagentEnableRequest(previous => previous + 1);
+    }
+    try { await subagents.save({ enabled }); }
+    catch (cause) {
+      setSubagentEnableRequest(0);
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
   const title = (selected?.name ?? selectedProfileId ?? (chinese ? '选择模型' : 'Choose model')) + (selectedProfileId && !selected?.enabled ? ` · ${t(language, selected ? 'agent.profile.disabled' : 'agent.profile.missing')}` : '');
   const effortLabel = selected?.thinking === 'disabled'
     ? (chinese ? '不适用' : 'Not applicable')
     : effectiveEffort ? t(language, `settings.llm.effort.${effectiveEffort}`) : connectedModelReasoningEfforts(selected, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (chinese ? '选择强度' : 'Choose level');
-  const close = () => { setOpen(false); returnFocusTo(triggerRef.current, interaction, menuRef.current); };
+  const dismissMenu = () => {
+    const showExit = menuRef.current?.querySelector('.achbit-reasoning-slider:is([data-max-effort], [data-flowing])')
+      && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    setPanelState(showExit ? 'exiting' : 'closed');
+  };
+  const close = () => { dismissMenu(); returnFocusTo(triggerRef.current, interaction, menuRef.current); };
   useEffect(() => {
     const panel = menuRef.current;
     if (!open || !panel) return;
@@ -88,7 +108,7 @@ export default function SessionModelSelector({ language, profiles, connections =
       ? 'button[aria-checked="true"]:not(:disabled),[role="menuitemradio"]:not(:disabled)'
       : '.achbit-session-model__current'), interaction);
   }, [open, choosingModel, interaction]);
-  useDismissibleLayer({ open, roots: [rootRef], trigger: triggerRef, onDismiss: () => setOpen(false) });
+  useDismissibleLayer({ open, roots: [rootRef], trigger: triggerRef, onDismiss: dismissMenu });
   const choose = async (effort: LlmReasoningEffort | null, profile = candidate) => {
     if (!profile?.enabled || busy) return;
     setActionError(null);
@@ -99,7 +119,7 @@ export default function SessionModelSelector({ language, profiles, connections =
   return <div {...identity.part('root')} ref={rootRef} className="achbit-session-model">
     <ContextUsageControl language={language} contextUsage={contextUsage} contextCompositions={contextCompositions} retainedReading={retainedReading}
       contextOpen={contextOpen} setContextOpen={setContextOpen} rootRef={rootRef}
-      onToggle={() => { setOpen(false); setContextOpen(value => !value); }} />
+      onToggle={() => { setPanelState('closed'); setContextOpen(value => !value); }} />
     <UiRegion slot="composer.model" input={{ kind: 'composer.model', profiles, connections, selectedProfileId,
       reasoningEffort: effectiveEffort, confirmed, busy, locale: language, theme }}
       debugActions={{ selectModel: { unavailableReason: busy ? 'model_settings_busy' : null } }}
@@ -110,10 +130,17 @@ export default function SessionModelSelector({ language, profiles, connections =
       } }}>
       <button {...identity.action('trigger', 'click')} ref={triggerRef} type="button" className="achbit-session-model__selector" disabled={busy}
         aria-label={`${title} · ${effortLabel}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? menuId : undefined}
-        onClick={() => { setContextOpen(false); setCandidateId(null); setChoosingModel(false); setActionError(null); setOpen(value => !value); }}>
+        onClick={() => {
+          if (open) { dismissMenu(); return; }
+          setContextOpen(false); setCandidateId(null); setChoosingModel(false); setActionError(null);
+          if (panelState === 'exiting') setSliderMount(key => key + 1);
+          setPanelState('open');
+        }}>
         <span>{title}</span><span className="achbit-session-model__selector-effort">{effortLabel}</span><AchbitShellIcon name="chevronDown" />
       </button>
-      {open && <div {...identity.part('menu')} id={menuId} ref={menuRef} role="dialog" tabIndex={-1} className="achbit-session-model__menu" data-native-overlay
+      {panelState !== 'closed' && <div {...identity.part('menu')} id={menuId} ref={menuRef}
+        role={open ? 'dialog' : undefined} tabIndex={-1} className="achbit-session-model__menu" data-native-overlay={open || undefined}
+        inert={!open} aria-hidden={!open || undefined} style={open ? undefined : { pointerEvents: 'none', zIndex: 0 }}
         aria-label={chinese ? '模型与推理强度' : 'Model and reasoning'} onKeyDown={event => {
           if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation();
@@ -167,14 +194,15 @@ export default function SessionModelSelector({ language, profiles, connections =
               aria-label={t(language, 'settings.llm.openOverview')} disabled={!openModelSettings}
               onClick={() => {
                 if (!openModelSettings) return;
-                close();
+                setPanelState('closed');
+                returnFocusTo(triggerRef.current, interaction, menuRef.current);
                 openModelSettings({ kind: 'overview' });
               }} />
           </div>
           {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'slider' && <ReasoningEffortSlider
-            key={candidate?.id} efforts={efforts} value={candidateEffort} disabled={busy || !candidate?.enabled}
+            key={`${sliderMount}:${candidate?.id}`} efforts={efforts} value={candidateEffort} disabled={busy || !candidate?.enabled}
             language={language} subagentsEnabled={subagentsEnabled && confirmed && candidate?.id === selectedProfileId}
-            onSelect={effort => choose(effort)} />}
+            subagentEnableRequest={subagentEnableRequest} exiting={!open} onSelect={effort => choose(effort)} />}
           {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'segments' && <div className="achbit-session-model__efforts" role="radiogroup"
             aria-label={t(language, 'settings.llm.reasoningEffort')}>
             {efforts.map(effort => <button
