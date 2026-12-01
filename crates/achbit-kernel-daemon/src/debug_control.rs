@@ -226,6 +226,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
             .map_err(service_error);
     }
     if method.starts_with("tools.")
+        || method == "git.fetch"
         || method.starts_with("operation.")
         || method.starts_with("components.")
         || method == "result.read"

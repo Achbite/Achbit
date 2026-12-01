@@ -16,6 +16,23 @@ export ACHBIT_USER_ROOT=/absolute/debug-state
 
 On Windows, use `.\achbit-debug.cmd` and set `$env:ACHBIT_USER_ROOT = 'E:\debug-state'` in PowerShell. Each connection command requires an explicit state directory. Do not reuse standard application data or copy its credentials by default.
 
+## Internal macOS Git fetch experiment
+
+`python3 scripts/tests/git-fetch-debug.py bin/debug/macos-arm64` starts an isolated headless Debug Host, a disposable repository and an anonymous loopback HTTPS upload-pack service. It does not contact a public Git host, copy credentials, change system trust, or run a model. The controller-only `git fetch` command is **not** a catalog tool; it cannot be called through `tools call`, a Session, a subagent or an ordinary package. Windows is not enabled.
+
+The fixture registers one port and a base64 DER trust anchor in the new Host's startup environment (`ACHBIT_DEBUG_GIT_FIXTURE_PORT`, `ACHBIT_DEBUG_GIT_FIXTURE_CERT`). Neither can be supplied by the caller. Only `https://127.0.0.1:<port>/fixture.git`, the already configured `origin`, and one lowercase ASCII branch component are accepted. Every call needs a new decision. A network denial, Plan-only mutation policy or unsupported file scope cannot be overridden by this decision.
+
+```sh
+# In the fixture's already-attached Debug control (not a production repository):
+./achbit-debug git fetch --input '{"remote":"origin","branch":"main"}'
+./achbit-debug operation respond --operation-id ID --decision-id DECISION --decision allow
+./achbit-debug operation inspect --operation-id ID --wait-ms 30000
+```
+
+The transport uses TLS and just the smart-HTTP discovery GET and `git-upload-pack` POST: no proxy, DNS, redirect, credentials, external helper or push. A separate offline Apple Command Line Tools Git verifies a complete bounded pack in private staging. The offline writer admits only its named pack/index and a single loose tracking reference and its lock; a conflicting Git lock or old OID is not retried. The worktree, current branch, index and `FETCH_HEAD` are not fetch outputs. `output.pack`, `output.packIndex`, `output.refUpdate` and `output.cleanup` are independent facts. Cancellation or a lock conflict after object installation can leave unreferenced objects; a failure to confirm publication is not evidence of rollback.
+
+Prototype limits: SHA-1 files backend, pre-existing `refs/remotes/origin/`, explicitly disabled remote reflog creation, no existing target reflog, no packed refs, shared/linked worktree, shallow/partial clone, custom hooks/config, alternates, submodule recursion, tags, or force updates. Staging and the project object directory must support same-volume atomic no-replace installation. Four pending/active fetches maximum; 8 MiB per pack, 8,192 objects and 64 MiB verified logical size. **Do not reconfigure a real repository to make it pass these gates.** Public origins and default clone layouts are not accepted by this experiment.
+
 ## Packaged Provider-stage checks
 
 After building, run the existing fixture script on the target host from the checkout:

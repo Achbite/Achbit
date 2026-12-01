@@ -12,6 +12,8 @@ mod conversation_catalog;
 mod conversation_resources;
 #[cfg(feature = "debug-control")]
 mod debug_control;
+#[cfg(all(feature = "debug-control", unix))]
+mod debug_git_fetch;
 #[cfg(feature = "debug-control")]
 mod debug_tools;
 mod github_plugin_account;
@@ -91,6 +93,10 @@ pub(crate) use utils::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(all(feature = "debug-control", target_os = "macos"))]
+    if debug_git_fetch::worker_entry() {
+        return;
+    }
     achbit_host_connection::startup::timing("kernel.entry");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

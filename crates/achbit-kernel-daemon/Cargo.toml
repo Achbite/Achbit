@@ -8,7 +8,7 @@ authors.workspace = true
 description = "Achbit Kernel daemon that owns runtime, provider transport, and localhost API."
 
 [features]
-debug-control = ["achbit-host-connection/debug-control"]
+debug-control = ["achbit-host-connection/debug-control", "reqwest/blocking"]
 
 [dependencies]
 tempfile = "3"
@@ -38,6 +38,7 @@ image = { version = "=0.25.6", default-features = false, features = ["png", "jpe
 gif = "0.13"
 
 [target.'cfg(unix)'.dependencies]
+libc.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]

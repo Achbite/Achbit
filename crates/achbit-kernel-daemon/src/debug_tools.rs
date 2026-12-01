@@ -25,9 +25,17 @@ pub(crate) async fn dispatch(
 ) -> Result<Value, String> {
     let control = string(&params, "controlId")?;
     let kernel = &state.local_agent.kernel;
+    // Reject an unavailable platform or unexpected fields before preparing a
+    // control (in particular before resolving any caller-supplied plugins).
+    if method == "git.fetch" {
+        #[cfg(target_os = "macos")]
+        crate::debug_git_fetch::validate_request(&params)?;
+        #[cfg(not(target_os = "macos"))]
+        return Err("git_fetch_platform_unsupported: macOS Debug fixture only".into());
+    }
     if matches!(
         method,
-        "tools.list" | "tools.inspect" | "tools.call" | "components.activate"
+        "tools.list" | "tools.inspect" | "tools.call" | "components.activate" | "git.fetch"
     ) {
         if method == "components.activate" || !kernel.debug_has_control(control).map_err(error)? {
             let state = state.clone();
@@ -39,6 +47,10 @@ pub(crate) async fn dispatch(
         }
     }
     match method {
+        #[cfg(target_os = "macos")]
+        "git.fetch" => kernel
+            .debug_git_fetch(control, params["input"].clone())
+            .map_err(error),
         "tools.list" => kernel.debug_catalog(control).map_err(error),
         "tools.inspect" => {
             let catalog = kernel.debug_catalog(control).map_err(error)?;
