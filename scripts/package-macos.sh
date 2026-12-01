@@ -43,6 +43,7 @@ python3 scripts/macos_signing.py
 SHARED="$1"
 OUTPUT="$2"
 export TAURI_CONFIG="$(python3 scripts/package-updates.py config)"
+export CARGO_TARGET_DIR="${ACHBIT_MACOS_CARGO_TARGET_DIR:-$ROOT_DIR/target/macos-arm64}"
 cargo_args=(build --release)
 gui_args=(build --release)
 if [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
@@ -53,8 +54,8 @@ if [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
   xcrun clang -fobjc-arc -fmodules -mmacosx-version-min=15.2 plugins/computer-use/native/tests/sharing-stop.m \
     -framework ScreenCaptureKit -framework AppKit -framework CoreMedia -framework CoreImage -framework CoreVideo -o "$stop_test"
   "$stop_test"
+  "$CARGO" test --release -p achbit-host-connection --lib computer_use::macos_image::tests
 fi
-export CARGO_TARGET_DIR="${ACHBIT_MACOS_CARGO_TARGET_DIR:-$ROOT_DIR/target/macos-arm64}"
 "$CARGO" "${cargo_args[@]}" -p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli -p achbit-tui -p achbit-computer-use
 "$CARGO" "${gui_args[@]}" --manifest-path "$ROOT_DIR/shells/achbit-gui/src-tauri/Cargo.toml"
 STAGE="$(mktemp -d "$(dirname "$SHARED")/macos-arm64.XXXXXX")"

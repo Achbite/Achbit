@@ -53,6 +53,13 @@ impl MainThread {
 pub fn run() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args().collect();
     let launch = protocol::launch_arguments(&arguments)?;
+    // Keep the launch path valid during stream shutdown even if the Host exits first.
+    // The Host takes an exclusive lock on this executable before replacing its App.
+    let image = std::env::current_exe()
+        .and_then(std::fs::File::open)
+        .map_err(|error| format!("open running Computer Use image: {error}"))?;
+    fs2::FileExt::try_lock_shared(&image)
+        .map_err(|error| format!("lock running Computer Use image: {error}"))?;
     let mut stream =
         TcpStream::connect_timeout(&launch.endpoint, std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;

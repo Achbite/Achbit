@@ -798,7 +798,10 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                     cargo = [call for call in calls if call['name'] == 'cargo']
                     features = ['--features', 'achbit-kernel-daemon/debug-control,achbit-cli/debug-control'] if kind == 'debug' else []
                     gui_features = ['--features', 'debug-control'] if kind == 'debug' else []
+                    image_tests = [['test', '--release', '-p', 'achbit-host-connection', '--lib',
+                                    'computer_use::macos_image::tests']] if kind == 'debug' else []
                     self.assertEqual([call['argv'] for call in cargo], [
+                        *image_tests,
                         ['build', '--release', *features, *packages],
                         ['build', '--release', *gui_features, '--manifest-path',
                          str(root / 'shells/achbit-gui/src-tauri/Cargo.toml')],
@@ -808,7 +811,7 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                         config.update(productName='Achbit-Debug', identifier='com.achbite.achbit.debug',
                             plugins={'updater': {'dangerousInsecureTransportProtocol': True}})
                     self.assertEqual([json.loads(call['tauriConfig']) if call['tauriConfig'] else None
-                                      for call in cargo], [config, config])
+                                      for call in cargo], [config] * (len(image_tests) + 2))
                     publication = [call for call in calls if call['name'] == 'package-runtime.py' and call['argv'][0] == 'publish']
                     self.assertEqual(len(publication), 1)
                     if options:

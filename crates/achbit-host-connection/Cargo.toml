@@ -20,6 +20,9 @@ tempfile = "3"
 fs2 = "0.4"
 zip = { version = "6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+sha2.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Networking_WinSock",
