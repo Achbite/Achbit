@@ -12,6 +12,13 @@ for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], proce
 assert.ok(args.get('--artifact') && args.get('--work-root'));
 const artifact = resolve(args.get('--artifact')), root = resolve(args.get('--work-root'));
 const mac = process.platform === 'darwin', win = process.platform === 'win32';
+const workspaceSandbox = args.get('--shell-scope') === 'workspace';
+// Compare a workspace-only coding session with the original opt-in full-access minimal preset.
+const workspaceRecipe = { tools: { kernel: ['fs.read', 'bash', 'powershell', 'fs.edit', 'fs.write'], controls: [], plugins: false },
+  productComponents: [], configuration: { context: { id: 'coding' }, controls: { id: 'none' }, compaction: { id: 'none' } },
+  runner: { id: 'standard', parameters: { toolExecution: 'parallel' } },
+  permissions: { 'agent.permissions.workspaceMutation': 'allow', 'agent.permissions.engineeringDecisions': 'delegate',
+    'agent.permissions.shell': 'allow', 'agent.permissions.shellAccess': 'workspace' }, permissionPolicy: { id: 'workspace-only' } };
 const contents = join(artifact, 'Achbit-Debug.app', 'Contents');
 const runtime = mac ? join(contents, 'Resources') : artifact, binaries = mac ? join(contents, 'MacOS') : artifact;
 const build = JSON.parse(await readFile(join(runtime, 'BUILDINFO.json'), 'utf8'));
@@ -87,6 +94,12 @@ const server = createServer(async (req, res) => {
         assert.deepEqual(JSON.parse(results.get('edit-succeeds')), { path: 'seed.txt', changed: true, editCount: 1 });
         const failedShell = JSON.parse(results.get('shell-fails'));
         assert.equal(failedShell.result.exitCode, 7); assert.match(failedShell.result.stdout, /evidence/u);
+        if (workspaceSandbox && (mac || win)) {
+          const { sandbox } = failedShell.result.details;
+          assert.equal(sandbox.actualBackend, mac ? 'sandbox-exec' : 'windows-lpac');
+          assert.equal(sandbox.phase, 'run'); assert.equal(sandbox.tempCleanup, 'removed');
+          assert.equal(sandbox.reasonCode, `${shell}_exit_nonzero`);
+        } else if (!workspaceSandbox) assert.equal(failedShell.result.details?.sandbox, undefined, 'Host output is not a sandbox receipt');
         assert.equal(await readFile(join(workspace, 'seed.txt'), 'utf8'), 'after\n');
         call('read-window', 'read', { path: 'independent.txt', limit: 1 });
         // PI-compatible flat single edit, retried with a unique heading and an actual change.
@@ -146,7 +159,7 @@ try {
       contextWindowTokens: 100000, maxOutputTokens: 4096, reasoningEffort: 'high', thinking: 'enabled',
     })]);
     let sessionId; const frames = [];
-    await debug(['task', 'submit', '--params', '@' + await save('task', { text: 'Exercise the minimal coding task.', profileId: model }), '--follow'], frame => {
+    await debug(['task', 'submit', '--params', '@' + await save('task', { text: 'Exercise the minimal coding task.', profileId: model, ...(workspaceSandbox ? { recipe: workspaceRecipe } : {}) }), '--follow'], frame => {
       frames.push(frame); if (frame.submission) { sessionId = frame.sessionId; sessions.add(sessionId); }
     }, model === 'minimal-text-truncated' ? 4 : 0);
     assert.ok(sessionId); const projection = await command(['task', 'inspect'], { sessionId });

@@ -6,7 +6,7 @@ use achbit_kernel_tools::kernel_internal::{
 use achbit_kernel_tools::KernelToolRegistry;
 use achbit_kernel_tools::ToolAvailability;
 pub(crate) use process::invoke_workspace_shell as execute_workspace_shell;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) use process::probe_workspace_shell;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +32,8 @@ pub struct KernelExecutorConfig {
     pub web_search_auth_secret_ref: String,
     pub cloud_web_search: Option<CloudWebSearchConfig>,
     pub shell_program: Option<crate::shell_environment::ShellProgram>,
+    /// Captured environment identity; not a tool parameter or a grant.
+    pub environment_revision: u64,
     pub execution_path: Option<String>,
     pub temporary_root: Option<PathBuf>,
     /// Shared package cache of workspace Shells across Sessions.
@@ -405,6 +407,7 @@ fn executor_for_binding(
         KernelToolKind::ProcessShell | KernelToolKind::ProcessPowerShell => {
             Box::new(process::ConfiguredShellExecutor {
                 program: config.shell_program,
+                environment_revision: config.environment_revision,
                 execution_path: config.execution_path,
                 temporary_root: config.temporary_root,
                 sandbox_backends: config.sandbox_backends,

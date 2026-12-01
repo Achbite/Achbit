@@ -13,6 +13,7 @@ pub(super) fn execute(
     mode: &str,
     temporary: &Path,
     terminal_input: Option<&str>,
+    trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     let mut sandbox = Sandbox::prepare(
         root,
@@ -21,8 +22,10 @@ pub(super) fn execute(
         temporary,
         Path::new(command.get_program()),
         &context.file_access,
-    )
-    .map_err(|error| unavailable(tool_name, error))?;
+        tool_name,
+        trace,
+    )?;
+    trace.at(Phase::Launch, "prepare");
     let result = run(
         invocation_id,
         command,
@@ -31,6 +34,7 @@ pub(super) fn execute(
         context,
         terminal_input,
         &mut sandbox,
+        trace,
     );
     finish_shell_execution(result, sandbox.cleanup().map_err(KernelError::Other))
 }
@@ -43,6 +47,7 @@ fn run(
     context: &KernelToolExecutionContext,
     terminal_input: Option<&str>,
     sandbox: &mut Sandbox,
+    trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     let archive = ShellOutputArchive::create(context)?;
     let stdout_file = archive.open("stdout")?;
@@ -50,8 +55,9 @@ fn run(
     let started = Instant::now();
     let terminal = terminal_input.is_some();
     let mut child = sandbox
-        .spawn(&command, terminal)
+        .spawn(&command, terminal, trace)
         .map_err(|error| unavailable(tool_name, error))?;
+    trace.launched();
     context.progress.started();
     let stop = Arc::new(AtomicBool::new(false));
     let stdout = spawn_output_reader(
@@ -94,8 +100,10 @@ fn run(
         &context.cancellation,
     );
     if let Err(error) = child.stop().map_err(KernelError::Other) {
+        trace.at(Phase::Cleanup, "processTree");
         return shell_cleanup_failure(wait, error);
     }
+    trace.reaped();
     child.close_console();
     stop.store(true, AtomicOrdering::Release);
     let input_result = match input {
@@ -120,7 +128,10 @@ fn run(
     let ((stdout, stderr), ()) =
         match combine_shell_results(combine_shell_results(stdout, stderr), input_result) {
             Ok(streams) => streams,
-            Err(error) => return shell_cleanup_failure(wait, error),
+            Err(error) => {
+                trace.at(Phase::Cleanup, "output");
+                return shell_cleanup_failure(wait, error);
+            }
         };
     let status = wait?;
     let mut result = complete_shell_output(
@@ -134,7 +145,8 @@ fn run(
         archive,
         stdout,
         stderr,
-    )?;
+    )
+    .inspect_err(|_| trace.at(Phase::Cleanup, "output"))?;
     if !sandbox.warnings().is_empty() {
         if let Some(output) = result.output.as_object_mut() {
             output.insert("sandboxWarnings".into(), sandbox.warnings().into());
@@ -232,6 +244,7 @@ mod tests {
                 mode,
                 &self.0.join("scratch"),
                 None,
+                &mut Trace::native(context.file_access.network_access),
             )
         }
     }
@@ -510,6 +523,16 @@ try {
                 &fixture.context(),
             )
             .unwrap_err();
+        assert!(
+            matches!(
+                rejected,
+                KernelError::Structured {
+                    code: "workspace_shell_write_scope_protected",
+                    ..
+                }
+            ),
+            "{rejected}"
+        );
         assert!(rejected.to_string().contains("protected"), "{rejected}");
         assert_eq!(
             fixture

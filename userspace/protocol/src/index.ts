@@ -12,3 +12,4 @@ export * from './agentRecipe.js';
 export * from './agentTeam.js';
 
 export * from './processes.js';
+export * from './sandboxDiagnostic.js';

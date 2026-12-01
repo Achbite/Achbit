@@ -144,8 +144,11 @@ pub(super) fn spawn(
     terminal: bool,
     profile: &Profile,
     capabilities: &Capabilities,
+    trace: &mut super::Trace<'_>,
     prepare: impl FnOnce(HANDLE) -> Result<(), String>,
 ) -> Result<Child, String> {
+    use super::Phase;
+    trace.at(Phase::Launch, "prepare");
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut stderr = None;
@@ -185,6 +188,7 @@ pub(super) fn spawn(
             )
         };
         if result < 0 {
+            trace.os_error("hresult", Some(result));
             return Err(format!("Create sandbox terminal: HRESULT {result:#x}"));
         }
         console = Some(Console(raw));
@@ -252,6 +256,7 @@ pub(super) fn spawn(
         .get_current_dir()
         .ok_or("Sandbox working directory is missing")?;
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    trace.at(Phase::Launch, "spawn");
     if unsafe {
         CreateProcessW(
             wide(&program).as_ptr(),
@@ -267,27 +272,34 @@ pub(super) fn spawn(
         )
     } == 0
     {
-        return Err(error("Start LPAC Shell"));
+        let error = std::io::Error::last_os_error();
+        trace.os_error("win32", error.raw_os_error());
+        return Err(format!("Start LPAC Shell: {error}"));
     }
     let process = Handle(info.hProcess);
     let thread = Handle(info.hThread);
+    trace.at(Phase::Launch, "job");
     let job = match ProcessJob::attach_handle(process.0) {
         Ok(job) => job,
-        Err(error) => return finish(Err(error.to_string()), terminate_suspended(process.0)),
+        Err(error) => return reject_suspended(process.0, error.to_string(), trace),
     };
     // A packaged executable adds package identity to the actual token. Evaluate
     // runtime access with that token, then install invocation grants before any
     // Shell instruction runs.
-    let prepared = token::verified(process.0).and_then(|token| prepare(token.0));
+    trace.at(Phase::Policy, "token");
+    let prepared = token::verified(process.0).and_then(|token| {
+        trace.at(Phase::Policy, "acl");
+        prepare(token.0)
+    });
     if let Err(error) = prepared {
-        return finish(Err(error), terminate_suspended(process.0));
+        return reject_suspended(process.0, error, trace);
     }
     // No instruction runs before the complete descendant lifetime is owned.
+    trace.at(Phase::Launch, "resume");
     if unsafe { ResumeThread(thread.0) } == u32::MAX {
-        return finish(
-            Err(error("Resume LPAC Shell")),
-            terminate_suspended(process.0),
-        );
+        let error = std::io::Error::last_os_error();
+        trace.os_error("win32", error.raw_os_error());
+        return reject_suspended(process.0, format!("Resume LPAC Shell: {error}"), trace);
     }
     drop(input_read);
     drop(output_write);
@@ -301,6 +313,18 @@ pub(super) fn spawn(
         stderr: stderr.map(as_file),
         active: true,
     })
+}
+
+fn reject_suspended<T>(
+    process: HANDLE,
+    primary: String,
+    trace: &mut super::Trace<'_>,
+) -> Result<T, String> {
+    let cleanup = terminate_suspended(process);
+    if cleanup.is_ok() {
+        trace.reaped();
+    }
+    finish(Err(primary), cleanup)
 }
 
 fn terminate_suspended(process: HANDLE) -> Result<(), String> {
@@ -328,7 +352,14 @@ pub(super) fn probe(profile: &Profile, capabilities: &Capabilities) -> Result<()
             "LOCALAPPDATA",
             std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is missing")?,
         );
-    let mut child = spawn(&command, false, profile, capabilities, |_| Ok(()))?;
+    let mut child = spawn(
+        &command,
+        false,
+        profile,
+        capabilities,
+        &mut super::Trace::native(false),
+        |_| Ok(()),
+    )?;
     child.stdin.take();
     let deadline = Instant::now() + Duration::from_secs(5);
     let result = (|| loop {

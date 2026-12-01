@@ -4,7 +4,7 @@ import { isHandoffRead } from './modelContext.js';
 import { hasHostedSearchSteps } from './contextBudget.js';
 import { shellCommandIntents } from './shellIntent.js';
 import { isAgentLifetimeEvent, reduceAgentLifetime, type AgentLifetime } from './agentLifecycle.js';
-import { isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
+import { sandboxDiagnosticFromOutput, isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
 import { advanceDeliverables, compareDeliverables } from './deliverables.js';
 import { advanceTodoList } from './todoState.js';
 import { providerTextStreamId } from './streamIdentity.js';
@@ -2452,11 +2452,13 @@ function projectProcess(state: SessionState, job: ManagedProcessSnapshot): void 
   if (job.result != null && (job.toolName === 'bash' || job.toolName === 'powershell'
     || job.toolName === 'container' && isRecord(job.result) && job.result.exitCode !== undefined)) {
     const result = job.result;
+    const sandbox = job.toolName === 'container' ? undefined : sandboxDiagnosticFromOutput(result);
+    if (sandbox) activity.tool!.process!.sandbox = sandbox;
     if (isRecord(result) && (result.exitCode === null || Number.isSafeInteger(result.exitCode))
       && isNaturalSafeInteger(result.durationMs) && typeof result.timedOut === 'boolean') {
       activity.tool!.process!.result = { exitCode: result.exitCode as number | null,
         durationMs: result.durationMs, timedOut: result.timedOut };
-    } else {
+    } else if (!(job.status !== 'completed' && sandbox && isRecord(result) && result.stage === 'execution' && !('exitCode' in result))) {
       activity.tool!.projectionError = {code: 'process_result_projection_invalid', message: '进程结果详情无法显示；原始记录已保留。'};
     }
   }
@@ -2558,13 +2560,15 @@ function projectShellActivity(
   // not stdout/exit status. Keep the failed record intact without inventing a
   // process result. Executed commands, including nonzero exits, still validate
   // and project their complete output below.
-  if (record.outcome === 'failed' && (
+  const diagnostic = executionScope === 'workspace' ? sandboxDiagnosticFromOutput(output) : undefined;
+  const sandbox = diagnostic ? { sandbox: diagnostic } : {};
+  if ((record.outcome === 'failed' || diagnostic && (record.outcome === 'indeterminate' || record.outcome === 'cancelled')) && (
     output == null
     || isRecord(output)
       && typeof output.stage === 'string'
       && Object.hasOwn(output, 'details')
       && Object.keys(output).every((key) => key === 'stage' || key === 'details')
-  )) return { command, cwd, executionScope, terminal };
+  )) return { command, cwd, executionScope, terminal, ...sandbox };
   if (output === undefined && record.outcome !== 'completed') return { command, cwd, executionScope, terminal };
   if (!isRecord(output)) throw new ToolDetailProjectionError('bash_projection_output_invalid');
   const {
@@ -2612,6 +2616,7 @@ function projectShellActivity(
     cwd,
     executionScope,
     terminal,
+    ...sandbox,
     result: {
       stdout,
       stderr,

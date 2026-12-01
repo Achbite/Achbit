@@ -1758,6 +1758,7 @@ export interface FileChangeProjection {
 }
 
 export interface ShellActivityProjection {
+  sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   command: string;
   cwd: string;
   executionScope: 'workspace' | 'host';
@@ -2572,6 +2573,7 @@ export interface ManagedProcessSnapshot {
 }
 
 export interface ProcessActivityProjection {
+  sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   jobId: string;
   /** The current run is suspended on this still-active managed execution. */
   blocking?: boolean;

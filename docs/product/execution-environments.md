@@ -25,6 +25,10 @@ On macOS, discovered commands contribute read-only access to their executable sy
 
 Backends: macOS `sandbox-exec`; Linux/WSL2 Bubblewrap; native Windows LPAC. Backend startup failures retain their actual reason. Bubblewrap requires supported namespaces; WSL1 does not provide them. Do not switch execution scope to work around a denial.
 
+On macOS the environment check uses the selected shell and the same sandbox profile builder as a workspace command. In an isolated sample project it must read an existing file, write an authorized output and leave a host-writable but sandbox-read-only file unchanged. The host verifies both files after the shell exits. Checks are reused for the same environment revision, shell and PATH within the running binary. If that macOS isolation check does not confirm the boundary, the workspace command does not launch. Windows instead enforces the actual token and required grants while each process is still suspended; a cached startup warning does not replace that call's result. Host and the independent file tools retain their separate policies.
+
+Native macOS and Windows workspace Shell records may carry `output.details.sandbox` (v1). `phase` and `operation` report the observed boundary; `networkGranted` describes the admission, not a connection. Starting a wrapper or resuming a Windows interpreter does not prove the first user instruction ran: `commandStarted` can be `unknown` even when an exit code is known. `processReaped`, `outputArchived` and `tempCleanup` describe only those resources, never rollback of files or revocation of persistent ACLs. Old records without these facts are not reclassified. Script errors, policy errors and unavailable backends remain distinct; stderr alone cannot identify the enforcing rule.
+
 ## Native Windows
 
 Settings → Execution environment selects PowerShell 7, Windows PowerShell or Git Bash. Automatic prefers PowerShell 7, then Windows PowerShell 5.1. An explicit choice does not silently fall back. `System32/bash.exe` is WSL, not Git Bash.

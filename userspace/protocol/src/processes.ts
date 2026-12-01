@@ -1,4 +1,5 @@
 import type { ManagedProcessSnapshot, ProcessActivityProjection, ToolOutputProjection } from './localAgent.js';
+import { isSandboxDiagnostic } from './sandboxDiagnostic.js';
 import { isLocalAgentErrorValue } from './errorDiagnostics.js';
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const natural = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
@@ -21,6 +22,7 @@ export function isManagedProcessSnapshot(v: unknown): v is ManagedProcessSnapsho
 /** Wire-shape validation only; Session owns the projection and outcome. */
 export function isProcessActivity(v: unknown): v is ProcessActivityProjection {
   if (!object(v) || !text(v.jobId) || !text(v.command) || !isProcessOutput(v.output)
+    || (v.sandbox !== undefined && !isSandboxDiagnostic(v.sandbox))
     || (v.blocking !== undefined && typeof v.blocking !== 'boolean')) return false;
   return v.result === undefined || object(v.result)
     && (v.result.exitCode === null || Number.isSafeInteger(v.result.exitCode))

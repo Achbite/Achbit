@@ -3,9 +3,13 @@
 //! token carries one capability per admitted path, so persistent, capability-
 //! scoped ACEs grant nothing to a Shell that was not admitted to that path.
 //! No dedicated account, elevation, password or firewall change is required.
-use super::{windows_policy, SandboxStatus};
+use super::{
+    diagnostics::{Phase, Trace},
+    unavailable, windows_policy, SandboxStatus,
+};
 use crate::executors::WorkspaceWriteTarget;
 use crate::file_access::FileAccessScope;
+use achbit_kernel_abi::KernelResult;
 use std::path::Path;
 
 mod acl;
@@ -43,13 +47,19 @@ impl Sandbox {
         temporary: &Path,
         executable: &Path,
         files: &FileAccessScope,
-    ) -> Result<Self, String> {
-        let grants = windows_policy::grants(root, mode, targets, temporary, executable, files)
-            .map_err(|error| error.to_string())?;
-        let state = state::state()?;
+        tool: &str,
+        trace: &mut Trace<'_>,
+    ) -> KernelResult<Self> {
+        trace.at(Phase::Policy, "writeScope");
+        let grants = windows_policy::grants(root, mode, targets, temporary, executable, files)?;
+        let unavailable = |error: String| unavailable(tool, error);
+        trace.at(Phase::Launch, "ledger");
+        let state = state::state().map_err(unavailable)?;
         let profile_name = state.profile_name(files.network_access);
-        state.record_profile(&profile_name)?;
-        let profile = profile::Profile::open(&profile_name)?;
+        state.record_profile(&profile_name).map_err(unavailable)?;
+        trace.at(Phase::Launch, "profile");
+        let profile = profile::Profile::open_traced(&profile_name, trace).map_err(unavailable)?;
+        trace.at(Phase::Policy, "capabilities");
         let mut names: Vec<String> = windows_policy::capabilities(files.network_access)
             .into_iter()
             .map(String::from)
@@ -71,7 +81,7 @@ impl Sandbox {
             entries.push((index, capability));
         }
         Ok(Self {
-            capabilities: profile::Capabilities::derive(&names)?,
+            capabilities: profile::Capabilities::derive(&names).map_err(unavailable)?,
             profile,
             grants,
             entries,
@@ -83,7 +93,9 @@ impl Sandbox {
         &mut self,
         command: &std::process::Command,
         terminal: bool,
+        trace: &mut Trace<'_>,
     ) -> Result<Child, String> {
+        trace.at(Phase::Launch, "ledger");
         let state = state::state()?;
         let grants: Vec<_> = self
             .entries
@@ -96,6 +108,7 @@ impl Sandbox {
             terminal,
             &self.profile,
             &self.capabilities,
+            trace,
             |token| {
                 *warnings = acl::ensure(&grants, token, state)?;
                 Ok(())

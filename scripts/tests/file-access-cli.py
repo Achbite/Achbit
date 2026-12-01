@@ -432,8 +432,12 @@ def main():
         except BaseException:
             if state.failure is not None:
                 print('Provider assertion:', state.failure, flush=True)
-            if daemon.identity is not None:
-                print(json.dumps(fixture.projection(daemon, session), ensure_ascii=False), flush=True)
+            print(daemon.log_tail(), flush=True)
+            if daemon.identity is not None and daemon.process.poll() is None:
+                try:
+                    print(json.dumps(fixture.projection(daemon, session), ensure_ascii=False), flush=True)
+                except (OSError, AssertionError) as diagnostic_error:
+                    print(f'Could not read final projection: {diagnostic_error}', flush=True)
             raise
         finally:
             try:

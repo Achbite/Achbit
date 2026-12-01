@@ -4793,6 +4793,24 @@
         "environment": {"$ref": "#/$defs/ShellExecutionEnvironmentProjection"}
       }
     },
+    "SandboxDiagnostic": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "selectedBackend", "phase", "operation", "commandStarted", "networkGranted"],
+      "properties": {
+        "v": {"const": 1},
+        "selectedBackend": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
+        "actualBackend": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
+        "phase": {"enum": ["resolve", "policy", "launch", "run", "cleanup"]},
+        "operation": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
+        "commandStarted": {"enum": ["yes", "no", "unknown"]},
+        "networkGranted": {"type": "boolean"},
+        "reasonCode": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
+        "nativeError": {"type": "object", "additionalProperties": false, "required": ["domain", "code"], "properties": {
+          "domain": {"enum": ["errno", "win32", "hresult"]}, "code": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+        }},
+        "processReaped": {"type": "boolean"}, "outputArchived": {"type": "boolean"}, "tempCleanup": {"enum": ["removed", "failed"]}
+      }
+    },
     "ShellActivityProjection": {
       "type": "object",
       "additionalProperties": false,
@@ -4802,7 +4820,8 @@
         "cwd": {"type": "string"},
         "executionScope": {"enum": ["workspace", "host"]},
         "terminal": {"type": "boolean"},
-        "result": {"$ref": "#/$defs/ShellActivityResultProjection"}
+        "result": {"$ref": "#/$defs/ShellActivityResultProjection"},
+        "sandbox": {"$ref": "#/$defs/SandboxDiagnostic"}
       }
     },
     "ProcessActivityProjection": {
@@ -4812,6 +4831,7 @@
       "properties": {
         "jobId": {"$ref": "#/$defs/Id"},
         "blocking": {"type": "boolean"},
+        "sandbox": {"$ref": "#/$defs/SandboxDiagnostic"},
         "command": {"type": "string"},
         "output": {"$ref": "#/$defs/ToolOutputProjection"},
         "result": {

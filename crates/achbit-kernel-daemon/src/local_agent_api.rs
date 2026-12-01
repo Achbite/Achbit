@@ -685,6 +685,9 @@ impl LocalAgentRuntime {
                     .as_str()
                     .map(str::to_owned)
             };
+        executor_config.environment_revision = environment["configuration"]["revision"]
+            .as_u64()
+            .unwrap_or(0);
         executor_config.shell_program = serde_json::from_value(environment["shell"].clone())
             .map_err(|error| {
                 RunPreparationError::new("session_environment_invalid", error.to_string())

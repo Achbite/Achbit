@@ -224,6 +224,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const tool = activity.tool;
   const shell = tool?.shell;
   const process = tool?.process;
+  const sandbox = shell?.sandbox ?? process?.sandbox;
   const deferred = deferredShell(activity);
   const detail = useHistoryDetail(expanded ? deferred?.output : undefined);
   const result = shell?.result ?? deferred?.summary;
@@ -310,6 +311,16 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               <dt>{t(language, 'agent.tool.detail.operation')}</dt>
               <dd><code>{tool?.operation ?? activity.label}</code></dd>
             </div>
+            {sandbox && <div><dt>{t(language, 'agent.tool.shell.sandbox')}</dt><dd>
+              {t(language, sandbox.actualBackend ? 'agent.tool.shell.backendUsed' : 'agent.tool.shell.backendSelected', { backend: sandbox.actualBackend ?? sandbox.selectedBackend })}
+              {' · '}{t(language, `agent.tool.shell.phase.${sandbox.phase}`)} (<code>{sandbox.operation}</code>)
+              {' · '}{t(language, `agent.tool.shell.started.${sandbox.commandStarted}`)}
+              {' · '}{t(language, sandbox.networkGranted ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
+              {sandbox.processReaped === true && <> · {t(language, 'agent.tool.shell.processReaped')}</>}
+              {sandbox.outputArchived === true && <> · {t(language, 'agent.tool.shell.outputArchived')}</>}
+              {sandbox.tempCleanup && <> · {t(language, `agent.tool.shell.scratch.${sandbox.tempCleanup}`)}</>}
+              {sandbox.nativeError && <> · <code>{sandbox.nativeError.domain}: {sandbox.nativeError.code}</code></>}
+            </dd></div>}
             {process && <div><dt>{t(language, 'agent.tool.shell.command')}</dt><dd><code>{process.command}</code></dd></div>}
             {shell && (
               <>

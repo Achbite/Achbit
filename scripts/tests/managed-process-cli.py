@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -15,9 +16,14 @@ fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 require = fixture.require
 CONTAINER = os.environ.get('ACHBIT_E2E_PROCESS_CONTAINER')
+WORKSPACE = '--workspace-shell' in sys.argv[1:]
+if WORKSPACE and (CONTAINER or sys.platform != 'darwin'):
+    raise ValueError('--workspace-shell is the native macOS acceptance fixture')
 SHELL = 'container' if CONTAINER else 'powershell' if os.name == 'nt' else 'bash'
 LONG_COMMAND = ('Write-Output "managed-pid:$PID"; Start-Sleep -Seconds 120' if os.name == 'nt'
                 else 'printf "managed-pid:%s\\n" "$$"; trap "" TERM; while :; do sleep 1; done')
+if WORKSPACE:
+    LONG_COMMAND = 'sleep 120 & child=$!; printf "managed-pid:%s\\nmanaged-child:%s\\n" "$$" "$child"; wait "$child"'
 SHORT_COMMAND = ('Start-Sleep -Seconds 2; Write-Output "managed-complete"' if os.name == 'nt'
                  else 'sleep 2; printf "managed-complete\\n"')
 
@@ -26,7 +32,7 @@ def execution_input(command, timeout=None):
     value = {'command': command}
     if CONTAINER:
         value.update(action='exec', container=CONTAINER, reason='Verify control of this isolated test container.')
-    else:
+    elif not WORKSPACE:
         value['requestHostPermission'] = 'Verify control of this owned test process.'
     if timeout is not None:
         value['timeout'] = timeout
@@ -40,6 +46,13 @@ def assert_stopped(status, result):
     pid = int(next(line.removeprefix('managed-pid:') for line in log.read_text().splitlines()
                    if line.startswith('managed-pid:')))
     assert_pid_stopped(pid, container=CONTAINER)
+    if WORKSPACE:
+        facts = result['details']['sandbox']
+        require(facts['actualBackend'] == 'sandbox-exec' and facts['processReaped'] is True
+                and facts['tempCleanup'] == 'removed' and facts['phase'] == 'run', facts)
+        child = int(next(line.removeprefix('managed-child:') for line in log.read_text().splitlines() if line.startswith('managed-child:')))
+        assert_pid_stopped(child)
+        print(f'[managed-process-cli] {status}: archived shell PID {pid}, child {child}; both gone')
 
 
 def assert_pid_stopped(pid, *, container=None):
@@ -107,8 +120,12 @@ class Provider(fixture.MockProviderHandler):
                 call('start-long', action='start', tool=SHELL, input=execution_input(LONG_COMMAND))
             elif ordinal == 2:
                 start = results['start-long']
-                require(start.get('grantedScope') == ('runContainer' if CONTAINER else 'runHostShell'), start)
-                job = start['result']
+                if WORKSPACE:
+                    require('grantedScope' not in start, start)
+                    job = start
+                else:
+                    require(start.get('grantedScope') == ('runContainer' if CONTAINER else 'runHostShell'), start)
+                    job = start['result']
                 require(job['status'] == 'active', 'Start receipt was treated as execution success')
                 state.job_id = job['jobId']
                 call('wait-checkpoint', action='wait', jobId=state.job_id, waitSeconds=1)
@@ -171,23 +188,26 @@ def check(mode):
             fixture.write_configuration(daemon.config_root, f'http://127.0.0.1:{server.server_port}/v1', {})
             daemon.start()
             session = fixture.create_session(daemon, workspace)['sessionId']
-            fixture.cli(daemon, session, '/permissions ' + json.dumps({
-                'agent.permissions.shell': 'ask', 'agent.permissions.shellAccess': 'full',
-            }))
+            if not WORKSPACE:
+                fixture.cli(daemon, session, '/permissions ' + json.dumps({
+                    'agent.permissions.shell': 'ask', 'agent.permissions.shellAccess': 'full',
+                }))
             command = [str(fixture.CLI_BINARY), '--api', daemon.base_url, '--no-auto-start-kernel',
                        '--session', session, '--plain']
             if CONTAINER:
                 command.extend(['--plugin', 'plugin://containers@builtin'])
             command.extend(['ask', 'Start and control the requested test processes.'])
-            initial = subprocess.run(command, cwd=fixture.ROOT, env=fixture.shell_environment(daemon),
-                                     capture_output=True, text=True, encoding='utf-8', timeout=30)
-            state.assert_healthy()
-            require(initial.returncode == 5, initial.stdout + initial.stderr)
-            waiting = fixture.projection(daemon, session)
-            require(waiting['pendingApproval'] and not any(activity.get('tool', {}).get('process')
-                    for activity in waiting['activities']), 'Process started before permission')
-            scope = 'allow-container-run' if CONTAINER else 'allow-host-run'
-            reply = command[:7] + ['ask', '/reply ' + scope]
+            reply = command
+            if not WORKSPACE:
+                initial = subprocess.run(command, cwd=fixture.ROOT, env=fixture.shell_environment(daemon),
+                                         capture_output=True, text=True, encoding='utf-8', timeout=30)
+                state.assert_healthy()
+                require(initial.returncode == 5, initial.stdout + initial.stderr)
+                waiting = fixture.projection(daemon, session)
+                require(waiting['pendingApproval'] and not any(activity.get('tool', {}).get('process')
+                        for activity in waiting['activities']), 'Process started before permission')
+                scope = 'allow-container-run' if CONTAINER else 'allow-host-run'
+                reply = command[:7] + ['ask', '/reply ' + scope]
             client = subprocess.Popen(reply, cwd=fixture.ROOT, env=fixture.shell_environment(daemon),
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
             if mode == 'user-stop':
@@ -223,6 +243,12 @@ def check(mode):
                 events = [(kind, json.loads(payload)) for kind, payload in database.execute(
                     'SELECT event_type,payload_json FROM session_events WHERE session_id=? ORDER BY sequence', (session,))]
             jobs = [payload['job'] for kind, payload in events if kind == 'process.updated']
+            if WORKSPACE:
+                terminal = {job['jobId']: job for job in jobs if job['status'] != 'active'}
+                for activity in processes:
+                    process = activity['tool']['process']; job = terminal[process['jobId']]; out = job['result']
+                    require(out['executionScope'] == 'workspace' and job['callId'] == activity['callId'], job['jobId'])
+                    require(process['sandbox'] == out['details']['sandbox'] and not Path(out['paths']['scratch']).exists(), process)
             if mode == 'user-stop':
                 require(jobs[-1]['result']['success'] is False, jobs[-1])
                 assert_stopped(jobs[-1]['status'], jobs[-1]['result'])

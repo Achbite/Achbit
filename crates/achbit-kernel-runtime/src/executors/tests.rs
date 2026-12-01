@@ -22,6 +22,7 @@ pub(super) fn invocation(id: impl Into<String>, tool: &str, input: Value) -> Ker
 #[cfg(unix)]
 fn shell_executor() -> ConfiguredShellExecutor {
     ConfiguredShellExecutor {
+        environment_revision: 0,
         sandbox_backends: Default::default(),
         temporary_root: None,
         program: Some(
@@ -133,6 +134,7 @@ fn workspace_shell_routes_through_registered_backend_and_never_falls_back() {
     let workspace = TempWorkspace::new("registered-sandbox");
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let executor = ConfiguredShellExecutor {
+        environment_revision: 0,
         program: None,
         execution_path: None,
         temporary_root: None,

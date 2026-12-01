@@ -162,7 +162,7 @@ export function codingToolText(call: ToolExecutionRecord): string | undefined {
   const out = 'output' in call && record(call.output) ? call.output : {};
   const path = String(call.input.path ?? '');
   if (call.toolName === 'bash' || call.toolName === 'powershell') {
-    if (out.job || !('stdout' in out || 'stderr' in out)) return;
+    if (out.job || record(out.details) && Object.hasOwn(out.details, 'sandbox') || !('stdout' in out || 'stderr' in out)) return;
     // Separate pipes have no recorded cross-stream order. Keep the structured shell result
     // when stderr has content; a PTY has already merged its output into stdout in order.
     if (out.stderr || out.truncated) return; // Stream tails and their recovery addresses travel together.

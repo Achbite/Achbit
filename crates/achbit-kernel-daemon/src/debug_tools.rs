@@ -158,6 +158,9 @@ fn prepare_control(state: &AppState, params: &Value, replace: bool) -> Result<Va
         &[],
     )?;
     let environment = crate::session_environment::prepare(&settings, None, false)?;
+    config.environment_revision = environment["configuration"]["revision"]
+        .as_u64()
+        .unwrap_or(0);
     config.shell_program =
         serde_json::from_value(environment["shell"].clone()).map_err(|e| e.to_string())?;
     config.execution_path = Some(string(&environment, "executionPath")?.into());

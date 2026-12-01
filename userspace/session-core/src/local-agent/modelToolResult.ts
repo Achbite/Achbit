@@ -1,4 +1,4 @@
-import { isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
+import { sandboxDiagnosticFromOutput, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
 import { encodeWorkspaceIdentity } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
 import { codingToolText } from './codingTools.js';
@@ -83,6 +83,8 @@ function outputRecovery(value: JsonObject, reader: ReadSurface | undefined, tota
 }
 
 function shellOutput(value: JsonObject, incomplete: boolean, reader?: ReadSurface, totals?: JsonObject): JsonObject {
+  const sandbox = sandboxDiagnosticFromOutput(value);
+  const hasSandbox = object(value.details) && Object.hasOwn(value.details, 'sandbox');
   return {
     ...fields(value, 'exitCode'),
     ...(value.stdout ? { stdout: value.stdout } : {}),
@@ -91,7 +93,10 @@ function shellOutput(value: JsonObject, incomplete: boolean, reader?: ReadSurfac
     ...(value.truncated === true ? { truncated: true } : {}),
     ...(value.truncated === true || incomplete ? fields(value, 'fullOutput') : {}),
     ...outputRecovery(value, reader, totals),
-    ...(incomplete ? fields(value, 'details') : {}),
+    // Native error details can contain paths or a nested raw execution result. Only the bounded
+    // contract crosses this boundary; old records without that contract retain their old view.
+    ...(hasSandbox ? { ...fields(value, 'stage'), ...(sandbox ? { details: { sandbox } } : {}) }
+      : incomplete ? fields(value, 'details') : {}),
   };
 }
 

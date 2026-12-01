@@ -101,6 +101,23 @@ test('truncated results provide only callable, same-source reads without changin
   assert.deepEqual(wake.outputRecovery, { stdout: { omittedBytes: 5, read: { tool: 'read', input: { path, startByte: 0 } } } });
 });
 
+test('native sandbox evidence survives default, coding and managed results without inventing a process exit', () => {
+  const sandbox = { v: 1, selectedBackend: 'windows-lpac', actualBackend: 'windows-lpac', phase: 'policy', operation: 'writeScope', commandStarted: 'no', networkGranted: false, reasonCode: 'workspace_shell_write_scope_protected', tempCleanup: 'removed' };
+  const error = { code: sandbox.reasonCode, message: 'Narrow the authorized output directory.' };
+  const output = { stage: 'execution', details: { sandbox, protectedPath: '/private/host/path' } };
+  for (const coding of [false, true]) {
+    const projected = JSON.parse(toolResultContent({ toolName: 'powershell', input: {}, output, error,
+      outcome: 'failed', preparedEffect: { origin: 'coreBuiltin' } }, undefined, new Map(), coding));
+    assert.deepEqual(projected.result, { stage: 'execution', details: { sandbox } });
+  }
+  const settled = { ...sandbox, phase: 'run', operation: 'wait', commandStarted: 'unknown', reasonCode: 'powershell_exit_nonzero', processReaped: true };
+  assert.deepEqual(JSON.parse(render('powershell', { stdout: 'partial', exitCode: 7, details: { sandbox: settled } }, {}, error)).result,
+    { stdout: 'partial', exitCode: 7, details: { sandbox: settled } });
+  const job = { jobId: 'job:1', toolName: 'powershell', status: 'failed', result: output, error,
+    output: { stdout: '', stderr: '', stdoutBytes: 0, stderrBytes: 0, truncated: false } };
+  assert.deepEqual(processResult(job, 'notification'), { jobId: 'job:1', status: 'failed', stage: 'execution', details: { sandbox }, error });
+});
+
 test('coding shell leaves plain stdout and the single ordered PTY stream verbatim', () => {
   for (const terminal of [false, true]) {
     const stdout = ' first\r\nsecond\n';

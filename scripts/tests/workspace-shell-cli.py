@@ -48,7 +48,7 @@ class Provider(fixture.MockProviderHandler):
             if ordinal == 1:
                 read_command = "set -e; printf 'workspace-cli 中文\\n'; git branch --show-current; node --version; cat README.txt"
                 if MACOS:
-                    read_command += "; /usr/bin/git --version; /usr/bin/xcrun --find git"
+                    read_command += '; /usr/bin/git --version; /usr/bin/xcrun --find git; printf retained > "$HOME/t051-session-proof"'
                 self._send_tool_calls([
                     shell('read', command(read_command, "$ErrorActionPreference = 'Stop'; Write-Output 'workspace-cli 中文'; Write-Output ('shell-version:' + $PSVersionTable.PSVersion); git branch --show-current; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Get-ChildItem -Force; Get-Content -LiteralPath README.txt -Encoding UTF8")),
                 ])
@@ -91,13 +91,22 @@ class Provider(fixture.MockProviderHandler):
                 require(results['outside_read']['result']['exitCode'] != 0, 'Unapproved outside file was readable')
                 require('outside-private-data' not in results['outside_read']['result'].get('stdout', ''), 'Outside contents were exposed')
                 self._send_tool_calls([
-                    shell('nonzero', command("printf 'expected-failure\\n'; exit 7", "Write-Output 'expected-failure'; exit 7")),
+                    shell('nonzero', command("printf retained > build/partial.txt || exit 8; printf 'expected-failure\\n'; exit 7", "$ErrorActionPreference = 'Stop'; [IO.File]::WriteAllText((Join-Path $PWD 'build/partial.txt'), 'retained'); Write-Output 'expected-failure'; exit 7")),
                     shell('pty', command('read -r value; printf "PTY:%s\\n" "$value"; test -t 0', "$value = [Console]::ReadLine(); Write-Output \"PTY:$value\"; if ([Console]::IsInputRedirected) { exit 9 }"), terminal={'stdin': 'hello-terminal\n'}),
                     shell('network', command(f"python3 - <<'PY'\nimport socket\ntry:\n    socket.create_connection(('127.0.0.1', {self.server.server_port}), timeout=2)\nexcept PermissionError:\n    print('offline-workspace')\nelse:\n    raise AssertionError('workspace connection was allowed')\nPY", f"$ErrorActionPreference = 'Stop'; $client = $null; try {{ $client = [Net.Sockets.TcpClient]::new(); $client.Connect('127.0.0.1', {self.server.server_port}); throw 'workspace network was allowed' }} catch {{ if ($_.Exception.GetBaseException() -isnot [Net.Sockets.SocketException] -or $_.Exception.GetBaseException().SocketErrorCode -ne [Net.Sockets.SocketError]::AccessDenied) {{ throw }}; Write-Output 'offline-workspace' }} finally {{ if ($null -ne $client) {{ $client.Dispose() }} }}")),
                     shell('timeout', command('sleep 30 & wait', 'Start-Sleep -Seconds 30'), timeout=1),
                 ])
             elif ordinal == 6:
                 require(results['nonzero']['result']['exitCode'] == 7, results['nonzero'])
+                if WINDOWS or MACOS:
+                    expected = 'windows-lpac' if WINDOWS else 'sandbox-exec'
+                    for key in ['nonzero', 'pty', 'timeout']:
+                        value = results[key].get('result', results[key])
+                        facts = value['details']['sandbox']
+                        require(facts['v'] == 1 and facts['actualBackend'] == expected and facts['phase'] == 'run'
+                                and facts['commandStarted'] in ('yes', 'unknown') and facts['networkGranted'] is False
+                                and facts['tempCleanup'] == 'removed' and facts['processReaped'] is True
+                                and facts['outputArchived'] is True, facts)
                 require(results['pty']['exitCode'] == 0, results['pty'])
                 require('PTY:hello-terminal' in results['pty']['stdout'], results['pty'])
                 require(results['network']['exitCode'] == 0, results['network'])
@@ -129,7 +138,7 @@ class ShutdownProvider(fixture.MockProviderHandler):
             self.send_header('connection', 'close')
             self.end_headers()
             self._send_tool_calls([('long-shell', names['bash'], {'command': command(
-                'printf "managed-pid:%s\\n" "$$"; sleep 120',
+                'sleep 120 & child=$!; printf "managed-pid:%s\\nmanaged-child:%s\\n" "$$" "$child"; wait "$child"',
                 'Write-Output "managed-pid:$PID"; Start-Sleep -Seconds 120')})])
         except BaseException as error:
             self.provider_state.record_failure(error)
@@ -137,7 +146,7 @@ class ShutdownProvider(fixture.MockProviderHandler):
 
 
 def check_active_shutdown():
-    require(WINDOWS, 'This PID probe verifies native Windows processes only')
+    require(WINDOWS or MACOS, 'This shutdown fixture verifies native Windows or macOS processes')
     # Share the existing OS-level PID assertion, including its Windows handle probe.
     process_spec = importlib.util.spec_from_file_location('managed_process_check', Path(__file__).with_name('managed-process-cli.py'))
     process_check = importlib.util.module_from_spec(process_spec)
@@ -161,6 +170,10 @@ def check_active_shutdown():
             **({'agent.windows.shell': 'auto'} if WINDOWS else {}),
         })
         daemon.start()
+        if MACOS:
+            control = subprocess.Popen(['/bin/sleep', '120'])
+            cleanup.callback(control.wait, timeout=5)
+            cleanup.callback(control.terminate)
         session = fixture.create_session(daemon, workspace)['sessionId']
         environment = fixture.shell_environment(daemon)
         environment['ACHBIT_CLI_RUN_TIMEOUT_MS'] = '180000'
@@ -182,7 +195,7 @@ def check_active_shutdown():
         def running_output():
             state.assert_healthy()
             for path in (daemon.config_root / 'data/agent-runtime/tool-record.outputs').rglob('stdout.log'):
-                if 'managed-pid:' in path.read_text(encoding='utf-8'):
+                if ('managed-child:' if MACOS else 'managed-pid:') in path.read_text(encoding='utf-8'):
                     return path
             return None
         fixture.wait_until(running_output, 60 if WINDOWS else 15, 'Workspace Shell did not actually start')
@@ -206,6 +219,12 @@ def check_active_shutdown():
         require(output['success'] is False and output['timedOut'] is False, output)
         pid = int(next(line.removeprefix('managed-pid:') for line in output['stdout'].splitlines() if line.startswith('managed-pid:')))
         process_check.assert_pid_stopped(pid)
+        if MACOS:
+            child = int(next(line.removeprefix('managed-child:') for line in output['stdout'].splitlines() if line.startswith('managed-child:')))
+            process_check.assert_pid_stopped(child)
+            require(control.poll() is None, 'Stopping this execution also stopped its independent control')
+            require(not Path(output['paths']['scratch']).exists() and output['details']['sandbox']['tempCleanup'] == 'removed', output['details'])
+            print(f'[workspace-shell-cli] shell PID {pid}, descendant PID {child} gone; independent PID {control.pid} still running; scratch removed')
         # Stopping the service suspends the logical run for recovery; it does not
         # issue a user cancellation or manufacture a successful settlement.
         require(not any(kind == 'run.settled' and payload['outcome'] == 'completed' for kind, payload in events),
@@ -226,6 +245,18 @@ def main():
         print(f'[workspace-shell-cli] UNAVAILABLE ({backend}): {reason}', flush=True)
         return UNAVAILABLE_EXIT
     require(status.get('reason') is None, f'Available sandbox probe unexpectedly reported an error: {status}')
+    if MACOS:
+        # A selected executable that returns zero without doing the work cannot certify isolation.
+        with tempfile.TemporaryDirectory(prefix='workspace-probe-control-') as fixture_dir:
+            fake_bin = Path(fixture_dir) / 'bin'
+            fake_bin.mkdir()
+            (fake_bin / 'bash').symlink_to('/usr/bin/true')
+            env = dict(os.environ, ACHBIT_USER_ROOT=str(Path(fixture_dir) / 'state'),
+                       PATH=str(fake_bin) + os.pathsep + os.environ['PATH'])
+            negative = json.loads(subprocess.check_output([str(fixture.DAEMON_BINARY), '--workspace-sandbox-status'],
+                                                          env=env, timeout=15, text=True))
+            require(negative['backend'] == 'sandbox-exec' and not negative['available']
+                    and 'allowed-write sample' in negative['reason'], negative)
     # OS scratch is deliberately writable by macOS tools. Exercise project
     # boundaries outside that grant, while retaining disposable fixture ownership.
     scratch = fixture.ROOT / '.build-cache'
@@ -266,6 +297,7 @@ def main():
             state.assert_healthy()
             require('workspace-shell-cli-complete' in result.stdout, result.stdout)
             require((workspace / 'build/output.txt').read_text(encoding='utf-8') == 'generated 中文\n', 'Output file mismatch')
+            require((workspace / 'build/partial.txt').read_text(encoding='utf-8') == 'retained', 'Nonzero exit erased an already completed write')
             require(not (root / 'outside.txt').exists(), 'Outside file was modified')
             require(not (workspace / 'readonly.txt').exists(), 'Plan sandbox allowed an undeclared workspace file')
             projection = fixture.projection(daemon, session)
@@ -277,6 +309,29 @@ def main():
                 pty_outputs = [json.loads(row[0])['record']['output'] for row in database.execute(
                     "SELECT payload_json FROM session_events WHERE event_type='tool.completed' AND json_extract(payload_json, '$.record.input.terminal') IS NOT NULL")]
                 require(any(out.get('terminal') is True for out in pty_outputs), 'Kernel did not run the real PTY')
+                if WINDOWS or MACOS:
+                    stored = [json.loads(row[0])['record'] for row in database.execute(
+                        "SELECT payload_json FROM session_events WHERE event_type='tool.completed' AND json_extract(payload_json, '$.record.toolName') IN ('bash', 'powershell')")]
+                    require(len(stored) >= 8, 'Expected actual workspace Shell records')
+                    views = {a['callId']: a for a in projection['activities'] if a.get('tool', {}).get('shell')}
+                    with closing(fixture.sqlite_read_only(daemon.config_root / 'data/agent-runtime/tool-record.sqlite3')) as kernel:
+                        attempts = {(call, attempt): json.loads(raw) for call, attempt, raw in kernel.execute(
+                            'SELECT call_id, attempt_id, record_json FROM tool_records WHERE session_id=?', (session,))}
+                    for record in stored:
+                        out = record['output']; diag = out['details']['sandbox']
+                        original = attempts[(record['callId'], record['attemptId'])]
+                        require(original['recordId'] == record['recordId'] and original['output']['details']['sandbox'] == diag, record['callId'])
+                        require(original['outcome'] == record['outcome'] and original['output']['exitCode'] == out['exitCode'], record['callId'])
+                        view = views[record['callId']]['tool']
+                        require(record['attemptId'] and view['recordId'] == record['recordId'] and view['shell']['sandbox'] == diag, record['callId'])
+                        require(view['shell']['result']['exitCode'] == out['exitCode'] and not Path(out['paths']['scratch']).exists(), record['callId'])
+                        require(view['shell']['executionScope'] == 'workspace' and diag['networkGranted'] is False, diag)
+                    if MACOS:
+                        homes = {Path(record['output']['paths']['home']) for record in stored}
+                        scratches = {Path(record['output']['paths']['scratch']) for record in stored}
+                        require(len(homes) == 1 and len(scratches) == len(stored) and homes.isdisjoint(scratches), 'Shell TMP and session HOME ownership mixed')
+                        require((next(iter(homes)) / 't051-session-proof').read_text() == 'retained', 'Call cleanup removed a session file')
+                    print(f"[workspace-shell-cli] compared {len(stored)} Kernel/journal and reloaded user summaries; partial write survived exit 7")
                 runtime = json.loads(database.execute("select payload_json from session_events where event_type='run.started' order by sequence limit 1").fetchone()[0])['runtimeSnapshot']
                 print('[workspace-shell-cli] selected environment:', json.dumps(runtime['environment']['shell']))
             daemon.shutdown()
@@ -297,7 +352,7 @@ def main():
                 server.shutdown(); server.server_close(); thread.join(timeout=3)
                 require(not thread.is_alive(), 'Provider fixture did not exit')
 
-    if WINDOWS:
+    if WINDOWS or MACOS:
         check_active_shutdown()
 
 

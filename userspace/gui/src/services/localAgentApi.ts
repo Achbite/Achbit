@@ -2,7 +2,7 @@ import focusAttachment from '../../../../contracts/agent-runtime/focus-attachmen
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { pastedImageBytes, type PastedImageInput } from './pastedImage';
 import { isLlmReasoningEffort } from '@achbit/protocol';
-import { isProcessActivity } from '@achbit/protocol';
+import { isProcessActivity, isSandboxDiagnostic } from '@achbit/protocol';
 import { isShellAuthorizationScope } from '@achbit/protocol';
 import { validatePermissionPatches } from '@achbit/protocol';
 import { isErrorDiagnostics, isLocalAgentErrorValue } from '@achbit/protocol';
@@ -1657,7 +1657,8 @@ function isShellActivity(value: unknown, activityStatus: string): boolean {
     && value.result.environment.executionScope === value.executionScope
     && value.result.environment.terminal === value.terminal
   );
-  return isExactRecord(value, ['command', 'cwd', 'executionScope', 'terminal'], ['result'])
+  return isExactRecord(value, ['command', 'cwd', 'executionScope', 'terminal'], ['result', 'sandbox'])
+    && (value.sandbox === undefined || value.executionScope === 'workspace' && isSandboxDiagnostic(value.sandbox))
     && isNonEmptyText(value.command)
     && isNonEmptyText(value.cwd)
     && (value.executionScope === 'workspace' || value.executionScope === 'host')

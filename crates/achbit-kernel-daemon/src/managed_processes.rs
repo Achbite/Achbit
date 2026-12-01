@@ -281,10 +281,19 @@ impl Jobs {
                 entry.snapshot["completedAt"] = json!(crate::now_text());
                 match result {
                     Ok(result) => {
+                        // Native scratch cleanup failed after cancellation: keep the
+                        // cancellation error and output, not a confirmed clean stop.
+                        let sandbox = &result.output["details"]["sandbox"];
+                        let cleanup_failed = matches!(
+                            entry.snapshot["toolName"].as_str(),
+                            Some("bash" | "powershell")
+                        ) && sandbox["v"] == 1
+                            && sandbox["tempCleanup"] == "failed";
                         entry.snapshot["status"] = json!(if result
                             .error
                             .as_ref()
                             .is_some_and(|error| error.code == "tool_execution_cancelled")
+                            && !cleanup_failed
                         {
                             "cancelled"
                         } else if result.error.is_some() {
