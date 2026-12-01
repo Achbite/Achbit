@@ -482,7 +482,8 @@ struct RunCatalogKey {
 struct KernelGenerationState {
     run_bindings: HashMap<RunCatalogKey, Arc<KernelGeneration>>,
     released_run_bindings: HashMap<RunCatalogKey, ReleasedRunBinding>,
-    previous_owner_bindings: std::collections::HashSet<RunCatalogKey>,
+    // Values record whether Session had begun finishing before this Host opened.
+    previous_owner_bindings: HashMap<RunCatalogKey, bool>,
     run_containers: HashMap<(String, String), Arc<crate::container_tools::Containers>>,
 }
 
@@ -602,10 +603,15 @@ impl LocalAgentKernel {
             .unfinished_catalogs()
             .map_err(|error| LocalAgentKernelError::new(error.code, error.message))?
             .into_iter()
-            .map(|(session_id, run_id, snapshot_ref)| RunCatalogKey {
-                session_id,
-                run_id,
-                snapshot_ref,
+            .map(|(session_id, run_id, snapshot_ref, was_finishing)| {
+                (
+                    RunCatalogKey {
+                        session_id,
+                        run_id,
+                        snapshot_ref,
+                    },
+                    was_finishing,
+                )
             })
             .collect();
         Ok(Self {
@@ -851,23 +857,32 @@ impl LocalAgentKernel {
             run_id: request.run_id.clone(),
             snapshot_ref: request.kernel_catalog_snapshot_ref.clone(),
         };
-        {
+        let missing_binding = || {
+            LocalAgentKernelError::new(
+                "tool_catalog_run_binding_not_found",
+                "当前 run 的物理 catalog 绑定已丢失，无法确认旧实例已经释放。",
+            )
+        };
+        let previous = {
             let state = self.lock_generations()?;
-            if !state.run_bindings.contains_key(&key)
-                && !state.released_run_bindings.contains_key(&key)
-                && !state.previous_owner_bindings.contains(&key)
-            {
-                return Err(LocalAgentKernelError::new(
-                    "tool_catalog_run_binding_not_found",
-                    "当前 run 的物理 catalog 绑定已丢失，无法确认旧实例已经释放。",
-                ));
+            let bound = state.run_bindings.contains_key(&key)
+                || state.released_run_bindings.contains_key(&key);
+            match state.previous_owner_bindings.get(&key).copied() {
+                Some(true) => Some(true),
+                Some(false) if !bound => Some(false),
+                _ if bound => None,
+                _ => return Err(missing_binding()),
             }
-        }
-        if self
-            .lock_generations()?
-            .previous_owner_bindings
-            .contains(&key)
-        {
+        };
+        if let Some(was_finishing) = previous {
+            if !was_finishing
+                && !self
+                    .journal
+                    .has_finishing_stop(&key.session_id, &key.run_id)
+                    .map_err(|error| LocalAgentKernelError::new(error.code, error.message))?
+            {
+                return Err(missing_binding());
+            }
             let (attempts, active_process) = self
                 .journal
                 .run_cleanup_facts(&request.session_id, &request.run_id)
@@ -914,7 +929,7 @@ impl LocalAgentKernel {
                 },
             );
         }
-        if state.previous_owner_bindings.remove(&key) {
+        if state.previous_owner_bindings.remove(&key).is_some() {
             // This is a new recovery receipt, not an acknowledgement from the old
             // process. Current run-owned work was drained above before publication.
             state
@@ -6551,6 +6566,27 @@ mod attempt_control_tests {
             before.release_catalog(release.clone()).unwrap_err().code,
             "tool_catalog_run_binding_not_found"
         );
+        // A cold stop is admitted by Session before it asks for a physical release.
+        let stop = |id: &str, run_id: &str| {
+            journal
+                .commit_command(&json!({
+                    "command": {"schemaVersion": "achbit.command.v3", "type": "run.cancel",
+                        "sessionId": "session:reject", "runId": run_id, "commandId": id},
+                    "events": [],
+                    "reply": {"schemaVersion": "achbit.command-reply.v3", "status": "accepted",
+                        "sessionId": "session:reject", "commandId": id, "revision": 0}
+                }))
+                .unwrap()
+        };
+        stop("stop:other", "run:other");
+        assert_eq!(
+            before.release_catalog(release.clone()).unwrap_err().code,
+            "tool_catalog_run_binding_not_found"
+        );
+        stop("stop:original", "run:reject");
+        let stopped = before.release_catalog(release.clone()).unwrap();
+        assert_eq!(stopped["recoveredAfterRestart"], true);
+        assert!(before.lock_generations().unwrap().run_bindings.is_empty());
         drop(before);
         kernel.shutdown_plugins().unwrap();
         drop(kernel);

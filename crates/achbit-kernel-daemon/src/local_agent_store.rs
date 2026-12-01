@@ -879,33 +879,54 @@ impl LocalAgentJournal {
         Ok(events)
     }
 
-    /// Capture only catalog identities whose previous owner had begun finishing.
-    /// Called once while opening the Kernel under the exclusive configuration-root lease.
+    /// Snapshot exact previous-owner identities under the Host root lease. The last
+    /// field distinguishes runs already finishing from runs that still need an admitted stop.
     pub(crate) fn unfinished_catalogs(
         &self,
-    ) -> Result<Vec<(String, String, String)>, LocalAgentStoreError> {
+    ) -> Result<Vec<(String, String, String, bool)>, LocalAgentStoreError> {
         let connection = self.lock()?;
-        // Restore generations only for runs that reached finishing without release or settlement.
-        // Both sides read lifecycle rows through the index already validated at journal open.
         let mut statement = connection.prepare(&format!(
-            "SELECT session_id, run_id,
-               CASE event_type WHEN 'run.started'
-                 THEN json_extract(payload_json, '$.runtimeSnapshot.kernelCatalogSnapshotRef')
-                 ELSE json_extract(payload_json, '$.toolView.kernelCatalogSnapshotRef') END
-             FROM session_events
-             WHERE ({INDEXED_EVENT_TYPE}) IN ('run.started','run.tools.prepared')
-               AND (session_id,run_id) IN (
-                 SELECT session_id,run_id FROM session_events
-                 WHERE ({INDEXED_EVENT_TYPE}) IN ('run.finishing','run.runtime.released','run.settled')
-                 GROUP BY session_id,run_id
-                 HAVING count(*) FILTER (WHERE event_type IN ('run.runtime.released','run.settled'))=0
-               )"
+            "WITH pending AS (
+               SELECT session_id, run_id, max(event_type='run.finishing') AS was_finishing
+               FROM session_events
+               WHERE ({INDEXED_EVENT_TYPE}) IN ('run.started','run.finishing','run.runtime.released','run.settled')
+               GROUP BY session_id,run_id
+               HAVING count(*) FILTER (WHERE event_type IN ('run.runtime.released','run.settled'))=0
+             )
+             SELECT e.session_id, e.run_id,
+               CASE e.event_type WHEN 'run.started'
+                 THEN json_extract(e.payload_json, '$.runtimeSnapshot.kernelCatalogSnapshotRef')
+                 ELSE json_extract(e.payload_json, '$.toolView.kernelCatalogSnapshotRef') END,
+               pending.was_finishing
+             FROM session_events e JOIN pending USING(session_id,run_id)
+             WHERE ({INDEXED_EVENT_TYPE}) IN ('run.started','run.tools.prepared')"
         )).map_err(sql_error("session_unfinished_catalogs_read_failed"))?;
         let rows = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .map_err(sql_error("session_unfinished_catalogs_read_failed"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(sql_error("session_unfinished_catalogs_read_failed"))
+    }
+
+    pub(crate) fn has_finishing_stop(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<bool, LocalAgentStoreError> {
+        self.lock()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_events
+               WHERE session_id=?1 AND run_id=?2 AND event_type='run.finishing')
+             AND EXISTS(SELECT 1 FROM session_commands WHERE session_id=?1
+               AND json_extract(command_json,'$.type')='run.cancel'
+               AND json_extract(command_json,'$.runId')=?2
+               AND json_extract(reply_json,'$.status')='accepted')",
+                params![session_id, run_id],
+                |row| row.get(0),
+            )
+            .map_err(sql_error("session_cleanup_facts_read_failed"))
     }
 
     /// Raw attempt identities and latest resource status, without loading tool output bodies.
@@ -8614,8 +8635,25 @@ mod tests {
         assert_eq!(
             restored,
             vec![
-                ("unfinished".into(), "shared-run".into(), "initial".into()),
-                ("unfinished".into(), "shared-run".into(), "next".into()),
+                (
+                    "running".into(),
+                    "shared-run".into(),
+                    "initial".into(),
+                    false
+                ),
+                ("running".into(), "shared-run".into(), "next".into(), false),
+                (
+                    "unfinished".into(),
+                    "shared-run".into(),
+                    "initial".into(),
+                    true
+                ),
+                (
+                    "unfinished".into(),
+                    "shared-run".into(),
+                    "next".into(),
+                    true
+                ),
             ]
         );
     }
