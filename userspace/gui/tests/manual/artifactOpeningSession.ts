@@ -13,15 +13,18 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
     recordId: 'record:'+id, callId:'call:'+id, createdAt, logicalPath, workspaceId, contentMode: 'fixed', contentType: 'text/html', uri:'artifact://'+id });
   const old = artifact('artifact:review-v1'), latest = artifact('artifact:review-v2'), broken = artifact('artifact:missing-bytes');
   const design = { ...artifact('artifact:design'), label: '一句话的旅程' };
-  const binary = mode === 'binary';
-  const apk = { ...artifact('artifact:apk'), label: 'Android debug package', logicalPath: 'build/含 空格 #1/game.APK', contentType: 'application/octet-stream' };
-  const opaque = 'build/opaque.payload', missing = { ...apk, artifactId: 'artifact:deleted', uri: 'artifact://artifact:deleted', logicalPath: 'deleted/game.APK' };
-  const canonical = String.raw`G:\project\build\含 空格 #1\game.APK`;
+  const installer = mode === 'mac-installer', binary = installer || mode === 'binary';
+  const name = installer ? 'Achbit.pkg' : 'game.APK';
+  const binaryId = installer ? 'artifact:installer' : 'artifact:apk';
+  const buildOutput = { ...artifact(binaryId), label: installer ? 'macOS installer' : 'Android debug package',
+    logicalPath: 'build/含 空格 #1/'+name, contentType: 'application/octet-stream' };
+  const opaque = 'build/opaque.payload', missing = { ...buildOutput, artifactId: 'artifact:deleted', uri: 'artifact://artifact:deleted', logicalPath: 'deleted/'+name };
+  const canonical = installer ? '/Volumes/Build Output/'+buildOutput.logicalPath : String.raw`G:\project\build\含 空格 #1\game.APK`;
   const reads: string[] = [], fileReads: string[] = [];
   host.readArtifact = async (owner, id, signal) => {
     if (owner !== sessionId) throw Error('wrong_archive_owner');
     reads.push(id);
-    if (binary && id === missing.artifactId) return new Blob([new Uint8Array([0x50,0x4b,3,4,0,0xff])], {type:'application/octet-stream'});
+    if (binary && id === missing.artifactId) return new Blob([new Uint8Array(installer ? [120,97,114,33,0,0xff] : [0x50,0x4b,3,4,0,0xff])], {type:'application/octet-stream'});
     if (id === broken.artifactId) throw Error('test_archive_unavailable');
     if (id === design.artifactId && mode === 'design') return new Blob([designDocument], {type:'text/html'});
     if (id !== old.artifactId && id !== latest.artifactId) throw Error('unexpected_archive');
@@ -35,7 +38,7 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
   const resolveResource = host.resolveResource, read = host.resources.readResourceBlob, directories = host.resources.listResourceDirectory;
   host.resolveResource = async (owner, workspace, path) => {
     if (workspace === workspaceId && owner === sessionId) {
-      if (binary && path === apk.logicalPath) return { path: canonical, kind: 'file' };
+      if (binary && path === buildOutput.logicalPath) return { path: canonical, kind: 'file' };
       if (binary && path === opaque) return { path: '/fixture/'+opaque, kind: 'file' };
       if (binary && path === missing.logicalPath) throw Object.assign(Error('missing original'), {code:'host_inspection_path_not_found'});
       if (path === logicalPath) return { path:'/fixture/'+logicalPath, kind:'file' };
@@ -48,7 +51,7 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
       const entries = await directories(owner, ref, ...args);
       if (owner === sessionId && ref.logicalPath === '') {
         const file = (path: string) => ({ kind: 'file' as const, name: path.split('/').at(-1)!, resource: { workspaceId, logicalPath: path } });
-        return [...entries, file(logicalPath), ...(binary ? [file(apk.logicalPath)] : [])];
+        return [...entries, file(logicalPath), ...(binary ? [file(buildOutput.logicalPath)] : [])];
       }
       return entries;
     },
@@ -69,8 +72,8 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
   };
   Object.assign(window, { artifactOpening: { reads, fileReads, canonical } });
   const common = {createdAt, filesystemReferences:[], pluginSelections:[], feedback:null};
-  const content = binary ? `[安装包](${apk.uri}) · [无扩展提示](workspace://fixture/${opaque}) · [已删除原件](${missing.uri})` : mode === 'design' ? ['先在正文试一试：切换场景，再调整这一轮对话的外观。', '', '```achbit-preview', design.uri, '```', '', '调整只在这个预览里生效。'].join('\n') : `[体验多窗口实时预览（离线动态样例）](${old.uri}) · [更新后的版本](${latest.uri}) · [缺失归档](${broken.uri})\n\n[只读打开工作区文件](workspace://fixture/${logicalPath})`;
-  return { ...base, revision:2, artifacts:binary ? [apk,missing] : mode === 'design' ? [design] : [old,latest,broken], deliverables:[{ ...(binary ? apk : mode === 'design' ? design : latest), deliveryId:'delivery:review', presentationRunId:runId, updatedAt:createdAt, presentedAt:createdAt, sequence:2 }],
+  const content = binary ? `[安装包](${buildOutput.uri}) · [无扩展提示](workspace://fixture/${opaque}) · [已删除原件](${missing.uri})` : mode === 'design' ? ['先在正文试一试：切换场景，再调整这一轮对话的外观。', '', '```achbit-preview', design.uri, '```', '', '调整只在这个预览里生效。'].join('\n') : `[体验多窗口实时预览（离线动态样例）](${old.uri}) · [更新后的版本](${latest.uri}) · [缺失归档](${broken.uri})\n\n[只读打开工作区文件](workspace://fixture/${logicalPath})`;
+  return { ...base, revision:2, artifacts:binary ? [buildOutput,missing] : mode === 'design' ? [design] : [old,latest,broken], deliverables:[{ ...(binary ? buildOutput : mode === 'design' ? design : latest), deliveryId:'delivery:review', presentationRunId:runId, updatedAt:createdAt, presentedAt:createdAt, sequence:2 }],
     messages:[{ ...common, sequence:1, role:'user', messageId:'request', content:'请给我交互预览。' },
       { ...common, sequence:2, role:'assistant', messageId:'answer', providerRequestId:'provider:review', runId, content }],
     timeline:[{kind:'message',sequence:1,timelineId:'timeline:req',messageId:'request'},

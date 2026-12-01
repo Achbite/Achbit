@@ -66,23 +66,24 @@ export async function checkArtifactOpening({ navigate, click, key, cmd, evaluate
   assert.equal(await evaluate('window.artifactOpening.fileReads.length'),beforeFailure);
   const evidence=await evaluate(`({archiveReads:window.artifactOpening.reads,fileReads:window.artifactOpening.fileReads,tabs:document.querySelectorAll('.reader-tab').length})`);
   await record('artifact-delivery-versions-and-file',{...evidence,isolation,retainedV1Count:1,failedArchiveHadNoFileFallback:true},true);
-  await checkBinaryOpening({navigate,click,until,evaluate,record,cmd});
+  for (const mode of ['binary','mac-installer']) await checkBinaryOpening({navigate,click,until,evaluate,record,cmd}, mode);
 }
 
-async function checkBinaryOpening({navigate,click,until,evaluate,record,cmd}) {
-  await navigate('reader-workbench',{artifactOpening:'binary'});
+async function checkBinaryOpening({navigate,click,until,evaluate,record,cmd}, mode) {
+  const installer = mode === 'mac-installer', name = installer ? 'Achbit.pkg' : 'game.APK', id = installer ? 'installer' : 'apk';
+  await navigate('reader-workbench',{artifactOpening:mode});
   const anchor = id => `.local-agent__transcript a[href="artifact://artifact:${id}"]`;
   const output = '.achbit-gui-context-panel [data-ui-action="conversation.artifacts.open"]';
   const clicks = 'window.readerWorkbench.folders', reads = 'window.artifactOpening';
   const tabs = 'document.querySelectorAll(".reader-tab").length';
-  await until(`document.querySelector(${JSON.stringify(anchor('apk'))})`);
-  await click(anchor('apk')); await until(`${clicks}.length===1`);
+  await until(`document.querySelector(${JSON.stringify(anchor(id))})`);
+  await click(anchor(id)); await until(`${clicks}.length===1`);
   await until(`document.querySelector(${JSON.stringify(output)})?.getBoundingClientRect().width > 0`);
   await click(output); await until(`${clicks}.length===2`);
   assert.equal(await evaluate(tabs),0);
   await click('[data-ui-action="reader.controls.toggle"]');
   await click('[data-ui-action="reader.controls.toggle-tree"]');
-  const row = '.resource-tree:not([hidden]) button[title="build/含 空格 #1/game.APK"]';
+  const row = `.resource-tree:not([hidden]) button[title="build/含 空格 #1/${name}"]`;
   await until(`document.querySelector(${JSON.stringify(row)})`);
   await click(row); await until(`${clicks}.length===3`);
   const expected = await evaluate(`${reads}.canonical`);
@@ -107,14 +108,15 @@ async function checkBinaryOpening({navigate,click,until,evaluate,record,cmd}) {
     assert.deepEqual(await evaluate(`${reads}.reads`),['artifact:deleted']);
     let bytes;
     for (let i=0; i<100 && !bytes; i++) {
-      try { bytes = await readFile(join(downloads,'game.APK')); }
+      try { bytes = await readFile(join(downloads,name)); }
       catch (e) { if (e.code !== 'ENOENT') throw e; await delay(40); }
     }
-    assert.deepEqual(bytes,Buffer.from([0x50,0x4b,3,4,0,0xff]),'the named download contains the fixed archive bytes');
+    assert.deepEqual(bytes,Buffer.from(installer ? [120,97,114,33,0,0xff] : [0x50,0x4b,3,4,0,0xff]),'the named download contains the fixed archive bytes');
   } finally {
     await cmd('Browser.setDownloadBehavior',{behavior:'default'});
     await rm(downloads,{recursive:true,force:true});
   }
   assert.equal(await evaluate(`${clicks}.length`),4,'an archive download does not locate a cached copy');
-  await record('binary-click-reveals-original',{entries:['reply','delivery','tree'],path:expected,apkContentReads:0,apkTabs:0,archiveRead:'artifact:deleted'},true);
+  await record(installer ? 'mac-installer-click-reveals-original' : 'binary-click-reveals-original',
+    {entries:['reply','delivery','tree'],path:expected,contentReads:0,tabs:0,archiveRead:'artifact:deleted',downloadName:name},true);
 }

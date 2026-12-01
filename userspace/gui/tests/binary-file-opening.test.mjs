@@ -28,6 +28,26 @@ test('opening a build output from an archive, workspace link, tree or attachment
   assert.deepEqual(resolves, Array(8).fill([session,workspaceId,logicalPath]));
 });
 
+test('a macOS installer reveals the POSIX original and preserves the fixed archive when that original disappears', async t => {
+  const [{openFixedArtifact,openFilesystemAttachment}] = await loadGuiModules(t,modules.slice(0,1));
+  const logicalPath = 'releases/含 空格 #1/Achbit.pkg', path = '/Volumes/Build Output/'+logicalPath;
+  const fixed = { ...apk, artifactId:'artifact:installer', logicalPath };
+  const opens = [], tabs = [];
+  let available = true;
+  const resolve = async () => {
+    if (available) return { kind:'file', path };
+    throw Object.assign(Error('original was removed'), { code:'host_inspection_path_not_found' });
+  };
+  const host = { resolveResource:resolve, locatePath:p=>opens.push(p), resources:{resolveResourceReference:resolve},
+    readArtifact:assert.fail, readLocalFile:assert.fail, openFile:assert.fail };
+  const show = target=>tabs.push(target);
+  await openFilesystemAttachment(host,{sessionId:session,workspaceId,logicalPath},'file',show,()=>true);
+  await openFixedArtifact(host,session,fixed,'delivery',show,()=>true);
+  available = false;
+  await openFixedArtifact(host,session,fixed,'delivery',show,()=>true);
+  assert.deepEqual({ opens, tabs }, { opens:[path,path], tabs:[{kind:'artifact',artifact:fixed}] });
+});
+
 test('remote, missing, denied and stale originals cannot launch a file manager; an archive keeps its own identity', async t => {
   const [{openFixedArtifact,openReferencedFile}] = await loadGuiModules(t, modules.slice(0,1));
   const tabs = [], display = x => tabs.push(x), fixed = host => openFixedArtifact(host,session,apk,'delivery',display,()=>true);
@@ -54,7 +74,7 @@ test('binary hints are shared with thumbnails; generic MIME, previewable formats
     '/src/components/local-agent/documentResources.ts','/src/components/local-agent/attachmentPreview.ts','/src/services/localAgentApi.ts']);
   for (const name of ['bundle.aab','bundle.APK','output.exe','out.zip']) { assert.ok(binary(name)); assert.equal(thumbnailFormat(name),'binary'); }
   assert.ok(binary('no-suffix','application/vnd.android.package-archive'));
-  for (const name of ['README','a.txt','preview.PNG','notes.Pdf','test.apk.md']) assert.equal(binary(name,'application/octet-stream'),false);
+  for (const name of ['README','a.txt','preview.PNG','notes.Pdf','test.apk.md','Install.pkg.md']) assert.equal(binary(name,'application/octet-stream'),false);
   for(const reason of ['binary_content','binary_extension']) assert.ok(isBinary(new ConversationRequestError('conversation_resource_read_failed','unsupported_file_content: '+reason)));
   for(const reason of ['invalid_utf8','permission denied']) assert.equal(isBinary(new ConversationRequestError('conversation_resource_read_failed','unsupported_file_content: '+reason)),false);
   assert.equal(isBinary(new ConversationRequestError('conversation_resource_grant_unavailable','unsupported_file_content: binary_content')),false);

@@ -22,7 +22,7 @@ export function imageMediaType(path: string): string | null {
 export function isUnpreviewableBinary(path: string, mediaType = ''): boolean {
   const mime = mediaType.split(';', 1)[0].trim().toLowerCase();
   if (documentFormat(path, mime) || imageMediaType(path) || mime.startsWith('image/') || mime.startsWith('text/') || mime === 'application/json') return false;
-  return /\.(?:apk|aab|apks|ipa|exe|msi|dmg|bin|dll|dylib|so|wasm|jar|class|zip|7z|gz|xz|tar|rar|woff2?|ttf|mp[34]|mov|docx?|xlsx?|pptx?)$/iu.test(path)
+  return /\.(?:apk|aab|apks|ipa|exe|msi|dmg|pkg|bin|dll|dylib|so|wasm|jar|class|zip|7z|gz|xz|tar|rar|woff2?|ttf|mp[34]|mov|docx?|xlsx?|pptx?)$/iu.test(path)
     || /^(?:audio|video|font)\//u.test(mime)
     || ['application/vnd.android.package-archive', 'application/zip', 'application/gzip', 'application/wasm'].includes(mime);
 }
