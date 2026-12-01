@@ -25,6 +25,28 @@ export async function checkLiveWindows({navigate,evaluate,until,frame,click,cmd,
   const clean=chrome.every(c=>!c.bar&&c.border==='0px'&&c.edges.every(n=>Math.abs(n)<1));
   await record('borderless-live-stack',{boxes:[beforeA,beforeB,beforeP],chrome,idle:await shown()},clean&&diagonal(beforeA,beforeB)&&diagonal(beforeB,beforeP)&&!(await shown()).length);
   if(baseline)return;
+  // The Host double publishes a real remaining lifetime; the production poller and renderer own display and expiry.
+  await engage(A);
+  const dot=A+' .computer-target-preview__pointer';
+  await evaluate('window.windowFixture.point(.25,.65)');await until(q(dot));
+  const sample=await evaluate(`(()=>{const p=${q(dot)},r=p.getBoundingClientRect(),img=${q(A+' img')}.getBoundingClientRect(),cx=r.x+r.width/2,cy=r.y+r.height/2;return {error:[cx-img.x-img.width*.25,cy-img.y-img.height*.65],size:r.width,hit:document.elementFromPoint(cx,cy)?.closest('button')===${q(A+image)},active:document.querySelectorAll('.computer-target-preview__pointer').length,animations:p.getAnimations().length}})()`);
+  assert.ok(sample.error.every(n=>Math.abs(n)<=1));assert.ok(sample.hit);assert.equal(sample.active,1);assert.equal(sample.size,8);assert.equal(sample.animations,0);
+  await record('native-action-position-on-thumbnail',sample,true);
+  await evaluate('window.windowFixture.point(.75,.65)');await until(`${q(dot)}?.style.left==='75%'`);
+  const light=await rect(dot);await record('native-action-position-on-light-thumbnail',{center:[light.x+light.width/2,light.y+light.height/2]},true);
+  // Stall the next poll across expiry. The point must disappear even without a reply, and the late sample stays hidden.
+  const held=await evaluate('window.windowFixture.hold();window.windowFixture.reads()');
+  await until(`window.windowFixture.reads()>${held}`);await until(`!${q(dot)}`);
+  assert.equal(await evaluate('window.windowFixture.reads()'),held+1,'expiry must not wait for a poll to return');
+  await evaluate('window.windowFixture.release()');await frame();assert.equal(await evaluate(`!!${q(dot)}`),false,'late sample cannot reintroduce its point');
+  await evaluate('window.windowFixture.point(0,.5)');await until(q(dot));
+  const edge=await rect(dot),pic=await rect(A+' img');assert.ok(Math.abs(edge.x+edge.width/2-pic.x)<=1,'clip the shape, preserve the edge coordinate');
+  await evaluate('window.windowFixture.point(-.01,.5)');await until(`!${q(dot)}`);
+  // Conceal and restore while a still-fresh sample is in flight. Its old visibility generation must be discarded.
+  const beforeHide=await evaluate('window.windowFixture.point(.1,.4);window.windowFixture.hold();window.windowFixture.reads()');
+  await until(`window.windowFixture.reads()>${beforeHide}`);await click('#settings');await click('#settings');
+  await evaluate('window.windowFixture.clearPoint();window.windowFixture.release()');await frame();assert.equal(await evaluate(`!!${q(dot)}`),false);
+  assert.deepEqual(await log(),[]);await record('native-point-expires-without-input',{edgeCenter:edge.x+edge.width/2,imageLeft:pic.x,activations:await log()},true);
   // Use separate, non-cancelling keystrokes: neither plain arrows nor Shift+arrows position a window.
   await evaluate(q(A+image)+'.focus()');const hint=await evaluate(q(A+image)+`.getAttribute('title')`);
   await key('ArrowLeft');const afterArrow=await rect(A);await key('ArrowDown','ArrowDown',8);const afterShift=await rect(A);

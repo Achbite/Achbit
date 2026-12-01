@@ -34,14 +34,18 @@ export function previewFrameConstraints(frame: PreviewFrame | undefined, width: 
 }
 export interface DesktopPreviewTarget { windowId: number; generation?: number; observationId?: string; pid: number; app: string; title: string; width: number; height: number }
 export interface BrowserPreviewTarget { previewId: string; url: string; title?: string; hostInstanceId: string; windowLabel: string; sessionId: string }
-export interface ComputerPreview<T = DesktopPreviewTarget> {
+export const PREVIEW_POSITION_MAX_MS = 900;
+interface NativePointer { x: number; y: number; coordinateSpace: 'target-normalized'; remainingMs: number; sharing?: { state: string } }
+/** Workbench-local deadline. Never trust a clock or a deadline supplied by a remote Host. */
+interface PreviewPosition { x: number; y: number; expiresAt: number }
+export interface ComputerPreview<T = DesktopPreviewTarget, P = PreviewPosition> {
   state: string;
   reason?: string;
   pending?: boolean;
   target?: T;
   frame?: PreviewFrame;
   frameError?: string;
-  pointer?: { x: number; y: number; coordinateSpace: 'target-normalized'; pulse: boolean; sharing?: { state: string } };
+  pointer?: P;
 }
 
 export function targetIdentity(target: DesktopPreviewTarget | BrowserPreviewTarget | undefined): string | undefined {
@@ -50,33 +54,47 @@ export function targetIdentity(target: DesktopPreviewTarget | BrowserPreviewTarg
     : `${target.windowId}:${target.generation ?? target.observationId}`;
 }
 
+type PreviewSample<T> = ComputerPreview<T, NativePointer>;
+function sameFrameTarget(a: PreviewWindowTarget | undefined, b: PreviewWindowTarget) {
+  if (!a || targetIdentity(a) !== targetIdentity(b)) return false;
+  return 'previewId' in b ? 'previewId' in a && b.url === a.url
+    : 'windowId' in a && a.pid === b.pid && a.app === b.app && a.width === b.width && a.height === b.height;
+}
+function localPosition(point: NativePointer | undefined, requestedAt: number, now: number): PreviewPosition | undefined {
+  if (!point || point.coordinateSpace !== 'target-normalized' || (point.sharing && point.sharing.state !== 'active')
+    || !Number.isFinite(point.x) || point.x < 0 || point.x >= 1 || !Number.isFinite(point.y) || point.y < 0 || point.y >= 1
+    || !Number.isInteger(point.remainingMs) || point.remainingMs <= 0 || point.remainingMs > PREVIEW_POSITION_MAX_MS || requestedAt > now) return;
+  // Debit the entire round trip: a delayed reply can shorten feedback but cannot revive it.
+  const expiresAt = requestedAt + point.remainingMs;
+  return expiresAt > now ? { x: point.x, y: point.y, expiresAt } : undefined;
+}
 /** Terminal targets have no live preview; their diagnostic response remains
  * intact. A delta frame belongs only to its exact, still-active target. */
-export function acceptPreview<T extends DesktopPreviewTarget | BrowserPreviewTarget>(previous: ComputerPreview<T> | null, next: ComputerPreview<T>): ComputerPreview<T> | null {
+export function acceptPreview<T extends PreviewWindowTarget>(previous: ComputerPreview<T> | null, next: PreviewSample<T>, requestedAt = Date.now()): ComputerPreview<T> | null {
   if (next.state === 'closed' || next.state === 'stopped') return null;
   if (next.pending) return previous ?? { state: 'starting' };
   if (next.state !== 'active' || !next.target) return { ...next, frame: undefined, pointer: undefined };
-  const samePage = !('previewId' in next.target) || (previous?.target && 'previewId' in previous.target && next.target.url === previous.target.url);
-  const frame = next.frame ?? (!next.frameError && samePage && previous?.state === 'active' && targetIdentity(previous.target) === targetIdentity(next.target) ? previous.frame : undefined);
-  return { ...next, frame, pointer: next.pointer?.sharing && next.pointer.sharing.state !== 'active' ? undefined : next.pointer };
+  const frame = next.frame ?? (!next.frameError && previous?.state === 'active' && sameFrameTarget(previous.target, next.target) ? previous.frame : undefined);
+  const nativeTarget = 'windowId' in next.target && Number.isSafeInteger(next.target.generation) && (next.target.generation ?? 0) > 0;
+  const pointer = nativeTarget && frame && !next.frameError ? localPosition(next.pointer, requestedAt, Date.now()) : undefined;
+  return { ...next, frame, pointer };
 }
 
 export type PreviewWindowTarget = DesktopPreviewTarget | BrowserPreviewTarget;
-export type PreviewReply<T extends PreviewWindowTarget> = ComputerPreview<T> | { windows: ComputerPreview<T>[]; sampledPreviewId?: string };
+export type PreviewReply<T extends PreviewWindowTarget> = PreviewSample<T> | { windows: PreviewSample<T>[]; sampledPreviewId?: string };
 /** Card identity survives a new observation; frame and activation authority still require the exact generation. */
 export function windowPreviewKey(source: PreviewSource, target?: PreviewWindowTarget) {
   return !target ? source : JSON.stringify('previewId' in target ? [source, target.hostInstanceId, target.windowLabel, target.sessionId, target.previewId]
     : [source, target.app, target.pid, target.windowId]);
 }
-export function reconcilePreviewWindows<T extends PreviewWindowTarget>(source: PreviewSource, previous: Map<string, ComputerPreview<T>>, reply: PreviewReply<T>) {
+export function reconcilePreviewWindows<T extends PreviewWindowTarget>(source: PreviewSource, previous: Map<string, ComputerPreview<T>>, reply: PreviewReply<T>, requestedAt = Date.now()) {
   if ('pending' in reply && reply.pending) return previous;
   const result = new Map<string, ComputerPreview<T>>();
   for (const next of 'windows' in reply ? reply.windows : [reply]) {
     const key = windowPreviewKey(source, next.target), old = previous.get(key);
     // A roster entry not sampled this turn retains its own verified pixels, never a previous URL/generation.
-    const same = old?.target && next.target && targetIdentity(old.target) === targetIdentity(next.target)
-      && (!('url' in next.target) || ('url' in old.target && old.target.url === next.target.url));
-    const view = next.pending && next.target ? (same && old ? old : { state: 'starting', target: next.target }) : acceptPreview(old ?? null, next);
+    const same = next.target && sameFrameTarget(old?.target, next.target);
+    const view = next.pending && next.target ? (same && old ? old : { state: 'starting', target: next.target }) : acceptPreview(old ?? null, next, requestedAt);
     if (view && (view.target || view.reason || view.frameError) && !(view.state === 'inactive' && !view.reason)) result.set(key, view);
   }
   return result;
@@ -93,7 +111,7 @@ async function request<T>(path: string, input: object, signal?: AbortSignal): Pr
 }
 
 export function readDesktopPreview(sessionId: string, runId: string, afterSequence: number | undefined, signal: AbortSignal) {
-  return request<ComputerPreview>('', { sessionId, runId, afterSequence }, signal);
+  return request<PreviewSample<DesktopPreviewTarget>>('', { sessionId, runId, afterSequence }, signal);
 }
 export function readDesktopWindows(sessionId: string, runId: string, views: Map<string, ComputerPreview>, signal: AbortSignal) {
   const afterSequences: Record<string, number> = {};

@@ -210,10 +210,6 @@ pub fn dispatch(
             }
         }
         "scroll" => {
-            position = Some((
-                bounds.x + bounds.width / 2.0,
-                bounds.y + bounds.height / 2.0,
-            ));
             let delta = |field: &str| {
                 input[field]
                     .as_i64()
@@ -222,10 +218,14 @@ pub fn dispatch(
             };
             let (dx, dy) = (delta("deltaX")?, delta("deltaY")?);
             // The wheel targets the window under the cursor: the observed window's centre.
-            events.push(move_to((
+            let center = (
                 bounds.x + bounds.width / 2.0,
                 bounds.y + bounds.height / 2.0,
-            )));
+            );
+            events.push(move_to(center));
+            if dx != 0 || dy != 0 {
+                position = Some(center);
+            }
             if dy != 0 {
                 events.push(mouse(0, 0, dy, MOUSEEVENTF_WHEEL));
             }

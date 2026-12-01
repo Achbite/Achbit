@@ -441,12 +441,17 @@ fn element<'a>(
 
 /// Current desktop centre of the selected element, for target-relative feedback.
 pub fn element_center(elements: &[IUIAutomationElement], input: &Value) -> Option<(f64, f64)> {
-    let rect = unsafe { element(elements, input).ok()?.CurrentBoundingRectangle() }.ok()?;
-    let bounds = desktop::rect_bounds(rect)?;
-    Some((
-        bounds.x + bounds.width / 2.0,
-        bounds.y + bounds.height / 2.0,
-    ))
+    let element = element(elements, input).ok()?;
+    // IsOffscreen defaults to false when unsupported. Require the provider's
+    // current Boolean; its observation cache can predate a scroll or collapse.
+    let value =
+        unsafe { element.GetCurrentPropertyValueEx(UIA_IsOffscreenPropertyId, true) }.ok()?;
+    if value.vt() != windows::Win32::System::Variant::VT_BOOL {
+        return None;
+    }
+    super::pointer::visible_control_center(bool::try_from(&value).ok(), || {
+        desktop::rect_bounds(unsafe { element.CurrentBoundingRectangle() }.ok()?)
+    })
 }
 
 /// press uses the element's semantic action; setValue replaces its value.

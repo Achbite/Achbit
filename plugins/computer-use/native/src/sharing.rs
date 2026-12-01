@@ -1,5 +1,8 @@
 //! Apple public ScreenCaptureKit bridge. Physical sharing is bound to a run;
 //! it is neither a second Session nor controlled by model visibility commands.
+use crate::driver::{Point, Size};
+use crate::indicator::Target;
+use objc2_foundation::NSString;
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 
@@ -7,7 +10,17 @@ extern "C" {
     fn ac_sharing_request(request: *const c_char) -> *mut c_char;
     fn ac_sharing_free(response: *mut c_char);
     fn ac_sharing_preview(request: *const c_char) -> *mut c_char;
-    fn ac_sharing_pointer_feedback(window: u32, generation: u64, x: f64, y: f64, pulse: bool);
+    fn ac_sharing_pointer_feedback(
+        session: *const NSString,
+        run: *const NSString,
+        window: u32,
+        pid: i32,
+        generation: u64,
+        size: Size,
+        x: f64,
+        y: f64,
+        until_ns: u64,
+    ) -> bool;
     fn mach_absolute_time() -> u64;
 }
 
@@ -16,8 +29,32 @@ pub fn display_time() -> u64 {
 }
 
 /// Local presentation metadata only, never an independent capture source.
-pub fn pointer_feedback(window: u32, generation: u64, x: f64, y: f64, pulse: bool) {
-    unsafe { ac_sharing_pointer_feedback(window, generation, x, y, pulse) }
+pub(crate) fn pointer_feedback(
+    binding: &Value,
+    target: Target,
+    generation: u64,
+    normalized: Option<Point>,
+    until_ns: u64,
+) -> bool {
+    let (Some(session), Some(run)) = (binding["sessionId"].as_str(), binding["runId"].as_str())
+    else {
+        return false;
+    };
+    let (session, run) = (NSString::from_str(session), NSString::from_str(run));
+    let point = normalized.unwrap_or(Point { x: 0.0, y: 0.0 });
+    unsafe {
+        ac_sharing_pointer_feedback(
+            &*session,
+            &*run,
+            target.window,
+            target.pid,
+            generation,
+            target.bounds.size,
+            point.x,
+            point.y,
+            until_ns,
+        )
+    }
 }
 
 pub fn request(mut input: Value, binding: &Value) -> Result<Value, String> {

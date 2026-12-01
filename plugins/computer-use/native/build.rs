@@ -43,6 +43,7 @@ fn main() {
     for framework in [
         "ScreenCaptureKit",
         "AppKit",
+        "QuartzCore",
         "CoreMedia",
         "CoreImage",
         "CoreVideo",

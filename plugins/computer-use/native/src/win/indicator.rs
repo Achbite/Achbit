@@ -1,18 +1,23 @@
 //! Noninteractive, window-relative feedback retained for each debugging run.
 //! The badge sits directly above the target window in z-order, so it is visible
 //! only where the target is; it never activates, takes input or enters captures.
-use super::desktop::{self, Window};
+use super::{
+    desktop::{self, Window},
+    pointer::{Dot, Mark, Slot},
+};
+use crate::protocol::Bounds;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::Instant;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, MonitorFromWindow, Polygon, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS,
-    DT_SINGLELINE, DT_VCENTER, FW_MEDIUM, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush, DeleteObject, DrawTextW,
+    Ellipse, EndPaint, FillRect, MonitorFromWindow, Polygon, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM, MONITOR_DEFAULTTONEAREST,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -74,10 +79,19 @@ struct Target {
     window: Window,
     // A packaged app's semantic PID can differ from its top-level frame owner.
     owner_pid: u32,
-    runs: HashSet<(String, String)>,
-    /// Normalized position within the exact target window frame.
-    cursor: Option<(f64, f64)>,
-    cursor_owner: Option<(String, String)>,
+    // Each run retains its own source slot, also used by its private thumbnail.
+    runs: HashMap<(String, String), Slot>,
+}
+
+impl Target {
+    fn latest(&self, bounds: Bounds, now: Instant) -> Option<Mark> {
+        super::pointer::newest(self.runs.values(), bounds, now)
+    }
+    fn clear_points(&self) {
+        for slot in self.runs.values() {
+            slot.clear();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -94,16 +108,15 @@ fn run_key(binding: &Value) -> (String, String) {
 }
 
 impl Targets {
-    fn record(
-        &mut self,
-        window: &Window,
-        owner_pid: u32,
-        binding: &Value,
-        cursor: Option<(f64, f64)>,
-    ) {
+    fn record(&mut self, window: &Window, owner_pid: u32, binding: &Value, slot: &Slot) {
         self.0.retain(|target| {
-            target.window.id != window.id
-                || (target.owner_pid == owner_pid && target.window.pid == window.pid)
+            let keep = target.window.id != window.id
+                || (target.owner_pid == owner_pid
+                    && super::wgc::same_window(&target.window, window));
+            if !keep {
+                target.clear_points();
+            }
+            keep
         });
         let index = self
             .0
@@ -113,35 +126,28 @@ impl Targets {
                 self.0.push(Target {
                     window: window.clone(),
                     owner_pid,
-                    runs: HashSet::new(),
-                    cursor: None,
-                    cursor_owner: None,
+                    runs: HashMap::new(),
                 });
                 self.0.len() - 1
             });
-        let target = &mut self.0[index];
-        target.runs.insert(run_key(binding));
-        if let Some((x, y)) = cursor {
-            target.cursor = Some((
-                (x - window.bounds.x) / window.bounds.width,
-                (y - window.bounds.y) / window.bounds.height,
-            ));
-            target.cursor_owner = Some(run_key(binding));
-        }
+        self.0[index].runs.insert(run_key(binding), slot.clone());
     }
 
     fn retain_open_windows(&mut self) {
-        self.0
-            .retain(|target| window_owner_pid(target.window.hwnd()) == Some(target.owner_pid));
+        self.0.retain(|target| {
+            let keep = window_owner_pid(target.window.hwnd()) == Some(target.owner_pid);
+            if !keep {
+                target.clear_points();
+            }
+            keep
+        });
     }
 
     fn finish_run(&mut self, binding: &Value) {
         let key = run_key(binding);
         for target in &mut self.0 {
-            target.runs.remove(&key);
-            if target.cursor_owner.as_ref() == Some(&key) {
-                target.cursor = None;
-                target.cursor_owner = None;
+            if let Some(slot) = target.runs.remove(&key) {
+                slot.clear();
             }
         }
         self.0.retain(|target| !target.runs.is_empty());
@@ -154,7 +160,7 @@ static THREAD: OnceLock<Result<u32, String>> = OnceLock::new();
 #[derive(Clone, Copy)]
 struct Windows {
     badge: HWND,
-    cursor: HWND,
+    cursor: Option<HWND>,
 }
 // Window handles are plain identifiers; only the indicator thread uses them.
 unsafe impl Send for Windows {}
@@ -175,38 +181,41 @@ fn thread() -> Result<u32, String> {
         .clone()
 }
 
-fn post_refresh() {
-    if let Ok(thread) = thread() {
-        let _ = unsafe { PostThreadMessageW(thread, REFRESH, WPARAM(0), LPARAM(0)) };
+pub(super) fn notify() {
+    if let Some(Ok(thread)) = THREAD.get() {
+        let _ = unsafe { PostThreadMessageW(*thread, REFRESH, WPARAM(0), LPARAM(0)) };
     }
 }
 
-/// Show the indicator on this window; `cursor` is a desktop point for semantic actions.
-pub fn show(window: &Window, binding: &Value, cursor: Option<(f64, f64)>) -> Result<(), String> {
+/// Retain the original badge and subscribe to the exact run's point. Does not mark or renew it.
+pub fn show(window: &Window, binding: &Value, slot: &Slot) -> Result<(), String> {
     let owner_pid =
         window_owner_pid(window.hwnd()).ok_or("Target window is no longer available")?;
     thread()?;
     TARGETS
         .lock()
         .map_err(|_| "Indicator state unavailable")?
-        .record(window, owner_pid, binding, cursor);
-    post_refresh();
+        .record(window, owner_pid, binding, slot);
+    notify();
     Ok(())
 }
 
-pub fn finish_window(binding: &Value, window: u32) -> Result<(), String> {
+pub fn finish_window(binding: &Value, window: u32, source: &Slot) -> Result<(), String> {
     let mut targets = TARGETS.lock().map_err(|_| "Indicator state unavailable")?;
     let key = run_key(binding);
     for target in targets.0.iter_mut().filter(|t| t.window.id == window) {
-        target.runs.remove(&key);
-        if target.cursor_owner.as_ref() == Some(&key) {
-            target.cursor = None;
-            target.cursor_owner = None;
+        if target
+            .runs
+            .get(&key)
+            .is_some_and(|slot| slot.same_source(source))
+        {
+            target.runs.remove(&key);
+            source.clear();
         }
     }
     targets.0.retain(|target| !target.runs.is_empty());
     drop(targets);
-    post_refresh();
+    notify();
     Ok(())
 }
 
@@ -215,9 +224,7 @@ pub fn finish_run(binding: &Value) -> Result<(), String> {
         .lock()
         .map_err(|_| "Indicator state unavailable")?
         .finish_run(binding);
-    if THREAD.get().is_some() {
-        post_refresh();
-    }
+    notify();
     Ok(())
 }
 
@@ -336,7 +343,9 @@ fn refresh() {
             }
             unsafe {
                 let _ = DestroyWindow(pair.badge);
-                let _ = DestroyWindow(pair.cursor);
+                if let Some(cursor) = pair.cursor {
+                    let _ = DestroyWindow(cursor);
+                }
             }
         }
     }
@@ -349,16 +358,12 @@ fn refresh() {
             Some(pair) => pair,
             None => {
                 let created = unsafe {
-                    (|| {
-                        let badge = create_window(w!("Achbit Computer Use"))?;
-                        match create_window(w!("Achbit Computer Use cursor")) {
-                            Ok(cursor) => Ok(Windows { badge, cursor }),
-                            Err(error) => {
-                                let _ = DestroyWindow(badge);
-                                Err(error)
-                            }
-                        }
-                    })()
+                    create_window(w!("Achbit Computer Use")).map(|badge| {
+                        let cursor = create_window(w!("Achbit Computer Use cursor"))
+                            .map_err(|error| eprintln!("computer_pointer_feedback_failed: {error}"))
+                            .ok();
+                        Windows { badge, cursor } // Optional position decoration never owns the badge.
+                    })
                 };
                 let pair = match created {
                     Ok(pair) => pair,
@@ -377,9 +382,9 @@ fn refresh() {
     }
 }
 
-fn refresh_target(Windows { badge, cursor }: Windows, target: &Target) {
-    let offset = target.cursor;
-    let target = Some(target.window.hwnd()).filter(|target| unsafe {
+fn refresh_target(Windows { badge, cursor }: Windows, entry: &Target) {
+    let inspected = Instant::now();
+    let target = Some(entry.window.hwnd()).filter(|target| unsafe {
         IsWindowVisible(*target).as_bool() && !IsIconic(*target).as_bool()
     });
     let Some((target, bounds)) = target.and_then(|target| {
@@ -387,9 +392,12 @@ fn refresh_target(Windows { badge, cursor }: Windows, target: &Target) {
             .ok()
             .map(|bounds| (target, bounds))
     }) else {
+        entry.clear_points();
         unsafe {
             let _ = ShowWindow(badge, SW_HIDE);
-            let _ = ShowWindow(cursor, SW_HIDE);
+            if let Some(cursor) = cursor {
+                let _ = ShowWindow(cursor, SW_HIDE);
+            }
         }
         return;
     };
@@ -404,7 +412,7 @@ fn refresh_target(Windows { badge, cursor }: Windows, target: &Target) {
     let size = (settings.size * scale).round();
     // Directly above the target, below whatever covers it: never a global overlay.
     let mut above = unsafe { GetWindow(target, GW_HWNDPREV) }.ok();
-    while let Some(window) = above.filter(|window| *window == badge || *window == cursor) {
+    while let Some(window) = above.filter(|window| *window == badge || Some(*window) == cursor) {
         above = unsafe { GetWindow(window, GW_HWNDPREV) }.ok();
     }
     let place = |window: HWND, offset: Option<(f64, f64)>, width: f64, height: f64| unsafe {
@@ -431,17 +439,46 @@ fn refresh_target(Windows { badge, cursor }: Windows, target: &Target) {
         badge_width.min((bounds.width - (settings.inset_x + 8.0) * scale).max(0.0)),
         badge_height,
     );
-    place(
-        cursor,
-        offset.map(|(x, y)| {
-            (
-                x * bounds.width - size * 0.25,
-                y * bounds.height - size * 0.15,
-            )
-        }),
-        size,
-        size,
-    );
+    let Some(cursor) = cursor else {
+        return;
+    };
+    let dot = entry.latest(bounds, inspected).and_then(|mark| {
+        if desktop::cloaked(target) {
+            entry.clear_points();
+            None
+        } else {
+            Some(Dot::layout(bounds, mark, scale))
+        }
+    });
+    unsafe {
+        let Some(dot) = dot else {
+            let _ = ShowWindow(cursor, SW_HIDE);
+            return;
+        };
+        let [left, top, right, bottom] = dot.clip;
+        let region = CreateRectRgn(left, top, right, bottom);
+        if region.is_invalid() || SetWindowRgn(cursor, Some(region), true) == 0 {
+            if !region.is_invalid() {
+                let _ = DeleteObject(region.into());
+            }
+            let _ = ShowWindow(cursor, SW_HIDE);
+            eprintln!("computer_pointer_feedback_failed: could not clip the position dot");
+            return;
+        }
+        // SetWindowRgn owns the successful region. Leave the full ellipse center at the input position.
+        if let Err(error) = SetWindowPos(
+            cursor,
+            Some(above.unwrap_or(HWND_TOP)),
+            dot.x,
+            dot.y,
+            dot.size,
+            dot.size,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        ) {
+            let _ = ShowWindow(cursor, SW_HIDE);
+            eprintln!("computer_pointer_feedback_failed: {error}");
+        }
+    }
 }
 
 unsafe fn paint(window: HWND) {
@@ -516,7 +553,9 @@ unsafe fn paint(window: HWND) {
             SelectObject(device, previous_font);
             let _ = DeleteObject(font.into());
         } else {
-            let _ = Polygon(device, &arrow(1.0, 0.05, 0.02));
+            if !Ellipse(device, 0, 0, client.right, client.bottom).as_bool() {
+                eprintln!("computer_pointer_feedback_failed: could not paint the position dot");
+            }
         }
         SelectObject(device, previous_brush);
         SelectObject(device, previous_pen);
@@ -548,20 +587,29 @@ mod tests {
             },
         };
         let mut targets = Targets::default();
-        targets.record(&window(1), 1, &binding("a"), Some((20.0, 20.0)));
-        targets.record(&window(1), 1, &binding("a"), None);
+        let now = Instant::now();
+        let (a, b) = (Slot::default(), Slot::default());
+        a.set(window(1).bounds, (20., 20.), now);
+        targets.record(&window(1), 1, &binding("a"), &a);
+        targets.record(&window(1), 1, &binding("a"), &a);
         assert_eq!(
             targets.0.len(),
             1,
             "thinking between calls retains the target"
         );
         assert_eq!(
-            targets.0[0].cursor,
+            targets.0[0].latest(window(1).bounds, now).map(|m| m.xy),
             Some((0.04, 0.04)),
-            "the last operation position survives observation and thinking"
+            "observation preserves the point, not a renewed deadline"
         );
-        targets.record(&window(2), 1, &binding("a"), None);
-        targets.record(&window(1), 1, &binding("b"), None);
+        targets.record(&window(2), 1, &binding("a"), &Slot::default());
+        targets.record(&window(1), 1, &binding("b"), &b);
+        let newer = now + std::time::Duration::from_millis(10);
+        b.set(window(1).bounds, (45., 50.), newer);
+        assert_eq!(
+            targets.0[0].latest(window(1).bounds, newer).unwrap().xy,
+            (0.09, 0.1)
+        );
         targets.finish_run(&binding("a"));
         assert_eq!(
             targets.0.len(),
@@ -569,10 +617,15 @@ mod tests {
             "all targets solely owned by the finished run are removed"
         );
         assert_eq!(targets.0[0].window.id, 1);
-        assert!(targets.0[0].runs.contains(&run_key(&binding("b"))));
+        assert!(targets.0[0].runs.contains_key(&run_key(&binding("b"))));
         assert!(
-            targets.0[0].cursor.is_none(),
-            "a finished run cannot leave its pointer on another run's window"
+            a.sample(window(1).bounds, newer).is_none(),
+            "a finished run cannot leave its own point"
+        );
+        assert_eq!(
+            targets.0[0].latest(window(1).bounds, newer).unwrap().xy,
+            (0.09, 0.1),
+            "the other run's point is independent"
         );
         targets.finish_run(&binding("b"));
         assert!(targets.0.is_empty());
@@ -621,8 +674,11 @@ mod tests {
         };
         let binding = |run: &str| serde_json::json!({"sessionId":"s", "runId":run});
         let mut targets = Targets::default();
-        targets.record(&window, owner_pid, &binding("a"), Some((20.0, 20.0)));
-        targets.record(&window, owner_pid, &binding("b"), None);
+        let now = Instant::now();
+        let slot = Slot::default();
+        slot.set(window.bounds, (20., 20.), now);
+        targets.record(&window, owner_pid, &binding("a"), &slot);
+        targets.record(&window, owner_pid, &binding("b"), &Slot::default());
         targets.retain_open_windows();
         assert_eq!(
             targets.0.len(),
@@ -638,22 +694,31 @@ mod tests {
             2,
             "the same frame shares run ownership"
         );
-        assert_eq!(targets.0[0].cursor, Some((0.04, 0.04)));
-
-        targets.record(&window, owner_pid + 1, &binding("replacement"), None);
-        assert_eq!(targets.0.len(), 1);
         assert_eq!(
-            targets.0[0].runs,
-            HashSet::from([run_key(&binding("replacement"))])
+            targets.0[0].latest(window.bounds, now).map(|m| m.xy),
+            Some((0.04, 0.04))
         );
+
+        targets.record(
+            &window,
+            owner_pid + 1,
+            &binding("replacement"),
+            &Slot::default(),
+        );
+        assert_eq!(targets.0.len(), 1);
+        assert_eq!(targets.0[0].runs.len(), 1);
+        assert!(targets.0[0]
+            .runs
+            .contains_key(&run_key(&binding("replacement"))));
         assert!(
-            targets.0[0].cursor.is_none(),
+            targets.0[0].latest(window.bounds, now).is_none()
+                && slot.sample(window.bounds, now).is_none(),
             "a different owner cannot inherit the old cursor"
         );
         targets.retain_open_windows();
         assert!(targets.0.is_empty(), "a stale native owner is removed");
 
-        targets.record(&window, owner_pid, &binding("c"), None);
+        targets.record(&window, owner_pid, &binding("c"), &Slot::default());
         drop(native);
         targets.retain_open_windows();
         assert!(targets.0.is_empty(), "a destroyed window is removed");

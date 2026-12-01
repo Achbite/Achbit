@@ -103,8 +103,8 @@ export function ComputerPreviewTarget({view,language,activating,onActivate,getPo
     }}>
     {frame ? <span className="computer-target-preview__image" style={{aspectRatio:`${frame.width} / ${frame.height}`}}>
       <img src={frame.dataUrl} alt={title} draggable={false}/>
-      {pointer&&Number.isFinite(pointer.x)&&Number.isFinite(pointer.y)&&<span className={`computer-target-preview__pointer${pointer.pulse?' computer-target-preview__pointer--pulse':''}`}
-        style={{left:`${Math.max(0,Math.min(1,pointer.x))*100}%`,top:`${Math.max(0,Math.min(1,pointer.y))*100}%`}}/>}
+      {pointer && pointer.expiresAt > Date.now() && <span className="computer-target-preview__pointer" aria-hidden="true"
+        style={{left:`${pointer.x*100}%`,top:`${pointer.y*100}%`}}/>}
     </span> : <span className="computer-target-preview__placeholder"><UiIcon name={view.state==='accessibility'?'subagents':view.reason||view.frameError?'info':'network'} size={17}/>{state}</span>}
     <span className="computer-target-preview__open" aria-hidden="true"><UiIcon name={activating?'spinner':'showWindow'} size={15}/></span>
   </Button>;

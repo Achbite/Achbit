@@ -3,7 +3,9 @@
 use super::{
     capture,
     desktop::{self, Window},
-    indicator, wgc,
+    indicator,
+    pointer::Slot,
+    wgc,
 };
 use crate::protocol;
 use base64::Engine;
@@ -31,17 +33,11 @@ fn run(binding: &Value) -> Run {
     )
 }
 
-struct Pointer {
-    x: f64,
-    y: f64,
-    at: Instant,
-}
-
 struct Source {
     window: Window,
     generation: AtomicU64,
     capture: wgc::Capture,
-    pointer: Mutex<Option<Pointer>>,
+    pointer: Slot,
     encoded: Mutex<Option<Value>>,
 }
 
@@ -87,7 +83,7 @@ impl Sharing {
                 window: window.clone(),
                 capture: wgc::Capture::start(window, 720)?,
                 generation: AtomicU64::new(GENERATION.fetch_add(1, Ordering::Relaxed)),
-                pointer: Mutex::new(None),
+                pointer: Slot::default(),
                 encoded: Mutex::new(None),
             })
         };
@@ -102,13 +98,15 @@ impl Sharing {
                     GENERATION.fetch_add(1, Ordering::Relaxed),
                     Ordering::Release,
                 );
-                *old.pointer
-                    .lock()
-                    .map_err(|_| "Windows pointer state unavailable")? = None;
+                old.pointer.clear(); // Also clears that run's native-window projection.
             }
             owned.current = window.id;
         }
         owned.windows.insert(window.id, Arc::clone(&source));
+        drop(all);
+        // A read may invalidate changed geometry, but must never renew the mark.
+        source.pointer.sample(window.bounds, Instant::now());
+        indicator::show(window, binding, &source.pointer)?;
         Ok(source.generation())
     }
 
@@ -127,7 +125,7 @@ impl Sharing {
         binding: &Value,
         window: &Window,
         generation: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Slot, String> {
         let source = self
             .source(binding)?
             .ok_or("The captured target has been released; observe again")?;
@@ -135,31 +133,15 @@ impl Sharing {
             return Err("The captured target changed; observe again".into());
         }
         source.capture.latest()?;
-        Ok(())
-    }
-
-    pub fn point(&self, binding: &Value, window: &Window, point: (f64, f64)) -> Result<(), String> {
-        let source = self
-            .source(binding)?
-            .ok_or("The captured target has been released")?;
-        if !wgc::same_window(&source.window, window) {
-            return Err("The captured target changed".into());
-        }
-        *source
-            .pointer
-            .lock()
-            .map_err(|_| "Windows pointer state unavailable")? = Some(Pointer {
-            x: (point.0 - window.bounds.x) / window.bounds.width,
-            y: (point.1 - window.bounds.y) / window.bounds.height,
-            at: Instant::now(),
-        });
-        indicator::show(window, binding, Some(point))
+        Ok(source.pointer.clone())
     }
 
     pub fn release(&self, binding: &Value) -> Result<(), String> {
         let sources = self.roster(binding)?;
         let mut errors = Vec::new();
         for source in sources {
+            source.pointer.clear();
+            indicator::notify();
             if let Err(e) = source.capture.stop() {
                 errors.push(e);
                 continue;
@@ -275,10 +257,13 @@ impl Sharing {
             "title":source.window.title,"generation":generation,
             "width":source.window.bounds.width,"height":source.window.bounds.height }});
         let observed = (|| -> Result<(), String> {
+            let inspected = Instant::now();
             let window = desktop::snapshot(source.window.id)?;
             if !wgc::same_window(&source.window, &window) {
                 return Err("The preview window identity changed".into());
             }
+            // Even if the new-sized frame is not ready yet, retire an old point now.
+            source.pointer.sample(window.bounds, inspected);
             let Some(frame) = source.capture.latest()? else {
                 return Ok(());
             };
@@ -310,24 +295,25 @@ impl Sharing {
                 }
                 value["frame"] = encoded.as_ref().expect("encoded frame").clone();
             }
-            if let Some(pointer) = source
-                .pointer
-                .lock()
-                .map_err(|_| "Windows pointer state unavailable")?
-                .as_ref()
+            if let Some((mark, remaining_ms)) =
+                source
+                    .pointer
+                    .sample_after(window.bounds, inspected, Instant::now())
             {
-                value["pointer"] = json!({"x":pointer.x,"y":pointer.y,"coordinateSpace":"target-normalized",
-                    "pulse":pointer.at.elapsed() < Duration::from_millis(350)});
+                value["pointer"] = json!({"x":mark.xy.0,"y":mark.xy.1,"coordinateSpace":"target-normalized",
+                    "remainingMs":remaining_ms,"pulse":false});
             }
             Ok(())
         })();
         if let Err(error) = observed {
+            source.pointer.clear();
+            indicator::notify();
             source.capture.stop()?;
             if self
                 .exact(binding, source.window.id)?
                 .is_some_and(|s| Arc::ptr_eq(&s, source))
             {
-                indicator::finish_window(binding, source.window.id)?;
+                indicator::finish_window(binding, source.window.id, &source.pointer)?;
             } else {
                 return Ok(json!({"state":"inactive"}));
             }

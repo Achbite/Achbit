@@ -28,6 +28,28 @@ test('preview keeps an unchanged target frame but never carries it across target
   assert.equal(acceptPreview(active, { state: 'active', target, pointer: { x: 0.4, y: 0.2, pulse: false, sharing: { state: 'stopped' } } }).pointer, undefined);
 });
 
+test('only a fresh in-window native action marks its own current frame; polling cannot renew its deadline', async t => {
+  const { acceptPreview } = await loadGuiModule(t, '/src/services/computerPreview.ts');
+  let now = 10_050; t.mock.method(Date, 'now', () => now);
+  const point = { x: 0, y: 0.999, coordinateSpace: 'target-normalized', remainingMs: 900 };
+  const sample = { state: 'active', target, frame, pointer: point };
+  const first = acceptPreview(null, sample, 10_000);
+  assert.deepEqual(first.pointer, { x: 0, y: 0.999, expiresAt: 10_900 }, 'debit the round trip; keep the real edge position');
+  now += 250;
+  const delta = { state: 'active', target, pointer: { ...point, remainingMs: 650 } };
+  const updated = acceptPreview(first, delta, 10_250);
+  assert.equal(updated.frame, frame); assert.deepEqual(updated.pointer, first.pointer);
+  assert.equal(acceptPreview(updated, { ...delta, pointer: undefined }).pointer, undefined, 'a clear can arrive without new pixels');
+  for (const change of [{x:1}, {y:-0.001}, {x:NaN}, {y:Infinity}, {coordinateSpace:'screen'}, {remainingMs:0}, {remainingMs:901}, {remainingMs:undefined}, {sharing:{state:'stopped'}}]) {
+    assert.equal(acceptPreview(first, { ...sample, pointer:{ ...point, ...change } }).pointer, undefined, JSON.stringify(change));
+  }
+  for (const changed of [{...target,generation:4}, {...target,width:750}, {...target,pid:44}]) {
+    assert.equal(acceptPreview(updated, { ...delta, target:changed }).pointer, undefined, 'no point over a different frame');
+  }
+  assert.equal(acceptPreview(null, { ...sample, target:{ previewId:'p',url:'https://fixture.test' } }).pointer, undefined, 'page operations have no native pointer');
+  now = 11_000; assert.equal(acceptPreview(null, sample, 10_000).pointer, undefined, 'late reply cannot resurrect an expired position');
+});
+
 test('browser preview preserves target identity and removes a closed page until a new target appears', async t => {
   const { acceptPreview } = await loadGuiModule(t, '/src/services/computerPreview.ts');
   const page = { hostInstanceId: 'host:1', windowLabel: 'main', sessionId: 'session:1', previewId: 'page:1', url: 'https://example.test' };

@@ -19,6 +19,10 @@ mod value_verification;
 mod win;
 #[cfg(target_os = "macos")]
 mod window_identity;
+// Exercise the same Windows marker math/expiry on headless build hosts.
+#[cfg(all(test, not(windows)))]
+#[path = "win/pointer.rs"]
+mod windows_pointer_tests;
 
 #[cfg(target_os = "macos")]
 fn main() {
