@@ -44,6 +44,27 @@ test('English review guidance distinguishes file links, preparation and output d
   assert.doesNotMatch(text, /\bplease\b|\bkindly\b|\bMUST\b|\bIMPORTANT\b|[\u3400-\u9fff]/iu);
 });
 
+test('the selected work-method component adds interface guidance before any desktop tool is activated', () => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const firstRequest = recipe => {
+    const runtime = runtimeSnapshot('run:interface-choice', { tools: [] });
+    runtime.coreToolInterface = 'shared';
+    runtime.toolSelection = { controls: [], plugins: recipe.tools?.plugins !== false };
+    runtime.instructions = [...corePromptInstructions(false), ...registry.productInstructions(recipe)];
+    return buildConversationProviderRequest({ runtime, sessionId: 'session:choice', runId: 'run:interface-choice',
+      purpose: 'agent', responseConstraint: 'normal', providerRequestId: 'request:first', events: [], workspaceBindings: [] }).request;
+  };
+  const choice = request => request.messages.filter(message => message.role === 'system' && message.content.includes('application scripting interface'));
+  const full = firstRequest({ productComponents: ['achbit.work-method'] });
+  assert.equal(full.tools.some(tool => tool.name === 'computer_control'), false);
+  assert.equal(choice(full).length, 1);
+  assert.match(choice(full)[0].content, /available, authorized CLI, MCP tool[\s\S]*read back the state of the target object/u);
+  assert.match(choice(full)[0].content, /only in the UI[\s\S]*test the interface itself[\s\S]*screenshot to verify appearance/u);
+  assert.equal(choice(firstRequest({ productComponents: [] })).length, 0);
+  assert.equal(choice(firstRequest({ productComponents: ['achbit.delivery'] })).length, 0);
+  assert.equal(choice(firstRequest({ tools: { plugins: false } })).length, 0);
+});
+
 test('minimal AC is an ordered subset of full ABC from the same prompt producers', () => {
   const definitions = ['fs.read', 'bash', 'fs.edit', 'fs.write'].map(name => ({
     name, description: name, origin: 'coreBuiltin', availability: 'callable', toolBindingRef: `binding:${name}`,
