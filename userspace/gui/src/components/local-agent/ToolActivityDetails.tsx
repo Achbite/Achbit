@@ -225,6 +225,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const shell = tool?.shell;
   const process = tool?.process;
   const sandbox = shell?.sandbox ?? process?.sandbox;
+  const host = shell?.host ?? process?.host;
   const deferred = deferredShell(activity);
   const detail = useHistoryDetail(expanded ? deferred?.output : undefined);
   const result = shell?.result ?? deferred?.summary;
@@ -303,6 +304,12 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               <code>{intent.targets.join(', ') || t(language, 'agent.tool.shell.pipelineInput')}</code>
               {intent.query !== undefined && <span>{' · '}{intent.query}</span>}
             </div>)}
+          </div>}
+          {host && <div className="local-agent__shell-result-meta">
+            {!result && !process?.result && <span>{t(language, 'agent.tool.shell.exit', { code: host.exitCode ?? t(language, 'agent.tool.shell.noExitCode') })}</span>}
+            {host.commandOutcome === 'timedOut' && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
+            {host.commandOutcome === 'cancelled' && <span>{t(language, 'agent.tool.shell.stopped')}</span>}
+            {host.tempCleanup === 'failed' && <span>{t(language, 'agent.tool.shell.scratch.failed')}</span>}
           </div>}
           <FileChanges activities={activities} inlineDiff />
           {readFile && sessionId && <FileReadPreview sessionId={sessionId} workspaceId={readFile.workspaceId!} path={readFile.logicalPath!} language={language} />}
@@ -481,6 +488,10 @@ export function toolActivitySummary(activity: ActivityProjection, language: UiLa
   const operation = activity.tool?.operation ?? activity.label;
   const target = activity.tool?.resources[0]?.label;
   const command = activity.tool?.shell?.command;
+  const host = activity.tool?.process?.host ?? activity.tool?.shell?.host;
+  if (host?.tempCleanup === 'failed' && host.commandOutcome === 'exited') {
+    return t(language, 'agent.tool.shell.exitAndCleanup', { code: host.exitCode! });
+  }
   if (batchConflictRole(activity)) return operation;
   if (activity.notExecuted) return `${operation} · ${notExecutedStatus(activity, language)}`;
   if (activity.status === 'requested' || activity.status === 'waiting') {

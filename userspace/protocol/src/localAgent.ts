@@ -1758,6 +1758,7 @@ export interface FileChangeProjection {
 }
 
 export interface ShellActivityProjection {
+  host?: import('./hostShellReceipt.js').HostShellReceipt;
   sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   command: string;
   cwd: string;
@@ -2573,6 +2574,7 @@ export interface ManagedProcessSnapshot {
 }
 
 export interface ProcessActivityProjection {
+  host?: import('./hostShellReceipt.js').HostShellReceipt;
   sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   jobId: string;
   /** The current run is suspended on this still-active managed execution. */

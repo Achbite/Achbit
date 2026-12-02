@@ -1,4 +1,6 @@
 import type { ManagedProcessSnapshot, ProcessActivityProjection, ToolOutputProjection } from './localAgent.js';
+import { isHostShellReceipt } from './hostShellReceipt.js';
+export * from './hostShellReceipt.js';
 import { isSandboxDiagnostic } from './sandboxDiagnostic.js';
 import { isLocalAgentErrorValue } from './errorDiagnostics.js';
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -23,6 +25,7 @@ export function isManagedProcessSnapshot(v: unknown): v is ManagedProcessSnapsho
 export function isProcessActivity(v: unknown): v is ProcessActivityProjection {
   if (!object(v) || !text(v.jobId) || !text(v.command) || !isProcessOutput(v.output)
     || (v.sandbox !== undefined && !isSandboxDiagnostic(v.sandbox))
+    || (v.host !== undefined && (v.sandbox !== undefined || !isHostShellReceipt(v.host)))
     || (v.blocking !== undefined && typeof v.blocking !== 'boolean')) return false;
   return v.result === undefined || object(v.result)
     && (v.result.exitCode === null || Number.isSafeInteger(v.result.exitCode))

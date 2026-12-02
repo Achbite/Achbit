@@ -1,4 +1,4 @@
-import { sandboxDiagnosticFromOutput, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
+import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
 import { encodeWorkspaceIdentity } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
 import { codingToolText } from './codingTools.js';
@@ -96,7 +96,7 @@ function shellOutput(value: JsonObject, incomplete: boolean, reader?: ReadSurfac
     // Native error details can contain paths or a nested raw execution result. Only the bounded
     // contract crosses this boundary; old records without that contract retain their old view.
     ...(hasSandbox ? { ...fields(value, 'stage'), ...(sandbox ? { details: { sandbox } } : {}) }
-      : incomplete ? fields(value, 'details') : {}),
+      : incomplete && !hasHostShellEnvelope(value) ? fields(value, 'details') : {}),
   };
 }
 
@@ -130,6 +130,8 @@ export function processResult(job: ManagedProcessSnapshot, view: 'start' | 'requ
   const out = job.output;
   const tail = view === 'notification';
   const native = object(job.result) ? job.result : {};
+  const host = readHostShellReceipt({ ...job, errorCode: job.error?.code }, native);
+  if (host?.tempCleanup === 'failed') return { ...result, ...host, ...(job.error ? { error: { code: job.error.code } } : {}) };
   const clipped = out.truncated || native.truncated === true || tail && (out.stdout.length > 2000 || out.stderr.length > 2000);
   // Do not start a notification inside a UTF-16 surrogate pair. Its tail can differ from the Kernel's preview.
   const preview = (s: string) => tail && s.length > 2000 ? s.slice(-2000).replace(/^[\uDC00-\uDFFF]/u, '') : s;
@@ -257,6 +259,14 @@ function body(value: unknown): string {
 }
 
 export function toolResultContent(record: ToolExecutionRecord, approval: Approval | undefined, handles: Handles, codingTools = false, guidance?: string, reader?: ReadSurface): string {
+  if (record.preparedEffect.origin === 'coreBuiltin' && 'output' in record && hasHostShellEnvelope(record.output)) {
+    const receipt = readHostShellReceipt({ toolName: record.toolName, status: record.outcome,
+      scope: record.preparedEffect.canonicalInvocation?.arguments?.executionScope,
+      attemptId: record.attemptId, errorCode: 'error' in record ? record.error?.code : undefined }, record.output);
+    if (receipt?.tempCleanup === 'failed') return body({ status: record.outcome, ...receipt,
+      ...('error' in record && record.error ? { error: { code: record.error.code } } : {}),
+      ...(approval?.decision === 'allow' && approval.authorizationScope ? { grantedScope: approval.authorizationScope } : {}) });
+  }
   if (codingTools && !approval) {
     const text = codingToolText(record);
     if (text !== undefined) return text;

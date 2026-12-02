@@ -4,7 +4,7 @@ import { isHandoffRead } from './modelContext.js';
 import { hasHostedSearchSteps } from './contextBudget.js';
 import { shellCommandIntents } from './shellIntent.js';
 import { isAgentLifetimeEvent, reduceAgentLifetime, type AgentLifetime } from './agentLifecycle.js';
-import { sandboxDiagnosticFromOutput, isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
+import { readHostShellReceipt, sandboxDiagnosticFromOutput, isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
 import { advanceDeliverables, compareDeliverables } from './deliverables.js';
 import { advanceTodoList } from './todoState.js';
 import { providerTextStreamId } from './streamIdentity.js';
@@ -2453,12 +2453,14 @@ function projectProcess(state: SessionState, job: ManagedProcessSnapshot): void 
     || job.toolName === 'container' && isRecord(job.result) && job.result.exitCode !== undefined)) {
     const result = job.result;
     const sandbox = job.toolName === 'container' ? undefined : sandboxDiagnosticFromOutput(result);
+    const host = readHostShellReceipt({ ...job, errorCode: job.error?.code }, result);
+    if (host) activity.tool!.process!.host = host;
     if (sandbox) activity.tool!.process!.sandbox = sandbox;
     if (isRecord(result) && (result.exitCode === null || Number.isSafeInteger(result.exitCode))
       && isNaturalSafeInteger(result.durationMs) && typeof result.timedOut === 'boolean') {
       activity.tool!.process!.result = { exitCode: result.exitCode as number | null,
         durationMs: result.durationMs, timedOut: result.timedOut };
-    } else if (!(job.status !== 'completed' && sandbox && isRecord(result) && result.stage === 'execution' && !('exitCode' in result))) {
+    } else if (!host && !(job.status !== 'completed' && sandbox && isRecord(result) && result.stage === 'execution' && !('exitCode' in result))) {
       activity.tool!.projectionError = {code: 'process_result_projection_invalid', message: '进程结果详情无法显示；原始记录已保留。'};
     }
   }
@@ -2561,7 +2563,12 @@ function projectShellActivity(
   // process result. Executed commands, including nonzero exits, still validate
   // and project their complete output below.
   const diagnostic = executionScope === 'workspace' ? sandboxDiagnosticFromOutput(output) : undefined;
-  const sandbox = diagnostic ? { sandbox: diagnostic } : {};
+  const host = readHostShellReceipt({ toolName: record.toolName, status: record.outcome, scope: executionScope,
+    attemptId: record.attemptId, errorCode: 'error' in record ? record.error?.code : undefined }, output);
+  const sandbox = diagnostic ? { sandbox: diagnostic } : host ? { host } : {};
+  // A historical wrapper or a post-wait failure may have no ordinary shell result. Do not
+  // invent a complete environment, duration or exit just to make it fit that shape.
+  if (host && isRecord(output) && !('command' in output)) return { command, cwd, executionScope, terminal, host };
   if ((record.outcome === 'failed' || diagnostic && (record.outcome === 'indeterminate' || record.outcome === 'cancelled')) && (
     output == null
     || isRecord(output)
