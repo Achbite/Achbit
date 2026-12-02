@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Reread same-name pasted PNGs through the full-mode Windows Debug Session.
+"""Reread same-name pasted PNGs through a packaged full-mode Debug Session.
 
+python3 scripts/tests/attachment-image-read-debug.py --artifact bin/debug/macos-arm64 --work-root NEW_DIR
 python scripts/tests/attachment-image-read-debug.py --artifact bin/debug/win64 --work-root NEW_DIR
 Verifies pixels in the actual outbound Provider request, not just a successful tool receipt.
 """
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import threading
 import urllib.request
 import zlib
@@ -31,17 +33,30 @@ def main():
     parser.add_argument('--work-root', required=True, type=Path)
     args = parser.parse_args()
     package, root = args.artifact.resolve(), args.work_root.resolve()
-    build = json.loads((package / 'BUILDINFO.json').read_text(encoding='utf-8'))
-    assert os.name == 'nt' and build['buildKind'] == 'debug' and build['debugControl']
+    if sys.platform == 'darwin':
+        contents = package / 'Achbit-Debug.app' / 'Contents'
+        runtime, binaries, suffix = contents / 'Resources', contents / 'MacOS', ''
+    elif sys.platform == 'win32':
+        runtime, binaries, suffix = package, package, '.exe'
+    else:
+        parser.error('Run this check on a macOS or Windows Debug host.')
+    build = json.loads((runtime / 'BUILDINFO.json').read_text(encoding='utf-8'))
+    assert build['buildKind'] == 'debug' and build['debugControl']
     root.mkdir(); state = root / 'state'; workspace = root / 'workspace'; workspace.mkdir()
     for name in list(os.environ):
         if name.startswith('ACHBIT_') or name.lower() in ('all_proxy', 'http_proxy', 'https_proxy'):
             del os.environ[name]
-    cli = package / 'achbit-cli.exe'
-    os.environ.update(ACHBIT_RUNTIME_DIR=str(package), ACHBIT_USER_ROOT=str(state), ACHBIT_E2E_CLI=str(cli),
-                      ACHBIT_E2E_TUI=str(package / 'achbit-tui.exe'), ACHBIT_E2E_DAEMON=str(package / 'achbit-kernel.exe'),
-                      ACHBIT_E2E_SESSION_BRIDGE=str(package / 'session-core/dist/debug/sessionServiceBridge.js'),
-                      ACHBIT_LLM_API_KEY='debug-fixture', NO_PROXY='127.0.0.1,localhost')
+    cli = binaries / f'achbit-cli{suffix}'
+    os.environ.update(
+        ACHBIT_RUNTIME_DIR=str(runtime),
+        ACHBIT_USER_ROOT=str(state),
+        ACHBIT_E2E_CLI=str(cli),
+        ACHBIT_E2E_TUI=str(binaries / f'achbit-tui{suffix}'),
+        ACHBIT_E2E_DAEMON=str(binaries / f'achbit-kernel{suffix}'),
+        ACHBIT_E2E_SESSION_BRIDGE=str(runtime / 'session-core/dist/debug/sessionServiceBridge.js'),
+        ACHBIT_LLM_API_KEY='debug-fixture',
+        NO_PROXY='127.0.0.1,localhost',
+    )
     import support as f
     red, blue = png((230, 30, 45)), png((20, 70, 210))
     def digest(data): return hashlib.sha256(data).hexdigest()

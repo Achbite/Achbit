@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// node scripts/tests/composer-typing-debug.mjs --artifact bin/debug/win64 --work-root NEW_DIR [--stress]
+// node scripts/tests/composer-typing-debug.mjs --artifact DEBUG_PACKAGE --work-root NEW_DIR [--stress]
 // Samples the packaged WebView without a remote debugger. Only a private copy of its Debug observer is instrumented.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { appendFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -10,7 +11,7 @@ import { parseArgs, promisify } from 'node:util';
 
 // Serialized into the test-only Debug observer, not shipped or installed. Use the browser's editor for
 // selection/caret, soft wrapping and internal scrolling; don't implement typing by replacing its value.
-function installProbe(stress) {
+function installProbe(stress, mac) {
   let receipt = {done:false};
   window.__ACHBIT_DEBUG_UI__.register('test.typing-viewport', {slot:null, pluginId:null, read:()=>receipt, actions:()=>({})});
   document.addEventListener('input', function start(event) {
@@ -90,6 +91,12 @@ function installProbe(stress) {
         await settle();check(e.scrollHeight>e.clientHeight+30,'Missing internal scroll');e.scrollTop=e.scrollHeight;await pairs(72);
         const cap=e.clientHeight;replace(longDraft);await settle();await atTail();
         check(e.value===longDraft && e.clientHeight===cap && e.scrollHeight>cap*8,'Cap-to-cap replacement lost data or height');
+        if (mac) {
+          // WebKit groups consecutive scripted typing, including across setSelectionRange.
+          // End the setup transaction in native history before assessing the next user edit.
+          edit('undo');edit('redo');await settle();
+          check(e.value===longDraft,'Preparing the undo boundary changed the long draft');
+        }
         const pos=longDraft.lastIndexOf('TARGET'), changed=longDraft.replace('TARGET','替换');
         e.setSelectionRange(pos,pos+6);edit('insertText','替换');await settle();
         check(e.value===changed && e.selectionStart===pos+2 && e.selectionEnd===pos+2,'Selection replacement lost its cursor');
@@ -143,16 +150,21 @@ function installProbe(stress) {
 }
 
 const {values}=parseArgs({options:{artifact:{type:'string'},'work-root':{type:'string'},'gui-assets':{type:'string'},stress:{type:'boolean',default:false}}});
-assert.equal(process.platform,'win32');
+const mac = process.platform === 'darwin';
+assert.ok(mac || process.platform === 'win32', 'Use the native macOS or Windows Debug package');
 const artifact=resolve(values.artifact),root=resolve(values['work-root']);
-const build=JSON.parse(await readFile(join(artifact,'BUILDINFO.json'),'utf8'));assert.ok(build.buildKind==='debug'&&build.debugControl);
+const contents = join(artifact, 'Achbit-Debug.app', 'Contents');
+const runtime = mac ? join(contents, 'Resources') : artifact;
+const cli = mac ? join(contents, 'MacOS', 'achbit-cli') : join(artifact, 'achbit-cli.exe');
+const build=JSON.parse(await readFile(join(runtime,'BUILDINFO.json'),'utf8'));assert.ok(build.buildKind==='debug'&&build.debugControl);
 await mkdir(root);const state=join(root,'state'),workspace=join(root,'workspace'),assets=join(root,'web');await mkdir(workspace);
-await cp(values['gui-assets']?resolve(values['gui-assets']):join(artifact,'web-achbit-gui'),assets,{recursive:true});
+await cp(values['gui-assets']?resolve(values['gui-assets']):join(runtime,'web-achbit-gui'),assets,{recursive:true});
 assert.ok((await readFile(join(assets,'index.html'),'utf8')).includes('./debug/ui.js'));
-await appendFile(join(assets,'debug/ui.js'),`\n;(${installProbe.toString()})(${values.stress});\n`);
+await appendFile(join(assets,'debug/ui.js'),`\n;(${installProbe.toString()})(${values.stress}, ${mac});\n`);
 const env={...process.env};for(const k of Object.keys(env))if(/^ACHBIT_|^(?:https?|all)_proxy$/i.test(k))delete env[k];
-Object.assign(env,{ACHBIT_USER_ROOT:state,ACHBIT_RUNTIME_DIR:artifact,ACHBIT_CLIENT_DIST:assets,ACHBIT_LLM_API_KEY:'local-test',NO_PROXY:'127.0.0.1,localhost',WEBVIEW2_USER_DATA_FOLDER:join(root,'webview')});
-const debug=async(words,params)=>JSON.parse((await promisify(execFile)(join(artifact,'achbit-cli.exe'),['debug',...words,'--state-root',state,...(params?['--params',JSON.stringify(params)]:[])],{env,cwd:artifact,windowsHide:true,timeout:90000,maxBuffer:8<<20})).stdout);
+Object.assign(env,{ACHBIT_USER_ROOT:state,ACHBIT_RUNTIME_DIR:runtime,ACHBIT_CLIENT_DIST:assets,ACHBIT_LLM_API_KEY:'local-test',NO_PROXY:'127.0.0.1,localhost'});
+if (!mac) env.WEBVIEW2_USER_DATA_FOLDER = join(root, 'webview');
+const debug=async(words,params)=>JSON.parse((await promisify(execFile)(cli,['debug',...words,'--state-root',state,...(params?['--params',JSON.stringify(params)]:[])],{env,cwd:artifact,windowsHide:true,timeout:90000,maxBuffer:8<<20})).stdout);
 const action=(name,args={})=>debug(['action','--target','main','--name',name,'--observation','state'],{args});
 const delta=(res,content,finish_reason=null)=>res.write(`data: ${JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})}\n\n`);
 let stream,chunks=0,closed=false;
@@ -164,9 +176,9 @@ const settings=join(state,'config/user/local/settings');await mkdir(settings,{re
 await writeFile(join(settings,'llm-profiles.json'),JSON.stringify({profiles:[{id:'typing',name:'Typing',model:'typing',kind:'openaiCompatible',providerFlavor:'openai',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,contextWindowTokens:65536,maxOutputTokens:values.stress?8192:512,enabled:true}],defaultProfileId:'typing'}));
 await writeFile(join(settings,'user-settings.json'),JSON.stringify({'workbench.language':'zh-CN','gui.autoUpdate':false}));
 function component(value){if(!value||typeof value!=='object')return; if(value.id==='test.typing-viewport'&&'input' in value)return value.input;for(const v of Object.values(value)){const found=component(v);if(found)return found;}}
-let launched=false;
+let testError;
 try{
-  await debug(['launch','--artifact',artifact,'--workspace',workspace]);launched=true;await action('window.focus');await action('ui.overlay',{enabled:false});
+  await debug(['launch','--artifact',artifact,'--workspace',workspace]);await action('window.focus');await action('ui.overlay',{enabled:false});
   const {sessionId}=await debug(['task','submit'],{profileId:'typing',text:Array.from({length:42},(_,i)=>`第 ${i+1} 段：用于检查阅读位置。`).join('\n\n')});
   await action('ui.action',{actionId:'navigation.sidebar.open-session',target:{sessionId}});
   await action('ui.action',{actionId:'composer.controls.input',text:'start-probe'});
@@ -189,6 +201,25 @@ try{
     assert.ok(Math.abs(w.after.top-w.before.top-growth)<=2 && Math.abs(w.before.line-w.after.line-growth)<=2 && w.bodyBacktrack<=2 && w.lineBacktrack<=2,
       'A soft wrap must move the transcript only by the space the new row needs');
     for(const c of result.cases)assert.ok(c.sameFocus&&c.editorMovement<=1&&c.innerMovement<=1&&c.lineMovement<=2&&c.bodyMovement<=2&&(!c.following||c.peakGap<=2),`Transcript jumped: ${c.label}`);
-    console.log(`PASS Windows Debug: ${result.start.editor} → ${result.growing.editor} → ${result.capped.editor} px; typing, detached history, follow resumption and shrink.`);
+    console.log(`PASS ${build.platform} Debug: ${result.start.editor} → ${result.growing.editor} → ${result.capped.editor} px; typing, detached history, follow resumption and shrink.`);
   }
-}finally{if(stream&&!closed){delta(stream,'完成','stop');stream.end('data: [DONE]\n\n');}try{if(launched){await debug(['stop']);console.log('Owned Debug GUI and Host stopped.');}}finally{server.closeAllConnections();server.close();}}
+} catch (error) {
+  testError = error;
+  throw error;
+} finally {
+  try {
+    if (stream && !closed) { delta(stream,'完成','stop'); stream.end('data: [DONE]\n\n'); }
+    // launch can publish an owned Host before discovering that its GUI cannot start.
+    const controller = join(state, 'data/agent-runtime/debug-controller.json');
+    if (existsSync(controller) && JSON.parse(await readFile(controller, 'utf8')).ownsHost === true) {
+      await debug(['stop']);
+      console.log('Owned Debug processes stopped.');
+    }
+  } catch (cleanupError) {
+    if (!testError) throw cleanupError;
+    throw new AggregateError([testError, cleanupError], 'Debug test and cleanup both failed', {cause:testError});
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
