@@ -26,6 +26,18 @@ test('a selected explicit query and a feed notification share one delivery ident
   for (const key of Object.keys(ref)) assert.notEqual(deliveryKey(ref),deliveryKey({...ref,[key]:key==='revision'?3:'other'}));
 });
 
+test('legacy delivery pairs the exact job carrier with its successful main request', () => {
+  const composition = { ...source, sequence: 9, type: 'context.composed',
+    payload: { purpose: 'agent', providerRequestId: 'main', messages: selected } };
+  const settled = { ...ack, sequence: 10, payload: { purpose: 'agent', outcome: 'completed', providerRequestId: 'main' } };
+  const delivered = (request, response) => deliveredByRequest([terminal, query, request, response], runId, selected);
+  assert.deepEqual(delivered(composition, settled), []);
+  for (const change of [{ purpose: 'contextCompaction' }, { outcome: 'failed' }, { providerRequestId: 'other' }]) {
+    assert.deepEqual(delivered(composition, { ...settled, payload: { ...settled.payload, ...change } }), [ref]);
+  }
+  assert.deepEqual(delivered({ ...composition, payload: { ...composition.payload, messages: [] } }, settled), [ref]);
+});
+
 for (const late of [false,true]) test(`an acknowledged query revision projects sent regardless of terminal feed order (late=${late})`,async()=>{
   let state=emptySessionState(sessionId); const events=[];
   const add=(type,payload,cid)=>{

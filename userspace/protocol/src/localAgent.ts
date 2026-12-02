@@ -1935,7 +1935,10 @@ export interface ConversationReadQuery {
   providerRequestId?: string;
 }
 
-export type TranscriptComposition = Pick<ContextCompositionProjection, 'sequence' | 'runId' | 'providerRequestId' | 'purpose'>;
+export type TranscriptComposition = Pick<ContextCompositionProjection, 'sequence' | 'runId' | 'providerRequestId' | 'purpose'> & {
+  /** Selected terminal-result IDs for replay of older main responses without an explicit acknowledgement. */
+  processResultContributionIds?: string[];
+};
 
 export interface TranscriptFacts {
   /** Identity of this immutable journal cut, internal to the reader and journal. */

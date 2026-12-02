@@ -7,7 +7,7 @@ import { isAgentLifetimeEvent, reduceAgentLifetime, type AgentLifetime } from '.
 import { readHostShellReceipt, sandboxDiagnosticFromOutput, isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
 import { advanceDeliverables, compareDeliverables } from './deliverables.js';
 import { advanceTodoList } from './todoState.js';
-import { deliveryKey } from './processDelivery.js';
+import { deliveryKey, deliveryRef, selectedProcessResults, terminalProcessSource } from './processDelivery.js';
 import { providerTextStreamId } from './streamIdentity.js';
 import { activeConversationEvents } from './conversationHistory.js';
 import { reduceWorkspaceBindings, resolvedFileAuthorization, authorizationsAfterSettlement } from './resourceProjection.js';
@@ -99,6 +99,7 @@ export interface SessionState {
   processes: Record<string, ManagedProcessSnapshot>;
   /** A query can carry a terminal revision before the independent feed publishes it. */
   processDeliveries: Record<string, string>;
+  processResultCarriers: Record<string, { job: ReturnType<typeof deliveryRef>; sequence: number }>;
   /** Presentation of the journal's current wait, not a second scheduling barrier. */
   processWait?: { runId: string; jobIds: string[] };
   artifacts: Record<string, ArtifactProjection>;
@@ -179,6 +180,7 @@ export function emptySessionState(sessionId: string): SessionState {
     activities: {},
     processes: {},
     processDeliveries: {},
+    processResultCarriers: {},
     artifacts: {},
     deliverables: {},
     terminalError: null,
@@ -186,7 +188,7 @@ export function emptySessionState(sessionId: string): SessionState {
 }
 
 type WritableRecordKey = 'activities' | 'providerAttempts' | 'providerCallFacts' | 'providerTurns'
-  | 'providerUsageRequestIds' | 'processes' | 'processDeliveries' | 'artifacts' | 'tokenUsageHistory'
+  | 'providerUsageRequestIds' | 'processes' | 'processDeliveries' | 'processResultCarriers' | 'artifacts' | 'tokenUsageHistory'
   | 'runTimings' | 'runRuntimeSnapshots' | 'runRuntimeReleases';
 // Ownership lasts for one synchronous reducer call. It is neither a history cache
 // nor a property of the returned state. Public reductions copy each touched map
@@ -232,6 +234,10 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
 
   const next: SessionState = { ...previous, revision: event.sequence };
   recordOwnership.set(next, replay ? 'exclusive' : new Set());
+  const terminalSource = terminalProcessSource(event);
+  if (terminalSource) writableRecord(next, 'processResultCarriers')[terminalSource.id] = {
+    job: deliveryRef(terminalSource.job), sequence: terminalSource.sequence,
+  };
   const lifecycleEvent = readPlanOnly ? null : projectRunLifecycleEvent(event);
   const lifecycle = lifecycleEvent ? reduceRunLifecycle({
     run: previous.run ? { runId: previous.run.runId, status: previous.run.status,
@@ -370,6 +376,7 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       break;
     }
     case 'run.started':
+      next.processResultCarriers = {};
       delete next.processWait;
       if (event.payload.contextStart) {
         const reading = replay?.reading;
@@ -1046,7 +1053,10 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       const currentTurnCallIds = currentTurnCallFacts.map(([callId]) => callId);
       const settlement = event.payload;
       if (settlement.outcome === 'completed' && settlement.purpose === 'agent') {
-        for (const ref of settlement.processResults ?? []) {
+        const results = settlement.processResults ?? (Object.keys(next.processResultCarriers).length ? selectedProcessResults('messages' in receipt
+          ? receipt.messages.map(m => m.contributionId) : receipt.processResultContributionIds ?? [],
+          id => next.processResultCarriers[id], event.runId, receipt.sequence) : []);
+        for (const ref of results) {
           if (ref.sessionId !== event.sessionId || ref.runId !== event.runId) continue;
           const key = deliveryKey(ref);
           writableRecord(next, 'processDeliveries')[ref.jobId] = key;
@@ -1367,6 +1377,15 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       closeInteractions(next, event.runId);
       next.pendingApprovals = [];
       next.pendingApproval = null;
+      // A settled run has no future delivery turn. Keep confirmed acknowledgements
+      // and omit the live waiting indicator for jobs lacking that evidence.
+      for (const job of Object.values(next.processes)) {
+        if (job.runId !== event.runId) continue;
+        const id = toolActivityId(job.callId), activity = next.activities[id];
+        if (activity?.tool?.process?.delivery !== 'pending') continue;
+        const { delivery: _, ...process } = activity.tool.process;
+        writableRecord(next, 'activities')[id] = { ...activity, tool: { ...activity.tool, process } };
+      }
       settleActivity(next, runActivityId(event.runId), event.payload.outcome);
       next.terminalError = event.payload.outcome === 'failed'
         || event.payload.outcome === 'indeterminate'
