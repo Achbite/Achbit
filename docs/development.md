@@ -43,7 +43,7 @@ A version edit changes source metadata; Git operations, builds and publication r
 
 Release means publishing product artifacts, not an ordinary code save. A request to commit, push or change the version does not implicitly request tests, compilation, a PR, merge, tag or Release.
 
-For daily saves, use normal Git operations on the authorized development branch. Review all intended changes, group complete source changes by responsibility, stage explicit paths or reviewed hunks, inspect the staged diff, and write clear commit messages. Keep packages, logs, credentials and task-local inputs out of source commits. Synchronize a requested version with `scripts/version.py` in the development container and review its owned mirrors; a separate version commit keeps source changes reviewable.
+For daily saves, use normal Git operations on the authorized development branch. Review all intended changes, group complete source changes by responsibility, stage explicit paths or reviewed hunks, inspect the staged diff, and follow the [commit message convention](../CONTRIBUTING.md#commit-messages). Keep packages, logs, credentials and task-local inputs out of source commits. Synchronize a requested version with `scripts/version.py` in the development container and review its owned mirrors; a separate version commit keeps source changes reviewable.
 
 Push only with explicit authorization, to the verified remote and branch, without force. Preserve existing work and hooks. Remote divergence requires an integration decision rather than an automatic rebase or merge. Report the commit/push range, final status and version separately from package or publication results.
 
@@ -79,19 +79,21 @@ A minimal local input is:
 
 `branch` must be the current non-protected branch. Each `paths` item is an exact repository-relative file, not a directory, glob or hunk. Groups must cover all current non-ignored changes exactly once; an existing staged index or unlisted change is rejected rather than silently included. Renames are represented by old and new paths. Use `"commits": []` for already committed, clean source. Optional `version` and `version_message` delegate synchronization to `version.py` and produce a separate version commit only if its owned files change.
 
-For `pr`, `merge` or `release`, also fill in `base` and `pr`:
+For `pr`, `merge` or `release`, supply `base` and the English PR title and body. The CLI sends the supplied body directly to GitHub. Use the [PR template](../.github/pull_request_template.md) and [reporting guide](contributing/agent-report.md). The script checks for content under all three required headings before printing the plan or carrying out any action. It accepts level-two or level-three headings. A specific account of a skipped check and the remaining gap is valid verification information.
+
+For example, a documentation PR with a pending check can use this fragment.
 
 ```json
 {
   "base": "main",
   "pr": {
-    "title": "Release <version>: <user-visible changes>",
-    "body": "## 变更\n<changes>\n\n## 验证\n<completed checks and planned automated checks>\n\n## 发布\n<intended scope>"
+    "title": "Document how to resume a TUI conversation",
+    "body": "### Problem and impact\nTUI users need to find an existing conversation.\n\n### Reproduction or change\nAdd a /sessions example to the bundled guide.\n\n### Verification and results\nDocumentation draft only. The example still needs to be checked in a packaged TUI."
   }
 }
 ```
 
-This fragment is merged into the same input object; replace placeholders with the authorized version and actual changes. `release` mode additionally requires:
+Merge the fragment into the same input object and replace the example with your own change and verification results. `release` mode additionally requires:
 
 ```json
 {
@@ -351,4 +353,4 @@ PowerShell verification scripts should stop on errors and check native command e
 
 ## Contributing
 
-Read the effective project instructions before changing source or tests. Keep changes scoped to their behavior and run the relevant registered checks. Use the current agreed branch, PR and merge policy for the intended delivery; the [version and delivery workflow](#version-updates-and-delivery) separates source synchronization from package publication. Product operation details belong in the [product documentation](product/operations.md), while version changes belong in [Release notes](https://github.com/Achbite/Achbit/releases).
+Start with the [contribution guide](../CONTRIBUTING.md) for issue and PR reporting, agent review and commit messages. Read the effective project instructions before changing source or tests. Keep changes scoped to their behavior and run the relevant registered checks. Use the current agreed branch, PR and merge policy for the intended delivery; the [version and delivery workflow](#version-updates-and-delivery) separates source synchronization from package publication. Product operation details belong in the [product documentation](product/operations.md), while version changes belong in [Release notes](https://github.com/Achbite/Achbit/releases).

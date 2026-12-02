@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shlex
 import signal
 import subprocess
@@ -15,6 +16,7 @@ from version import GUI_LOCK, plan as version_plan, project_version, valid_versi
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ('local', 'pr', 'merge', 'release')
+PR_HEADINGS = ('Problem and impact', 'Reproduction or change', 'Verification and results')
 
 
 class WorkflowError(Exception):
@@ -43,6 +45,54 @@ def terminated(_signum, _frame):
 def text(value, label):
     require(isinstance(value, str) and value.strip() and '\0' not in value, f'{label}: nonempty text required')
     return value
+
+
+def require_markdown_sections(value, label, titles, levels, *, optional=(), allow_code=False):
+    """Check the submission's visible sections without changing the Markdown we send."""
+    markdown = text(value, label)
+    filled = set()
+    section = None
+    section_level = 0
+    fence = ''
+    in_comment = False
+    is_text = str.isalnum if allow_code else str.isalpha
+
+    for raw in markdown.splitlines():
+        line = raw.strip()
+        indented = raw.startswith(('    ', '\t'))
+        if fence or (indented and not in_comment):
+            if fence and not indented and len(line) >= len(fence) and not line.strip(fence[0]):
+                fence = ''
+            elif allow_code and section and line:
+                filled.add(section)
+            continue
+
+        if in_comment:
+            _, close, raw = raw.partition('-->')
+            if not close:
+                continue
+        raw = re.sub(r'<!--.*?-->', '', raw)
+        raw, comment_start, _ = raw.partition('<!--')
+        in_comment = bool(comment_start)
+        line = raw.strip()
+        opening = re.match(r'`{3,}|~{3,}', line)
+        if opening:
+            fence = opening.group()
+            continue
+
+        heading = re.fullmatch(r'(#{1,6})[ \t]+(.+)', line)
+        if heading:
+            level = len(heading[1])
+            title = heading[2]
+            if level in levels and (title in titles or title in optional):
+                section, section_level = title, level
+            elif level <= section_level:
+                section = None
+        elif section and any(is_text(char) for char in line):
+            filled.add(section)
+
+    for title in titles:
+        require(title in filled, f'{label} needs a heading with body text: {"#" * max(levels)} {title}')
 
 
 def keys(value, allowed, label):
@@ -82,7 +132,8 @@ def load_input(path):
         require(data['base'] != data['branch'], 'source branch must differ from base')
         keys(data.get('pr'), ('title', 'body'), 'pr')
         text(data['pr'].get('title'), 'pr.title')
-        text(data['pr'].get('body'), 'pr.body')
+        require_markdown_sections(data['pr'].get('body'), 'pr.body', PR_HEADINGS, (2, 3),
+                                  optional=('Maintainer decision (if needed)',), allow_code=True)
     else:
         require(not any(k in data for k in ('base', 'pr', 'release', 'allow_remote_branch_deletion')),
                 'local mode does not accept remote operations')

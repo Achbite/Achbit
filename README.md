@@ -147,6 +147,7 @@ Return to the host and open the program in `bin/macos-arm64`, `bin/win64`, or th
 - [Workspace environments and permissions](docs/product/execution-environments.md)
 - [Installation, updates, and local data](docs/distribution.md)
 - [Examples](examples/README.md)
+- [Contributing, issue and PR templates, and commit messages](CONTRIBUTING.md)
 
 Project files and conversation records are stored locally. Prompts, selected context, and images are sent to your configured model service; connected tools may contact their own services.
 

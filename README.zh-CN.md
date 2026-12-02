@@ -147,6 +147,7 @@ bash ./test.sh required  # 标准检查
 - [工作区环境与权限](docs/product/execution-environments.md)
 - [安装、更新与本地数据](docs/distribution.md)
 - [示例项目](examples/README.md)
+- [贡献指南、issue 与 PR 模板和提交规范（英文）](CONTRIBUTING.md)
 
 项目文件和会话记录保存在本地。提示词、选定的上下文和图片会发送给你配置的模型服务。已连接的工具也可能与各自服务通信。
 
