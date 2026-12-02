@@ -49,17 +49,29 @@ class Provider(fixture.MockProviderHandler):
                 read_command = "set -e; printf 'workspace-cli 中文\\n'; git branch --show-current; node --version; cat README.txt"
                 if MACOS:
                     read_command += '; /usr/bin/git --version; /usr/bin/xcrun --find git; printf retained > "$HOME/t051-session-proof"'
-                self._send_tool_calls([
-                    shell('read', command(read_command, "$ErrorActionPreference = 'Stop'; Write-Output 'workspace-cli 中文'; Write-Output ('shell-version:' + $PSVersionTable.PSVersion); git branch --show-current; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Get-ChildItem -Force; Get-Content -LiteralPath README.txt -Encoding UTF8")),
-                ])
+                calls = [shell('read', command(read_command, "$ErrorActionPreference = 'Stop'; Write-Output 'workspace-cli 中文'; Write-Output ('shell-version:' + $PSVersionTable.PSVersion); node --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Get-ChildItem -Force; Get-Content -LiteralPath README.txt -Encoding UTF8"))]
+                if WINDOWS or MACOS:
+                    for call, query in [('git-branch', 'git branch --show-current'), ('git-root', 'git rev-parse --show-toplevel')]:
+                        calls.append(shell(call, command(query, query + '; exit $LASTEXITCODE')))
+                self._send_tool_calls(calls)
             elif ordinal == 2:
                 require(results['read']['exitCode'] == 0, results['read'])
                 require('workspace-cli 中文' in results['read']['stdout'], 'Unicode output missing')
                 require('workspace-read-ok' in results['read']['stdout'], 'Workspace file was not read')
-                require('workspace-test' in results['read']['stdout'], 'Git did not read the workspace branch')
+                if WINDOWS or MACOS:
+                    expected_backend = 'windows-lpac' if WINDOWS else 'sandbox-exec'
+                    queries = {name: results[name].get('result', results[name]) for name in ('git-branch', 'git-root')}
+                    for result in queries.values():
+                        require(result.get('exitCode') == 0, queries)
+                        diag = result['details']['sandbox']
+                        require(diag['actualBackend'] == expected_backend and diag['networkGranted'] is False, queries)
+                    require(queries['git-branch']['stdout'].strip() == 'workspace-test', queries)
+                    require(Path(queries['git-root']['stdout'].strip()) == self.provider_state.workspace, queries)
                 if WINDOWS:
                     require('shell-version:' in results['read']['stdout'], 'Shell version evidence missing')
                     print('[workspace-shell-cli] version:', next(line for line in results['read']['stdout'].splitlines() if line.startswith('shell-version:')))
+                else:
+                    require('workspace-test' in results['read']['stdout'], 'Git did not read the workspace branch')
                 if MACOS:
                     require('git version ' in results['read']['stdout'], 'System Git did not execute')
                     require(any(line.endswith('/usr/bin/git') for line in results['read']['stdout'].splitlines()), 'xcrun did not resolve the active Git tool')
