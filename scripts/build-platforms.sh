@@ -48,6 +48,7 @@ configure_cache() {
 case "${1:-}" in
   --check) check_platform "$2" ;;
   --check-runtime) check_platform "$2" runtime ;;
+  --check-windows-publish) python3 scripts/package-runtime.py check-windows-publish "$2" ;;
   --compile-shared|--shared)
     started=$SECONDS
     printf '==[build][shared][START]== dependencies, TypeScript, GUI\n'
@@ -155,5 +156,5 @@ case "${1:-}" in
     fi
     python3 scripts/package-runtime.py publish "$stage" "$output/$platform_dir" "$archive" "${installer_args[@]}"
     ;;
-  *) printf 'Internal usage: --check/--check-runtime platform | --compile-shared | --shared directory | --native stage | --runtime/--package platform shared output | --computer-use-windows output\n' >&2; exit 2 ;;
+  *) printf 'Internal usage: --check/--check-runtime platform | --check-windows-publish destination | --compile-shared | --shared directory | --native stage | --runtime/--package platform shared output | --computer-use-windows output\n' >&2; exit 2 ;;
 esac

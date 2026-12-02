@@ -47,6 +47,9 @@ with (root/'calls.jsonl').open('a') as log:
     log.write(json.dumps({'action':action,'platform':platform})+'\n')
 if action in ('--check','check','--check-runtime','check-runtime'):
     sys.exit(config.get('check',{}).get(platform,0))
+if action=='--check-windows-publish':
+    assert Path(args[1]).name == 'win64'
+    sys.exit(config.get('publish_check', 0))
 if action=='--shared':
     target=Path(args[1]);target.mkdir(parents=True)
     (target/'input.txt').write_text(config.get('content','current'))
@@ -426,6 +429,21 @@ class BuildTests(unittest.TestCase):
                     self.assertTrue(any(call['action'] in ('runtime', '--runtime') for call in calls))
                     self.assertFalse(any(call['action'] in ('package', '--package') for call in calls))
                     self.assertFalse((self.root / '.build-cache/build.lock').exists())
+
+    def test_busy_windows_output_fails_before_shared_build_even_for_all_platforms(self):
+        self.environment['ACHBIT_BUILD_HOST_OS'] = 'Windows_NT'
+        for args in ([], ['--stage', 'package']):
+            with self.subTest(args=args):
+                (self.root / 'calls.jsonl').write_text('')
+                result = self.build({'publish_check': 23}, *args)
+                self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+                self.assertIn('stage=check-windows-publish', result.stderr)
+                self.assertIn('updated="none"', result.stderr)
+                calls = [json.loads(line)['action'] for line in (self.root / 'calls.jsonl').read_text().splitlines()]
+                self.assertEqual(calls[-1], '--check-windows-publish')
+                self.assertNotIn('--shared', calls)
+                self.assertFalse((self.root / 'output').exists())
+                self.assertFalse((self.root / '.build-cache/build.lock').exists())
 
     def test_default_container_build_requires_host_platform_before_compilation(self):
         for value in (None, ''):
@@ -1464,6 +1482,31 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), b'current installer')
         self.assertEqual((self.destination / 'runtime/session.sqlite3').read_bytes(), b'user history')
 
+    def test_windows_publish_probes_only_images_it_will_replace(self):
+        destination = self.root / 'win64'
+        other = destination / 'user-tool.exe'
+        added = destination / 'new-helper.dll'
+        for image in (other, added):
+            write(destination, image.name, b'original')
+        write(self.stage, added.name, b'new')
+        original_open = Path.open
+        def locked(path, mode='r', *args, **kwargs):
+            if mode == 'r+b' and path in (other, added):
+                raise PermissionError(13, 'fixture access denied', str(path))
+            return original_open(path, mode, *args, **kwargs)
+        with patch.object(Path, 'open', locked):
+            package.check_windows_publish(destination)  # Before assembly: only known program images.
+            with self.assertRaises(package.WindowsPublishBlocked) as failed:
+                package.publish(self.stage, destination, self.archive)
+            self.assertEqual(failed.exception.filename, str(added))
+            self.assertEqual(failed.exception.errno, 13)
+            self.assertFalse(self.archive.exists())
+            self.assertEqual(added.read_bytes(), b'original')
+            (self.stage / added.name).unlink()  # Now neither mapped image belongs to the package.
+            package.publish(self.stage, destination)
+        self.assertEqual(other.read_bytes(), b'original')
+        self.assertEqual(added.read_bytes(), b'original')
+
     @unittest.skipUnless(sys.platform == 'linux', 'mapped image fixture requires Linux')
     def test_mapped_windows_images_are_rejected_before_program_replacement(self):
         destination = self.root / 'win64'
@@ -1479,9 +1522,21 @@ class PublicationTests(unittest.TestCase):
                         self.fail('owned process did not start')
                     time.sleep(0.01)
                 before = files(destination)
-                with self.assertRaises(OSError):
+                with self.assertRaises(package.WindowsPublishBlocked) as failed:
                     package.publish(self.stage, destination, self.archive)
+                self.assertEqual(failed.exception.filename, str(binary))
+                for kind in ('normal', 'debug'):
+                    result = subprocess.run([sys.executable, package.__file__, 'check-windows-publish', str(destination)],
+                                            env={**os.environ, 'ACHBIT_BUILD_KIND': kind, 'ACHBIT_DEV_LANGUAGE': 'en-US'},
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(str(binary), result.stderr)
+                    self.assertNotIn('Traceback', result.stderr)
+                    self.assertIn('ACHBIT_OUTPUT_DIR' if kind == 'normal' else 'bin/debug', result.stderr)
+                    if kind == 'debug':
+                        self.assertNotIn('ACHBIT_OUTPUT_DIR', result.stderr)
                 self.assertEqual(files(destination), before)
+                self.assertFalse(self.archive.exists())
             finally:
                 process.terminate()
                 process.wait(timeout=5)

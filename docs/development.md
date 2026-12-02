@@ -142,6 +142,15 @@ The default `runtime` stage compiles shared TypeScript and GUI resources, compil
 
 Daily builds include the current Kernel, Host, CLI/TUI, Session, GUI, runtime dependencies and product resources. They retain the existing release profile, compiler caches and user data, and generate no ZIP, tar.gz, PKG or Setup. Existing distribution archives remain from the last explicit package build. `make build` and `pnpm build` select this same path; `make package` and `pnpm package` select explicit full packaging.
 
+On Windows, an open GUI, Kernel or bundled Node can lock its image. The build checks existing program images before compiling and again before publishing; it never stops applications. To update the same `bin/win64`, close programs using that runtime and rerun the build. If nothing is running, check the reported file's write permissions. To keep the active runtime untouched and still produce a **normal** build, choose a fresh output directory inside the checkout (not inside the active runtime):
+
+```bash
+ACHBIT_OUTPUT_DIR=.task-artifacts/windows-next bash ./build.sh --stage runtime-windows
+# Runnable product: .task-artifacts/windows-next/win64/ (bin/win64 is not updated.)
+```
+
+Debug builds keep their fixed `bin/debug` root. `--stage code` alone is not a Windows runtime build.
+
 After building on macOS, open `bin/macos-arm64/Achbit.app` from this checkout. A copy installed in `~/Applications` is a separate product. Building does not restart a running GUI/Host; quit and reopen the checkout's App to load the new native code and resources.
 
 For compiler outputs alone, use `bash ./build.sh --stage code`. It compiles shared TypeScript, GUI resources, the Linux Rust workspace and native GUI shell in Docker, without updating `bin/`. Outputs remain in `userspace/*/dist`, `userspace/gui/dist-achbit-gui`, and the container's `CARGO_TARGET_DIR/release` (normally `/workspace/target/release`, backed by a Docker volume).

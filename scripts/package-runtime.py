@@ -2,6 +2,7 @@
 """Assemble runtime resources and publish owned program files, preserving user data."""
 import argparse
 from contextlib import nullcontext
+import errno
 import json
 import os
 from pathlib import Path
@@ -237,6 +238,25 @@ PROGRAM_ENTRIES = {
 }
 
 
+class WindowsPublishBlocked(OSError):
+    """An existing program image cannot be opened for replacement."""
+
+
+def check_windows_publish(destination, staged_names=()):
+    # Check only images the publisher owns. Do not open unrelated user EXEs or DLLs.
+    images = {name for name in PROGRAM_ENTRIES.union(staged_names) if name.lower().endswith(('.exe', '.dll'))}
+    for name in sorted(images | {'node/bin/node.exe'}):
+        image = destination / name
+        if image.is_file():
+            try:
+                with image.open('r+b'):  # No truncation or writes. Windows denies this on mapped images.
+                    pass
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY, errno.ETXTBSY, errno.EROFS):
+                    raise
+                raise WindowsPublishBlocked(exc.errno, exc.strerror, str(image)) from exc
+
+
 def publish(stage, destination, archive=None, installer=None):
     destination.mkdir(parents=True, exist_ok=True)
     lock = app_update_lock(destination) if any(stage.glob('*.app')) else nullcontext()
@@ -252,12 +272,9 @@ def publish_entries(stage, destination, archive, installer):
             identity = signing_identity()
             for app in existing_apps:
                 require_same_identity(app, identity)
-    # Windows locks mapped images. Detect this before replacing any entries.
+    # Recheck here: a program can start after the initial build preflight.
     if destination.name == 'win64':
-        for file in [*destination.glob('*.exe'), *destination.glob('*.dll'), destination / 'node/bin/node.exe']:
-            if file.is_file():
-                with file.open('r+b'):
-                    pass
+        check_windows_publish(destination, (entry.name for entry in stage.iterdir()))
     temporary = Path(tempfile.mkdtemp(prefix='.publish-', dir=destination.parent))
     previous = temporary / 'previous'
     previous.mkdir()
@@ -332,6 +349,8 @@ def main():
     assembly.add_argument('--platform', required=True)
     assembly.add_argument('--webview-loader', type=Path)
     assembly.add_argument('--require-windows-signing', action='store_true')
+    check = sub.add_parser('check-windows-publish')
+    check.add_argument('destination', type=Path)
     publication = sub.add_parser('publish')
     for name in ('stage', 'destination'):
         publication.add_argument(name, type=Path)
@@ -343,9 +362,23 @@ def main():
     elif args.action == 'assemble':
         identity = windows_signing.build_identity(args.require_windows_signing) if args.platform == 'win64' else None
         assemble(args, identity)
+    elif args.action == 'check-windows-publish':
+        check_windows_publish(args.destination)
     else:
         publish(args.stage, args.destination, args.archive, args.installer)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except WindowsPublishBlocked as error:
+        chinese = os.environ.get('ACHBIT_DEV_LANGUAGE') == 'zh-CN'
+        debug = os.environ.get('ACHBIT_BUILD_KIND') == 'debug'
+        message = ('无法发布 Windows 运行目录；请退出使用该目录的程序，或检查文件写权限。' if chinese else
+                   'Cannot publish the Windows runtime. Close programs using this directory or check file write access.')
+        if debug:
+            hint = '调试输出固定在 bin/debug。' if chinese else 'Debug output is fixed at bin/debug.'
+        else:
+            hint = ('若要保留运行中的版本，可将 ACHBIT_OUTPUT_DIR 设为工作树内新的输出目录，再执行同一构建。' if chinese else
+                    'To keep using the current runtime, set ACHBIT_OUTPUT_DIR to a fresh directory in this checkout and rerun the same build.')
+        sys.exit(f'{message}\n{error}\n{hint}')

@@ -263,6 +263,13 @@ for platform in "${platforms[@]:-}"; do
   fi
 done
 [ "${#platforms[@]}" -eq 0 ] || [ "${#available[@]}" -gt 0 ] || { dev_printf 'No platform can be built.\n' '没有可构建的平台。\n' >&2; exit 1; }
+# A busy installation is not an unavailable toolchain: never silently skip it in an all-platform build.
+for platform in "${available[@]:-}"; do
+  if [ "$platform" = windows ]; then
+    current_stage=check-windows-publish
+    container_step --check-windows-publish "$CONTAINER_OUTPUT/win64"
+  fi
+done
 if [ "$ui" -eq 1 ] || [ "${#available[@]}" -gt 0 ]; then
   current_stage=shared
   container_step --shared "$SHARED_DIR"

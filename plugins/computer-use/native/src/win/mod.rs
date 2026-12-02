@@ -190,10 +190,10 @@ impl Executor {
         if input["observationId"] != saved.id.as_str()
             || saved.app != app
             || saved.binding != *binding
-            || saved.at.elapsed() > Duration::from_secs(protocol::OBSERVATION_LIFETIME_SECONDS)
         {
             return Err("Observation is stale; observe again before acting".into());
         }
+        protocol::check_observation_age(saved.at.elapsed())?;
         // HWNDs can be reused: the process, class and geometry must all be unchanged.
         if desktop::snapshot(saved.window.id)? != saved.window {
             return Err("Target window changed; observe again before acting".into());
