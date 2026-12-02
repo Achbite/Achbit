@@ -5016,6 +5016,30 @@ test('settled managed processes render stored output without live output', async
 });
 
 
+test('an archived foreground Host cleanup failure expands with its recorded streams and duration', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const [{ ToolActivityGroup }, { ConversationVirtualRow }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ToolActivityDetails.tsx', '/src/components/local-agent/ConversationVirtualRow.tsx']);
+  const host = { executionScope: 'host', commandOutcome: 'exited', exitCode: 7, tempCleanup: 'failed',
+    stdout: 'archived standard output', stderr: 'archived standard error', durationMs: 37, truncated: true };
+  const activity = { activityId: 'historical', kind: 'tool', status: 'failed', label: 'bash',
+    tool: { operation: 'bash', resources: [], shell: { command: 'fixture', executionScope: 'host', cwd: '.', terminal: false, host } } };
+  const layout = { state: new Map([['tool-group:expanded', true]]) };
+  const render = () => renderToStaticMarkup(createElement(ConversationVirtualRow, {
+    rowKey: 'host-history', eager: true, virtualizer: { layout: () => layout },
+    children: () => createElement(ToolActivityGroup, { activities: [activity], language: 'zh-CN', onExpand() {}, onOpenWorkspaceResource() {} }),
+  }));
+  assert.doesNotMatch(render(), /archived standard/);
+  layout.state.set('tool:historical:expanded', true);
+  const html = render();
+  for (const text of [host.stdout, host.stderr, '37 ms', '临时目录清理失败']) assert.ok(html.includes(text), text);
+  delete host.durationMs;
+  delete host.stdout;
+  delete host.stderr;
+  assert.doesNotMatch(render(), /0 ms|37 ms|<pre>/);
+});
+
 test('mixed tool results keep the group neutral and retain the original failure in details', async t => {
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');

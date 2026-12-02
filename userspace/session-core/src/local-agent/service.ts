@@ -356,6 +356,10 @@ export class SessionService implements ConversationPort {
       deferredShells.push({ activityId: activity.activityId, sequence, summary });
       // ownSnapshot returns an independent view. The canonical cache retains both streams.
       delete shell.result;
+      if (shell.host) {
+        delete shell.host.stdout;
+        delete shell.host.stderr;
+      }
     }
     return { kind: 'desktop.history.v1' as const, projection, measurement: own.reading.measurement, deferredShells };
   }

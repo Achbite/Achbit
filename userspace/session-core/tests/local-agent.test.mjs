@@ -4002,6 +4002,7 @@ test('confirmed Host Bash preserves failed execution and reports later Todo prog
     workspaceMode: 'write',
     executionScope: 'host',
     terminal: request.input.terminal !== undefined,
+    details: { host: { v: 1, commandOutcome: 'exited', tempCleanup: 'removed' } },
     stdout: exitCode === 0 ? 'ready' : '',
     stderr,
     exitCode,
@@ -4202,6 +4203,21 @@ test('confirmed Host Bash preserves failed execution and reports later Todo prog
     .map(event => event.payload.items[0].status), ['inProgress', 'completed']);
 
   await actor.dispose();
+  const archived = new SessionService(journal, { async create() { assert.fail('history opened an actor'); } });
+  try {
+    const match = activity => activity.activityId === shellActivities[1].activityId;
+    const desktop = await archived.desktopSnapshot(sessionId);
+    assert.ok(desktop.deferredShells.some(match));
+    const shell = desktop.projection.activities.find(match).tool.shell;
+    assert.equal(shell.result, undefined);
+    assert.equal(shell.host.tempCleanup, 'removed');
+    assert.ok(!('stdout' in shell.host) && !('stderr' in shell.host));
+    const full = (await archived.snapshot(sessionId)).activities.find(match).tool.shell;
+    assert.equal(full.host.stdout, 'ready');
+    assert.equal(full.result.stdout, 'ready');
+  } finally {
+    await archived.dispose();
+  }
 });
 
 test('confirmed fs.delete reads targetKind from canonical arguments and completes Todo', async () => {
