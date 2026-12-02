@@ -3434,8 +3434,49 @@ fn validate_new_event(
                             "hostedWebSearchCalls",
                             "orderedOutputBlocks",
                             "toolCallInputs",
+                            "processResults",
                         ],
                     )?;
+                    if let Some(results) = payload.get("processResults") {
+                        let invalid = || {
+                            LocalAgentStoreError::new(
+                                "session_event_invalid",
+                                "Invalid managed process delivery receipt.",
+                            )
+                        };
+                        let results = results.as_array().ok_or_else(invalid)?;
+                        if payload["purpose"] != "agent" {
+                            return Err(invalid());
+                        }
+                        let mut seen = std::collections::HashSet::new();
+                        for reference in results {
+                            exact_object(
+                                reference,
+                                &["sessionId", "runId", "callId", "jobId", "revision"],
+                                &["attemptId"],
+                            )?;
+                            if reference["sessionId"] != event["sessionId"]
+                                || reference["runId"] != event["runId"]
+                                || required_u64(reference, "revision")? == 0
+                            {
+                                return Err(invalid());
+                            }
+                            for key in ["callId", "jobId", "attemptId"] {
+                                if key != "attemptId" || reference.get(key).is_some() {
+                                    validate_runtime_identity(
+                                        key,
+                                        required_string(reference, key)?,
+                                    )?;
+                                }
+                            }
+                            if !seen.insert((
+                                required_string(reference, "jobId")?,
+                                required_u64(reference, "revision")?,
+                            )) {
+                                return Err(invalid());
+                            }
+                        }
+                    }
                     let ordered_call_ids = payload
                         .get("orderedCallIds")
                         .and_then(Value::as_array)

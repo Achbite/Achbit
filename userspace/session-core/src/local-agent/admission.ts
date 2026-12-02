@@ -5,6 +5,7 @@ import type { CommandReply, ConversationCommand, NewSessionEvent, SessionEvent }
 import { loopSnapshot, pendingToolRequests, type LoopSnapshot } from './loop.js';
 import { reduceSession } from './reducer.js';
 import { admitModelView } from './modelView.js';
+import { deliveredByRequest, deliveryKey } from './processDelivery.js';
 import { capacityTicket, type CapacityCall } from './agentCapacity.js';
 import { approvalNeedsAgentReview } from './approvalReview.js';
 import { controlWait, pendingWakeups } from './sessionWake.js';
@@ -471,6 +472,13 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       break;
     }
     case 'provider.turn.settled':
+      if (event.payload.outcome === 'completed' && event.payload.processResults) {
+        const receipt = state.contextCompositions.find(item => item.providerRequestId === event.payload.providerRequestId && item.runId === event.runId);
+        const selected = receipt && deliveredByRequest(events, event.runId, receipt.messages).map(deliveryKey);
+        const claimed = event.payload.processResults.map(deliveryKey);
+        if (receipt?.purpose !== 'agent' || event.payload.purpose !== 'agent' || !selected || claimed.length !== selected.length
+          || claimed.some((id, index) => id !== selected[index])) throw new Error('process_delivery_receipt_mismatch');
+      }
       if (event.payload.outcome === 'completed' && event.payload.hostedWebSearchCalls
         && state.runRuntimeSnapshots[event.runId].webSearch.owner !== 'providerHosted') throw new Error('provider_hosted_search_owner_mismatch');
       break;
@@ -503,7 +511,9 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       const previous = state.processes[job.jobId];
       if (!isManagedProcessSnapshot(job) || job.sessionId !== event.sessionId || job.runId !== event.runId
         || job.callId !== event.callId || request?.type !== 'tool.requested' || !['process', 'bash', 'powershell', 'container'].includes(request.payload.toolName)
-        || previous && (previous.callId !== job.callId || previous.revision >= job.revision || previous.status !== 'active')) {
+        || job.attemptId !== undefined && job.attemptId !== request.payload.attemptId
+        || previous && (previous.callId !== job.callId || previous.runId !== job.runId || previous.attemptId !== job.attemptId
+          || previous.revision >= job.revision || previous.status !== 'active')) {
         throw new Error('managed_process_event_invalid');
       }
       break;

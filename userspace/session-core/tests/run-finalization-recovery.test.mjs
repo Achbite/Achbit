@@ -24,6 +24,34 @@ async function finishingRun(journal, sessionId, runId, beforeFinish) {
 
 const noProvider = { async *stream() { assert.fail('Finishing must not call the Provider'); } };
 
+test('recover a historical failure-only run through its original release owner, without restoring execution', async t => {
+  const journal=new InMemoryCommandJournal(), sessionId='session:fault-only', runId='run:fault-only';
+  await createSession(journal,sessionId);
+  const runtime=await appendStartedRun(journal,sessionId,runId);
+  const before=await readEvents(journal,sessionId), error={code:'kernel_unresponsive', message:'No control reply'};
+  await journal.append({type:'run.failure.recorded',sessionId,runId,payload:{revision:before.at(-1).sequence,phase:'control',error,
+    providerAttemptIds:[],toolRecordIds:[],pendingCallIds:[],queuedMessageIds:[],planRef:null}});
+  let releases=0;
+  const actor=actorWith(journal,sessionId,noProvider,emptyKernel(),{
+    async prepare(){assert.fail('A recorded failure is not permission to restore an executor');},
+    async release(req){
+      assert.deepEqual(req,{sessionId,runId,kernelCatalogSnapshotRef:runtime.kernelCatalogSnapshotRef});
+      if(++releases===1)throw Error('release transport unavailable');
+      return {kernelCatalogSnapshotRef:req.kernelCatalogSnapshotRef,alreadyReleased:false};
+    },
+  },'fault-only');
+  t.after(()=>actor.dispose());
+  await actor.recover();
+  assert.equal((await actor.snapshot()).run.status,'releaseFailed');
+  assert.ok(!(await readEvents(journal,sessionId)).some(e=>e.type==='run.settled'));
+  await actor.submit({schemaVersion:'achbit.command.v3',type:'run.cancel',sessionId,runId,commandId:'command:retry-cleanup'});
+  const events=await readEvents(journal,sessionId);
+  assert.deepEqual(events.filter(e=>['run.failure.recorded','run.finishing','run.runtime.release_failed','run.runtime.released','run.settled'].includes(e.type)).map(e=>e.type),
+    ['run.failure.recorded','run.finishing','run.runtime.release_failed','run.runtime.released','run.settled']);
+  assert.deepEqual(events.at(-1).payload,{outcome:'failed',error});
+  assert.equal(releases,2);
+});
+
 async function recordReleaseFailure(journal, sessionId, runId, runtime) {
   const error = { code: 'previous_release_failed', message: 'Previous Host lost its binding' };
   await journal.append({ type: 'run.runtime.release_failed', sessionId, runId, payload: {

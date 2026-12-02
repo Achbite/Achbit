@@ -1905,6 +1905,11 @@
             "providerRuntimeRef": {"$ref": "#/$defs/Id"},
             "outcome": {"const": "completed"},
             "orderedCallIds": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/Id"}},
+            "processResults": {"type": "array", "uniqueItems": true, "items": {"type": "object", "additionalProperties": false,
+              "required": ["sessionId", "runId", "callId", "jobId", "revision"], "properties": {
+                "sessionId": {"$ref": "#/$defs/Id"}, "runId": {"$ref": "#/$defs/Id"}, "callId": {"$ref": "#/$defs/Id"},
+                "attemptId": {"$ref": "#/$defs/Id"}, "jobId": {"$ref": "#/$defs/Id"}, "revision": {"type": "integer", "minimum": 1}
+              }}},
             "providerReplay": {"$ref": "#/$defs/ProviderNativeReplay"},
             "reasoningContent": {"type": "string", "minLength": 1},
             "reasoningSignature": {"type": "string", "minLength": 1},
@@ -4587,6 +4592,7 @@
         "sessionId": {"$ref": "#/$defs/Id"},
         "runId": {"$ref": "#/$defs/Id"},
         "callId": {"$ref": "#/$defs/Id"},
+        "attemptId": {"$ref": "#/$defs/Id"},
         "revision": {"type": "integer", "minimum": 1},
         "toolName": {"$ref": "#/$defs/Id"},
         "command": {"$ref": "#/$defs/Id"},
@@ -4811,6 +4817,21 @@
         "processReaped": {"type": "boolean"}, "outputArchived": {"type": "boolean"}, "tempCleanup": {"enum": ["removed", "failed"]}
       }
     },
+    "HostShellReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["executionScope", "commandOutcome", "tempCleanup"],
+      "properties": {
+        "executionScope": {"const": "host"}, "commandOutcome": {"enum": ["exited", "timedOut", "cancelled", "unknown"]},
+        "exitCode": {"type": ["integer", "null"]}, "durationMs": {"type": "integer", "minimum": 0},
+        "tempCleanup": {"enum": ["failed", "removed"]}, "processReaped": {"const": true}, "outputArchived": {"const": true},
+        "cleanupOsError": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+        "commandError": {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"enum": ["bash_exit_nonzero", "powershell_exit_nonzero", "bash_timed_out", "powershell_timed_out", "tool_execution_cancelled"]}}},
+        "secondaryError": {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "shell_cleanup_failed"}}},
+        "stdout": {"type": "string", "maxLength": 2000}, "stderr": {"type": "string", "maxLength": 2000}, "truncated": {"const": true}
+      },
+      "if": {"properties": {"commandOutcome": {"const": "exited"}}},
+      "then": {"required": ["exitCode"], "properties": {"exitCode": {"type": "integer"}}}, "else": {"properties": {"exitCode": {"type": "null"}}}
+    },
     "ShellActivityProjection": {
       "type": "object",
       "additionalProperties": false,
@@ -4821,6 +4842,7 @@
         "executionScope": {"enum": ["workspace", "host"]},
         "terminal": {"type": "boolean"},
         "result": {"$ref": "#/$defs/ShellActivityResultProjection"},
+        "host": {"$ref": "#/$defs/HostShellReceipt"},
         "sandbox": {"$ref": "#/$defs/SandboxDiagnostic"}
       }
     },
@@ -4831,6 +4853,8 @@
       "properties": {
         "jobId": {"$ref": "#/$defs/Id"},
         "blocking": {"type": "boolean"},
+        "delivery": {"enum": ["running", "pending", "sent"]},
+        "host": {"$ref": "#/$defs/HostShellReceipt"},
         "sandbox": {"$ref": "#/$defs/SandboxDiagnostic"},
         "command": {"type": "string"},
         "output": {"$ref": "#/$defs/ToolOutputProjection"},

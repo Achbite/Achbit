@@ -87,7 +87,11 @@ export async function startSessionServiceBridge(extensionFactory?: (send: (value
   const apiBase = requiredEnvironment('ACHBIT_LOCAL_AGENT_API_BASE');
   const serviceToken = requiredEnvironment('ACHBIT_LOCAL_AGENT_TOKEN');
   const journal = new HttpCommandJournal({ apiBase, serviceToken });
-  const kernel = new HttpKernelPort({ apiBase, serviceToken });
+  // A host operator may bound control stalls without imposing a deadline on
+  // tool execution, Provider streaming, or journal writes.
+  const deadline = process.env.ACHBIT_KERNEL_CONTROL_TIMEOUT_MS;
+  const controlTimeoutMs = deadline === undefined ? undefined : Number(deadline);
+  const kernel = new HttpKernelPort({ apiBase, serviceToken, controlTimeoutMs });
   const provider = new HttpProviderPort({ apiBase, serviceToken });
   const factory = await loadSessionServiceFactory();
   const candidate: unknown = await factory({
@@ -100,7 +104,7 @@ export async function startSessionServiceBridge(extensionFactory?: (send: (value
         composition: {
           provider, kernel,
           runPreparation: new HttpRunPreparationPort({
-            apiBase, serviceToken, stableCoreInstructions: corePromptInstructions(false), promptContributions, codingTools,
+            apiBase, serviceToken, controlTimeoutMs, stableCoreInstructions: corePromptInstructions(false), promptContributions, codingTools,
             environmentInstructions,
           }),
           async dispose() {},

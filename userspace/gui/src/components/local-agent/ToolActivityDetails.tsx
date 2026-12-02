@@ -119,6 +119,7 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
               pending={pendingApproval?.callId === activity.callId} reviewing={reviewingApproval} onExpand={onExpand} />
               : <ToolActivityEntry
               activity={activity}
+              waitingForApproval={Boolean(pendingApproval && pendingApproval.runId === activity.runId)}
               artifacts={artifacts}
               key={activity.activityId}
               language={language}
@@ -202,6 +203,7 @@ const ProviderHostedEntry: React.FC<ProviderHostedEntryProps> = ({ entryKey, hos
 
 interface ToolActivityEntryProps {
   activity: ActivityProjection;
+  waitingForApproval: boolean;
   artifacts: readonly ArtifactProjection[];
   language: UiLanguage;
   onExpand(node?: HTMLElement): void;
@@ -209,7 +211,7 @@ interface ToolActivityEntryProps {
 }
 
 const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
-  activity,
+  activity, waitingForApproval,
   artifacts,
   language,
   onExpand,
@@ -278,6 +280,9 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
             : activity.status === 'cancelled' && (shell || process) ? t(language, 'agent.tool.shell.stopped')
               : batchRejectionStatus(activity, language) ?? toolActivityStatus(activity.status, language)}</span>
         )}
+        {process?.delivery && <span data-process-delivery={process.delivery}>{t(language, `agent.tool.delivery.${process.delivery}`)}
+          {process.delivery === 'pending' && waitingForApproval && <> · {t(language, 'agent.tool.delivery.approval')}</>}
+        </span>}
         {activity.status === 'active' && activity.startedAt && (
           <ToolElapsed startedAt={activity.startedAt} language={language} />
         )}

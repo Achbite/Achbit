@@ -7,6 +7,7 @@ import { isAgentLifetimeEvent, reduceAgentLifetime, type AgentLifetime } from '.
 import { readHostShellReceipt, sandboxDiagnosticFromOutput, isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
 import { advanceDeliverables, compareDeliverables } from './deliverables.js';
 import { advanceTodoList } from './todoState.js';
+import { deliveryKey } from './processDelivery.js';
 import { providerTextStreamId } from './streamIdentity.js';
 import { activeConversationEvents } from './conversationHistory.js';
 import { reduceWorkspaceBindings, resolvedFileAuthorization, authorizationsAfterSettlement } from './resourceProjection.js';
@@ -96,6 +97,8 @@ export interface SessionState {
   run: SessionProjection['run'];
   activities: Record<string, ActivityProjection>;
   processes: Record<string, ManagedProcessSnapshot>;
+  /** A query can carry a terminal revision before the independent feed publishes it. */
+  processDeliveries: Record<string, string>;
   /** Presentation of the journal's current wait, not a second scheduling barrier. */
   processWait?: { runId: string; jobIds: string[] };
   artifacts: Record<string, ArtifactProjection>;
@@ -175,6 +178,7 @@ export function emptySessionState(sessionId: string): SessionState {
     run: null,
     activities: {},
     processes: {},
+    processDeliveries: {},
     artifacts: {},
     deliverables: {},
     terminalError: null,
@@ -182,7 +186,7 @@ export function emptySessionState(sessionId: string): SessionState {
 }
 
 type WritableRecordKey = 'activities' | 'providerAttempts' | 'providerCallFacts' | 'providerTurns'
-  | 'providerUsageRequestIds' | 'processes' | 'artifacts' | 'tokenUsageHistory'
+  | 'providerUsageRequestIds' | 'processes' | 'processDeliveries' | 'artifacts' | 'tokenUsageHistory'
   | 'runTimings' | 'runRuntimeSnapshots' | 'runRuntimeReleases';
 // Ownership lasts for one synchronous reducer call. It is neither a history cache
 // nor a property of the returned state. Public reductions copy each touched map
@@ -1041,6 +1045,18 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       }
       const currentTurnCallIds = currentTurnCallFacts.map(([callId]) => callId);
       const settlement = event.payload;
+      if (settlement.outcome === 'completed' && settlement.purpose === 'agent') {
+        for (const ref of settlement.processResults ?? []) {
+          if (ref.sessionId !== event.sessionId || ref.runId !== event.runId) continue;
+          const key = deliveryKey(ref);
+          writableRecord(next, 'processDeliveries')[ref.jobId] = key;
+          const job = next.processes[ref.jobId];
+          if (!job || job.status === 'active' || deliveryKey(job) !== key) continue;
+          const id = toolActivityId(job.callId), activity = next.activities[id], process = activity?.tool?.process;
+          if (process?.jobId === ref.jobId && activity?.tool) writableRecord(next, 'activities')[id] = { ...activity,
+            tool: { ...activity.tool, process: { ...process, delivery: 'sent' } } };
+        }
+      }
       const native = settlement.outcome === 'completed' && settlement.providerReplay !== undefined
         ? decodeProviderNativeReplay(settlement.providerReplay) : undefined;
       if (settlement.outcome === 'completed') {
@@ -2444,7 +2460,8 @@ function projectProcess(state: SessionState, job: ManagedProcessSnapshot): void 
   const activity: ActivityProjection = { ...previous, status: job.status, startedAt: job.startedAt,
     tool: { recordId: previous.tool?.recordId, operation: job.toolName,
       resources: job.targets.map(label => ({kind: 'logicalTarget', label})),
-      process: { jobId: job.jobId, command: job.command, output: structuredClone(job.output) },
+      process: { jobId: job.jobId, command: job.command, output: structuredClone(job.output),
+        delivery: job.status === 'active' ? 'running' : state.processDeliveries[job.jobId] === deliveryKey(job) ? 'sent' : 'pending' },
       shellIntents: shellCommandIntents(job.command, job.toolName),
       ...(job.error ? { error: structuredClone(job.error) } : {}) } };
   delete activity.liveOutput;

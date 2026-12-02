@@ -24,6 +24,12 @@ Waiting again without a deadline continues on events after the one review. An ex
 
 ## Diagnose and recover
 
+The command outcome, scratch cleanup, and delivery to the main model are separate facts. A Host command can exit zero and still have failed cleanup; a saved file does not prove the outer command exited. A terminal job stays **pending delivery** until a completed main Provider turn acknowledges a request containing that exact job revision. Building context, polling status, a failed transport, and an approval-review turn are not acknowledgements. A human approval can delay the next eligible request without changing command duration.
+
+Short Kernel control requests have a 15-second deadline (Host environment: `ACHBIT_KERNEL_CONTROL_TIMEOUT_MS`, 1–120000 ms). A long-poll read additionally allows its declared wait. After a timeout, Session probes Host identity once for up to 1.5 seconds; failure of both requests means unresponsive, not necessarily crashed. These deadlines do not cut off executing commands or Provider streams.
+
+If the control channel stops responding, the run can fail while resource release remains unconfirmed. **Retry cleanup** addresses the original run and does not replay its command. Only a matching release receipt permits settlement. If neither the old Host nor persisted evidence can confirm cleanup, the UI must not claim that the resource was released.
+
 Use concrete evidence. Network failure, proxy configuration, missing credentials, a locked resource, a command waiting for stdin, or a lost executor can require different treatment. The runtime does not infer CPU health or network progress from output silence. Read bounded fullOutput logs instead of rerunning a command for more output.
 
 Within existing task authorization, cancel the job, repair the environment or restart the shell command as needed. `{"action":"cancel","jobId":"<returned jobId>"}` targets that execution. Recheck partial effects before repeating a mutation. Ask only for genuinely missing information or a material choice; routine recovery needs no additional confirmation.

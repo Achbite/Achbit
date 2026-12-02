@@ -69,6 +69,8 @@ interface HttpPortOptions {
   apiBase: string;
   serviceToken: string;
   fetchImpl?: typeof fetch;
+  /** Overrides the deadline for short control RPCs, never for the executing tool stream. */
+  controlTimeoutMs?: number;
 }
 
 /** A decoded error envelope, distinct from losing or failing to decode the reply. */
@@ -79,12 +81,15 @@ class LocalAgentHttpPort {
   readonly serviceToken: string;
   readonly fetchImpl: typeof fetch;
   readonly #streamFetch?: typeof fetch;
+  readonly #controlTimeoutMs: number;
 
   constructor(options: HttpPortOptions) {
     this.apiBase = options.apiBase.replace(/\/+$/u, '');
     this.serviceToken = options.serviceToken;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.#streamFetch = options.fetchImpl;
+    this.#controlTimeoutMs = options.controlTimeoutMs ?? 15_000;
+    if (!Number.isSafeInteger(this.#controlTimeoutMs) || this.#controlTimeoutMs < 1 || this.#controlTimeoutMs > 120_000) throw new Error('invalid_kernel_control_timeout');
   }
 
   protected postStream(path: string, value: unknown, signal: AbortSignal): Promise<Response> {
@@ -114,6 +119,25 @@ class LocalAgentHttpPort {
 
   async json<T>(path: string, init: RequestInit = {}): Promise<T> {
     return this.decodeJson(await this.request(path, init), path, init.method);
+  }
+
+  protected async control<T>(path: string, init: RequestInit = {}, waitMs = 0): Promise<T> {
+    const timeout = AbortSignal.timeout(this.#controlTimeoutMs + Math.max(0, Math.min(30_000, waitMs)));
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    try { return await this.json<T>(path, { ...init, signal }); }
+    catch (error) {
+      if (!timeout.aborted || init.signal?.aborted) throw error;
+      // A quick independent Host identity probe distinguishes a stalled control RPC
+      // from no response on either route. Do not issue a second mutating request.
+      let reachable = false;
+      try {
+        const response = await this.request('/api/host/identity', { signal: AbortSignal.timeout(Math.min(1500, this.#controlTimeoutMs)) });
+        reachable = true; await response.body?.cancel();
+      } catch { /* Both deadlines are bounded; lack of a reply is not proof of a crash. */ }
+      const code = reachable ? 'kernel_control_timeout' : 'kernel_unresponsive';
+      throw new LoopFailure(code, `${init.method ?? 'GET'} ${path}: ${reachable ? 'control deadline expired; Host answered the identity probe' : 'control and Host identity probe did not respond'}.`,
+        { source:'kernelTransport', phase:'control', category:'timeout', retryable:true, isTimeout:true, causes:[] });
+    }
   }
 
   protected async decodeJson<T>(response: Response, path: string, method = 'GET'): Promise<T> {
@@ -372,7 +396,7 @@ export class HttpAgentHostPort extends LocalAgentHttpPort implements AgentHostPo
 
 export class HttpKernelPort extends LocalAgentHttpPort implements KernelPort {
   async prepareFileCalls(request: FileCallPreparationRequest): Promise<FileCallPreparationReply> {
-    const value = await this.json<FileCallPreparationReply>('/api/local-agent/kernel/prepare', {
+    const value = await this.control<FileCallPreparationReply>('/api/local-agent/kernel/prepare', {
       method: 'POST', body: JSON.stringify(request),
     });
     if (!Array.isArray(value.calls) || value.calls.length !== request.requests.length
@@ -396,9 +420,9 @@ export class HttpKernelPort extends LocalAgentHttpPort implements KernelPort {
     return result;
   }
   async readProcesses(request: ProcessReadRequest, signal?: AbortSignal): Promise<ManagedProcessSnapshot[]> {
-    const value: unknown = await this.json('/api/local-agent/kernel/processes', {
+    const value: unknown = await this.control('/api/local-agent/kernel/processes', {
       method: 'POST', body: JSON.stringify(request), signal,
-    });
+    }, request.waitMs);
     if (!isRecord(value) || !Array.isArray(value.jobs) || !value.jobs.every(isManagedProcessSnapshot)
       || value.jobs.some(job => job.sessionId !== request.sessionId || job.runId !== request.runId)) {
       throw new Error('managed_process_snapshot_invalid');
@@ -456,14 +480,14 @@ export class HttpKernelPort extends LocalAgentHttpPort implements KernelPort {
   }
 
   async cancel(callId: string, attemptId: string): Promise<ToolCancelReply> {
-    return await this.json('/api/local-agent/kernel/cancel', {
+    return await this.control('/api/local-agent/kernel/cancel', {
       method: 'POST',
       body: JSON.stringify({ callId, attemptId }),
     });
   }
 
   async readRecord(callId: string): Promise<ToolExecutionRecord | null> {
-    return await this.json(
+    return await this.control(
       `/api/local-agent/kernel/records/${encodeURIComponent(callId)}`,
     );
   }
@@ -601,7 +625,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
     const { previousProviderToolAliases, existingPresentation, ...kernelRequest } = request;
     const shared = !existingPresentation || existingPresentation.coreToolInterface === 'shared';
     const coding = existingPresentation ? existingPresentation.codingTools === true : this.#codingTools;
-    const value = await this.json('/api/local-agent/runtime/prepare-run', {
+    const value = await this.control('/api/local-agent/runtime/prepare-run', {
       method: 'POST',
       body: JSON.stringify(kernelRequest),
     });
@@ -739,7 +763,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
   }
 
   async release(request: ReleaseRunRuntimeRequest): Promise<ReleaseRunRuntimeResult> {
-    const released = decodeRunRuntimeReleased(await this.json('/api/local-agent/runtime/release-run', {
+    const released = decodeRunRuntimeReleased(await this.control('/api/local-agent/runtime/release-run', {
       method: 'POST',
       body: JSON.stringify(request),
     }), request);

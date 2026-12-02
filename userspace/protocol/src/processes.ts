@@ -13,7 +13,7 @@ export function isProcessOutput(v: unknown): v is ToolOutputProjection {
 }
 export function isManagedProcessSnapshot(v: unknown): v is ManagedProcessSnapshot {
   return object(v) && ['jobId', 'sessionId', 'runId', 'callId', 'command'].every(k => text(v[k]))
-    && natural(v.revision) && v.revision > 0 && text(v.toolName)
+    && (v.attemptId === undefined || text(v.attemptId)) && natural(v.revision) && v.revision > 0 && text(v.toolName)
     && ['active', 'completed', 'failed', 'cancelled'].includes(String(v.status))
     && Array.isArray(v.targets) && v.targets.every(text) && timestamp(v.startedAt)
     && (v.lastOutputAt === undefined || timestamp(v.lastOutputAt))
@@ -26,6 +26,7 @@ export function isProcessActivity(v: unknown): v is ProcessActivityProjection {
   if (!object(v) || !text(v.jobId) || !text(v.command) || !isProcessOutput(v.output)
     || (v.sandbox !== undefined && !isSandboxDiagnostic(v.sandbox))
     || (v.host !== undefined && (v.sandbox !== undefined || !isHostShellReceipt(v.host)))
+    || (v.delivery !== undefined && !['running', 'pending', 'sent'].includes(String(v.delivery)))
     || (v.blocking !== undefined && typeof v.blocking !== 'boolean')) return false;
   return v.result === undefined || object(v.result)
     && (v.result.exitCode === null || Number.isSafeInteger(v.result.exitCode))

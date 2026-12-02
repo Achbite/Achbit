@@ -737,6 +737,8 @@ export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay
   return { apiSurface: 'anthropicMessages', content: structuredClone(value.content) as JsonObject[] };
 }
 
+export type ProcessDeliveryRef = Pick<ManagedProcessSnapshot, 'sessionId' | 'runId' | 'callId' | 'attemptId' | 'jobId' | 'revision'>;
+
 export type ProviderTurnSettlement = {
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
@@ -746,6 +748,8 @@ export type ProviderTurnSettlement = {
   | {
       outcome: 'completed';
       orderedCallIds: string[];
+      /** Only terminal carriers selected in this acknowledged main request. */
+      processResults?: ProcessDeliveryRef[];
       providerReplay?: ProviderNativeReplay;
       reasoningContent?: string;
       reasoningSignature?: string;
@@ -2555,6 +2559,8 @@ export type ToolExecutionProgress =
 
 /** Current-run execution facts published by Kernel, independent of the start receipt. */
 export interface ManagedProcessSnapshot {
+  /** Present on native job receipts; older journals need not have this field. */
+  attemptId?: string;
   jobId: string;
   sessionId: string;
   runId: string;
@@ -2574,6 +2580,8 @@ export interface ManagedProcessSnapshot {
 }
 
 export interface ProcessActivityProjection {
+  /** A completed main Provider request is positive receipt evidence, not model interpretation. */
+  delivery?: 'running' | 'pending' | 'sent';
   host?: import('./hostShellReceipt.js').HostShellReceipt;
   sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   jobId: string;

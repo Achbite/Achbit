@@ -28,6 +28,7 @@ export type { LoopSnapshot } from './loopTypes.js';
 export type { LoopCommand } from './loopTypes.js';
 export type { LoopResult } from './loopTypes.js';
 export type { AgentLoopDeps } from './loopTypes.js';
+import { deliveredByRequest } from './processDelivery.js';
 export { terminalToolEvents } from './loopTools.js';
 export { pendingToolRequests } from './loopTools.js';
 export { uncompletedProviderComposition } from './loopFacts.js';
@@ -236,6 +237,9 @@ export async function runAgentLoop(
               error: error.failure, toolCallInputs: error.calls } });
           continue;
         }
+        // A composed request or a failed transport is not acknowledgement. Only after the
+        // matching main response completes, attribute the carriers selected for that request.
+        turn.completion.processResults = deliveredByRequest(snapshot.events, runId, preparedProviderRequest.receipt.messages);
         const result = await settleProviderTurn(snapshot, turn, preparedProviderRequest.receipt, runtime,
           capabilities, lease, agentEvidenceRevision, runId, requestDirectoryIds, deps, signal);
         if (result) return result;
