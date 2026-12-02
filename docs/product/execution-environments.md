@@ -39,6 +39,8 @@ Use the recorded shell dialect. PowerShell 5.1 has no `&&` / `||`; after a nativ
 
 The recorded `workspaceSandbox` status checks basic startup of the selected Windows shell inside LPAC. Changing the selected shell or refreshing the environment repeats the check. **Check Windows support** also checks the platform's LPAC launch support. Neither check establishes that every child tool or service is compatible. For `*_workspace_sandbox_unavailable`, inspect `workspaceSandbox.reason` and the command's actual error.
 
+`windows_git_cwd_reported` preserves the process's failure to resolve its working directory on the two native read probes. `windows_msys_init_reported` preserves the distinct MSYS startup report. Neither proves a denied metadata write. The startup probe requires a marker emitted by the selected interpreter, not merely a zero launcher exit.
+
 Some native tools require Windows object namespaces that LPAC does not expose. Stock Git Bash/MSYS can fail before executing a script with `NtCreateDirectoryObject` access denied. Native Git can fail resolving its current directory even when that directory is readable. Granting more project files does not resolve these namespace failures. Use an explicitly configured WSL project for Linux Bash/toolchains when needed; the application does not change targets or retry on the Host automatically. An installed Docker command likewise does not prove daemon access.
 
 ## Explicit WSL projects

@@ -1021,6 +1021,8 @@
     "agent.tool.shell.processReaped": "Process reaped",
     "agent.tool.shell.outputArchived": "Output archived",
     "agent.tool.shell.scratch.removed": "Temporary directory removed",
+    "agent.tool.shell.windows_git_cwd_reported": "Git reported that it could not read the current directory. This is not evidence of missing .git write access.",
+    "agent.tool.shell.windows_msys_init_reported": "Git Bash reported an MSYS initialization failure. Additional file permissions do not resolve this error.",
     "agent.tool.delivery.running": "Running",
     "agent.tool.delivery.pending": "Finished; awaiting delivery to the main model",
     "agent.tool.delivery.sent": "Delivered in a main model request",

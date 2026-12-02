@@ -4,6 +4,9 @@ use achbit_kernel_abi::{KernelError, KernelResult};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+#[cfg(any(windows, test))]
+pub(crate) mod windows_program;
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Phase {
@@ -182,8 +185,20 @@ impl<'a> Trace<'a> {
                 .push_str(&format!("; scratch cleanup failed: {error}"));
             result.outcome = KernelToolExecutionOutcome::Failed;
         }
-        result.output["details"]["sandbox"] =
-            self.value(result.error.as_ref().map(|e| e.code.as_str()));
+        let reason = result.error.as_ref().map(|e| e.code.as_str());
+        // The primary tool error (including nonzero exit) remains untouched. Refine
+        // only the diagnostic reason, not the observed wait phase or native OS error.
+        #[cfg(any(windows, test))]
+        let reason = if self.actual_backend == Some("windows-lpac")
+            && matches!(self.phase, Phase::Run)
+            && self.operation == "wait"
+            && self.process_reaped == Some(true)
+        {
+            windows_program::report(&result).or(reason)
+        } else {
+            reason
+        };
+        result.output["details"]["sandbox"] = self.value(reason);
         Ok(result)
     }
 }

@@ -1,3 +1,4 @@
+import { windowsProgramReport } from '@achbit/protocol';
 import { deferredShell } from '../../services/desktopHistory';
 import { useHistoryDetail } from './useHistoryDetail';
 import { ShellLiveOutput, useShellStop } from './ShellCommandProgress';
@@ -228,6 +229,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const process = tool?.process;
   const sandbox = shell?.sandbox ?? process?.sandbox;
   const host = shell?.host ?? process?.host;
+  const programReport = windowsProgramReport(sandbox);
   const deferred = deferredShell(activity);
   const detail = useHistoryDetail(expanded ? deferred?.output : undefined);
   const result = shell?.result ?? deferred?.summary;
@@ -331,6 +333,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               {sandbox.processReaped === true && <> · {t(language, 'agent.tool.shell.processReaped')}</>}
               {sandbox.outputArchived === true && <> · {t(language, 'agent.tool.shell.outputArchived')}</>}
               {sandbox.tempCleanup && <> · {t(language, `agent.tool.shell.scratch.${sandbox.tempCleanup}`)}</>}
+              {programReport && <> · {t(language, `agent.tool.shell.${programReport}`)}</>}
               {sandbox.nativeError && <> · <code>{sandbox.nativeError.domain}: {sandbox.nativeError.code}</code></>}
             </dd></div>}
             {process && <div><dt>{t(language, 'agent.tool.shell.command')}</dt><dd><code>{process.command}</code></dd></div>}

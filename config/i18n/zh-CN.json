@@ -1021,6 +1021,8 @@
     "agent.tool.shell.processReaped": "进程已回收",
     "agent.tool.shell.outputArchived": "输出已归档",
     "agent.tool.shell.scratch.removed": "临时目录已清除",
+    "agent.tool.shell.windows_git_cwd_reported": "Git 报告无法读取当前工作目录；不等于缺少 .git 写权限。",
+    "agent.tool.shell.windows_msys_init_reported": "Git Bash 报告 MSYS 初始化失败；增加文件权限不是这项错误的解决方法。",
     "agent.tool.delivery.running": "运行中",
     "agent.tool.delivery.pending": "已结束，待送主模型",
     "agent.tool.delivery.sent": "已送入主模型请求",

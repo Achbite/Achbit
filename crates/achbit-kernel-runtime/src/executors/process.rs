@@ -230,7 +230,7 @@ pub(crate) fn probe_workspace_shell(
         let input = KernelToolRegistry::new()
             .canonicalize(
                 &shell.tool,
-                serde_json::json!({"command":"exit 0","timeout":5}),
+                serde_json::json!({"command":crate::workspace_sandbox::diagnostics::windows_program::probe_command(&shell.tool),"timeout":5}),
             )
             .map_err(|error| KernelError::Other(error.to_string()))?;
         let result = invoke_shell_in_temp(
@@ -248,21 +248,8 @@ pub(crate) fn probe_workspace_shell(
             LaunchPurpose::Command,
             &mut Trace::native(false),
         )?;
-        if result.output["success"] != true {
-            return Err(KernelError::Other(format!(
-                "Selected {} failed in Windows LPAC (exit {}): {}; {}{}",
-                shell.executable.display(),
-                result.output["exitCode"],
-                result
-                    .error
-                    .as_ref()
-                    .map(|error| error.message.as_str())
-                    .unwrap_or_default(),
-                result.output["stdout"].as_str().unwrap_or_default(),
-                result.output["stderr"].as_str().unwrap_or_default(),
-            )));
-        }
-        Ok(())
+        crate::workspace_sandbox::diagnostics::windows_program::verify_probe(&result)
+            .map_err(KernelError::Other)
     })();
     combine_shell_results(result, temporary.cleanup())
         .map(|((), ())| ())
