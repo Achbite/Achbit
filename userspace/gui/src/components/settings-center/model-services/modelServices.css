@@ -92,6 +92,19 @@
 .model-chart-breakdown > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .model-chart-breakdown dd { min-width: 0; margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
 .model-coverage { margin-top: 20px; text-align: right; }
+.model-period-nav { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 8px; font-size: var(--ac-font-caption); font-variant-numeric: tabular-nums; }
+.model-bars--trend { gap: 0; }
+.model-bars--trend .model-bar small { left: 50%; right: auto; transform: translateX(-50%); }
+.model-trend-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 1; }
+.model-trend-table { margin-top: 16px; overflow-x: auto; }
+.model-trend-table table { border-collapse: collapse; width: 100%; font-size: var(--ac-font-caption); font-variant-numeric: tabular-nums; }
+.model-trend-table th, .model-trend-table td { padding: 6px; text-align: end; }
+.model-trend-table thead th { font-weight: var(--ac-weight-medium); color: var(--ac-muted); }
+.model-trend-table tr > :first-child { text-align: start; overflow-wrap: anywhere; }
+.model-trend-table tbody th { font-weight: inherit; }
+.model-trend-table button { white-space: normal; text-align: start; justify-content: flex-start; }
+.model-trend-table button > svg { flex-shrink: 0; }
+.model-trend-table button[aria-pressed="false"] { color: var(--ac-muted); text-decoration: line-through; }
 @container (max-width: 720px) { .model-connection-row { flex-wrap: wrap; } .model-connection-open { flex: 1 1 min(180px, 100%); } .model-reorder { flex-wrap: wrap; opacity: 1; } .model-usage-totals { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); } }
 
 .model-connection-form { padding: 20px; border: 0; border-radius: var(--ac-radius-inner,12px); background: transparent; }

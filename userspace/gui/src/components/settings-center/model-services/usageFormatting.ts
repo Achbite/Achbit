@@ -1,8 +1,8 @@
 import type { UsageQuery, UsageTotals } from '@achbit/protocol';
 
-export function periodQuery(days: number, connectionId?: string, now = new Date()): UsageQuery {
-  const from = new Date(now); from.setHours(0, 0, 0, 0); from.setDate(from.getDate() - days + 1);
-  const to = new Date(now); to.setHours(24, 0, 0, 0);
+export function periodQuery(days: number, connectionId?: string, now = new Date(), periodsBack = 0): UsageQuery {
+  const to = new Date(now); to.setHours(0, 0, 0, 0); to.setDate(to.getDate() + 1 - days * periodsBack);
+  const from = new Date(to); from.setDate(from.getDate() - days);
   return { from: +from, to: +to, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     granularity: days === 1 ? 'hour' : 'day', ...(connectionId ? { connectionId } : {}) };
 }
