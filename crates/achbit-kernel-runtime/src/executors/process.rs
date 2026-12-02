@@ -1,5 +1,6 @@
 use super::*;
 mod exit_wait;
+mod host_receipt;
 use crate::workspace_sandbox::diagnostics::{Phase, Trace};
 #[cfg(target_os = "macos")]
 mod macos_probe;
@@ -303,6 +304,10 @@ fn invoke_shell(
     execution_path: Option<&str>,
     temporary_root: Option<&Path>,
 ) -> KernelResult<KernelToolExecutionResult> {
+    let host = matches!(&invocation.input,
+        KernelCanonicalInvocation::ProcessShell { execution_scope, .. } | KernelCanonicalInvocation::ProcessPowerShell { execution_scope, .. }
+        if execution_scope.as_str() == "host");
+    let invocation_id = invocation.id.clone();
     let native_workspace = cfg!(any(windows, target_os = "macos"))
         && matches!(&invocation.input,
         KernelCanonicalInvocation::ProcessShell { execution_scope, .. } | KernelCanonicalInvocation::ProcessPowerShell { execution_scope, .. }
@@ -327,6 +332,14 @@ fn invoke_shell(
         LaunchPurpose::Command,
         &mut trace,
     );
+    if host {
+        return Ok(host_receipt::finish(
+            invocation_id,
+            result,
+            temporary.remove(),
+            &trace,
+        ));
+    }
     let cleanup = temporary.cleanup();
     if native_workspace {
         trace.finish(result, cleanup)
@@ -487,13 +500,14 @@ fn invoke_shell_in_temp(
                 trace,
             )?
         } else {
-            execute_cli_command(
+            execute_traced_cli_command(
                 invocation.id,
                 process,
                 timeout_seconds,
                 tool_name,
                 &context,
                 None,
+                trace,
             )?
         };
         #[cfg(not(windows))]
@@ -721,6 +735,14 @@ fn invoke_terminal_shell(
                 &context.cancellation,
             )
         });
+        if let Ok((status, timed_out, cancelled)) = &wait_result {
+            trace.observe_exit(
+                i32::try_from(status.exit_code()).ok(),
+                *timed_out,
+                *cancelled,
+                started.elapsed(),
+            );
+        }
         let process_cleanup = child.terminate_and_wait().map(|_| ());
         #[cfg(windows)]
         let process_cleanup =
@@ -1211,18 +1233,21 @@ impl AgentShellTempDir {
         &self.path
     }
 
-    fn cleanup(&mut self) -> KernelResult<()> {
-        if !self.active {
-            return Ok(());
+    fn remove(&mut self) -> std::io::Result<()> {
+        if self.active {
+            fs::remove_dir_all(&self.path)?;
+            self.active = false;
         }
-        fs::remove_dir_all(&self.path).map_err(|error| {
+        Ok(())
+    }
+
+    fn cleanup(&mut self) -> KernelResult<()> {
+        self.remove().map_err(|error| {
             KernelError::Other(format!(
                 "remove bash temporary directory {}: {error}",
                 self.path.display()
             ))
-        })?;
-        self.active = false;
-        Ok(())
+        })
     }
 }
 
@@ -2807,6 +2832,9 @@ fn execute_traced_cli_command(
         timeout_seconds.map(Duration::from_secs),
         &context.cancellation,
     );
+    if let Ok((status, timed_out, cancelled)) = &wait_result {
+        trace.observe_exit(status.code(), *timed_out, *cancelled, started.elapsed());
+    }
     let process_cleanup = stop_process(&mut child);
     stop_capture.store(true, AtomicOrdering::Release);
     stdout_reader.thread().unpark();

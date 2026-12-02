@@ -287,8 +287,11 @@ impl Jobs {
                         let cleanup_failed = matches!(
                             entry.snapshot["toolName"].as_str(),
                             Some("bash" | "powershell")
-                        ) && sandbox["v"] == 1
-                            && sandbox["tempCleanup"] == "failed";
+                        ) && (sandbox["v"] == 1
+                            && sandbox["tempCleanup"] == "failed"
+                            || result.output["executionScope"] == "host"
+                                && result.output["details"]["host"]["v"] == 1
+                                && result.output["details"]["host"]["tempCleanup"] == "failed");
                         entry.snapshot["status"] = json!(if result
                             .error
                             .as_ref()
@@ -863,6 +866,34 @@ mod tests {
         assert_eq!(terminal["result"]["stdout"], "preserved");
         jobs.release_run("session:test", "run:test").unwrap();
     }
+    #[test]
+    fn failed_host_scratch_cleanup_is_not_a_clean_cancellation() {
+        let jobs = Jobs::default();
+        let mut failure = result(Some(KernelToolExecutionFailure {
+            code: "tool_execution_cancelled".into(),
+            message: "primary".into(),
+        }));
+        failure.output = json!({"executionScope":"host", "exitCode":null, "stdout":"saved", "details":{"host":{
+            "v":1, "commandOutcome":"cancelled", "tempCleanup":"failed", "secondaryError":{"code":"shell_cleanup_failed"}
+        }}});
+        let expected = failure.output.clone();
+        jobs.start(snapshot(), move |_, _| Ok(failure)).unwrap();
+        let terminal = jobs
+            .control(
+                "session:test",
+                "run:test",
+                "job:test",
+                "wait",
+                Some(5),
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(terminal["status"], "failed");
+        assert_eq!(terminal["error"]["code"], "tool_execution_cancelled");
+        assert_eq!(terminal["result"], expected);
+        jobs.release_run("session:test", "run:test").unwrap();
+    }
+
     #[test]
     fn explicit_sync_reads_fresh_output_without_waking_the_background_feed() {
         let jobs = Jobs::default();

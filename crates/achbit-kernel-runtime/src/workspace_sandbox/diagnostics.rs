@@ -28,11 +28,22 @@ pub(crate) struct Trace<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     native_error: Option<NativeError>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    process_reaped: Option<bool>,
+    pub(crate) process_reaped: Option<bool>,
+    // A later process-tree/output error must not erase an already observed outer exit.
+    // Never serialize these Host facts as a workspace backend diagnostic.
+    #[serde(skip)]
+    pub(crate) observed_exit: Option<ObservedExit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_archived: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temp_cleanup: Option<&'static str>,
+}
+
+pub(crate) struct ObservedExit {
+    pub code: Option<i32>,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub duration_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -62,6 +73,7 @@ impl<'a> Trace<'a> {
             network_granted: network,
             native_error: None,
             process_reaped: None,
+            observed_exit: None,
             output_archived: None,
             temp_cleanup: None,
         }
@@ -81,6 +93,20 @@ impl<'a> Trace<'a> {
     pub(crate) fn launched(&mut self) {
         self.at(Phase::Run, "wait");
         self.command_started = "unknown";
+    }
+    pub(crate) fn observe_exit(
+        &mut self,
+        code: Option<i32>,
+        timed_out: bool,
+        cancelled: bool,
+        elapsed: std::time::Duration,
+    ) {
+        self.observed_exit = Some(ObservedExit {
+            code: code.filter(|_| !timed_out && !cancelled),
+            timed_out,
+            cancelled,
+            duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        });
     }
     pub(crate) fn reaped(&mut self) {
         self.process_reaped = Some(true);
