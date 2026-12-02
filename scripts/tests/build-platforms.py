@@ -189,7 +189,7 @@ class SharedResourcesTests(unittest.TestCase):
             write(root, 'skills/achbit-frontend-design/references/private.md', b'Local iteration only')
             write(root, 'dependencies.json', b'[]')
             public = {
-                'distribution.md': b'Installation',
+                'distribution.md': (ROOT / 'docs/distribution.md').read_bytes(),
                 'product/operations.md': b'User operations',
                 'plugins/README.md': b'Plugin contracts',
                 'plugins/README.zh-CN.md': b'Bilingual plugin contracts',
@@ -204,6 +204,9 @@ class SharedResourcesTests(unittest.TestCase):
 
             public['plugins/achbit-frontend-design/SKILL.md'] = b'Frontend guidance'
             self.assertEqual(files(destination / 'docs'), public)
+            guide = (destination / 'docs/distribution.md').read_text().splitlines()
+            for heading in ('## English', '## 简体中文'):
+                self.assertIn(heading, guide)
             self.assertEqual((destination / 'licenses/documents/licenses/typst.txt').read_bytes(), b'Native renderer license')
             self.assertEqual((destination / 'licenses/documents/THIRD_PARTY_NOTICES.md').read_bytes(), b'Native renderer notices')
             self.assertEqual((destination / 'session-core/dist/index.js').read_bytes(), b'export {};')

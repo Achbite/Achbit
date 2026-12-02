@@ -95,6 +95,10 @@ def require_markdown_sections(value, label, titles, levels, *, optional=(), allo
         require(title in filled, f'{label} needs a heading with body text: {"#" * max(levels)} {title}')
 
 
+def validate_release_notes(value):
+    require_markdown_sections(value, 'release.notes', ('English', '简体中文'), (2,))
+
+
 def keys(value, allowed, label):
     require(isinstance(value, dict), f'{label}: expected an object')
     require(not (set(value) - set(allowed)), f'{label}: unknown fields {sorted(set(value) - set(allowed))}')
@@ -142,7 +146,7 @@ def load_input(path):
         release = data['release']
         if 'title' in release:  # Older manifests supplied a display title.
             text(release['title'], 'release.title')
-        text(release.get('notes'), 'release.notes')
+        validate_release_notes(release.get('notes'))
         platforms = release.get('platforms')
         require(isinstance(platforms, list) and platforms and
                 all(p in ('macos', 'windows', 'linux') for p in platforms) and len(set(platforms)) == len(platforms),

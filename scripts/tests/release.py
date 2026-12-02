@@ -200,7 +200,9 @@ class ReleaseTests(unittest.TestCase):
             })
         if mode == 'release':
             self.data.update(version='0.1.1', version_message='chore: version 0.1.1',
-                             release={'title': 'Release 0.1.1', 'notes': '自动化提交与发布。\n保留公开说明。', 'platforms': ['linux']})
+                             release={'title': 'Release 0.1.1', 'platforms': ['linux'],
+                                      'notes': '## English\n\nThe guide explains how to update.\n\n'
+                                               '## 简体中文\n\n指南说明了如何更新。'})
         path = write(self.root, '.task-artifacts/input.json', json.dumps(self.data, ensure_ascii=False))
         data = release.load_input(path)
         return Boundaries(self.root, data, self.output, remote=self.remote)
@@ -261,6 +263,33 @@ class ReleaseTests(unittest.TestCase):
                 self.data['pr']['body'] = body
                 path.write_text(json.dumps(self.data, ensure_ascii=False))
                 self.assertEqual(release.load_input(path)['pr']['body'], body)
+
+    def test_release_requires_visible_notes_in_both_languages_before_planning(self):
+        self.workflow('release')
+        path = self.root / '.task-artifacts/input.json'
+        before = git(self.root, 'status', '--porcelain')
+        for notes, missing in (
+            ('## English\nChanges for users.', '## 简体中文'),
+            ('## 简体中文\n更新说明。', '## English'),
+            ('## English\n\n## 简体中文\n更新说明。', '## English'),
+            ('## English\nChanges.\n## 简体中文\n<!-- 待填写 -->\n### 下载\n', '## 简体中文'),
+            ('## English\nExample:\n```md\n## 简体中文\n示例。\n```', '## 简体中文'),
+        ):
+            with self.subTest(notes=notes):
+                self.data['release']['notes'] = notes
+                path.write_text(json.dumps(self.data, ensure_ascii=False))
+                result = subprocess.run(['bash', 'scripts/release.sh', '--input', str(path)],
+                                        cwd=self.root, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('release.notes needs a heading with body text: ' + missing, result.stderr)
+                self.assertFalse(self.output.exists())
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+        self.assertEqual(git(self.root, 'status', '--porcelain'), before)
+
+        notes = '## 简体中文\r\n\r\n### 下载\r\n使用安装包。\r\n\r\n## English\r\n\r\nUse the installer.\r\n'
+        self.data['release']['notes'] = notes
+        path.write_text(json.dumps(self.data, ensure_ascii=False))
+        self.assertEqual(release.load_input(path)['release']['notes'], notes)
 
     def test_local_groups_real_commits_and_uses_required_then_code_build(self):
         flow = self.workflow()

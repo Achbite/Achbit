@@ -6,7 +6,7 @@ Use this manual to find out how to use the running copy of Achbit, which limits 
 
 | I want to… | Start here |
 | --- | --- |
-| Install or update Achbit, open a terminal client, or locate my data | [Installation and user files](../distribution.md) |
+| Install or update Achbit, open a terminal client, or locate my data | [English](../distribution.md#english) · [简体中文](../distribution.md#简体中文) |
 | Check whether a change needs a new request, a GUI reload or a rebuilt Host | [Updates and source builds](operations.md#updates) |
 | Use tools, review permissions, follow a Plan or coordinate agents | [Product operations](operations.md) |
 | Choose a connection or model, check its context settings or read usage | [Connections, models and usage](model-services.md) · [Set up DeepSeek](deepseek.md) |
@@ -23,4 +23,4 @@ Use this manual to find out how to use the running copy of Achbit, which limits 
 
 Links above are relative to the installed Product guides directory (`productDocsPath`). In the product source checkout, the Frontend Design entry is at `skills/achbit-frontend-design/SKILL.md`. For development workflow, contribution rules and architecture decisions, use the development workspace's `AGENTS.md` and the product checkout's `docs/development.md`; these are not installed guides.
 
-Product documentation is maintained in English, independently of the GUI's English and Chinese labels. The Chinese entry pages for [DeepSeek](deepseek.zh-CN.md) and [plugin contracts](../plugins/README.zh-CN.md) point to the English guides.
+The bundled installation and everyday-use guide is available in English and Simplified Chinese. Agent, debugging and plugin technical references are maintained in English. The Chinese entry pages for [DeepSeek](deepseek.zh-CN.md) and [plugin contracts](../plugins/README.zh-CN.md) point to the English guides.

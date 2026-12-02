@@ -37,7 +37,15 @@ Replace `<next-version>` with the intended semantic version, without a `v` prefi
 
 Build and package producers read the canonical version. `package-updates.py manifest` also defaults to it; an explicit `--version` remains available when preparing a feed for an isolated Debug build or an existing release. `ACHBIT_BUILD_VERSION` applies only to isolated Debug builds and leaves source metadata unchanged.
 
-A version edit changes source metadata; Git operations, builds and publication remain separate authorized actions. Existing tags and published releases retain their historical identity. The Git tag and GitHub Release title both use the exact project version, such as `0.7.90`. The publisher derives both from the version and checks both after upload and publication. Release notes describe solved problems and user-visible changes; engineering evidence belongs in the development receipt.
+A version edit changes source metadata; Git operations, builds and publication remain separate authorized actions. Existing tags and published releases retain their historical identity. The Git tag and GitHub Release title both use the exact project version, such as `0.7.90`. The publisher derives both from the version and checks both after upload and publication. Record engineering evidence in the development receipt.
+
+### Bilingual releases
+
+Publish one set of artifacts for each selected platform and architecture. The same installer, portable archive and updater serve both languages.
+
+- **GitHub Release page.** Use the headings `## English` and `## 简体中文` in the UTF-8 Markdown body. In each section, give the same user-visible changes, identify the relevant downloads, and explain any necessary upgrade or migration steps. Keep asset names, commands, paths and version numbers identical in both sections.
+- **Bundled guide.** Maintain both languages in [Installation and everyday use](distribution.md). Cover installation, first use, resuming a conversation, updates and user files in each language. The normal portable archive exposes this guide as `README.md`. The installed runtime also carries `docs/distribution.md` in its resources. Agent, debugging and plugin technical references are maintained in English.
+- **Draft review.** The release maintainer compares the two sections, checks the download names against the draft assets, and opens the bundled guide from each selected platform's staged package. Confirm both language links work offline before publishing.
 
 ### Daily source saves and pushes
 
@@ -98,14 +106,14 @@ Merge the fragment into the same input object and replace the example with your 
 ```json
 {
   "release": {
-    "notes": "<solved problems and user-visible changes>",
+    "notes": "## English\n\nThe bundled guide now explains how to resume a conversation. Choose the macOS .pkg, Windows Setup .exe, or Linux .AppImage for your architecture.\n\n## 简体中文\n\n随包指南已补充继续已有会话的步骤。请按平台和架构选择 macOS 的 .pkg、Windows 的 Setup .exe 或 Linux 的 .AppImage。",
     "platforms": ["macos", "windows", "linux"],
     "prerelease": false
   }
 }
 ```
 
-Select only requested platforms; every selected platform must build successfully. PR and Release text are passed as actual UTF-8 files to `gh`, then read back and compared. Do not describe the workflow's future checks as already passed. The supplied PR title/body also provide the merge commit text. Public notes exclude test counts, TCRs and build receipts.
+Use actual changes and download names for the requested platforms. Each selected platform must build successfully. Release mode checks both language headings for body text before any Git or GitHub operation. The maintainer checks that the translations describe the same changes and instructions. PR and Release text are passed as actual UTF-8 files to `gh`, then read back and compared. Do not describe the workflow's future checks as already passed. The supplied PR title/body also provide the merge commit text. Public notes exclude test counts, TCRs and build receipts.
 
 ```bash
 # Read-only plan: no version writes, commits, container work or remote requests.
@@ -237,7 +245,7 @@ For Linux AppImage creation, `package-updates.py` first uses `ACHBIT_APPIMAGE_RU
 
 Keep the private signing key outside the checkout. The local signing command reads `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PATH`; its macOS default is `~/Library/Application Support/Achbit-build/updater.key`. CI can supply the same key and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` through secrets. Back up the existing key: changing the compiled public key does not make already-installed clients trust a new private key.
 
-Prepare a draft Release, upload every initial installer/archive plus updater asset, its `.sig`, and `latest.json`, then publish and mark it as the latest stable Release. The feed must name only available platform assets. Its version and URLs identify the new product; publishing an empty or partially uploaded feed is not a completed release. Signing and manifest creation do not themselves push or publish anything.
+Prepare a draft using the [bilingual release rules](#bilingual-releases). Upload each selected installer or archive, the updater assets and signatures, and `latest.json`. After checking the draft and packaged guides, publish it and mark a stable Release as latest. The feed must name only available platform assets. Its version and URLs identify the new product; publishing an empty or partially uploaded feed is not a completed release. Signing and manifest creation do not themselves push or publish anything.
 
 The GUI checks after startup and every 30 minutes when the saved `gui.autoUpdate` preference is enabled (the default). Turning it off prevents scheduled checks and automatic installation; manual checks remain available from About Achbit. After verifying the download, it waits for input in the Achbit window to be idle for 15 seconds and for unsaved settings to be resolved. Activity in other applications does not reset the timer. Clicking the ready update arrow requests installation immediately. If the Host reports active Session or Kernel work, the GUI asks for confirmation before stopping it; unresolved settings and IME input also require confirmation. Cancelling the dialog leaves the task running. Confirmation uses the normal Session cancellation and settlement path, drains owned resources, and restarts into the downloaded update. Transient GUI loading flags and a persistent Host do not silently block a confirmed manual update. Automatic Host preparation gates new external work and checks Session activity, Kernel work and connected clients. Manual preparation still gates admission and rechecks actual work before shutdown. A filesystem lease covers other CLI/TUI/Host processes using the same installation, even with different user roots. Manual updates stop the owned Host before waiting for its clients to release that lease; an independent instance that keeps the installation open is reported explicitly. Automatic installation is owned by a local GUI with a managed Host. SSH and connect-only windows do not initiate an installation; close them before updating the local installation. A persistent Host blocks automatic installation until explicitly stopped. Only after preparation and a confirmed Host shutdown does the updater replace program files. Drafts and view state are restored before React mounts; Session facts are reloaded from the existing store.
 
