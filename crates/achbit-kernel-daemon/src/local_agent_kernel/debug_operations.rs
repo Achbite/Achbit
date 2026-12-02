@@ -2,7 +2,7 @@
 //! Agent Loop. Preparation, permissions, mutation locks and executors are shared.
 use super::*;
 use tokio::sync::{Notify, Semaphore};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod git_fetch;
 
 pub(crate) type DebugPermissionReader =
@@ -35,7 +35,7 @@ struct DebugOperation {
     cancelled: Notify,
     record: Mutex<Value>,
     approval_started: Mutex<Option<Instant>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fetch: Option<Mutex<Option<crate::debug_git_fetch::Plan>>>,
 }
 
@@ -177,7 +177,7 @@ impl LocalAgentKernel {
         self.debug_submit(control_id, tool, input, false)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn debug_git_fetch(
         &self,
         control_id: &str,
@@ -200,7 +200,7 @@ impl LocalAgentKernel {
                 "Debug component context is not bound",
             )
         })?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if _fetch
             && self
                 .debug
@@ -244,7 +244,7 @@ impl LocalAgentKernel {
             cancelled: Notify::new(),
             record: Mutex::new(record.clone()),
             approval_started: Mutex::new(None),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             fetch: _fetch.then(Mutex::default),
         });
         self.debug
@@ -315,7 +315,7 @@ impl LocalAgentKernel {
                     + queue_time.as_micros()
             );
         })?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if op.fetch.is_some() {
             return self.execute_debug_git_fetch(op, approval);
         }

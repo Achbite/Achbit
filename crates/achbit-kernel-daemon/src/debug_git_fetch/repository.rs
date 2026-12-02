@@ -2,49 +2,25 @@
 //! Keep directory and config handles alive across the decision. All project writes use
 //! those directories and single validated basenames, never a caller-provided pathname.
 use super::*;
+#[cfg(unix)]
 use rustix::fs::{self as at, AtFlags, Dir, Mode, OFlags};
+#[cfg(unix)]
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
+#[path = "repository/unix.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "repository/windows.rs"]
+mod native;
+use native::{dir, entries, exists, file, id, open_root, Id};
 
 const LAYOUT: &str = "git_fetch_layout_unsupported";
 const CONFIG: &str = "git_fetch_config_unsupported";
 const CHANGED: &str = "git_fetch_target_changed";
 const REMOTE: &str = "git_fetch_remote_unsupported";
-type Id = (u64, u64);
-fn id(f: &File) -> Res<Id> {
-    let m = f.metadata().map_err(|_| LAYOUT)?;
-    Ok((m.dev(), m.ino()))
-}
-fn dir(fd: &File, name: &str) -> Res<File> {
-    at::openat(
-        fd,
-        name,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|_| LAYOUT)
-}
-fn file(fd: &File, name: &str) -> Res<Option<File>> {
-    match at::openat(
-        fd,
-        name,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => {
-            let f = File::from(fd);
-            if !f.metadata().map_err(|_| LAYOUT)?.is_file() {
-                return Err(LAYOUT);
-            }
-            Ok(Some(f))
-        }
-        Err(Errno::NOENT) => Ok(None),
-        Err(_) => Err(LAYOUT),
-    }
-}
+
 fn content(f: &File, limit: u64) -> Res<Vec<u8>> {
     let mut b = Vec::new();
     f.take(limit + 1).read_to_end(&mut b).map_err(|_| LAYOUT)?;
@@ -54,12 +30,7 @@ fn content(f: &File, limit: u64) -> Res<Vec<u8>> {
     Ok(b)
 }
 pub(super) fn staged_pack_dir(quarantine: &Path) -> Res<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let root = File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(quarantine)
-        .map_err(|_| LAYOUT)?;
+    let root = open_root(quarantine)?;
     dir(&dir(&root, "objects")?, "pack")
 }
 pub(super) fn pack_digest(parent: &File, name: &str) -> Res<String> {
@@ -69,26 +40,9 @@ pub(super) fn pack_digest(parent: &File, name: &str) -> Res<String> {
 fn text(f: &File, limit: u64) -> Res<String> {
     String::from_utf8(content(f, limit)?).map_err(|_| LAYOUT)
 }
-fn entries(fd: &File) -> Res<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in Dir::read_from(fd).map_err(|_| LAYOUT)? {
-        let entry = entry.map_err(|_| LAYOUT)?;
-        let name = entry.file_name().to_str().map_err(|_| LAYOUT)?;
-        if !matches!(name, "." | "..") {
-            names.push(name.to_string());
-            if names.len() > 8192 {
-                return Err(LAYOUT);
-            }
-        }
-    }
-    Ok(names)
-}
 fn absent(fd: &File, names: &[&str]) -> Res<()> {
     for n in names {
-        if !matches!(
-            at::statat(fd, *n, AtFlags::SYMLINK_NOFOLLOW),
-            Err(Errno::NOENT)
-        ) {
+        if exists(fd, n)? {
             return Err(LAYOUT);
         }
     }
@@ -99,12 +53,7 @@ fn exact(fd: &File, name: &str, required: bool) -> Res<()> {
     if names
         .iter()
         .any(|v| v != name && v.eq_ignore_ascii_case(name))
-        || !names.iter().any(|v| v == name)
-            && (required
-                || !matches!(
-                    at::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW),
-                    Err(Errno::NOENT)
-                ))
+        || !names.iter().any(|v| v == name) && (required || exists(fd, name)?)
     {
         return Err(LAYOUT);
     }
@@ -156,6 +105,8 @@ fn check_config(raw: &str, url: &str) -> Res<()> {
             ("core", "filemode" | "ignorecase" | "precomposeunicode") => {
                 matches!(v, "true" | "false")
             }
+            #[cfg(windows)]
+            ("core", "symlinks") => matches!(v, "true" | "false"),
             ("origin", "url") => {
                 if v != url {
                     return Err(REMOTE);
@@ -207,15 +158,27 @@ pub(crate) struct Plan {
 }
 impl Plan {
     pub(crate) fn open(root: &Path, branch: &str, url: &str) -> Res<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
         if !simple(branch) {
             return Err("git_fetch_input_invalid");
         }
-        let base = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(root)
-            .map_err(|_| LAYOUT)?;
+        #[cfg(windows)]
+        {
+            // Names usable by the NT namespace can still be DOS device aliases to Git.
+            let stem = branch
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            if matches!(stem.as_str(), "CON" | "NUL" | "AUX" | "PRN")
+                || stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+            {
+                return Err("git_fetch_input_invalid");
+            }
+        }
+        let base = open_root(root)?;
         exact(&base, ".git", true)?;
         let gd = dir(&base, ".git")?;
         absent(
@@ -261,7 +224,7 @@ impl Plan {
         // Even with logAllRefUpdates=false Git appends to an existing reflog.
         let mut logs = gd.try_clone().map_err(|_| LAYOUT)?;
         for n in ["logs", "refs", "remotes", "origin"] {
-            if at::statat(&logs, n, AtFlags::SYMLINK_NOFOLLOW).is_err_and(|e| e == Errno::NOENT) {
+            if !exists(&logs, n)? {
                 break;
             }
             logs = dir(&logs, n)?;
@@ -334,6 +297,7 @@ impl Snapshot {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn publish(s: &Snapshot, verified: &Verified) -> Res<&'static str> {
     let new_oid = verified.tip.as_str();
     if !oid(new_oid) || !oid(&verified.pack) {
@@ -400,6 +364,7 @@ pub(super) fn publish(s: &Snapshot, verified: &Verified) -> Res<&'static str> {
     update
 }
 
+#[cfg(unix)]
 pub(super) fn install(s: &Snapshot, stage: &Path, pack: &Verified, ext: &str) -> Res<&'static str> {
     let repo = s.reopen()?;
     if !oid(&pack.pack) || !matches!(ext, "pack" | "idx") {

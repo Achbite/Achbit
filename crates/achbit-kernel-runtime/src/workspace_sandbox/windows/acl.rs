@@ -294,6 +294,39 @@ fn set_directory_metadata_dacl(handle: HANDLE, acl: *mut ACL) -> Result<(), Stri
 // child on the worker thread while changing ACLs.
 struct RuntimeAccess(Handle);
 
+#[cfg(feature = "debug-git-verifier")]
+pub(super) fn check_verifier_stage(
+    token: HANDLE,
+    stage: &Path,
+    quarantine: &Path,
+) -> Result<(), String> {
+    let token = RuntimeAccess::new(token)?;
+    let private = |path: &Path| -> Result<(), String> {
+        for right in [
+            FILE_READ_DATA,
+            FILE_WRITE_DATA,
+            FILE_APPEND_DATA,
+            FILE_DELETE_CHILD,
+            DELETE,
+            WRITE_DAC,
+            WRITE_OWNER,
+        ] {
+            if token.allows(path, right)? {
+                return Err("Offline verifier has unexpected access to a controller path".into());
+            }
+        }
+        Ok(())
+    };
+    private(stage)?;
+    for entry in std::fs::read_dir(stage).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path != quarantine {
+            private(&path)?;
+        }
+    }
+    Ok(())
+}
+
 impl RuntimeAccess {
     fn new(token: HANDLE) -> Result<Self, String> {
         let mut impersonation = null_mut();

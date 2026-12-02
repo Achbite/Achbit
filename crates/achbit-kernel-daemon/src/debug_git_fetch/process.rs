@@ -79,6 +79,67 @@ pub(super) struct Runner<'a> {
     pub deadline: Instant,
 }
 impl Runner<'_> {
+    pub(super) fn transfer(&self, endpoint: Endpoint, branch: &str) -> Res<()> {
+        let port = endpoint.port;
+        let input = self.control_file(&Job::Transfer {
+            endpoint,
+            branch: branch.into(),
+        })?;
+        self.worker(Role::Transport(port), input, "wire")
+    }
+
+    pub(super) fn install(
+        &self,
+        plan: &Plan,
+        verified: &Verified,
+        ext: &str,
+    ) -> Res<WriterReceipt> {
+        let name = format!("pack-{}.{ext}", verified.pack);
+        let target = plan.snapshot.root.join(".git/objects/pack").join(&name);
+        let source = self.quarantine.join("objects/pack").join(name);
+        let input = self.control_file(&Job::Install {
+            snapshot: plan.snapshot.clone(),
+            stage: self.quarantine.into(),
+            pack: verified.clone(),
+            ext: ext.into(),
+        })?;
+        self.worker(
+            Role::Write(plan, &[target], Some(&source)),
+            input,
+            "writer-out",
+        )?;
+        match self.text("writer-out", 32)?.trim_end() {
+            "installed" => Ok(WriterReceipt::completed("installed")),
+            "alreadyPresent" => Ok(WriterReceipt::completed("alreadyPresent")),
+            _ => Err("git_fetch_writer_receipt_invalid"),
+        }
+    }
+
+    pub(super) fn publish(&self, plan: &Plan, verified: &Verified) -> Res<WriterReceipt> {
+        let target = plan.snapshot.root.join(".git").join(&plan.snapshot.target);
+        let input = self.control_file(&Job::Publish {
+            snapshot: plan.snapshot.clone(),
+            verified: verified.clone(),
+        })?;
+        self.worker(
+            Role::Write(plan, &[target.with_extension("lock"), target], None),
+            input,
+            "writer-out",
+        )?;
+        match self.text("writer-out", 32)?.trim_end() {
+            "created" => Ok(WriterReceipt::completed("created")),
+            "fastForwarded" => Ok(WriterReceipt::completed("fastForwarded")),
+            "unchanged" => Ok(WriterReceipt::completed("unchanged")),
+            _ => Err("git_fetch_writer_receipt_invalid"),
+        }
+    }
+
+    fn worker(&self, role: Role<'_>, input: File, output: &str) -> Res<()> {
+        let exe = std::env::current_exe()
+            .and_then(|p| p.canonicalize())
+            .map_err(|_| "git_fetch_worker_unavailable")?;
+        self.run(role, &exe, &[WORKER], Some(input), output)
+    }
     pub fn run(
         &self,
         role: Role,
@@ -209,6 +270,9 @@ impl Runner<'_> {
         Ok(s)
     }
     pub fn git(&self, args: &[&str], input: Option<File>) -> Res<()> {
-        self.run(Role::Verify, Path::new(GIT), args, input, "git-out")
+        self.git_to(args, input, "git-out")
+    }
+    pub fn git_to(&self, args: &[&str], input: Option<File>, output: &str) -> Res<()> {
+        self.run(Role::Verify, Path::new(GIT), args, input, output)
     }
 }

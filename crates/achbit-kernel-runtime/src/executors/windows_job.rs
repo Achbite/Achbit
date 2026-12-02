@@ -67,6 +67,35 @@ pub fn resume_suspended(pid: u32) -> KernelResult<()> {
 pub(crate) struct ProcessJob(HANDLE);
 
 impl ProcessJob {
+    /// The Debug verifier needs only Git builtins. Install these limits before resuming it.
+    #[cfg(feature = "debug-git-verifier")]
+    pub(crate) fn restrict_git_verifier(&self) -> KernelResult<()> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
+            JOB_OBJECT_LIMIT_PROCESS_TIME,
+        };
+        unsafe {
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_PROCESS_TIME;
+            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            limits.BasicLimitInformation.PerProcessUserTimeLimit = 15 * 10_000_000;
+            limits.JobMemoryLimit = 256 * 1024 * 1024;
+            if SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            ) == 0
+            {
+                return Err(last_error("limit offline Git verifier job"));
+            }
+        }
+        Ok(())
+    }
     pub fn terminate(&self) -> KernelResult<()> {
         if unsafe { TerminateJobObject(self.0, 1) } == 0 {
             return Err(last_error("terminate invocation process job"));

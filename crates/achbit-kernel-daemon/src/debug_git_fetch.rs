@@ -1,23 +1,30 @@
-//! Internal macOS Debug experiment; never a provider/catalog contribution.
+//! Internal macOS and Windows Debug experiment; never a provider/catalog contribution.
 //! Transfer, quarantine and publication are different capability domains.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(windows, path = "debug_git_fetch/process_windows.rs")]
 mod process;
 mod repository;
+#[cfg(windows)]
+mod stage_windows;
 mod transport;
 mod verify;
-use process::{Role, Runner};
+use process::Runner;
 pub(crate) use repository::Plan;
+#[cfg(unix)]
 use repository::Snapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use transport::Endpoint;
 pub(crate) type Res<T> = Result<T, &'static str>;
 const MAX_PACK: usize = 8 * 1024 * 1024;
+#[cfg(unix)]
 const WORKER: &str = "--debug-git-fetch-worker";
+#[cfg(unix)]
 const WORKER_ERROR: i32 = 41;
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -67,6 +74,7 @@ struct Verified {
     pack_digest: String,
     idx_digest: String,
 }
+#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 enum Job {
@@ -120,6 +128,7 @@ fn confined() -> bool {
         ) == 1
     }
 }
+#[cfg(unix)]
 pub(crate) fn worker_entry() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(WORKER)) {
         return false;
@@ -165,6 +174,105 @@ pub(crate) struct Execution {
     pub output: Value,
     pub error: Option<&'static str>,
 }
+
+// A writer can finish the object/ref decision and then fail to remove its own temporary file.
+struct WriterReceipt {
+    operation: Res<&'static str>,
+    cleanup_failure: Option<(&'static str, String)>,
+}
+
+impl WriterReceipt {
+    fn record(
+        output: &mut Value,
+        field: &str,
+        failure_state: &str,
+        successful_states: &[&str],
+        result: Res<Self>,
+    ) -> Res<()> {
+        let receipt = match result {
+            Ok(receipt) => receipt,
+            Err(code) => {
+                // A lost Unix worker receipt leaves the persisted effect unknown.
+                if worker_error(code).is_some()
+                    || matches!(
+                        code,
+                        "git_fetch_cancelled"
+                            | "git_fetch_policy_denied"
+                            | "git_fetch_policy_unavailable"
+                            | "git_fetch_stage_failed"
+                    )
+                {
+                    output[field] = json!(failure_state);
+                }
+                return Err(code);
+            }
+        };
+        let cleanup_error = receipt.cleanup_failure.map(|(code, name)| {
+            output["writerCleanup"] = json!({
+                "step": field, "status": "failed", "errorCode": code, "name": name
+            });
+            code
+        });
+        match receipt.operation {
+            Ok(state) if successful_states.contains(&state) => output[field] = json!(state),
+            Ok(_) => return Err("git_fetch_writer_receipt_invalid"),
+            Err(code) => {
+                output[field] = json!(failure_state);
+                return Err(code);
+            }
+        }
+        cleanup_error.map_or(Ok(()), Err)
+    }
+
+    #[cfg(unix)]
+    fn completed(state: &'static str) -> Self {
+        Self {
+            operation: Ok(state),
+            cleanup_failure: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Runner<'_> {
+    fn transfer(&self, endpoint: Endpoint, branch: &str) -> Res<()> {
+        // The trusted Debug broker owns the fixed TLS client. Only the private
+        // quarantine verifier parses Git objects, without a network grant.
+        (self.check)()?;
+        let wire = std::fs::File::create_new(self.stage.join("wire"))
+            .map_err(|_| "git_fetch_stage_failed")?;
+        let rt =
+            tokio::runtime::Handle::try_current().map_err(|_| "git_fetch_worker_unavailable")?;
+        rt.block_on(async {
+            let download = transport::download(endpoint, branch, wire);
+            tokio::pin!(download);
+            let mut policy_tick = tokio::time::interval(Duration::from_millis(100));
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = policy_tick.tick() => {
+                        (self.check)()?;
+                        if Instant::now() >= self.deadline {
+                            return Err("git_fetch_timeout");
+                        }
+                    }
+                    result = &mut download => return result,
+                }
+            }
+        })
+    }
+
+    fn install(&self, plan: &Plan, verified: &Verified, ext: &str) -> Res<WriterReceipt> {
+        (self.check)()?;
+        plan.install(self.quarantine, verified, ext)
+    }
+
+    fn publish(&self, plan: &Plan, verified: &Verified) -> Res<WriterReceipt> {
+        (self.check)()?;
+        plan.publish(verified)
+    }
+}
+
 pub(crate) fn execute(
     plan: &Plan,
     check: &dyn Fn() -> Res<()>,
@@ -181,11 +289,18 @@ pub(crate) fn execute(
             }
         }
     };
-    let temp = match tempfile::Builder::new()
-        .prefix("achbit-fetch-")
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir_in(parent)
-    {
+    #[cfg(windows)]
+    if let Err(error) = stage_windows::validate_parent(&parent) {
+        return Execution {
+            output: out,
+            error: Some(error),
+        };
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("achbit-fetch-");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let temp = match builder.tempdir_in(parent) {
         Ok(v) => v,
         Err(_) => {
             return Execution {
@@ -203,6 +318,8 @@ pub(crate) fn execute(
         if stage.starts_with(&s.root) || s.root.starts_with(&stage) {
             return Err("git_fetch_stage_scope_invalid");
         }
+        #[cfg(windows)]
+        let stage = stage_windows::create(&stage)?;
         let quarantine = stage.join("quarantine");
         std::fs::create_dir(&quarantine).map_err(|_| "git_fetch_stage_failed")?;
         let runner = Runner {
@@ -211,23 +328,15 @@ pub(crate) fn execute(
             check,
             deadline: Instant::now() + Duration::from_secs(45),
         };
-        let exe = std::env::current_exe()
-            .and_then(|p| p.canonicalize())
-            .map_err(|_| "git_fetch_worker_unavailable")?;
         let e = Endpoint::registered()?;
         if e.url() != s.url {
             return Err("git_fetch_target_changed");
         }
         plan.check()?;
         check()?;
-        let port = e.port;
-        let input = runner.control_file(&Job::Transfer {
-            endpoint: e,
-            branch: s.branch.clone(),
-        })?;
         out["transfer"] = json!("started");
         observe(&out)?;
-        runner.run(Role::Transport(port), &exe, &[WORKER], Some(input), "wire")?;
+        runner.transfer(e, &s.branch)?;
         out["transfer"] = json!("received");
         out["verification"] = json!("started");
         observe(&out)?;
@@ -241,88 +350,30 @@ pub(crate) fn execute(
         plan.check()?;
         {
             for (ext, field) in [("pack", "pack"), ("idx", "packIndex")] {
-                let path = s
-                    .root
-                    .join(".git/objects/pack")
-                    .join(format!("pack-{}.{ext}", verified.pack));
-                let input = runner.control_file(&Job::Install {
-                    snapshot: s.clone(),
-                    stage: quarantine.clone(),
-                    pack: verified.clone(),
-                    ext: ext.into(),
-                })?;
                 check()?;
                 out[field] = json!("unknown");
                 observe(&out)?;
-                let source = quarantine
-                    .join("objects/pack")
-                    .join(path.file_name().expect("derived pack basename"));
-                let result = runner.run(
-                    Role::Write(plan, &[path], Some(&source)),
-                    &exe,
-                    &[WORKER],
-                    Some(input),
-                    "writer-out",
-                );
-                if let Err(code) = result {
-                    if worker_error(code).is_some()
-                        || matches!(
-                            code,
-                            "git_fetch_cancelled"
-                                | "git_fetch_policy_denied"
-                                | "git_fetch_policy_unavailable"
-                                | "git_fetch_stage_failed"
-                        )
-                    {
-                        out[field] = json!("notInstalled")
-                    }
-                    return Err(code);
-                }
-                let receipt = runner.text("writer-out", 32)?;
-                let state = receipt.trim_end();
-                if !matches!(state, "installed" | "alreadyPresent") {
-                    return Err("git_fetch_writer_receipt_invalid");
-                }
-                out[field] = json!(state);
+                WriterReceipt::record(
+                    &mut out,
+                    field,
+                    "notInstalled",
+                    &["installed", "alreadyPresent"],
+                    runner.install(plan, &verified, ext),
+                )?;
                 observe(&out)?;
             }
         }
         plan.check()?;
         check()?;
-        let path = s.root.join(".git").join(&s.target);
-        let input = runner.control_file(&Job::Publish {
-            snapshot: s.clone(),
-            verified: verified.clone(),
-        })?;
         out["refUpdate"] = json!("unknown");
         observe(&out)?;
-        let result = runner.run(
-            Role::Write(plan, &[path.with_extension("lock"), path], None),
-            &exe,
-            &[WORKER],
-            Some(input),
-            "writer-out",
-        );
-        if let Err(code) = result {
-            if worker_error(code).is_some()
-                || matches!(
-                    code,
-                    "git_fetch_cancelled"
-                        | "git_fetch_policy_denied"
-                        | "git_fetch_policy_unavailable"
-                        | "git_fetch_stage_failed"
-                )
-            {
-                out["refUpdate"] = json!("notPublished")
-            }
-            return Err(code);
-        }
-        let receipt = runner.text("writer-out", 32)?;
-        let state = receipt.trim_end();
-        if !matches!(state, "unchanged" | "created" | "fastForwarded") {
-            return Err("git_fetch_writer_receipt_invalid");
-        }
-        out["refUpdate"] = json!(state);
+        WriterReceipt::record(
+            &mut out,
+            "refUpdate",
+            "notPublished",
+            &["unchanged", "created", "fastForwarded"],
+            runner.publish(plan, &verified),
+        )?;
         Ok(())
     }();
     if ["pack", "packIndex", "refUpdate"]
@@ -340,4 +391,66 @@ pub(crate) fn execute(
         .err()
         .or_else(|| cleanup.err().map(|_| "git_fetch_stage_cleanup_failed"));
     Execution { output: out, error }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_failure_preserves_decided_object_and_ref_outcomes() {
+        for (field, initial, states, operation, cleanup, name) in [
+            (
+                "pack",
+                "notInstalled",
+                &["installed", "alreadyPresent"][..],
+                Err("git_fetch_object_collision"),
+                "git_fetch_import_cleanup_failed",
+                "tmp_achbit_abc",
+            ),
+            (
+                "packIndex",
+                "notInstalled",
+                &["installed", "alreadyPresent"][..],
+                Ok("alreadyPresent"),
+                "git_fetch_import_cleanup_failed",
+                "tmp_achbit_def",
+            ),
+            (
+                "refUpdate",
+                "notPublished",
+                &["unchanged", "created", "fastForwarded"][..],
+                Err("git_fetch_ref_write_failed"),
+                "git_fetch_ref_lock_cleanup_failed",
+                "a.lock",
+            ),
+            (
+                "refUpdate",
+                "notPublished",
+                &["unchanged", "created", "fastForwarded"][..],
+                Ok("unchanged"),
+                "git_fetch_ref_lock_cleanup_failed",
+                "a.lock",
+            ),
+        ] {
+            let mut output = json!({"cleanup":"removed"});
+            output[field] = json!("unknown");
+            let receipt = WriterReceipt {
+                operation,
+                cleanup_failure: Some((cleanup, name.into())),
+            };
+            assert_eq!(
+                WriterReceipt::record(&mut output, field, initial, states, Ok(receipt)),
+                Err(operation.err().unwrap_or(cleanup))
+            );
+            assert_eq!(output[field], operation.unwrap_or(initial));
+            assert_eq!(
+                output["writerCleanup"],
+                json!({
+                    "step":field, "status":"failed", "errorCode":cleanup, "name":name
+                })
+            );
+            assert_eq!(output["cleanup"], "removed");
+        }
+    }
 }

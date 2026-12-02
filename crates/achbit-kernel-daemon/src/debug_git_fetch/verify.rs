@@ -80,9 +80,7 @@ impl Runner<'_> {
         }
         let list = File::open(self.stage.join("git-out")).map_err(|_| BAD)?;
         // Different output inode: batch input must not be truncated by the runner.
-        self.run(
-            Role::Verify,
-            Path::new(process::GIT),
+        self.git_to(
             &["cat-file", "--batch-check=%(objectsize)"],
             Some(list),
             "sizes",

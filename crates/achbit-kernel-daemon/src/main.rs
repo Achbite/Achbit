@@ -12,7 +12,7 @@ mod conversation_catalog;
 mod conversation_resources;
 #[cfg(feature = "debug-control")]
 mod debug_control;
-#[cfg(all(feature = "debug-control", unix))]
+#[cfg(all(feature = "debug-control", any(unix, windows)))]
 mod debug_git_fetch;
 #[cfg(feature = "debug-control")]
 mod debug_tools;

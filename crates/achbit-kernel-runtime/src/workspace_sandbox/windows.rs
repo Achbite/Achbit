@@ -13,6 +13,8 @@ use achbit_kernel_abi::KernelResult;
 use std::path::Path;
 
 mod acl;
+#[cfg(feature = "debug-git-verifier")]
+pub mod debug_git;
 mod os;
 mod profile;
 mod runner;
@@ -109,7 +111,7 @@ impl Sandbox {
             &self.profile,
             &self.capabilities,
             trace,
-            |token| {
+            |token, _job| {
                 *warnings = acl::ensure(&grants, token, state)?;
                 Ok(())
             },

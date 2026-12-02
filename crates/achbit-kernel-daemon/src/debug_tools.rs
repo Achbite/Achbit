@@ -28,10 +28,10 @@ pub(crate) async fn dispatch(
     // Reject an unavailable platform or unexpected fields before preparing a
     // control (in particular before resolving any caller-supplied plugins).
     if method == "git.fetch" {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         crate::debug_git_fetch::validate_request(&params)?;
-        #[cfg(not(target_os = "macos"))]
-        return Err("git_fetch_platform_unsupported: macOS Debug fixture only".into());
+        #[cfg(not(any(target_os = "macos", windows)))]
+        return Err("git_fetch_platform_unsupported: macOS or Windows Debug fixture only".into());
     }
     if matches!(
         method,
@@ -47,7 +47,7 @@ pub(crate) async fn dispatch(
         }
     }
     match method {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         "git.fetch" => kernel
             .debug_git_fetch(control, params["input"].clone())
             .map_err(error),

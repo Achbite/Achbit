@@ -145,7 +145,7 @@ pub(super) fn spawn(
     profile: &Profile,
     capabilities: &Capabilities,
     trace: &mut super::Trace<'_>,
-    prepare: impl FnOnce(HANDLE) -> Result<(), String>,
+    prepare: impl FnOnce(HANDLE, &ProcessJob) -> Result<(), String>,
 ) -> Result<Child, String> {
     use super::Phase;
     trace.at(Phase::Launch, "prepare");
@@ -289,7 +289,7 @@ pub(super) fn spawn(
     trace.at(Phase::Policy, "token");
     let prepared = token::verified(process.0).and_then(|token| {
         trace.at(Phase::Policy, "acl");
-        prepare(token.0)
+        prepare(token.0, &job)
     });
     if let Err(error) = prepared {
         return reject_suspended(process.0, error, trace);
@@ -358,7 +358,7 @@ pub(super) fn probe(profile: &Profile, capabilities: &Capabilities) -> Result<()
         profile,
         capabilities,
         &mut super::Trace::native(false),
-        |_| Ok(()),
+        |_, _| Ok(()),
     )?;
     child.stdin.take();
     let deadline = Instant::now() + Duration::from_secs(5);

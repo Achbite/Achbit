@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Native M2 acceptance, using an owned Debug Host, disposable Git repositories and TLS servers.
-Usage: python3 scripts/tests/git-fetch-debug.py bin/debug/macos-arm64
+Usage: python3 scripts/tests/git-fetch-debug.py <Debug package> [--cross-volume-parent DIRECTORY]
 """
+import argparse
 import base64
 import ctypes
 import hashlib
@@ -24,6 +25,14 @@ REF = 'refs/remotes/origin/main'
 INPUT = {'remote': 'origin', 'branch': 'main'}
 GET = '/fixture.git/info/refs?service=git-upload-pack'
 POST = '/fixture.git/git-upload-pack'
+WINDOWS = os.name == 'nt'
+if WINDOWS:
+    git_install = Path(os.environ['ProgramFiles']) / 'Git'
+    GIT = git_install / 'mingw64/bin/git.exe'
+    OPENSSL = git_install / 'usr/bin/openssl.exe'
+else:
+    GIT = '/usr/bin/git'
+    OPENSSL = '/usr/bin/openssl'
 
 
 def run(*args, **kwargs):
@@ -31,9 +40,11 @@ def run(*args, **kwargs):
 
 
 def git(root, *args, data=None):
-    env = {'PATH': '/usr/bin:/bin', 'HOME': '/var/empty', 'GIT_CONFIG_NOSYSTEM': '1',
-           'GIT_CONFIG_GLOBAL': '/dev/null', 'LC_ALL': 'C'}
-    return run('/usr/bin/git', '-C', root, *args, input=data, env=env)
+    env = ({key: os.environ[key] for key in ('SYSTEMROOT', 'TEMP', 'TMP') if key in os.environ}
+           if WINDOWS else {})
+    env.update(PATH=str(GIT.parent) if WINDOWS else '/usr/bin:/bin', HOME=str(root) if WINDOWS else '/var/empty',
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, LC_ALL='C')
+    return run(GIT, '-C', root, *args, input=data, env=env)
 
 
 def commit(repo, text):
@@ -51,10 +62,10 @@ def certificate(root, name):
                     'keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n')
     ca, ca_key = root / (name + '-ca.pem'), root / (name + '-ca.key')
     cert, key, csr = root / (name + '.pem'), root / (name + '.key'), root / (name + '.csr')
-    run('/usr/bin/openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    run(OPENSSL, 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
         '-config', conf, '-extensions', 'ca', '-subj', '/CN=' + name + ' test CA', '-keyout', ca_key, '-out', ca)
-    run('/usr/bin/openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-config', conf, '-keyout', key, '-out', csr)
-    run('/usr/bin/openssl', 'x509', '-req', '-in', csr, '-CA', ca, '-CAkey', ca_key, '-set_serial', '1',
+    run(OPENSSL, 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-config', conf, '-keyout', key, '-out', csr)
+    run(OPENSSL, 'x509', '-req', '-in', csr, '-CA', ca, '-CAkey', ca_key, '-set_serial', '1',
         '-days', '1', '-extfile', conf, '-extensions', 'leaf', '-out', cert)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
@@ -160,7 +171,7 @@ class Remote:
 class Control:
     def __init__(self, artifact, root, ws, remote, stack):
         self.cases = []
-        self.cli = artifact / 'achbit-debug'
+        self.cli = [artifact / 'achbit-cli.exe', 'debug'] if WINDOWS else [artifact / 'achbit-debug']
         self.state = root / 'state'
         self.remote = remote
         self.ws = ws
@@ -173,12 +184,15 @@ class Control:
         self.env = dict(os.environ, TMPDIR=str(self.tmp) + '/', ACHBIT_USER_ROOT=str(self.state), ACHBIT_HOST_LIFETIME='persistent',
                         ACHBIT_DEBUG_GIT_FIXTURE_PORT=str(remote.port), ACHBIT_DEBUG_GIT_FIXTURE_CERT=remote.cert,
                         NO_PROXY='localhost,127.0.0.1', no_proxy='localhost,127.0.0.1')
+        if WINDOWS:
+            self.env.update(TEMP=str(self.tmp), TMP=str(self.tmp))
         self.cmd('launch', '--headless', '--artifact', str(artifact), '--workspace', str(ws))
         self.stopped = False
         stack.callback(self.stop)
 
     def cmd(self, *args, check=True):
-        p = subprocess.run([self.cli, *args], env=self.env, capture_output=True, timeout=40, text=True)
+        p = subprocess.run([*self.cli, *args, '--state-root', str(self.state)], env=self.env,
+                           capture_output=True, timeout=40, encoding='utf-8')
         if check and p.returncode:
             raise AssertionError((args[:2], p.stderr, p.stdout[-500:]))
         return json.loads(p.stdout) if p.stdout.strip() else {'transportError': p.stderr}
@@ -238,18 +252,64 @@ class Control:
         v = self.approved()
         assert 'operationId' in self.respond(v) and self.remote.entered.wait(10)
         stages = list(self.tmp.glob('achbit-fetch-*'))
-        assert len(stages) == 1 and (stages[0] / 'quarantine').is_dir() and stages[0].stat().st_mode & 0o077 == 0
+        assert len(stages) == 1
+        stage = stages[0] / 'operation' if WINDOWS else stages[0]
+        assert (stage / 'quarantine').is_dir()
+        if WINDOWS:
+            acl = run('powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                      '$a = Get-Acl -LiteralPath $env:ACHBIT_TEST_FETCH_STAGE; '
+                      'if (-not $a.AreAccessRulesProtected) { exit 1 }; '
+                      '$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | '
+                      'ForEach-Object { $_.IdentityReference.Value }',
+                      env=dict(os.environ, ACHBIT_TEST_FETCH_STAGE=str(stage)))
+            assert acl.decode().splitlines() == ['S-1-3-4'], acl
+        else:
+            assert stage.stat().st_mode & 0o077 == 0
         return v
 
 
 def shell_guard(c, digest, before):
-    v = c.cmd('tools', 'call', '--tool', 'bash', '--input', json.dumps({'command': 'printf changed > .git/FETCH_HEAD'}), check=False)
+    tool, command = (('powershell', 'Set-Content -LiteralPath .git/FETCH_HEAD -Value changed') if WINDOWS
+                     else ('bash', 'printf changed > .git/FETCH_HEAD'))
+    v = c.cmd('tools', 'call', '--tool', tool, '--input', json.dumps({'command': command}), check=False)
     if v['status'] == 'approvalRequired':
         c.respond(v)
         v = c.wait(v)
     assert v['error']['code'] == 'workspace_shell_write_scope_protected', v.get('error')
     assert v['output']['details']['sandbox']['commandStarted'] == 'no' and digest() == before
     return {'reason':v['error']['code'], 'commandStarted':'no'}
+
+
+def check_installed_pack_acl(workspace):
+    directory = workspace / '.git/objects/pack'
+    packs = list(directory.glob('pack-*.pack'))
+    assert len(packs) == 1, packs
+    files = [packs[0], packs[0].with_suffix('.idx')]
+    assert all(path.is_file() for path in files), files
+    # A newly created sibling obtains the actual target directory's default DACL.
+    # Comparing complete access descriptors also detects extra verifier capabilities.
+    sibling = directory / '.acl-inheritance-control'
+    with sibling.open('xb'):
+        pass
+    try:
+        script = """
+$ErrorActionPreference = 'Stop'
+$section = [Security.AccessControl.AccessControlSections]::Access
+$control = Get-Acl -LiteralPath $env:ACHBIT_TEST_FETCH_ACL_CONTROL
+if ($control.AreAccessRulesProtected -or -not ($control.Access | Where-Object IsInherited)) { exit 2 }
+$expected = $control.GetSecurityDescriptorSddlForm($section)
+foreach ($file in (ConvertFrom-Json $env:ACHBIT_TEST_FETCH_ACL_FILES)) {
+    $acl = Get-Acl -LiteralPath $file
+    if ($acl.AreAccessRulesProtected -or $acl.GetSecurityDescriptorSddlForm($section) -cne $expected) { exit 3 }
+}
+Write-Output 'pack-and-index-inherit-target-dacl'
+"""
+        out = run('powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script,
+                  env=dict(os.environ, ACHBIT_TEST_FETCH_ACL_CONTROL=str(sibling),
+                           ACHBIT_TEST_FETCH_ACL_FILES=json.dumps([str(f) for f in files])))
+        assert out.decode().strip() == 'pack-and-index-inherit-target-dacl', out
+    finally:
+        sibling.unlink()
 
 
 def cancel_during_publication(c, artifact, target, tip):
@@ -301,10 +361,11 @@ def cancel_during_publication(c, artifact, target, tip):
     assert stopped not in owner_children() and not lock.exists()
 
 
-def main(artifact, root):
-    build = json.loads((artifact / 'Achbit-Debug.app/Contents/Resources/BUILDINFO.json').read_text())
+def main(artifact, root, project_root):
+    info = artifact / ('BUILDINFO.json' if WINDOWS else 'Achbit-Debug.app/Contents/Resources/BUILDINFO.json')
+    build = json.loads(info.read_text())
     assert build['buildKind'] == 'debug' and build['debugControl'] is True
-    ws, source = root / 'workspace', root / 'source'
+    ws, source = project_root / 'workspace', root / 'source'
     for repo in (ws, source):
         repo.mkdir()
         git(repo, 'init', '-q', '-b', 'main', '--template=')
@@ -343,6 +404,8 @@ def main(artifact, root):
         out = c.fetch('create')
         assert git(source, 'show-ref') == server_refs and unchanged_metadata() == metadata_before and digest() == before
         assert target.read_text().strip() == first and out['newOid'] == first and out['refUpdate'] == 'created'
+        if WINDOWS:
+            check_installed_pack_acl(ws)
         second = commit(source, 'two')
         server_refs = git(source, 'show-ref')
         assert c.fetch('fast-forward')['refUpdate'] == 'fastForwarded' and target.read_text().strip() == second
@@ -357,16 +420,24 @@ def main(artifact, root):
         assert len(r.hits) == previous and target.read_text().strip() == first
         v = c.approved()
         gd = ws / '.git'
-        held = root / 'bound-metadata'
-        gd.rename(held)
+        held = project_root / 'bound-metadata'
         try:
-            git(ws, 'init', '-q', '-b', 'main', '--template=')
-            c.respond(v)
-            c.record('replaced-gitdir', c.wait(v), 'failed', 'git_fetch_target_changed')
-            assert not target.exists() and len(r.hits) == previous
-        finally:
-            gd.rename(root / 'replacement')
-            held.rename(gd)
+            gd.rename(held)
+        except PermissionError:
+            if not WINDOWS:
+                raise
+            assert gd.is_dir() and not held.exists()
+            c.respond(v, 'deny')
+            c.record('gitdir-rename-prevented', c.wait(v), 'denied', 'operation_denied')
+        else:
+            try:
+                git(ws, 'init', '-q', '-b', 'main', '--template=')
+                c.respond(v)
+                c.record('replaced-gitdir', c.wait(v), 'failed', 'git_fetch_target_changed')
+                assert not target.exists() and len(r.hits) == previous
+            finally:
+                gd.rename(project_root / 'replacement')
+                held.rename(gd)
         v = c.paused()
         git(ws, 'update-ref', REF, local, first)
         r.proceed.set()
@@ -397,7 +468,7 @@ def main(artifact, root):
         r.mode = 'normal'
         third = commit(source, 'three')
         # A separate real Git transaction holds the actual ref lock; no manual fabricated lock file.
-        proc = subprocess.Popen(['/usr/bin/git', '-C', ws, '-c', 'user.name=Fixture', '-c', 'user.email=f@localhost',
+        proc = subprocess.Popen([GIT, '-C', ws, '-c', 'user.name=Fixture', '-c', 'user.email=f@localhost',
                                  'update-ref', '--stdin'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
             proc.stdin.write(f'start\nupdate {REF} {second} {first}\nprepare\n')
@@ -415,7 +486,11 @@ def main(artifact, root):
         (source / 'publication-sample').write_bytes(os.urandom(6 * 1024 * 1024))
         git(source, 'add', 'publication-sample')
         fourth = commit(source, 'four')
-        cancel_during_publication(c, artifact, target, fourth)
+        if WINDOWS:
+            out = c.fetch('publish-after-competing-writer-released')
+            assert out['refUpdate'] == 'fastForwarded' and target.read_text().strip() == fourth
+        else:
+            cancel_during_publication(c, artifact, target, fourth)
         previous = len(r.hits)
         git(ws, 'remote', 'set-url', 'origin', f'https://127.0.0.1:{r.decoy}/other.git')
         c.record('unregistered-endpoint', c.plan(), 'failed', 'git_fetch_remote_unsupported')
@@ -424,7 +499,7 @@ def main(artifact, root):
         marker = hooks / 'reference-transaction'; marker.write_text('fixture: not executable')
         c.record('project-hook', c.plan(), 'failed', 'git_fetch_hooks_unsupported')
         marker.unlink()
-        git(ws, 'worktree', 'add', '--detach', str(root / 'linked'))
+        git(ws, 'worktree', 'add', '--detach', str(project_root / 'linked'))
         c.record('shared-repository', c.plan(), 'failed', 'git_fetch_layout_unsupported')
         assert len(r.hits) == previous and not r.decoy_hits and not r.errors
         assert digest() == before
@@ -432,7 +507,7 @@ def main(artifact, root):
         assert not list((ws / '.git').rglob('*.lock'))
         shell_after = shell_guard(c, digest, before)
         c.cmd('detach')
-        c.cmd('attach', '--workspace', str(root / 'linked'))
+        c.cmd('attach', '--workspace', str(project_root / 'linked'))
         c.record('linked-worktree', c.plan(), 'failed', 'git_fetch_layout_unsupported')
         assert len(r.hits) == previous
         c.stop()
@@ -440,10 +515,33 @@ def main(artifact, root):
                       'unchanged': ['worktree','index','HEAD','currentBranch','FETCH_HEAD'],
                       'positiveDecoyControl':r.decoy_controls, 'positiveMetadataChecks':['otherRefs','config','hooks','serverRefs'],
                       'ordinaryWorkspaceShell': {'before':shell_before, 'after':shell_after},
+                      'stagingAndProjectOnDifferentVolumes': c.tmp.stat().st_dev != ws.stat().st_dev,
                       'privateStageObservedAndRemoved':True, 'cleanupComplete': c.stopped, 'instances': []}, indent=2))
 
 
 if __name__ == '__main__':
-    assert sys.platform == 'darwin', 'native macOS Debug package required'
-    with tempfile.TemporaryDirectory(prefix='achbit-git-fetch-e2e-') as directory:
-        main(Path(sys.argv[1]).resolve(strict=True), Path(directory).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('artifact', type=Path)
+    parser.add_argument('--cross-volume-parent', type=Path,
+                        help='Windows: create the temporary project on a different local fixed volume')
+    args = parser.parse_args()
+    assert __debug__ and (sys.platform == 'darwin' or WINDOWS), 'ordinary Python and a native macOS or Windows Debug package are required'
+    with ExitStack() as cleanup:
+        directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='achbit-git-fetch-e2e-'))
+        root = Path(directory).resolve()
+        project_root = root
+        if args.cross_volume_parent is not None:
+            if not WINDOWS:
+                parser.error('--cross-volume-parent requires Windows')
+            parent = args.cross_volume_parent.resolve(strict=True)
+            if not parent.is_dir() or parent.stat().st_dev == root.stat().st_dev:
+                parser.error('--cross-volume-parent must be a directory on another volume')
+            if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(parent.anchor)) != 3:
+                parser.error('--cross-volume-parent must be on a local fixed drive')
+            for ancestor in (parent, *parent.parents):
+                if ((ancestor / '.git').exists() or ancestor.name.lower() == '.git'
+                        or ((ancestor / 'HEAD').is_file() and (ancestor / 'objects').is_dir())):
+                    parser.error('--cross-volume-parent must be outside existing Git repositories')
+            directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='achbit-git-project-', dir=parent))
+            project_root = Path(directory).resolve()
+        main(args.artifact.resolve(strict=True), root, project_root)

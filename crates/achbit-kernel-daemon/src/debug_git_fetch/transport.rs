@@ -1,10 +1,10 @@
-//! A protocol-v0 smart HTTP reader. The worker has no writable project/stage path.
+//! A protocol-v0 smart HTTP reader for the registered anonymous loopback fixture.
 //! No Git remote helpers, URL configuration, DNS, proxy discovery, redirect or retry.
 use super::*;
 use base64::Engine;
-use reqwest::blocking::{Client, Response};
 use reqwest::header::{ACCEPT, CONTENT_ENCODING, CONTENT_TYPE};
-use std::io::{Read, Write};
+use reqwest::{Client, Response};
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 const REJECT: &str = "git_fetch_transport_rejected";
 const HTTP: &str = "git_fetch_https_failed";
@@ -35,7 +35,7 @@ impl Endpoint {
         format!("https://127.0.0.1:{}/fixture.git", self.port)
     }
 }
-fn body(response: Response, target: SocketAddr, kind: &str, max: usize) -> Res<Vec<u8>> {
+async fn body(mut response: Response, target: SocketAddr, kind: &str, max: usize) -> Res<Vec<u8>> {
     if response.status() != 200
         || response.remote_addr() != Some(target)
         || response
@@ -51,12 +51,11 @@ fn body(response: Response, target: SocketAddr, kind: &str, max: usize) -> Res<V
         return Err("git_fetch_transfer_limit");
     }
     let mut b = Vec::new();
-    response
-        .take(max as u64 + 1)
-        .read_to_end(&mut b)
-        .map_err(|_| HTTP)?;
-    if b.len() > max {
-        return Err("git_fetch_transfer_limit");
+    while let Some(chunk) = response.chunk().await.map_err(|_| HTTP)? {
+        if chunk.len() > max - b.len() {
+            return Err("git_fetch_transfer_limit");
+        }
+        b.extend_from_slice(&chunk);
     }
     Ok(b)
 }
@@ -116,7 +115,7 @@ fn advertised(mut b: &[u8], branch: &str) -> Res<String> {
     }
     target.ok_or("git_fetch_source_branch_missing")
 }
-pub(super) fn transfer(e: Endpoint, branch: &str) -> Res<()> {
+pub(super) async fn download(e: Endpoint, branch: &str, mut out: impl Write) -> Res<()> {
     if !simple(branch) || e.port < 1024 || e.cert.len() > 8192 {
         return Err(REJECT);
     }
@@ -146,8 +145,9 @@ pub(super) fn transfer(e: Endpoint, branch: &str) -> Res<()> {
         .get(format!("{url}/info/refs?service=git-upload-pack"))
         .header(ACCEPT, ADV)
         .send()
+        .await
         .map_err(|_| HTTP)?;
-    let tip = advertised(&body(adv, peer, ADV, 256 * 1024)?, branch)?;
+    let tip = advertised(&body(adv, peer, ADV, 256 * 1024).await?, branch)?;
     // No haves, thin packs, sidebands, packfile-uris or alternate object sources.
     let want = format!("want {tip}\n");
     let request = format!("{:04x}{want}00000009done\n", want.len() + 4);
@@ -157,13 +157,22 @@ pub(super) fn transfer(e: Endpoint, branch: &str) -> Res<()> {
         .header(CONTENT_TYPE, "application/x-git-upload-pack-request")
         .body(request)
         .send()
+        .await
         .map_err(|_| HTTP)?;
-    let bytes = body(reply, peer, RESULT, MAX_PACK + 8)?;
+    let bytes = body(reply, peer, RESULT, MAX_PACK + 8).await?;
     let pack = bytes.strip_prefix(b"0008NAK\n").ok_or(REJECT)?;
-    let mut out = std::io::stdout().lock();
     out.write_all(tip.as_bytes())
         .and_then(|_| out.write_all(pack))
         .map_err(|_| HTTP)
+}
+
+#[cfg(unix)]
+pub(super) fn transfer(e: Endpoint, branch: &str) -> Res<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| HTTP)?
+        .block_on(download(e, branch, std::io::stdout().lock()))
 }
 #[cfg(test)]
 mod tests {
