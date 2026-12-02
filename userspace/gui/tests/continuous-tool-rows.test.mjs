@@ -89,8 +89,12 @@ test('child notices fold across independent tools, with chronological Reader act
     ['已开始','已更新','已开始','已更新','已完成','已完成']);
   assert.match(expanded, /<details[^>]*open/); assert.equal((expanded.match(/class="local-agent__tool-group-summary"[^>]*aria-expanded="false"/g) ?? []).length,2);
   const failed = render(rows([...activities.slice(0,8),notice(9,b,'completed','failed')]));
-  const summary = failed.match(/<summary\b[^>]*>[\s\S]*?<\/summary>/)[0];
-  assert.match(summary, />失败</); assert.doesNotMatch(summary, />已完成</);
+  const fold = html => html.match(/<details class="agent-tasks__fold"[^>]*><summary[\s\S]*?<\/summary>/)[0];
+  assert.match(fold(failed), />活动记录</);
+  assert.doesNotMatch(fold(failed), />失败<|>已完成</);
+  assert.match(failed, /aria-label="Reviewer · 失败"/, 'the failed task retains its journal entry');
+  const active = render(rows([...activities.slice(0,7),notice(8,a,'completed','failed')]));
+  assert.match(fold(active), />运行中</, 'a completed failure does not override another member still working');
   const previousWindow = globalThis.window; globalThis.window = new EventTarget(); t.after(() => { globalThis.window = previousWindow; });
   const opened = []; window.addEventListener(READER_OPEN_EVENT,event => opened.push(event.detail.target));
   function ClickEventEntries() {

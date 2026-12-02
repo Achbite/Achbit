@@ -170,6 +170,8 @@ Full subagent configuration is off by default. The model selects a template and 
 
 The default limits are four active tasks and four open members across the family, and sixteen dispatches per calling run. `agent` → `models` reports current usage and limits. An `assign` reuses a retained member, so it costs a dispatch and an execution slot but not a new member slot. A `requestCapacity` reason on the actual `spawn` or `assign` can request a one-dispatch exception. See [temporary subagent capacity and human decisions](operations.md#agent-delegation-and-reader).
 
+The team view follows the member’s current assignment. When a failed assignment has finished and the member can take more work, it appears idle. Reassignment shows the new task as running. The conversation retains the earlier failure and its reason. Opening history lets you review the failure without replaying its temporary notification.
+
 ### Task-local teams
 
 With **Full configuration**, the root can use a template unchanged, override it for one `spawn`, or pass `preset: null` to compose a fresh instance. Omission still selects `analysis` for ordinary unscoped callers. Fresh instances inherit permitted components and default to owner messaging, continuation, and no delegation. No choice here edits saved templates.

@@ -4759,6 +4759,54 @@ test('the side overview counts latest members without history reads or a panel f
   assert.deepEqual(projection, before);
 });
 
+test('a message-only disclosure follows the assignment active at delivery within its parent run', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { AgentNavigationScope, AgentActivityDisclosure } = await loadGuiModule(t, '/src/components/local-agent/agentNavigation.tsx');
+  const member = 'session:reused';
+  const event = (sequence, phase, taskId, runId = 'parent-run') => ({ activityId: `a:${sequence}`, kind: 'agent',
+    label: 'Worker', status: 'completed', sequence, runId, agent: { phase, ...(taskId ? { taskId } : {}), agentSessionId: member } });
+  const activities = [event(1, 'started', 'old'), event(2, 'updated'), event(3, 'completed', 'old'),
+    event(4, 'updated'), event(5, 'started', 'current'), event(6, 'updated'), event(7, 'updated', undefined, 'other-parent')];
+  const tasks = [{ taskId: 'old', status: 'failed', agentSessionId: member, parentRunId: 'parent-run' },
+    { taskId: 'current', status: 'running', agentSessionId: member, parentRunId: 'parent-run', childRunId: 'current-run' }];
+  const render = (index, pendingDecisions = []) => renderToStaticMarkup(createElement(AgentNavigationScope, { tasks, activities, pendingDecisions },
+    createElement(AgentActivityDisclosure, { activities: [activities[index]], expanded: false, language: 'en-US', onChange() {} })));
+  assert.match(render(1), />Activity history</);
+  assert.match(render(3), />Activity history</);
+  assert.match(render(5), />Running</);
+  assert.match(render(5, [{ agentSessionId: member, runId: 'current-run', interactionIds: ['pending'] }]), />Needs your input</);
+  assert.match(render(6), />Activity history</);
+});
+
+test('a settled failure frees only a reusable member and reassignment preserves both task outcomes', async t => {
+  const { agentOverviewMembers } = await loadGuiModule(t, '/src/components/local-agent/AgentOverview.tsx');
+  const capabilities = { continuation: true, messaging: 'parent', delegation: false };
+  const child = { agentSessionId: 'child', displayName: 'Worker', closed: false, capabilities };
+  const failed = { ...child, taskId: 'one', childRunId: 'run:one', status: 'failed',
+    result: { outcome: 'failed', error: { code: 'work_failed', message: 'first attempt failed' } } };
+  const p = { sessionId: 'parent', agentChildren: [child], agentTasks: [failed] };
+  const status = () => agentOverviewMembers(p)[0].status;
+  assert.equal(status(), 'idle');
+  child.capabilities = { ...capabilities, continuation: false };
+  assert.equal(status(), 'ended');
+  child.closed = true;
+  assert.equal(status(), 'closed');
+  child.closed = false;
+  child.capabilities = capabilities;
+  const reassigned = { ...child, taskId: 'two', childRunId: 'run:two', status: 'running' };
+  p.agentTasks.push(reassigned);
+  assert.equal(status(), 'running');
+  p.pendingAgentDecisions = [{ agentSessionId: child.agentSessionId, runId: 'run:two', interactionIds: ['question'] }];
+  assert.equal(status(), 'needsInput');
+  p.pendingAgentDecisions = [];
+  reassigned.status = 'indeterminate';
+  assert.equal(status(), 'indeterminate');
+  reassigned.status = 'completed';
+  assert.equal(status(), 'completed');
+  assert.equal(failed.result.error.message, 'first attempt failed');
+});
+
 test('child decision positioning follows the current decision identity, not every projection update', async t => {
   const { emptySessionState, projectSession } = await import('../../session-core/dist/index.js');
   const { agentDecisionKey } = await loadGuiModule(t, '/src/components/local-agent/AgentTasksPanel.tsx');

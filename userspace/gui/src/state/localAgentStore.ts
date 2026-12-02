@@ -25,6 +25,7 @@ import { getLlmProfiles, patchLlmProfiles } from '../services/apiClient';
 import { useSettingsStore } from './settingsStore';
 import { normalizeUiLanguage, t } from '../i18n';
 import { retiredDraftSkillNotice } from '../pluginLocalization';
+import { AgentFailureNotices } from './agentFailureNotices';
 import { runHandoffNotice } from './handoffNotice';
 import { selectPendingApproval, type ApprovalIdentity } from '../components/local-agent/composerDecisions';
 import { reportedWindowRounds, sessionView, type CachedSessionView, type ContextWindowReading } from './contextWindowReading';
@@ -231,12 +232,14 @@ let generation = 0;
 let catalogVersion = 0;
 let viewReadController = new AbortController();
 const childOutputs = new ChildDeliveryIndex();
+const agentFailures = new AgentFailureNotices();
 // A complete read that crosses a known Host gap can still be displayed immediately.
 let observationGap = 0;
 const needsRevalidation = new WeakSet<SessionProjection>();
 // A failed cold read has no projection to mark. Dismissing its banner must not authorize commands.
 let failedReadGeneration: number | undefined;
 function observeConnection(ready: boolean) {
+  agentFailures.reset();
   if (childOutputs.connected) observationGap++;
   childOutputs.connection(ready);
 }
@@ -244,6 +247,7 @@ function observationAtRead() {
   return observationGap && !childOutputs.connected ? null : observationGap;
 }
 function advanceView(): number {
+  agentFailures.reset();
   viewReadController.abort();
   viewReadController = new AbortController();
   return ++generation;
@@ -331,6 +335,10 @@ function cacheProjection(projection: SessionProjection, observedAt: number | nul
   const previous = cached ?? (active.projection?.sessionId === projection.sessionId
     ? { projection: active.projection, contextWindowReading: active.contextWindowReading } : undefined);
   const view = previous && !shouldApplyProjection(previous.projection, projection) ? previous : sessionView(projection, previous);
+  if (projection.sessionId === selectedId && observedAt === observationGap) {
+    const language = normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']);
+    for (const notice of agentFailures.observe(view.projection, language)) uiEvents.publish(notice);
+  }
   if (observedAt === observationGap) needsRevalidation.delete(view.projection);
   else needsRevalidation.add(view.projection);
   // A hidden update is not a visit: never promote it, or re-admit an evicted slot.
@@ -780,7 +788,10 @@ const store = create<LocalAgentState>((set, get) => ({
       error: null, errorSource: null,
     });
     const open = async () => {
-      if (!readsProjection) return;
+      if (!readsProjection) {
+        if (cached) agentFailures.observe(cached.projection, normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']));
+        return;
+      }
       if (!get().runtimeReady) await waitForExecution(signal);
       const view = await readOnSelection(sessionId, signal);
       if (owner === generation && get().sessionId === sessionId) {
@@ -1763,6 +1774,11 @@ function errorMessage(error: unknown): string {
 // timeline, a new live reading, or another conversation behind this read-only lookup.
 let historyLookup: { key: string; controller: AbortController } | null = null;
 store.subscribe((state, previous) => {
+  if (previous.sessionId && state.sessionId !== previous.sessionId) {
+    for (const event of uiEvents.snapshot()) {
+      if (event.sessionId === previous.sessionId && event.key.startsWith('agent-failure:')) uiEvents.dismiss(event.id);
+    }
+  }
   if (previous.sessionId && state.sessionId !== previous.sessionId && childOutputs.connected) {
     // A change can precede the click that cancels its foreground refresh.
     const left = projectionCache.get(previous.sessionId)?.projection;

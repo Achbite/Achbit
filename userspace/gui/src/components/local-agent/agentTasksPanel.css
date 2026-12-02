@@ -11,7 +11,8 @@
 .agent-tasks__fold > summary > strong { font-weight:500; }
 .agent-tasks__fold-status { font-size:var(--ac-font-caption); }
 .agent-tasks__fold-status--needsInput, .agent-tasks__fold-status--indeterminate { color:var(--ac-warning); }
-.agent-tasks__fold-status--failed, .agent-tasks__event--failed small { color:var(--ac-danger); }
+.agent-tasks__event-error { display:block; white-space:pre-wrap; overflow-wrap:anywhere; }
+.agent-tasks__event--failed small { color:var(--ac-danger); }
 .agent-tasks__event-list { display:grid; gap:2px; list-style:none; margin:4px 0 6px; padding:0 0 0 12px; border-inline-start:1px solid var(--ac-border); }
 .agent-tasks__event-list .agent-tasks__event { max-width:100%; justify-content:flex-start; }
 .agent-tasks__event > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

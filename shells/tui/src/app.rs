@@ -5,9 +5,10 @@ use crate::terminal_editor::{Draft, Editor, Interrupt};
 use crate::terminal_mentions::Mentions;
 mod terminal;
 use achbit_kernel_client::{
-    cancel_command, is_terminal_run_status, plan_cancel_command, ConversationResourceReadResult,
-    ConversationSessionSummary, CreateConversationSessionRequest, HttpKernelClient,
-    PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput, SessionProjection,
+    cancel_command, is_terminal_run_status, plan_cancel_command, AgentTaskStatus,
+    ConversationResourceReadResult, ConversationSessionSummary, CreateConversationSessionRequest,
+    HttpKernelClient, PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput,
+    SessionProjection,
 };
 use crossterm::event::KeyCode;
 use serde_json::json;
@@ -783,20 +784,28 @@ impl TuiApp {
                     .any(|decision| decision.agent_session_id == id)
                 {
                     "agent.team.needsInput"
+                } else if task.is_some_and(|t| t.status == AgentTaskStatus::Indeterminate) {
+                    "agent.team.status.indeterminate"
+                } else if closed {
+                    "agent.team.closed"
                 } else {
-                    task.map(|task| agent_status_key(task.status))
-                        .unwrap_or("agent.team.status.idle")
+                    match task {
+                        Some(task) if task.status == AgentTaskStatus::Failed => {
+                            if task.capabilities.continuation {
+                                "agent.team.status.idle"
+                            } else {
+                                "agent.team.status.ended"
+                            }
+                        }
+                        Some(task) => agent_status_key(task.status),
+                        None => "agent.team.status.idle",
+                    }
                 };
                 let label = format!(
-                    "{}. {} · {}{}",
+                    "{}. {} · {}",
                     index + 1,
                     name,
-                    self.host.language.text(status),
-                    if closed {
-                        format!(" · {}", self.host.language.text("agent.team.closed"))
-                    } else {
-                        String::new()
-                    }
+                    self.host.language.text(status)
                 );
                 (id, label, self.agent_picker == Some(index))
             })
@@ -2677,6 +2686,12 @@ mod input_tests {
             .status = achbit_kernel_client::AgentTaskStatus::Completed;
         assert!(app.agent_status().is_empty());
         assert_eq!(app.agent_entries().len(), 1);
+        let parent = app.projection.as_mut().unwrap();
+        parent.agent_tasks.as_mut().unwrap()[1].status = AgentTaskStatus::Failed;
+        assert!(app.agent_entries()[0].1.contains("空闲"));
+        let parent = app.projection.as_mut().unwrap();
+        parent.agent_children.as_mut().unwrap()[0].closed = true;
+        assert!(app.agent_entries()[0].1.contains("已关闭"));
     }
 
     #[tokio::test]

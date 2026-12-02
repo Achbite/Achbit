@@ -17,6 +17,26 @@ function captureEffects(render, effects) {
   try { return render(); } finally { internals.H = dispatcher; }
 }
 
+test('only newly observed child task failures produce a warning in the selected conversation', async t => {
+  const { AgentFailureNotices } = await loadGuiModule(t, '/src/state/agentFailureNotices.ts');
+  const observer = new AgentFailureNotices();
+  const notice = (sequence, taskId, status = 'failed') => ({ sequence, label: 'Worker', status,
+    agent: { agentSessionId: 'worker', phase: 'completed', taskId } });
+  const history = [notice(2, 'old')];
+  const read = (revision, activities, id = 'parent') => observer.observe({ sessionId: id, revision, activities }, 'en-US');
+  assert.deepEqual(read(2, history), []);
+  const events = [...history, notice(3, 'first'), notice(4, 'unknown', 'indeterminate'), notice(5, 'second')];
+  assert.deepEqual(read(5, events), ['agent-failure:first:3', 'agent-failure:second:5'].map(key => ({
+    key, sessionId: 'parent', tone: 'warning', text: 'Task failed for Worker',
+  })));
+  assert.deepEqual(read(3, events), []);
+  assert.deepEqual(read(6, events), []);
+  assert.deepEqual(read(9, events, 'elsewhere'), []);
+  assert.deepEqual(read(7, [...events, notice(7, 'offscreen')]), []);
+  observer.reset();
+  assert.deepEqual(read(8, [...events, notice(8, 'during-disconnect')]), []);
+});
+
 test('one key refreshes a notice instead of stacking duplicates, and the stack stays bounded', async t => {
   const { UiEvents, UI_EVENT_TTL_MS } = await loadGuiModule(t, '/src/state/uiEvents.ts');
   const events = new UiEvents();
@@ -192,6 +212,37 @@ test('GUI projection reads publish a handoff once without replaying history, nav
   await store.getState().activateSession(other.sessionId);
   await store.getState().activateSession(sessionId);
   assert.deepEqual(uiEvents.snapshot(), [], 'expiration also survives returning to the conversation');
+
+  const failedTask = (taskId, sequence) => ({ activityId: `agent:${taskId}:completed`, kind: 'agent', label: 'Worker', status: 'failed',
+    runId: current.run.runId, sequence, agent: { taskId, agentSessionId: 'session:worker', phase: 'completed' } });
+  const addFailure = id => {
+    const revision = current.revision + 1;
+    const activity = failedTask(id, revision);
+    current = { ...current, revision, activities: [...current.activities, activity], timeline: [...current.timeline,
+      { kind: 'toolGroup', timelineId: activity.activityId, sequence: revision, activityIds: [activity.activityId] }] };
+  };
+  addFailure('task:foreground');
+  await store.getState().refresh();
+  assert.equal(store.getState().error, null, 'the new failure is part of a valid desktop projection');
+  assert.deepEqual(uiEvents.snapshot().map(({ tone, text }) => ({ tone, text })),
+    [{ tone: 'warning', text: 'Worker 的此次任务失败' }]);
+  await store.getState().refresh();
+  t.mock.timers.tick(UI_EVENT_TTL_MS);
+  assert.deepEqual(uiEvents.snapshot(), []);
+  addFailure('task:before-switch');
+  await store.getState().refresh();
+  assert.equal(uiEvents.snapshot().length, 1);
+  await store.getState().activateSession(other.sessionId);
+  assert.deepEqual(uiEvents.snapshot(), [], 'switching away dismisses a still-visible warning');
+  addFailure('task:offscreen');
+  await store.getState().refresh();
+  await store.getState().activateSession(sessionId);
+  assert.deepEqual(uiEvents.snapshot(), [], 'the first sample after returning only establishes a baseline');
+  store.getState().observeHistory('closed');
+  addFailure('task:while-offline');
+  store.getState().observeHistory('ready');
+  await store.getState().refresh();
+  assert.deepEqual(uiEvents.snapshot(), [], 'a reconnect does not replay a child failure');
 });
 
 test('local feedback shares the notice lifetime and releases its timer on replacement or unmount', async t => {

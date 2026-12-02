@@ -26,7 +26,7 @@ import PlanCard from './PlanCard';
 import { PlanPreviewCard } from './PlanPreviewCard';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useConversationHost } from './ConversationHost';
-import { AgentOverviewList } from './AgentOverview';
+import { AgentOverviewList, agentMemberStatus, agentMemberStatusKey } from './AgentOverview';
 import './agentTasksPanel.css';
 
 /** Read the selected child's actual parent projection, including for nested navigation. */
@@ -56,12 +56,12 @@ export function AgentTasksPanel({ projection, language, visible = true, selected
   const pending = projection.pendingAgentDecisions?.find(decision => decision.agentSessionId === selectedSessionId);
   if (!instance && !tasks.length && !pending) return <p role="alert" className="agent-tasks__error">agent_child_not_found:{selectedSessionId}</p>;
   return <AgentChildView key={selectedSessionId} sessionId={selectedSessionId} tasks={tasks} instance={instance}
-    displayName={pending?.displayName} language={language} expanded={visible} entryId={entryId} onBack={onBack} />;
+    displayName={pending?.displayName} parentNeedsInput={Boolean(pending)} language={language} expanded={visible} entryId={entryId} onBack={onBack} />;
 }
 
-function AgentChildView({ sessionId, tasks, instance, displayName, language, expanded, entryId, onBack }: {
+function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsInput, language, expanded, entryId, onBack }: {
   sessionId: string; tasks: AgentTaskProjection[]; instance?: AgentChildProjection; language: UiLanguage;
-  displayName?: string; expanded: boolean; entryId: string; onBack(): void;
+  displayName?: string; parentNeedsInput: boolean; expanded: boolean; entryId: string; onBack(): void;
 }) {
   const body = useRef<HTMLDivElement>(null);
   const decision = useRef<HTMLDivElement>(null);
@@ -71,16 +71,18 @@ function AgentChildView({ sessionId, tasks, instance, displayName, language, exp
   const bodyLinks = useConversationBodyLinks(projection, language, setLinkError);
   const name = instance?.displayName ?? tasks[0]?.displayName ?? displayName!;
   const pendingKey = agentDecisionKey(projection);
+  const status = projection?.run?.status === 'releaseFailed' ? 'indeterminate'
+    : agentMemberStatus(tasks.at(-1), instance, Boolean(pendingKey) || parentNeedsInput);
   useLayoutEffect(() => {
     const container = body.current;
     const target = decision.current;
     if (!expanded || !pendingKey || !container || !target) return;
     container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
   }, [expanded, pendingKey, entryId]);
-  return <ConversationBodyLinkScope.Provider value={bodyLinks.open}><ConversationSessionScope.Provider value={sessionId}><AgentNavigationScope sessionId={sessionId} tasks={projection?.agentTasks} pendingDecisions={projection?.pendingAgentDecisions}>
+  return <ConversationBodyLinkScope.Provider value={bodyLinks.open}><ConversationSessionScope.Provider value={sessionId}><AgentNavigationScope sessionId={sessionId} tasks={projection?.agentTasks} activities={projection?.activities} pendingDecisions={projection?.pendingAgentDecisions}>
     <section hidden={!expanded} className="agent-tasks__page" aria-label={t(language, 'agent.page.title')} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); onBack(); } }}>
       <AgentPageInformation name={name} sessionId={sessionId} projection={projection} language={language} onBack={onBack}
-        status={`${pendingKey ? t(language, 'agent.team.needsInput') : tasks.at(-1) ? t(language, `agent.team.status.${tasks.at(-1)!.status}`) : ''}${instance?.closed ? ` · ${t(language, 'agent.team.closed')}` : ''}`} />
+        status={t(language, agentMemberStatusKey(status))} />
       <div ref={body} className="agent-tasks__child-body">
           {bodyLinks.selection}
           {linkError && <p role="alert" className="agent-tasks__error">{linkError}</p>}
