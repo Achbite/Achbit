@@ -21,7 +21,7 @@ import { assertRuntimeContract } from './support/runtimeContract.mjs';
 
 // Exercise the production HTTP adapter with the same envelope fields emitted by
 // Host prepare-run; actor FakePort fixtures cannot detect this decoder mismatch.
-async function httpPreparation(t, promptContributions, codingTools = false, environmentInstructions) {
+async function httpPreparation(t, promptContributions, codingTools = false, environmentInstructions, timing = {}) {
   const seed = runtimeSnapshot('run:http-native');
   let provider = structuredClone(seed.provider);
   let reviewer = structuredClone(seed.provider);
@@ -36,6 +36,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
       let data;
       if (request.url === '/api/local-agent/runtime/prepare-run') {
         requests.push(input);
+        await timing.onPrepare?.();
         data = { schemaVersion: LOCAL_AGENT_PROTOCOL_VERSION, type: 'run.runtime.prepared',
           sessionId: input.sessionId, runId: input.runId, mode: codingTools ? 'minimal' : 'full', provider, approvalReviewer: reviewer,
           ...(projectInstructions === undefined ? {} : { projectInstructions }),
@@ -65,7 +66,8 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
     await new Promise(resolve => server.close(resolve));
   });
   const port = new HttpRunPreparationPort({ apiBase: `http://127.0.0.1:${server.address().port}`,
-    serviceToken: 'fixture-http-token', stableCoreInstructions: corePromptInstructions(false), promptContributions, codingTools, environmentInstructions });
+    serviceToken: 'fixture-http-token', stableCoreInstructions: corePromptInstructions(false), promptContributions, codingTools, environmentInstructions,
+    controlTimeoutMs: timing.controlTimeoutMs });
   const request = { sessionId: 'session:http-native', runId: 'run:http-native', profileId: seed.provider.profileId,
     workspaceBindingIds: [] };
   return { port, request, requests, releases,
@@ -80,6 +82,17 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
     useProvider(extra) { provider = { ...seed.provider, ...extra }; },
     useReviewer(extra) { reviewer = { ...seed.provider, ...extra }; } };
 }
+
+test('initial cold preparation outlives the short control deadline and releases the original catalog', async t => {
+  const f = await httpPreparation(t, [], false, undefined, {
+    controlTimeoutMs: 100, onPrepare: () => new Promise(resolve => setTimeout(resolve, 250)),
+  });
+  const { runtimeSnapshot } = await f.port.prepare(f.request);
+  const owner = { sessionId: f.request.sessionId, runId: f.request.runId, kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef };
+  await f.port.release(owner);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.releases, [owner]);
+});
 
 // TCR: T-022-Loop_Audit-20261122/最简Loop工具集/实施/TCR.md
 const shape = { type: 'string' }, integer = { type: 'integer' }, access = { type: 'object' };

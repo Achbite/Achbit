@@ -625,10 +625,14 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
     const { previousProviderToolAliases, existingPresentation, ...kernelRequest } = request;
     const shared = !existingPresentation || existingPresentation.coreToolInterface === 'shared';
     const coding = existingPresentation ? existingPresentation.codingTools === true : this.#codingTools;
-    const value = await this.control('/api/local-agent/runtime/prepare-run', {
+    const path = '/api/local-agent/runtime/prepare-run';
+    const init = {
       method: 'POST',
       body: JSON.stringify(kernelRequest),
-    });
+    };
+    // Restore only looks up an existing binding. Preparation may start MCP servers
+    // and acquire resources; retain its reply so its original owner can release them.
+    const value = request.restoreEnvironment ? await this.control(path, init) : await this.json(path, init);
     if (!isExactRecord(value, [
       'schemaVersion',
       'type',
