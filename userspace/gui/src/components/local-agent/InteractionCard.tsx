@@ -1,6 +1,6 @@
 import type { InteractionProjection } from '@achbit/protocol';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { t, type UiLanguage } from '../../i18n';
+import { localizedError, t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { Button } from '../../ui-components';
@@ -76,6 +76,6 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       </form>}
     </>}
     {interaction.status === 'answered' && <p className="local-agent__question-answer">{interactionResponseLabel(interaction, interaction.response ?? '')}</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{localizedError(language, error)}</p>}
   </article>;
 }

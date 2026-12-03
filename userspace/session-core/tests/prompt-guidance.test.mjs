@@ -28,6 +28,33 @@ test('stable core stays separate from dynamic control syntax', () => {
     'tool syntax, dynamic identities and mode-specific formats do not belong in the stable core');
 });
 
+test('auto follows the conversation through tool output, option IDs and handoffs; an explicit language still wins', () => {
+  const env = { ...runtimeSnapshot('run:language').environment, locale: 'en-US', responseLanguage: 'en-US' };
+  for (const coding of [undefined, {}]) {
+    const auto = environmentInstruction({ ...env, configuration: { responseLanguage: 'auto' } }, [], coding).text;
+    assert.match(auto, /language of the user's conversation for progress updates, questions and final replies unless the user requests another language/);
+    assert.match(auto, /no indication, use en-US/);
+    assert.match(auto, /option IDs, code and tool output are not requests to switch languages/);
+    const explicit = environmentInstruction({ ...env, responseLanguage: 'zh-CN', configuration: { responseLanguage: 'zh-CN' } }, [], coding).text;
+    assert.match(explicit, /Use zh-CN for user-facing text unless the user requests another language/);
+    assert.doesNotMatch(explicit, /use en-US/i);
+  }
+});
+
+test('the default Debug request and minimal recipe send the configured language without enabling the optional environment component', () => {
+  for (const minimal of [false, true]) for (const fullEnvironment of [false, true]) {
+    const runtime = runtimeSnapshot('run:default-language', { tools: [] });
+    runtime.coreToolInterface = 'shared'; runtime.codingTools = minimal;
+    runtime.environment = { ...runtime.environment, locale: 'en-US', responseLanguage: 'zh-CN', configuration: { responseLanguage: 'zh-CN' } };
+    runtime.instructions = [...corePromptInstructions(false), ...(fullEnvironment ? [environmentInstruction(runtime.environment)] : [])];
+    const { receipt, request } = buildConversationProviderRequest({ runtime, sessionId: 'session:lang', runId: 'run:default-language', events: [],
+      purpose: 'agent', responseConstraint: 'normal', providerRequestId: 'request:lang', workspaceBindings: [] });
+    assert.equal(request.messages.filter(m => m.role === 'system' && m.content.includes('Use zh-CN for user-facing text')).length, 1);
+    assert.ok(receipt.messages.some(m => m.contributionId === 'instruction:' + (fullEnvironment ? 'achbit.session-environment' : 'achbit.response-language')));
+    if (!fullEnvironment) assert.ok(!request.messages.some(m => m.content.includes('Command environment:')));
+  }
+});
+
 test('English review guidance distinguishes file links, preparation and output delivery', () => {
   const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
   const core = stableCoreInstructions.map(item => item.text).join('\n');

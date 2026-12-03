@@ -524,7 +524,10 @@ export function messagesFromJournal(
           content: (() => {
             const reply = repliesByMessage.get(event.payload.messageId);
             const question = reply && interactions.get(reply.interactionId);
-            const content = messageContentForModel(event.payload, messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
+            // The wire/journal keeps the stable option ID; the human said the label, not the ID's language.
+            const choice = question?.payload.options?.find(option => option.id === reply?.response);
+            const content = messageContentForModel(choice ? { ...event.payload, content: choice.label } : event.payload,
+              messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
             return question?.payload.mode === 'continue'
               ? `User response to question ${reply!.interactionId}: ${question.payload.prompt}\n\n${content}` : content;
           })(),

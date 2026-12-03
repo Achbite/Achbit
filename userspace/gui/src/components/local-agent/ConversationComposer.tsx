@@ -5,7 +5,7 @@ import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { BrowserAnnotationDraft } from './browserReview';
 import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
-import { t, type UiLanguage } from '../../i18n';
+import { localizedError, t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import SessionModelSelector from './SessionModelSelector';
 import TotalCacheUsage from './TotalCacheUsage';
@@ -268,8 +268,8 @@ export function ConversationComposer({
           }
         }}>
       {error && <DismissibleError language={language} onDismiss={composer.clearError}>{canRetryProjection
-        ? <>{error} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
-        : error}</DismissibleError>}
+        ? <>{localizedError(language, error)} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
+        : localizedError(language, error)}</DismissibleError>}
       {composer.retiredSkillNotice && <p className="local-agent__profile-notice" role="status">{composer.retiredSkillNotice}</p>}
       {attachmentError && <DismissibleError language={language} onDismiss={composer.clearAttachmentError}>{attachmentError}</DismissibleError>}
       {uiActionError && <DismissibleError language={language} onDismiss={onDismissUiActionError}>{uiActionError.includes('\n')

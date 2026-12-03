@@ -121,8 +121,8 @@ test('editable text and decision replies keep GUI recovery error ownership witho
   const store = createLocalAgentStore();
   const sessionId = 'session:reply-recovery';
   const target = { sessionId, runId: 'run:reply', planId: 'plan:reply', revision: 1 };
-  const interaction = { interactionId: 'interaction:reply', runId: 'run:reply', status: 'pending' };
-  store.setState({ sessionId, projection: { sessionId, revision: 3,
+  const interaction = { interactionId: 'interaction:reply', runId: 'run:reply', callId: 'call:reply', status: 'pending' };
+  store.setState({ sessionId, projection: { sessionId, revision: 3, run: { runId: 'run:reply', status: 'waiting', waitingReason: 'userInput' },
     messages: [{ messageId: 'message:editable', role: 'user', content: 'Original text' }],
     pendingPlan: { runId: 'run:reply', planId: 'plan:reply', revision: 1 },
     interactions: [interaction], pendingInteraction: interaction,

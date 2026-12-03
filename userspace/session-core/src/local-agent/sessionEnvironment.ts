@@ -76,12 +76,21 @@ export function decodeSessionEnvironment(value: unknown): { data: Record<string,
   return { data, hostExecutionAllowed };
 }
 
+// Reply language is a Host preference, independent of installing the product's shell/environment guidance.
+export function responseLanguageInstruction(data: Record<string, unknown>): string {
+  const automatic = (data.configuration as { responseLanguage?: string } | null)?.responseLanguage === 'auto';
+  const preference = automatic
+    ? `Use the language of the user's conversation for progress updates, questions and final replies unless the user requests another language.${data.responseLanguage ? ` If the conversation gives no indication, use ${data.responseLanguage}.` : ''}`
+    : `Use ${data.responseLanguage ?? "the user's language"} for user-facing text unless the user requests another language.`;
+  return preference + ' Keep that language across handoffs and tool calls; option IDs, code and tool output are not requests to switch languages.';
+}
+
 export function environmentInstruction(value: unknown, toolNames: readonly string[] = [], coding?: { cwd?: string }): RunRuntimeSnapshot['instructions'][number] {
   const { data } = decodeSessionEnvironment(value);
   const shell = data.shell as { tool: string; dialect: string };
   const target = data.executionTarget as { kind: string; distribution?: string };
   const hasShell = data.shellAvailable === true && toolNames.includes(shell.tool);
-  const language = `Use ${data.responseLanguage ?? "the user's language"} for user-facing text unless the user requests another language.`;
+  const language = responseLanguageInstruction(data);
   const commands = data.developerCommands as string[];
   const available = hasShell && commands.length ? `Detected commands on PATH: ${commands.join(', ')}. This records executable discovery; runtime dependencies, sandbox access and service readiness are established by the command's actual result.` : '';
   if (coding) {

@@ -1593,7 +1593,8 @@ test('new runs refresh execution facts while restart and compaction retain each 
     workspaceSandbox: { available: false, reason: 'fixture sandbox probe diagnostic' },
     runtimeExecutables: { kernel: '/opt/achbit/achbit-kernel', cli: '/opt/achbit/achbit-cli' } };
   const saved = environmentInstruction(observed);
-  assert.equal(saved.text, 'Use zh-CN for user-facing text unless the user requests another language.');
+  assert.match(saved.text, /^Use zh-CN for user-facing text unless the user requests another language\./u);
+  assert.match(saved.text, /option IDs, code and tool output are not requests to switch languages/u);
   const codingText = environmentInstruction(observed, ['bash']).text;
   assert.match(codingText, /Command environment/u);
   assert.doesNotMatch(codingText, /productDocsPath|achbitCli|hostDataDirectory|--host-data-dir|commandPaths|developerCommands/u);
@@ -5134,7 +5135,8 @@ async function verifyExplicitFocusCompaction() {
         assert.deepEqual(request.messages.slice(0, requests[0].messages.length), requests[0].messages,
           'summary must preserve the preceding conversation prefix');
         assert.equal(request.messages.at(-1).role, 'user');
-        assert.match(request.messages.at(-1).content, /^Write a concise Markdown handoff for continuing the user's task/ );
+        assert.match(request.messages.at(-1).content, /^Write a concise Markdown handoff for continuing the user's task/);
+        assert.match(request.messages.at(-1).content, /response language and preserve any explicit language request for the next turn/);
         assert.match(request.messages.at(-1).content, /Focus the handoff on existing evidence relevant to:\nPreserve the selected facts\.$/);
         yield providerEvent(request.requestId, 'assistant.message', {
           messageId: 'provider-message:focus-summary',
