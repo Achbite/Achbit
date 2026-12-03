@@ -351,7 +351,7 @@ function cacheProjection(projection: SessionProjection, observedAt: number | nul
   }
   return view;
 }
-function readSessionView(sessionId: string, signal?: AbortSignal): Promise<CachedSessionView> {
+function readSessionView(sessionId: string, signal?: AbortSignal, purpose: 'display' | 'addressedInput' = 'display'): Promise<CachedSessionView> {
   const previous = projectionReadQueues.get(sessionId);
   const queue = previous && !previous.signal?.aborted ? previous : { signal, changes: 0, tail: undefined };
   projectionReadQueues.set(sessionId, queue);
@@ -359,25 +359,34 @@ function readSessionView(sessionId: string, signal?: AbortSignal): Promise<Cache
     signal?.throwIfAborted();
     if (projectionReadQueues.get(sessionId) !== queue) throw new Error('conversation_session_not_found');
   };
-  const revisionFloor = () => Math.max(store.getState().sessionStatuses[sessionId]?.revision ?? 0,
-    projectionCache.get(sessionId)?.projection.revision ?? 0);
+  const revisionFloor = () => {
+    const { projection, sessionStatuses } = store.getState();
+    return Math.max(sessionStatuses[sessionId]?.revision ?? 0, projectionCache.get(sessionId)?.projection.revision ?? 0,
+      projection?.sessionId === sessionId ? projection.revision : 0);
+  };
   const fetchView = async () => {
     checkOwner();
-    let observedAt = observationAtRead(), changes = queue.changes;
+    // A run-addressed command is checked again by Session. Verify facts known at click/read time;
+    // draft deltas arriving during the GET invalidate cache reuse, not this one command.
+    const addressed = purpose === 'addressedInput', minimum = revisionFloor();
+    let epoch = observationGap, observedAt = observationAtRead(), changes = queue.changes;
     let projection = await getDesktopSessionProjection(sessionId, signal);
     checkOwner();
-    if (projection.revision < revisionFloor() || changes !== queue.changes) {
-      // Coalesce events that crossed the read, even when a draft did not advance revision.
+    if (projection.revision < (addressed ? minimum : revisionFloor())
+      || (addressed ? epoch !== observationGap : changes !== queue.changes)) {
+      // Retry a stale page or a gap once. Background display reads also coalesce same-revision draft updates.
       changes = queue.changes;
+      epoch = observationGap;
       observedAt = observationAtRead();
       projection = await getDesktopSessionProjection(sessionId, signal);
       checkOwner();
-      if (projection.revision < revisionFloor()) throw new Error('session_projection_revision_behind');
+      if (projection.revision < (addressed ? minimum : revisionFloor())) throw new Error('session_projection_revision_behind');
+      if (addressed && epoch !== observationGap) throw new Error('session_projection_not_verified');
     }
     const visible = store.getState().projection;
     const previous = projectionCache.get(sessionId)?.projection ?? (visible?.sessionId === sessionId ? visible : undefined);
     const current = cacheProjection(projection, observedAt);
-    if (changes !== queue.changes) needsRevalidation.add(current.projection);
+    if (changes !== queue.changes || projection.revision < revisionFloor()) needsRevalidation.add(current.projection);
     else hiddenChanges.delete(sessionId); // This sample covers even a burst that crossed the first read.
     if (store.getState().sessionId !== sessionId) return current;
     failedReadGeneration = undefined;
@@ -417,7 +426,7 @@ function readSessionView(sessionId: string, signal?: AbortSignal): Promise<Cache
   });
   return read;
 }
-async function freshRun(id: string): Promise<SessionProjection | null> {
+async function freshRun(id: string, addressedRunId?: string): Promise<SessionProjection | null> {
   const signal = viewReadController.signal;
   if (!store.getState().runtimeReady) await waitForExecution(signal);
   const previousInput = acceptedInputs.get(id);
@@ -427,10 +436,10 @@ async function freshRun(id: string): Promise<SessionProjection | null> {
   const state = store.getState();
   if (state.sessionId !== id) throw new Error('conversation_session_changed');
   if (state.errorSource === 'projection' || failedReadGeneration === generation || (state.projection && needsRevalidation.has(state.projection))) {
-    const current = await readSessionView(id, signal);
+    const current = await readSessionView(id, signal, addressedRunId ? 'addressedInput' : 'display');
     signal.throwIfAborted();
     store.setState({ ...current, ...projectModelSettings(current.projection), error: null, errorSource: null });
-    if (needsRevalidation.has(current.projection)) throw new Error('session_projection_not_verified');
+    if (!addressedRunId && needsRevalidation.has(current.projection)) throw new Error('session_projection_not_verified');
     return current.projection;
   }
   return state.projection;
@@ -1045,12 +1054,20 @@ const store = create<LocalAgentState>((set, get) => ({
   respondInteraction: async (response, interactionId, submissionId) => {
     const state = get();
     const sessionId = requiredSession(state);
-    const shown = state.projection?.pendingInteraction;
-    const current = await freshRun(sessionId);
-    const interaction = current?.pendingInteraction;
-    if (!shown || shown.runId !== interaction?.runId || shown.callId !== interaction.callId
-      || (interactionId ?? shown.interactionId) !== interaction.interactionId) throw new Error('interaction_response_missing');
-    if (!interaction || interaction.status !== 'pending' || !response.trim()) throw new Error('interaction_response_missing');
+    const owner = generation;
+    const id = interactionId ?? state.projection?.pendingInteraction?.interactionId;
+    const shown = state.projection?.interactions.find(item => item.interactionId === id && item.status === 'pending');
+    const changed = () => {
+      const error = 'interaction_response_missing';
+      if (generation === owner && get().sessionId === sessionId) set({ error, errorSource: submissionId ? { kind: 'input', submissionId } : 'command' });
+      return new Error(error);
+    };
+    if (!shown || state.projection?.sessionId !== sessionId || !response.trim()) throw changed();
+    const current = await freshRun(sessionId, shown.runId);
+    const interaction = current?.interactions.find(item => item.interactionId === id && item.status === 'pending');
+    if (generation !== owner || get().sessionId !== sessionId) throw new Error('conversation_session_changed');
+    if (!interaction || current?.run?.runId !== shown.runId || !['running', 'waiting'].includes(current.run.status)
+      || interaction.runId !== shown.runId || interaction.callId !== shown.callId) throw changed();
     return await submitDecision(
       set,
       get,
@@ -1313,9 +1330,15 @@ async function submitNewRun(
     const reasoningEffortOverride = get().reasoningEffortOverride
       ?? (!get().sessionId && profile?.thinking !== 'disabled' ? profile?.reasoningEffort ?? null : null);
     const selected = get().sessionId;
-    const controls = selected ? await freshRun(selected) : null;
+    const shownRun = initial.projection?.sessionId === selected ? initial.projection?.run : null;
+    const insertRunId = type === 'message.submit' && !retained.afterRun && !planMode && shownRun
+      && ['running', 'waiting'].includes(shownRun.status) ? shownRun.runId : undefined;
+    const controls = selected ? await freshRun(selected, insertRunId) : null;
     if (generation !== submissionGeneration || get().sessionId !== selected) throw new Error('conversation_session_changed');
     const activeRun = controls?.run;
+    if (insertRunId && (activeRun?.runId !== insertRunId || !['running', 'waiting'].includes(activeRun.status))) {
+      throw new Error('queued_input_run_unavailable'); // Never retarget an insert to a successor or start a new run.
+    }
     if (retained.afterRun && (selected !== retained.afterRun.sessionId || activeRun?.runId !== retained.afterRun.runId
       || !['failed', 'cancelled'].includes(activeRun.status))) throw new Error('run_not_current');
     const queuedMessage = type === 'message.submit' && activeRun && ['running', 'waiting'].includes(activeRun.status);
