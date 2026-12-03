@@ -12,7 +12,7 @@ import { useAutoDismiss } from '../shared/useAutoDismiss';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
 import { FileChanges, roundChangeActivities } from './FileChanges';
-import { ReasoningHistory } from './ReasoningDetails';
+import { ReasoningDetails, useReasoningHistory } from './ReasoningDetails';
 import { PlanPreviewCard } from './PlanPreviewCard';
 import ProviderStageStatus from './ProviderStageStatus';
 import { RunTiming } from './RunTiming';
@@ -23,7 +23,7 @@ import { ToolActivityGroup } from './ToolActivityDetails';
 import type { BlockingShell } from './shellProgress';
 import { openingRows } from './openingRows';
 import type { LocalInput } from '../../state/localInputs';
-import { appendLocalInputs, rowMountKey, conversationRounds, type ProjectionItem, type AssistantDraftItem, type ConversationRow, type ConversationRound } from './conversationItems';
+import { appendLocalInputs, rowMountKey, conversationRounds, projectionItems, type ProjectionItem, type AssistantDraftItem, type ConversationRow, type ConversationRound } from './conversationItems';
 import type { ConversationViewport } from './useConversationViewport';
 import { ConversationNavigation } from './ConversationNavigation';
 import { ReadingBodyActive } from './ConversationBodies';
@@ -132,6 +132,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   };
   const selectedSession = useConversationSessionId();
   const assistantDraft = runView?.assistantDraft ?? null;
+  const { index: history, loadEarlier } = useReasoningHistory(showReasoning && active ? content?.sessionId : undefined,
+    showReasoning ? content?.timeline?.at(-1)?.timelineId : undefined, assistantDraft?.turnId, runView?.run?.status);
   const submitting = useLocalAgentStore(state => state.sessionId === sessionKey && state.submitting);
   const welcomeIndex = useLocalAgentStore((state) => state.welcomeIndex);
   const welcomeSuffix = welcomeIndex === 0 ? '' : `.${welcomeIndex}`;
@@ -204,7 +206,9 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     }
   }, [setMessageFeedback, setUiActionError]);
 
-  const renderItem = (item: Exclude<ProjectionItem, { type: 'toolGroup' }>): React.ReactNode => item.type === 'message' ? (
+  const renderItem = (item: Exclude<ProjectionItem, { type: 'toolGroup' }>): React.ReactNode => item.type === 'reasoning' ? (
+    <ReasoningDetails sessionId={sessionKey} requestId={item.value.spans[0]!.requestId} spans={item.value.spans} />
+  ) : item.type === 'message' ? (
         <article
           data-message-id={item.value.messageId}
           className={`local-agent__message local-agent__message--${item.value.role}`}
@@ -315,7 +319,11 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
             && activity.kind === 'tool' && ['requested', 'active', 'waiting'].includes(activity.status))} />
       )}
 </>;
-  const items = conversationItems;
+  const items = useMemo(() => {
+    if (!history?.spans.length || !content) return conversationItems;
+    // The live disclosure already owns this turn until the draft hands off to history.
+    return projectionItems(content, history.spans.filter(span => span.requestId !== assistantDraft?.turnId || span.runId !== assistantDraft.runId));
+  }, [conversationItems, content, history?.spans, assistantDraft?.runId, assistantDraft?.turnId]);
   const committedRounds = useMemo(() => conversationRounds(items, draftItems, runView?.run?.runId), [items, draftItems, runView?.run?.runId]);
   const rounds = useMemo(() => appendLocalInputs(committedRounds, active ? localInputs : noLocalInputs), [committedRounds, active, localInputs]);
   useEffect(() => {
@@ -376,9 +384,6 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       content: () => <RichContentScope.Provider value={row.item?.type === 'message' || row.item?.type === 'narrative' || row.draft?.type === 'text'
         ? { sessionId: sessionKey, rowKey: row.key, contentKey: 'body' } : null}>{renderRow(row)}</RichContentScope.Provider>,
     }));
-    if (showReasoning && content) rows.push({ key: `${round.key}:reasoning-history`, sequence: undefined, process: true, required: false,
-      live: current && !displaySettled, content: () => <ReasoningHistory sessionId={content.sessionId} runId={round.runId}
-        activeTurnId={current ? assistantDraft?.turnId : undefined} throughTimelineId={current ? content.timeline.at(-1)?.timelineId : undefined} /> });
     if (current && !displaySettled) rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: true, required: false, live: true, content: () => providerStatus });
     const changeActivities = displaySettled || terminal
       ? roundChangeActivities(content, round.runId)
@@ -426,6 +431,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
           </strong>
         </div>
       )}
+      {history?.error && <p role="alert">{history.error}</p>}
+      {history?.earlier && <button type="button" onClick={loadEarlier}>{t(language, 'agent.reasoning.earlier')}</button>}
       {rounds.map(round => renderRound(round))}
       {content && <UiEventStack sessionId={content.sessionId} language={language} />}
       {runView && <StoppedRunStatus projection={runView} language={language} onError={setUiActionError} />}

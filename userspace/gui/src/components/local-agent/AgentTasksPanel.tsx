@@ -168,6 +168,7 @@ export function AgentConversationHistory({ projection, name, language, expanded 
       if (!item) return draft?.type === 'text'
         ? <article key={key}><MarkdownContent streaming>{draft.block.displayContent ?? draft.block.content}</MarkdownContent></article>
         : draft?.type === 'planPreview' ? <PlanPreviewCard key={key} preview={draft.value} language={language} /> : null;
+      if (item.type === 'reasoning') return null; // This compact view does not request reasoning history.
       if (item.type === 'plan') return <PlanCard key={key} plan={item.value} active={false} language={language} workspaceBindings={projection.workspaceBindings} />;
       if (item.type === 'interaction') return <InteractionCard key={key} interaction={item.value} language={language} disabled />;
       return <article key={key}>

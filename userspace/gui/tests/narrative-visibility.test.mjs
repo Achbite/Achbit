@@ -87,14 +87,20 @@ test('progress and tools remain ordered, collapse together after the answer, and
   assert.match(reopened, /conversation-process-toggle[^>]*aria-expanded="true"/);
 });
 
-test('running reasoning history stays mounted only when the existing display preference is enabled', async t => {
+test('reasoning uses the preference for the live turn and real foldable timeline rows for history', async t => {
   const { props, runId, render } = await transcript(t);
-  const key = `${runId}:reasoning-history`;
-  assert.equal(render(props).includes(`data-conversation-anchor="${key}"`), false);
-  const enabled = render({ ...props, showReasoning: true });
-  assert.match(rowTag(enabled, key), /data-virtual-rendered="true"/);
-  assert.doesNotMatch(rowTag(enabled, key), /\bhidden=/);
-  const settled = render({ ...props, showReasoning: true, displaySettledRunIds: new Set([runId]),
-    projection: { ...props.projection, run: { runId, status: 'completed' } } });
-  assert.match(rowTag(settled, key), /\bhidden=/, 'completed reasoning retains the existing process disclosure');
+  const live = { ...props.projection, assistantDraft: {runId,turnId:'req',blocks:[],activity:{phase:'reasoning'}} };
+  assert.doesNotMatch(render({...props,projection:live}), /class="conversation-reasoning"/);
+  assert.match(render({...props,projection:live,showReasoning:true}), /class="conversation-reasoning"/);
+  const spans = ['A','B'].map((requestId,i)=>({runId,requestId,sequence:2+i,start:0}));
+  const row = {type:'reasoning',sequence:2,value:{runId,spans}};
+  const items = [...props.conversationItems.slice(0,2),row,...props.conversationItems.slice(2)];
+  const enabled = render({...props,showReasoning:true,conversationItems:items});
+  assert.equal((enabled.match(/class="conversation-reasoning"/g)??[]).length,1,'one control for both requests');
+  assert.ok(enabled.indexOf('group:before') < enabled.indexOf('class="conversation-reasoning"'));
+  assert.ok(enabled.indexOf('class="conversation-reasoning"') < enabled.indexOf('stream:progress'));
+  const settled = render({...props,showReasoning:true,conversationItems:items,displaySettledRunIds:new Set([runId]),
+    projection:{...props.projection,run:{runId,status:'completed'}}});
+  assert.match(settled, /data-conversation-anchor="reasoning:[^"]+"[^>]*hidden=/,'reasoning folds with the completed process');
+  assert.doesNotMatch(enabled, /:reasoning-history/,'no duplicate list at the end of the round');
 });
