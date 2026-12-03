@@ -1,7 +1,7 @@
 import type { PreparedToolDescriptor, RunRuntimeSnapshot } from '@achbit/protocol';
 import { codingToolInstruction, codingToolNames } from './codingTools.js';
 import { USER_SYSTEM_PROMPT_ID } from './coreInstructions.js';
-import { environmentInstruction } from './sessionEnvironment.js';
+import { environmentInstruction, responseLanguageInstruction } from './sessionEnvironment.js';
 
 /** An in-flight run is not reconfigured using the next-run defaults. */
 export function capturedPresentation({ coreToolInterface, codingTools, instructions }: RunRuntimeSnapshot) {
@@ -28,6 +28,9 @@ export function codingPromptInstructions(runtime: RunRuntimeSnapshot, tools: rea
   instructions.push(...runtime.instructions.filter(item => !owned.has(item.id)).sort((a, b) => a.id.localeCompare(b.id, 'en')));
   if ((expanded || shared) && runtime.instructions.some(item => item.id === 'achbit.session-environment')) {
     instructions.push(environmentInstruction(runtime.environment, tools.filter(tool => tool.availability === 'callable').map(tool => tool.name)));
+  } else if (runtime.environment.responseLanguage || runtime.environment.configuration) {
+    // Default/shared and minimal recipes need the recorded language, not the optional environment block.
+    instructions.push({ id: 'achbit.response-language', text: responseLanguageInstruction(runtime.environment) });
   }
   // Append the user's preference after built-in guidance and before path-scoped project rules.
   const addendum = runtime.instructions.find(item => item.id === USER_SYSTEM_PROMPT_ID);
