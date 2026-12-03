@@ -845,6 +845,8 @@
     "agent.interaction.previous": "Previous question",
     "agent.interaction.next": "Next question",
     "agent.decision.pending": "Pending decisions",
+    "agent.decision.writeMessage": "Write a message",
+    "agent.decision.queueMessage": "Queue a message without answering the permission request",
     "agent.interaction.skip": "Skip",
     "agent.approval.question": "Allow this action?",
     "agent.approval.record.requested": "Requested permission",

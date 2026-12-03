@@ -16,11 +16,13 @@ export function composerDecisionView(composer: Pick<SessionProjection, 'pendingA
     ? JSON.stringify([composer.conversationKey, composer.pendingApproval.approvalId,
       composer.pendingPlan?.planId, composer.pendingPlan?.revision])
     : null;
-  const showApproval = Boolean(composer.pendingApproval
-    && (!concurrentDecisionKey || selectedTextDecision !== concurrentDecisionKey));
-  const foregroundInteractionId = !showApproval && !composer.pendingPlan
+  const approval = composer.pendingApproval;
+  const messageViewKey = approval ? JSON.stringify(['message', composer.conversationKey, approval.runId, approval.callId, approval.approvalId]) : null;
+  const showMessage = messageViewKey !== null && selectedTextDecision === messageViewKey;
+  const showApproval = Boolean(approval && !showMessage && (!concurrentDecisionKey || selectedTextDecision !== concurrentDecisionKey));
+  const foregroundInteractionId = !showMessage && !showApproval && !composer.pendingPlan
     ? composer.pendingInteraction?.interactionId ?? null : null;
-  return { concurrentDecisionKey, showApproval, foregroundInteractionId };
+  return { concurrentDecisionKey, messageViewKey, showMessage, showApproval, foregroundInteractionId };
 }
 
 /** A run-level wait may belong to another call. Only this approval's handoff changes its owner. */

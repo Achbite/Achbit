@@ -78,12 +78,25 @@ export function useAgentComposer(
   const pendingScopeAddition = pendingPlan ? planScopeAddition(projection?.plans.find((plan) => (
     plan.planId === pendingPlan.planId && plan.revision === pendingPlan.revision - 1
   )), pendingPlan) : null;
-  const textDecision = Boolean(pendingPlan || pendingInteraction);
-  const [selectedTextDecision, setSelectedTextDecision] = useState<string | null>(null);
-  const { foregroundInteractionId } = composerDecisionView({ conversationKey, pendingApproval, pendingPlan, pendingInteraction }, selectedTextDecision);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [selectedView, setSelectedView] = useState<string | null>(null);
+  const offer = { conversationKey, pendingApproval, pendingPlan, pendingInteraction };
+  const { messageViewKey } = composerDecisionView(offer);
+  const previousView = useRef({ conversationKey, messageViewKey, ordinary: false });
+  // Keep a mounted, focused ordinary editor (including an active IME) through a new human handoff.
+  const keepEditing = messageViewKey !== null && previousView.current.messageViewKey !== messageViewKey
+    && previousView.current.conversationKey === conversationKey && previousView.current.ordinary
+    && textareaRef.current !== null && textareaRef.current === document.activeElement;
+  const selectedTextDecision = keepEditing ? messageViewKey : selectedView;
+  const { foregroundInteractionId, showMessage, showApproval } = composerDecisionView(offer, selectedTextDecision);
+  const textDecision = !showMessage && Boolean(pendingPlan || pendingInteraction);
+  useLayoutEffect(() => {
+    previousView.current = { conversationKey, messageViewKey, ordinary: !showApproval && !textDecision };
+    if (keepEditing) setSelectedView(messageViewKey);
+  }, [conversationKey, messageViewKey, showApproval, textDecision, keepEditing]);
   const [messageEdit, setMessageEdit] = useState<{ sessionId: string; message: ProjectionMessage; revision: number } | null>(null);
-  const editingMessage = messageEdit?.sessionId === sessionId ? messageEdit : null;
-  const composerStateKey = pendingPlan
+  const editingMessage = !showMessage && messageEdit?.sessionId === sessionId ? messageEdit : null;
+  const composerStateKey = showMessage ? conversationKey : pendingPlan
     ? `${conversationKey}:plan:${pendingPlan.planId}:${pendingPlan.revision}`
     : pendingInteraction
       ? `${conversationKey}:interaction:${pendingInteraction.interactionId}`
@@ -151,7 +164,6 @@ export function useAgentComposer(
   const pluginPickerRef = useRef<HTMLDivElement | null>(null);
   const permissionControlRef = useRef<HTMLDivElement | null>(null);
   const permissionMenuRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composerStatesRef = useRef(new Map<string, ComposerState>());
   const [, refreshInteractionDrafts] = useState(0);
   const pendingSubmissionsRef = useRef(new Map<string, ComposerState>());
@@ -326,7 +338,7 @@ export function useAgentComposer(
 
   const submitDraft = async (input?: Event) => {
     const submittedText = draft;
-    if (compositionActiveRef.current || compositionCommitPendingRef.current) return;
+    if (showApproval || activeComposerStateKeyRef.current !== composerStateKey || compositionActiveRef.current || compositionCommitPendingRef.current) return;
     if (!textDecision && !editingMessage && !pendingApproval) {
       const command = parseComposerCommand(submittedText);
       if (command && ['simloop', 'fullloop'].includes(command.name) && command.argument) {
@@ -393,15 +405,16 @@ export function useAgentComposer(
           await editMessage(editingMessage.message.messageId, submittedText, editingMessage.revision, submittedComposerState.submissionId);
           return;
         }
-        if (pendingPlan) {
+        if (textDecision && pendingPlan) {
           await respondPlan({ kind: 'requestRevision', text: submittedText }, submittedComposerState.submissionId);
           return;
         }
-        if (pendingInteraction) {
+        if (textDecision && pendingInteraction) {
           await respondInteraction(submittedText, pendingInteraction.interactionId, submittedComposerState.submissionId);
           return;
         }
-        const command = parseComposerCommand(submittedText);
+        // The explicit message tab sends literal input, including /focus or /plan, to the original run.
+        const command = showMessage ? null : parseComposerCommand(submittedText);
         const planTask = command?.name === 'plan' ? command.argument : undefined;
         const reply = command?.name === 'focus' && command.argument
           ? await focusContext(command.argument, submittedFilesystemPaths, submittedPluginSelections, submittedComposerState.pastedTexts, onSessionCreated, submittedComposerState.pastedImages, submittedComposerState)
@@ -631,7 +644,7 @@ export function useAgentComposer(
         return;
       }
     }
-    if (pendingPlan && event.key === 'Escape' && !event.repeat
+    if (textDecision && pendingPlan && event.key === 'Escape' && !event.repeat
       && !event.nativeEvent.isComposing && !compositionActiveRef.current
       && !compositionCommitPendingRef.current) {
       event.preventDefault();
@@ -799,7 +812,7 @@ export function useAgentComposer(
     : Boolean(draft.trim() || pastedTexts.length || pastedImages.length || pendingFilesystemPaths.length || recoveredContent.filesystemReferences.length || editingMessage?.message.filesystemReferences.length)
       && !retiredSkillNotice && !modelSettingsBusy && !catalogBusy
       && Boolean(canCancel || (modelSelectionConfirmed && profiles.some((profile) => profile.id === selectedProfileId && profile.enabled))));
-  const showStopAction = canCancel && !pendingPlan && (Boolean(pendingInteraction)
+  const showStopAction = canCancel && (!pendingPlan || showMessage) && (Boolean(textDecision && pendingInteraction)
     || (!draft.trim() && !pastedTexts.length && !pastedImages.length && !pendingFilesystemPaths.length && !recoveredContent.filesystemReferences.length));
   const canRestoreFailedDraft = composerStateIsEmpty(currentComposerStateRef.current);
   const restoreFailedDraft = (index: number) => {
@@ -850,7 +863,20 @@ export function useAgentComposer(
     cancelMessageEdit,
     textDecision,
     selectedTextDecision,
-    setSelectedTextDecision,
+    setSelectedTextDecision: (next: string | null) => {
+      const currentKey = activeComposerStateKeyRef.current, el = textareaRef.current;
+      if (next !== null && next === selectedTextDecision && el) { el.focus({ preventScroll: true }); return; }
+      if (el) recordComposerElementState(el, true);
+      const incomingKey = next === messageViewKey && next !== null ? conversationKey
+        : pendingPlan ? `${conversationKey}:plan:${pendingPlan.planId}:${pendingPlan.revision}`
+        : pendingInteraction ? `${conversationKey}:interaction:${pendingInteraction.interactionId}` : conversationKey;
+      if (next !== null) {
+        const saved = { ...(composerStatesRef.current.get(incomingKey) ?? readComposerDraft(incomingKey)), focused: true };
+        composerStatesRef.current.set(incomingKey, saved);
+        if (incomingKey === currentKey) pendingComposerRestoreRef.current = { key: incomingKey, state: saved };
+      }
+      setSelectedView(next);
+    },
     foregroundInteractionId,
     readInteractionDraft,
     updateInteractionDraft,

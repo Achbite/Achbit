@@ -845,6 +845,8 @@
     "agent.interaction.previous": "上一个问题",
     "agent.interaction.next": "下一个问题",
     "agent.decision.pending": "待处理事项",
+    "agent.decision.writeMessage": "写消息",
+    "agent.decision.queueMessage": "补充消息将排队，不会回应权限请求",
     "agent.interaction.skip": "跳过",
     "agent.approval.question": "允许执行这项操作？",
     "agent.approval.record.requested": "已请求权限",
