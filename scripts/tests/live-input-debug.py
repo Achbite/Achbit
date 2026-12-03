@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Windows Debug regression: insert during streaming; answer two real cards in reverse order.
+"""Native Debug regression: insert during streaming; answer two real cards in reverse order.
 
 python scripts/tests/live-input-debug.py --artifact bin/debug/win64 --work-root NEW_DIR
+python3 scripts/tests/live-input-debug.py --artifact bin/debug/macos-arm64 --work-root NEW_DIR
 Uses the packaged WebView, GUI command path and Session with a local deterministic Provider.
 """
 import argparse
@@ -12,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -22,20 +24,25 @@ def main():
     parser.add_argument('--work-root', type=Path, required=True)
     args = parser.parse_args()
     package, root = args.artifact.resolve(), args.work_root.resolve()
-    build = json.loads((package / 'BUILDINFO.json').read_text(encoding='utf-8'))
-    if os.name != 'nt' or build['buildKind'] != 'debug' or not build['debugControl']:
-        raise ValueError('A Windows Debug package is required')
+    macos = sys.platform == 'darwin'
+    if not __debug__ or (not macos and os.name != 'nt'):
+        parser.error('Use native macOS or Windows and run Python without -O.')
+    contents = package / 'Achbit-Debug.app/Contents'
+    runtime, binaries, suffix = (contents / 'Resources', contents / 'MacOS', '') if macos else (package, package, '.exe')
+    build = json.loads((runtime / 'BUILDINFO.json').read_text(encoding='utf-8'))
+    if build['buildKind'] != 'debug' or not build['debugControl'] or build['platform'] != ('macos-arm64' if macos else 'win64'):
+        raise ValueError('Select the native Debug package for this platform.')
     root.mkdir()  # Refuse an existing state root or receipt.
     state, workspace = root / 'state', root / 'workspace'
     workspace.mkdir()
     for key in list(os.environ):
         if key.startswith('ACHBIT_') or key.lower() in ('http_proxy', 'https_proxy', 'all_proxy'):
             del os.environ[key]
-    cli = package / 'achbit-cli.exe'
-    os.environ.update(ACHBIT_USER_ROOT=str(state), ACHBIT_RUNTIME_DIR=str(package),
-        ACHBIT_E2E_DAEMON=str(package / 'achbit-kernel.exe'), ACHBIT_E2E_CLI=str(cli),
-        ACHBIT_E2E_TUI=str(package / 'achbit-tui.exe'), ACHBIT_LLM_API_KEY='debug-local-fixture',
-        ACHBIT_E2E_SESSION_BRIDGE=str(package / 'session-core/dist/debug/sessionServiceBridge.js'),
+    cli = binaries / ('achbit-cli' + suffix)
+    os.environ.update(ACHBIT_USER_ROOT=str(state), ACHBIT_RUNTIME_DIR=str(runtime),
+        ACHBIT_E2E_DAEMON=str(binaries / ('achbit-kernel' + suffix)), ACHBIT_E2E_CLI=str(cli),
+        ACHBIT_E2E_TUI=str(binaries / ('achbit-tui' + suffix)), ACHBIT_LLM_API_KEY='debug-local-fixture',
+        ACHBIT_E2E_SESSION_BRIDGE=str(runtime / 'session-core/dist/debug/sessionServiceBridge.js'),
         NO_PROXY='127.0.0.1,localhost', no_proxy='127.0.0.1,localhost')
     spec = importlib.util.spec_from_file_location('support', Path(__file__).with_name('support.py'))
     f = importlib.util.module_from_spec(spec); spec.loader.exec_module(f)
@@ -141,11 +148,15 @@ def main():
         assert [p['text'] for k,p in facts if k == 'input.queued'] == [supplement, questions[1][1], questions[0][1]]
         assert [p['response'] for k,p in facts if k == 'interaction.resolved'] == [questions[1][1], questions[0][1]]
         assert sum(k == 'run.started' for k,_ in facts) == sum(k == 'run.settled' for k,_ in facts) == 1
-        print('PASS Windows Debug: streaming insert, second then first question, 3 queued inputs, 1 run, no duplicated answers, Chinese labels and language instruction in the actual Provider request.', flush=True)
+        print(f"PASS {build['platform']} Debug: streaming insert, second then first question, 3 queued inputs, 1 run, no duplicated answers, Chinese labels and language instruction in the actual Provider request.", flush=True)
     finally:
         release.set()
         try:
-            if receipt.is_file(): debug('stop'); print('Owned Debug GUI and Host stopped.', flush=True)
+            if receipt.is_file() and json.loads(receipt.read_text(encoding='utf-8')).get('ownsHost') is True:
+                stopped = debug('stop')
+                if not stopped.get('cleanupComplete'):
+                    raise RuntimeError('Owned Debug Host cleanup was not confirmed')
+                print('Owned Debug GUI and Host stopped.', flush=True)
         finally:
             srv.shutdown(); srv.server_close(); thread.join(timeout=3)
 

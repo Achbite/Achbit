@@ -43,6 +43,10 @@ For Windows cross-volume acceptance, supply an existing writable directory outsi
 python scripts/tests/git-fetch-debug.py bin/debug/win64 --cross-volume-parent E:\Temp
 ```
 
+## Live input while a reply is streaming
+
+Run `python3 scripts/tests/live-input-debug.py --artifact bin/debug/macos-arm64 --work-root NEW_DIR` on Apple Silicon, or use `python` and `bin/debug/win64` on Windows. The work root must be new. With an isolated Debug workbench and a loopback Provider, the script sends a follow-up while streaming and answers two pending question cards in reverse order. It checks the originating run, the stored option IDs, the labels and response-language instruction in the next Provider request, and that no answer is duplicated. GUI actions use synthetic DOM input, not OS keystrokes.
+
 ## Packaged Provider-stage checks
 
 After building, run the existing fixture script on the target host from the checkout:
