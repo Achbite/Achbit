@@ -26,6 +26,15 @@ impl SkillReadScope {
     }
 }
 
+/// A Kernel-generated binding, not part of the agent's input schema. Use text
+/// for volume/file identities so a JSON round trip never rounds a 64-bit ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitTagGrant {
+    pub metadata: PathBuf,
+    pub directory_ids: Vec<String>,
+}
+
 /// Resolved by Kernel admission; model requests are not execution grants.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +44,9 @@ pub struct FileAccessScope {
     pub sandbox_backend: Option<String>,
     #[serde(default)]
     pub network_access: bool,
+    /// Captured by admission, for distinct non-propagating Windows metadata grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_tag_grant: Option<GitTagGrant>,
     pub read: Vec<PathBuf>,
     pub write: Vec<WorkspaceWriteTarget>,
     pub read_only: Vec<PathBuf>,
@@ -155,6 +167,13 @@ pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> std::io::Result<Pat
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Whole .git, refs/replace, objects/info, configuration, hooks and credentials
+/// are deliberately absent. File replacement directly under .git requires a
+/// separate design: never grant the containing directory for a lock file.
+pub fn git_metadata_area(area: &str) -> bool {
+    achbit_kernel_tools::kernel_internal::WINDOWS_GIT_METADATA_AREAS.contains(&area)
 }
 
 pub fn git_metadata(root: &Path) -> KernelResult<Vec<PathBuf>> {

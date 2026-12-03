@@ -21,6 +21,7 @@ mod runner;
 mod state;
 mod token;
 
+pub use acl::capture_tag_grant;
 pub(crate) use runner::Child;
 pub use state::configure;
 
@@ -30,6 +31,8 @@ pub(crate) struct Sandbox {
     grants: Vec<windows_policy::Grant>,
     /// Grant index and its path capability index.
     entries: Vec<(usize, usize)>,
+    tag_binding: Option<crate::file_access::GitTagGrant>,
+    tag_lease: Option<acl::TagLease>,
     warnings: Vec<String>,
 }
 
@@ -37,6 +40,7 @@ fn grant_kind(access: windows_policy::Access) -> &'static str {
     match access {
         windows_policy::Access::Read => "Read",
         windows_policy::Access::Write => "Write",
+        windows_policy::Access::GitDirectory => "GitDirectory",
         windows_policy::Access::Traverse => "Traverse",
     }
 }
@@ -71,6 +75,7 @@ impl Sandbox {
             let name = match grant.access {
                 // Traversal of ancestors reveals no contents and is shared by all.
                 windows_policy::Access::Traverse => state.capability_name("Traverse", None),
+                windows_policy::Access::GitDirectory => acl::call_name().map_err(unavailable)?,
                 access => state.capability_name(grant_kind(access), Some(&grant.path)),
             };
             let capability = names
@@ -87,6 +92,8 @@ impl Sandbox {
             profile,
             grants,
             entries,
+            tag_binding: files.git_tag_grant.clone(),
+            tag_lease: None,
             warnings: Vec::new(),
         })
     }
@@ -99,11 +106,13 @@ impl Sandbox {
     ) -> Result<Child, String> {
         trace.at(Phase::Launch, "ledger");
         let state = state::state()?;
-        let grants: Vec<_> = self
+        let (tag, grants): (Vec<_>, Vec<_>) = self
             .entries
             .iter()
             .map(|(grant, capability)| (&self.grants[*grant], self.capabilities.sid(*capability)))
-            .collect();
+            .partition(|(grant, _)| grant.access == windows_policy::Access::GitDirectory);
+        let binding = self.tag_binding.as_ref();
+        let lease = &mut self.tag_lease;
         let warnings = &mut self.warnings;
         runner::spawn(
             command,
@@ -113,6 +122,13 @@ impl Sandbox {
             trace,
             |token, _job| {
                 *warnings = acl::ensure(&grants, token, state)?;
+                match (binding, tag.as_slice()) {
+                    (None, []) => {}
+                    (Some(b), [(g, sid)]) if g.path == b.metadata.join("refs/tags") => {
+                        *lease = Some(acl::TagLease::install(b, *sid, token, state)?);
+                    }
+                    _ => return Err("Tag binding and admitted directory differ".into()),
+                }
                 Ok(())
             },
         )
@@ -123,9 +139,12 @@ impl Sandbox {
         &self.warnings
     }
 
-    /// Persistent grants stay for later invocations; the scratch grant leaves
-    /// with the scratch directory. Nothing is revoked per invocation.
+    /// The process job is finished before the one-call ACE is removed. Ordinary
+    /// path capabilities keep their existing persistent lifecycle.
     pub(crate) fn cleanup(&mut self) -> Result<(), String> {
+        if let Some(lease) = self.tag_lease.take() {
+            lease.release(state::state()?)?;
+        }
         Ok(())
     }
 }

@@ -10,12 +10,19 @@ pub(super) struct RequestedFiles {
     pub read: Vec<PathBuf>,
     #[serde(default)]
     pub write: Vec<PathBuf>,
+    // Named subsets, never model-supplied absolute gitdirs or arbitrary paths.
+    #[serde(
+        default,
+        rename = "gitMetadataWrite",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub git_metadata_write: Vec<String>,
     pub reason: Option<String>,
 }
 
 impl RequestedFiles {
     pub fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.write.is_empty()
+        self.read.is_empty() && self.write.is_empty() && self.git_metadata_write.is_empty()
     }
 
     fn resolve(&mut self) -> Result<(), LocalAgentKernelError> {
@@ -239,6 +246,83 @@ pub(super) fn prepare_file_access(
             }
         }
     }
+    if !prepared.file_requests.git_metadata_write.is_empty() {
+        let invalid = |message: &str| {
+            LocalAgentKernelError::input(
+                "$.requestFileAccess.gitMetadataWrite",
+                "gitMetadataWriteScope",
+                message,
+                None,
+            )
+        };
+        let backend = config
+            .sandbox_backend
+            .as_deref()
+            .unwrap_or_else(|| achbit_kernel_runtime::workspace_sandbox::native_backend_id());
+        if !cfg!(windows)
+            || config.wsl.is_some()
+            || backend != "windows-lpac"
+            || !is_shell_tool(&prepared.operation)
+            || prepared.is_host_process()
+            || !prepared.workspace_policy.as_ref().is_some_and(|p| {
+                matches!(p.access, WorkspaceAccess::Project)
+                    && p.root == root
+                    && Some(&p.id) == prepared.workspace_id.as_ref()
+            })
+            || !project_roots.iter().any(|p| p == root)
+        {
+            return Err(invalid("Git metadata authority requires the selected, bound project root and native Windows LPAC. No alternate execution target was selected."));
+        }
+        if prepared.file_requests.git_metadata_write.as_slice() != ["refs/tags"]
+            || !prepared.file_requests.read.is_empty()
+            || !prepared.file_requests.write.is_empty()
+            || prepared
+                .file_requests
+                .reason
+                .as_ref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(invalid(
+                "Request only refs/tags and a reason. Request other file access separately.",
+            ));
+        }
+        let metadata = root.join(".git");
+        if !files.read_only.contains(&metadata)
+            || !metadata.join("HEAD").is_file()
+            || !metadata.join("refs").is_dir()
+            || !metadata.join("objects").is_dir()
+            || resolve_path(&metadata).map_err(file_error)? != metadata
+            || metadata
+                .join("commondir")
+                .try_exists()
+                .map_err(|_| invalid("Cannot verify the repository layout."))?
+        {
+            return Err(invalid("Only an ordinary in-project .git directory is supported. Shared and redirected metadata stay protected."));
+        }
+        for area in &prepared.file_requests.git_metadata_write {
+            let path = metadata.join(area);
+            if !achbit_kernel_runtime::file_access::git_metadata_area(area)
+                || !path.is_dir()
+                || resolve_path(&path).map_err(file_error)? != path
+            {
+                return Err(invalid("Select only the existing, non-redirected refs/tags directory. Other refs, objects, config, hooks, credentials and parent directories stay protected."));
+            }
+            prepared.file_requests.write.push(path);
+        }
+        prepared.file_requests.write.sort();
+        prepared.file_requests.write.dedup();
+        #[cfg(windows)]
+        {
+            files.git_tag_grant = Some(
+                achbit_kernel_runtime::workspace_sandbox::windows::capture_tag_grant(&metadata)
+                    .map_err(|_| {
+                        invalid(
+                            "Cannot bind the approved tag directory to its ordinary repository.",
+                        )
+                    })?,
+            );
+        }
+    }
     if matches!(
         prepared.scope,
         PreparedEffectScope::WorkspaceRead | PreparedEffectScope::WorkspaceMutation
@@ -330,6 +414,10 @@ impl PreparedEffect {
         }
         context["fileEnvironment"] = self.file_environment();
         context["fileAccess"] = self.file_requests.display();
+        if let Some(grant) = &self.file_access.git_tag_grant {
+            // The journal compares this Kernel-only context again on dispatch.
+            context["gitTagDirectoryIds"] = json!(grant.directory_ids);
+        }
         Some(context)
     }
 
@@ -346,7 +434,7 @@ impl PreparedEffect {
     pub(super) fn execution_file_access(&self) -> FileAccessScope {
         let mut files = self.file_access.clone();
         self.file_requests.apply(&mut files);
-        if self.git_write_requested {
+        if self.git_write_requested && self.file_requests.git_metadata_write.is_empty() {
             files.read_only.retain(|path| {
                 !self
                     .file_requests

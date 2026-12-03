@@ -10,6 +10,7 @@ Use the run's recorded target, shell and PATH, plus the project's build instruct
 | Test/build outputs | Plan `writablePaths` for specific output directories, not the project root. An empty list grants no project write directory to the workspace shell. |
 | Optional temporary scripts and logs | Session scratch space retains files across calls. Each shell call has its own temporary directory. |
 | Additional outside files | `requestFileAccess` with exact paths and a reason |
+| Tag entries in an ordinary bound repository (native Windows LPAC only) | Shell `requestFileAccess.gitMetadataWrite: ["refs/tags"]` plus a reason; user approval for this call only |
 | Network in the sandbox | `requestNetworkPermission`; file scope stays unchanged |
 | Host execution | `requestHostPermission`; obtain approval before executing |
 
@@ -38,6 +39,8 @@ In automatic mode, the selector shows the detected shell name. After installing 
 Use the recorded shell dialect. PowerShell 5.1 has no `&&` / `||`; after a native command, capture `$LASTEXITCODE` and explicitly return it. Achbit runs PowerShell scripts as temporary UTF-8 files without changing machine execution policy.
 
 The recorded `workspaceSandbox` status checks basic startup of the selected Windows shell inside LPAC. Changing the selected shell or refreshing the environment repeats the check. **Check Windows support** also checks the platform's LPAC launch support. Neither check establishes that every child tool or service is compatible. For `*_workspace_sandbox_unavailable`, inspect `workspaceSandbox.reason` and the command's actual error.
+
+A workspace Shell may request the **existing** `.git/refs/tags` directory of its selected ordinary repository. The user reviews the exact command and tag directory for this call; this is directory-entry access, not authorization for just one ref name. Other refs, objects, config, hooks, root lock files (`index.lock`, `FETCH_HEAD`) and redirected/shared metadata are not included. Network requires its own decision. This does not establish that the installed Git can resolve its current directory, or that fetch/commit/push work.
 
 `windows_git_cwd_reported` preserves the process's failure to resolve its working directory on the two native read probes and on a standalone `git update-ref refs/tags/<literal-name> <full-object-id>`. This reports Git's exact error, not an ACL decision. A genuine reference-lock error, script, pipeline, truncated result or mere exit 128 does not produce this diagnosis. The original stderr and native exit code are retained. `windows_msys_init_reported` preserves the distinct MSYS startup report. Neither proves a denied metadata write. The startup probe requires a marker emitted by the selected interpreter, not merely a zero launcher exit.
 

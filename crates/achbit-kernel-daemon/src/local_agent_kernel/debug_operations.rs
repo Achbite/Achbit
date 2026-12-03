@@ -563,6 +563,11 @@ impl LocalAgentKernel {
         )?;
         prepared.file_access.sandbox_backend =
             prepared.generation.executor_config.sandbox_backend.clone();
+        if !prepared.file_requests.git_metadata_write.is_empty()
+            && prepared.network_request.is_some()
+        {
+            return Err(LocalAgentKernelError::input("$.requestNetworkPermission", "separateNetworkGrant", "Direct operations cannot combine a Git metadata approval with a new network grant.", None));
+        }
         prepared.file_access.network_access = prepared.network_request.is_some();
         if let PreparedToolInput::Container { input, target } = &mut prepared.input {
             *target = prepared

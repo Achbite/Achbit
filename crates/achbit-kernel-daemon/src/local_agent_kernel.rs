@@ -1652,6 +1652,12 @@ impl LocalAgentKernel {
                     break;
                 }
             }
+            if !prepared.file_requests.git_metadata_write.is_empty()
+                && prepared.network_request.is_some()
+                && prepared.network_authority.is_none()
+            {
+                return Err(LocalAgentKernelError::input("$.requestNetworkPermission", "separateNetworkGrant", "This Git metadata decision cannot enable networking. Obtain a separate network grant for this environment first.", None));
+            }
             prepared.file_access.network_access =
                 prepared.network_authority.is_some() || prepared.network_request.is_some();
         }
@@ -3309,7 +3315,9 @@ impl PreparedEffect {
     }
 
     fn agent_can_review(&self) -> bool {
-        self.review_policy().1 == "review" && self.command_rule().is_none_or(|rule| rule == "allow")
+        self.file_requests.git_metadata_write.is_empty()
+            && self.review_policy().1 == "review"
+            && self.command_rule().is_none_or(|rule| rule == "allow")
     }
 
     fn is_host_process(&self) -> bool {
@@ -3436,6 +3444,23 @@ impl PreparedEffect {
         if !self.file_requests.is_empty() {
             preview["authorizationScope"] = json!("runFiles");
             preview["fileAccess"] = self.file_requests.display();
+            if !self.file_requests.git_metadata_write.is_empty() {
+                // No default reusable scope for a single-call tag directory.
+                preview
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("authorizationScope");
+                preview["summary"] = json!(format!(
+                    "{}\nGit metadata (this call only): {}\nNetwork: {}",
+                    preview["summary"].as_str().unwrap_or_default(),
+                    self.file_requests.git_metadata_write.join(", "),
+                    if self.file_access.network_access {
+                        "separately authorized"
+                    } else {
+                        "offline"
+                    }
+                ));
+            }
             if let Some(reason) = &self.file_requests.reason {
                 preview["summary"] = json!(format!(
                     "{}\n{reason}",

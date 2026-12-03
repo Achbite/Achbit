@@ -26,6 +26,10 @@ const WRITE: u32 =
 /// Optional paths this process could not grant: not retried or reported again.
 static UNGRANTABLE: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
+mod tag_lease;
+pub use tag_lease::capture_tag_grant;
+pub(super) use tag_lease::{call_name, TagLease};
+
 /// Make every grant effective for the suspended child's token. Returns warnings
 /// for skipped optional grants (each reported once per process).
 pub(super) fn ensure(
@@ -84,6 +88,9 @@ pub(super) fn ensure(
             Access::Read => READ,
             Access::Traverse => TRAVERSE,
             Access::Write => READ | WRITE,
+            Access::GitDirectory => {
+                return Err("A tag grant requires its own one-call lease".into())
+            }
         };
         // A normal user's Everyone/Users/AAP access is not proof of LPAC access.
         // Query the suspended child, including its package claims and capabilities.
@@ -116,7 +123,7 @@ pub(super) fn ensure(
                 propagate,
             })?;
         }
-        let inherit = if metadata.is_dir() && grant.access != Access::Traverse {
+        let inherit = if metadata.is_dir() && propagate {
             SUB_CONTAINERS_AND_OBJECTS_INHERIT
         } else {
             NO_INHERITANCE
