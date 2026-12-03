@@ -18,6 +18,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--artifact', required=True, type=Path)
     ap.add_argument('--commit', required=True)
+    ap.add_argument('--work-root', type=Path, help='Existing short parent for the disposable state and repository.')
     args = ap.parse_args()
     pkg = args.artifact.resolve(strict=True)
     meta = json.loads((pkg / 'BUILDINFO.json').read_bytes())
@@ -29,7 +30,10 @@ def main():
     for key in list(os.environ):
         if key.upper().startswith(('ACHBIT_', 'GIT_', 'GCM_', 'WEBVIEW2_', 'OTEL_')) or key.lower() in ('http_proxy', 'https_proxy', 'all_proxy', 'node_options'):
             del os.environ[key]
-    with tempfile.TemporaryDirectory(prefix='achbit-normal-workspace-git-') as directory:
+    # This fixture can itself be launched by an agent. Its TEMP is then an already
+    # deeply nested per-command workspace; keep the separate SQL/output tree short.
+    parent = (args.work_root or Path(os.environ['LOCALAPPDATA']) / 'Temp').resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix='ab-wgit-', dir=parent) as directory:
         root = Path(directory).resolve(); ws = root / 'project'; state = root / 'state'; tmp = root / 'tmp'; template = root / 'template'
         for path in (ws, tmp, template): path.mkdir()
         (ws / '中文').mkdir()
@@ -89,7 +93,7 @@ def main():
                     out = jobs[-1]['result']
                 return out
             out = f.wait_until(terminal, 30, 'No matching terminal job'); facts = out['details']['sandbox']
-            assert out['executionScope'] == 'workspace' and facts['actualBackend'] == 'windows-lpac' and facts['networkGranted'] is False and facts['processReaped'] is True
+            assert out.get('executionScope') == 'workspace' and facts.get('actualBackend') == 'windows-lpac' and facts.get('networkGranted') is False and facts.get('processReaped') is True, (label, facts.get('phase'), facts.get('operation'), facts.get('reasonCode'))
             assert out['environment']['pathSource'] == 'preparedRunEnvironmentWithBundledGit' and out['exitCode'] == expected, (label, out.get('exitCode'), facts.get('reasonCode'))
             print('PASS', label, 'exit', expected, flush=True); return out
         cleanup = False
