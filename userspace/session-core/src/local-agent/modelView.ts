@@ -6,6 +6,13 @@ import type {
 
 import { modelContextEvents } from './modelContext.js';
 
+export const projectInputLabel = '项目协作输入';
+
+// Mail carries task data at user-message priority. Only the Host assigns its origin.
+export function projectInputForModel(text: string): ContextModelViewContribution['message'] {
+  return { role: 'user', content: JSON.stringify({ source: 'projectMailbox', text }) };
+}
+
 /** Read derived views from the same journal; execution facts remain authoritative. */
 export function journalModelViews(events: readonly SessionEvent[]): {
   throughSequence: number;
@@ -13,11 +20,15 @@ export function journalModelViews(events: readonly SessionEvent[]): {
 } {
   let throughSequence = 0;
   const contributions = new Map<string, ContextModelViewContribution>();
+  const projectInputs = new Set(events.flatMap(event => event.type === 'run.started'
+    && event.payload.runtimeSnapshot.projectAssignment ? [`message:${event.payload.inputMessageId}`] : []));
   for (const event of modelContextEvents(events)) {
     if (event.type !== 'context.composed' || !event.payload.modelView) continue;
     throughSequence = Math.max(throughSequence, event.payload.modelView.throughSequence);
     for (const contribution of event.payload.modelView.additions) {
-      contributions.set(contribution.contributionId, contribution);
+      const legacy = projectInputs.has(contribution.contributionId) && contribution.label !== projectInputLabel;
+      contributions.set(contribution.contributionId, legacy ? { ...contribution, label: projectInputLabel,
+        message: projectInputForModel(contribution.message.content) } : contribution);
     }
   }
   return { throughSequence, contributions };

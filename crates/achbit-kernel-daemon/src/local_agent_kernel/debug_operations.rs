@@ -67,7 +67,26 @@ pub(super) fn initialize_store(connection: &Connection) -> Result<(), LocalAgent
         record_json TEXT NOT NULL CHECK(json_valid(record_json))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS debug_operations_control ON debug_operations(control_id, accepted_at);")
-        .map_err(|e| failure("debug_operation_schema_failed", e.to_string()))
+        .map_err(|e| failure("debug_operation_schema_failed", e.to_string()))?;
+
+    // The Host holds the exclusive data-root lease before opening this store.
+    // Its predecessor can no longer complete an operation. Keep its attempt,
+    // evidence and release flag; the new Host cannot attest to old side effects.
+    connection
+        .execute(
+            "UPDATE debug_operations
+            SET status='indeterminate', record_json=json_insert(
+                json_set(record_json, '$.status', 'indeterminate',
+                         '$.recoveredAfterRestart', json('true'), '$.previousStatus', status,
+                         '$.completedAt', ?1, '$.updatedAt', ?1,
+                         '$.version', coalesce(json_extract(record_json,'$.version'),0)+1),
+                '$.error',json_object('code','debug_operation_owner_lost',
+                            'message','The previous Host exited before recording a final outcome.'))
+          WHERE status IN ('accepted','preparing','approvalRequired','executing')",
+            [crate::now_text()],
+        )
+        .map_err(|e| failure("debug_operation_recovery_failed", e.to_string()))?;
+    Ok(())
 }
 
 impl LocalAgentKernel {
@@ -1443,6 +1462,10 @@ mod tests {
                 permission_settings,
             }
         }
+        fn require_write_approval(&self) {
+            self.permission_settings.lock().unwrap()["agent.permissions.workspaceMutation"] =
+                json!("plan");
+        }
         async fn call(&self, tool: &str, input: Value) -> Value {
             let accepted = self.kernel.debug_call("control:test", tool, input).unwrap();
             self.kernel
@@ -1459,6 +1482,59 @@ mod tests {
         fn drop(&mut self) {
             self.kernel.debug_release_control("control:test").unwrap();
             std::fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn reopening_settles_unowned_debug_operations_once_without_asserting_release() {
+        let db = Connection::open_in_memory().unwrap();
+        initialize_store(&db).unwrap();
+        for status in [
+            "accepted",
+            "preparing",
+            "approvalRequired",
+            "executing",
+            "completed",
+        ] {
+            let record = json!({"operationId":status,"attemptId":status,"status":status,"version":3,
+                "resourcesReleased":status=="completed","evidence":"existing output"});
+            db.execute(
+                "INSERT INTO debug_operations VALUES (?1,'control',?1,?1,'bash',?1,'1',?2)",
+                params![status, record.to_string()],
+            )
+            .unwrap();
+        }
+        initialize_store(&db).unwrap();
+        initialize_store(&db).unwrap();
+        let mut rows = db
+            .prepare("SELECT operation_id,status,record_json FROM debug_operations")
+            .unwrap();
+        for (id, status, raw) in rows
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+        {
+            let record: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(record["attemptId"], id);
+            assert_eq!(record["evidence"], "existing output");
+            assert_eq!(record["status"], status);
+            if id == "completed" {
+                assert_eq!(status, "completed");
+                assert_eq!(record["resourcesReleased"], true);
+                assert_eq!(record["version"], 3);
+            } else {
+                assert_eq!(status, "indeterminate");
+                assert_eq!(record["previousStatus"], id);
+                assert_eq!(record["resourcesReleased"], false);
+                assert_eq!(record["error"]["code"], "debug_operation_owner_lost");
+                assert_eq!(record["version"], 4);
+            }
         }
     }
 
@@ -1632,6 +1708,7 @@ mod tests {
                 .code,
             "tool_metrics_grouping_unsupported"
         );
+        f.require_write_approval();
         let pending = f
             .call(
                 "fs.write",
@@ -1668,6 +1745,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn write_requires_exact_operation_decision_and_does_not_create_plan() {
         let f = Fixture::new();
+        f.require_write_approval();
         let pending = f
             .call(
                 "fs.write",
@@ -1704,6 +1782,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rejected_inputs_and_cancelled_approvals_remain_queryable() {
         let f = Fixture::new();
+        f.require_write_approval();
         let rejected = f.call("fs.read", json!({"paths":["a","b"]})).await;
         assert_eq!(rejected["status"], "inputRejected", "{rejected}");
         assert_eq!(rejected["timing"]["executor"]["coverage"], "notApplicable");

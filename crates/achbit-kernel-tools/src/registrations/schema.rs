@@ -106,7 +106,7 @@ pub(super) fn provider_schema_for_tool(tool: KernelToolKind) -> Value {
                 },
                 "requestNetworkPermission": {
                     "type": "string", "minLength": 1, "maxLength": 1024,
-                    "description": "Reason to enable network in this sandbox. File permissions stay unchanged. Omit after the environment has an active network grant."
+                    "description": "If the sandboxed command needs the network, include its destination and purpose in this call before execution, unless this environment already has a network grant. For a failed command, establish that the operation needs the network before requesting it. File access stays unchanged."
                 },
                 "requestHostPermission": {
                     "type": "string",

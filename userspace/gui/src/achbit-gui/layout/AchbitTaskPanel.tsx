@@ -9,6 +9,10 @@ import { AgentOverview } from '../../components/local-agent/AgentOverview';
 import { ArtifactLinks } from '../../components/local-agent/ArtifactLinks';
 import { MarkdownInline } from '../../components/local-agent/BufferedMarkdown';
 import { requestWorkspacePreview } from '../../components/local-agent/readerState';
+import { ProjectWorkspace } from '../../components/collaboration/ProjectWorkspace';
+import type { ProjectWorkTarget } from '../../components/local-agent/readerState';
+import { roleView } from '../../components/collaboration/projectView';
+import { ProjectWorkSummary } from '../../components/collaboration/CollaborationControl';
 import { TaskProgressCard, OutputListCard } from './WorkbenchContextCards';
 
 export function ConversationTasks({ language, items, ended }: {
@@ -21,21 +25,33 @@ export function ConversationTasks({ language, items, ended }: {
   })} note={ended && items.some(item => item.status !== 'completed') ? t(language, 'achbitGui.tasks.endedRemaining') : undefined} />;
 }
 
-export default function AchbitTaskPanel({ language, projection }: { language: UiLanguage; projection: SessionProjection | null }) {
+export default function AchbitTaskPanel({ active, language, projection, onInspect }: { active: boolean; language: UiLanguage; projection: SessionProjection | null; onInspect?(key: string | undefined): void }) {
   const display = useDisplayedConversation();
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
-  const childDeliveries = useAgentDeliveries(projection);
+  const childDeliveries = useAgentDeliveries(active ? projection : null);
   const sessionId = useLocalAgentStore(s => s.sessionId);
-  useEffect(() => { setShowAllArtifacts(false); }, [sessionId]);
+  const [opened, setOpened] = useState<{ sessionId: string; project: ProjectWorkTarget } | null>(null);
+  const { selected, current } = roleView(projection, 'standard');
+  const planner = selected === 'planner' || current === 'planner';
+  useEffect(() => { setShowAllArtifacts(false); setOpened(null); }, [sessionId]);
+  const expanded = planner && sessionId && opened?.sessionId === sessionId ? opened.project : null;
+  const inspected = expanded?.attempt?.attemptId;
+  useEffect(() => { onInspect?.(inspected); return () => onInspect?.(undefined); }, [inspected, onInspect]);
   // Preserve the Session's delivery versions, ordering and originating file identities.
   const artifacts = [...new Map([...display.artifacts, ...childDeliveries.artifacts].map(artifact => [artifact.artifactId, artifact])).values()];
   const waitingForChildren = !!projection?.agentTasks?.some(task => task.childRunId) && childDeliveries.sessionId !== sessionId;
   const todoList = projection?.todoList;
   const todoRun = projection?.tokenUsageHistory.find(run => run.runId === todoList?.runId);
+  if (expanded && sessionId) return <aside className="achbit-gui-context-panel project-rail-expanded">
+    <ProjectWorkspace project={expanded} parentSessionId={sessionId} language={language} active={active}
+      onClose={() => { setOpened(null); requestAnimationFrame(() => document.getElementById('project-work-open')?.focus()); }}
+      onNavigate={project => setOpened({ sessionId, project })} />
+  </aside>;
   return <aside className="achbit-gui-context-panel">
     <UiRegion slot="task.panel" data={{ kind: 'tasks', todoList: todoList ?? null, run: todoRun ?? null }}>
       <ConversationTasks language={language} items={todoList?.items ?? []} ended={Boolean(todoRun?.outcome)} />
     </UiRegion>
+    <ProjectWorkSummary active={active} language={language} onOpen={projectId => { if (sessionId) setOpened({ sessionId, project: { projectId } }); }} />
     <UiRegion slot="artifact.panel" data={{ kind: 'artifacts', artifacts, expanded: showAllArtifacts }} actions={{ setExpanded: setShowAllArtifacts }}>
       <ConversationOutputs key={sessionId} artifacts={artifacts} language={language}
         loading={waitingForChildren} expanded={showAllArtifacts} onExpandedChange={setShowAllArtifacts}

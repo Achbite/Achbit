@@ -1,0 +1,663 @@
+mod activity;
+#[cfg(target_os = "macos")]
+pub(crate) mod guardian;
+mod inbox;
+mod member;
+#[cfg(unix)]
+mod oneshot;
+mod protocol;
+#[cfg(test)]
+#[path = "external_agent/protocol_inbox_tests.rs"]
+mod protocol_inbox_tests;
+mod session_home;
+mod tool_content;
+mod worker;
+pub(crate) use session_home::session_home_path;
+
+use crate::collaboration::ExternalJob;
+use achbit_host_connection::process::OwnedHostProcess;
+#[cfg(not(target_os = "macos"))]
+use achbit_host_connection::process::{
+    spawn_owned_host_process, terminate_owned_process_tree_until,
+};
+use protocol::{Kind, Wire};
+use serde_json::{json, Value};
+use std::io::{BufRead, Read};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use std::time::Instant;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::watch;
+pub(crate) use worker::{account_home_path, start_workers};
+
+const MAX_LINE: usize = 1_048_576;
+
+pub(crate) fn member_entry() -> Result<(), String> {
+    member::entry()
+}
+
+fn read_sync_frame(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
+    let mut frame = Vec::new();
+    let count = input
+        .take((MAX_LINE + 1) as u64)
+        .read_until(b'\n', &mut frame)
+        .map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if count > MAX_LINE || frame.last() != Some(&b'\n') {
+        return Err("external_agent_invalid_frame_length".into());
+    }
+    Ok(Some(frame))
+}
+async fn next_frame(input: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>>, String> {
+    let mut frame = Vec::new();
+    loop {
+        let part = input.fill_buf().await.map_err(|e| e.to_string())?;
+        if part.is_empty() {
+            return if frame.is_empty() {
+                Ok(None)
+            } else {
+                Err("external_agent_truncated_frame".into())
+            };
+        }
+        let newline = part.iter().position(|b| *b == b'\n');
+        let length = newline.unwrap_or(part.len());
+        if frame.len() + length > MAX_LINE {
+            return Err("external_agent_frame_too_large".into());
+        }
+        frame.extend_from_slice(&part[..length]);
+        input.consume(length + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(Some(frame));
+        }
+    }
+}
+
+struct Process {
+    owned: Option<OwnedHostProcess>,
+    #[cfg(target_os = "macos")]
+    guardian: guardian::Owner,
+}
+impl Process {
+    fn close(&mut self) -> Result<(), String> {
+        if let Some(mut child) = self.owned.take() {
+            #[cfg(target_os = "macos")]
+            return self.guardian.close(&mut child);
+            #[cfg(not(target_os = "macos"))]
+            terminate_owned_process_tree_until(&mut child, Instant::now() + Duration::from_secs(4))
+                .map_err(|e| format!("external_agent_cleanup_failed: {e}"))?;
+        }
+        Ok(())
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Err(e) = self.close() {
+            eprintln!("{e}");
+        }
+    }
+}
+
+fn executable(kind: Kind, installation: &str) -> Result<PathBuf, String> {
+    let fallback = match kind {
+        Kind::Custom => "",
+        Kind::Pi => "pi",
+        Kind::Dsh => "dsh",
+        Kind::Codex => "codex",
+    };
+    let name = if installation.is_empty() {
+        fallback
+    } else {
+        installation
+    };
+    let path = Path::new(name);
+    if path.is_absolute() && path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if path.components().count() == 1 && name == fallback {
+        if let Some(path) = achbit_kernel_runtime::shell_environment::find_command(name) {
+            if path.is_absolute() {
+                return Ok(path);
+            }
+        }
+    }
+    Err(format!("external_agent_executable_unavailable: {name}"))
+}
+
+struct Run<'a> {
+    job: &'a ExternalJob,
+    home: PathBuf,
+    catalog: &'a Path,
+    session: &'a Path,
+    settings: &'a Path,
+    cancel: watch::Receiver<bool>,
+}
+
+pub(crate) fn probe_oneshot(installation: &str) -> Result<Value, String> {
+    let path = Path::new(installation);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("external_agent_executable_unavailable".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o111
+            == 0
+        {
+            return Err("external_agent_executable_permission_denied".into());
+        }
+    }
+    Ok(
+        json!({"kind":"custom","protocol":"oneshot-stdio","executable":path,"available":true,"details":{"verified":"installation-only"}}),
+    )
+}
+
+pub(crate) async fn probe(kind: &str, installation: &str) -> Result<Value, String> {
+    let kind = Kind::parse(kind)?;
+    if kind == Kind::Custom {
+        return probe_oneshot(installation);
+    }
+    let program = executable(kind, installation)?;
+    let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let result = launch(kind, &program, workspace.path(), None).await?;
+    Ok(
+        json!({"kind":match kind {Kind::Pi=>"pi",Kind::Dsh=>"dsh",Kind::Codex=>"codex",Kind::Custom=>"custom"},"executable":program,"protocol":kind.protocol(),"available":true,"details":result}),
+    )
+}
+
+#[cfg(not(unix))]
+async fn launch(_: Kind, _: &Path, _: &Path, _: Option<Run<'_>>) -> Result<Value, String> {
+    Err("external_agent_interactive_sandbox_unavailable: platform backend cannot own interactive pipes".into())
+}
+
+#[cfg(unix)]
+async fn launch(
+    kind: Kind,
+    program: &Path,
+    workspace: &Path,
+    mut run: Option<Run<'_>>,
+) -> Result<Value, String> {
+    use achbit_kernel_runtime::{
+        executors::{workspace_agent_command, WorkspaceWriteTarget},
+        file_access::FileAccessScope,
+        shell_environment::{find_command, unix_runtime_read_roots},
+    };
+    let scratch = tempfile::Builder::new()
+        .prefix("achbit-member-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let scratch = scratch
+        .path()
+        .canonicalize()
+        .map_err(|e| e.to_string())
+        .map(|root| (scratch, root))?;
+    let temp = &scratch.1;
+    let root = workspace
+        .canonicalize()
+        .map_err(|e| format!("external_workspace_unavailable: {e}"))?;
+    if !root.is_dir() {
+        return Err("external_workspace_not_directory".into());
+    }
+    let helper = std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| e.to_string())?;
+    let host = achbit_host_connection::UserDirectories::resolve().map_err(|e| e.to_string())?;
+    for path in [&host.config_dir, &host.data_dir] {
+        if let Ok(path) = path.canonicalize() {
+            if root.starts_with(&path) || path.starts_with(&root) {
+                return Err("external_workspace_overlaps_host_state".into());
+            }
+        }
+    }
+    // External tools receive the project and required runtime files. A .git
+    // pointer in project content cannot extend that grant to an arbitrary host path.
+    let mut files = FileAccessScope {
+        read: std::iter::once(root.clone())
+            .chain(achbit_kernel_runtime::file_access::system_read_paths())
+            .collect(),
+        ..Default::default()
+    };
+    let node = program
+        .parent()
+        .map(|dir| dir.join("node"))
+        .filter(|p| p.is_file())
+        .or_else(|| find_command("node").filter(|p| p.is_absolute()));
+    for binary in [Some(program), node.as_deref(), Some(&helper)]
+        .into_iter()
+        .flatten()
+    {
+        files
+            .read
+            .extend(unix_runtime_read_roots(binary).map_err(|e| e.to_string())?);
+    }
+    let resolved = program.canonicalize().map_err(|e| e.to_string())?;
+    // Node's published dependency tree includes sibling packages (DSH uses
+    // multiple scoped packages; the Codex launcher delegates to a platform binary).
+    if let Some(modules) = resolved
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "node_modules"))
+    {
+        files.read.push(modules.into());
+    }
+    let home = run.as_ref().map(|r| r.home.as_path()).unwrap_or(temp);
+    if kind == Kind::Codex {
+        // CODEX_HOME must exist even for its offline initialize operation.
+        // create_dir on the final component does not follow existing symlinks.
+        let config = home.join(".codex");
+        match std::fs::create_dir(&config) {
+            Ok(()) => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && std::fs::symlink_metadata(&config).is_ok_and(|m| m.is_dir()) => {}
+            Err(e) => return Err(format!("external_agent_codex_home: {e}")),
+        }
+    }
+    if let Some(r) = run.as_ref() {
+        files.read.push(home.to_path_buf());
+        // Only this conversation member can write the vendor home.
+        files.write.push(WorkspaceWriteTarget {
+            path: home.to_path_buf(),
+            directory: true,
+        });
+        files.network_access = r.job.network_access;
+    }
+    let mut args: Vec<String> = match kind {
+        Kind::Custom => run
+            .as_ref()
+            .ok_or("external_oneshot_requires_attempt")?
+            .job
+            .args
+            .clone(),
+        Kind::Pi => [
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--no-extensions",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        Kind::Dsh => vec!["--profile".into(), "acp".into()],
+        Kind::Codex => vec!["app-server".into()],
+    };
+    if let Some(r) = run.as_ref() {
+        if kind == Kind::Pi {
+            let file = temp.join("achbit-member.js");
+            std::fs::write(&file, member::pi_extension(&helper, temp))
+                .map_err(|e| e.to_string())?;
+            args.extend(["--extension".into(), file.to_string_lossy().into_owned()]);
+            if !r.job.model.is_empty() {
+                args.extend(["--model".into(), r.job.model.clone()]);
+            }
+        }
+    }
+    let mut channel = run
+        .as_ref()
+        .filter(|_| kind != Kind::Custom)
+        .map(|_| member::Channel::create(temp))
+        .transpose()?;
+    let cwd = if run.as_ref().is_some_and(|r| r.job.owner_session.is_some()) {
+        session_home::workdir(home).map_err(|e| e.to_string())?
+    } else {
+        root.clone()
+    };
+    let scope = achbit_kernel_runtime::executors::new_process_scope_id();
+    let mut command = workspace_agent_command(program, &args, &cwd, temp, &scope, &files)
+        .map_err(|e| e.to_string())?;
+    let mut paths = vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+    if let Some(dir) = node.as_ref().and_then(|p| p.parent()) {
+        paths.insert(0, dir.to_path_buf());
+    }
+    command
+        .env(
+            "PATH",
+            std::env::join_paths(paths).map_err(|e| e.to_string())?,
+        )
+        .env("ACHBIT_PROJECT_WORKSPACE", &root)
+        .env("HOME", home)
+        .env("TMPDIR", temp)
+        .env("TMP", temp)
+        .env("TEMP", temp)
+        .env("LANG", "C.UTF-8")
+        .env("CODEX_HOME", home.join(".codex"))
+        .env("PI_CODING_AGENT_DIR", home.join(".pi/agent"))
+        .env("DSH_HOME", home.join(".dsh"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(r) = run.as_ref() {
+        command.env(
+            "ACHBIT_MEMBER_REGISTRATION_REVISION",
+            r.job.revision.to_string(),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    let mut owner = guardian::spawn(&command, &scope, temp)
+        .map_err(|e| format!("external_agent_launch_failed: {e}"))?;
+    #[cfg(not(target_os = "macos"))]
+    let mut owner = Process {
+        owned: Some(
+            spawn_owned_host_process(&mut command)
+                .map_err(|e| format!("external_agent_launch_failed: {e}"))?,
+        ),
+    };
+    let child = &mut owner.owned.as_mut().unwrap().child;
+    let input = tokio::process::ChildStdout::from_std(child.stdout.take().unwrap())
+        .map_err(|e| e.to_string())?;
+    let output = tokio::process::ChildStdin::from_std(child.stdin.take().unwrap())
+        .map_err(|e| e.to_string())?;
+    let stderr = tokio::process::ChildStderr::from_std(child.stderr.take().unwrap())
+        .map_err(|e| e.to_string())?;
+    // Keep stderr drained; it can contain provider diagnostics and must never
+    // be interpreted as a result or persisted to the project mailbox.
+    let drain = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut BufReader::new(stderr), &mut tokio::io::sink()).await;
+    });
+    if kind == Kind::Custom {
+        let r = run.as_mut().ok_or("external_oneshot_requires_attempt")?;
+        let outcome = oneshot::execute(&mut owner, r, input, output).await;
+        let cleanup = tokio::task::spawn_blocking(move || owner.close())
+            .await
+            .map_err(|e| e.to_string())?;
+        drain.abort();
+        cleanup?;
+        return outcome.map(Value::String);
+    }
+    let mut wire = Wire::new(kind, BufReader::new(input), output);
+    wire.inbox = run.as_ref().map(|r| inbox::Inbox::new(r));
+    let mut cancel = run.as_ref().map(|r| r.cancel.clone());
+    let operation = async {
+        let initialized = tokio::time::timeout(Duration::from_secs(25), wire.initialize())
+            .await
+            .map_err(|_| "external_agent_handshake_timeout")??;
+        let Some(r) = run.as_mut() else {
+            return Ok(initialized);
+        };
+        let bound = channel.take().expect("bound member channel");
+        tokio::select! {
+            result=wire.execute(&cwd,&helper,temp,&r.job.prompt,&r.job.model,&r.job.effort)=>result.map(Value::String),
+            result=member_mailbox(bound, r)=>result,
+        }
+    };
+    let protocol = tokio::select! {
+        result=operation => result,
+        _=async {
+            if let Some(rx)=cancel.as_mut(){let _=rx.wait_for(|cancel|*cancel).await;}
+            else {std::future::pending::<()>().await;}
+        }=>Err("external_agent_cancelled".into()),
+        _=tokio::time::sleep(Duration::from_secs(900))=>Err("external_agent_task_timeout".into()),
+    };
+    if protocol.is_err() {
+        let _ = tokio::time::timeout(Duration::from_millis(300), wire.cancel()).await;
+    }
+    let evidence = std::mem::take(&mut wire.command_evidence);
+    drop(wire);
+    let cleanup = tokio::task::spawn_blocking(move || owner.close()).await;
+    drain.abort();
+    let mut result = protocol;
+    if let Err(error) = cleanup.map_err(|e| e.to_string()).and_then(|r| r) {
+        result = Err(match result {
+            Err(original) => format!("{original}; {error}"),
+            Ok(_) => error,
+        });
+    }
+    if let Some(run) = run.filter(|_| !evidence.is_empty()) {
+        let (catalog, session, job) = (
+            run.catalog.to_owned(),
+            run.session.to_owned(),
+            run.job.clone(),
+        );
+        let saved = tokio::task::spawn_blocking(move || {
+            crate::collaboration::record_external_commands(&catalog, &session, &job, evidence)
+        })
+        .await;
+        if let Err(error) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
+            let message = format!("external_command_evidence_failed: {error}");
+            return Err(match result {
+                Err(original) => format!("{original}; {message}"),
+                Ok(_) => message,
+            });
+        }
+    }
+    result
+}
+
+#[cfg(unix)]
+async fn member_mailbox(channel: member::Channel, run: &Run<'_>) -> Result<Value, String> {
+    let mut reader = BufReader::new(channel.reader);
+    let mut writer = channel.writer;
+    loop {
+        let bytes = next_frame(&mut reader)
+            .await?
+            .ok_or("member_channel_closed")?;
+        let Ok(frame) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(id) = frame["id"]
+            .as_str()
+            .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        let Some(command) = frame.get("command").cloned() else {
+            continue;
+        };
+        let result = if command["action"] == "evidence.read" {
+            member_public_read(run, &command).await
+        } else {
+            let catalog = run.catalog.to_owned();
+            let session = run.session.to_owned();
+            let job = run.job.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::collaboration::external_message(
+                    &catalog,
+                    &session,
+                    &job.project_id,
+                    &job.member_id,
+                    &job.attempt_id,
+                    command,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        };
+        let response = match result {
+            Ok(value) => value,
+            Err(error) => json!({"error":error}),
+        };
+        let mut data =
+            serde_json::to_vec(&json!({"id":id,"result":response})).map_err(|e| e.to_string())?;
+        if data.len() > MAX_LINE {
+            data = json!({"id":id,"result":{"error":"member_response_too_large"}})
+                .to_string()
+                .into_bytes();
+        }
+        data.push(b'\n');
+        writer.write_all(&data).await.map_err(|e| e.to_string())?;
+    }
+}
+
+#[cfg(unix)]
+async fn member_public_read(run: &Run<'_>, command: &Value) -> Result<Value, String> {
+    use crate::collaboration::network;
+    let job = run.job;
+    network::EvidenceStore {
+        catalog: run.catalog.to_owned(),
+        session: run.session.to_owned(),
+        settings: run.settings.to_owned(),
+    }
+    .read(&job.project_id, &job.member_id, &job.attempt_id, command)
+    .await
+}
+
+// The opt-in network test drives the installed member subcommand over real stdio and per-attempt FIFOs.
+#[cfg(all(test, unix))]
+pub(crate) async fn read_evidence_via_mcp(
+    store: &crate::collaboration::network::EvidenceStore,
+    job: &ExternalJob,
+    command: Value,
+) -> Result<Value, String> {
+    use tokio::io::AsyncWriteExt;
+    let area = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let channel = member::Channel::create(area.path())?;
+    let run = Run {
+        job,
+        home: area.path().to_owned(),
+        catalog: &store.catalog,
+        session: &store.session,
+        settings: &store.settings,
+        cancel: watch::channel(false).1,
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let binary = exe
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing target directory")?
+        .join("achbit-kernel-daemon");
+    let mut helper = tokio::process::Command::new(binary)
+        .arg("--collaboration-member")
+        .arg("mcp")
+        .arg(area.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_mailbox","arguments":command}});
+    let mut input = helper.stdin.take().unwrap();
+    input
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(input);
+    let output = tokio::select! {
+        error=member_mailbox(channel,&run)=>return Err(format!("mailbox ended: {error:?}")),
+        result=helper.wait_with_output()=>result.map_err(|e|e.to_string())?,
+    };
+    if !output.status.success() {
+        return Err(format!("member exited {}", output.status));
+    }
+    let frame: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    if frame["id"] != 2 || frame["result"]["isError"] == true {
+        return Err(format!("member MCP read failed: {frame}"));
+    }
+    serde_json::from_str(
+        frame["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("missing MCP receipt")?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // This integration test needs the actual platform sandbox (container user
+    // namespaces or macOS Seatbelt). Ordinary parser tests run everywhere.
+    #[tokio::test]
+    #[ignore = "requires an available native workspace sandbox"]
+    async fn offline_registration_probe_denies_workspace_writes_and_reaps_the_process() {
+        let area = tempfile::tempdir().unwrap();
+        let program = area.path().join("probe");
+        let workspace = area.path().join("project");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(&program, r#"#!/bin/sh
+read -r request || exit 11
+test -z "$ACHBIT_HOST_SHELL_TOKEN" || exit 12
+test -z "$OPENAI_API_KEY" || exit 13
+if touch workspace-write; then exit 14; fi
+printf '%s\n' '{"type":"response","command":"get_state","id":"1","success":true,"data":{"isStreaming":false,"model":{"id":"offline-probe"}}}'
+read -r more
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = launch(Kind::Pi, &program, &workspace, None).await.unwrap();
+        assert_eq!(result["model"], "offline-probe");
+        assert!(!workspace.join("workspace-write").exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an available native workspace sandbox"]
+    async fn oneshot_requires_an_exact_nonempty_successful_utf8_delivery() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let make_job = |script: &str, timeout_ms| ExternalJob {
+            owner_session: None,
+            workspace: root.path().into(),
+            kind: "custom".into(),
+            executable: "/bin/sh".into(),
+            network_access: false,
+            timeout_ms,
+            transport: "oneshot-stdio".into(),
+            args: vec!["-c".into(), script.into()],
+            prompt: "A\nB\n".into(),
+            project_id: "p".into(),
+            member_id: "m".into(),
+            task_id: "t".into(),
+            attempt_id: "a".into(),
+            registration_id: "r".into(),
+            revision: 1,
+            model: String::new(),
+            effort: String::new(),
+        };
+        for (script, timeout, expect, ok) in [
+            ("cat; echo diagnostic >&2", 5000, "A\nB\n", true),
+            ("cat; exit 3", 5000, "oneshot_nonzero_exit", false),
+            ("cat >/dev/null", 5000, "oneshot_empty_delivery", false),
+            ("sleep 30", 150, "oneshot_timeout", false),
+        ] {
+            let job = make_job(script, timeout);
+            let (_send, cancel) = watch::channel(false);
+            let run = Run {
+                job: &job,
+                home: home.path().into(),
+                catalog: root.path(),
+                session: root.path(),
+                settings: &root.path().join("settings.json"),
+                cancel,
+            };
+            let result = launch(Kind::Custom, Path::new("/bin/sh"), root.path(), Some(run)).await;
+            if ok {
+                assert_eq!(result.unwrap(), expect);
+            } else {
+                assert!(result.unwrap_err().contains(expect));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn private_member_fifo_round_trip() {
+        let area = tempfile::tempdir().unwrap();
+        let member::Channel { reader, mut writer } = member::Channel::create(area.path()).unwrap();
+        let root = area.path().to_owned();
+        let request = tokio::task::spawn_blocking(move || {
+            member::call(&root, &json!({"action":"message.recv"}))
+        });
+        let mut reader = BufReader::new(reader);
+        assert!(next_frame(&mut reader).await.unwrap().unwrap().is_empty());
+        let frame = next_frame(&mut reader).await.unwrap().unwrap();
+        let call: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(call["command"]["action"], "message.recv");
+        writer
+            .write_all(b"truncated\n{\"id\":\"old\",\"result\":\"stale\"}\n")
+            .await
+            .unwrap();
+        let reply = json!({"id":call["id"],"result":{"deliveries":[]}});
+        writer
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(request.await.unwrap().unwrap(), json!({"deliveries":[]}));
+    }
+}

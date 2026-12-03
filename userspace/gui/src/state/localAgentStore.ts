@@ -111,6 +111,7 @@ export interface LocalAgentState {
   welcomeIndex: number;
   sessionId: string | null;
   draftProjectId: string | null;
+  draftCollaborationRole: 'standard' | 'planner';
   selectedProfileId: string | null;
   reasoningEffortOverride: LlmReasoningEffort | null;
   modelSettingsBusy: boolean;
@@ -152,6 +153,7 @@ export interface LocalAgentState {
   activateSession(sessionId: string): Promise<void>;
   selectModel(profileId: string, effort: LlmReasoningEffort | null): Promise<boolean>;
   setSubagentSettings(patches: Partial<AgentSettings>): Promise<void>;
+  setCollaborationRole(role: 'standard' | 'planner'): Promise<void>;
   setMode(mode: 'minimal' | 'full'): Promise<CommandReply>;
   refresh(): Promise<void>;
   sendMessage(
@@ -509,6 +511,7 @@ const store = create<LocalAgentState>((set, get) => ({
   welcomeIndex: Math.floor(Math.random() * 4),
   sessionId: null,
   draftProjectId: null,
+  draftCollaborationRole: 'standard',
   selectedProfileId: null,
   reasoningEffortOverride: null,
   modelSettingsBusy: false,
@@ -718,6 +721,7 @@ const store = create<LocalAgentState>((set, get) => ({
       projection: null,
       contextWindowReading: null,
       draftProjectId: projectId,
+      draftCollaborationRole: 'standard',
       draftSubagentSettings: defaults.storePath && !defaults.errorMessage ? subagentDefaults(defaults.effectiveSettings) : null,
       subagentSettingsBusy: false,
       modelSettingsBusy: false,
@@ -782,7 +786,7 @@ const store = create<LocalAgentState>((set, get) => ({
     set({
       sessionId, projection: null, contextWindowReading: null, ...cached,
       localInputs: get().localInputs.filter(input => input.sessionId !== null),
-      messageSubmission: null, draftProjectId: null, selectedProfileId: summary.profileId ?? get().defaultProfileId, reasoningEffortOverride: null,
+      messageSubmission: null, draftProjectId: null, draftCollaborationRole: 'standard', selectedProfileId: summary.profileId ?? get().defaultProfileId, reasoningEffortOverride: null,
       ...projectModelSettings(cached?.projection ?? null),
       submitting: false, modelSettingsBusy: false, subagentSettingsBusy: false, loading: !cached, loadingPurpose: cached ? null : 'session',
       error: null, errorSource: null,
@@ -803,6 +807,20 @@ const store = create<LocalAgentState>((set, get) => ({
     try { await flight.promise; } catch (error) {
       if (owner === generation) set({ loading: false, loadingPurpose: null, error: errorMessage(error), errorSource: 'projection' });
     } finally { if (openingFlight === flight) openingFlight = null; }
+  },
+
+  setCollaborationRole: async (role) => {
+    const { sessionId, draftProjectId, submitting } = get();
+    if (!sessionId) {
+      if (!draftProjectId || submitting) throw new Error('collaboration_project_draft_unavailable');
+      set({ draftCollaborationRole: role });
+      return;
+    }
+    await submitCommandAndReconcile(set, get, {
+      schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'session.collaboration.set',
+      sessionId, commandId: nextId('command'), role,
+    });
+    if (get().sessionId === sessionId) set({ draftCollaborationRole: 'standard' });
   },
 
   setMode: async (mode) => {
@@ -1355,6 +1373,12 @@ async function submitNewRun(
       set(state => ({ sessionId, ...view, draftProjectId: null, draftSubagentSettings: null,
         localInputs: state.localInputs.map(input => input.commandId === commandId ? { ...input, sessionId } : input) }));
       void get().refreshCatalog();
+    }
+    // A new project draft chooses its Session role before its first runnable message.
+    // Keep the intent through a failed command so a retry cannot execute as a standard run.
+    if (get().draftCollaborationRole === 'planner') {
+      await get().setCollaborationRole('planner');
+      if (generation !== submissionGeneration || get().sessionId !== sessionId) throw new Error('conversation_session_changed');
     }
     const filesystemReferences = [...(retained.filesystemReferences ?? []), ...(filesystemPaths.length
       ? await resolveConversationFilesystemReferences(sessionId, filesystemPaths)

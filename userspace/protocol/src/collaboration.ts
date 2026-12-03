@@ -1,0 +1,305 @@
+/** Durable project collaboration on the authenticated conversation Host. */
+export type CollaborationAgentKind = 'native' | 'pi' | 'dsh' | 'codex' | 'custom';
+
+export interface CollaborationRegistration {
+  id: string;
+  name: string;
+  kind: CollaborationAgentKind;
+  enabled: boolean;
+  executable: string;
+  accountHome?: string;
+  transport?: 'native-protocol' | 'oneshot-stdio';
+  launchMode?: 'managed' | 'manual';
+  args?: string[];
+  timeoutMs?: number;
+  model: string;
+  effort: string;
+  networkAccess: boolean;
+  probe?: {
+    status: 'verified' | 'failed';
+    revision: number;
+    verifiedAt: string;
+    details?: Record<string, unknown>;
+    reason?: string;
+  };
+  revision: number;
+}
+
+export interface CollaborationTemplateMember {
+  id: string;
+  name: string;
+  registrationId: string;
+  roleDescription?: string;
+  model?: string;
+  effort?: string;
+  managerId?: string;
+  contacts?: string[];
+  subscriptions?: string[];
+  canDelegate?: boolean;
+  canBroadcast?: boolean;
+  sendTypes?: string[];
+  receiveTypes?: string[];
+}
+export interface CollaborationTemplate {
+  id: string;
+  name: string;
+  revision: number;
+  members: CollaborationTemplateMember[];
+}
+
+export interface CollaborationMember {
+  templateId?: string;
+  templateRevision?: number;
+  templateModel?: string;
+  templateEffort?: string;
+  registrationRevision?: number;
+  registrationDefaults?: CollaborationRegistration;
+  id: string;
+  name: string;
+  registrationId: string;
+  sessionId?: string;
+  managerId?: string;
+  roleDescription?: string;
+  model?: string;
+  effort?: string;
+  contacts: string[];
+  enabled: boolean;
+  canDelegate: boolean;
+  canBroadcast: boolean;
+  sendTypes?: string[];
+  receiveTypes?: string[];
+  subscriptions: string[];
+  revision: number;
+}
+
+export type CollaborationTaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
+
+/** Ordered facts for one attempt. Text is an excerpt of public output or a provider summary. */
+export interface CollaborationAttemptActivity {
+  sequence: number;
+  createdAt: string;
+  kind: 'tool' | 'reasoning' | 'message';
+  state: 'requested' | 'running' | 'completed' | 'failed' | 'cancelled' | 'denied' | 'indeterminate' | 'skipped' | 'expired';
+  itemId?: string;
+  label?: string;
+  text?: string;
+}
+
+export interface CollaborationSupervision {
+  status: 'assigned' | 'human';
+  taskId: string;
+  attemptId: string;
+  reason: string;
+  ownerId?: string;
+  triageTaskId?: string;
+  messageId?: string;
+  deliveryId?: string;
+  inspectedBy?: string;
+}
+
+export interface CollaborationAttempt {
+  commandEvidence?: Array<{ itemId: string; status: 'failed' | 'declined' | 'completed'; exitCode?: number; reportedDiagnostic?: string }>;
+  supervision?: CollaborationSupervision;
+  review?: { decisionId: string; status: 'pending'|'accepted'|'revisionRequested'; note?: string;
+    ownerId?: string | null; inspectedBy?: string; decidedBy?: string; wakeTaskId?: string;
+    recovery?: { failedWakeTaskId: string; failedWakeAttemptId: string; reason: string | null } };
+  dutyReadOnly?: boolean;
+  id: string;
+  status: CollaborationTaskStatus;
+  sessionId?: string;
+  runId?: string;
+  result?: string;
+  replyTo?: string;
+  registrationRevision: number;
+  registration: CollaborationRegistration;
+  sources?: {
+    templateId?: string;
+    templateRevision?: number;
+    registrationRevision: number;
+    memberRevision: number;
+    model: 'member' | 'template' | 'registration' | 'runtime';
+    effort: 'member' | 'template' | 'registration' | 'runtime';
+  };
+}
+
+export interface CollaborationTask {
+  id: string;
+  title: string;
+  memberId: string;
+  opinionFor?: { requestedBy: string; question?: string } & (
+    { messageId: string; taskId?: never; attemptId?: never; decisionId?: never; proposal?: never; sessionId?: never; runId?: never } |
+    { taskId: string; attemptId: string; decisionId: string; proposal?: string; sessionId?: never; runId?: never } |
+    { sessionId: string; runId: string; proposal: string; taskId?: never; attemptId?: never; decisionId?: never });
+  requestedBy?: string;
+  cancelRequested?: boolean;
+  status: CollaborationTaskStatus;
+  dependsOn: string[];
+  attempts: CollaborationAttempt[];
+}
+
+/** One page of one tool call. Offsets count Unicode code points. */
+export interface CollaborationToolPart {
+  projectId: string; scopeSessionId: string; memberId: string; taskId: string; attemptId: string;
+  itemId: string; part: 'input' | 'output'; available: boolean; text: string; nextOffset: number | null;
+}
+
+export interface CollaborationMemberHistory {
+  projectId: string;
+  sessionId: string;
+  member: Pick<CollaborationMember, 'id' | 'name'> & Partial<CollaborationMember> & {historical?: true};
+  tasks: CollaborationTask[];
+  throughSequence: number;
+}
+
+export interface CollaborationEvent {
+  senderId?: string;
+  recipientIds?: string[];
+  messageType?: string;
+  fromStatus?: string;
+  toStatus?: string;
+  sequence: number;
+  type: string;
+  memberId?: string;
+  taskId?: string;
+  attemptId?: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface CollaborationRule {
+  id: string;
+  name: string;
+  targetId: string;
+  source: 'event' | 'timer';
+  eventType: string;
+  tag: string;
+  enabled: boolean;
+  revision: number;
+  intervalSeconds?: number;
+  lastOccurrence?: string;
+  lastSequence?: number;
+}
+
+export interface CollaborationReviewRoute {
+  messageType: string;
+  reviewerId: string;
+  enabled: boolean;
+  revision: number;
+  timeoutSeconds?: number;
+}
+export interface CollaborationMessageReview {
+  messageId: string;
+  messageType: string;
+  senderId: string;
+  recipientIds: string[];
+  reviewerId: string;
+  routeRevision: number;
+  taskId?: string;
+  reviewAttemptId?: string;
+  status: 'pending' | 'passed' | 'revise' | 'invalidated';
+  reason?: string;
+  submittedAt: string;
+  expiresAt: string;
+}
+
+export interface CollaborationEvidenceRequest {
+  id: string;
+  projectId: string;
+  memberId: string;
+  taskId: string;
+  attemptId: string;
+  method: 'GET' | 'HEAD';
+  url: string;
+  reason: string;
+  expiresAt: number;
+  status: 'human' | 'model' | 'reviewing' | 'approved' | 'executing';
+}
+
+export interface CollaborationSnapshot {
+  scopeSessionId?: string;
+  snapshotRevision?: string;
+  hasEarlierEvents?: boolean;
+  evidenceRequests?: CollaborationEvidenceRequest[];
+  reviewRoutes?: CollaborationReviewRoute[];
+  messageReviews?: CollaborationMessageReview[];
+  projectId: string;
+  throughSequence: number;
+  members: CollaborationMember[];
+  tasks: CollaborationTask[];
+  waiting: Array<{memberId: string; runId: string; replyTo: string; requestId: string}>;
+  events: CollaborationEvent[];
+  rules: CollaborationRule[];
+}
+
+export interface CollaborationDelivery {
+  deliveryId: string;
+  messageId: string;
+  sequence: number;
+  from: string;
+  to: string;
+  text: string;
+  type: string;
+  tags: string[];
+  replyTo?: string;
+}
+
+export interface CollaborationEventsPage {
+  throughSequence: number;
+  events: CollaborationEvent[];
+}
+
+export interface CollaborationInbox {
+  throughSequence: number;
+  deliveries: CollaborationDelivery[];
+}
+
+type Project = {projectId: string; scopeSessionId?: string};
+type Session = Project & {sessionId: string; runId: string};
+type Task = Project & {taskId: string};
+type Attempt = Task & {attemptId: string};
+type Save<T> = {entity: T; expectedRevision: number};
+
+export type CollaborationUserCommand =
+  | {action: 'registry.list' | 'template.list'}
+  | ({action: 'template.save'} & Save<CollaborationTemplate>)
+  | ({action: 'template.apply'; templateId: string; templateRevision: number; requestId: string; managerId?: string} & Project)
+  | {action: 'registry.resolve' | 'registry.probe'; id: string}
+  | ({action: 'registry.save'} & Save<CollaborationRegistration>)
+  | ({action: 'project.snapshot'; afterRevision?: string; waitMs?: number} & Project)
+  | ({action: 'team.activate'; scopeSessionId: string} & Project)
+  | ({action: 'member.history'; scopeSessionId: string; memberId: string} & Project)
+  | ({action: 'evidence.decide'; approvalId: string; decision: 'allow' | 'deny'} & Project)
+  | ({action: 'reviewRoute.save'; expectedRevision: number; entity: Omit<CollaborationReviewRoute,'revision'>} & Project)
+  | ({action: 'member.save'; adoptRegistration?: boolean} & Project & Save<CollaborationMember>)
+  | ({action: 'rule.save'} & Project & Save<CollaborationRule>)
+  | ({action: 'rule.preview'; ruleId: string} & Project)
+  | ({action: 'task.create'; memberId: string; title: string; requestId: string; dependsOn?: string[]; scopeSessionId?: string} & Project)
+  | ({action: 'task.retry' | 'task.cancel'; requestId: string; attemptId?: string} & Task)
+  | ({action: 'task.review'; decisionId: string; decision: 'accept' | 'revise'; note?: string; requestId: string} & Attempt)
+  | ({action: 'attempt.tool.read'; scopeSessionId: string; memberId: string; itemId: string; part: 'input' | 'output'; offset?: number} & Attempt)
+  | ({action: 'attempt.read'; afterActivityCursor?: string; beforeActivitySequence?: number; waitMs?: number} & Attempt & ({scopeSessionId?: never; memberId?: never} | {scopeSessionId: string; memberId: string}))
+  | ({action: 'pairing.issue'; memberId: string} & Attempt)
+  | ({action: 'pairing.revoke'; pairingId: string} & Project)
+  | ({action: 'events.read'; afterSequence: number; beforeSequence?: number; waitMs?: number} & Project)
+  | ({action: 'source.ingest'; requestId: string; source: string; sourceId: string; text: string; tags?: string[]} & Project);
+
+/** Session transport binds the acting member to its actual session and run. */
+export type CollaborationSessionCommand =
+  | ({action: 'task.create'; member: string; title: string; requestId: string; dependsOn?: string[]} & Session)
+  | {action: 'project.context'; sessionId: string; runId: string}
+  | ({action: 'coordinator.bind'} & Session)
+  | ({action: 'member.bind'; memberId: string; sessionId: string} & Project)
+  | {action: 'native.next'; waitMs?: number}
+  | {action: 'native.recover'}
+  | {action: 'native.parkRecovered'; sessionId: string; runId: string; replyTo: string; checkpoint: string}
+  | ({action: 'native.bind'; sessionId: string; runId: string} & Attempt)
+  | ({action: 'member.configureModel'; member: string; model?: string; effort?: import('./llm.js').LlmReasoningEffort | 'inherit'; requestId: string} & Session)
+  | ({action: 'task.opinion'; reviewerId: string; question?: string; requestId: string} & Session & (
+    {taskId: string; attemptId: string; proposal?: string} | {taskId?: never; attemptId?: never; proposal: string}))
+  | ({action: 'native.fail'; result: string} & Attempt)
+  | ({action: 'message.send'; to: string[]; text: string; requestId: string; replyTo?: string;
+      type?: string; tags?: string[]; broadcast?: boolean; subscribers?: boolean} & Session)
+  | ({action: 'message.wait' | 'message.recv'; from?: string; replyTo?: string; waitMs?: number} & Session)
+  | ({action: 'message.ack'; deliveryId: string} & Session)
+  | ({action: 'message.await'; replyTo: string; requestId: string} & Session)
+  | (Extract<CollaborationUserCommand, {action: 'task.create' | 'task.cancel' | 'task.retry' | 'task.review' | 'attempt.read'}> & Session);

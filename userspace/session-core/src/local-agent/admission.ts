@@ -19,7 +19,7 @@ export function admitSessionEvents(
   events: readonly NewSessionEvent[],
   command?: { input: ConversationCommand; reply: Omit<CommandReply, 'revision'> },
 ): void {
-  if (command) admitCommandBatch(command.input, events, command.reply);
+  if (command) admitCommandBatch(current, command.input, events, command.reply);
   let snapshot = current;
   for (const [index, event] of events.entries()) {
     admitEvent(snapshot, event, events, index);
@@ -35,7 +35,7 @@ export function admitSessionEvents(
   }
 }
 
-function admitCommandBatch(command: ConversationCommand, events: readonly NewSessionEvent[], reply: Omit<CommandReply, 'revision'>): void {
+function admitCommandBatch(current: LoopSnapshot, command: ConversationCommand, events: readonly NewSessionEvent[], reply: Omit<CommandReply, 'revision'>): void {
   if (reply.sessionId !== command.sessionId || reply.commandId !== command.commandId
     || events.some((event) => event.sessionId !== command.sessionId)) throw new Error('session_command_identity_mismatch');
   if (reply.status === 'rejected') {
@@ -57,6 +57,17 @@ function admitCommandBatch(command: ConversationCommand, events: readonly NewSes
       || event.payload.previousBinding.windowLabel !== command.expectedHostBinding.windowLabel
       || event.payload.hostBinding.hostInstanceId !== command.hostBinding.hostInstanceId
       || event.payload.hostBinding.windowLabel !== command.hostBinding.windowLabel) throw new Error('host_rebind_command_event_invalid');
+    return;
+  }
+  if (command.type === 'session.collaboration.set') {
+    const restoreFull = command.role === 'planner' && current.state.mode === 'minimal';
+    const first = events[0];
+    if (restoreFull && (first?.type !== 'session.mode.updated' || first.payload.commandId !== command.commandId
+      || first.payload.mode !== 'full')) throw new Error('session_role_command_event_invalid');
+    const roleEvents = restoreFull ? events.slice(1) : events;
+    if (roleEvents.length !== Number(current.state.collaborationRole !== command.role) || roleEvents.some(event =>
+      event.type !== 'session.collaboration.updated' || event.payload.commandId !== command.commandId
+      || event.payload.role !== command.role)) throw new Error('session_role_command_event_invalid');
     return;
   }
   if (command.type === 'session.mode.set') {
@@ -174,6 +185,9 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
     throw new Error('session_event_run_not_active');
   }
   switch (event.type) {
+    case 'session.collaboration.updated':
+      if (!['standard', 'planner'].includes(event.payload.role)) throw new Error('session_role_invalid');
+      break;
     case 'session.mode.updated':
       if (!['minimal', 'full'].includes(event.payload.mode)) throw new Error('session_mode_invalid');
       break;
@@ -218,6 +232,9 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       break;
     }
     case 'message.committed':
+      if ('assignmentTaskId' in event.payload && (event.payload.role !== 'user' || !state.agentContext)) {
+        throw new Error('agent_assignment_input_invalid');
+      }
       if (event.payload.role === 'user' && event.runId && event.payload.filesystemReferences?.length) {
         if (pendingProvider || pendingToolRequests(events, event.runId).length) throw new Error('input_resources_turn_active');
       }
@@ -243,7 +260,9 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
           const composition = events.findLast(item => item.type === 'context.composed' && item.runId === event.runId
             && item.payload.purpose === 'agent');
           if (composition?.type !== 'context.composed' || wait.afterSequence !== composition.payload.modelView?.throughSequence
-            || operation.action !== 'wait' && !(event.type === 'agent.control.completed' && operation.action === 'spawn'
+            || operation.action !== 'wait' && !(event.type === 'agent.control.completed' && operation.action === 'projectWait'
+              && typeof operation.replyTo === 'string' && operation.replyTo === event.payload.result.replyTo)
+              && !(event.type === 'agent.control.completed' && operation.action === 'spawn'
               && operation.delivery === 'wait' && typeof event.payload.result.taskId === 'string')
             || wait.deadline !== undefined && (event.type !== 'session.control.completed' || typeof operation.timeoutSeconds !== 'number')) {
             throw new Error('control_wait_identity_invalid');

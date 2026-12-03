@@ -1550,6 +1550,20 @@ impl LocalAgentKernel {
             .catalog
             .binding(&request.tool_binding_ref, &request.tool_name)
             .map_err(catalog_error)?;
+        if (binding.origin() != "coreBuiltin"
+            || !matches!(
+                request.tool_name.as_str(),
+                "fs.read" | "session.read" | "skill.read"
+            ))
+            && self
+                .journal
+                .run_restricts_execution(&request.session_id, &request.run_id)?
+        {
+            return Err(LocalAgentKernelError::new(
+                "planner_tool_forbidden",
+                "当前运行只允许读取已授权的证据。",
+            ));
+        }
         if binding.availability() == ToolAvailability::Blocked {
             return Err(LocalAgentKernelError::new(
                 "tool_blocked",
@@ -2755,20 +2769,6 @@ impl LocalAgentKernel {
         self.output_root.join(output_directory_key(session_id))
     }
 
-    pub(crate) fn delete_session_outputs(
-        &self,
-        session_id: &str,
-    ) -> Result<(), LocalAgentKernelError> {
-        match std::fs::remove_dir_all(self.session_output_directory(session_id)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(LocalAgentKernelError::new(
-                "tool_output_cleanup_failed",
-                error.to_string(),
-            )),
-        }
-    }
-
     fn bound_generation(
         &self,
         request: &LocalToolExecutionRequest,
@@ -3924,14 +3924,13 @@ fn permission_mode(
 fn workspace_mutation_mode(
     settings: &Value,
 ) -> Result<WorkspaceMutationMode, LocalAgentKernelError> {
-    match settings
-        .get("agent.permissions.workspaceMutation")
-        .and_then(Value::as_str)
-        .unwrap_or("plan")
-    {
-        "plan" => Ok(WorkspaceMutationMode::Plan),
-        "review" => Ok(WorkspaceMutationMode::Review),
-        "allow" => Ok(WorkspaceMutationMode::Allow),
+    let Some(mode) = settings.get("agent.permissions.workspaceMutation") else {
+        return Ok(WorkspaceMutationMode::Allow);
+    };
+    match mode.as_str() {
+        Some("plan") => Ok(WorkspaceMutationMode::Plan),
+        Some("review") => Ok(WorkspaceMutationMode::Review),
+        Some("allow") => Ok(WorkspaceMutationMode::Allow),
         _ => Err(LocalAgentKernelError::new(
             "agent_permission_setting_invalid",
             "agent.permissions.workspaceMutation 必须是 plan、review 或 allow。",
@@ -4338,6 +4337,16 @@ mod attempt_control_tests {
         )
     }
 
+    pub(super) fn enable_manual_plan(
+        kernel: &LocalAgentKernel,
+        request: &LocalToolExecutionRequest,
+    ) {
+        kernel.journal.append(&json!({
+            "type": "session.permissions.updated", "sessionId": request.session_id,
+            "payload": {"commandId":"explicit-manual-plan","patches":{"agent.permissions.workspaceMutation":"plan"}}
+        })).unwrap();
+    }
+
     fn kernel_with_product_tools(
         resolver: Arc<dyn WorkspaceResolverPort>,
         tool_name: &str,
@@ -4736,6 +4745,7 @@ mod attempt_control_tests {
                 {"workspaceId":"workspace:project","displayName":"Project"},
                 {"workspaceId":"workspace:other","displayName":"Other"}]),
         );
+        enable_manual_plan(&kernel, &request);
         let admission = |manifest| {
             kernel.plan_admission(PlanAdmissionRequest {
                 session_id: request.session_id.clone(),
@@ -5266,6 +5276,7 @@ mod attempt_control_tests {
             "fs.write",
             json!({"workspaceId":"workspace:test", "path":"outside-plan.txt", "content":"new content"}),
         );
+        enable_manual_plan(&kernel, &request);
         let mut effect = kernel.prepare_tool(&request).unwrap();
         assert!(matches!(
             kernel.admit(&request, &effect).unwrap(),
@@ -5363,6 +5374,7 @@ mod attempt_control_tests {
             "fs.write",
             json!({"workspaceId":"workspace:test","path":"result.txt","content":"result"}),
         );
+        enable_manual_plan(&kernel, &request);
         let manifest =
             json!([{"workspaceId":"workspace:added","operation":"fs.write","target":"result.txt"}]);
         let admission = || {

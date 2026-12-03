@@ -1,6 +1,18 @@
 import { isSessionAuthorizationScope } from '@achbit/protocol';
 import type { ResourceJournalEvent, RunLifecycleEvent, SessionEvent } from '@achbit/protocol';
 
+/** Older project workers recorded their dispatch as a user message. The Host-owned
+ * run snapshot and input reference identify it without interpreting anyone's text. */
+export function activeSessionEvents(events: readonly SessionEvent[], originEvents: readonly SessionEvent[] = events): SessionEvent[] {
+  const active = activeConversationEvents(events);
+  const projectInputs = new Set(originEvents.flatMap(event => event.type === 'run.started'
+    && event.payload.runtimeSnapshot.projectAssignment ? [event.payload.inputMessageId] : []));
+  if (!projectInputs.size) return active;
+  return active.map(event => event.type === 'message.committed' && event.payload.role === 'user'
+    && projectInputs.has(event.payload.messageId)
+    ? { ...event, payload: { ...event.payload, role: 'system' } } : event);
+}
+
 /** Journal facts remain intact. A revision excludes only the replaced conversation
  * range; session settings, directory membership and file grants retain their current values. */
 export function activeConversationEvents<Event extends SessionEvent | RunLifecycleEvent | ResourceJournalEvent>(events: readonly Event[]): Event[] {
@@ -18,7 +30,7 @@ export function activeConversationEvents<Event extends SessionEvent | RunLifecyc
   return events.filter((event) => {
     if (event.type === 'conversation.revised') return false;
     if (event.type === 'session.created' || event.type === 'session.permissions.updated'
-      || event.type === 'session.mode.updated' || event.type === 'session.model-settings.updated' || event.type === 'session.subagent-settings.updated' || event.type === 'session.workspaces.updated' || event.type === 'session.directory-index.attached'
+      || event.type === 'session.collaboration.updated' || event.type === 'session.mode.updated' || event.type === 'session.model-settings.updated' || event.type === 'session.subagent-settings.updated' || event.type === 'session.workspaces.updated' || event.type === 'session.directory-index.attached'
       || event.type === 'session.directory-index.detached') return true;
     if (event.type === 'approval.requested' || event.type === 'approval.resolved') {
       const approval = approvals.get(event.payload.approvalId);

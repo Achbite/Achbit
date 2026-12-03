@@ -8,8 +8,10 @@ pub mod attached_process;
 mod client_lease;
 #[cfg(any(target_os = "macos", windows))]
 pub mod computer_use;
+pub mod development_service;
 pub mod installation;
 pub mod loopback_http;
+pub mod member_mcp;
 pub mod process;
 #[cfg(test)]
 mod regression_tests;
@@ -414,7 +416,7 @@ impl HostStartGuard {
 }
 
 #[cfg(unix)]
-fn private_file(path: &Path) -> io::Result<File> {
+pub fn private_file(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .create_new(true)
@@ -537,7 +539,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-fn private_file(path: &Path) -> io::Result<File> {
+pub fn private_file(path: &Path) -> io::Result<File> {
     use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
     use windows_sys::Win32::{
         Foundation::{LocalFree, GENERIC_WRITE, INVALID_HANDLE_VALUE},

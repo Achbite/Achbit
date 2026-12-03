@@ -1,0 +1,228 @@
+//! Capacity is consumed only by claimed jobs. The worker listens for committed
+//! changes and child exits; no periodic scan is needed while idle.
+use super::{executable, launch, Kind, Run};
+use crate::{collaboration as store, HostState};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, JoinSet};
+
+pub(crate) struct Workers {
+    stop: watch::Sender<bool>,
+    join: JoinHandle<()>,
+}
+impl Workers {
+    pub(crate) async fn shutdown(self) {
+        self.stop.send_replace(true);
+        if let Err(e) = self.join.await {
+            eprintln!("external_agent_worker_join: {e}");
+        }
+    }
+}
+pub(crate) fn start_workers(state: &HostState, data: &Path) -> Workers {
+    let (catalog, session, settings) = {
+        let gui = state.gui.lock().expect("GUI state");
+        (
+            gui.paths.catalog_store_path.clone(),
+            gui.paths.session_store_path.clone(),
+            gui.paths.settings_path.clone(),
+        )
+    };
+    let home = data.to_path_buf();
+    let (stop, mut shutdown) = watch::channel(false);
+    let join = tokio::spawn(async move {
+        let mut changes = store::subscribe_changes();
+        let mut running = JoinSet::new();
+        let c = catalog.clone();
+        let s = session.clone();
+        let mut recovered = false;
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+            let mut retry = false;
+            if !recovered {
+                let c = c.clone();
+                let s = s.clone();
+                match tokio::task::spawn_blocking(move || store::recover_external(&c, &s)).await {
+                    Ok(Ok(())) => recovered = true,
+                    result => {
+                        eprintln!("external_agent_recovery_failed: {result:?}");
+                        retry = true;
+                    }
+                }
+            }
+            while recovered && running.len() < 4 && !*shutdown.borrow() {
+                let c = catalog.clone();
+                let s = session.clone();
+                match tokio::task::spawn_blocking(move || store::claimed_external(&c, &s)).await {
+                    Ok(Ok(Some(job))) => {
+                        running.spawn(run_job(
+                            catalog.clone(),
+                            session.clone(),
+                            settings.clone(),
+                            home.clone(),
+                            job,
+                            shutdown.clone(),
+                        ));
+                    }
+                    Ok(Ok(None)) => break,
+                    result => {
+                        eprintln!("external_agent_claim_failed: {result:?}");
+                        retry = true;
+                        break;
+                    }
+                }
+            }
+            let c = catalog.clone();
+            let deadline =
+                match tokio::task::spawn_blocking(move || store::next_duty_delay(&c)).await {
+                    Ok(Ok(delay)) => delay,
+                    e => {
+                        eprintln!("external_agent_duty_schedule_failed: {e:?}");
+                        retry = true;
+                        None
+                    }
+                };
+            tokio::select! {
+                _=async {match deadline {Some(d)=>tokio::time::sleep(d).await, None=>std::future::pending().await}}, if running.len()<4=>{},
+                _=shutdown.changed()=>{},
+                _=changes.changed()=>{},
+                r=running.join_next(),if !running.is_empty()=>{if let Some(Err(e))=r{eprintln!("external_agent_task_join: {e}");}},
+                _=tokio::time::sleep(Duration::from_secs(3)),if retry=>{},
+            }
+        }
+        while let Some(r) = running.join_next().await {
+            if let Err(e) = r {
+                eprintln!("external_agent_shutdown: {e}");
+            }
+        }
+    });
+    Workers { stop, join }
+}
+
+pub(crate) fn account_home_path(user_data_dir: &Path, registration_id: &str) -> PathBuf {
+    user_data_dir
+        .join("external-agents")
+        .join(format!("{:x}", Sha256::digest(registration_id.as_bytes())))
+}
+fn registration_home(data_root: &Path, id: &str) -> Result<PathBuf, String> {
+    let path = account_home_path(data_root, id);
+    let root = path.parent().ok_or("external_agent_account_home_invalid")?;
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let current = path.canonicalize().map_err(|e| e.to_string())?;
+    if current.parent() != Some(root.as_path())
+        || std::fs::symlink_metadata(&path)
+            .map_err(|e| e.to_string())?
+            .is_symlink()
+    {
+        return Err("external_agent_account_home_invalid".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(current)
+}
+async fn run_job(
+    catalog: PathBuf,
+    session: PathBuf,
+    settings: PathBuf,
+    data: PathBuf,
+    job: store::ExternalJob,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let (cancel, rx) = watch::channel(false);
+    let mut changes = store::subscribe_changes();
+    let execute = async {
+        let kind = Kind::parse(&job.kind)?;
+        if kind == Kind::Custom && job.transport != "oneshot-stdio" {
+            return Err("external_agent_transport_invalid".into());
+        }
+        let program = executable(kind, &job.executable)?;
+        let account = registration_home(&data, &job.registration_id)?;
+        // Standalone legacy members have no owner Session. Their vendor state
+        // is attempt-local and disappears when the process is reaped.
+        let ephemeral;
+        let home = if let Some(owner) = &job.owner_session {
+            let runtime = catalog
+                .parent()
+                .ok_or("external_agent_runtime_directory_invalid")?;
+            super::session_home::private_home(runtime, owner, &job.member_id, &job.registration_id)
+                .map_err(|e| e.to_string())?
+        } else {
+            ephemeral = tempfile::Builder::new()
+                .prefix("achbit-external-")
+                .tempdir()
+                .map_err(|e| e.to_string())?;
+            ephemeral.path().to_owned()
+        };
+        super::session_home::provision(kind, &account, &home).map_err(|e| e.to_string())?;
+        launch(
+            kind,
+            &program,
+            &job.workspace,
+            Some(Run {
+                job: &job,
+                home,
+                catalog: &catalog,
+                session: &session,
+                settings: &settings,
+                cancel: rx,
+            }),
+        )
+        .await?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "external_agent_missing_result".into())
+    };
+    tokio::pin!(execute);
+    let is_cancelled = || {
+        let c = catalog.clone();
+        let j = job.clone();
+        tokio::task::spawn_blocking(move || store::external_cancelled(&c, &j))
+    };
+    let mut stop_reason = None;
+    let result = loop {
+        let state = is_cancelled().await;
+        if *shutdown.borrow() || matches!(state, Ok(Ok(true))) {
+            stop_reason = Some("cancelled");
+            cancel.send_replace(true);
+        } else if !matches!(state, Ok(Ok(false))) {
+            stop_reason = Some("failed");
+            cancel.send_replace(true);
+        }
+        tokio::select! {
+            result=&mut execute=>break result,
+            _=shutdown.changed(),if stop_reason.is_none()=>{},
+            _=changes.changed(),if stop_reason.is_none()=>{},
+        }
+    };
+    let (status, text) = match (stop_reason, result) {
+        (Some(reason), Err(message)) => (reason, message),
+        (Some(reason), Ok(_)) => (reason, "external_agent_cancelled".into()),
+        (None, Ok(text)) => ("succeeded", text),
+        (None, Err(e)) if e == "external_agent_cancelled" => ("cancelled", e),
+        (None, Err(e)) => ("failed", e),
+    };
+    // Retrying the SQLite settlement writes the same immutable attempt outcome.
+    for count in 0..3 {
+        let c = catalog.clone();
+        let s = session.clone();
+        let j = job.clone();
+        let t = text.clone();
+        match tokio::task::spawn_blocking(move || store::finish_external(&c, &s, &j, status, &t))
+            .await
+        {
+            Ok(Ok(())) => return,
+            e => eprintln!("external_agent_settlement_failed: {e:?}"),
+        }
+        if count < 2 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+}

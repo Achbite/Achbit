@@ -6,8 +6,8 @@ import { Button, DisclosureSummary, UiIcon } from '../../ui-components';
 import { requestReader, type AgentReaderTarget } from './readerState';
 
 type AgentSelection = { sessionId: string; entryId: string };
-export function requestAgentConversation(parentSessionId: string, sessionId: string, entryId: string): void {
-  requestReader(parentSessionId, { kind: 'agent', parentSessionId, agentSessionId: sessionId, entryId });
+export function requestAgentConversation(parentSessionId: string, sessionId: string, entryId: string, returnToConversation = false): void {
+  requestReader(parentSessionId, { kind: 'agent', parentSessionId, agentSessionId: sessionId, entryId, ...(returnToConversation ? {returnToConversation} : {}) });
 }
 export function requestAgentOverview(parentSessionId: string): void {
   requestReader(parentSessionId, { kind: 'agent', parentSessionId });

@@ -20,6 +20,7 @@ import { LoopFailure, ProviderReportedFailure, ProviderCompletedFailure } from '
 import { waitForRetryAt } from './providerAttempts.js';
 import { modelContextEvents } from './modelContext.js';
 import { stageForRequest } from './sessionCapabilities.js';
+import { usesProjectInbox } from './sessionMode.js';
 import { consumeProvider } from './loopProvider.js';
 import { capacityTicket, CapacityStartUnknown } from './agentCapacity.js';
 import { TruncatedToolOutput } from './truncatedOutput.js';
@@ -148,7 +149,7 @@ export async function runAgentLoop(
         const capabilities = lease.implementation;
         snapshot = await deps.readSnapshot();
         if (capabilities.controls) {
-          const prepared = await prepareControlTurn(snapshot, deps, runId, signal);
+          const prepared = await prepareControlTurn(snapshot, deps, runId, signal, restoreApprovals);
           if ('status' in prepared) return prepared;
           snapshot = prepared;
         }
@@ -228,7 +229,8 @@ export async function runAgentLoop(
         let turn;
         try {
           turn = await consumeProvider(preparedProviderRequest.request, preparedProviderRequest.toolCodec,
-            runId, deps, signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')));
+            runId, deps, signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
+            usesProjectInbox(runtime) && !runtime.dutyReadOnly);
         } catch (error) {
           if (!(error instanceof TruncatedToolOutput) || signal.aborted) throw error;
           await commit({ type: 'provider.turn.settled', sessionId: snapshot.state.sessionId, runId,

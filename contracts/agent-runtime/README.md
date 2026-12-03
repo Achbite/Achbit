@@ -64,6 +64,12 @@ Provider failures preserve their transport source and the original upstream `cod
 
 The input/output budget is part of every Loop request, including `compaction=none`. A summary contribution may reduce historical context before admission; disabling it cannot disable budget checks or truncate the original input.
 
+## Project attempt activity
+
+The user-facing `attempt.read` returns up to 100 recent activity records for a single project, task and attempt, ordered by ascending sequence. Each record has a timestamp, kind and state. Tool records can share an item ID across state changes. A narrative or an explicitly public provider reasoning summary can carry up to 512 characters of text. Providers with private thinking fields expose only the observed reasoning phase. For one recorded tool item, the desktop may request `attempt.tool.read` with its project, owning conversation, member, task, attempt, item ID and part (`input` or `output`). A supplied Unicode code-point offset selects up to 8192 characters and the reply carries the next offset or null. Available empty text and missing historical content are distinct. Native calls read their visible Session journal entries, external calls keep structured arguments and displayable output with the execution. Private reasoning, opaque binary content and credentials are excluded from these details. Deleting the owning task or conversation also removes its external tool content.
+
+Native attempts read their exact Session and run journal. External attempts retain individual activity records for the bound attempt. Project events announce changes and carry the project cursor for reconnects. Earlier external attempts can show the evidence reads previously recorded for them. Unrecorded CLI activity is unavailable. The project agent's own work-inspection response continues to expose delivery and command evidence.
+
 ## Opening rules
 
 - If the file does not exist or the database is empty, execute its current creation contract.
@@ -72,6 +78,10 @@ The input/output budget is part of every Loop request, including `compaction=non
 - Each owner interprets its own `user_version`; one store's version says nothing about another's.
 
 ## Deletion and history boundaries
+
+Deleting a root Session includes its owned descendants and any dedicated review Session identified by the collaboration records. A running task, an unconfirmed process release, or an independent reference to a private directory blocks deletion for the whole family. The error identifies the task, service, or referencing project or Session. Stop the work or remove the reference before retrying.
+
+After these checks the Host records the family and the identities of its private directories in the Catalog extension `session-family-cleanup.sql`. While that record exists the Host reserves the directories and rejects new writes for the family. A cleanup error leaves the root available for retry. Host startup resumes the same cleanup and removes the record when the archive, owned directories, and Catalog entries have been released. A directory whose identity has changed requires resolution before cleanup can finish.
 
 Deleting a Session is an aggregate operation: remove its Catalog entry, Session archive, private directory-index relationships, owned text resources and work directory, and ToolRecords together. References to these resources become invalid. Original external files and directories remain. Ordinary tool calls cannot arbitrarily modify or delete ToolRecords; only Host-coordinated Session aggregate purging may delete them.
 

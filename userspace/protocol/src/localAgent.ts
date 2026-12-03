@@ -184,6 +184,14 @@ export function decodeAgentSettings(value: unknown): AgentSettings {
 
 export type AgentOperation =
   | { action: 'models' }
+  | { action: 'projectMembers' }
+  | ({ action: 'projectAssign'; task: string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
+  | { action: 'projectSend'; to: string[]; text: string; replyTo?: string; type?: string; tags?: string[]; subscribers?: boolean; broadcast?: boolean }
+  | { action: 'projectInspect' | 'projectRetry'; taskId: string; attemptId: string }
+  | { action: 'projectConfigureModel'; member: string; model?: string; effort?: LlmReasoningEffort | 'inherit' }
+  | ({ action: 'projectRequestOpinion'; reviewerId: string; question?: string } & ({ taskId: string; attemptId: string; proposal?: string } | { taskId?: never; attemptId?: never; proposal: string }))
+  | { action: 'projectReview'; taskId: string; attemptId: string; decisionId: string; decision: 'accept' | 'revise'; note: string }
+  | { action: 'projectWait'; replyTo: string }
   | { action: 'spawn'; preset?: string | null; peerGroup?: string; helpers?: AgentHelperSpec[];
       fileScope?: AgentRecipe['fileScope']; capabilities?: Partial<AgentCapabilities>;
       task: string; name: string; delivery: 'wait' | 'async'; requestCapacity?: string;
@@ -253,6 +261,7 @@ export interface AgentModel {
 
 /** Host assembly only. All delegation policy and task facts belong to Session. */
 export interface AgentHostPort {
+  collaboration?(action: string, args: JsonObject, signal?: AbortSignal): Promise<JsonObject>;
   /** The last selection seeds new root conversations; a resumed Session uses its own journal. */
   settings(): Promise<AgentSettings>;
   models(): Promise<readonly AgentModel[]>;
@@ -530,9 +539,11 @@ export type MessageFeedback = 'up' | 'down';
 export interface HostWindowBinding { hostInstanceId: string; windowLabel: string }
 
 /** Full restores the creation recipe; minimal narrows it without granting permissions. */
+export type CollaborationRole = 'standard' | 'planner';
 export type SessionMode = 'minimal' | 'full';
 
 export type ConversationCommand =
+  | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.collaboration.set'; commandId: string; sessionId: string; role: CollaborationRole }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.mode.set'; commandId: string; sessionId: string; mode: SessionMode }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.workspaces.set'; commandId: string; sessionId: string; workspaceBindings: WorkspaceBindingDisplay[] }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.subagent-settings.set'; commandId: string; sessionId: string; settings: AgentSettings }
@@ -1043,7 +1054,26 @@ export interface EffectPreview {
   authorizationContext?: JsonObject;
 }
 
+interface ProjectMailDelivery {
+  sourceMemberId: string;
+  sourceMemberName?: string;
+  deliveryId: string;
+  messageId: string;
+  replyTo?: string;
+  messageType?: string;
+  resultRef?: { taskId: string; attemptId: string };
+  outcome?: string;
+  replyMessageId?: string;
+  tags?: string[];
+}
+
+type ReceivedAgentMessage = { text: string } & (
+  | ({ sourceSessionId: string } & Partial<Record<keyof ProjectMailDelivery, never>>)
+  | ({ sourceSessionId?: never } & ProjectMailDelivery)
+);
+
 export type SessionEvent =
+  | (SessionEventBase & { type: 'session.collaboration.updated'; payload: { commandId: string; role: CollaborationRole } })
   | (SessionEventBase & { type: 'session.mode.updated'; payload: { commandId: string; mode: SessionMode } })
   | (SessionEventBase & { type: 'artifacts.presented'; runId: string; callId: string; payload: {
       providerCallId: string;
@@ -1057,7 +1087,7 @@ export type SessionEvent =
   | (SessionEventBase & { type: 'agent.closed'; payload: { agentSessionId: string } })
   | (SessionEventBase & { type: 'agent.capacity.settled'; runId: string; callId: string; payload: { approvalId: string; result: JsonObject } })
   | (SessionEventBase & { type: 'agent.control.completed'; runId: string; callId: string; payload: { providerCallId: string; operation: JsonObject; result: JsonObject } })
-  | (SessionEventBase & { type: 'agent.message.received'; runId: string; payload: { sourceSessionId: string; text: string } })
+  | (SessionEventBase & { type: 'agent.message.received'; runId: string; payload: ReceivedAgentMessage })
   | (SessionEventBase & { type: 'session.control.completed'; runId: string; callId: string; payload: { providerCallId: string; operation: JsonObject; result: JsonObject } })
   | (SessionEventBase & { type: 'wake.scheduled'; runId: string; payload: { scheduleId: string; dueAt: number; text: string } })
   | (SessionEventBase & { type: 'wake.cancelled'; runId: string; payload: { scheduleId: string } })
@@ -1165,6 +1195,8 @@ export type SessionEvent =
       payload: {
         messageId: string;
         role: 'user' | 'tool' | 'system';
+        /** Parent task that issued this native agent input. */
+        assignmentTaskId?: string;
         content: string;
         filesystemReferences?: FilesystemReference[];
         pluginSelections?: PluginSelectionInput[];
@@ -1439,6 +1471,8 @@ export interface SourceReferences {
 }
 
 interface ProjectionMessageBase {
+  /** Internal task identity for an ordinary subagent assignment. */
+  assignmentTaskId?: string;
   messageId: string;
   /** User inputs only: the input.accepted command joined to this committed message by messageId. */
   commandId?: string;
@@ -1636,6 +1670,7 @@ export interface RunProjection {
   continuation?: ProviderContinuation;
   /** Captured mode; a later Session selection does not change this run. */
   mode?: SessionMode;
+  collaborationRole?: CollaborationRole;
   runId: string;
   /** Current GUI target, changed only by an explicit user rebind command. */
   hostBinding?: HostWindowBinding;
@@ -1850,6 +1885,7 @@ export interface QueuedInputProjection {
 export interface SessionProjection {
   /** Saved selection for the next run. */
   mode?: SessionMode;
+  collaborationRole?: CollaborationRole;
   contextHandoff?: { runId: string; historyThroughSequence: number; previousProfileId: string; profileId: string; status: 'reading' | 'ready' };
   /** This Session’s saved selection for future runs. An in-flight run retains its separate snapshot. */
   subagentSettings?: AgentSettings;
@@ -1958,7 +1994,7 @@ export type TranscriptContent = Pick<SessionProjection, 'sessionId' | 'revision'
   | 'plans' | 'interactions' | 'activities' | 'artifacts' | 'workspaceBindings' | 'runTimings' | 'fileChangeRounds'>;
 
 /** Controls belonging to the current run. The Session rechecks commands at submission. */
-export type TranscriptRun = Pick<SessionProjection, 'sessionId' | 'revision' | 'run' | 'mode' | 'modelSettings' | 'subagentSettings'
+export type TranscriptRun = Pick<SessionProjection, 'sessionId' | 'revision' | 'run' | 'mode' | 'collaborationRole' | 'modelSettings' | 'subagentSettings'
   | 'effectivePermissions' | 'assistantDraft' | 'pendingInteraction' | 'pendingApproval' | 'pendingApprovals' | 'pendingPlan'
   | 'agentContext' | 'agentTasks' | 'agentChildren' | 'pendingAgentDecisions' | 'queuedInputs'
   | 'terminalError' | 'failureSnapshot' | 'contextHandoff' | 'providerAttempts'>;
@@ -2256,6 +2292,11 @@ export interface RunRuntimeSnapshot {
   subagentSettings?: AgentSettings;
   /** Captured at run preparation, independent of later Session selections. */
   mode?: SessionMode;
+  /** Admitted project assignment with a Host-owned member binding. */
+  projectAssignment?: true;
+  dutyReadOnly?: true;
+  projectOpinion?: true;
+  collaborationRole?: CollaborationRole;
   /** Captured presentation of newly prepared runs; absent in pre-unification snapshots. */
   coreToolInterface?: 'shared';
   /** Legacy coding context/turn behavior. Not the source of a new run's tool window. */
@@ -2769,6 +2810,8 @@ export interface CommandJournalPort extends JournalPort {
   createSession(input: SessionCreationInput): Promise<SessionEvent>;
   /** Check current Host ownership for the whole family, without releasing or deleting anything. */
   assertSessionsDeletable(sessionIds: readonly string[]): Promise<void>;
+  /** Additional exclusive roots must join the same preflight before Host cleanup is registered. */
+  prepareFamilyDeletion?(rootSessionId: string, sessionIds: readonly string[]): Promise<string[]>;
   deleteSession(sessionId: string): Promise<void>;
   readCommand(sessionId: string, commandId: string): Promise<StoredCommand | null>;
   commitCommand(

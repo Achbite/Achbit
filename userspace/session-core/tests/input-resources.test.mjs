@@ -90,7 +90,7 @@ test('initial directories bind before run start and Plan still waits for confirm
     const journal = new InMemoryCommandJournal(), sessionId = `session:initial-${reference.kind}`;
     await createSession(journal, sessionId, [workspaceBinding]);
     let turns = 0, admissions = 0;
-    const preparation = fakeRunPreparation();
+    const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } });
     const actor = actorWith(journal, sessionId, { async *stream(request) {
       if (++turns === 1) {
         yield providerEvent(request.requestId, 'tool.call', { callId: 'native:plan', name: 'plan_publish', input: planFor('workspace2') });
@@ -189,7 +189,7 @@ test('Kernel Plan binding rejection retains its structured error and does not fa
       yield providerEvent(request.requestId, 'text.delta', { text: 'The Plan was rejected without execution.' });
     }
     yield providerEvent(request.requestId, 'completed', {});
-  } }, emptyKernel({ planAdmission: request => port.planAdmission(request) }), fakeRunPreparation().port, 'plan-rejected');
+  } }, emptyKernel({ planAdmission: request => port.planAdmission(request) }), fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } }).port, 'plan-rejected');
   t.after(() => actor.dispose());
   await actor.submit(messageCommand(sessionId, 'command:start', 'Prepare the Plan.'));
   const completed = await waitForProjection(actor, value => value.run?.status === 'completed');

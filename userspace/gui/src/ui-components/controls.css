@@ -74,8 +74,12 @@
 .ac-panel-header { display: flex; align-items: center; justify-content: space-between; gap: var(--ac-panel-header-gap, 8px); min-width: 0; }
 .ac-panel-header > :is(h1, h2, h3, strong, span) { min-width: 0; }
 .ac-disclosure-summary { display: flex; align-items: center; gap: var(--ac-control-gap, 6px); min-width: 0; list-style: none; cursor: pointer; overflow-wrap: anywhere; }
-.ac-disclosure-summary::-webkit-details-marker { display: none; }
-.ac-disclosure-summary::marker { content: ''; }
+/* GUI disclosures own their glyph. Keep author content in rendered documents independent. */
+:where(#root) summary:not(:where(.conversation-markdown summary)) { list-style: none; }
+.ac-disclosure-summary::-webkit-details-marker,
+:where(#root) summary:not(:where(.conversation-markdown summary))::-webkit-details-marker { display: none; }
+.ac-disclosure-summary::marker,
+:where(#root) summary:not(:where(.conversation-markdown summary))::marker { content: ''; }
 .ac-disclosure-summary > .ac-disclosure-summary__chevron { flex: none; width: var(--ac-disclosure-icon-size, 12px); height: var(--ac-disclosure-icon-size, 12px); transition: transform var(--ac-motion-reveal, 200ms) var(--ac-ease-out, ease-out); }
 .ac-disclosure-summary[data-chevron-position='leading'] > .ac-disclosure-summary__chevron { order: -1; }
 details[open] > .ac-disclosure-summary > .ac-disclosure-summary__chevron { transform: rotate(90deg); }

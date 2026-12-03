@@ -193,9 +193,10 @@ export async function consumeProvider(
   signal: AbortSignal,
   controls: Pick<NonNullable<SessionCapabilities['controls']>, 'decode'> | undefined,
   continuing = false,
+  project = false,
 ): Promise<ProviderTurn> {
   return withProviderAttempts(request, deps, signal, (attempt, onCompleted, onEvent) => (
-    consumeProviderOutput(attempt, toolCodec, runId, deps, signal, onCompleted, controls, onEvent, continuing || (attempt.attempt ?? 1) > 1)
+    consumeProviderOutput(attempt, toolCodec, runId, deps, signal, onCompleted, controls, onEvent, continuing || (attempt.attempt ?? 1) > 1, project)
   ));
 }
 
@@ -209,6 +210,7 @@ async function consumeProviderOutput(
   controls: Pick<NonNullable<SessionCapabilities['controls']>, 'decode'> | undefined,
   onEvent: (event: ProviderEvent) => void,
   replaying: boolean,
+  project: boolean,
 ): Promise<ProviderTurn> {
   const activity = trackProviderActivity(request, deps);
   const truncatedCalls = new TruncatedCallCollector();
@@ -447,7 +449,7 @@ async function consumeProviderOutput(
   const inputBlocks = [...decodedOutputBlocks, ...aggregateBlocks].filter((block) => (
     block.kind === 'toolCall' || block.kind === 'toolCallRejected'
   ));
-  const conflict = controlBatchConflict(inputBlocks, controlWires);
+  const conflict = controlBatchConflict(inputBlocks, controlWires, project);
   if (conflict) {
     const sources = conflict.calls.map(block => `${block.name}${block.kind === 'toolCall' && typeof block.input.action === 'string' ? `(action=${block.input.action})` : ''} [${block.providerCallId}]`).join(', ');
     for (const blocks of [decodedOutputBlocks, aggregateBlocks]) {
@@ -821,11 +823,14 @@ async function consumeProviderOutput(
 
 type CallBlock = Extract<DecodedProviderOutputBlock, { kind: 'toolCall' | 'toolCallRejected' }>;
 
-function controlBatchConflict(blocks: readonly CallBlock[], controlWires: ReadonlySet<string>):
+function controlBatchConflict(blocks: readonly CallBlock[], controlWires: ReadonlySet<string>, project: boolean):
   { calls: CallBlock[]; reason: string; exclusive?: true } | undefined {
   if (blocks.length < 2) return;
   // Only this request's declared controls impose batch rules. An unknown wire name retains its own input error.
   const controls = blocks.filter(block => typeof block.item.name === 'string' && controlWires.has(block.item.name));
+  const dependencies = controls.filter(block => block.name === SESSION_CONTROL_AGENT && block.kind === 'toolCall' && block.input.action === 'projectWait');
+  if (!project && dependencies.length) return { calls: dependencies, reason: 'Submit an exclusive control on its own', exclusive: true };
+  if (dependencies.length > 1) return { calls: dependencies, reason: 'Choose one project reply to wait for in this turn' };
   const exclusive = controls.filter(block => soloControls.has(block.name) || block.name === SESSION_CONTROL_AGENT
     && (block.kind !== 'toolCall' || agentTurnPolicy(block.input) === 'exclusive'));
   if (exclusive.length) return { calls: exclusive, reason: 'Submit an exclusive control on its own', exclusive: true };

@@ -182,7 +182,7 @@ test('a click from the old composer cannot confirm a revision published by anoth
       mutationManifest: [{ workspace: 'primary', operation: 'fs.write', target: 'report.txt' }],
     } });
     yield providerEvent(request.requestId, 'completed', {});
-  } }, emptyKernel(), fakeRunPreparation().port, 'two-windows');
+  } }, emptyKernel(), fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } }).port, 'two-windows');
   t.after(() => actor.dispose());
   await actor.submit(messageCommand(sessionId, 'command:first', 'Plan the report.'));
   const first = await waitForProjection(actor, p => p.pendingPlan?.revision === 1);

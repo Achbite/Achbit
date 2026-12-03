@@ -1,4 +1,4 @@
-import { CORE_CODING_TOOLS, type AgentRecipe, type SessionMode } from '@achbit/protocol';
+import { CORE_CODING_TOOLS, type AgentRecipe, type RunRuntimeSnapshot, type SessionMode } from '@achbit/protocol';
 
 /** A run-local narrowing of the immutable creation recipe; never a permission preset. */
 export function recipeForMode(base: AgentRecipe | undefined, mode: SessionMode): AgentRecipe {
@@ -13,4 +13,9 @@ export function recipeForMode(base: AgentRecipe | undefined, mode: SessionMode):
     configuration: { context: { id: 'coding' }, controls: { id: 'none' }, compaction: { id: 'none' } },
     runner: { id: 'standard', parameters: { toolExecution: 'parallel' } },
   };
+}
+
+/** The active Run owns its collaboration mandate, including across a saved mode change. */
+export function usesProjectInbox(runtime: RunRuntimeSnapshot): boolean {
+  return runtime.mode !== 'minimal' && !runtime.projectOpinion && (runtime.projectAssignment === true || runtime.collaborationRole === 'planner');
 }

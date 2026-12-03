@@ -8,6 +8,7 @@ mod gui_attach;
 #[allow(dead_code)]
 #[path = "../../shared/i18n.rs"]
 mod i18n;
+mod member;
 mod model_services;
 mod path_env;
 mod plugins;
@@ -72,6 +73,13 @@ fn print_help() {
 
 #[tokio::main]
 async fn main() {
+    if env::args().nth(1).as_deref() == Some("member") {
+        if let Err(e) = member::run(env::args().skip(2).collect()).await {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()));

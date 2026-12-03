@@ -28,11 +28,22 @@ async function setup(t) {
   globalThis.self = {};
   t.after(() => { if (previousSelf === undefined) delete globalThis.self; else globalThis.self = previousSelf; });
   const [{ ConversationComposer }] = await loadGuiModules(t, ['/src/components/local-agent/ConversationComposer.tsx']);
-  return (composer, readerExpanded = true, changeBar, conversationBodyRef) => capture(ConversationComposer, {
-    language: 'zh-CN', composer, readerExpanded, changeBar, conversationBodyRef, uiActionError: null,
+  return (composer, readerExpanded = true, changeBar, conversationBodyRef, inspection) => capture(ConversationComposer, {
+    language: 'zh-CN', composer, readerExpanded, changeBar, conversationBodyRef, inspection, uiActionError: null,
     onDismissUiActionError() {}, onEditBrowserReview() {},
   });
 }
+
+test('a task detail in the side rail temporarily compacts the editable main draft', async t => {
+  const render=await setup(t), composer=draftComposer();
+  const ordinary=render(composer,false);
+  const inspect=render(composer,false,undefined,undefined,'attempt-id');
+  const textarea=tree=>findReactElement(tree,node=>node.type==='textarea');
+  assert.equal(textarea(ordinary).props.rows,3);
+  assert.equal(textarea(inspect).props.rows,1);
+  assert.equal(textarea(inspect).props.value,textarea(ordinary).props.value);
+  assert.ok(findReactElement(inspect,node=>node.props['aria-label']==='展开输入框'));
+});
 
 test('expanded Reader starts with one editable input and exposes an accessible expansion control', async t => {
   const render = await setup(t), calls = [];

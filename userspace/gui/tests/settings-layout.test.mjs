@@ -51,7 +51,7 @@ test('completion sound controls and their search entry are available only in the
   assert.equal(settingsSearchDefinitions('zh-CN', 'macos').some(x => x.id === 'gui.completionSound'), false);
 });
 
-for (const language of ['zh-CN', 'en-US']) test(`settings retain their eight pages and open on General preferences (${language})`, async t => {
+for (const language of ['zh-CN', 'en-US']) test(`settings include Agent management and open on General preferences (${language})`, async t => {
   const [{ useSettingsStore }, { default: SettingsCenter }, { GuiSettingsSection, AgentSettingsSection, settingsSearchDefinitions }] = await loadGuiModules(t, [
     '/src/state/settingsStore.ts', '/src/components/settings-center/SettingsCenter.tsx',
     '/src/components/settings-center/sections/CategorizedSettingsSections.tsx',
@@ -60,10 +60,10 @@ for (const language of ['zh-CN', 'en-US']) test(`settings retain their eight pag
   const center = capture(SettingsCenter, { apiStatus: 'connected' });
   const navigation = findReactElement(center.tree, node => node.props.data?.kind === 'settingsNavigation').props.data;
   assert.equal(navigation.activePage, 'general');
-  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'environment', 'permissions', 'llm', 'plugins', 'about']);
+  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'members', 'environment', 'permissions', 'llm', 'plugins', 'about']);
   assert.deepEqual(navigation.pages.map(page => page.label), language === 'zh-CN'
-    ? ['通用', '外观', 'Agent 行为', '执行环境', '工具权限', '模型与服务', '插件', '关于']
-    : ['General', 'Appearance', 'Agent behavior', 'Execution environment', 'Tool permissions', 'Models & services', 'Plugins', 'About']);
+    ? ['通用', '外观', 'Agent 行为', 'Agent 管理', '执行环境', '工具权限', '模型与服务', '插件', '关于']
+    : ['General', 'Appearance', 'Agent behavior', 'Agent management', 'Execution environment', 'Tool permissions', 'Models & services', 'Plugins', 'About']);
   assert.match(center.html, /id="setting-page-general"/);
   const general = capture(GuiSettingsSection, { category: 'general', apiStatus: 'connected' });
   const agent = capture(AgentSettingsSection, { category: 'agent' });

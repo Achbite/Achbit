@@ -21,8 +21,9 @@
 .agent-tasks__page[hidden] { display:none; }
 .agent-tasks__child-body { overflow:auto; flex:1; min-width:0; padding:0 22px 20px; }
 .agent-tasks__conversation { margin:0; }
-.agent-tasks__conversation > article { margin:16px 0 24px; }
-.agent-tasks__conversation > article > header { font-size:var(--ac-font-caption); margin-bottom:8px; }
+.agent-tasks__round > article { margin:16px 0 24px; }
+.agent-tasks__round > article > header { font-size:var(--ac-font-caption); margin-bottom:8px; }
+.agent-tasks__member-status { flex:none; color:var(--ac-muted); }
 
 .local-agent__reader .agent-tasks__toolbar { min-height:48px; box-sizing:border-box; flex:none; padding:6px 12px; border-bottom:1px solid var(--ac-border); gap:8px; }
 .agent-tasks__toolbar > svg { width:16px; height:16px; flex:none; color:var(--ac-muted); }

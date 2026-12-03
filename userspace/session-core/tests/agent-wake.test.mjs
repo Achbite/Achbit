@@ -4,6 +4,9 @@ import { createSessionCapabilities, SessionService } from '../dist/index.js';
 import { runAgentLoop } from '../dist/local-agent/loop.js';
 import { SessionCapabilityManager } from '../dist/local-agent/sessionCapabilities.js';
 import { messagesFromJournal } from '../dist/local-agent/contextComposer.js';
+import { projectSessionHistory } from '../dist/local-agent/reducer.js';
+import { journalModelViews } from '../dist/local-agent/modelView.js';
+import { sessionReadScope } from '../dist/local-agent/sessionReading.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import {
   completedExecutionReply, emptyKernel, failedExecutionReply, fakeRunPreparation, forwardingJournal, messageCommand, providerEvent, readEvents,
@@ -19,6 +22,13 @@ const answer = (request, text) => providerEvent(request.requestId, 'text.delta',
 const subagentSettingsCommand = (sessionId, commandId, settings) => ({
   schemaVersion: 'achbit.command.v3', type: 'session.subagent-settings.set', sessionId, commandId, settings,
 });
+
+function manualPlanService(t, ownerId, stream, options = {}) {
+  return serviceFixture(t, ownerId, stream, {
+    ...options,
+    preparation: { ...options.preparation, permissions: { 'agent.permissions.workspaceMutation': 'plan' } },
+  });
+}
 
 async function serviceFixture(t, ownerId, stream, options = {}) {
   const journal = options.journal ?? new InMemoryCommandJournal();
@@ -57,6 +67,7 @@ async function serviceFixture(t, ownerId, stream, options = {}) {
       async dispose() { disposed.set(sessionId, (disposed.get(sessionId) ?? 0) + 1); },
     } };
   } }, {
+    ...(options.collaboration ? { collaboration: options.collaboration } : {}),
     async settings() { defaultReads++; return structuredClone(settings); },
     async models() { return options.models ? options.models() : [
       { profileId: 'profile:default', name: 'Default', model: 'fixture-model', parameters: { adapterId: 'openai', kind: 'responses', providerFlavor: null, contextWindowTokens: 100000, maxOutputTokens: 4096, imageInput: false, temperature: null, hostedWebSearch: null }, reasoningEfforts: ['low', 'medium', 'high'] },
@@ -393,6 +404,12 @@ test('accepted child task records the parent tool first response before child st
   const finished = await completed(fixture.service, ownerId);
   const events = await readEvents(fixture.journal, ownerId);
   const created = events.find(event => event.type === 'agent.task.created');
+  const childId=created.payload.agentSessionId;
+  const input=(await readEvents(fixture.journal,childId)).find(event=>event.type==='message.committed' && event.payload.role==='user');
+  assert.equal(input.payload.assignmentTaskId, created.payload.taskId);
+  assert.equal(input.payload.content, 'Task from agent '+ownerId+':\nReturn the evidence.');
+  assert.equal((await fixture.service.snapshot(childId)).messages.find(m=>m.messageId===input.payload.messageId).assignmentTaskId,created.payload.taskId);
+  assert.equal(events.find(event=>event.type==='message.committed' && event.payload.role==='user').payload.assignmentTaskId,undefined);
   const started = events.find(event => event.type === 'agent.task.started');
   const first = events.find(event => event.type === 'run.timing.updated' && event.payload.firstResponseAt);
   assert.equal(first.payload.firstResponseKind, 'tool');
@@ -950,7 +967,7 @@ test('a child workdir Plan continues without a decision or new authority and bot
   let admissionStarted = false, releaseAdmission;
   const admissionGate = new Promise(resolve => { releaseAdmission = resolve; });
   t.after(() => releaseAdmission());
-  const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ sessionId, request, turn }) {
     if (sessionId === ownerId && turn === 1) yield call(request, 'workdir:spawn', 'agent', {
       action: 'spawn', name: 'Draft writer', task: 'Write a draft in your working directory.', delivery: 'wait',
     });
@@ -988,7 +1005,7 @@ test('cancelling a parent awaiting a child Plan drains child runtime before pare
   let releaseChild, childReleasing = false;
   const cleanupGate = new Promise(resolve => { releaseChild = resolve; });
   t.after(() => releaseChild());
-  const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ sessionId, request, turn }) {
     if (sessionId === ownerId && turn === 1) yield call(request, 'cleanup:spawn', 'agent', {
       action: 'spawn', name: 'Writer', task: 'Request a report Plan.', delivery: 'async',
     });
@@ -1027,7 +1044,7 @@ test('parent decisions expose light child identities and route Plan, question an
   const tool = { toolBindingRef: 'binding:decision-read', name: 'web.fetch', description: 'Read one source.',
     origin: 'coreBuiltin', availability: 'callable', possibleEffects: ['network'],
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } };
-  const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ sessionId, request, turn }) {
     if (sessionId === ownerId) {
       if (turn === 1) yield call(request, 'decision:spawn', 'agent', { action: 'spawn', name: 'Reporter',
         task: 'Confirm the report scope, ask which station, then read the source.', delivery: 'async' });
@@ -1128,7 +1145,7 @@ test('parent decisions expose light child identities and route Plan, question an
 test('an ancestor continuing a descendant routes its Plan by the current task without changing archival ownership', async t => {
   const ownerId = 'session:descendant-decision';
   let memberId, descendantId;
-  const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn, service }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ sessionId, request, turn, service }) {
     if (sessionId === ownerId) {
       if (turn === 1) yield call(request, 'root:create-member', 'agent', { action: 'spawn', preset: 'collaboration',
         capabilities: { delegation: true }, name: 'Coordinator', task: 'Create a reusable writer and obtain its initial report.', delivery: 'wait' });
@@ -1185,7 +1202,7 @@ test('a child Plan retains the original parent authority reference without inven
     inputSchema: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } };
   const scopeRequests = [], executions = [];
   let parentAuthority;
-  const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ sessionId, request, turn }) {
     if (sessionId === ownerId) {
       if (turn === 1) yield call(request, 'owner:plan', 'plan_publish', writePlan);
       else if (turn === 2) yield call(request, 'owner:reporter', 'agent', { action: 'spawn', name: 'Writer',
@@ -1253,7 +1270,7 @@ test('a visible Plan confirmation waits for the previous Loop to return before r
     }
     return result;
   } };
-  const fixture = await serviceFixture(t, ownerId, async function* ({ request, turn }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ request, turn }) {
     if (turn === 1) {
       enteredProvider = true;
       await outputGate;
@@ -1772,7 +1789,7 @@ test('business messages bypass an unrelated child creation admission without rea
 
 test('parent cancellation drains both a peer-message wait and a pending child Plan', async t => {
   const ownerId = 'session:cancel-collaboration';
-  const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn, journal }) {
+  const fixture = await manualPlanService(t, ownerId, async function* ({ sessionId, request, turn, journal }) {
     if (sessionId === ownerId) {
       if (turn === 1) {
         for (const name of ['Waiting peer', 'Plan writer']) yield call(request, `cancel:spawn:${name}`, 'agent', {
@@ -2337,4 +2354,194 @@ test('retiring a capability implementation still waits for its final request lea
   assert.equal(oldDisposed, 1, 'the old request lease releases its implementation once');
   await manager.dispose();
   assert.equal(nextDisposed, 1);
+});
+
+// T-052 coordination-v2/TCR.md — a disconnected project bus must never gate ordinary requests.
+for (const mode of ['minimal', 'full']) test(`ordinary ${mode} Loop runs with the project bus unavailable`, async t => {
+  const sessionId = 'session:ordinary-'+mode;
+  const busCalls = [];
+  const live = await serviceFixture(t, sessionId, async function* ({ request, turn }) {
+    if (mode === 'full' && turn === 1) {
+      yield call(request, 'ordinary-models', 'agent', { action: 'models' });
+    } else if (mode === 'full' && turn === 2) {
+      const output = JSON.parse(request.messages.find(message => message.providerCallId === 'ordinary-models' && message.role === 'tool').content);
+      assert.ok(output.operations.some(operation => operation.action === 'spawn'));
+      assert.equal(output.operations.some(operation => operation.action.startsWith('project')), false);
+      // A model can repeat an operation name it saw in the project's earlier conversation.
+      yield call(request, 'old-project-operation', 'agent', { action: 'projectMembers' });
+    } else {
+      if (mode === 'full') {
+        const output = request.messages.find(message => message.providerCallId === 'old-project-operation' && message.role === 'tool');
+        assert.match(output.content, /project_collaboration_unavailable/);
+      } else {
+        assert.equal(request.tools.some(tool => tool.name === 'agent'), false);
+      }
+      yield answer(request, 'Ordinary conversation complete.');
+    }
+    yield done(request);
+  }, { collaboration: async action => { busCalls.push(action); throw new Error('disconnected project service'); } });
+  const choose = role => live.service.submit({ schemaVersion: 'achbit.command.v3', type: 'session.collaboration.set', sessionId,
+    commandId: 'role:'+role, role });
+  // Return an existing coordinator to regular conversation, using the normal public commands.
+  assert.equal((await choose('planner')).status, 'accepted');
+  assert.equal((await choose('standard')).status, 'accepted');
+  await live.service.submit({ schemaVersion: 'achbit.command.v3', type: 'session.mode.set', sessionId, commandId: 'mode', mode });
+  await live.service.submit(messageCommand(sessionId, 'input:ordinary', 'Respond with the available conversation tools.'));
+  await completed(live.service, sessionId);
+  assert.equal(live.requests.get(sessionId).length, mode === 'full' ? 3 : 1);
+  assert.deepEqual(busCalls, []);
+  assert.equal((await readEvents(live.journal, sessionId)).some(event => event.type === 'agent.message.received'), false);
+});
+
+for (const timing of ['before', 'after', 'with-read']) test(`project reply arriving ${timing} the dependency wait is delivered once without another model poll`, async t => {
+  const sessionId = 'session:project-'+timing;
+  let readCount = 0, registrations = 0;
+  let wake, held, allowReply, unrelatedSent = false, replySent = false;
+  const independentWork = new Promise(resolve => { held = resolve; });
+  const barrier = new Promise(resolve => { allowReply = resolve; });
+  const acked = new Set();
+  const rpc = async (action, input, signal) => {
+    if (action === 'project.context') return { projectId:'atlas', memberId:'a', members:[], tasks:[] };
+    if (action === 'message.await') { registrations++; return { replyTo: input.replyTo, ready: replySent }; }
+    if (action === 'message.send') {
+      assert.deepEqual(input.tags, ['pagination']);
+      assert.equal(input.type, 'question');
+      return { messageId:'question', deliveries:[{ status:'received', to:'b' }] };
+    }
+    if (action === 'message.ack') { acked.add(input.deliveryId); return { acknowledged:true }; }
+    assert.ok(action === 'message.recv' || action === 'message.wait');
+    if ((unrelatedSent && !acked.has('notice')) || (replySent && !acked.has('answer'))) {
+      const id = unrelatedSent && !acked.has('notice') ? 'notice' : 'answer';
+      return { throughSequence: 2, deliveries:[{ sequence: id === 'notice' ? 1 : 2, deliveryId:id, messageId:'m-'+id, from:'b', text:id === 'notice' ? 'Unrelated update.' : 'orders/v1/nextCursor:null',
+        replyTo:id === 'notice' ? 'other-question' : 'question' }] };
+    }
+    if (action === 'message.recv') return { throughSequence: 2, deliveries: [] };
+    await new Promise(resolve => {
+      const done = () => { signal.removeEventListener('abort', done); resolve(); };
+      wake = done; signal.addEventListener('abort',done,{ once:true }); if (signal.aborted) done();
+    });
+    return { throughSequence: 2, deliveries:[] };
+  };
+  const live = await serviceFixture(t,sessionId,async function* ({request,turn}) {
+    if (turn === 1) yield call(request,'ask','agent',{ action:'projectSend', to:['b'], type:'question', tags:['pagination'], text:'What is the last page cursor?' });
+    else if (turn === 2) {
+      assert.ok(textOf(request).includes('received'));
+      held(); await barrier;
+      yield call(request,'wait','agent',{ action:'projectWait', replyTo:'question' });
+      if (timing === 'with-read') yield call(request,'read-evidence','fs_read',{path:'evidence.txt'});
+    } else {
+      assert.ok(textOf(request).includes('orders/v1/nextCursor:null'));
+      yield answer(request,'The final page has a null cursor.');
+    }
+    yield done(request);
+  }, {collaboration:rpc, ...(timing === 'with-read' ? {
+    preparation:{tools:[{name:'fs.read',toolBindingRef:'binding:read',description:'Read a file.',origin:'coreBuiltin',availability:'callable',possibleEffects:['workspaceRead'],
+      inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path']}}]},
+    kernel:()=>emptyKernel({async execute(req) { readCount++; return completedExecutionReply(req,{content:'Evidence read.'}); }}),
+  } : {})});
+  await live.service.submit({ schemaVersion: 'achbit.command.v3', type: 'session.collaboration.set', sessionId, commandId: 'role', role: 'planner' });
+  await live.service.submit(messageCommand(sessionId,'input:start','Coordinate the pagination check.'));
+  await independentWork;
+  unrelatedSent = true; wake?.();
+  await waitUntil(async () => acked.has('notice'),'receipt for unrelated mail');
+  if (timing === 'before') {
+    replySent = true; wake?.(); await waitUntil(async () => acked.has('answer'),'early reply persisted');
+  }
+  allowReply();
+  await waitUntil(async () => (await readEvents(live.journal,sessionId)).some(e =>
+    e.type === 'agent.control.completed' && e.payload.operation.action === 'projectWait'), 'dependency registered');
+  if (timing !== 'before') {
+    if (timing === 'with-read') await waitUntil(()=>readCount===1,'sibling file read executes before the agent reply');
+    assert.equal(live.requests.get(sessionId).length,2);
+    replySent = true; wake?.();
+  }
+  await completed(live.service,sessionId);
+  const facts = await readEvents(live.journal,sessionId);
+  assert.equal(live.requests.get(sessionId).length,3);
+  assert.equal(registrations,1);
+  if (timing === 'with-read') assert.equal(readCount,1);
+  assert.equal(facts.filter(e => e.type === 'agent.message.received' && e.payload.deliveryId === 'answer').length,1);
+});
+
+test('the first project turn includes every addressed message already in the inbox in bus order', async t => {
+  const sessionId = 'session:project-confirm-first-batch';
+  const input = ['first instruction', 'second instruction', 'third instruction'];
+  const acked = new Set();
+  const rpc = async (action, address, signal) => {
+    if (action === 'project.context') return { projectId: 'atlas', memberId: 'worker' };
+    if (action === 'message.wait') {
+      // Hold the notification channel so only the normal turn-start read can see these messages.
+      await new Promise(resolve => signal.aborted ? resolve() : signal.addEventListener('abort', resolve, { once: true }));
+      return { throughSequence: 3, deliveries: [] };
+    }
+    if (action === 'message.ack') {
+      acked.add(address.deliveryId);
+      return { acknowledged: true };
+    }
+    assert.equal(action, 'message.recv');
+    return { throughSequence: 3, deliveries: input.flatMap((text, n) => acked.has('d'+n) ? [] : [{
+      sequence: n+1, deliveryId: 'd'+n, messageId: 'm'+n, from: 'lead', fromName: '项目统筹', text, type: 'instruction',
+    }]) };
+  };
+  const live = await serviceFixture(t, sessionId, async function* ({ request }) {
+    const text = textOf(request);
+    assert.deepEqual([...acked], ['d0','d1','d2']);
+    assert.ok(text.includes('项目统筹'));
+    const offsets = input.map(body => text.indexOf(body));
+    assert.ok(offsets[0] >= 0 && offsets[0] < offsets[1] && offsets[1] < offsets[2], text);
+    yield answer(request, 'Received the batch in order.');
+    yield done(request);
+  }, { collaboration: rpc });
+  await live.service.submitProject(messageCommand(sessionId, 'input:batch', 'Read your incoming project mail.'), 'run:batch', false);
+  await completed(live.service, sessionId);
+  assert.deepEqual((await readEvents(live.journal, sessionId)).filter(e =>
+    e.type === 'agent.message.received').map(e => e.payload.deliveryId), ['d0','d1','d2']);
+});
+
+test('a project wake runs without creating an editable human turn, including replay of legacy journal roles', async t => {
+  const sessionId = 'session:project-wake-origin';
+  const text = 'Read your directed project messages.';
+  const fixture = await serviceFixture(t, sessionId, async function* ({ request }) {
+    yield answer(request, 'Processed.');
+    yield done(request);
+  });
+  await fixture.service.submit(messageCommand(sessionId, 'typed', text));
+  await completed(fixture.service, sessionId);
+  await fixture.service.submitProject(messageCommand(sessionId, 'mail', text), 'run:wake', false);
+  await completed(fixture.service, sessionId);
+  const facts = await readEvents(fixture.journal, sessionId);
+  const inputs = facts.filter(e => e.type === 'message.committed' && e.payload.content === text);
+  assert.deepEqual(inputs.map(e => e.payload.role), ['user', 'system']);
+  const [human, wake] = inputs.map(e => e.payload.messageId);
+  const providerInputs = fixture.requests.get(sessionId).at(-1).messages;
+  assert.ok(providerInputs.some(m => m.role === 'user' && m.content === text));
+  assert.ok(providerInputs.some(m => m.role === 'user' && m.content === JSON.stringify({ source: 'projectMailbox', text })));
+  const page = await fixture.journal.readTranscriptFacts(sessionId);
+  assert.deepEqual(page.navigation.map(n => n.key), [human]);
+  const legacy = structuredClone(facts);
+  for (const event of legacy) {
+    if (event.type === 'message.committed' && event.payload.messageId === wake) {
+      event.payload.role = 'user';
+      event.payload.content += ' session:other-project';
+    }
+    if (event.type === 'context.composed') {
+      const previous = event.payload.modelView?.additions.find(c => c.contributionId === 'message:' + wake);
+      if (previous) {
+        previous.label = '用户消息';
+        previous.message = { role: 'user', content: text };
+      }
+    }
+  }
+  for (const archive of [facts, legacy]) {
+    const recovered = projectSessionHistory(sessionId, archive);
+    assert.ok(recovered.timeline.some(row => row.kind === 'message' && row.messageId === human));
+    assert.ok(!recovered.timeline.some(row => row.kind === 'message' && row.messageId === wake));
+    assert.equal(recovered.run.status, 'completed');
+    assert.deepEqual(sessionReadScope(sessionId, archive).history, []);
+    const stored = journalModelViews(archive).contributions.get('message:' + wake);
+    assert.deepEqual(JSON.parse(stored.message.content), { source: 'projectMailbox', text });
+  }
+  const rejected = await fixture.service.submit({ schemaVersion: 'achbit.command.v3', type: 'message.edit',
+    sessionId, commandId: 'edit-wake', messageId: wake, expectedRevision: facts.at(-1).sequence, text: 'replacement' });
+  assert.equal(rejected.error?.code, 'message_edit_target_invalid');
 });

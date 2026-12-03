@@ -40,12 +40,15 @@ impl ChildExit {
 }
 
 #[cfg(target_os = "macos")]
-fn watch_pid(pid: u32) -> io::Result<Option<OwnedFd>> {
+pub(super) fn watch_pid(pid: u32) -> io::Result<Option<OwnedFd>> {
     let raw = unsafe { libc::kqueue() };
     if raw < 0 {
         return Err(io::Error::last_os_error());
     }
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    if unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
     let change = libc::kevent {
         ident: pid as libc::uintptr_t,
         filter: libc::EVFILT_PROC,
@@ -110,4 +113,41 @@ impl ChildExit {
 // The caller bounds this interval to its cancellation check (10 ms).
 fn wait_ms(interval: Duration) -> u32 {
     interval.as_nanos().div_ceil(1_000_000) as u32
+}
+
+/// Wait for either a child exit or its owner's private lifetime socket to close.
+#[cfg(target_os = "macos")]
+pub fn wait_for_child_or_owner(
+    child: &Child,
+    owner: &std::os::unix::net::UnixStream,
+) -> io::Result<()> {
+    wait_for_child_or_fd(child, owner)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn wait_for_child_or_fd(child: &Child, owner: &impl AsRawFd) -> io::Result<()> {
+    let Some(exit) = watch_pid(child.id())? else {
+        return Ok(());
+    };
+    let mut fds = [
+        libc::pollfd {
+            fd: exit.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: owner.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } >= 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
 }

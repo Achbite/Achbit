@@ -493,6 +493,7 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
         | ("GET", ["api", "llm", "prices"])
         | ("POST", ["api", "llm", "auth"])
         | ("GET", ["api", "conversation", "events"])
+        | ("POST", ["api", "conversation", "collaboration"])
         | ("GET", ["api", "conversation", "catalog"])
         | ("GET", ["api", "conversation", "catalog", "events"])
         | ("GET", ["api", "conversation", "statuses"])
@@ -545,6 +546,26 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collaboration_exposes_only_the_user_command_route() {
+        assert!(host_proxy_path_allowed(
+            "POST",
+            "/api/conversation/collaboration"
+        ));
+        assert!(!host_proxy_path_allowed(
+            "GET",
+            "/api/conversation/collaboration"
+        ));
+        assert!(!host_proxy_path_allowed(
+            "POST",
+            "/api/local-agent/collaboration"
+        ));
+        assert!(!host_proxy_path_allowed(
+            "POST",
+            "/api/local-agent/collaboration/session"
+        ));
+    }
 
     #[test]
     fn draft_image_preparation_is_one_explicit_post_route() {

@@ -32,12 +32,33 @@ export async function checkReaderLocationAndSize({ navigate, evaluate, until, cl
   await record('html-automatic-panel-reflow',{split,full,narrow},true);
   await open(); const r=await evaluate(q(frameSelector)+'.getBoundingClientRect().toJSON()'); await at(r.left+40,r.top+r.height/2);
   await until('!'+q(location)+'.open'); await record('location-dismisses-on-sandboxed-document',{frameStillMounted:await evaluate(`window.readerFrame===${q(frameSelector)}`)},true);
-  await metrics(1200);
-  for(const mode of ['adaptive','fixed']) {
-    await navigate('reader-workbench',{pageTools:mode}); await click('[data-ui-action="reader.browser.tools"]'); await until(q('.native-browser-tools'));
-    assert.equal(await evaluate(`document.querySelectorAll('.native-browser-tools select').length`),0); assert.ok(await evaluate(`!!${q('[data-ui-action="reader.browser.find"]')}`));
-    if(mode==='adaptive') await click('[data-ui-action="reader.browser.zoom-in"]');
-    assert.deepEqual(await evaluate('window.pageToolActions'),mode==='adaptive'?[{action:'setZoom',zoom:1.1}]:[]);
-    await record('browser-page-tools-'+mode,{selector:false,actions:await evaluate('window.pageToolActions')},true);
+  for (const mode of ['adaptive','fixed']) {
+    await metrics(mode === 'adaptive' ? 340 : 1200);
+    await navigate('reader-workbench', {pageTools:mode});
+    const action = name => '[data-ui-action="reader.browser.' + name + '"]';
+    const menu = '[role="menu"].native-browser-menu';
+    const focused = name => `document.activeElement === ${q(action(name))}`;
+    assert.equal(await evaluate('window.pageSurface().reason'), 'visible');
+    assert.equal(await evaluate(`!!${q(action('find'))}`), false);
+    await click(action('review'));
+    await click(action('tools'));
+    await until(q(menu));
+    const bounds = await evaluate(`(()=>{const m=${q(menu)}.getBoundingClientRect(),b=${q(action('tools'))}.getBoundingClientRect();return {left:m.left,right:m.right,anchor:b.right,available:innerWidth}})()`);
+    assert.ok(bounds.left >= 8 && bounds.right <= bounds.available && Math.abs(bounds.right-bounds.anchor) <= 1, JSON.stringify(bounds));
+    assert.equal(await evaluate('window.pageSurface().reason'), 'covered');
+    assert.ok(await evaluate(`document.activeElement === ${q(menu)}`));
+    await key('End'); assert.ok(await evaluate(focused('close-page')));
+    await key('Escape'); await until(`!${q(menu)} && ${focused('tools')}`);
+    assert.equal(await evaluate('window.pageSurface().reason'), 'visible');
+    await key('ArrowDown'); await until(focused('find')); await key('Enter');
+    await until(focused('find-text')); await key('Escape');
+    await click(action('tools')); await until(q(menu));
+    assert.equal(await evaluate(`${q(menu)}.querySelectorAll('select').length`),0);
+    assert.equal(await evaluate(`!!${q(action('zoom-in'))}`),mode === 'adaptive');
+    if (mode === 'adaptive') await click(action('zoom-in'));
+    await click(action('close-page')); await until('!'+q(menu));
+    const actions=await evaluate('window.pageToolActions');
+    assert.deepEqual(actions, [{action:'review'}, ...(mode==='adaptive'?[{action:'setZoom',zoom:1.1}]:[]), {action:'close'}]);
+    await record('browser-page-tools-'+mode,{bounds,actions,coveredThenReleased:true,keyboardFocusRestored:true},true);
   }
 }

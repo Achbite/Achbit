@@ -9,14 +9,17 @@ import { agentOperationDefinitions } from './sessionControls.js';
 import { capacityInputId, capacityNeeds, CapacityNeeded, CapacityStartUnknown, coversCapacity, delegatedCapacity,
   type CapacityGrant, type CapacityQuote, type CapacityReservation } from './agentCapacity.js';
 import { errorFact, LoopFailure } from './loopFailure.js';
+import { openProjectInbox, projectContext, projectOperation } from './projectMailbox.js';
 import type { ControlWait } from './sessionWake.js';
 import { agentPresets, helperPresets, type AgentPreset, agentPermissionPatches, allowedAgentProfiles, canSpawnAgent, resolveAgentCapabilities } from './agentConfiguration.js';
 import { SessionConfigurationRegistry } from './sessionConfiguration.js';
 import { AgentLoopRegistry } from './loopRegistry.js';
 
-export interface AgentWait extends ControlWait { taskIds?: string[] }
+export interface AgentWait extends ControlWait { taskIds?: string[]; replyTo?: string }
 
 export interface AgentSessionRuntime {
+  parkRecovered?(runId: string, replyTo: string, checkpoint: string): Promise<JsonObject>;
+  mailbox?(runId: string, planner: boolean, receive: Parameters<typeof openProjectInbox>[4], signal: AbortSignal): ReturnType<typeof openProjectInbox>;
   execute(runId: string, callId: string, operation: AgentOperation, signal: AbortSignal, grant?: CapacityGrant): Promise<JsonObject>;
   wait(runId: string, signal: AbortSignal, acceptedWait?: AgentWait): Promise<void>;
   reconcileCapacityStart(reservation: CapacityReservation): Promise<string | null>;
@@ -63,8 +66,15 @@ export class AgentManager {
 
   forSession(sessionId: string): AgentSessionRuntime {
     return {
+      ...(this.host.collaboration ? {
+        parkRecovered: (runId: string, replyTo: string, checkpoint: string) =>
+          this.host.collaboration!('native.parkRecovered', { sessionId, runId, replyTo, checkpoint }),
+        mailbox: (runId: string, planner: boolean, receive: Parameters<typeof openProjectInbox>[4], signal: AbortSignal) =>
+          openProjectInbox(this.host.collaboration!.bind(this.host), sessionId, runId, planner, receive, signal) } : {}),
       execute: (runId, callId, operation, signal, grant) => this.execute(sessionId, runId, callId, operation, signal, grant),
-      wait: (runId, signal, acceptedWait) => this.wait(sessionId, runId, acceptedWait?.taskIds, signal, acceptedWait),
+      wait: (runId, signal, acceptedWait) => acceptedWait?.replyTo
+        ? this.sessions.withActor(sessionId, async actor => { await actor.waitForInput(runId, signal, undefined, undefined, acceptedWait, acceptedWait.replyTo); })
+        : this.wait(sessionId, runId, acceptedWait?.taskIds, signal, acceptedWait),
       reattach: (runId, tasks) => {
         for (const task of tasks) {
           if (task.parentRunId === runId && task.status === 'running' && task.childRunId) this.track(sessionId, task);
@@ -90,11 +100,28 @@ export class AgentManager {
     if (this.#closing) throw new Error('agent_manager_stopped');
     const caller = await this.snapshot(sessionId);
     if (caller.run?.runId !== runId || caller.run.status !== 'running') throw new Error('agent_caller_run_not_active');
-    const capabilities = await this.sessions.withActor(sessionId, actor => actor.agentCapabilities(runId));
-    const allowed = operation.action === 'models' || operation.action === 'send' ? capabilities.messaging || capabilities.delegation
+    const { capabilities, project: projectEnabled, planner, projectAssignment } = await this.sessions.withActor(sessionId, actor => actor.agentRunAccess(runId));
+    const allowed = operation.action === 'projectSend' || operation.action === 'projectWait' ? capabilities.messaging
+      : operation.action === 'models' || operation.action === 'send' || operation.action === 'projectMembers' || operation.action === 'projectInspect' ? capabilities.messaging || capabilities.delegation
       : capabilities.delegation;
     if (!allowed) throw new Error('agent_capability_unavailable');
+    const project = async () => projectEnabled && this.host.collaboration
+      ? projectContext(this.host.collaboration.bind(this.host), sessionId, runId, planner, signal)
+      : undefined;
     switch (operation.action) {
+      case 'projectMembers':
+      case 'projectAssign':
+      case 'projectInspect':
+      case 'projectRetry':
+      case 'projectReview':
+      case 'projectConfigureModel':
+      case 'projectRequestOpinion':
+      case 'projectSend':
+      case 'projectWait': {
+        const context = await project();
+        if (!context || !this.host.collaboration) throw new Error('project_collaboration_unavailable');
+        return projectOperation(this.host.collaboration.bind(this.host), context, sessionId, runId, callId, operation, signal);
+      }
       case 'models': {
         if (!caller.subagentSettings) throw new Error('agent_settings_missing');
         const settings = caller.subagentSettings;
@@ -111,7 +138,10 @@ export class AgentManager {
         const profileIds = menu ? [...new Set(presets.map(p => p.profileId || defaultProfileId).filter((id): id is string => Boolean(id)))]
           : allowedAgentProfiles(settings, presets, owner.run?.profileId);
         const canSpawn = canSpawnAgent(settings, capabilities, !!caller.agentContext) && presets.length > 0;
-        const operations = agentOperationDefinitions(capabilities, { fullConfiguration, helperMenu:menu !== undefined, canSpawn, coordinator: !caller.agentContext,
+        const context = await project();
+        const operations = agentOperationDefinitions(capabilities, { project: Boolean(context?.memberId), projectPlanner: Boolean(context?.memberId) && planner && !projectAssignment && !caller.agentContext,
+          opinionReviewerIds: Array.isArray(context?.opinionReviewerIds) ? context.opinionReviewerIds.filter((id): id is string => typeof id === 'string') : undefined,
+          fullConfiguration, helperMenu:menu !== undefined, canSpawn, coordinator: !caller.agentContext,
           allowChildDelegation: settings.allowMemberAnalysis,
           presetIds: presets.map(preset => preset.id), productComponentIds: this.configurations.productComponents().map(item => item.id as string),
           ...(!fullConfiguration ? { profileIds } : {}) });
@@ -133,7 +163,7 @@ export class AgentManager {
               status: target?.run?.status ?? 'idle', acceptsMessages: Boolean(active),
               acceptsTasks: !caller.agentContext && canSpawn && child.capabilities.continuation && (!target?.run || terminal(target.run.status)) };
           });
-        return { operations, coordinatorAgentId: ownerId,
+        return { operations, coordinatorAgentId: ownerId, ...(context?.memberId ? { project: context } : {}),
           capacity: {
             concurrentTasks: { used: family.flatMap(item => item.agentTasks ?? []).filter(task => task.status === 'running').length, limit: settings.maxConcurrent },
             openMembers: { used: family.flatMap(item => item.agentChildren ?? []).filter(child => !child.closed).length, limit: settings.maxMembersPerSession },
@@ -365,11 +395,11 @@ export class AgentManager {
         accepted(await child.submit({ schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'message.submit',
           sessionId: task.agentSessionId, commandId: grant ? capacityInputId(task.taskId) : id('agent-input'),
           text: `Task from agent ${caller.sessionId}:\n${task.text}`,
-          ...modelSelection }, async childRunId => {
+          ...modelSelection }, {taskId:task.taskId, beforeRunStart:async childRunId => {
             await this.sessions.withActor(caller.sessionId, parent => parent.recordAgentEvents([{ type: 'agent.task.started', sessionId: caller.sessionId, runId,
               payload: { taskId: task.taskId, childRunId } }]));
             task.childRunId = childRunId;
-          }));
+          }}));
         const started = await child.agentSnapshot();
         if (!started.run || started.run.runId === previousChildRunId) throw new Error('agent_child_run_missing');
         if (task.childRunId !== started.run.runId) throw new Error('agent_task_start_identity_mismatch');

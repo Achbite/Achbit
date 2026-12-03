@@ -21,7 +21,7 @@ import { confirmationFacts } from './planStage.js';
 import { scheduledContextCompaction, pendingContextCompaction } from './compaction.js';
 import { modelContextEvents } from './modelContext.js';
 import { boundaryCompactionEvent, performContextCompaction } from './loopContext.js';
-import { reviewPendingPlan } from './loopTools.js';
+import { dispatchPendingTools, pendingToolRequests, reviewPendingPlan } from './loopTools.js';
 import { CapacityNeeded } from './agentCapacity.js';
 import { pendingCapacityApprovals, advanceCapacity } from './capacityApproval.js';
 import { pendingControlWait, controlWait, inputAfter, pendingWakeups } from './sessionWake.js';
@@ -327,7 +327,8 @@ export async function settleProviderTurn(
 
 export async function prepareControlTurn(
   snapshot: LoopSnapshot, deps: AgentLoopDeps, runId: string, signal: AbortSignal,
-): Promise<LoopSnapshot | Extract<LoopResult, { status: 'waiting' }>> {
+  restoreApprovals?: 'resume' | 'recover',
+): Promise<LoopSnapshot | LoopResult> {
   if (snapshot.state.pendingPlan?.review?.status === 'reviewing') {
     await reviewPendingPlan(deps, snapshot.state.pendingPlan, signal);
     snapshot = await deps.readSnapshot();
@@ -369,9 +370,16 @@ export async function prepareControlTurn(
       await deps.waitForInput(runId, wait, signal);
     } else {
       if (!deps.agents) throw new Error('agent_manager_missing');
+      // The dependency is already registered. Finish its independent sibling tools
+      // (including any approvals) before parking, even after a process restart.
+      if (waiting.payload.operation.action === 'projectWait' && pendingToolRequests(snapshot.events, runId).length) {
+        const toolGate = await dispatchPendingTools(snapshot, deps, runId, signal, restoreApprovals);
+        if (toolGate) return toolGate;
+      }
       const taskIds = waiting.payload.operation.action === 'spawn'
         ? [waiting.payload.result.taskId as string] : waiting.payload.operation.taskIds as string[] | undefined;
-      await deps.agents.wait(runId, signal, { ...wait, ...(taskIds ? { taskIds } : {}) });
+      await deps.agents.wait(runId, signal, { ...wait, ...(taskIds ? { taskIds } : {}),
+        ...(waiting.payload.operation.action === 'projectWait' ? { replyTo: waiting.payload.operation.replyTo as string } : {}) });
     }
     return deps.readSnapshot();
   }
@@ -393,7 +401,7 @@ async function agentControlFact(
       throw new LoopFailure('agent_unavailable', '当前任务未启用子代理能力。');
     }
     const result = await deps.agents.execute(runId, call.callId, call.operation, signal);
-    const waits = call.operation.action === 'wait' || call.operation.action === 'spawn' && call.operation.delivery === 'wait';
+    const waits = call.operation.action === 'wait' || call.operation.action === 'projectWait' && result.ready !== true || call.operation.action === 'spawn' && call.operation.delivery === 'wait';
     return { type: 'agent.control.completed', sessionId, runId, callId: call.callId,
       payload: { providerCallId: call.providerCallId, operation: { ...call.operation },
         result: waits ? { ...result, wait: { afterSequence } } : result } };

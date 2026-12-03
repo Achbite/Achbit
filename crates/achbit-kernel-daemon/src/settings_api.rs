@@ -235,13 +235,28 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
         if let Err(error) = state
             .local_agent
             .publish_runtime_settings(&immediate_patch, || {
-                atomic_write_json(&settings_path, &next_settings)
+                let persist = || atomic_write_json(&settings_path, &next_settings);
+                if patch_object.get("agent.permissions.networkRead") == Some(&json!("deny")) {
+                    crate::collaboration::network::publish_global_deny(
+                        &gui.paths.catalog_store_path,
+                        &gui.paths.session_store_path,
+                        persist,
+                    )
+                } else {
+                    persist()
+                }
             })
         {
             return ApiResponse::error("write_settings_failed", error);
         }
         gui.user_settings = next_settings.clone();
         gui.settings_changes.send_replace(());
+        if changed_keys
+            .iter()
+            .any(|key| key == "agent.permissions.networkRead")
+        {
+            crate::collaboration::notify_changes();
+        }
         if let Some(sources) = &service_sources {
             let data = gui.paths.directories.data_dir.clone();
             gui.service_plugins.activate(sources, &data);
@@ -490,7 +505,7 @@ pub(crate) fn default_user_settings() -> Value {
         "agent.windows.gitBashPath": "",
         "agent.environmentRevision": 0,
         "agent.projectEnvironments": "{}",
-        "agent.permissions.workspaceMutation": "plan",
+        "agent.permissions.workspaceMutation": "allow",
         "agent.permissions.engineeringDecisions": "ask",
         "agent.permissions.shell": "ask",
         "agent.permissions.shellAccess": "workspace",

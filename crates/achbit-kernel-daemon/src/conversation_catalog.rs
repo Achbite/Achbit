@@ -1,3 +1,4 @@
+pub(crate) mod directory_references;
 use crate::prelude::*;
 use rusqlite::{params, Connection};
 
@@ -130,6 +131,9 @@ impl ConversationCatalog {
         connection
             .execute_batch(CONVERSATION_TITLES_SCHEMA)
             .map_err(|error| format!("创建会话标题目录表失败：{error}"))?;
+        connection
+            .execute_batch(crate::session_deletion::SCHEMA)
+            .map_err(|error| format!("初始化 Session 删除清单失败：{error}"))?;
         Self::read_all(&connection)
     }
 
@@ -152,8 +156,14 @@ impl ConversationCatalog {
         }
         let mut connection = catalog_connection(path)?;
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
+        self.check_binding_paths(
+            &transaction,
+            &workspaces,
+            project.as_ref(),
+            session.as_ref(),
+        )?;
         for workspace in &workspaces {
             transaction.execute(
                 "INSERT INTO workspaces(workspace_id, display_name, canonical_root, owner_session_id, created_at)
@@ -226,6 +236,15 @@ impl ConversationCatalog {
             self.insert_project(project);
         }
         if let Some(session) = session {
+            if self
+                .session(&session.id)
+                .is_some_and(|old| old.project_id != session.project_id)
+            {
+                crate::collaboration::journal_wake::catalog_mandate_changed(
+                    path,
+                    Some(&session.id),
+                );
+            }
             self.insert_session(session);
         }
         // Publish only after both the durable write and in-memory catalog succeed.
@@ -276,24 +295,52 @@ impl ConversationCatalog {
         transaction.commit().map_err(|error| error.to_string())?;
         if self.delete_project(id, now) {
             self.changes.send_replace(());
+            crate::collaboration::journal_wake::catalog_mandate_changed(path, None);
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_session(&mut self, path: &FsPath, id: &str) -> Result<(), String> {
+        self.finish_session_deletion(path, &[id.to_owned()], None)
+    }
+
+    pub(crate) fn finish_session_deletion(
+        &mut self,
+        path: &FsPath,
+        ids: &[String],
+        root: Option<&str>,
+    ) -> Result<(), String> {
         let mut connection = catalog_connection(path)?;
         let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute("DELETE FROM session_catalog WHERE session_id=?1", [id])
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute("DELETE FROM workspaces WHERE owner_session_id=?1", [id])
-            .map_err(|error| error.to_string())?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        if self.delete_session(id) {
-            self.changes.send_replace(());
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        crate::collaboration::purge_owned_team(&transaction, ids)?;
+        for id in ids {
+            transaction
+                .execute("DELETE FROM session_catalog WHERE session_id=?1", [id])
+                .map_err(|e| e.to_string())?;
+            transaction
+                .execute("DELETE FROM workspaces WHERE owner_session_id=?1", [id])
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(root) = root {
+            let count = transaction
+                .execute(
+                    "DELETE FROM session_family_cleanup WHERE root_session_id=?1",
+                    [root],
+                )
+                .map_err(|e| e.to_string())?;
+            if count != ids.len() {
+                return Err("清理清单在销账前发生变化。".into());
+            }
+        }
+        transaction.commit().map_err(|e| e.to_string())?;
+        for id in ids {
+            if self.delete_session(id) {
+                self.changes.send_replace(());
+                crate::collaboration::journal_wake::catalog_mandate_changed(path, Some(id));
+            }
         }
         Ok(())
     }
@@ -598,11 +645,7 @@ impl ConversationCatalog {
             }
             let mut bindings = std::collections::HashSet::new();
             for workspace_id in &project.workspace_ids {
-                if !workspace_ids.contains(workspace_id.as_str())
-                    || self
-                        .workspace(workspace_id)
-                        .is_some_and(|workspace| workspace.owner_session_id.is_some())
-                    || !bindings.insert(workspace_id)
+                if !workspace_ids.contains(workspace_id.as_str()) || !bindings.insert(workspace_id)
                 {
                     return Err(format!("项目 {} 的 workspace binding 无效。", project.id));
                 }
@@ -628,7 +671,6 @@ impl ConversationCatalog {
                 validate_title(&binding.display_name)?;
                 let canonical_display_name = self
                     .workspace(&binding.workspace_id)
-                    .filter(|workspace| workspace.owner_session_id.is_none())
                     .map(|workspace| workspace.display_name.as_str());
                 if canonical_display_name != Some(binding.display_name.as_str())
                     || !bindings.insert(binding.workspace_id.as_str())
@@ -711,7 +753,7 @@ fn verify_tables(connection: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn catalog_connection(path: &FsPath) -> Result<Connection, String> {
+pub(crate) fn catalog_connection(path: &FsPath) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
     connection
         .busy_timeout(Duration::from_secs(5))
@@ -797,6 +839,155 @@ mod tests {
             session_workdir: false,
             created_at: "now".into(),
         }
+    }
+
+    #[test]
+    fn session_registration_waits_for_a_concurrent_catalog_writer() {
+        let store = Store::new();
+        let path = store.path();
+        let mut catalog = ConversationCatalog::load(&path).unwrap();
+        let mut writer = catalog_connection(&path).unwrap();
+        let transaction = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let workspace = workspace("active-project", &store.0, None);
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (completed, result) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                started.send(()).unwrap();
+                let registration = catalog.write_rows(
+                    &path,
+                    vec![workspace],
+                    None,
+                    Some(session("session:concurrent")),
+                );
+                completed.send(registration).unwrap();
+            });
+            waiting.recv().unwrap();
+            // Another writer holds the catalog while the Session registers its directory.
+            let during_write = result.recv_timeout(Duration::from_millis(150));
+            transaction.commit().unwrap();
+            assert!(matches!(
+                during_write,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            result.recv().unwrap().unwrap();
+        });
+        let reopened = ConversationCatalog::load(&path).unwrap();
+        assert!(reopened.session("session:concurrent").is_some());
+        assert!(reopened.workspace("active-project").is_some());
+    }
+
+    #[test]
+    fn family_cleanup_lists_real_references_and_fences_reused_and_new_workspaces() {
+        let store = Store::new();
+        let path = store.path();
+        let owned = store.0.join("private");
+        let nested = owned.join("project");
+        fs::create_dir_all(&nested).unwrap();
+        let adjacent = store.0.join("private-backup");
+        fs::create_dir(&adjacent).unwrap();
+        let mut catalog = ConversationCatalog::load(&path).unwrap();
+        let mut private = workspace("workspace:private", &owned, Some("session:owner"));
+        private.session_workdir = true;
+        catalog
+            .write_rows(
+                &path,
+                vec![
+                    private,
+                    workspace("workspace:subdir", &nested, None),
+                    workspace("workspace:adjacent", &adjacent, None),
+                    workspace("workspace:ancestor", &store.0, None),
+                ],
+                None,
+                Some(session("session:owner")),
+            )
+            .unwrap();
+        let project = ConversationProjectRecord {
+            id: "project:separate".into(),
+            title: "Separate".into(),
+            workspace_ids: vec!["workspace:private".into()],
+            created_at: "now".into(),
+            updated_at: "now".into(),
+        };
+        let mut other = session("session:other");
+        other.workspace_bindings = vec![WorkspaceBindingDisplayRecord {
+            workspace_id: "workspace:subdir".into(),
+            display_name: "workspace:subdir".into(),
+        }];
+        catalog
+            .write_rows(&path, vec![], Some(project.clone()), Some(other.clone()))
+            .unwrap();
+        let mut reopened = ConversationCatalog::load(&path).unwrap();
+        let journal =
+            crate::local_agent_store::LocalAgentJournal::open(&store.0.join("sessions.sqlite3"))
+                .unwrap();
+        let family = std::collections::HashSet::from(["session:owner".to_owned()]);
+        let roots = std::slice::from_ref(&owned);
+        let why = reopened
+            .external_directory_references(&family, roots, &journal)
+            .unwrap_err();
+        assert!(why.contains("project:separate") && why.contains("session:other"));
+        reopened
+            .remove_project(&path, "project:separate", "now")
+            .unwrap();
+        other.workspace_bindings.clear();
+        reopened
+            .write_rows(&path, vec![], None, Some(other))
+            .unwrap();
+        journal
+            .create_session("session:other", "Other", &json!([]), None, None)
+            .unwrap();
+        journal.append(&json!({"type":"session.directory-index.attached","sessionId":"session:other",
+            "payload":{"commandId":"attach", "workspaceBinding":{"workspaceId":"workspace:subdir","displayName":"Nested"}}})).unwrap();
+        assert!(reopened
+            .external_directory_references(&family, roots, &journal)
+            .unwrap_err()
+            .contains("session:other"));
+        journal
+            .append(
+                &json!({"type":"session.directory-index.detached","sessionId":"session:other",
+            "payload":{"commandId":"detach", "workspaceId":"workspace:subdir"}}),
+            )
+            .unwrap();
+        reopened
+            .external_directory_references(&family, roots, &journal)
+            .unwrap();
+        journal.append(&json!({"type":"message.committed","sessionId":"session:other",
+            "payload":{"messageId":"message:file","role":"user","content":"reference", "filesystemReferences":[{
+                "referenceId":"ref:file","kind":"file","workspaceId":"workspace:ancestor","logicalPath":"private/project/input.txt",
+                "mediaType":"text/plain","displayName":"input.txt","byteLength":1}]}})).unwrap();
+        let conflict = reopened
+            .external_directory_references(&family, roots, &journal)
+            .unwrap_err();
+        assert!(conflict.contains("session:other") && conflict.contains("input.txt"));
+        let mut same_family = family.clone();
+        same_family.insert("session:other".to_owned());
+        reopened
+            .external_directory_references(&same_family, roots, &journal)
+            .unwrap();
+        let connection = catalog_connection(&path).unwrap();
+        connection.execute("INSERT INTO session_family_cleanup(root_session_id,session_id,ordinal,workdir,attachment_root,output_root)
+            VALUES ('session:owner','session:owner',0,?1,?2,?3)",
+            params![owned.to_str().unwrap(),store.0.join("att").to_str().unwrap(),store.0.join("out").to_str().unwrap()]).unwrap();
+        assert!(reopened
+            .write_rows(&path, vec![], Some(project.clone()), None)
+            .unwrap_err()
+            .contains("正在删除"));
+        assert!(reopened
+            .write_rows(
+                &path,
+                vec![workspace("workspace:new", &nested.join("deeper"), None)],
+                None,
+                None
+            )
+            .is_err());
+        let mut safe = project;
+        safe.workspace_ids = vec!["workspace:adjacent".into()];
+        reopened
+            .write_rows(&path, vec![], Some(safe), None)
+            .unwrap();
     }
 
     #[test]

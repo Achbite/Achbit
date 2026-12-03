@@ -362,7 +362,9 @@ impl PreparedEffect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_agent_kernel::attempt_control_tests::kernel_with_request;
+    use crate::local_agent_kernel::attempt_control_tests::{
+        enable_manual_plan, kernel_with_request,
+    };
 
     struct Resources(PathBuf);
     impl WorkspaceResolverPort for Resources {
@@ -662,6 +664,7 @@ mod tests {
                 "fs.write",
                 json!({"workspaceId":"resource:subdir", "path":path, "content":"changed"}),
             );
+            enable_manual_plan(&kernel, &request);
             kernel.output_root = resources.0.join("outputs");
             request.workspace_bindings.push("resource:subdir".into());
             let effect = kernel.prepare_tool(&request).unwrap();
