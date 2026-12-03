@@ -34,6 +34,11 @@ def main():
     local(['git','init','-q','-b','scope-test','.']); (ctl.ws/'seed').write_text('single seed\n'); local(['git','add','seed']);local(['git','-c','user.name=Fixture','-c','user.email=fixture@localhost','-c','commit.gpgSign=false','commit','-qm','seed']); sha=local(['git','rev-parse','HEAD'])
     other=ctl.root/'other'; local(['git','init','-q',other]); owner=next(csv.reader(local(['whoami','/user','/fo','csv','/nh']).splitlines()))[1];local(['icacls',ctl.ws,'/setowner','*'+owner,'/T','/Q']); check(local(['git','branch','--show-current'])=='scope-test','control branch');check(qa.winpath(local(['git','rev-parse','--show-toplevel']))==ctl.ws,'control root')
     tags=ctl.ws/'.git/refs/tags'; config=ctl.ws/'.git/config'; config_hash=qa.digest(config); ver=local(['git','--version']);ctl.report.update(check=args.check,git=ver)
+    def tag_dacl():
+        value=local(['pwsh','-NoProfile','-NonInteractive','-Command',
+                     "$ErrorActionPreference='Stop'; (Get-Acl -LiteralPath '.git/refs/tags').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)"])
+        check(value.startswith('D:'),'missing tag DACL witness'); return value
+    before_tag_dacl=None
     steps=[]
     def step(label,command,*,area=None,net=False,decision=None,grant=None,kind='success',target=None):
         item={'command':command}
@@ -92,6 +97,9 @@ def main():
                 if 'requestFileAccess' in inp:
                     check(preview['approvalReviewer']=='user' and preview['authorizationScopes']==[] and not preview.get('authorizationScope') and not preview['fileAccess']['read'] and [qa.winpath(x) for x in preview['fileAccess']['write']]==[tags], 'not the one-time tags grant')
                 else:check(s['grant']=='runNetwork' and s['grant'] in preview['authorizationScopes'] and not preview.get('fileAccess',{}).get('write'),'network approval includes a write')
+                if args.check=='native' and s['label']=='update':
+                    # Take the witness after ordinary workspace read setup, before approving the write.
+                    before_tag_dacl=tag_dacl()
                 ctl.debug('task','respond',params={'sessionId':sid,'command':{'type':'approval.respond','runId':gate['runId'],'callId':gate['callId'],'approvalId':gate['approvalId'],'decision':s['decision'],**({'authorizationScope':s['grant']} if s['grant'] else {})}}); decisions.add(gate['approvalId'])
             if r.get('status') in ('completed','failed','cancelled','indeterminate','releaseFailed'):break
             time.sleep(.07)
@@ -121,6 +129,11 @@ def main():
                         if label=='version':check(out['stdout'].strip()==ver,'unexpected Git version')
                         if label=='branch':check(out['stdout'].strip()=='scope-test','wrong branch')
                         if label=='toplevel':check(qa.winpath(out['stdout'].strip())==ctl.ws,'wrong top level')
+                        if label=='update':
+                            check(local(['git','show-ref','--hash','--verify','refs/tags/native-ok'])==sha,'incorrect tag target on readback')
+                            check(not (tags/'native-ok.lock').exists(),'tag lock left behind')
+                            check(before_tag_dacl==tag_dacl(),'tag directory DACL changed after the one-call grant')
+                            ctl.report.update(tagTargetVerified=True,tagLockAbsent=True,tagDaclRestored=True)
                 print('PASS',label,flush=True)
             except AssertionError as e: failures.append((label,str(e)));print('FAIL',label,e,flush=True)
             ctl.report['cases'].append({'case':label,'status':status,'exitCode':code,'diagnostic':facts.get('reasonCode'),'networkGranted':facts.get('networkGranted')})

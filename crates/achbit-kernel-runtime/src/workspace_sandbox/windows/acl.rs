@@ -292,9 +292,16 @@ fn set_directory_metadata_dacl(
     let mut control = 0;
     let mut revision = 0;
     let mask = SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ | SE_DACL_PROTECTED;
-    if unsafe { GetSecurityDescriptorControl(original, &mut control, &mut revision) } == 0
-        || unsafe { SetSecurityDescriptorControl(pointer, mask, control & mask) } == 0
-    {
+    if unsafe { GetSecurityDescriptorControl(original, &mut control, &mut revision) } == 0 {
+        return Err(error("Read directory DACL inheritance flags"));
+    }
+    // AUTO_INHERITED describes the stored DACL. On a native set it also
+    // needs AUTO_INHERIT_REQ in the input, or Windows clears it on disk.
+    let mut input = control & mask;
+    if input & SE_DACL_AUTO_INHERITED != 0 {
+        input |= SE_DACL_AUTO_INHERIT_REQ;
+    }
+    if unsafe { SetSecurityDescriptorControl(pointer, mask, input) } == 0 {
         return Err(error("Preserve directory DACL inheritance flags"));
     }
     let status = unsafe { NtSetSecurityObject(handle, DACL_SECURITY_INFORMATION, pointer) };
@@ -503,14 +510,30 @@ pub(super) mod tests {
             c & (SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ | SE_DACL_PROTECTED)
         }
         let p = std::env::temp_dir().join(format!("achbit-meta-flags-{}", random_text()));
-        std::fs::create_dir(&p).unwrap();
-        let h = open_for_dacl(&p).unwrap();
-        let before = flags(h.0);
-        let caps = super::super::profile::Capabilities::derive(&[format!(
-            "Achbit.test.Flags.{}",
-            random_text()
-        )])
+        let child = p.join("tags");
+        let descendant = child.join("nested");
+        std::fs::create_dir_all(&descendant).unwrap();
+        let caps = super::super::profile::Capabilities::derive(&[
+            format!("Achbit.test.Flags.{}", random_text()),
+            format!("Achbit.test.FixtureRead.{}", random_text()),
+        ])
         .unwrap();
+        // Match a real workspace: a previously admitted inheritable read ACE
+        // was propagated to its existing child, setting AUTO_INHERITED there.
+        let parent = open_for_dacl(&p).unwrap();
+        edit(
+            parent.0,
+            caps.sid(1),
+            GRANT_ACCESS,
+            READ,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            true,
+        )
+        .unwrap();
+        drop(parent);
+        let h = open_for_dacl(&child).unwrap();
+        let before = flags(h.0);
+        assert_ne!(before & SE_DACL_AUTO_INHERITED, 0);
         edit(
             h.0,
             caps.sid(0),
@@ -521,10 +544,61 @@ pub(super) mod tests {
         )
         .unwrap();
         assert_eq!(flags(h.0), before);
+        let call_sid = sid_string(caps.sid(0)).unwrap();
+        assert!(contains_sid(&child, &call_sid));
+        assert!(!contains_sid(&descendant, &call_sid));
         edit(h.0, caps.sid(0), REVOKE_ACCESS, 0, NO_INHERITANCE, false).unwrap();
         assert_eq!(flags(h.0), before);
+        assert!(!contains_sid(&child, &call_sid));
         drop(h);
-        std::fs::remove_dir(&p).unwrap();
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    #[test]
+    fn noninheriting_revoke_keeps_an_intervening_acl_edit() {
+        let dir = std::env::temp_dir().join(format!("achbit-meta-overlap-{}", random_text()));
+        std::fs::create_dir(&dir).unwrap();
+        let caps = super::super::profile::Capabilities::derive(&[
+            format!("Achbit.test.Lease.{}", random_text()),
+            format!("Achbit.test.Other.{}", random_text()),
+        ])
+        .unwrap();
+        let lease = open_for_dacl(&dir).unwrap();
+        edit(
+            lease.0,
+            caps.sid(0),
+            GRANT_ACCESS,
+            FILE_ADD_FILE,
+            NO_INHERITANCE,
+            false,
+        )
+        .unwrap();
+        // An independent handle adds a read ACE while the lease is active.
+        // Restoring the descriptor saved at acquisition would erase that edit.
+        let other = open_for_dacl(&dir).unwrap();
+        edit(
+            other.0,
+            caps.sid(1),
+            GRANT_ACCESS,
+            READ,
+            NO_INHERITANCE,
+            false,
+        )
+        .unwrap();
+        drop(other);
+        edit(
+            lease.0,
+            caps.sid(0),
+            REVOKE_ACCESS,
+            0,
+            NO_INHERITANCE,
+            false,
+        )
+        .unwrap();
+        assert!(!contains_sid(&dir, &sid_string(caps.sid(0)).unwrap()));
+        assert!(contains_sid(&dir, &sid_string(caps.sid(1)).unwrap()));
+        drop(lease);
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
