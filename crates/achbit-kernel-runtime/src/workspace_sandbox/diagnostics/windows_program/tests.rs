@@ -84,6 +84,41 @@ fn direct_git_reads_refine_only_the_report_and_keep_original_error_facts() {
 }
 
 #[test]
+fn tag_update_reports_a_cwd_error_not_a_denied_tag_write() {
+    for oid in ["e".repeat(40), "F".repeat(64)] {
+        let mut r = cwd();
+        r.output["command"] = json!(format!(
+            "git update-ref refs/tags/qa-1.2 {oid}; exit $LASTEXITCODE"
+        ));
+        let r = traced("windows-lpac", Phase::Run, r);
+        let facts = &r.output["details"]["sandbox"];
+        assert_eq!(facts["reasonCode"], CWD);
+        assert_eq!(r.output["exitCode"], 128);
+        assert_eq!(r.error.unwrap().code, "powershell_exit_nonzero");
+        assert!(facts.get("blockedBy").is_none());
+    }
+    let oid = "f".repeat(40);
+    for cmd in [
+        format!("git update-ref refs/tags/tag {oid} | another"),
+        format!("git update-ref refs/tags/tag {oid}; exit 128"),
+        format!("git update-ref refs/tags/$env:TAG {oid}"),
+        format!("git update-ref refs/tags/tag..name {oid}"),
+        format!("git update-ref refs/heads/main {oid}"),
+        format!("git update-ref refs/tags/temp.lock {oid}"),
+        format!("git\nupdate-ref refs/tags/temp {oid}"),
+        "git update-ref refs/tags/qa HEAD".to_owned(),
+    ] {
+        let mut r = cwd();
+        r.output["command"] = json!(cmd);
+        assert_eq!(report(&r), None, "{cmd}");
+    }
+    let mut r = cwd();
+    r.output["command"] = json!(format!("git update-ref refs/tags/qa {oid}"));
+    r.output["stderr"] = json!("fatal: cannot lock ref 'refs/tags/qa': Permission denied");
+    assert_eq!(report(&r), None); // No observed cwd failure or proven ACL rule.
+}
+
+#[test]
 fn not_an_access_or_ownership_classifier_and_not_a_shell_parser() {
     for error in [
         "",

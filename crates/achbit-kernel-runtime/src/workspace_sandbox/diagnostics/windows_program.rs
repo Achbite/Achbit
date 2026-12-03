@@ -16,25 +16,43 @@ static MSYS_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]+ +\[main\] bash \([0-9]+\) [^\r\n]+[\\/]bash\.exe: \*\*\* fatal error - NtCreateDirectoryObject\(\\BaseNamedObjects\\msys-[A-Za-z0-9.-]+\): 0xC0000022$").expect("fixed MSYS error format")
 });
 
-/// Only the literal, standalone repository reads in the compatibility matrix. Do
-/// not parse PowerShell, expand aliases, or guess which part of a pipeline failed.
-fn git_query(command: &str) -> bool {
-    let mut commands = command
-        .trim()
-        .trim_end_matches(';')
-        .split(';')
-        .map(str::trim);
-    let query = commands.next().unwrap_or_default();
-    matches!(
-        query,
-        "git branch --show-current"
-            | "git rev-parse --show-toplevel"
-            | "git.exe branch --show-current"
-            | "git.exe rev-parse --show-toplevel"
-    ) && commands
-        .next()
-        .is_none_or(|s| s.eq_ignore_ascii_case("exit $LASTEXITCODE"))
-        && commands.next().is_none()
+/// Recognize only standalone literal invocations in the native acceptance suite.
+/// Never interpret PowerShell syntax or use this recognizer to authorize execution.
+fn git_cwd_command(command: &str) -> bool {
+    let command = command.trim();
+    if command.len() > 1024 || command.contains(['\r', '\n']) {
+        return false;
+    }
+    let mut parts = command.trim_end_matches(';').split(';').map(str::trim);
+    let mut words = parts.next().unwrap_or_default().split_ascii_whitespace();
+    if !matches!(words.next(), Some("git" | "git.exe"))
+        || !parts
+            .next()
+            .is_none_or(|s| s.eq_ignore_ascii_case("exit $LASTEXITCODE"))
+        || parts.next().is_some()
+    {
+        return false;
+    }
+    match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("branch"), Some("--show-current"), None, None)
+        | (Some("rev-parse"), Some("--show-toplevel"), None, None) => true,
+        (Some("update-ref"), Some(reference), Some(oid), None) => {
+            // Deliberately narrower than Git's full ref grammar. No expansion,
+            // quoting, ref deletion, symbolic revision or shell metacharacters.
+            reference.strip_prefix("refs/tags/").is_some_and(|tag| {
+                !tag.is_empty()
+                    && !tag.starts_with('.')
+                    && !tag.ends_with('.')
+                    && !tag.ends_with(".lock")
+                    && !tag.contains("..")
+                    && tag
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            }) && matches!(oid.len(), 40 | 64)
+                && oid.bytes().all(|c| c.is_ascii_hexdigit())
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn report(result: &KernelToolExecutionResult) -> Option<&'static str> {
@@ -61,7 +79,7 @@ pub(crate) fn report(result: &KernelToolExecutionResult) -> Option<&'static str>
                 && (shell.eq_ignore_ascii_case("pwsh.exe")
                     || shell.eq_ignore_ascii_case("powershell.exe"))
                 && stderr == GIT_CWD_STDERR
-                && git_query(out["command"].as_str()?) =>
+                && git_cwd_command(out["command"].as_str()?) =>
         {
             Some(CWD)
         }
