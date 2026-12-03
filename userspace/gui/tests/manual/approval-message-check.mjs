@@ -13,9 +13,16 @@ export async function checkApprovalMessages({ navigate, evaluate, click, key, ty
   // An idle, newly offered human permission remains first; mere switching cannot reply.
   assert.equal(await evaluate(`!!${q(input)}`),false); assert.ok(await evaluate(`!!${q(message)}`),'Permission review needs a message entry');
   await write(); await type(input,'保留这条普通草稿');
-  await evaluate(`${q(input)}.setSelectionRange(2,5)`); await click(permission);
+  const selection = () => evaluate(`[${q(input)}.selectionStart,${q(input)}.selectionEnd,${q(input)}.selectionDirection]`);
+  await evaluate(`${q(input)}.setSelectionRange(2,5,'backward')`); await click(permission);
   await until(q('[data-ui-action="composer.decision.deny"]')); await write();
-  assert.deepEqual(await evaluate(`[${q(input)}.value,${q(input)}.selectionStart,${q(input)}.selectionEnd]`),['保留这条普通草稿',2,5]);
+  assert.equal(await value(),'保留这条普通草稿');
+  const restored = await selection();
+  for (const eventType of ['keyDown', 'keyUp']) {
+    await cmd('Input.dispatchKeyEvent', { type: eventType, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37, modifiers: 8 });
+  }
+  assert.deepEqual({restored, extended: await selection()}, {restored: [2,5,'backward'], extended: [1,5,'backward']},
+    'After returning to the draft, Shift+Left must extend from the original caret');
   let sent=0;
   const queue = async (text, enter=false) => {
     await type(input,text); if (enter) await key('Enter'); else await click(action('submit'));

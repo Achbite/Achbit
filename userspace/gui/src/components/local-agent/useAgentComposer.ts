@@ -32,6 +32,14 @@ function saveComposerDraft(key:string,state:ComposerState):void {
   catch(error){console.error('Cannot preserve the composer draft across a window reload.',error);}
 }
 
+function readSelection(input: HTMLTextAreaElement | null, length: number, previous?: ComposerState) {
+  return {
+    selectionStart: input?.selectionStart ?? previous?.selectionStart ?? length,
+    selectionEnd: input?.selectionEnd ?? previous?.selectionEnd ?? length,
+    selectionDirection: input?.selectionDirection ?? previous?.selectionDirection,
+  };
+}
+
 type PastedTextDraft = ComposerState['pastedTexts'][number];
 function recoveredDraftContent(state: ComposerState) {
   return { filesystemReferences: state.filesystemReferences ?? [], guidanceReferences: state.guidanceReferences ?? [],
@@ -170,8 +178,7 @@ export function useAgentComposer(
   const [failedDrafts, setFailedDrafts] = useState<Record<string, ComposerState[]>>({});
   const currentComposerStateRef = useRef<ComposerState>(emptyComposerState());
   currentComposerStateRef.current = { ...recoveredContent, draft, pastedTexts, pastedImages, filesystemPaths: pendingFilesystemPaths,
-    pluginSelections, selectionStart: textareaRef.current?.selectionStart ?? draft.length,
-    selectionEnd: textareaRef.current?.selectionEnd ?? draft.length,
+    pluginSelections, ...readSelection(textareaRef.current, draft.length),
     focused: typeof document !== 'undefined' && document.activeElement === textareaRef.current };
   const activeComposerStateKeyRef = useRef(composerStateKey);
   useEffect(()=>{
@@ -195,8 +202,7 @@ export function useAgentComposer(
       pastedImages: pastedImages.map((item) => ({ ...item })),
       filesystemPaths: pendingFilesystemPaths.map((item) => ({ ...item })),
       pluginSelections: pluginSelections.map((item) => ({ ...item })),
-      selectionStart: element.selectionStart ?? element.value.length,
-      selectionEnd: element.selectionEnd ?? element.value.length,
+      ...readSelection(element, element.value.length),
       focused,
     });
   };
@@ -263,8 +269,7 @@ export function useAgentComposer(
           pastedImages: pastedImages.map((item) => ({ ...item })),
           filesystemPaths: pendingFilesystemPaths.map((item) => ({ ...item })),
           pluginSelections: pluginSelections.map((item) => ({ ...item })),
-          selectionStart: textarea?.selectionStart ?? previous?.selectionStart ?? draft.length,
-          selectionEnd: textarea?.selectionEnd ?? previous?.selectionEnd ?? draft.length,
+          ...readSelection(textarea, draft.length, previous),
           focused: document.activeElement === textarea || previous?.focused === true,
         };
     composerStatesRef.current.set(previousKey, outgoing);
@@ -307,7 +312,7 @@ export function useAgentComposer(
         textarea.value.length,
       );
       if (pending.state.focused && !textarea.disabled) textarea.focus({ preventScroll: true });
-      textarea.setSelectionRange(selectionStart, selectionEnd);
+      textarea.setSelectionRange(selectionStart, selectionEnd, selectionStart === selectionEnd ? undefined : pending.state.selectionDirection);
       pendingComposerRestoreRef.current = null;
     });
     return () => window.cancelAnimationFrame(frame);
@@ -383,8 +388,7 @@ export function useAgentComposer(
       pastedImages: pastedImages.map((item) => ({ ...item })),
       filesystemPaths: submittedFilesystemPaths.map((item) => ({ ...item })),
       pluginSelections: submittedPluginSelections.map((item) => ({ ...item })),
-      selectionStart: submittedTextarea?.selectionStart ?? submittedText.length,
-      selectionEnd: submittedTextarea?.selectionEnd ?? submittedText.length,
+      ...readSelection(submittedTextarea, submittedText.length),
       focused: document.activeElement === submittedTextarea,
     };
     globalThis.window?.__ACHBIT_DEBUG_UI__?.observe?.('conversation.composer', 'send.input', {

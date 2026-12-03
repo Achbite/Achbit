@@ -2,7 +2,8 @@ import type { QueuedInputProjection } from '@achbit/protocol';
 import { cloneComposerState, composerStateIsEmpty, type ComposerState } from './composerSubmission';
 
 export function composerContentKey(state: ComposerState): string {
-  const { selectionStart: _start, selectionEnd: _end, focused: _focused, submissionId: _submission, ...content } = cloneComposerState(state);
+  const { selectionStart: _start, selectionEnd: _end, selectionDirection: _direction,
+    focused: _focused, submissionId: _submission, ...content } = cloneComposerState(state);
   return JSON.stringify(content);
 }
 
