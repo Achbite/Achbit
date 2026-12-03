@@ -18,6 +18,7 @@ mod navigation;
 #[cfg(any(windows, test))]
 mod preview_image;
 mod services;
+pub mod tools_menu;
 mod viewport;
 #[cfg(any(windows, target_os = "macos"))]
 use control_indicator::ControlIndicator;
@@ -70,6 +71,8 @@ struct Page {
     session_id: Option<String>,
     service_id: Option<String>,
     kind: String,
+    #[serde(skip)]
+    document_review: bool,
     surface: SurfaceState,
     viewport: Viewport,
     navigation: navigation::Snapshot,
@@ -259,6 +262,9 @@ pub async fn achbit_browser_command(
     input: Value,
 ) -> Result<Value, String> {
     require_main(&webview)?;
+    if input["action"] == "serviceStart" && binding["sessionId"].is_string() {
+        return Err("Session-owned development services require a Kernel tool call.".into());
+    }
     if input["action"]
         .as_str()
         .is_some_and(|action| action.starts_with("debug:"))
@@ -639,13 +645,15 @@ async fn execute_request(
         return Err("Computer control requires the Kernel native transport.".into());
     }
     if action.starts_with("service") {
-        let directory = app
-            .state::<NativeBrowser>()
-            .directories
-            .log_dir
-            .join("development-services")
-            .join(&binding.host_instance_id);
         let state = app.state::<NativeBrowser>();
+        let store = match session_id.as_deref() {
+            Some(id) => achbit_host_connection::development_service::session_directory(
+                &state.directories.data_dir,
+                id,
+            ),
+            None => state.directories.log_dir.join("development-services"),
+        };
+        let directory = store.join(&binding.host_instance_id);
         let mut services = state
             .services
             .lock()
@@ -712,12 +720,24 @@ async fn execute_request(
         } else {
             "page"
         };
+        let document_review = input["documentReview"] == true;
+        if document_review
+            && (action != "open"
+                || input["filePath"].as_str().is_none()
+                || url.scheme() != "file"
+                || service_id.is_some())
+        {
+            return Err("Document review requires a local file".into());
+        }
         let existing = state
             .pages
             .lock()
             .map_err(|_| "native_browser_state_unavailable")?
             .values()
-            .find(|page| page.matches_target(&session_id, url.as_str(), &service_id, kind))
+            .find(|page| {
+                page.document_review == document_review
+                    && page.matches_target(&session_id, url.as_str(), &service_id, kind)
+            })
             .cloned();
         if let Some(mut page) = existing {
             if let Some(viewport) = requested_viewport {
@@ -763,6 +783,7 @@ async fn execute_request(
             session_id,
             service_id,
             kind: kind.into(),
+            document_review,
             surface: SurfaceState::default(),
             viewport,
             navigation: navigation::Snapshot::default(),
@@ -816,6 +837,11 @@ async fn execute_request(
                         });
                 let navigation_app = app_for_create.clone();
                 let navigation_id = id_for_create.clone();
+                // File Reader displays inert HTML. Keep that rendering when its annotation
+                // action opens the native surface; only the browser-owned inspector executes.
+                if document_review {
+                    builder = builder.disable_javascript();
+                }
                 let self_page = self_bootstrap.is_some();
                 builder = builder.on_navigation(move |url| {
                     browser_navigation(&navigation_app, &navigation_id, url, self_page)
@@ -1818,6 +1844,7 @@ mod tests {
             session_id: Some("session:one".into()),
             service_id: None,
             kind: "page".into(),
+            document_review: false,
             service_owner: "file".into(),
             status: "ready".into(),
             visible: false,

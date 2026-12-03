@@ -198,7 +198,10 @@ fn query_metrics(records: Vec<Value>, input: &Value) -> Result<Value, String> {
             }
             let phase = if observation.is_some() {
                 "interaction-observation"
-            } else if matches!(span["event"].as_str(), Some("plugin.mount" | "plugin.update")) {
+            } else if matches!(
+                span["event"].as_str(),
+                Some("plugin.mount" | "plugin.update")
+            ) {
                 "plugin-renderer"
             } else {
                 "component-handler"

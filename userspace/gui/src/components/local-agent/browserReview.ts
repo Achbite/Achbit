@@ -56,6 +56,6 @@ export interface BrowserAnnotationDraft {
 }
 export interface BrowserReviewEdit {
   requestId: string;
-  annotation: BrowserAnnotation;
+  annotation?: BrowserAnnotation;
   previewId: string;
 }

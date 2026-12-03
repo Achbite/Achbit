@@ -76,6 +76,18 @@ test('annotation click preserves element evidence, saves once and clears on matc
   assert.equal(h.window.__achbitReview.pending, null); assert.equal(h.box.hidden, true); assert.equal(h.input.value, '');
 });
 
+test('picking an icon inside a control captures the labelled control box', t => {
+  const h = harness(t);
+  const control = { nodeType: 1, id: 'back', localName: 'button', innerText: '',
+    getAttribute: key => key === 'aria-label' ? 'Back' : null,
+    getBoundingClientRect: () => ({ x: 20, y: 30, right: 60, bottom: 70 }) };
+  h.document.elementFromPoint = () => ({ localName: 'path', closest: () => control });
+  h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+  const note = h.save();
+  assert.equal(note.selector, '#back'); assert.equal(note.tag, 'button'); assert.equal(note.text, 'Back');
+  assert.deepEqual(note.rect, { x: 20, y: 30, width: 40, height: 40 });
+});
+
 test('review belongs to the active modal and does not close it on Escape', t => {
   const h = harness(t, { inModal: true });
   assert.deepEqual(h.modal.children, [h.host]);

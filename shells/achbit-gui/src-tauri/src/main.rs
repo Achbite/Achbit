@@ -364,6 +364,7 @@ fn main() {
         ssh_gui::achbit_connect_ssh,
         ssh_gui::achbit_open_local,
         native_browser::achbit_browser_host,
+        native_browser::tools_menu::achbit_browser_tools_menu,
         native_browser::achbit_browser_command
     ];
     let app = tauri::Builder::default()
@@ -1004,6 +1005,7 @@ fn initialize_main_window(
         &native_ui::configured_language(&runtime_locations().user.config_dir)?,
     )?;
     app.on_menu_event(|app, event| {
+        native_browser::tools_menu::selected(app, event.id().as_ref());
         if event.id().as_ref() == "reload-interface" {
             let _ = tauri::Emitter::emit_to(app, "main", "achbit:reload-interface", ());
         }
