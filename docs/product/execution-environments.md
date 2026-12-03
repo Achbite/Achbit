@@ -32,6 +32,10 @@ On macOS the environment check uses the selected shell and the same sandbox prof
 
 Native macOS and Windows workspace Shell records may carry `output.details.sandbox` (v1). `phase` and `operation` report the observed boundary; `networkGranted` describes the admission, not a connection. Starting a wrapper or resuming a Windows interpreter does not prove the first user instruction ran: `commandStarted` can be `unknown` even when an exit code is known. `processReaped`, `outputArchived` and `tempCleanup` describe only those resources, never rollback of files or revocation of persistent ACLs. Old records without these facts are not reclassified. Script errors, policy errors and unavailable backends remain distinct; stderr alone cannot identify the enforcing rule.
 
+The native macOS workspace Shell can run read-only Git commands such as `git branch --show-current` and `git rev-parse --show-toplevel`. It does not offer the Windows one-call tag-directory grant: `.git` remains protected. A network grant does not change this file policy.
+
+On macOS, `macos_git_tag_lock_reported` means that a standalone `git update-ref` reported a permission error creating the requested tag's lock file in the selected repository. The original exit code and stderr are retained. This describes what Git reported, not which rule caused it or whether approval was denied. It does not indicate a failure to resolve the working directory. If the tag is actually needed, the user can create it outside Achbit, or a separate Host execution can be requested if the session policy permits it. This diagnostic neither authorizes nor retries the command.
+
 ## Native Windows
 
 Settings → Execution environment selects PowerShell 7, Windows PowerShell or Git Bash. Automatic prefers PowerShell 7, then Windows PowerShell 5.1. An explicit choice does not silently fall back. `System32/bash.exe` is WSL, not Git Bash.

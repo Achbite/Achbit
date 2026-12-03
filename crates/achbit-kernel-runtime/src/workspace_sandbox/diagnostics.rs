@@ -4,6 +4,10 @@ use achbit_kernel_abi::{KernelError, KernelResult};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+#[cfg(test)]
+mod macos_tests;
+#[cfg(any(windows, target_os = "macos", test))]
+mod program;
 #[cfg(any(windows, test))]
 pub(crate) mod windows_program;
 
@@ -188,13 +192,21 @@ impl<'a> Trace<'a> {
         let reason = result.error.as_ref().map(|e| e.code.as_str());
         // The primary tool error (including nonzero exit) remains untouched. Refine
         // only the diagnostic reason, not the observed wait phase or native OS error.
-        #[cfg(any(windows, test))]
-        let reason = if self.actual_backend == Some("windows-lpac")
+        #[cfg(any(windows, target_os = "macos", test))]
+        let reason = if self.actual_backend == Some(self.selected_backend)
             && matches!(self.phase, Phase::Run)
             && self.operation == "wait"
+            && self.command_started == "unknown"
             && self.process_reaped == Some(true)
         {
-            windows_program::report(&result).or(reason)
+            match self.selected_backend {
+                #[cfg(any(windows, test))]
+                "windows-lpac" => windows_program::report(&result),
+                #[cfg(any(target_os = "macos", test))]
+                "sandbox-exec" => program::macos_report(&result),
+                _ => None,
+            }
+            .or(reason)
         } else {
             reason
         };

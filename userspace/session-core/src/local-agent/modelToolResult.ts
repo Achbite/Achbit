@@ -1,4 +1,4 @@
-import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
+import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, sandboxProgramReport, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
 import { encodeWorkspaceIdentity } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
 import { codingToolText } from './codingTools.js';
@@ -82,8 +82,10 @@ function outputRecovery(value: JsonObject, reader: ReadSurface | undefined, tota
     ? { outputRecovery: { reason: 'No full output archive was reported.' } } : {};
 }
 
-function shellOutput(value: JsonObject, incomplete: boolean, reader?: ReadSurface, totals?: JsonObject): JsonObject {
+function shellOutput(value: JsonObject, source: { toolName: string; status: string; errorCode?: string }, reader?: ReadSurface, totals?: JsonObject): JsonObject {
+  const incomplete = source.status !== 'completed' && source.status !== 'active';
   const sandbox = sandboxDiagnosticFromOutput(value);
+  const report = sandboxProgramReport(sandbox, source, value.exitCode);
   const hasSandbox = object(value.details) && Object.hasOwn(value.details, 'sandbox');
   return {
     ...fields(value, 'exitCode'),
@@ -93,6 +95,7 @@ function shellOutput(value: JsonObject, incomplete: boolean, reader?: ReadSurfac
     ...(value.truncated === true ? { truncated: true } : {}),
     ...(value.truncated === true || incomplete ? fields(value, 'fullOutput') : {}),
     ...outputRecovery(value, reader, totals),
+    ...(report === 'macos_git_tag_lock_reported' ? { recovery: 'Git could not create the requested tag lock (Operation not permitted). The error does not identify the cause. The macOS workspace shell has no tag-write grant. If the tag is needed, the user can write it manually, or request separate Host execution permission if the current policy allows it. Do not retry automatically.' } : {}),
     // Native error details can contain paths or a nested raw execution result. Only the bounded
     // contract crosses this boundary; old records without that contract retain their old view.
     ...(hasSandbox ? { ...fields(value, 'stage'), ...(sandbox ? { details: { sandbox } } : {}) }
@@ -130,13 +133,14 @@ export function processResult(job: ManagedProcessSnapshot, view: 'start' | 'requ
   const out = job.output;
   const tail = view === 'notification';
   const native = object(job.result) ? job.result : {};
-  const host = readHostShellReceipt({ ...job, errorCode: job.error?.code }, native);
+  const source = { ...job, errorCode: job.error?.code };
+  const host = readHostShellReceipt(source, native);
   if (host?.tempCleanup === 'failed') return { ...result, ...host, ...(job.error ? { error: { code: job.error.code } } : {}) };
   const clipped = out.truncated || native.truncated === true || tail && (out.stdout.length > 2000 || out.stderr.length > 2000);
   // Do not start a notification inside a UTF-16 surrogate pair. Its tail can differ from the Kernel's preview.
   const preview = (s: string) => tail && s.length > 2000 ? s.slice(-2000).replace(/^[\uDC00-\uDFFF]/u, '') : s;
   const commandResult = { ...native, previewBytes: undefined, stdout: preview(out.stdout), stderr: preview(out.stderr), truncated: clipped };
-  return { ...result, ...shellOutput(commandResult, job.status === 'failed' || job.status === 'cancelled', reader, { stdoutBytes: out.stdoutBytes, stderrBytes: out.stderrBytes }),
+  return { ...result, ...shellOutput(commandResult, source, reader, { stdoutBytes: out.stdoutBytes, stderrBytes: out.stderrBytes }),
     ...(job.toolName === 'container' ? containerProcessFields(native) : {}),
     ...(job.error ? { error: errorDetails(job.error) } : {}) };
 }
@@ -220,7 +224,8 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
       }
       throw new LoopFailure('file_read_result_invalid', 'File read returned neither text, directory entries nor a resource.');
     case 'fs.write': case 'fs.edit': case 'fs.delete': return fileResult(record, out);
-    case 'bash': case 'powershell': return shellOutput(out, record.outcome !== 'completed', reader);
+    case 'bash': case 'powershell': return shellOutput(out, { toolName: record.toolName, status: record.outcome,
+      errorCode: record.outcome === 'failed' ? record.error.code : undefined }, reader);
     case 'process':
       if (record.outcome !== 'completed') return fields(out, 'details');
       throw new LoopFailure('process_result_invalid', 'Managed process result has no valid job.');

@@ -1022,6 +1022,7 @@
     "agent.tool.shell.outputArchived": "输出已归档",
     "agent.tool.shell.scratch.removed": "临时目录已清除",
     "agent.tool.shell.windows_git_cwd_reported": "Git 报告无法读取当前工作目录；不等于缺少 .git 写权限。",
+    "agent.tool.shell.macos_git_tag_lock_reported": "Git 报告创建该标签的锁文件失败（Operation not permitted）。仅凭这条错误不能确定原因。macOS 工作区 Shell 不提供标签写入授权。如确需写入该标签，你可以手动操作，或在策略允许时另行申请宿主执行权限。",
     "agent.tool.shell.windows_git_tag_lock_reported": "Git 报告创建该标签的锁文件时访问被拒绝；仅凭这条错误，不能确定是哪条规则拒绝了访问。",
     "agent.tool.shell.windows_msys_init_reported": "Git Bash 报告 MSYS 初始化失败；增加文件权限不是这项错误的解决方法。",
     "agent.tool.delivery.running": "运行中",

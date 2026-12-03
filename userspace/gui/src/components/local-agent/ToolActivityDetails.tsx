@@ -1,4 +1,4 @@
-import { windowsProgramReport } from '@achbit/protocol';
+import { sandboxProgramReport } from '@achbit/protocol';
 import { deferredShell } from '../../services/desktopHistory';
 import { useHistoryDetail } from './useHistoryDetail';
 import { ShellLiveOutput, useShellStop } from './ShellCommandProgress';
@@ -229,10 +229,11 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const process = tool?.process;
   const sandbox = shell?.sandbox ?? process?.sandbox;
   const host = shell?.host ?? process?.host;
-  const programReport = windowsProgramReport(sandbox);
   const deferred = deferredShell(activity);
   const detail = useHistoryDetail(expanded ? deferred?.output : undefined);
   const result = shell?.result ?? deferred?.summary;
+  const programReport = sandboxProgramReport(sandbox, { toolName: tool?.operation, status: activity.status, errorCode: tool?.error?.code },
+    result?.exitCode ?? process?.result?.exitCode);
   // Historical foreground cleanup failures can have a bounded receipt but no ordinary shell result.
   const receiptOnly = !result && !process ? shell?.host : undefined;
   const streams = shell?.result ?? detail.value ?? receiptOnly;
