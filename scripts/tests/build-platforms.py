@@ -724,17 +724,23 @@ class WindowsDebugPackageTests(unittest.TestCase):
                 write(native, name + '.exe', name.encode())
             for name in ('node.exe', 'LICENSE', 'WebView2Loader.dll'):
                 write(root, name, name.encode())
+            write(root, 'git-build/bin/git.exe', b'workspace Git')
+            write(root, 'git-build/source/verified-cwd.patch', b'corresponding source fixture')
             def strip(command, **kwargs):
                 self.assertEqual(command[:3], ['x86_64-w64-mingw32-strip', '--strip-unneeded', '-o'])
                 shutil.copy2(command[4], command[3])
             for kind in ('normal', 'debug'):
                 stage = root / kind
                 args = SimpleNamespace(root=ROOT, stage=stage, platform='win64', native=native, shared=shared,
-                                       node=root / 'node.exe', node_license=root / 'LICENSE', webview_loader=root / 'WebView2Loader.dll')
+                                       node=root / 'node.exe', node_license=root / 'LICENSE', webview_loader=root / 'WebView2Loader.dll',
+                                       workspace_git=root / 'git-build')
                 with patch.object(package.subprocess, 'run', side_effect=strip), patch.object(package, 'windows_tui_resources'), \
                         patch.dict(os.environ, {'ACHBIT_BUILD_KIND': kind, 'ACHBIT_BUILD_TIME': 'fixture'}):
                     package.assemble(args)
                 debug = kind == 'debug'
+                self.assertEqual((stage / 'libexec/workspace-git/bin/git.exe').read_bytes(), b'workspace Git')
+                self.assertTrue((stage / 'licenses/windows-workspace-git/verified-cwd.patch').is_file())
+                self.assertFalse((stage / 'libexec/commands/git.exe').exists())
                 self.assertEqual((stage / 'Achbit-Debug.exe').exists(), debug)
                 self.assertEqual((stage / 'Achbit.exe').exists(), not debug)
                 self.assertEqual((stage / 'achbit-debug.cmd').exists(), debug)
@@ -1713,13 +1719,16 @@ class WindowsSigningTests(unittest.TestCase):
             for source in sources:
                 shutil.copy2(pe, native / (source + '.exe'))
             write(root, 'license', b'Third-party license')
+            write(root, 'git-build/bin/git.exe', pe.read_bytes())
+            write(root, 'git-build/source/Git-COPYING', b'Source fixture')
             args = SimpleNamespace(root=ROOT, stage=stage, platform='win64', native=native, shared=shared,
-                                   node=pe, node_license=root / 'license', webview_loader=pe)
+                                   node=pe, node_license=root / 'license', webview_loader=pe, workspace_git=root / 'git-build')
             with patch.dict(os.environ, {windows_signing.PROFILE_ENV: str(restored), 'ACHBIT_BUILD_KIND': 'normal',
                                          'ACHBIT_BUILD_TIME': 'fixture', 'ACHBIT_WINDOWS_TIMESTAMP_URL': ''}):
                 package.assemble(args, windows_signing.build_identity(required=True))
             expected = {(name if name != 'achbit-kernel-daemon' else 'achbit-kernel') + '.exe' for name in sources}
             self.assertEqual({p.name for p in stage.glob('*.exe')}, expected)
+            expected.add('libexec/workspace-git/bin/git.exe')
             for name in expected:
                 subprocess.run(['osslsigncode', 'verify', '-CAfile', profile / 'publisher.crt', '-in', stage / name],
                                check=True, capture_output=True)

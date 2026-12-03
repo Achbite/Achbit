@@ -28,6 +28,8 @@ Use the same signing identity for macOS updates to retain the helper's permissio
 
 Run `Achbit-<version>-win64-setup.exe`. The default application directory is `%LOCALAPPDATA%\Programs\Achbit`. Setup creates Start menu entries and adds the terminal command directory (`libexec\commands` under the installation) to the user PATH. Open a new terminal to use `achbit`, `achbit-cli`, and `achbit-tui`.
 
+In an offline Windows workspace, plain `git` prefers Achbit's bundled local-command Git. You do not need to replace system Git or change your PATH. This lets Git read the current branch and repository root; writing a tag still needs approval for that one call. A normal terminal and explicitly approved Host commands keep using your own Git and its configuration. The package does not copy credentials into the sandbox or provide Git Bash or remote helpers there.
+
 The GUI requires WebView2 Evergreen Runtime. Setup downloads and runs Microsoft's installer when WebView2 is missing and reports any installation failure. The portable archive uses the same user directories; launch `Achbit.exe`, `achbit-cli.bat`, or `achbit-tui.bat`. Uninstallation removes program files and the PATH entry added by this installation, while retaining user files.
 
 `Achbit-Computer-Use.exe` performs desktop capture and interaction. The shared Host starts it on first use and reclaims it on shutdown. Closing one GUI window does not end work owned by other clients. Windows does not require separate Accessibility or Screen Recording permissions. An Achbit process running without administrator privileges cannot observe or control applications running as administrator. After the helper is replaced, the Host stops the old instance and starts the replacement before the next call; obtain new observations.
@@ -124,6 +126,8 @@ macOS 更新使用相同签名身份可保留辅助程序权限。首次安装�
 ### 在 Windows 上安装
 
 运行 `Achbit-<version>-win64-setup.exe`。默认安装目录为 `%LOCALAPPDATA%\Programs\Achbit`。安装程序会创建开始菜单入口，并把安装目录下的 `libexec\commands` 添加到用户 PATH。打开一个新终端即可使用 `achbit`、`achbit-cli` 和 `achbit-tui`。
+
+Windows 离线工作区的 `git` 优先使用 Achbit 随包提供的本地命令版，无需替换系统 Git 或修改 PATH。读取当前分支和仓库根目录无需写权限；写标签仍需为该次调用单独批准。普通终端和明确批准的 Host 命令继续使用原有 Git 和配置。包体不会把凭据复制到沙箱，也不在其中提供 Git Bash 或远端传输助手。
 
 GUI 需要 WebView2 Evergreen Runtime。缺少时，安装程序会下载并运行微软的安装器，失败时显示原因。便携 ZIP 使用相同的用户目录，解压后可运行 `Achbit.exe`、`achbit-cli.bat` 或 `achbit-tui.bat`。卸载会移除程序文件及本次安装添加的 PATH 项，并保留用户文件。
 

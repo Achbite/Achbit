@@ -7,6 +7,8 @@ mod macos_probe;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_probe::probe_workspace_shell;
 #[cfg(windows)]
+mod windows_git;
+#[cfg(windows)]
 mod windows_workspace;
 use crate::shell_environment::{prepare_script_arguments, ShellProgram};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -385,6 +387,17 @@ fn invoke_shell_in_temp(
                 ))
             }
         };
+    let path_source = AGENT_SHELL_PATH_SOURCE;
+    #[cfg(windows)]
+    let mut context = context;
+    #[cfg(windows)]
+    let bundled_path =
+        windows_git::prepare(&execution_scope, &mut context.file_access, execution_path)?;
+    #[cfg(windows)]
+    let (execution_path, path_source) = match bundled_path.as_deref() {
+        Some(path) => (path, "preparedRunEnvironmentWithBundledGit"),
+        None => (execution_path, path_source),
+    };
     let write_scope = shell_write_scope(&execution_scope);
     let workspace_id = workspace_id(&context)?.to_string();
     let workspace_root = canonical_process_workspace_root(&context)?;
@@ -523,7 +536,7 @@ fn invoke_shell_in_temp(
                 "interactive": terminal,
                 "executionScope": execution_scope,
                 "terminal": terminal,
-                "pathSource": AGENT_SHELL_PATH_SOURCE,
+                "pathSource": path_source,
                 "writeScope": write_scope,
                 "homeWritable": true,
                 "networkAccess": execution_scope == "host" || context.file_access.network_access

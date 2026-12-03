@@ -1,6 +1,9 @@
 # Achbit builds and tests in Docker/WSL. Keep repository text files LF-only.
 * text=auto eol=lf
 
+# Unified diff context starts with a literal space; git apply checks additions.
+third-party/windows-git/verified-cwd.patch -whitespace
+
 # Binary artifacts.
 *.png binary
 *.jpg binary

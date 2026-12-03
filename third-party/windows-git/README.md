@@ -1,0 +1,9 @@
+# Achbit Windows workspace Git
+
+This is an independent Git for Windows source build for **offline native Windows workspace shells**, not an official Git for Windows distribution or a replacement for a user's Git. It builds the normal Git command dispatcher and its built-in local commands; it does not provide Git Bash/MSYS, remote transport or credential helpers, Git LFS, Perl, or a GUI. Network-enabled and Host execution keep their prepared toolchain. The selection does not authorize any operation or new repository paths.
+
+* Git: `git-for-windows/git`, tag `v2.56.1.windows.2`, commit `730154c22e58a84361cf27e1c3a7fdfaee756f69`, upstream `COPYING` (GPL v2). This build identifies itself as `2.56.1.windows.2.achbit.1`.
+* zlib: official `1.4` source release, zlib license; statically linked. No host copy of a prebuilt Git or zlib is required.
+* Achbit modification: `verified-cwd.patch` (December 2026). Only when both ordinary Windows pathname queries fail with access denied, compare the current directory's volume-relative name, ordinary components, volume and file ID using the already-opened directory. Keep the failure unless they match. No drive enumeration, `PWD` substitution, `safe.directory` override, or permission change.
+
+Every Windows package includes the two complete corresponding source archives, the patch, checksums, build recipe, and notices under `licenses/windows-workspace-git/`. In a Linux development container with the project's MinGW toolchain, run `bash build.sh "$PWD" /tmp/new-workspace-git` from that source directory to rebuild without downloads. The recipe verifies inputs before extraction. To update, review the upstream release and patch, change the pins and version, then repeat the Windows normal-package test, including an actual branch, root, on-disk tag, and a denial without approval.

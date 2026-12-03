@@ -1,0 +1,102 @@
+diff --git a/compat/mingw.c b/compat/mingw.c
+index 4c94e35..7185a6e 100644
+--- a/compat/mingw.c
++++ b/compat/mingw.c
+@@ -1902,6 +1902,72 @@ struct tm *localtime_r(const time_t *timep, struct tm *result)
+ }
+ #endif
+ 
++/* Return a spelling only for an object we already opened. A restricted
++ * process may be able to query a normalized volume-relative name but not the
++ * volume manager's DOS-name map. Do not enumerate drives, guess a volume,
++ * accept PWD, or return the unchecked input on this path. Fail closed for
++ * changed/missing files, aliases with a different suffix, and UNC paths. */
++static DWORD verified_drive_spelling(HANDLE object, const wchar_t *input,
++				     wchar_t *out, DWORD capacity)
++{
++	wchar_t full[MAX_PATH], name[MAX_PATH], *p;
++	const wchar_t *dos = input;
++	FILE_ID_INFO first, second;
++	FILE_ATTRIBUTE_TAG_INFO attributes;
++	HANDLE check;
++	DWORD n;
++	int same;
++
++	/* input is the bounded GetCurrentDirectoryW result, not an environment hint. */
++	if (!((dos[0] >= L'A' && dos[0] <= L'Z') ||
++	      (dos[0] >= L'a' && dos[0] <= L'z')) ||
++	    dos[1] != L':' || dos[2] != L'\\' || wcschr(dos + 2, L':'))
++		return 0;
++	n = GetFinalPathNameByHandleW(object, name, ARRAY_SIZE(name),
++				      FILE_NAME_NORMALIZED | VOLUME_NAME_NONE);
++	if (!n || n >= ARRAY_SIZE(name) || n + 2 >= capacity ||
++	    wcscmp(dos + 2, name) ||
++	    !GetFileInformationByHandleEx(object, FileIdInfo, &first, sizeof(first)))
++		return 0;
++	/* Check only named components, never list a parent. In particular, a
++	 * mounted volume or junction with a coincident suffix is not proof of
++	 * a drive spelling. If metadata access is denied keep the old error. */
++	memcpy(full, dos, (n + 3) * sizeof(*full));
++	for (p = full + 3; *p; ) {
++		wchar_t *end = wcschr(p, L'\\');
++		DWORD attr;
++		if (end)
++			*end = 0;
++		attr = GetFileAttributesW(full);
++		if (attr == INVALID_FILE_ATTRIBUTES ||
++		    (attr & FILE_ATTRIBUTE_REPARSE_POINT) ||
++		    !(attr & FILE_ATTRIBUTE_DIRECTORY))
++			return 0;
++		if (!end)
++			break;
++		*end = L'\\';
++		p = end + 1;
++	}
++	check = CreateFileW(full, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++			    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
++			    FILE_FLAG_OPEN_REPARSE_POINT, NULL);
++	if (check == INVALID_HANDLE_VALUE)
++		return 0;
++	same = GetFileInformationByHandleEx(check, FileAttributeTagInfo, &attributes,
++					    sizeof(attributes)) &&
++	       !(attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
++	       GetFileInformationByHandleEx(check, FileIdInfo, &second, sizeof(second)) &&
++	       first.VolumeSerialNumber == second.VolumeSerialNumber &&
++	       !memcmp(&first.FileId, &second.FileId, sizeof(first.FileId));
++	CloseHandle(check);
++	if (!same)
++		return 0;
++	out[0] = dos[0];
++	out[1] = L':';
++	memcpy(out + 2, name, (n + 1) * sizeof(*out));
++	return n + 2;
++}
++
+ char *mingw_strbuf_realpath(struct strbuf *resolved, const char *path)
+ {
+ 	wchar_t wpath[MAX_LONG_PATH];
+@@ -1995,14 +2061,21 @@ char *mingw_getcwd(char *pointer, int len)
+ 			  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+ 	if (hnd != INVALID_HANDLE_VALUE) {
+ 		ret = GetFinalPathNameByHandleW(hnd, wpointer, ARRAY_SIZE(wpointer), 0);
+-		CloseHandle(hnd);
+ 		if (!ret || ret >= ARRAY_SIZE(wpointer)) {
++			int no_dos_map = !ret && GetLastError() == ERROR_ACCESS_DENIED;
+ 			ret = GetLongPathNameW(cwd, wpointer, ARRAY_SIZE(wpointer));
+ 			if (!ret || ret >= ARRAY_SIZE(wpointer)) {
+-				errno = ret ? ENAMETOOLONG : err_win_to_posix(GetLastError());
+-				return NULL;
++				DWORD reason = GetLastError();
++				if (!ret && no_dos_map && reason == ERROR_ACCESS_DENIED)
++					ret = verified_drive_spelling(hnd, cwd, wpointer, ARRAY_SIZE(wpointer));
++				if (!ret || ret >= ARRAY_SIZE(wpointer)) {
++					CloseHandle(hnd);
++					errno = ret ? ENAMETOOLONG : err_win_to_posix(reason);
++					return NULL;
++				}
+ 			}
+ 		}
++		CloseHandle(hnd);
+ 		if (xwcstoutf(pointer, normalize_ntpath(wpointer), len) < 0)
+ 			return NULL;
+ 		return pointer;

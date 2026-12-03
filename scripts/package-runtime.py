@@ -161,6 +161,12 @@ def assemble(args, windows_identity=None):
     if windows:
         windows_tui_resources(root, resources)
         (stage / 'libexec').mkdir()
+        git_binary = stage / 'libexec/workspace-git/bin/git.exe'
+        git_binary.parent.mkdir(parents=True)
+        shutil.copy2(args.workspace_git / 'bin/git.exe', git_binary)
+        if windows_identity:
+            windows_signing.sign(git_binary, windows_identity)
+        shutil.copytree(args.workspace_git / 'source', stage / 'licenses/windows-workspace-git')
         for script in ('windows-environment.ps1', 'windows-command-path.ps1', 'windows-register-path.ps1'):
             shutil.copy2(root / 'scripts/installers' / script, stage / 'libexec' / script)
         if not debug:
@@ -245,7 +251,7 @@ class WindowsPublishBlocked(OSError):
 def check_windows_publish(destination, staged_names=()):
     # Check only images the publisher owns. Do not open unrelated user EXEs or DLLs.
     images = {name for name in PROGRAM_ENTRIES.union(staged_names) if name.lower().endswith(('.exe', '.dll'))}
-    for name in sorted(images | {'node/bin/node.exe'}):
+    for name in sorted(images | {'node/bin/node.exe', 'libexec/workspace-git/bin/git.exe'}):
         image = destination / name
         if image.is_file():
             try:
@@ -348,6 +354,7 @@ def main():
         assembly.add_argument('--' + name, type=Path, required=True)
     assembly.add_argument('--platform', required=True)
     assembly.add_argument('--webview-loader', type=Path)
+    assembly.add_argument('--workspace-git', type=Path)
     assembly.add_argument('--require-windows-signing', action='store_true')
     check = sub.add_parser('check-windows-publish')
     check.add_argument('destination', type=Path)
@@ -360,6 +367,8 @@ def main():
     if args.action == 'shared':
         shared(args.root, args.destination, args.dependency_list)
     elif args.action == 'assemble':
+        if args.platform == 'win64' and not args.workspace_git:
+            parser.error('Windows runtime assembly requires --workspace-git and its corresponding source.')
         identity = windows_signing.build_identity(args.require_windows_signing) if args.platform == 'win64' else None
         assemble(args, identity)
     elif args.action == 'check-windows-publish':

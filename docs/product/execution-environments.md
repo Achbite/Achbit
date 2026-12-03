@@ -34,6 +34,8 @@ Native macOS and Windows workspace Shell records may carry `output.details.sandb
 
 Settings → Execution environment selects PowerShell 7, Windows PowerShell or Git Bash. Automatic prefers PowerShell 7, then Windows PowerShell 5.1. An explicit choice does not silently fall back. `System32/bash.exe` is WSL, not Git Bash.
 
+In an **offline native Windows workspace** the packaged Kernel puts `libexec/workspace-git/bin` first for that process only. `Get-Command git.exe` identifies the executable; `git --version` distinguishes the `.achbit.1` build. It is the native local-command Git, not Git Bash or a transport/credential package. The workspace still has its isolated `HOME`: the user's Git config, SSH keys and credential store are not imported. Network-authorized workspace calls and explicitly approved Host calls retain their prepared PATH. No failure automatically moves work to another scope. A missing or redirected package component is an installation error, not a reason to run Git elsewhere.
+
 In automatic mode, the selector shows the detected shell name. After installing a shell, select **Refresh environment** to detect it.
 
 Use the recorded shell dialect. PowerShell 5.1 has no `&&` / `||`; after a native command, capture `$LASTEXITCODE` and explicitly return it. Achbit runs PowerShell scripts as temporary UTF-8 files without changing machine execution policy.

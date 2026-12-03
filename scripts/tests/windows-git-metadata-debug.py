@@ -28,8 +28,10 @@ def main():
         p=ctl.run([selected,*argv[1:]] if argv[0]=='git' else argv); check(p.returncode==0,(argv[0],p.stderr)); return p.stdout.strip()
     template=ctl.root/'empty-template';template.mkdir();ctl.env.update(GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM='1',GIT_TEMPLATE_DIR=str(template))
     selected=Path(shutil.which('git.exe')).resolve(strict=True)
+    if args.check=='native' and not args.git_executable:
+        selected=(ctl.pkg/'libexec/workspace-git/bin/git.exe').resolve(strict=True)
     if args.git_executable:
-        binary=args.git_executable.resolve(strict=True); check(binary.name.lower()=='git.exe','expected a standalone git.exe'); selected=ctl.ws/'fixture-git/bin/git.exe';selected.parent.mkdir(parents=True);shutil.copyfile(binary,selected);check(qa.digest(binary)==qa.digest(selected),'staged Git differs');ctl.env['PATH']=str(selected.parent)+os.pathsep+ctl.env['PATH']
+        binary=args.git_executable.resolve(strict=True); check(binary.name.lower()=='git.exe','expected a standalone git.exe'); selected=ctl.ws/'fixture-git/bin/git.exe';selected.parent.mkdir(parents=True);shutil.copyfile(binary,selected);check(qa.digest(binary)==qa.digest(selected),'staged Git differs')
     exe_hash=qa.digest(selected)
     local(['git','init','-q','-b','scope-test','.']); (ctl.ws/'seed').write_text('single seed\n'); local(['git','add','seed']);local(['git','-c','user.name=Fixture','-c','user.email=fixture@localhost','-c','commit.gpgSign=false','commit','-qm','seed']); sha=local(['git','rev-parse','HEAD'])
     other=ctl.root/'other'; local(['git','init','-q',other]); owner=next(csv.reader(local(['whoami','/user','/fo','csv','/nh']).splitlines()))[1];local(['icacls',ctl.ws,'/setowner','*'+owner,'/T','/Q']); check(local(['git','branch','--show-current'])=='scope-test','control branch');check(qa.winpath(local(['git','rev-parse','--show-toplevel']))==ctl.ws,'control root')
@@ -41,6 +43,10 @@ def main():
     before_tag_dacl=None
     steps=[]
     def step(label,command,*,area=None,net=False,decision=None,grant=None,kind='success',target=None):
+        # Only explicit A/B runs override the sandbox's product preference. The default
+        # native test exercises the real installed selection without modifying PATH.
+        if args.git_executable and args.check=='native':
+            command="$env:Path=(Join-Path $PWD 'fixture-git/bin')+';'+$env:Path; "+command
         item={'command':command}
         if area is not None: item['requestFileAccess']={'gitMetadataWrite':[area],'reason':'Only this named local fixture directory for this invocation.'}
         if net: item['requestNetworkPermission']='Test independent socket capability in the disposable fixture; no external connection.'
