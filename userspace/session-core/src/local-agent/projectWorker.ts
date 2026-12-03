@@ -1,0 +1,83 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { CONVERSATION_COMMAND_VERSION, isLlmReasoningEffort } from '@achbit/protocol';
+import type { ConversationCommand, JsonObject, CommandReply } from '@achbit/protocol';
+import type { HttpAgentHostPort } from './httpPorts.js';
+
+function continuationText(recovery: JsonObject): string {
+  const delivery = recovery.delivery as JsonObject | undefined;
+  const ref = delivery?.resultRef as JsonObject | undefined;
+  if (!delivery || typeof delivery.text !== 'string' || typeof recovery.replyTo !== 'string'
+    || typeof recovery.previousRunId !== 'string' || typeof recovery.checkpoint !== 'string'
+    || (delivery.replyTo !== recovery.replyTo && ref?.taskId !== recovery.replyTo && ref?.attemptId !== recovery.replyTo)) throw new Error('invalid_project_continuation');
+  return [
+    'The Host restarted while you were waiting for a specific reply. Continue the same project task from its preserved conversation.',
+    'Use the reply below as evidence. The earlier dispatch and question were delivered. Do not send them again.',
+    JSON.stringify({ previousRunId: recovery.previousRunId, checkpoint: recovery.checkpoint, replyTo: recovery.replyTo, from: delivery.from, answer: delivery.text }),
+  ].join('\n');
+}
+
+type Submit = (command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner: boolean, projectOpinion: boolean) => Promise<CommandReply>;
+
+/** One dispatcher per Session service. A lease covers admission only. Independent runs overlap. */
+export async function runProjectWorker(host: HttpAgentHostPort, submit: Submit, cancel: (cmd: ConversationCommand) => Promise<CommandReply>, recover: (sessionId: string, runId: string) => Promise<void>, signal: AbortSignal) {
+  let retryMs = 250;
+  let nextRecoveryAt = 0;
+  while (!signal.aborted) {
+    try {
+      if (Date.now() >= nextRecoveryAt) {
+        let retryRecovery = false;
+        const { runs } = await host.collaboration('native.recover', {}, signal);
+        if (!Array.isArray(runs)) throw new Error('invalid_recovery_manifest');
+        for (const entry of runs) {
+          signal.throwIfAborted();
+          const item = entry as JsonObject | null;
+          if (!item || typeof item.sessionId !== 'string' || typeof item.runId !== 'string') throw new Error('invalid_recovery_identity');
+          try {
+            await recover(item.sessionId, item.runId);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            retryRecovery = true;
+            process.stderr.write(`Project recovery ${item.sessionId}/${item.runId}: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
+        }
+        nextRecoveryAt = retryRecovery ? Date.now() + 10000 : Infinity;
+      }
+      const { job, cancel: cancellation } = await host.collaboration('native.next', { waitMs: 25000 }, signal);
+      if (cancellation && typeof cancellation === 'object' && !Array.isArray(cancellation)) {
+        const { attemptId, sessionId, runId } = cancellation as JsonObject;
+        if (typeof attemptId !== 'string' || typeof sessionId !== 'string' || typeof runId !== 'string') throw new Error('invalid_cancel_claim');
+        const reply = await cancel({ schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'run.cancel', commandId: 'cancel-'+attemptId, sessionId, runId });
+        if (reply.error) throw new Error(reply.error.message);
+        continue;
+      }
+      if (!job) continue;
+      if (typeof job !== 'object' || Array.isArray(job)) throw new Error('invalid_native_claim');
+      const { projectId, memberId, taskId, attemptId, title, runId, profileId, effort } = job as JsonObject;
+      if (typeof projectId !== 'string' || typeof memberId !== 'string' || typeof taskId !== 'string'
+        || typeof attemptId !== 'string' || typeof title !== 'string' || typeof runId !== 'string') throw new Error('invalid_native_claim');
+      const address = { projectId, memberId, taskId, attemptId };
+      const { sessionId } = await host.json<{ sessionId: string }>('/api/local-agent/collaboration/session',
+        { method: 'POST', signal, body: JSON.stringify(address) });
+      if (typeof sessionId !== 'string') throw new Error('invalid_project_session');
+      await host.collaboration('native.bind', { ...address, sessionId, runId }, signal);
+      const recovery = (job as JsonObject).recovery;
+      const checkpoint = recovery && typeof recovery === 'object' && !Array.isArray(recovery) ? recovery as JsonObject : undefined;
+      const text = checkpoint ? continuationText(checkpoint) : title;
+      const reply = await submit({
+        schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'message.submit', commandId: attemptId, sessionId, text,
+        ...(typeof profileId === 'string' ? { profileId } : {}),
+        ...(isLlmReasoningEffort(effort) ? { reasoningEffortOverride: effort } : {}),
+      }, runId, (job as JsonObject).dutyReadOnly === true, checkpoint?.planner === true || (job as JsonObject).requiresPlanner === true, (job as JsonObject).projectOpinion === true);
+      if (reply.error || reply.status === 'rejected') {
+        await host.collaboration('native.fail', { ...address, result: reply.error?.message ?? 'Project task rejected.' }, signal);
+      }
+      retryMs = 250;
+    } catch (error) {
+      if (signal.aborted) break;
+      // An uncertain submit is retried by its durable command identity after the claim expires.
+      process.stderr.write(`Project dispatcher: ${error instanceof Error ? error.message : String(error)}\n`);
+      await delay(retryMs, undefined, { signal }).catch(() => undefined);
+      retryMs = Math.min(10000, retryMs * 2);
+    }
+  }
+}

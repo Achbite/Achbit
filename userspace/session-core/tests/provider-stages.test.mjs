@@ -13,16 +13,17 @@ const tool = (name, effect) => ({ name, toolBindingRef: `binding:${name}`, descr
   inputSchema: { type: 'object', properties: {}, required: [] } });
 
 for (const owner of ['providerHosted', 'kernelAdapter', 'unavailable']) {
-  for (const stage of ['ordinary', 'handoff', 'plan', 'confirmed-plan']) {
+  for (const stage of ['ordinary', 'collaboration', 'handoff', 'plan', 'confirmed-plan']) {
     test(`Provider stage ${stage} only narrows ${owner}, including compaction`, async () => {
       const sessionId = 'session:stage', runId = 'run:stage';
       const webSearch = owner === 'providerHosted' ? { owner, providerToolType: 'web_search' }
         : owner === 'kernelAdapter' ? { owner, toolName: 'web.search' } : { owner };
       const runtime = runtimeSnapshot(runId, { apiSurface: 'responses',
         hostedWebSearch: owner === 'providerHosted' ? 'web_search' : 'none', webSearch,
-        tools: [tool('session.read', 'localRead'), tool('fs.read', 'workspaceRead'), tool('bash', 'process'),
+        tools: [tool('session.read', 'localRead'), tool('fs.read', 'workspaceRead'), tool('bash', 'process'), tool('web.fetch', 'network'),
           ...(owner === 'kernelAdapter' ? [tool('web.search', 'network')] : [])] });
       const state = emptySessionState(sessionId);
+      if (stage === 'collaboration') runtime.collaborationRole = 'planner';
       if (stage.includes('plan')) runtime.planMode = 'manual';
       if (stage === 'confirmed-plan') state.activePlanRef = { planId: 'plan:stage', runId, revision: 1 };
       const contextStart = { historyThroughSequence: 1, previousProfileId: 'profile:previous' };
@@ -49,6 +50,7 @@ for (const owner of ['providerHosted', 'kernelAdapter', 'unavailable']) {
         assert.deepEqual(request.hostedTools, owner === 'providerHosted' && !narrowed
           ? [{ type: 'webSearch', providerToolType: 'web_search' }] : []);
         assert.equal(request.tools.some(item => item.name === 'bash'), !narrowed);
+        assert.equal(request.tools.some(item => item.name === 'web_fetch'), !narrowed);
         assert.equal(request.tools.some(item => item.name === 'web_search'), owner === 'kernelAdapter' && !narrowed);
         assert.equal(receipt.tools.some(item => item.origin === 'providerHosted'), owner === 'providerHosted' && !narrowed);
         if (stage === 'handoff') assert.deepEqual(request.tools.map(item => item.name), ['session_read']);

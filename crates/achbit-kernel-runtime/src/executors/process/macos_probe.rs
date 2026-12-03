@@ -8,13 +8,19 @@ pub(crate) fn probe_workspace_shell(
 ) -> Result<(), String> {
     let scope = new_process_scope_id();
     let mut fixture = AgentShellTempDir::create(None, &scope).map_err(|error| error.to_string())?;
-    let result = check(fixture.path(), &scope, shell, execution_path);
+    let result = check(&fixture, shell, execution_path);
     combine_shell_results(result, fixture.cleanup())
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
-fn check(base: &Path, scope: &str, shell: &ShellProgram, execution_path: &str) -> KernelResult<()> {
+fn check(
+    fixture: &AgentShellTempDir,
+    shell: &ShellProgram,
+    execution_path: &str,
+) -> KernelResult<()> {
+    let base = fixture.path();
+    let scope = fixture.scope.as_str();
     let project = base.join("project");
     let output = project.join("allowed");
     let scratch = base.join("scratch");
@@ -74,7 +80,7 @@ exit 0"#;
         context,
         Some(shell),
         Some(execution_path),
-        scope,
+        fixture,
         &scratch,
         LaunchPurpose::HealthCheck,
         &mut Trace::native(false),

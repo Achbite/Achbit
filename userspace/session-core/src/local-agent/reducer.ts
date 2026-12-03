@@ -9,7 +9,7 @@ import { advanceDeliverables, compareDeliverables } from './deliverables.js';
 import { advanceTodoList } from './todoState.js';
 import { deliveryKey, deliveryRef, selectedProcessResults, terminalProcessSource } from './processDelivery.js';
 import { providerTextStreamId } from './streamIdentity.js';
-import { activeConversationEvents } from './conversationHistory.js';
+import { activeConversationEvents, activeSessionEvents } from './conversationHistory.js';
 import { reduceWorkspaceBindings, resolvedFileAuthorization, authorizationsAfterSettlement } from './resourceProjection.js';
 import { computerRequest, projectComputerActivity } from './computerActivity.js';
 import { projectRunLifecycleEvent, reduceRunLifecycle } from './runLifecycle.js';
@@ -48,6 +48,7 @@ import {
 
 export interface SessionState {
   mode: NonNullable<SessionProjection['mode']>;
+  collaborationRole: NonNullable<SessionProjection['collaborationRole']>;
   contextHandoff?: SessionProjection['contextHandoff'];
   subagentSettings?: SessionProjection['subagentSettings'];
   recipe?: SessionProjection['recipe'];
@@ -138,6 +139,7 @@ export function emptySessionState(sessionId: string): SessionState {
     permissionOverrides: {}, shellAuthorizations: [],
     modelSettings: null,
     mode: 'full',
+    collaborationRole: 'standard',
     sessionId,
     revision: 0,
     display: { creationTitle: '新对话' },
@@ -336,6 +338,9 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       writableRecord(next, 'activities')[activityId] = { ...activity, approvalReview: review };
       break;
     }
+    case 'session.collaboration.updated':
+      next.collaborationRole = event.payload.role;
+      break;
     case 'session.mode.updated':
       next.mode = event.payload.mode;
       break;
@@ -392,7 +397,8 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       writableRecord(next, 'runRuntimeSnapshots');
       {
         const inputMessage = next.messages.find((message) => (
-          message.messageId === event.payload.inputMessageId && message.role === 'user'
+          message.messageId === event.payload.inputMessageId && (message.role === 'user'
+            || message.role === 'system' && (event.payload.runtimeSnapshot.projectAssignment || event.payload.continuation))
         ));
         if (!inputMessage) throw new Error('run_input_message_missing');
         next.tokenUsageHistory[event.runId] = {
@@ -422,6 +428,7 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
         ...lifecycle!.run!,
         ...(event.payload.continuation ? { continuation: { ...event.payload.continuation } } : {}),
         mode: event.payload.runtimeSnapshot.mode ?? 'full',
+        ...(event.payload.runtimeSnapshot.collaborationRole ? { collaborationRole: event.payload.runtimeSnapshot.collaborationRole } : {}),
         ...(event.payload.runtimeSnapshot.environment.hostBinding
           ? { hostBinding: structuredClone(event.payload.runtimeSnapshot.environment.hostBinding) as unknown as NonNullable<RunProjection['hostBinding']> } : {}),
         workspaceBindings: event.payload.workspaceBindings.map((binding) => ({ ...binding })),
@@ -491,6 +498,7 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
           next.messages.push({
             ...common,
             role: event.payload.role,
+            ...(event.payload.assignmentTaskId ? {assignmentTaskId:event.payload.assignmentTaskId} : {}),
             ...(event.runId ? { runId: event.runId } : {}),
           });
         }
@@ -1552,7 +1560,7 @@ function replaySession(sessionId: string, events: readonly SessionEvent[], borro
   let state = emptySessionState(sessionId);
   // Archived child identities also label received messages during history-only replay.
   state.agentChildren = agents.agentChildren;
-  const active = activeConversationEvents(events);
+  const active = activeSessionEvents(events);
   const replay: ReplayIndexes = { reading, transcriptCompositions: receipts, borrowReceiptMessages, compositions: new Map(), attempts: new Map(), calls: [] };
   const pageMessages = range ? new Set(active.flatMap(event => event.type === 'message.committed'
     && event.sequence >= range.start && event.sequence <= range.end ? [event.payload.messageId] : [])) : undefined;
@@ -1655,7 +1663,7 @@ export function projectTranscriptRun(
   // Journals without an explicit Session preference can still show their recorded task selection.
   const savedSubagents = state.subagentSettings ?? (state.run ? state.runRuntimeSnapshots[state.run.runId]?.subagentSettings : undefined);
   return {
-    sessionId: state.sessionId, revision: state.revision, mode: state.mode,
+    sessionId: state.sessionId, revision: state.revision, mode: state.mode, collaborationRole: state.collaborationRole,
     run: state.run ? cloneRun(state.run) : null,
     modelSettings: state.modelSettings ? { ...state.modelSettings } : null,
     terminalError: state.terminalError ? { ...state.terminalError } : null,
@@ -1691,7 +1699,7 @@ export function projectSession(state: SessionState, assistantDraft: AssistantDra
     shellAuthorizations: structuredClone(state.shellAuthorizations),
     schemaVersion: SESSION_PROJECTION_VERSION,
     display: { ...state.display },
-    mode: state.mode,
+    mode: state.mode, collaborationRole: state.collaborationRole,
     sessionDirectoryIndexes: state.sessionDirectoryIndexes.map((binding) => ({ ...binding })),
     activePlanRef: state.activePlanRef ? { ...state.activePlanRef } : null,
     todoList: cloneTodoList(state.todoList),

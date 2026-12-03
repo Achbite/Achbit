@@ -5,9 +5,9 @@ import { useDismissibleLayer, type LayerDismissReason } from '../components/shar
 import { nextEnabledIndex } from '../components/shared/keyboardNavigation';
 
 /** Pointer-anchored menus share viewport coordinates and render outside pane clipping. */
-export function ContextMenu({ x, y, className, id, label, anchor, children, onClose }: {
+export function ContextMenu({ x, y, className, id, label, anchor, align = 'start', children, onClose }: {
   x: number; y: number; className: string; id?: string; label?: string; children: ReactNode;
-  anchor?: RefObject<HTMLElement | null>; onClose(reason: LayerDismissReason): void;
+  align?: 'start' | 'end'; anchor?: RefObject<HTMLElement | null>; onClose(reason: LayerDismissReason): void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const interaction = useInteractionFocus();
@@ -20,7 +20,7 @@ export function ContextMenu({ x, y, className, id, label, anchor, children, onCl
     const element = menu.current!;
     const position = () => {
       const bounds = element.getBoundingClientRect();
-      element.style.left = `${Math.max(8, Math.min(x, window.innerWidth - bounds.width - 8))}px`;
+      element.style.left = `${Math.max(8, Math.min(align === 'end' ? x - bounds.width : x, window.innerWidth - bounds.width - 8))}px`;
       element.style.top = `${Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8))}px`;
     };
     position();
@@ -28,7 +28,7 @@ export function ContextMenu({ x, y, className, id, label, anchor, children, onCl
     observer.observe(element);
     window.addEventListener('resize', position);
     return () => { observer.disconnect(); window.removeEventListener('resize', position); };
-  }, [x, y]);
+  }, [x, y, align]);
   return createPortal(<div ref={menu} id={id} className={className} role="menu" aria-label={label} tabIndex={-1} data-native-overlay
     style={{ left: x, top: y }} onKeyDown={event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;

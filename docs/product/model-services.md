@@ -6,6 +6,8 @@ Settings → Models & services contains API connections and Coding Plans. A conn
 
 Choose a model and reasoning effort in the conversation picker. Each root conversation remembers its own settings. Explicitly changing its model, effort or subagent settings makes that conversation’s complete selection the default for new conversations. Reading or sending a message in an older conversation, including `/focus`, does not change this default. The execution approval model has separate settings; an empty selection uses the run's model in an independent review context. It reviews an execution request, not a Plan or user question.
 
+In a project planning conversation, the coordinator can update a member’s defaults for subsequent assignments. For example, send `把 Pi 复核员的模型切换为 deepseek-v4-pro` or `Set Pi Reviewer model to deepseek-v4-pro and effort to high`. Use `Set Pi Reviewer model to default` to inherit the template or executor model. Each field can also be changed in the member’s section of the project panel. A queued or running attempt keeps its original selection.
+
 Codex Coding Plan supports browser or device authentication through the Host, without requiring an installed Codex CLI. Credentials stay in the local secret store. Login is a user action; do not copy credentials between ordinary and Debug instances without authorization.
 
 ```sh
@@ -171,6 +173,14 @@ Full subagent configuration is off by default. The model selects a template and 
 The default limits are four active tasks and four open members across the family, and sixteen dispatches per calling run. `agent` → `models` reports current usage and limits. An `assign` reuses a retained member, so it costs a dispatch and an execution slot but not a new member slot. A `requestCapacity` reason on the actual `spawn` or `assign` can request a one-dispatch exception. See [temporary subagent capacity and human decisions](operations.md#agent-delegation-and-reader).
 
 The team view follows the member’s current assignment. When a failed assignment has finished and the member can take more work, it appears idle. Reassignment shows the new task as running. The conversation retains the earlier failure and its reason. Opening history lets you review the failure without replaying its temporary notification.
+
+### Project collaboration
+
+The conversation title selects **Chat** or **Collaboration** for the next run. In Collaboration, the main conversation can use its authorized tools directly or assign work to project members. You can name the member and task in your message. Project-triggered coordinator runs retain their evidence-reading and coordination scope. Open the project panel to see assignments, contacts, messages and evidence. **Settings → Agent management** contains local registrations and reusable team templates. Project members retain the selected defaults until an authorized change adopts a new revision.
+
+Use the `agent` tool's `models` action for the available operations. Use `projectMembers` to discover current project contacts. A successful `projectAssign` or `projectSend` returns a durable receipt. Continue independent work and use `projectWait` with the receipt's dependency identifier when an answer is needed. For a direct question use the returned message ID. Reply with `projectSend` using the original message ID in `replyTo`. An idle member can take an assigned task or an enabled duty. An informational message can remain in its inbox until the next run.
+
+The assigned supervisor can use `projectInspect` with the task and attempt IDs to read the failure and its original evidence. A recoverable cause can be retried with `projectRetry` against that attempt. Wait using the dependency identifier returned by the retry. Earlier attempts keep their own outcome. Conflicting or uncertain effects need an explicit decision. Local registration probes, receipt of a message, and approval of a finished attempt each have separate evidence.
 
 ### Task-local teams
 

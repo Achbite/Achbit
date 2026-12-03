@@ -3,6 +3,7 @@
 mod api_response;
 mod artifact_resources;
 mod attachment_image;
+mod collaboration;
 mod command_denylist;
 mod config_root_lease;
 mod config_setup;
@@ -16,6 +17,7 @@ mod debug_control;
 mod debug_git_fetch;
 #[cfg(feature = "debug-control")]
 mod debug_tools;
+mod external_agent;
 mod github_plugin_account;
 mod host_connection;
 mod host_inspection;
@@ -59,6 +61,7 @@ mod project_instructions;
 mod provider_transport;
 mod routes;
 mod service_plugins;
+mod session_deletion;
 mod session_environment;
 mod session_events;
 mod session_service;
@@ -93,8 +96,30 @@ pub(crate) use utils::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = achbit_kernel_runtime::executors::initialize_workspace_shell_owner() {
+        eprintln!("workspace_shell_owner: {error}");
+        std::process::exit(125);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--external-agent-guardian"))
+    {
+        let status = external_agent::guardian::entry().unwrap_or_else(|e| {
+            eprintln!("external_agent_guardian: {e}");
+            125
+        });
+        std::process::exit(status);
+    }
     #[cfg(all(feature = "debug-control", target_os = "macos"))]
     if debug_git_fetch::worker_entry() {
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--collaboration-member") {
+        if let Err(error) = external_agent::member_entry() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return;
     }
     achbit_host_connection::startup::timing("kernel.entry");
@@ -305,6 +330,14 @@ async fn run() {
             eprintln!("{}: {}", error.code, error.message);
         }
         execution.publish(result);
+        if let Ok(services) = execution.admit(false) {
+            let ready = AppState {
+                local_agent: services.local_agent,
+                session_service: services.session_service,
+                host: reading_host,
+            };
+            conversation_api::recover_session_deletions(ready).await;
+        }
         achbit_host_connection::startup::timing("kernel.execution_finished");
     });
     achbit_host_connection::startup::timing("kernel.execution_spawned");
@@ -326,9 +359,14 @@ async fn run() {
     .expect("发布共享 Host 本地连接");
     achbit_host_connection::startup::timing("kernel.published");
     println!("Achbit local Agent daemon listening on http://{addr}");
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(wait_for_host_shutdown())
-        .await;
+    let external_workers = external_agent::start_workers(&state, &user_directories.data_dir);
+    let result = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(wait_for_host_shutdown())
+    .await;
+    external_workers.shutdown().await;
     lifetime_monitor.abort();
     power_monitor.abort();
     let _ = power_monitor.await;

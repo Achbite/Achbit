@@ -987,6 +987,10 @@ impl LocalAgentRuntime {
             ),
             "toolSelection": recipe.tools,
             "mode": mode,
+            "collaborationRole": if mode == "minimal" { "standard".to_owned() } else {
+                self.journal.collaboration_role_for_run(&request.session_id, &request.run_id)
+                    .map_err(|error| RunPreparationError::new(error.code,error.message))?
+            },
             "pluginConfig": plugin_config,
             "selectedPlugins": selected_plugins,
             "skillReferences": skill_refs,
@@ -1559,14 +1563,20 @@ pub(crate) async fn local_agent_session_create(
     if let Err(response) = require_session_service(&state, &headers) {
         return response;
     }
-    match state.local_agent.journal.create_session_with_recipe(
-        &body.session_id,
-        &body.display_title,
+    match crate::conversation_catalog::directory_references::with_initial_binding_admission(
+        &state,
         &body.workspace_bindings,
-        body.profile_id.as_deref(),
-        body.agent_context.as_ref(),
-        body.recipe.as_ref(),
-        body.subagent_settings.as_ref(),
+        || {
+            state.local_agent.journal.create_session_with_recipe(
+                &body.session_id,
+                &body.display_title,
+                &body.workspace_bindings,
+                body.profile_id.as_deref(),
+                body.agent_context.as_ref(),
+                body.recipe.as_ref(),
+                body.subagent_settings.as_ref(),
+            )
+        },
     ) {
         Ok(event) => ApiResponse::ok(event),
         Err(error) => store_error(error),
@@ -1624,19 +1634,23 @@ pub(crate) async fn local_agent_models_get(
         return response;
     }
     let gui = state.gui.lock().expect("gui state lock");
-    let profiles = match gui.llm_profiles.usable() {
-        Ok(config) => config["profiles"]
-            .as_array()
-            .expect("validated profile list"),
-        Err(error) => return ApiResponse::error("agent_models_unavailable", error),
-    };
+    match available_agent_models(&gui) {
+        Ok(models) => ApiResponse::ok(json!(models)),
+        Err(error) => ApiResponse::error("agent_models_unavailable", error),
+    }
+}
+
+pub(crate) fn available_agent_models(gui: &GuiState) -> Result<Vec<Value>, String> {
+    let profiles = gui.llm_profiles.usable()?["profiles"]
+        .as_array()
+        .expect("validated profile list");
     let mut models = Vec::new();
     for profile in profiles {
         if !crate::llm_profiles::llm_profile_value_is_enabled(profile) {
             continue;
         }
         let profile_id = profile["id"].as_str().expect("validated profile id");
-        let Ok(binding) = ProviderRuntimeRegistry::prepare(&gui, Some(profile_id), None) else {
+        let Ok(binding) = ProviderRuntimeRegistry::prepare(gui, Some(profile_id), None) else {
             continue;
         };
         let snapshot = binding.snapshot();
@@ -1673,7 +1687,7 @@ pub(crate) async fn local_agent_models_get(
         }
         models.push(model);
     }
-    ApiResponse::ok(json!(models))
+    Ok(models)
 }
 
 pub(crate) async fn local_agent_child_session_create(
@@ -1687,22 +1701,50 @@ pub(crate) async fn local_agent_child_session_create(
     crate::conversation_api::create_agent_session(state, body).await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DeletionCheck {
+    Physical(Vec<String>),
+    Family {
+        #[serde(rename = "rootSessionId")]
+        root: String,
+        #[serde(rename = "sessionIds")]
+        ids: Vec<String>,
+    },
+}
+
 pub(crate) async fn local_agent_check_deletion(
     ReadyState(state): ReadyState,
     headers: HeaderMap,
-    Json(ids): Json<Vec<String>>,
+    Json(check): Json<DeletionCheck>,
 ) -> Json<ApiResponse> {
     if let Err(response) = require_session_service(&state, &headers) {
         return response;
     }
-    match tokio::task::spawn_blocking(move || {
-        state
+    match tokio::task::spawn_blocking(move || match check {
+        DeletionCheck::Physical(ids) => state
             .local_agent
-            .with_deletable_archives(ids.iter().map(String::as_str), || Ok(()))
+            .with_deletable_archives(ids.iter().map(String::as_str), || Ok(json!(true))),
+        DeletionCheck::Family { root, ids } => {
+            for id in &ids {
+                crate::browser_tools::check_session_services(
+                    id,
+                    &state.local_agent.kernel.session_output_directory(id),
+                )
+                .map_err(|error| LocalAgentStoreError::new("session_delete_active_run", error))?;
+            }
+            let gui = state.gui.lock().expect("gui state lock");
+            state
+                .local_agent
+                .with_deletable_archives(ids.iter().map(String::as_str), || {
+                    crate::session_deletion::stage(&state, &gui, &root, &ids)
+                        .map(|extra| json!(extra))
+                })
+        }
     })
     .await
     {
-        Ok(Ok(())) => ApiResponse::ok(json!(true)),
+        Ok(Ok(data)) => ApiResponse::ok(data),
         Ok(Err(error)) => store_error(error),
         Err(error) => ApiResponse::error("session_archive_check_failed", error.to_string()),
     }
@@ -1740,7 +1782,12 @@ pub(crate) async fn local_agent_event_append(
     if let Err(response) = require_session_service(&state, &headers) {
         return response;
     }
-    match state.local_agent.journal.append(&body).and_then(|event| {
+    match crate::conversation_catalog::directory_references::with_reference_admission(
+        &state,
+        std::slice::from_ref(&body),
+        || state.local_agent.journal.append(&body),
+    )
+    .and_then(|event| {
         state
             .local_agent
             .journal
@@ -1759,16 +1806,17 @@ pub(crate) async fn local_agent_events_append_batch(
     if let Err(response) = require_session_service(&state, &headers) {
         return response;
     }
-    match state
-        .local_agent
-        .journal
-        .append_batch(&body.events)
-        .and_then(|events| {
-            state
-                .local_agent
-                .journal
-                .event_publication(json!(events), &body.events)
-        }) {
+    match crate::conversation_catalog::directory_references::with_reference_admission(
+        &state,
+        &body.events,
+        || state.local_agent.journal.append_batch(&body.events),
+    )
+    .and_then(|events| {
+        state
+            .local_agent
+            .journal
+            .event_publication(json!(events), &body.events)
+    }) {
         Ok(events) => ApiResponse::ok(events),
         Err(error) => store_error(error),
     }
@@ -2096,16 +2144,20 @@ pub(crate) async fn local_agent_command_commit(
     if let Err(response) = require_session_service(&state, &headers) {
         return response;
     }
-    match state
-        .local_agent
-        .journal
-        .commit_command_with_events(&body)
-        .and_then(|commit| {
-            state
-                .local_agent
-                .journal
-                .event_publication(commit, body["events"].as_array().expect("validated events"))
-        }) {
+    match crate::conversation_catalog::directory_references::with_reference_admission(
+        &state,
+        body["events"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+        || state.local_agent.journal.commit_command_with_events(&body),
+    )
+    .and_then(|commit| {
+        state
+            .local_agent
+            .journal
+            .event_publication(commit, body["events"].as_array().expect("validated events"))
+    }) {
         Ok(reply) => ApiResponse::ok(reply),
         Err(error) => store_error(error),
     }
@@ -2318,6 +2370,64 @@ pub(crate) async fn local_agent_provider_stream(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    provider_stream(state, headers, body, false).await
+}
+
+/// The Host constructs every byte of the model request from the live single-use ticket.
+/// This path accepts only the ticket identity and lease, never free-form model input or tools.
+pub(crate) async fn evidence_reviewer_stream(
+    ReadyState(state): ReadyState,
+    headers: HeaderMap,
+    Json(ticket): Json<Value>,
+) -> Response {
+    let request_id = format!(
+        "evidence-review-{}",
+        ticket["approvalId"].as_str().unwrap_or("unknown")
+    );
+    if !state.local_agent.authorize(&headers) {
+        return local_provider_error(
+            &request_id,
+            "session_service_unauthorized",
+            "Session Service authorization required",
+        );
+    }
+    let (lease, body) = match crate::collaboration::network::begin_review(&state, ticket).await {
+        Ok(body) => body,
+        Err(reason) => {
+            return local_provider_error(&request_id, "evidence_review_unavailable", &reason)
+        }
+    };
+    let (parts, mut upstream) = provider_stream(state, headers, body, true)
+        .await
+        .into_parts();
+    // Dropping the actual upstream response closes the provider connection when the user revokes
+    // the ticket, the attempt ends, or the approval lease expires.
+    let stream = async_stream::stream! {
+        use axum::body::HttpBody;
+        if !matches!(lease.active().await,Ok(true)){return}
+        let revoked=lease.revoked();
+        tokio::pin!(revoked);
+        loop {
+            let frame=tokio::select! {biased;
+                _=&mut revoked=>break,
+                frame=std::future::poll_fn(|cx|std::pin::Pin::new(&mut upstream).poll_frame(cx))=>frame,
+            };
+            match frame {
+                Some(Ok(frame))=>if let Ok(bytes)=frame.into_data(){yield Ok(bytes)},
+                Some(Err(error))=>{yield Err(error);break},
+                None=>break,
+            }
+        }
+    };
+    Response::from_parts(parts, axum::body::Body::from_stream(stream))
+}
+
+async fn provider_stream(
+    state: AppState,
+    headers: HeaderMap,
+    body: Value,
+    ledger_review: bool,
+) -> Response {
     if !state.local_agent.authorize(&headers) {
         return local_provider_error(
             body.get("requestId")
@@ -2416,27 +2526,30 @@ pub(crate) async fn local_agent_provider_stream(
     ) {
         return local_provider_error(&request_id, code, message);
     }
-    let frozen_workspace_ids = match state.local_agent.journal.provider_workspace_binding_ids(
-        &body.session_id,
-        &body.run_id,
-        &body.request_id,
-    ) {
-        Ok(bindings) => bindings,
-        Err(error) => {
-            return local_provider_error(&request_id, error.code, &error.message);
+    // The separately authenticated collaboration grant already fixed a zero-resource, answer-only request.
+    if !ledger_review {
+        let frozen_workspace_ids = match state.local_agent.journal.provider_workspace_binding_ids(
+            &body.session_id,
+            &body.run_id,
+            &body.request_id,
+        ) {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                return local_provider_error(&request_id, error.code, &error.message);
+            }
+        };
+        let request_workspace_ids = body
+            .workspace_bindings
+            .iter()
+            .map(|binding| binding.workspace_id.clone())
+            .collect::<Vec<_>>();
+        if request_workspace_ids != frozen_workspace_ids {
+            return local_provider_error(
+                &request_id,
+                "provider_workspace_snapshot_mismatch",
+                "Provider 请求的资源集合与该请求已提交的资源视图不一致。",
+            );
         }
-    };
-    let request_workspace_ids = body
-        .workspace_bindings
-        .iter()
-        .map(|binding| binding.workspace_id.clone())
-        .collect::<Vec<_>>();
-    if request_workspace_ids != frozen_workspace_ids {
-        return local_provider_error(
-            &request_id,
-            "provider_workspace_snapshot_mismatch",
-            "Provider 请求的资源集合与该请求已提交的资源视图不一致。",
-        );
     }
     let runtime = state.local_agent.provider_runtimes.resolve(
         &body.session_id,
@@ -2954,7 +3067,7 @@ fn validate_provider_search_binding(
     }
 }
 
-fn require_session_service(
+pub(crate) fn require_session_service(
     state: &HostState,
     headers: &HeaderMap,
 ) -> Result<(), Json<ApiResponse>> {

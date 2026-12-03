@@ -7,7 +7,7 @@ import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { ComposerDecisionPanels, ComposerQuestionPrompt } from './ComposerDecisionPanels';
 import { submitReplyOnEnter } from './replyKeyboard';
 import { observeComposerTextareaWidth, resizeComposerTextarea } from './conversationComposerBoundary';
-import { Button } from '../../ui-components';
+import { Button, DisclosureSummary } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { ConversationSessionScope } from './ConversationSessionScope';
 import { InteractionCard } from './InteractionCard';
@@ -31,12 +31,16 @@ import { AgentOverviewList, agentMemberStatus, agentMemberStatusKey } from './Ag
 import './agentTasksPanel.css';
 
 /** Read the selected child's actual parent projection, including for nested navigation. */
-export function AgentConversationPage({ target, language, active }: {
-  target: AgentReaderTarget; language: UiLanguage; active: boolean;
+export function AgentConversationPage({ target, language, active, onReturnToConversation }: {
+  target: AgentReaderTarget; language: UiLanguage; active: boolean; onReturnToConversation():void;
 }) {
-  const main = useLocalAgentStore(state => state.projection?.sessionId === target.parentSessionId ? state.projection : null);
-  const parent = useAgentChildConversation(target.parentSessionId, active && !main);
+  const root = useLocalAgentStore(state => state.projection);
+  const main = root?.sessionId === target.parentSessionId ? root : null;
+  const parent = useAgentChildConversation(target.parentSessionId, Boolean(active && root && !main));
   const projection = main ?? parent.projection;
+  if (projection && !main && (!root || projection.agentContext?.ownerSessionId !== (root.agentContext?.ownerSessionId ?? root.sessionId))) {
+    return <p role="alert" className="agent-tasks__error">{t(language,'collaboration.memberHistory.missingAttempt')}</p>;
+  }
   if (!projection) return <div className="agent-tasks__child-body">
     {parent.readError ? <div role="alert" className="agent-tasks__error"><p>{parent.readError}</p>
       <button type="button" onClick={() => void parent.refresh()}>{t(language, 'agent.team.refresh')}</button></div>
@@ -44,7 +48,8 @@ export function AgentConversationPage({ target, language, active }: {
   </div>;
   if (!target.agentSessionId) return <AgentOverviewList projection={projection} language={language} />;
   return <AgentTasksPanel projection={projection} language={language} visible={active}
-    selectedSessionId={target.agentSessionId} entryId={target.entryId} onBack={() => requestAgentOverview(target.parentSessionId)} />;
+    selectedSessionId={target.agentSessionId} entryId={target.entryId}
+    onBack={target.returnToConversation ? onReturnToConversation : () => requestAgentOverview(target.parentSessionId)} />;
 }
 
 export function AgentTasksPanel({ projection, language, visible = true, selectedSessionId, entryId = '', onBack = () => {} }: {
@@ -64,6 +69,7 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
   sessionId: string; tasks: AgentTaskProjection[]; instance?: AgentChildProjection; language: UiLanguage;
   displayName?: string; parentNeedsInput: boolean; expanded: boolean; entryId: string; onBack(): void;
 }) {
+  const page = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const decision = useRef<HTMLDivElement>(null);
   const child = useAgentChildConversation(sessionId, expanded);
@@ -74,6 +80,7 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
   const pendingKey = agentDecisionKey(projection);
   const status = projection?.run?.status === 'releaseFailed' ? 'indeterminate'
     : agentMemberStatus(tasks.at(-1), instance, Boolean(pendingKey) || parentNeedsInput);
+  useLayoutEffect(() => { if (expanded) page.current?.focus({preventScroll:true}); }, [expanded, entryId]);
   useLayoutEffect(() => {
     const container = body.current;
     const target = decision.current;
@@ -81,7 +88,11 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
     container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
   }, [expanded, pendingKey, entryId]);
   return <ConversationBodyLinkScope.Provider value={bodyLinks.open}><ConversationSessionScope.Provider value={sessionId}><AgentNavigationScope sessionId={sessionId} tasks={projection?.agentTasks} activities={projection?.activities} pendingDecisions={projection?.pendingAgentDecisions}>
-    <section hidden={!expanded} className="agent-tasks__page" aria-label={t(language, 'agent.page.title')} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); onBack(); } }}>
+    <section ref={page} tabIndex={-1} hidden={!expanded} className="agent-tasks__page" aria-label={t(language, 'agent.page.title')} onKeyDown={event => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !event.repeat) {
+        event.preventDefault(); event.stopPropagation(); onBack();
+      }
+    }}>
       <AgentPageInformation name={name} sessionId={sessionId} projection={projection} language={language} onBack={onBack}
         status={t(language, agentMemberStatusKey(status))} />
       <div ref={body} className="agent-tasks__child-body">
@@ -92,7 +103,7 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
         {child.commandError && <p role="alert" className="agent-tasks__error">{child.commandError}</p>}
         {!projection && !child.readError && <p role="status">{t(language, 'agent.team.loading')}</p>}
         {projection && expanded && <>
-          <AgentConversationHistory projection={projection} name={name} language={language} expanded />
+          <AgentConversationHistory projection={projection} name={name} language={language} tasks={tasks} expanded />
           <ArtifactLinks location="agent" artifacts={projection.artifacts} onOpen={(workspaceId, path) => requestWorkspacePreview(sessionId, workspaceId, path)} />
           <div ref={decision}><ChildDecisions key={`${projection.pendingPlan?.planId ?? ''}:${projection.pendingPlan?.revision ?? ''}`}
             child={child} projection={projection} language={language} /></div>
@@ -128,6 +139,7 @@ export function AgentPageInformation({ name, sessionId, projection, language, on
           onClick={() => void copy(key, value)} aria-label={t(language, copied?.sessionId === sessionId && copied.key === key ? 'agent.message.copied' : `agent.page.copy${key === 'name' ? 'Name' : 'Id'}`)}
           title={`${t(language, `agent.page.${key}`)}: ${value}${status ? ` · ${status}` : ''}`}><span>{value}</span></button>)}
       </div>
+      {status && <small className="agent-tasks__member-status">{status}</small>}
       <div className="agent-tasks__model" title={modelDetails} aria-label={t(language, 'agent.page.model')}>
         <span>{modelName}</span>
         {effort && <small title={t(language, 'settings.llm.reasoningEffort')}> · {t(language, `settings.llm.effort.${effort}`)}</small>}
@@ -152,14 +164,17 @@ export function agentDecisionKey(projection: SessionProjection | null): string |
 }
 
 /** Child history consumes the same canonical rows and activity/Plan components as the main view. */
-export function AgentConversationHistory({ projection, name, language, expanded }: {
-  projection: SessionProjection; name: string; language: UiLanguage; expanded: boolean;
+export function AgentConversationHistory({ projection, name, language, expanded, tasks }: {
+  projection: SessionProjection; name: string; language: UiLanguage; expanded: boolean; tasks?: AgentTaskProjection[];
 }) {
   if (!expanded) return null;
   const openResource = (workspaceId: string, path: string) => requestWorkspacePreview(projection.sessionId, workspaceId, path);
   const rounds = conversationRounds(projectionItems(projection), assistantDraftItems(projection.assistantDraft), projection.run?.runId);
-  return <div className="agent-tasks__conversation">
-    {rounds.flatMap(round => round.rows).map(({ key, item, draft }) => {
+  const assigned = new Map(tasks?.filter(task => task.childRunId).map(task => [task.childRunId, task]));
+  const assignmentInputIds = new Set((projection.tokenUsageHistory ?? []).filter(run => assigned.has(run.runId)).map(run => run.inputMessageId));
+  const taskIds = new Set(tasks?.map(task => task.taskId));
+  const assignmentCommands = new Set(tasks?.map(task => 'agent-input:' + task.taskId));
+  const rows = (round: typeof rounds[number]) => round.rows.map(({ key, item, draft }) => {
       if (item?.type === 'toolGroup' || draft?.type === 'providerHostedGroup') {
         const group = item?.type === 'toolGroup' ? item : undefined;
         return <ToolActivityGroup key={key} activities={group?.values ?? []} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
@@ -172,13 +187,43 @@ export function AgentConversationHistory({ projection, name, language, expanded 
       if (item.type === 'reasoning') return null; // This compact view does not request reasoning history.
       if (item.type === 'plan') return <PlanCard key={key} plan={item.value} active={false} language={language} workspaceBindings={projection.workspaceBindings} />;
       if (item.type === 'interaction') return <InteractionCard key={key} interaction={item.value} language={language} disabled />;
+      if (item.type === 'message' && (item.value.assignmentTaskId && taskIds.has(item.value.assignmentTaskId)
+        || assignmentInputIds.has(item.value.messageId)
+        || !!item.value.commandId && assignmentCommands.has(item.value.commandId))) return null;
+      const role = item.type === 'message' ? item.value.role : 'assistant';
+      const assignment = item.type === 'message' && item.value.assignmentTaskId;
+      const speaker = assignment ? t(language, 'agent.team.input') :
+        role === 'assistant' ? name : t(language, 'agent.history.' + role);
       return <article key={key}>
-        <header>{item.type === 'message' && item.value.role === 'user' ? t(language, 'agent.team.input') : name}</header>
+        <header>{speaker}</header>
         <MarkdownContent>{item.value.displayContent ?? item.value.content}</MarkdownContent>
       </article>;
+    });
+
+  const displayed = new Set(rounds.map(round => round.runId));
+  return <div className="agent-tasks__conversation">
+    {rounds.map(round => {
+      const task = assigned.get(round.runId);
+      return task ? <AgentAssignment key={round.key} task={task} language={language} current={task === tasks?.at(-1)}>
+        {rows(round)}
+      </AgentAssignment> : <div key={round.key} className="agent-tasks__round">{rows(round)}</div>;
     })}
+    {tasks?.filter(task => !task.childRunId || !displayed.has(task.childRunId)).map(task =>
+      <AgentAssignment key={task.taskId} task={task} language={language} current={task === tasks.at(-1)}>
+        {task.result?.content && <MarkdownContent>{task.result.content}</MarkdownContent>}
+      </AgentAssignment>)}
+    {tasks && !tasks.length && !rounds.length && <p>{t(language, 'collaboration.memberHistory.empty')}</p>}
     {projection.fileChangeRounds?.map(round => <FileChanges key={round.runId} activities={roundChangeActivities(projection, round.runId)} />)}
   </div>;
+}
+
+function AgentAssignment({ task, language, current, children }: { task: AgentTaskProjection; language: UiLanguage; current: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(current);
+  return <details className="project-history-task" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <DisclosureSummary><strong>{task.text || t(language,'agent.team.input')}</strong>
+      <small>{t(language, agentMemberStatusKey(task.status))}</small></DisclosureSummary>
+    <div className="agent-tasks__round">{children}</div>
+  </details>;
 }
 
 /** A forwarded control acts on one verified item; the Reader still shows the child's decision history. */

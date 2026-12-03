@@ -205,7 +205,7 @@ export function hostShellToolView(
         : 'Bash script. Sandbox HOME is session-local; TMPDIR lasts one call. Preserve the target exit status.';
       if (isRecord(properties.timeout)) properties.timeout.description = 'Seconds; omit for no time limit.';
       if (isRecord(properties.requestHostPermission)) properties.requestHostPermission.description = 'Reason to run on the host instead of in the sandbox.';
-      if (isRecord(properties.requestNetworkPermission)) properties.requestNetworkPermission.description = 'Reason to grant sandbox network access; omit if already granted.';
+      if (isRecord(properties.requestNetworkPermission)) properties.requestNetworkPermission.description = 'If this sandboxed command needs the network, give its destination and purpose with the call. Omit if already granted.';
       if (isRecord(properties.requestFileAccess)) properties.requestFileAccess.description = 'External absolute paths only. Approved read-only grants can be reused in this task and file environment.';
     }
     return { ...tool, inputSchema, description: description + environment };

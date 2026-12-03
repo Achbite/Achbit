@@ -94,7 +94,10 @@ test('sidebar entry, grouped list, detail back and selection cycle all reuse the
     { agentSessionId: 'session:working', displayName: 'Worker', status: 'running', text: 'Inspect the source' },
     { agentSessionId: 'session:finished', displayName: 'Reviewer', status: 'completed', text: 'Review', result: { content: 'Review complete' } },
   ] };
-  findReactElement(AgentOverview({ projection, language: 'en-US' }), node => node.type === 'button'
+  const sidebar = AgentOverview({ projection, language: 'en-US' });
+  findReactElement(sidebar, node => node.type === 'button' && node.props.className === 'achbit-gui-agent-member'
+    && renderToStaticMarkup(node).includes('Reviewer')).props.onClick();
+  findReactElement(sidebar, node => node.type === 'button'
     && node.props['aria-label'] === 'View all subagents').props.onClick();
   const list = AgentOverviewList({ projection, language: 'en-US' });
   const html = renderToStaticMarkup(list);
@@ -114,7 +117,30 @@ test('sidebar entry, grouped list, detail back and selection cycle all reuse the
   }
   renderToStaticMarkup(createElement(BackProbe));
   member('Reviewer').props.onClick();
-  assert.deepEqual(requests.map(request => request.target.agentSessionId), [undefined, 'session:working', undefined, 'session:finished']);
+  assert.deepEqual(requests.map(request => request.target.agentSessionId), ['session:finished', undefined, 'session:working', undefined, 'session:finished']);
   assert.ok(requests.every(request => request.sessionId === projection.sessionId && request.target.parentSessionId === projection.sessionId));
   assert.equal(new Set(requests.map(request => readerTargetKey(request.target))).size, 1);
+});
+
+test('ordinary agent history groups by assigned run and can show a retained result without a child transcript', async t => {
+  const [{ AgentConversationHistory }] = await loadGuiModules(t, ['/src/components/local-agent/AgentTasksPanel.tsx']);
+  const messages=[
+    {messageId:'assigned',role:'user',runId:'run:verified',content:'Task from agent session:parent: Read the first document'},
+    {messageId:'typed-schema',role:'user',assignmentTaskId:'a',runId:'run:verified',content:'Typed original delegated payload'},
+    {messageId:'m1',role:'assistant',runId:'run:verified',content:'Observed answer'},
+    {messageId:'typed',role:'user',runId:'run:human',content:'Task from agent session:parent: Read the first document'},
+  ];
+  const projection={sessionId:'session:child',messages,narratives:[],plans:[],activities:[],interactions:[],
+    tokenUsageHistory:[{runId:'run:verified',inputMessageId:'assigned'},{runId:'run:human',inputMessageId:'typed'}],
+    timeline:messages.map((m,i)=>({kind:'message',messageId:m.messageId,timelineId:'row'+i,sequence:i+1}))};
+  const tasks=[{taskId:'a',text:'Read the first document',childRunId:'run:verified',status:'completed'},
+    {taskId:'b',text:'Older runner has no journal',status:'failed',result:{content:'Reported failure'}}];
+  const view=renderToStaticMarkup(createElement(AgentConversationHistory,{projection,tasks,expanded:true,name:'Worker',language:'en-US'}));
+  const cards=[...view.matchAll(/<details\b[^>]*class="project-history-task"[^>]*>[\s\S]*?<\/details>/g)].map(match=>match[0]);
+  assert.equal(cards.length,2);
+  assert.doesNotMatch(view,/Typed original delegated payload/);
+  assert.equal(view.split('Task from agent session:parent:').length - 1,1);
+  assert.match(view,/<header>You<\/header>/);
+  assert.match(cards[0],/Read the first document/); assert.match(cards[0],/Observed answer/);
+  assert.match(cards[1],/Reported failure/); assert.doesNotMatch(cards[1],/Observed answer/);
 });

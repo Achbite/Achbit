@@ -1,0 +1,261 @@
+use super::*;
+
+/// Carry a link to the initiating input through delegated work, including nested assignments.
+/// The Session input is authoritative; the caller cannot supply a replacement user request.
+pub(super) fn session_request(
+    db: &Connection,
+    project: &str,
+    session: &str,
+    run: &str,
+) -> R<Option<Value>> {
+    let Some(origin) = recorded_request(db, project, session, run)? else {
+        return Ok(None);
+    };
+    // Older stores can already contain a pointer to a project-generated user row.
+    Ok(request_text(db, project, &origin)?.map(|_| origin))
+}
+
+fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
+    if let Some(origin) = read_json(db, "SELECT json_extract(t.data,'$.userRequest') FROM collab_attempts a
+        JOIN collab_tasks t ON t.project=a.project AND t.id=a.task WHERE a.project=? AND a.session=? AND a.run=?
+        AND json_type(t.data,'$.userRequest')='object'",params![project,session,run])? {
+        return Ok(Some(origin));
+    }
+    // A coalesced wake can cover several deliveries and returned opinions. Only inherit
+    // an origin when every item points to the same initiating user request.
+    if let Some(origin) = read_json(db, "WITH wake AS (
+        SELECT t.project,t.id FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+        WHERE a.project=? AND a.session=? AND a.run=? AND json_extract(t.data,'$.reviewWake')=1
+      ), sources(data) AS (
+        SELECT t.data FROM wake w JOIN collab_attempts d ON d.project=w.project AND json_extract(d.data,'$.review.wakeTaskId')=w.id
+        JOIN collab_tasks t ON t.project=d.project AND t.id=d.task
+        UNION ALL SELECT t.data FROM wake w JOIN collab_tasks t ON t.project=w.project AND json_extract(t.data,'$.returnWakeId')=w.id
+      ) SELECT min(json_extract(data,'$.userRequest')) FROM sources
+      HAVING count(*)=count(CASE WHEN json_type(data,'$.userRequest')='object' THEN 1 END)
+        AND count(DISTINCT json_extract(data,'$.userRequest'))=1", params![project,session,run])? {
+        return Ok(Some(origin));
+    }
+    if !source::has_journal(db)? {
+        return Ok(None);
+    }
+    read_json(db, "SELECT json_object('sessionId',s.session_id,'runId',s.run_id,'messageId',json_extract(i.payload_json,'$.messageId'))
+        FROM journal.session_events s JOIN session_catalog c ON c.session_id=s.session_id AND c.project_id=?
+        JOIN journal.session_events i ON i.session_id=s.session_id AND i.event_type='message.committed'
+          AND json_extract(i.payload_json,'$.messageId')=json_extract(s.payload_json,'$.inputMessageId')
+          AND json_extract(i.payload_json,'$.role')='user'
+        WHERE s.session_id=? AND s.run_id=? AND s.event_type='run.started'
+          AND coalesce(json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment'),0)=0",
+        params![project,session,run])
+}
+
+pub(super) fn link_request(
+    db: &Connection,
+    p: &str,
+    mut task: Value,
+    origin: Option<Value>,
+) -> R<Value> {
+    if let Some(origin) = origin {
+        db.execute("UPDATE collab_tasks SET data=json_set(data,'$.userRequest',json(?)) WHERE project=? AND id=?",
+            params![origin.to_string(),p,id(&task,"id")?])?;
+        task["userRequest"] = origin;
+    }
+    Ok(task)
+}
+
+pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option<String>> {
+    if let Some(task) = opt(origin, "taskId") {
+        return Ok(db
+            .query_row(
+                "SELECT json_extract(data,'$.title') FROM collab_tasks WHERE project=? AND id=?",
+                params![p, task],
+                |row| row.get(0),
+            )
+            .optional()?);
+    }
+    if let (Some(session), Some(message)) = (opt(origin, "sessionId"), opt(origin, "messageId")) {
+        if source::has_journal(db)? {
+            return Ok(db.query_row("SELECT json_extract(i.payload_json,'$.content') FROM journal.session_events i
+                JOIN session_catalog c ON c.session_id=i.session_id AND c.project_id=?
+                WHERE i.session_id=? AND i.event_type='message.committed' AND json_extract(i.payload_json,'$.role')='user'
+                AND json_extract(i.payload_json,'$.messageId')=? AND NOT EXISTS (
+                    SELECT 1 FROM journal.session_events owner WHERE owner.session_id=i.session_id
+                    AND owner.event_type='run.started' AND json_extract(owner.payload_json,'$.runtimeSnapshot.projectAssignment')=1
+                    AND json_extract(owner.payload_json,'$.inputMessageId')=json_extract(i.payload_json,'$.messageId'))",
+                params![p,session,message],|r|r.get(0)).optional()?);
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn owner(db: &Connection, p: &str, task: &Value) -> R<Option<Value>> {
+    if task.get("supervises").is_some()
+        || task.get("ruleId").is_some()
+        || task.get("reviewWake").is_some()
+        || task.get("opinionFor").is_some()
+    {
+        return Ok(None);
+    }
+    supervision::owner(db, p, task, &[id(task, "memberId")?.to_owned()])
+}
+
+pub(super) fn responsible(
+    db: &Connection,
+    p: &str,
+    task: &Value,
+    attempt: &Value,
+    actor: &Value,
+) -> R<bool> {
+    Ok(
+        (attempt["review"]["ownerId"] == actor["id"] || attempt["review"].get("ownerId").is_none())
+            && owner(db, p, task)?.is_some_and(|m| m["id"] == actor["id"]),
+    )
+}
+
+pub(super) fn inspected(
+    db: &Connection,
+    p: &str,
+    task: &Value,
+    attempt: &Value,
+    actor: &Value,
+) -> R<bool> {
+    let review = &attempt["review"];
+    if review["status"] != "pending"
+        || review["inspectedBy"] == actor["id"]
+        || work::current_attempt(task)?["id"] != attempt["id"]
+        || !responsible(db, p, task, attempt, actor)?
+    {
+        return Ok(false);
+    }
+    let (tid, aid, who) = (id(task, "id")?, id(attempt, "id")?, id(actor, "id")?);
+    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.ownerId',?1,'$.review.inspectedBy',?1) WHERE project=?2 AND task=?3 AND id=?4",
+        params![who,p,tid,aid])?;
+    append(
+        db,
+        p,
+        "attempt.review.inspected",
+        Some(who),
+        Some(tid),
+        Some(aid),
+        &json!({"decisionId":review["decisionId"]}),
+    )?;
+    Ok(true)
+}
+
+/// Re-arm a failed review notification once during Session Service recovery. The actual
+/// delivery, decision identity, previous error, and any supervision remain in the ledger.
+pub(super) fn recover_wakes(db: &Connection) -> R<()> {
+    let rows=json_rows(db,"SELECT json_object('project',a.project,'task',a.task,'attempt',a.id,
+            'owner',json_extract(a.data,'$.review.ownerId'),'failedWakeTaskId',w.id,'failedWakeAttemptId',wa.id,
+            'reason',json_extract(wa.data,'$.result'))
+        FROM collab_attempts a JOIN collab_tasks w ON w.project=a.project AND w.id=json_extract(a.data,'$.review.wakeTaskId')
+        JOIN collab_attempts wa ON wa.rowid=(SELECT max(x.rowid) FROM collab_attempts x WHERE x.project=w.project AND x.task=w.id)
+        WHERE a.status='succeeded' AND json_extract(a.data,'$.review.status')='pending' AND json_extract(w.data,'$.reviewWake')=1
+        AND json_type(a.data,'$.review.recovery') IS NULL AND w.status='failed' AND wa.status='failed'
+        AND a.rowid=(SELECT max(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)
+        ORDER BY a.project,a.rowid",[])?;
+    let mut projects = std::collections::BTreeSet::new();
+    for item in rows {
+        let (p, t, a) = (
+            id(&item, "project")?,
+            id(&item, "task")?,
+            id(&item, "attempt")?,
+        );
+        let recovery = json!({"failedWakeTaskId":item["failedWakeTaskId"],"failedWakeAttemptId":item["failedWakeAttemptId"],"reason":item["reason"]});
+        db.execute("UPDATE collab_attempts SET data=json_set(json_remove(data,'$.review.wakeTaskId'),'$.review.recovery',json(?))
+            WHERE project=? AND task=? AND id=?",params![recovery.to_string(),p,t,a])?;
+        append(
+            db,
+            p,
+            "attempt.review.recovered",
+            opt(&item, "owner"),
+            Some(t),
+            Some(a),
+            &recovery,
+        )?;
+        projects.insert(p.to_owned());
+    }
+    for p in projects {
+        wake_idle(db, &p)?;
+    }
+    Ok(())
+}
+
+/// Coalesce pending deliveries before waking an idle coordinator. A running coordinator
+/// receives the ordinary task.result through its mailbox and needs no parallel run.
+pub(super) fn wake_idle(db: &Connection, p: &str) -> R<()> {
+    let rows = json_rows(db, "SELECT json_object('task',a.task,'attempt',a.id,'owner',json_extract(a.data,'$.review.ownerId'))
+        FROM collab_attempts a WHERE a.project=? AND a.status='succeeded'
+        AND json_extract(a.data,'$.review.status')='pending' AND json_type(a.data,'$.review.ownerId')='text'
+        AND json_type(a.data,'$.review.wakeTaskId') IS NULL
+        AND a.rowid=(SELECT MAX(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)
+        ORDER BY a.rowid",[p])?;
+    for item in rows {
+        let (tid, aid, who) = (
+            id(&item, "task")?,
+            id(&item, "attempt")?,
+            id(&item, "owner")?,
+        );
+        let original = work::task(db, p, tid)?;
+        let Some(actor) = owner(db, p, &original)?.filter(|m| m["id"] == who) else {
+            continue;
+        };
+        let registration = registration(db, id(&actor, "registrationId")?)?;
+        if registration["launchMode"] == "manual" || supervision::busy(db, p, &actor, tid)? {
+            continue;
+        }
+        let queued: Option<String> = db
+            .query_row(
+                "SELECT id FROM collab_tasks WHERE project=? AND member=? AND status='queued'
+            AND json_extract(data,'$.reviewWake') IS 1 ORDER BY rowid LIMIT 1",
+                params![p, who],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let wake = match queued {
+            Some(id) => id,
+            None => {
+                let prompt = format!("Review delivered project work. Start with task {tid}, attempt {aid}. Use projectInspect for each pending attempt assigned to you and compare its evidence with the original request. Record each decision with projectReview. Ask the user about decisions outside your mandate.");
+                let work = work::create(db, p, who, &prompt, None, &[])?;
+                let id = id(&work, "id")?.to_owned();
+                db.execute("UPDATE collab_tasks SET data=json_set(data,'$.reviewWake',json('true')) WHERE project=? AND id=?",params![p,id])?;
+                id
+            }
+        };
+        db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.wakeTaskId',?) WHERE project=? AND task=? AND id=?",params![wake,p,tid,aid])?;
+        append(
+            db,
+            p,
+            "attempt.review.assigned",
+            Some(who),
+            Some(tid),
+            Some(aid),
+            &json!({"wakeTaskId":wake}),
+        )?;
+    }
+    let queued = json_rows(db, "SELECT data FROM collab_tasks WHERE project=? AND status='queued' AND json_extract(data,'$.reviewWake') IS 1",[p])?;
+    for wake in queued {
+        if !admitted(db, p, &wake)? {
+            work::task_action(db, p, "task.cancel", &json!({"taskId":wake["id"]}), None)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn admitted(db: &Connection, p: &str, wake: &Value) -> R<bool> {
+    if wake["reviewWake"] != true {
+        return Ok(true);
+    }
+    if opinion::return_admitted(db, p, wake)? {
+        return Ok(true);
+    }
+    let rows = json_rows(db,"SELECT t.data FROM collab_tasks t JOIN collab_attempts a ON a.project=t.project AND a.task=t.id
+        WHERE a.project=? AND json_extract(a.data,'$.review.wakeTaskId')=? AND json_extract(a.data,'$.review.status')='pending'
+        AND a.rowid=(SELECT MAX(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)",
+        params![p,id(wake,"id")?])?;
+    for original in rows {
+        if owner(db, p, &original)?.is_some_and(|m| m["id"] == wake["memberId"]) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

@@ -30,6 +30,7 @@ import {
 } from '@achbit/protocol';
 
 import type { SessionToolStage } from './plugins.js';
+import { usesProjectInbox } from './sessionMode.js';
 import { canSpawnAgent } from './agentConfiguration.js';
 
 /** Resolve Session controls for this stage before their schemas and instructions are exposed. */
@@ -42,7 +43,7 @@ export function activeSessionControls(
   const supportsAgent = runtime.agentToolsEnabled === true && (!selected || selected.includes(SESSION_CONTROL_AGENT))
     && (!stage?.controls || stage.controls.includes(SESSION_CONTROL_AGENT));
   const { hasAgent, canDelegate } = supportsAgent ? agentControlAccess(runtime, events) : { hasAgent: false, canDelegate: false };
-  return sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate).filter(({ name }) => {
+  return sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate, runtime.collaborationRole === 'planner').filter(({ name }) => {
     if (selected && !selected.includes(name) || stage?.controls && !stage.controls.includes(name)) return false;
     if (optional && optionalControlNames.has(name) && !optional.includes(name)) return false;
     if (name === SESSION_CONTROL_AGENT) return hasAgent;
@@ -64,7 +65,8 @@ function agentControlAccess(runtime: RunRuntimeSnapshot, events: readonly Sessio
     if (event.type === 'agent.closed') children.delete(event.payload.agentSessionId);
   }
   const canDelegate = canSpawnAgent(settings, runtime.agentCapabilities, isChild);
-  const hasAgent = canDelegate || (isChild || children.size > 0) && (runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation);
+  const projectContact = usesProjectInbox(runtime) && !runtime.dutyReadOnly;
+  const hasAgent = canDelegate || (projectContact || isChild || children.size > 0) && (runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation);
   return { hasAgent, canDelegate };
 }
 
@@ -231,6 +233,7 @@ export interface PlanScopeExtension {
 
 const agentTurnPolicies = {
   models: 'tools',
+  projectMembers: 'tools', projectSend: 'tools', projectAssign: 'agents', projectInspect: 'tools', projectRetry: 'agents', projectReview: 'agents', projectRequestOpinion: 'agents', projectConfigureModel: 'exclusive', projectWait: 'tools',
   spawn: 'agents',
   assign: 'agents',
   send: 'tools',
@@ -248,17 +251,38 @@ export function agentTurnPolicy(input: Record<string, unknown>): 'tools' | 'agen
 
 /** Detailed contracts are returned by discovery, leaving the provider tool prefix stable. */
 export function agentOperationDefinitions({ messaging, delegation, continuation }: AgentCapabilities,
-  options: { fullConfiguration?: boolean; helperMenu?: boolean; presetIds?: string[]; profileIds?: string[]; productComponentIds?: string[]; canSpawn?: boolean; allowChildDelegation?: boolean; coordinator?: boolean } = {}): JsonObject[] {
-  const operation = (action: string, description: string, properties: JsonObject = {}, required: string[] = []): JsonObject => ({
+  options: { fullConfiguration?: boolean; helperMenu?: boolean; presetIds?: string[]; profileIds?: string[]; productComponentIds?: string[]; canSpawn?: boolean; project?: boolean; projectPlanner?: boolean; opinionReviewerIds?: string[]; allowChildDelegation?: boolean; coordinator?: boolean } = {}): JsonObject[] {
+  const operation = (action: string, description: string, properties: JsonObject = {}, required: string[] = [], constraints?: JsonObject): JsonObject => ({
     action, description, turn: action === 'spawn' ? { async: 'agentCalls', wait: 'singleCall' }
       : agentTurnPolicies[action as AgentOperation['action']] === 'tools' ? 'independentTools'
         : agentTurnPolicies[action as AgentOperation['action']] === 'agents' ? 'agentCalls' : 'singleCall', inputSchema: { type: 'object', additionalProperties: false,
-      required: ['action', ...required], properties: { action: { type: 'string', const: action }, ...properties } },
+      required: ['action', ...required], properties: { action: { type: 'string', const: action }, ...properties }, ...constraints },
   });
   const id = { type: 'string', minLength: 1 };
   const requestCapacity = { ...id, maxLength: 1024, description: 'If this dispatch exceeds subagent capacity, explain why waiting or reusing a member will not suffice. Approval covers this dispatch only.' };
   return [
     operation('models', 'Discover available operations and model profiles.'),
+    ...(options.project ? [
+      operation('projectMembers', 'Read your authorized project contacts and current tasks.'),
+      operation('projectInspect', 'Read the original evidence and error for an authorized task attempt before deciding a response.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']),
+      ...(delegation && options.projectPlanner ? [operation('projectConfigureModel',
+        'Apply a direct user instruction in this planner run to change one member’s model or reasoning effort for future assignments. Use the member name and the requested model ID or profile name. Set a field to inherit to restore its default. Example: 把 Pi 复核员的模型切换为 deepseek-v4-pro. The Host checks the actual user input.',
+        { member: id, model: id, effort: { type: 'string', enum: ['low','medium','high','xhigh','max','inherit'] } }, ['member'])] : []),
+      ...(delegation && options.opinionReviewerIds?.length !== 0 ? [operation('projectRequestOpinion', 'Request independent advice. Send a proposal, or name a pending delivery by task and attempt. The project supplies the original request and evidence.',
+        { taskId: id, attemptId: id, reviewerId: options.opinionReviewerIds ? { ...id, enum: options.opinionReviewerIds } : id, proposal: id, question: id }, ['reviewerId'],
+        { oneOf: [
+          { required: ['taskId', 'attemptId'] },
+          { required: ['proposal'], not: { anyOf: [{ required: ['taskId'] }, { required: ['attemptId'] }] } },
+        ] })] : []),
+      ...(delegation ? [operation('projectReview', 'As responsible coordinator, inspect the current successful attempt with projectInspect. Compare its evidence with the user request, explain your decision, and accept or return it for revision. Ask the user through the interaction control if a material decision belongs to them.',
+        { taskId: id, attemptId: id, decisionId: id, decision: { type: 'string', enum: ['accept', 'revise'] }, note: id },
+        ['taskId', 'attemptId', 'decisionId', 'decision', 'note'])] : []),
+      ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id }, ['member', 'task'])] : []),
+      ...(messaging ? [
+        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. To answer a specific message use its replyTo reference.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
+        operation('projectWait', 'Wait for one replyTo returned by send, assignment or retry. Independent tool calls in the same turn run before the wait.', { replyTo: id }, ['replyTo']),
+      ] : []),
+    ] : []),
     ...(delegation && options.canSpawn !== false ? [operation('spawn', 'Create a child agent. Async overlaps work; wait pauses for a result or message. A final answer ends the child task and releases execution; continuation retains history, not an active wait. Permissions and configuration inherit from the parent. Select a template using the returned fields. model-services.md in productDocsPath has examples.', {
       requestCapacity, task: { ...id, description: 'Give the child necessary context, a bounded goal, scope and expected evidence. It receives this task, not the parent conversation.' }, name: id, delivery: { type: 'string', enum: ['wait', 'async'], description: 'Use async to overlap independent work; wait when the next step depends on the result.' },
       preset: { type: options.fullConfiguration ? ['string','null'] : 'string', enum: [...(options.presetIds ?? ['analysis', 'collaboration']), ...(options.fullConfiguration ? [null] : [])], description: 'Select an available template. In full configuration, null creates a fresh instance from inherited components, without a template.' },
@@ -303,7 +327,7 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
     ...(delegation ? [
       operation('compact', 'Request child context compaction at its next safe model boundary, or before its next task if idle. Does not start work or interrupt tools.',
         { agentId: id, focus: { ...id, description: 'Optional focus for preserving relevant existing facts.' } }, ['agentId']),
-      operation('wait', 'Pause for child results or incoming messages. Returns completed task IDs; result content is delivered separately once.', {
+      operation('wait', 'Pause for child results or incoming messages.' + (options.project ? ' Use projectWait for project assignment receipts.' : '') + ' Returns completed task IDs; result content is delivered separately once.', {
         taskIds: { type: 'array', minItems: 1, uniqueItems: true, items: id, description: 'Omit to wait for current tasks.' },
       }),
       operation('cancel', 'Cancel a task owned by your current run or its active descendants; not a peer or ancestor task.', { taskId: id }, ['taskId']),
@@ -317,7 +341,7 @@ export const soloControls: ReadonlySet<string> = new Set([
   SESSION_CONTROL_SESSION, SESSION_CONTROL_ARTIFACT_PRESENT, SESSION_CONTROL_INTERACTION_REQUEST, SESSION_CONTROL_PLAN_PUBLISH,
 ]);
 
-export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, canDelegate = true): readonly ProviderToolDefinition[] {
+export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, canDelegate = true, projectCoordinator = false): readonly ProviderToolDefinition[] {
   const definitions: ProviderToolDefinition[] = [
     {
       name: SESSION_CONTROL_SESSION,
@@ -328,7 +352,9 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
     },
     {
       name: SESSION_CONTROL_AGENT,
-      description: capabilities && (!capabilities.delegation || !canDelegate)
+      description: projectCoordinator
+        ? 'Work directly or collaborate with available project members. Call action=models for members and supported operations.'
+        : capabilities && (!capabilities.delegation || !canDelegate)
         ? capabilities.messaging === 'parent'
           ? 'Contact your task owner with findings, questions or scope needs. Return a final answer with evidence when the task is complete. Call action=models for contacts and operations.'
           : 'Coordinate with available teammates, agree on shared interfaces and one writer per shared file. Return a final answer with evidence when the task is complete. Call action=models for contacts and operations.'
@@ -487,6 +513,66 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
     case 'models':
       assertExactKeys(input, ['action']);
       return { action: 'models' };
+    case 'projectMembers':
+      assertExactKeys(input, ['action']);
+      return { action: input.action };
+    case 'projectAssign':
+      if (input.member !== undefined) {
+        assertExactKeys(input, ['action','member','task']);
+        return { action: input.action, member: requiredText(input.member, 'member'), task: requiredText(input.task, 'task') };
+      }
+      assertExactKeys(input, ['action','memberId','task']);
+      return { action: input.action, memberId: requiredIdentifier(input.memberId, 'memberId'), task: requiredText(input.task, 'task') };
+    case 'projectSend': {
+      const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast'];
+      assertExactKeys(input, ['action', 'to', 'text', ...optional], optional);
+      if (!Array.isArray(input.to) || input.to.length > 32 || !(input.to.length || input.subscribers === true || input.broadcast === true)) {
+        throw new SessionControlError('agent_contacts_invalid', 'Choose authorized recipients, a subscription or a broadcast route.');
+      }
+      if (input.tags !== undefined && (!Array.isArray(input.tags) || input.tags.length > 32)) {
+        throw new SessionControlError('agent_message_tags_invalid', 'Choose at most 32 message tags.');
+      }
+      for (const flag of ['subscribers', 'broadcast']) {
+        if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw new SessionControlError('agent_message_route_invalid', flag + ' must be boolean.');
+      }
+      return { action: input.action, to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
+        ...(input.replyTo === undefined ? {} : { replyTo: requiredIdentifier(input.replyTo, 'replyTo') }),
+        ...(input.type === undefined ? {} : { type: requiredIdentifier(input.type, 'type') }),
+        ...(Array.isArray(input.tags) ? { tags: input.tags.map(tag => requiredIdentifier(tag, 'tags')) } : {}),
+        ...(typeof input.broadcast === 'boolean' ? { broadcast: input.broadcast } : {}),
+        ...(typeof input.subscribers === 'boolean' ? { subscribers: input.subscribers } : {}) };
+    }
+    case 'projectInspect':
+    case 'projectRetry':
+      assertExactKeys(input, ['action', 'taskId', 'attemptId']);
+      return { action: input.action, taskId: requiredIdentifier(input.taskId, 'taskId'), attemptId: requiredIdentifier(input.attemptId, 'attemptId') };
+    case 'projectWait':
+      assertExactKeys(input, ['action','replyTo']);
+      return { action: input.action, replyTo: requiredIdentifier(input.replyTo,'replyTo') };
+    case 'projectConfigureModel': {
+      assertExactKeys(input, ['action','member','model','effort'], ['model','effort']);
+      if (input.model === undefined && input.effort === undefined)
+        throw new SessionControlError('project_model_override_missing', 'Specify the model or reasoning effort.');
+      if (input.effort !== undefined && input.effort !== 'inherit' && !isLlmReasoningEffort(input.effort))
+        throw new SessionControlError('project_model_effort_invalid', 'Choose a supported reasoning effort or inherit.');
+      return { action:input.action, member:requiredText(input.member,'member'),
+        ...(input.model === undefined ? {} : {model:requiredText(input.model,'model')}),
+        ...(input.effort === undefined ? {} : {effort:input.effort}) };
+    }
+    case 'projectRequestOpinion': {
+      assertExactKeys(input, ['action','taskId','attemptId','reviewerId','proposal','question'], ['taskId','attemptId','proposal','question']);
+      const common = { action: input.action, reviewerId: requiredIdentifier(input.reviewerId,'reviewerId'),
+        ...(input.question != null ? { question: requiredText(input.question,'question') } : {}) } as const;
+      if (input.taskId == null && input.attemptId == null) return { ...common, proposal: requiredText(input.proposal,'proposal') };
+      return { ...common, taskId: requiredIdentifier(input.taskId,'taskId'), attemptId: requiredIdentifier(input.attemptId,'attemptId'),
+        ...(input.proposal != null ? { proposal: requiredText(input.proposal,'proposal') } : {}) };
+    }
+    case 'projectReview':
+      assertExactKeys(input, ['action', 'taskId', 'attemptId', 'decisionId', 'decision', 'note']);
+      if (input.decision !== 'accept' && input.decision !== 'revise')
+        throw new SessionControlError('project_review_decision_invalid', 'Choose accept or revise.', '$.decision');
+      return { action: input.action, taskId: requiredIdentifier(input.taskId, 'taskId'), attemptId: requiredIdentifier(input.attemptId, 'attemptId'),
+        decisionId: requiredIdentifier(input.decisionId, 'decisionId'), decision: input.decision, note: requiredText(input.note, 'note') };
     case 'spawn': {
       assertExactKeys(input, ['action', 'task', 'name', 'delivery', 'requestCapacity', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope'],
         ['requestCapacity', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope']);

@@ -3,6 +3,8 @@ import development from '../../../../docs/development.md?raw';
 import React from 'react';
 import { changeOverlaySession } from './changeOverlaySession';
 import { BrowserChrome } from '../../src/components/local-agent/BrowserChrome';
+import { measureBrowserSurface } from '../../src/components/local-agent/nativeBrowserLayout';
+import '../../src/components/local-agent/documentPreview.css';
 import type { BrowserViewport, NativePage } from '../../src/services/nativeBrowser';
 import { attachmentWorkbench } from './attachmentWorkbench';
 import { artifactOpeningSession } from './artifactOpeningSession';
@@ -183,14 +185,18 @@ function PageToolsFixture({ viewport }: { viewport: BrowserViewport }) {
     url:'https://example.test/', status:'ready', visible:true, serviceOwner:'fixture', viewport, zoom:1, loadError:null,
     navigation:{ title:'Browser fixture', canGoBack:false, canGoForward:false },
     surface:{ generation:1, sequence:1, activationId:0, activationAck:0, reason:'visible', bounds:null } };
-  const actions: Record<string,unknown>[] = []; Object.assign(window, { pageToolActions:actions });
-  return <BrowserChrome page={page} active language="zh-CN" busy={false} reviewing={false}
-    onAction={async action=>{actions.push(action);return page;}} onExitReview={()=>{}} onClose={async()=>{}}
-    onFind={async()=>({found:false})} onEndFind={async()=>{}} onFocusPage={()=>{}} onFocusChrome={async()=>{}} onError={message=>{throw Error(message);}} />;
+  const surface = React.useRef<HTMLDivElement>(null);
+  const actions: Record<string,unknown>[] = []; Object.assign(window, {
+    pageToolActions:actions, pageSurface:() => surface.current && measureBrowserSurface(surface.current, true),
+  });
+  return <><BrowserChrome page={page} active language="zh-CN" busy={false} reviewing={false}
+    onAction={async action=>{actions.push(action);return page;}} onReview={()=>actions.push({action:'review'})} onExitReview={()=>{}} onClose={async()=>{actions.push({action:'close'});}}
+    onFind={async()=>({found:false})} onEndFind={async()=>{}} onFocusPage={()=>{}} onFocusChrome={async()=>{}} onError={message=>{throw Error(message);}} />
+    <div ref={surface} style={{height:300}} /></>;
 }
 const toolsFixture = new URLSearchParams(location.search).get('pageTools');
 createRoot(document.getElementById('root')!).render(toolsFixture
-  ? <PageToolsFixture viewport={toolsFixture === 'fixed' ? { mode:'fixed',width:1440,height:900 } : { mode:'adaptive' }} />
+  ? <InteractionPreview><PageToolsFixture viewport={toolsFixture === 'fixed' ? { mode:'fixed',width:1440,height:900 } : { mode:'adaptive' }} /></InteractionPreview>
   : <InputPolicy><UiPluginsProvider><ConversationDisplayProvider>
     <AchbitWorkbenchLayout apiStatus="checking" />
   </ConversationDisplayProvider></UiPluginsProvider></InputPolicy>,

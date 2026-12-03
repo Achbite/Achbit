@@ -43,6 +43,7 @@ pub(crate) fn route_uses_specialized_transport(method: &Method, path: &str) -> b
         return true;
     }
     path.starts_with("/api/local-agent/")
+        || (method == Method::POST && path == "/api/external-agent/member")
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {

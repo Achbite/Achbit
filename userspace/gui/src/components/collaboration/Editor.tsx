@@ -1,0 +1,42 @@
+import React, { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import type { UiLanguage } from '../../i18n';
+import { Button, CloseButton, ModalDialog, PanelHeader } from '../../ui-components';
+import WindowControls from '../window-controls/WindowControls';
+import { projectText } from './projectView';
+import './projectEditor.css';
+
+export function Editor({ title, children, language, submit, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
+  title: string; children: ReactNode; submit(): Promise<unknown>;
+}) {
+  const tr = projectText(language);
+  const titleId = useId();
+  const form = useRef<HTMLFormElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useLayoutEffect(() => {
+    // ModalDialog opens in its layout effect. React's mount-time autoFocus runs while it is still closed.
+    form.current?.querySelector<HTMLElement>('[data-editor-focus]')?.focus({ preventScroll: true });
+  }, []);
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    setBusy(true); setError('');
+    try { await submit(); onSave(); } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+  }
+  return <ModalDialog className="project-editor-layer" aria-labelledby={titleId} busy={busy} onClose={onClose}>
+    <form ref={form} className="project-dialog project-form project-editor-panel" onSubmit={handleSubmit} aria-busy={busy}>
+      <PanelHeader><h2 id={titleId}>{title}</h2>
+        <CloseButton aria-label={tr('close')} disabled={busy} onClick={onClose} />
+      </PanelHeader>
+      <div className="project-editor-scroll">
+        <fieldset className="project-editor-fields" disabled={busy}>{children}</fieldset>
+      </div>
+      <footer className="project-editor-footer">
+        {error && <p role="alert">{error}</p>}
+        <div className="project-actions"><Button disabled={busy} onClick={onClose}>{tr('cancel')}</Button>
+          <Button variant="primary" type="submit" disabled={busy}>{tr('save')}</Button></div>
+      </footer>
+    </form>
+    {/* Custom titlebar buttons in the workbench are inert while a native dialog is open. */}
+    <div className="project-editor-window-controls"><WindowControls language={language} /></div>
+  </ModalDialog>;
+}

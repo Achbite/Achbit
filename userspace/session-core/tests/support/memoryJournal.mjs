@@ -83,9 +83,12 @@ export class InMemoryCommandJournal {
     const tip = revision + ':' + all.at(-1).eventId;
     if (knownTip === tip) return null;
     const edits = all.filter(e => e.type === 'conversation.revised').map(e => e.payload);
-    const user = all.filter(e => e.type === 'message.committed' && e.payload.role === 'user'
+    const projectInputs = new Set(all.filter(e => e.type === 'run.started' && e.payload.runtimeSnapshot.projectAssignment)
+      .map(e => e.payload.inputMessageId));
+    const inputs = all.filter(e => e.type === 'message.committed' && (e.payload.role === 'user' || e.payload.role === 'system' && projectInputs.has(e.payload.messageId))
       && !edits.some(r => r.fromSequence <= e.sequence && e.sequence <= r.throughSequence));
-    const starts = user.filter(e => !e.runId).map(e => e.sequence);
+    const user = inputs.filter(e => !projectInputs.has(e.payload.messageId));
+    const starts = inputs.filter(e => !e.runId).map(e => e.sequence);
     const index = Math.max(0, starts.findLastIndex(sequence => sequence <= anchor));
     const start = index ? starts[index] : 1, next = starts[index+1] ?? null, end = next === null ? revision : next-1;
     const within = e => e.sequence >= start && e.sequence <= end;
@@ -101,7 +104,7 @@ export class InMemoryCommandJournal {
         || (e.sequence < start && e.type === 'input.accepted' && pageUsers.has(e.payload.messageId))
         || queued.includes(e) || (e.sequence < start && e.type === 'run.settled' && queuedRuns.has(e.runId))
         || e.type.startsWith('plan.') || projectAgentLifecycleEvent(e) || e.type === 'message.feedback.updated'
-        || (e.sequence < start && ['session.workspaces.updated','session.directory-index.attached','session.directory-index.detached','session.model-settings.updated','session.subagent-settings.updated','session.mode.updated'].includes(e.type))))),
+        || (e.sequence < start && ['session.workspaces.updated','session.directory-index.attached','session.directory-index.detached','session.model-settings.updated','session.subagent-settings.updated','session.mode.updated','session.collaboration.updated'].includes(e.type))))),
     };
   }
 
@@ -127,7 +130,8 @@ export class InMemoryCommandJournal {
     const events = this.#events.get(sessionId) ?? [];
     const start = events.find(e => e.sequence === startSequence && e.type === 'run.started');
     const message = events.findLast(e => e.sequence < startSequence && e.type === 'message.committed'
-      && e.payload.role === 'user' && e.payload.messageId === start?.payload.inputMessageId);
+      && (e.payload.role === 'user' || e.payload.role === 'system' && start?.payload.runtimeSnapshot.projectAssignment)
+      && e.payload.messageId === start?.payload.inputMessageId);
     if (!message) throw new Error('run_input_message_missing');
     const {messageId, content, filesystemReferences=[]} = message.payload;
     return {messageId, content, filesystemReferences:filesystemReferences.map(({displayName})=>({displayName}))};

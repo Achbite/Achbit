@@ -34,7 +34,7 @@ import { mountedSkillEntries } from './skillPlugins.js';
 import { appendSkillReferences, scopedCheckpoint, skillSurface, type SkillSurface } from './skillDiscovery.js';
 import { cancelledPlanResult, confirmedPlanResult } from './planStage.js';
 import { workspacePermissionInstruction } from './workspaceInstructions.js';
-import { journalModelViews } from './modelView.js';
+import { journalModelViews, projectInputForModel, projectInputLabel } from './modelView.js';
 import { processDeliveryIndex, deliveryKey } from './processDelivery.js';
 import { modelContextStart } from './modelContext.js';
 import type {
@@ -433,6 +433,8 @@ export function messagesFromJournal(
   const retainedRunInputId = runInputMessageEvent(events, runId)?.payload.messageId;
   const runs = events.filter((event): event is Extract<SessionEvent, { type: 'run.started' }> => event.type === 'run.started');
   const runForInput = new Map(runs.map((event) => [event.payload.inputMessageId, event]));
+  const projectInputs = new Set(runs.filter(event => event.payload.runtimeSnapshot.projectAssignment)
+    .map(event => `message:${event.payload.inputMessageId}`));
   const bindingsByRun = new Map(runs.map(event => [event.runId,
     requestResourceBindings(event.payload.workspaceBindings, events, event.sequence)]));
   const checkpoint = [...events]
@@ -515,11 +517,13 @@ export function messagesFromJournal(
             content: `Current workspace and resource handles (primary is the default; addresses, not access grants): ${JSON.stringify(currentHandles)}` },
         });
       }
+      const contributionId = `message:${event.payload.messageId}`;
+      const projectInput = projectInputs.has(contributionId);
       messages.push({
-        contributionId: `message:${event.payload.messageId}`,
+        contributionId,
         contributionKind: 'journalMessages',
-        label: event.payload.role === 'user' ? '用户消息' : 'Assistant 消息',
-        message: {
+        label: projectInput ? projectInputLabel : event.payload.role === 'user' ? '用户消息' : 'Assistant 消息',
+        message: projectInput ? projectInputForModel(event.payload.content) : {
           role: event.payload.role,
           content: (() => {
             const reply = repliesByMessage.get(event.payload.messageId);
@@ -743,7 +747,9 @@ export function messagesFromJournal(
     } else if (event.type === 'agent.message.received') {
       pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
         sourceSequence: event.sequence,
-        message: { role: 'user', content: JSON.stringify({ type: 'agent.message', agentId: event.payload.sourceSessionId, text: event.payload.text }) } });
+        message: { role: 'user', content: JSON.stringify({ type: 'agent.message', agentId: event.payload.sourceMemberId ?? event.payload.sourceSessionId, fromName: event.payload.sourceMemberName, messageId: event.payload.messageId, replyTo: event.payload.replyTo,
+          messageType: event.payload.messageType, resultRef: event.payload.resultRef, outcome: event.payload.outcome,
+          replyMessageId: event.payload.replyMessageId, tags: event.payload.tags, text: event.payload.text }) } });
     } else if (event.type === 'session.control.rejected') {
       if (!orderedProviderCallIds.has(event.callId)) {
         attachToolCall(messages, {

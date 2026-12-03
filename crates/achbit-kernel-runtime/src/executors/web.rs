@@ -4,6 +4,7 @@ use serde_json::json;
 
 mod cloud;
 mod page;
+pub mod public_read;
 
 const BRAVE_WEB_SEARCH_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
 const BRAVE_AUTH_HEADER: &str = "X-Subscription-Token";

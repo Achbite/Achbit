@@ -1,6 +1,6 @@
 import { RunTiming } from './runTiming.js';
 import { skillScopeInputs } from './skillDiscovery.js';
-import { recipeForMode } from './sessionMode.js';
+import { recipeForMode, usesProjectInbox } from './sessionMode.js';
 import { capturedPresentation } from './codingPrompt.js';
 import type { SessionMode } from '@achbit/protocol';
 import { providerNeedsContinuation, type ProviderContinuation } from '@achbit/protocol';
@@ -9,7 +9,7 @@ import type { SessionObservationInput, SessionObservationSink } from './observat
 import { decodeAgentCapabilities, decodeAgentSettings, isLlmReasoningEffort } from '@achbit/protocol';
 import { agentPresets, DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import type { SessionOperation, JsonObject } from '@achbit/protocol';
-import { inputAfter, pendingWakeups, type ControlWait } from './sessionWake.js';
+import { inputAfter, pendingControlWait, pendingWakeups, type ControlWait } from './sessionWake.js';
 import { activeProcessWait, PROCESS_WAIT_REVIEW_MS } from './processWait.js';
 import { ManagedProcesses } from './managedProcesses.js';
 import { createProcessActivity } from './processActivity.js';
@@ -50,6 +50,7 @@ import {
   runAgentLoop,
   terminalToolEvents,
   uncompletedProviderComposition,
+  pendingToolRequests,
   providerTurnTerminalEvent,
   type LoopCommand,
   type LoopSnapshot,
@@ -91,6 +92,11 @@ export function humanApprovalRoutes(snapshot: LoopSnapshot, runId: string): { ap
     routes.push({ approvalId: approval.approvalId, callId: approval.callId });
   }
   return routes;
+}
+
+interface AgentAssignmentStart {
+  taskId: string;
+  beforeRunStart(runId: string): Promise<void>;
 }
 
 export class SessionActor {
@@ -198,10 +204,33 @@ export class SessionActor {
     });
   }
 
-  async submit(command: ConversationCommand, beforeRunStart?: (runId: string) => Promise<void>): Promise<CommandReply> {
+  async submit(command: ConversationCommand, assignment?: AgentAssignmentStart): Promise<CommandReply> {
     return await this.enqueue(async () => {
       this.assertOperational();
-      return await this.handleCommand(command, beforeRunStart);
+      return await this.handleCommand(command, assignment);
+    });
+  }
+
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false): Promise<CommandReply> {
+    return this.enqueue(async () => {
+      this.assertOperational();
+      const stored = await this.#journal.readCommand(this.sessionId, command.commandId);
+      if (stored) {
+        if (canonicalJson(stored.command) !== canonicalJson(command)) throw new Error('project_command_id_conflict');
+        return stored.reply;
+      }
+      const { state, events } = await this.loadSnapshot();
+      if (projectOpinion && (!dutyReadOnly || events.some(event =>
+          event.type === 'message.committed' || event.type === 'run.started'))) {
+        return this.recordRejection(command, 'project_opinion_session_not_fresh', 'Independent review requires a fresh read-only Session.');
+      }
+      // A dispatch can race the user switching to minimal after native.next. Retain
+      // the claim for retry without writing a terminal receipt for this command ID.
+      if (state.mode === 'minimal') throw new Error('project_session_minimal');
+      if (requiresPlanner && state.collaborationRole !== 'planner') {
+        return this.recordRejection(command, 'project_planner_mandate_changed', 'The resumed planning session no longer has its planner mandate.');
+      }
+      return this.handleRunInput(command, command.text, null, undefined, undefined, undefined, runId, dutyReadOnly, projectOpinion);
     });
   }
 
@@ -219,10 +248,16 @@ export class SessionActor {
       && e.runId === runId && e.callId === reservation.callId && capacityTicket(e.payload.result))) return reservation;
   }
 
-  async agentCapabilities(runId: string): Promise<import('@achbit/protocol').AgentCapabilities> {
+  async agentRunAccess(runId: string) {
     const runtime = (await this.loadSnapshot()).state.runRuntimeSnapshots[runId];
     if (!runtime) throw new Error('run_runtime_snapshot_missing');
-    return decodeAgentCapabilities(runtime.agentCapabilities);
+    return { capabilities: decodeAgentCapabilities(runtime.agentCapabilities),
+      project: usesProjectInbox(runtime) && !runtime.dutyReadOnly,
+      planner: runtime.collaborationRole === 'planner', projectAssignment: runtime.projectAssignment === true };
+  }
+
+  async agentCapabilities(runId: string) {
+    return (await this.agentRunAccess(runId)).capabilities;
   }
 
   /** Freeze inherited context rules from the caller's actual run, not later global defaults. */
@@ -318,7 +353,7 @@ export class SessionActor {
   }
 
   async waitForInput(runId: string, signal?: AbortSignal, timeoutSeconds?: number,
-    done?: (snapshot: LoopSnapshot) => boolean, acceptedWait?: ControlWait): Promise<JsonObject> {
+    done?: (snapshot: LoopSnapshot) => boolean, acceptedWait?: ControlWait, replyTo?: string): Promise<JsonObject> {
     const initial = await this.loadSnapshot();
     const composition = initial.events.findLast(event => event.type === 'context.composed'
       && event.runId === runId && event.payload.purpose === 'agent');
@@ -349,8 +384,14 @@ export class SessionActor {
           if (snapshot.state.run?.runId !== runId || isTerminal(snapshot.state.run.status)) return {};
           // A request can observe queued facts during tool-view preparation without
           // consuming their input. The journal watermark is not a consumption cursor.
+          const hasReply = replyTo ? snapshot.events.some(event => {
+            if (event.type !== 'agent.message.received' || event.runId !== runId) return false;
+            // A task may have several results. Only a new one can satisfy a fresh task-level wait.
+            if (event.payload.resultRef?.taskId === replyTo) return event.sequence > boundary;
+            return event.payload.replyTo === replyTo || event.payload.resultRef?.attemptId === replyTo;
+          }) : inputAfter(snapshot.events, runId, boundary);
           if (snapshot.state.queuedInputs.some(input => input.runId === runId && input.status === 'queued')
-            || inputAfter(snapshot.events, runId, boundary) || done?.(snapshot)) return {};
+            || hasReply || done?.(snapshot)) return {};
           if (now >= deadline) return { timedOut: true };
           if (Number.isFinite(deadline)) timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
           await changed;
@@ -611,7 +652,7 @@ export class SessionActor {
     }], acceptedReply(command));
   }
 
-  private async handleCommand(command: ConversationCommand, beforeRunStart?: (runId: string) => Promise<void>): Promise<CommandReply> {
+  private async handleCommand(command: ConversationCommand, assignment?: AgentAssignmentStart): Promise<CommandReply> {
     if (this.#disposed || this.#disposeTask) throw new Error('session_actor_disposed');
     if (command.sessionId !== this.sessionId) {
       return this.reject(command, 'session_identity_mismatch', '命令不属于当前会话。');
@@ -632,6 +673,19 @@ export class SessionActor {
     }
 
     switch (command.type) {
+      case 'session.collaboration.set': {
+        const { state } = await this.loadSnapshot();
+        if (state.agentContext) return this.recordRejection(command, 'agent_session_requires_managed_task', '子代理配置由所属任务管理。');
+        const events: NewSessionEvent[] = [];
+        if (command.role === 'planner' && state.mode === 'minimal') {
+          if (!this.#createComposition) return this.recordRejection(command, 'session_mode_unavailable', '当前 Session 实现不支持模式切换。');
+          events.push({ type: 'session.mode.updated', sessionId: this.sessionId,
+            payload: { commandId: command.commandId, mode: 'full' } });
+        }
+        if (state.collaborationRole !== command.role) events.push({ type: 'session.collaboration.updated',
+          sessionId: this.sessionId, payload: { commandId: command.commandId, role: command.role } });
+        return this.commitCommand(command, events, acceptedReply(command));
+      }
       case 'session.mode.set':
         return await this.handleMode(command);
       case 'run.host.rebind':
@@ -651,7 +705,7 @@ export class SessionActor {
       case 'session.directory-index.detach':
         return await this.handleDirectoryIndexDetach(command);
       case 'message.submit':
-        return await this.handleMessage(command, beforeRunStart);
+        return await this.handleMessage(command, assignment);
       case 'message.edit':
         return await this.handleMessageEdit(command);
       case 'context.focus':
@@ -661,7 +715,7 @@ export class SessionActor {
       case 'tool.cancel':
         return await this.handleToolCancel(command);
       case 'provider.continue':
-        return this.handleProviderContinuation(command, beforeRunStart);
+        return this.handleProviderContinuation(command);
       case 'run.cancel':
         return await this.handleCancel(command);
       case 'interaction.respond':
@@ -914,7 +968,6 @@ export class SessionActor {
 
   private async handleProviderContinuation(
     command: Extract<ConversationCommand, { type: 'provider.continue' }>,
-    beforeRunStart?: (runId: string) => Promise<void>,
   ): Promise<CommandReply> {
     const { state, events } = await this.loadSnapshot();
     const alreadyAccepted = events.some(event => event.type === 'run.started' && event.payload.continuation?.runId === command.runId);
@@ -930,7 +983,8 @@ export class SessionActor {
     }
     const runtime = state.runRuntimeSnapshots[command.runId]!;
     const messageId = started.payload.inputMessageId;
-    const original = state.messages.find(message => message.messageId === messageId && message.role === 'user');
+    const original = state.messages.find(message => message.messageId === messageId
+      && (message.role === 'user' || message.role === 'system' && (runtime.projectAssignment || started.payload.continuation)));
     if (!original) throw new Error('run_input_message_missing');
     const continuation = { runId: command.runId, providerRequestId: turn.providerRequestId,
       retryAt: failure.error.diagnostics?.providerError?.retryAt ?? 0 };
@@ -938,14 +992,14 @@ export class SessionActor {
       profileId: runtime.provider.profileId, reasoningEffortOverride: runtime.provider.reasoningEffortOverride ?? null,
       ...(runtime.planMode ? { planMode: runtime.planMode } : {}),
       ...(run.hostBinding ? { hostBinding: run.hostBinding } : {}),
-    }, original.content, null, undefined, beforeRunStart, { command, messageId, continuation });
+    }, original.content, null, undefined, undefined, { command, messageId, continuation });
   }
 
   private async handleMessage(
     command: Extract<ConversationCommand, { type: 'message.submit' }>,
-    beforeRunStart?: (runId: string) => Promise<void>,
+    assignment?: AgentAssignmentStart,
   ): Promise<CommandReply> {
-    return await this.handleRunInput(command, command.text, null, undefined, beforeRunStart);
+    return await this.handleRunInput(command, command.text, null, undefined, assignment);
   }
 
   private async handleFocus(
@@ -991,8 +1045,11 @@ export class SessionActor {
     submittedText: string,
     focusTask: string | null,
     edit?: { command: Extract<ConversationCommand, { type: 'message.edit' }>; revised: Extract<NewSessionEvent, { type: 'conversation.revised' }> },
-    beforeRunStart?: (runId: string) => Promise<void>,
+    assignment?: AgentAssignmentStart,
     continuation?: { command: Extract<ConversationCommand, { type: 'provider.continue' }>; messageId: string; continuation: ProviderContinuation },
+    projectRunId?: string,
+    dutyReadOnly = false,
+    projectOpinion = false,
   ): Promise<CommandReply> {
     const journalCommand = continuation?.command ?? edit?.command ?? command;
     const manualPlan = command.type === 'message.submit' && command.planMode === 'manual';
@@ -1034,6 +1091,10 @@ export class SessionActor {
         });
       }
       if (!run || !['running', 'waiting'].includes(run.status)) return null;
+      if (projectRunId) throw new Error('project_member_busy');
+      if (assignment) return this.commitCommandWithinWrite(command, [], {
+        ...acceptedReply(command), status: 'rejected', error: {code:'agent_busy', message:'Agent is already running a different assignment.'},
+      });
       if (manualPlan) {
         return await this.commitCommandWithinWrite(command, [], {
           ...acceptedReply(command), status: 'rejected',
@@ -1092,7 +1153,7 @@ export class SessionActor {
     }
     await this.configureMode(before.state.mode);
     const messageId = continuation?.messageId ?? this.#nextId('message');
-    const runId = this.#nextId('run');
+    const runId = projectRunId ?? this.#nextId('run');
     const profileId = command.profileId ?? before.state.modelSettings?.profileId ?? this.#profileId;
     const reasoningEffortOverride = command.reasoningEffortOverride !== undefined
       ? command.reasoningEffortOverride
@@ -1134,7 +1195,16 @@ export class SessionActor {
         kernelCatalogSnapshotRef: prepared.runtimeSnapshot.kernelCatalogSnapshotRef });
       return this.recordRejection(journalCommand, 'session_mode_preparation_mismatch', '运行模式与已保存的会话选择不一致。');
     }
+    // Older continuations did not copy project restrictions. Recover them from
+    // the Host-recorded owner of the same input when resuming across versions.
+    const earlierProjectAssignment = continuation && before.events.find(event => event.type === 'run.started'
+      && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot.projectAssignment);
+    const continuedAssignment = earlierProjectAssignment?.type === 'run.started' ? earlierProjectAssignment.payload.runtimeSnapshot : undefined;
     const runtimeSnapshot = { ...prepared.runtimeSnapshot, mode: before.state.mode,
+      collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,
+      ...(projectRunId || continuedAssignment ? { projectAssignment: true as const } : {}),
+      ...(dutyReadOnly || continuedAssignment?.dutyReadOnly ? { dutyReadOnly: true as const } : {}),
+      ...(projectOpinion || continuedAssignment?.projectOpinion ? { projectOpinion: true as const } : {}),
       ...(manualPlan ? { planMode: 'manual' as const } : {}),
       ...(!this.#agents && prepared.runtimeSnapshot.agentToolsEnabled ? { agentToolsEnabled: false } : {}),
     };
@@ -1178,7 +1248,8 @@ export class SessionActor {
         sessionId: this.sessionId,
         payload: {
           messageId,
-          role: 'user',
+          role: projectRunId ? 'system' : 'user',
+          ...(assignment ? { assignmentTaskId: assignment.taskId } : {}),
           content: submittedText,
           ...(command.guidanceReferences?.length ? {guidanceReferences:structuredClone(command.guidanceReferences)} : {}),
           ...(command.filesystemReferences?.length
@@ -1244,7 +1315,7 @@ export class SessionActor {
       }
       throw error;
     }
-    await beforeRunStart?.(runId);
+    await assignment?.beforeRunStart(runId);
     this.startLoop({ type: 'start', runId });
     return reply;
   }
@@ -1540,6 +1611,7 @@ export class SessionActor {
         this.#loopFailure = await this.containLoopFailure(command.runId, error);
       })
       .finally(() => {
+        controller.abort();
         if (this.#active === active) this.#active = undefined;
         this.#onLoopFinished?.();
         this.notifyActivityChanged();
@@ -1560,6 +1632,15 @@ export class SessionActor {
     });
     const snapshot = await this.loadSnapshot();
     const view = snapshot.state.runToolViews[command.runId] ?? snapshot.state.runRuntimeSnapshots[command.runId];
+    const runtime = snapshot.state.runRuntimeSnapshots[command.runId];
+    const inbox = command.type !== 'cancel' && runtime && usesProjectInbox(runtime) && this.#agents?.mailbox
+      ? this.#agents.mailbox(command.runId, runtime.collaborationRole === 'planner', payload => this.withWrite(async () => {
+        const current = await this.loadSnapshot();
+        if (current.events.some(event => event.type === 'agent.message.received' && event.payload.deliveryId === payload.deliveryId)) return;
+        if (current.state.run?.runId !== command.runId || isTerminal(current.state.run.status)) throw new Error('project_recipient_run_finished');
+        await this.appendEvents([{ type: 'agent.message.received', sessionId: this.sessionId, runId: command.runId, payload }], current);
+      }), signal) : undefined;
+    void inbox?.listen();
     const hasProcessActivity = view?.tools.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'process' && tool.availability === 'callable')
       || Object.values(snapshot.state.processes).some(job => job.runId === command.runId);
     if (hasProcessActivity) await this.ensureProcesses(command.runId);
@@ -1601,6 +1682,7 @@ export class SessionActor {
         }),
         takeQueuedInputs: async (runId) => {
           signal.throwIfAborted();
+          await inbox?.drain();
           // A newly admitted job must publish completion while tool preparation waits.
           await this.ensureProcesses(runId);
           const captured = await this.withWrite(async () => {
@@ -1799,10 +1881,33 @@ export class SessionActor {
       }
       return true;
     } catch (error) {
+      if (error instanceof LoopFailure && error.code === 'provider_runtime_unavailable'
+        && await this.parkLostProjectWait(snapshot, runId)) return false;
       // A restore does not create a binding to roll back. The original run owns final release.
       await this.settleRecoveryFailure(runId, error);
       return false;
     }
+  }
+
+  private async parkLostProjectWait(snapshot: LoopSnapshot, runId: string): Promise<boolean> {
+    const { state, events } = snapshot;
+    const waiting = pendingControlWait(events, runId);
+    if (!this.#agents?.parkRecovered || waiting?.type !== 'agent.control.completed'
+      || waiting.payload.operation.action !== 'projectWait' || typeof waiting.payload.operation.replyTo !== 'string'
+      || uncompletedProviderComposition(snapshot, runId) || pendingToolRequests(events, runId).length
+      || state.pendingApprovals.length || state.pendingPlan || state.pendingPluginActivation
+      || state.interactions.some(item => item.runId === runId && item.status === 'pending')
+      || Object.values(state.processes).some(job => job.runId === runId && job.status === 'active')
+      || state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')
+      || pendingWakeups(events, runId).size) return false;
+    const replyTo = waiting.payload.operation.replyTo;
+    const receipt = await this.#agents.parkRecovered(runId, replyTo, 'Resume the outstanding evidence request ' + replyTo);
+    if (!receipt.parked) return false;
+    if (typeof receipt.attemptId !== 'string') throw new Error('invalid_parked_attempt_identity');
+    const command = { schemaVersion: 'achbit.command.v3' as const, type: 'run.cancel' as const,
+      sessionId: this.sessionId, runId, commandId: 'recover-wait-' + receipt.attemptId };
+    await this.handleCancel(command);
+    return true;
   }
 
   private async settleRecoveryFailure(runId: string, error: unknown): Promise<void> {

@@ -14,18 +14,20 @@ import {
 } from './sections/CategorizedSettingsSections';
 import LlmSection from './sections/LlmSection';
 import type { ModelSettingsTarget } from './modelSettingsNavigation';
+import { AgentRegistry } from '../collaboration/AgentRegistry';
 import PluginsSection, { type PluginsView } from './sections/PluginsSection';
 import AchbitShellIcon, { type AchbitShellIconName } from '../shared/AchbitShellIcon';
 import './settingsCenter.css';
 import { createInteractionFocus, InteractionFocusContext, useInteractionFocus } from '../shared/interactionFocus';
 
-type SettingsKey = 'general' | 'about' | 'gui' | 'agent' | 'environment' | 'permissions' | 'llm' | 'plugins';
+type SettingsKey = 'members' | 'general' | 'about' | 'gui' | 'agent' | 'environment' | 'permissions' | 'llm' | 'plugins';
 
 interface SettingsCenterProps {
   apiStatus: string;
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
   workbenchNavigation?: { id: string; hidden: boolean };
+  initialRegistry?: boolean;
   initialModelTarget?: ModelSettingsTarget | null;
 }
 
@@ -34,14 +36,14 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   serverVersion,
   navigationTarget,
   workbenchNavigation,
-  initialModelTarget,
+  initialModelTarget, initialRegistry,
 }) => {
   const inheritedInteraction = useInteractionFocus();
   const [localInteraction] = useState(createInteractionFocus);
   const interaction = inheritedInteraction ?? localInteraction;
   useEffect(() => () => interaction.clearReveal(), [interaction]);
   const [activeKey, setActiveKey] = useState<SettingsKey>(
-    () => initialModelTarget ? 'llm' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
+    () => initialRegistry ? 'members' : initialModelTarget ? 'llm' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
   );
   const [searchEntries, setSearchEntries] = useState<Record<string, SettingsSearchEntry[]>>({});
   const register = useCallback((owner: string, entries: SettingsSearchEntry[]) => setSearchEntries((current) => ({ ...current, [owner]: entries })), []);
@@ -63,6 +65,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     { key: 'general', icon: UI_ICON_ROLES.settings.general, label: language === 'zh-CN' ? '通用' : 'General' },
     { key: 'gui', icon: UI_ICON_ROLES.settings.appearance, label: t(language, 'settings.nav.gui') },
     { key: 'agent', icon: UI_ICON_ROLES.settings.agent, label: t(language, 'settings.nav.agent') },
+    { key: 'members', icon: 'subagents', label: t(language, 'collaboration.registry') },
     { key: 'environment', icon: UI_ICON_ROLES.settings.environment, label: t(language, 'settings.nav.environment') },
     { key: 'permissions', icon: UI_ICON_ROLES.settings.permissions, label: t(language, 'settings.nav.permissions') },
     { key: 'llm', icon: UI_ICON_ROLES.settings.models, label: t(language, 'settings.nav.llm') },
@@ -115,6 +118,8 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       case 'environment':
       case 'permissions':
         return <AgentSettingsSection category={key} />;
+      case 'members':
+        return <AgentRegistry language={language} active={!searching && activeKey === 'members'} />;
       case 'llm':
         return <LlmSection active={!searching && activeKey === 'llm'} initialModelTarget={initialModelTarget} />;
       case 'plugins':

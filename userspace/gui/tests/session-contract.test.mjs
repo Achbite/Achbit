@@ -610,7 +610,9 @@ test('document Plan scope and completed artifacts pass through Session to the GU
     documentRecord = reply.record;
     return reply;
   } });
-  const actor = actorWith(journal, sessionId, provider, kernel, fakeRunPreparation({ tools: [tool], contextWindowTokens: 8192 }).port, 'document-artifact');
+  const actor = actorWith(journal, sessionId, provider, kernel, fakeRunPreparation({
+    tools: [tool], contextWindowTokens: 8192, permissions: { 'agent.permissions.workspaceMutation': 'plan' },
+  }).port, 'document-artifact');
   t.after(() => actor.dispose());
   await actor.submit(messageCommand(sessionId, 'command:document-start', 'Render a report.'));
   const waiting = await waitForProjection(actor, (value) => value.pendingPlan !== null);
@@ -1239,7 +1241,9 @@ test('GUI consumes complete phase plans and Todo beyond the former item count', 
     }
     yield providerEvent(request.requestId, 'completed', {});
   } };
-  const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation({ contextWindowTokens: 100_000 }).port, 'many-phases');
+  const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation({
+    contextWindowTokens: 100_000, permissions: { 'agent.permissions.workspaceMutation': 'plan' },
+  }).port, 'many-phases');
   t.after(async () => { finish(); await actor.dispose(); });
   await actor.submit(messageCommand(sessionId, 'command:phase-plan', 'Plan the requested work.'));
   const waiting = await waitForProjection(actor, (value) => value.pendingPlan !== null);

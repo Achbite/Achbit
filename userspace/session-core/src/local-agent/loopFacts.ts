@@ -6,7 +6,7 @@ import type { ProviderControlRejection, LoopSnapshot, ProviderTurnCompletion, Lo
 import { recoverSession } from './reducer.js';
 import type { SessionState } from './reducer.js';
 import { LoopFailure, errorFact } from './loopFailure.js';
-import { activeConversationEvents } from './conversationHistory.js';
+import { activeSessionEvents } from './conversationHistory.js';
 import { requestResourceBindings } from './workspaceBindings.js';
 import { SessionControlError } from './sessionControls.js';
 
@@ -174,7 +174,7 @@ export function finishingResult(runId: string, settlement: RunSettlement): LoopR
 }
 
 export function loopSnapshot(sessionId: string, events: readonly SessionEvent[]): LoopSnapshot {
-  return { journalEvents: [...events], events: activeConversationEvents(events), state: recoverSession(sessionId, events) };
+  return { journalEvents: [...events], events: activeSessionEvents(events), state: recoverSession(sessionId, events) };
 }
 
 export function preparingRequestedPlan(snapshot: LoopSnapshot, runId: string): boolean {

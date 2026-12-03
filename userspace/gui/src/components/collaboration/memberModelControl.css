@@ -1,0 +1,5 @@
+.project-member-model { display: grid; gap: 4px; min-width: 0; }
+.project-member-model__label, .project-member-model__entry { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.project-member-model__label small { margin-inline-start: auto; }
+.project-member-model__entry input { flex: 1 1 8em; width: 0; min-width: min(8em,100%); font: inherit; }
+.project-member-model > .ac-button { justify-self: start; }

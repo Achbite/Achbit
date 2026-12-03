@@ -220,7 +220,7 @@ mod tests {
             assert_eq!(gui.user_settings["agent.permissions.external"], "deny");
             assert_eq!(
                 gui.user_settings["agent.permissions.workspaceMutation"],
-                "plan"
+                "allow"
             );
             assert_eq!(gui.user_settings["gui.colorTheme"], "dark");
             assert_eq!(gui.user_settings["locale.language"], "zh-CN");

@@ -677,7 +677,7 @@ test('delegating a waiting manual Plan resumes the same run and its compact life
     }
     yield providerEvent(request.requestId, 'completed', {});
   } }, emptyKernel({ async planAdmission() { return { source: mode === 'review' ? 'review' : 'user', authorities: [] }; } }),
-  reviewerPreparation().port, 'manual-to-review');
+  reviewerPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } }).port, 'manual-to-review');
   t.after(async () => { release.resolve(); await actor.dispose(); });
   await actor.submit(messageCommand(sessionId, 'command:start', 'Update result.txt.'));
   const waiting = await waitForProjection(actor, state => state.run?.status === 'waiting');
@@ -716,7 +716,7 @@ test('turning Plan off closes a pending Plan and resumes without a review or Pla
       yield providerEvent(request.requestId, 'assistant.message', { content: 'Continuing without Plan.' });
     }
     yield providerEvent(request.requestId, 'completed', {});
-  } }, emptyKernel(), fakeRunPreparation().port, 'plan-off');
+  } }, emptyKernel(), fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } }).port, 'plan-off');
   t.after(() => actor.dispose());
   await actor.submit(messageCommand(sessionId, 'command:start', 'Prepare a change.'));
   await waitForProjection(actor, state => state.pendingPlan !== null);

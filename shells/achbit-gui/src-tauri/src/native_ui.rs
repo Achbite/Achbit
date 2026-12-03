@@ -31,7 +31,7 @@ fn remember<T: tauri::menu::IsMenuItem<tauri::Wry>>(
     item
 }
 
-fn language_pack(language: &str) -> serde_json::Value {
+pub(crate) fn language_pack(language: &str) -> serde_json::Value {
     serde_json::from_str(if language == "en-US" {
         include_str!("../../../../config/i18n/en-US.json")
     } else {

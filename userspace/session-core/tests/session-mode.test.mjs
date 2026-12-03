@@ -106,3 +106,113 @@ test('history revision does not undo an independently saved mode', () => {
     e('conversation.revised',4,{fromSequence:2,throughSequence:3})];
   assert.ok(activeConversationEvents(events).some(e=>e.type==='session.mode.updated'));
 });
+
+test('minimal suspends the saved planner role and explicit collaboration restores full in one command', async t => {
+  const sessionId = 'session:mode-role';
+  const journal = new InMemoryCommandJournal(), requests = [];
+  const tools = [['fs.read','path','workspaceRead'],['fs.write','path','workspaceMutation'],['fs.edit','path','workspaceMutation'],['bash','command','process']].map(([name,field,effect]) => ({
+    toolBindingRef:'binding:'+name, name, description:name, inputSchema:{ type:'object', properties:{[field]:{type:'string'}},required:[field] },
+    possibleEffects:[effect], availability:'callable', origin:'coreBuiltin',
+  }));
+  const factory = { async create({ codingTools }) {
+    const preparation = fakeRunPreparation({ tools, contextWindowTokens:100000 });
+    return { composition:{ kernel:emptyKernel(), runPreparation:{ ...preparation.port, async prepare(input) {
+      const result = await preparation.port.prepare(input);
+      const snapshot = result.runtimeSnapshot;
+      if (codingTools) {
+        snapshot.codingTools = true;
+        snapshot.toolSelection = { controls:[], plugins:false };
+        snapshot.providerToolAliases = createProviderToolAliases(tools.map(tool=>tool.name),input.previousProviderToolAliases,true);
+      }
+      return result;
+    } }, provider:{ async *stream(request) {
+      requests.push(request.tools.map(tool=>tool.name));
+      yield providerEvent(request.requestId,'text.delta',{text:'Finished.'});
+      yield providerEvent(request.requestId,'completed',{});
+    } }, async dispose() {} } };
+  } };
+  let service = new SessionService(journal,factory);
+  t.after(()=>service.dispose(true));
+  await service.createSession({sessionId, workspaceBindings:[workspaceBinding], displayTitle:'Mode and role'});
+  const role = id => ({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:id,role:'planner'});
+  const run = async id => {
+    assert.equal((await service.submit(messageCommand(sessionId,id,'Inspect the repository.'))).status,'accepted');
+    return waitForProjection({ snapshot:()=>service.snapshot(sessionId) },s=>s.run?.status==='completed');
+  };
+  await service.submit(role('planner:first'));
+  await run('message:full1');
+  await service.submit(setMode(sessionId,'minimal'));
+  await service.dispose();
+  service = new SessionService(journal,factory);
+  const minimal = await run('message:minimal');
+  assert.equal(minimal.collaborationRole,'planner');
+  assert.equal(minimal.run.collaborationRole,'standard');
+  // The previous full Run already published these aliases for the same tools.
+  assert.deepEqual(requests[1].sort(),['bash','fs_edit','fs_read','fs_write']);
+  const assignment = messageCommand(sessionId,'project:one','Continue the project.');
+  await assert.rejects(service.submitProject(assignment,'run:deferred',false,true),/project_session_minimal/);
+  assert.equal(await journal.readCommand(sessionId,'project:one'),null);
+  await service.submit(setMode(sessionId,'full'));
+  assert.equal((await run('message:full2')).run.collaborationRole,'planner');
+  assert.deepEqual(requests[2],requests[0]);
+  assert.ok(requests[2].includes('bash'));
+  assert.ok(requests[2].includes('fs_write'));
+  await service.submit(setMode(sessionId,'minimal','minimal:again'));
+  const select = role('planner:explicit');
+  assert.equal((await service.submit(select)).status,'accepted');
+  assert.equal((await service.submit(select)).status,'replayed');
+  assert.equal((await service.snapshot(sessionId)).mode,'full');
+  assert.equal((await service.submitProject(assignment,'run:deferred',false,true)).status,'accepted');
+  const resumed = await waitForProjection({snapshot:()=>service.snapshot(sessionId)},s=>s.run?.status==='completed');
+  assert.equal(resumed.run.collaborationRole,'planner');
+  assert.equal(requests.length,4);
+  assert.ok(!requests[3].includes('bash'));
+  assert.ok(!requests[3].includes('fs_write'));
+  await service.submit({...role('standard:again'),role:'standard'});
+  await service.submit(setMode(sessionId,'minimal','minimal:last'));
+  const switchBoth = role('planner:atomic');
+  assert.equal((await service.submit(switchBoth)).status,'accepted');
+  const events = await readEvents(journal,sessionId);
+  assert.deepEqual(events.filter(event=>event.payload.commandId===switchBoth.commandId).map(event=>event.type),
+    ['session.mode.updated','session.collaboration.updated']);
+  assert.equal((await service.submit(switchBoth)).status,'replayed');
+  assert.equal(requests.length,4);
+});
+
+test('the planner selection persists and a role change during a run affects only the next run', async t => {
+  const journal = new InMemoryCommandJournal();
+  let started, release;
+  const firstRequest = new Promise(resolve => { started = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const factory = { async create() {
+    return { composition: { kernel: emptyKernel(), runPreparation: fakeRunPreparation({ contextWindowTokens:100000 }).port,
+      provider: { async *stream(request) {
+        if (++calls === 1) { started(); await gate; }
+        yield providerEvent(request.requestId, 'text.delta', { text:'Completed.' });
+        yield providerEvent(request.requestId, 'completed', {});
+      } }, async dispose() {} } };
+  } };
+  const sid = 'session:planning';
+  let service = new SessionService(journal, factory);
+  t.after(async () => { release(); await service.dispose(true); });
+  const role = value => service.submit({ schemaVersion:'achbit.command.v3', type:'session.collaboration.set',
+    sessionId:sid, commandId:'role:'+value, role:value });
+  await service.createSession({ sessionId:sid, workspaceBindings:[workspaceBinding], displayTitle:'Planner' });
+  assert.equal((await service.snapshot(sid)).collaborationRole,'standard');
+  await role('planner');
+  await service.submit(messageCommand(sid,'start:one','Plan an evidence check.'));
+  await firstRequest;
+  await role('standard');
+  const active = await service.snapshot(sid);
+  assert.equal(active.collaborationRole,'standard');
+  assert.equal(active.run.collaborationRole,'planner');
+  release();
+  await waitForProjection({ snapshot:() => service.snapshot(sid) }, s => s.run?.status === 'completed');
+  await service.dispose();
+  service = new SessionService(journal,factory);
+  assert.equal((await service.snapshot(sid)).run.collaborationRole,'planner');
+  await service.submit(messageCommand(sid,'start:two','Read the result.'));
+  await waitForProjection({ snapshot:() => service.snapshot(sid) }, s => s.run?.status === 'completed' && s.run.collaborationRole === 'standard');
+  assert.equal(calls,2);
+});

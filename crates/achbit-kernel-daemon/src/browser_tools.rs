@@ -118,6 +118,49 @@ pub(crate) fn call(binding: &Value, input: &Value) -> Result<Value, NativeError>
     exchange(&endpoint, binding, input)
 }
 
+pub(crate) fn check_session_services(
+    session_id: &str,
+    output: &std::path::Path,
+) -> Result<(), String> {
+    let directory = output.join("development-services");
+    let busy = || {
+        achbit_host_connection::development_service::busy(&directory)
+            .map_err(|error| format!("读取 {session_id} 的开发服务状态失败：{error}"))
+    };
+    if !busy()? {
+        return Ok(());
+    }
+    // serviceList reaps exited process trees and releases their leases. A Shell
+    // that is disconnected but still owns a live service keeps the OS lock.
+    let endpoints = ENDPOINTS
+        .lock()
+        .map_err(|_| "native_browser_registry_unavailable")?
+        .clone();
+    for (host, endpoint) in endpoints {
+        let binding = json!({"hostInstanceId":host,"windowLabel":"main","sessionId":session_id});
+        // An endpoint left by a crashed GUI cannot reap a service. The
+        // persistent marker below remains authoritative for disconnected hosts.
+        let Ok(list) = exchange(&endpoint, &binding, &json!({"action":"serviceList"})) else {
+            continue;
+        };
+        if let Some(service) = list["services"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["status"] == "started"))
+        {
+            let id = service["serviceId"].as_str().unwrap_or_default();
+            return Err(format!(
+                "请先停止会话 {session_id} 的开发服务 {id}，再删除会话。"
+            ));
+        }
+    }
+    if busy()? {
+        return Err(format!(
+            "会话 {session_id} 的开发服务尚未退出，请先停止服务再删除。"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "debug-control")]
 pub(crate) fn debug_hosts() -> Result<Vec<String>, String> {
     let endpoints = ENDPOINTS

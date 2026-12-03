@@ -30,7 +30,7 @@ export interface ShellCommandRule {
 }
 
 export const PERMISSION_DEFAULTS: UserSettings = {
-  'agent.permissions.workspaceMutation': 'plan',
+  'agent.permissions.workspaceMutation': 'allow',
   'agent.permissions.engineeringDecisions': 'ask',
   'agent.permissions.shell': 'ask',
   'agent.permissions.shellAccess': 'workspace',

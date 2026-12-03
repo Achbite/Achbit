@@ -294,10 +294,18 @@ pub struct PluginSelectionInput {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CollaborationRole {
+    Standard,
+    Planner,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionProjection {
     pub mode: Option<String>,
+    pub collaboration_role: Option<CollaborationRole>,
     #[serde(default)]
     pub recipe: Option<Value>,
     pub schema_version: String,
@@ -2344,6 +2352,7 @@ pub struct ContextCompositionTool {
 #[serde(rename_all = "camelCase")]
 pub struct RunProjection {
     pub mode: Option<String>,
+    pub collaboration_role: Option<CollaborationRole>,
     pub run_id: String,
     pub host_binding: Option<HostWindowBinding>,
     pub profile_id: String,
@@ -3995,6 +4004,28 @@ mod tests {
         let invalid_projection: SessionProjection =
             serde_json::from_value(value).expect("invalid shell projection still decodes");
         assert!(invalid_projection.validate().is_err());
+    }
+
+    #[test]
+    fn project_role_decodes_independently_for_session_and_frozen_run() {
+        let mut input = projection_value();
+        assert!(serde_json::from_value::<SessionProjection>(input.clone())
+            .unwrap()
+            .collaboration_role
+            .is_none());
+        input["collaborationRole"] = json!("standard");
+        input["run"] = json!({"runId":"run:role","profileId":"profile:test","status":"completed","workspaceBindings":[], "collaborationRole":"planner"});
+        let projection: SessionProjection = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(
+            projection.collaboration_role,
+            Some(CollaborationRole::Standard)
+        );
+        assert_eq!(
+            projection.run.unwrap().collaboration_role,
+            Some(CollaborationRole::Planner)
+        );
+        input["collaborationRole"] = json!("other");
+        assert!(serde_json::from_value::<SessionProjection>(input).is_err());
     }
 
     fn reported_reasoning_projection_value() -> Value {
