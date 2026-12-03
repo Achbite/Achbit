@@ -154,6 +154,35 @@ for (const surface of ['aggregate', 'responses']) test(`questions continue on th
   assert.ok(answerEvent.sequence > analysisEvent.sequence, 'Queued answer is appended only after the active provider turn settles');
 });
 
+for (const mode of ['wait', 'continue']) test(`the model reads the human choice label, while the journal keeps the option ID (${mode})`, async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:option-language';
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const preparation = fakeRunPreparation({ contextWindowTokens: 16000 }), requests = [];
+  const actor = actorWith(journal, sessionId, { async *stream(req) {
+    requests.push(req);
+    if (requests.length === 1) {
+      yield providerEvent(req.requestId, 'tool.call', { callId: 'ask:merge',
+        name: req.tools.find(tool => tool.inputSchema.properties?.allowFreeform).name,
+        input: { kind: 'question', mode, prompt: '请选择合并方式', allowFreeform: true,
+          options: [{ id: 'take_theirs', label: '采用对方版本' }] } });
+    } else yield providerEvent(req.requestId, 'assistant.message', { messageId: `answer:${requests.length}`, content: '已记录。' });
+    yield providerEvent(req.requestId, 'completed', {});
+  } }, emptyKernel(), preparation.port, 'choice-language');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'command:start', '请用中文说明进度和结论。'));
+  const waiting = await waitForProjection(actor, view => view.run?.status === 'waiting');
+  const q = waiting.pendingInteraction;
+  await actor.submit({ schemaVersion: 'achbit.command.v3', type: 'interaction.respond', commandId: 'command:choose',
+    sessionId, runId: q.runId, interactionId: q.interactionId, response: 'take_theirs' });
+  const done = await waitForProjection(actor, view => view.run?.status === 'completed');
+  assert.equal(done.interactions[0].response, 'take_theirs');
+  assert.equal(done.messages.filter(m => m.replyToInteraction && m.content === 'take_theirs').length, 1);
+  const human = requests.at(-1).messages.filter(m => m.role === 'user');
+  assert.ok(human.some(m => m.content.includes('请用中文')));
+  assert.ok(human.at(-1).content.endsWith('采用对方版本'), human.at(-1).content);
+  if (mode === 'wait') assert.ok(requests.at(-1).messages.some(m => m.role === 'tool' && JSON.parse(m.content).response === 'take_theirs'));
+});
+
 test('cancelling a run closes unresolved questions without inventing answers', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:question-cancel';
   await createSession(journal, sessionId, [workspaceBinding]);
