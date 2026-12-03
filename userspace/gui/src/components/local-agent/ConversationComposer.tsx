@@ -27,7 +27,7 @@ import { resourceFilename } from './resourceLinks';
 import { imageMediaType } from './documentResources';
 import type { OpenAttachment } from './fileOpening';
 import { QueuedInputPreview } from './QueuedInputPreview';
-import { isComposerInputTarget, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
+import { isComposerInputTarget, observeComposerTextareaWidth, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
 import { composerDecisionView } from './composerDecisions';
 import { observeComposerAccessories } from './composerAccessoryLayout';
 
@@ -249,19 +249,7 @@ export function ConversationComposer({
     if (textareaRef.current) resizeComposerTextarea(textareaRef.current);
   }, [draft, inputMode, readerInputCollapsed, textareaRef, childInline]);
 
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    let previousWidth = textarea.getBoundingClientRect().width;
-    const observer = new ResizeObserver(() => {
-      const width = textarea.getBoundingClientRect().width;
-      if (width === previousWidth) return;
-      previousWidth = width;
-      resizeComposerTextarea(textarea);
-    });
-    observer.observe(textarea);
-    return () => observer.disconnect();
-  }, [inputMode, textareaRef, childInline]);
+  useLayoutEffect(() => observeComposerTextareaWidth(textareaRef.current), [inputMode, textareaRef, childInline]);
 
   return (
     <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} className={`local-agent__composer-shell${pendingPlan || pendingInteraction || pendingApproval || childInline

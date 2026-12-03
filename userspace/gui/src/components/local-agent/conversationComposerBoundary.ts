@@ -42,6 +42,20 @@ export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
   }
 }
 
+/** A panel resize can rewrap an unchanged draft. Ignore height changes from autosizing itself. */
+export function observeComposerTextareaWidth(textarea: HTMLTextAreaElement | null) {
+  if (!textarea) return;
+  let previousWidth = textarea.getBoundingClientRect().width;
+  const observer = new ResizeObserver(() => {
+    const width = textarea.getBoundingClientRect().width;
+    if (width === previousWidth) return;
+    previousWidth = width;
+    resizeComposerTextarea(textarea);
+  });
+  observer.observe(textarea);
+  return () => observer.disconnect();
+}
+
 /** Allow ordinary text to fade behind the editor; decisions and queued actions still reserve space. */
 export function observeConversationComposerBoundary(shell: HTMLElement, viewport: HTMLElement | null, showingShellWait = false, childInline = false): () => void {
   // UiRegion commits the composer into a detached portal host before attaching it.

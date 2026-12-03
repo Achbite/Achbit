@@ -17,6 +17,7 @@ import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
 import { checkSendEcho } from './send-echo-check.mjs';
 import { checkComposerPluginMentions } from './composer-plugin-mentions-check.mjs';
+import { checkQuestionReplySizing } from './question-reply-sizing-check.mjs';
 import { checkPreviewDesign } from './preview-design-check.mjs';
 import { checkPreviewLayout } from './preview-layout-check.mjs';
 import { checkLiveWindows } from './live-windows-check.mjs';
@@ -157,7 +158,9 @@ try {
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
   }
-  if (process.argv.includes('--reasoning-slider')) {
+  if (process.argv.includes('--question-reply-sizing')) {
+    await checkQuestionReplySizing(controls);
+  } else if (process.argv.includes('--reasoning-slider')) {
     await checkReasoningSliderReopen();
   } else if (process.argv.includes('--settings-hover')) {
     await checkSettingsFill(controls);
@@ -189,6 +192,7 @@ try {
   } else {
     await checkViewportFollow(controls);
     await checkFileAttachmentCards(controls);
+    await checkQuestionReplySizing(controls);
     if (process.argv.includes('--composer-checks')) {
       await checkComposerOverlays(controls);
       await checkAttachmentThumbnails(controls);

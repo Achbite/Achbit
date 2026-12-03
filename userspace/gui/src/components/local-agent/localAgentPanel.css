@@ -1746,7 +1746,8 @@
 }
 
 /* The committed draft owns height. Do not let intermediate native editing states resize the transcript. */
-.local-agent__composer > textarea { field-sizing: fixed; }
+.local-agent__composer > textarea,
+.local-agent__question-form > textarea { field-sizing: fixed; }
 
 .local-agent__composer textarea::placeholder {
   color: var(--ac-faint);

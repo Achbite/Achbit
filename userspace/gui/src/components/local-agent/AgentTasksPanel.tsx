@@ -6,6 +6,7 @@ import { localizedError, t, type UiLanguage } from '../../i18n';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { ComposerDecisionPanels, ComposerQuestionPrompt } from './ComposerDecisionPanels';
 import { submitReplyOnEnter } from './replyKeyboard';
+import { observeComposerTextareaWidth, resizeComposerTextarea } from './conversationComposerBoundary';
 import { Button } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { ConversationSessionScope } from './ConversationSessionScope';
@@ -269,9 +270,9 @@ function ChildQuestionForm({ sessionId, question, language, disabled, draft, onD
   const composing = useRef(false), commitFrame = useRef<number | null>(null);
   useLayoutEffect(() => () => { if (commitFrame.current !== null) cancelAnimationFrame(commitFrame.current); }, []);
   useLayoutEffect(() => {
-    const el = input.current;
-    if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; }
-  }, [value]);
+    if (input.current) resizeComposerTextarea(input.current);
+  }, [value, question.allowFreeform]);
+  useLayoutEffect(() => observeComposerTextareaWidth(input.current), [question.allowFreeform]);
   const answer = (text: string) => {
     if (disabled || !question.allowFreeform || !text.trim() || composing.current || commitFrame.current !== null) return;
     // Only Session reconciliation consumes a routed draft. Keep it through failures and deferral.

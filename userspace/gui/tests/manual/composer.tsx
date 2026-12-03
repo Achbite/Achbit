@@ -4,12 +4,14 @@ import { createRoot } from 'react-dom/client';
 import { COMMAND_REPLY_VERSION, type CommandReply, type InteractionProjection, type ModelInteractionRequest, type PluginSelectionInput } from '@achbit/protocol';
 import { ConversationComposer } from '../../src/components/local-agent/ConversationComposer';
 import { InteractionCard } from '../../src/components/local-agent/InteractionCard';
+import { ChildDecisions } from '../../src/components/local-agent/AgentTasksPanel';
 import { useAgentComposer } from '../../src/components/local-agent/useAgentComposer';
 import { useLocalAgentStore } from '../../src/state/localAgentStore';
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { installTextSelectionBoundary } from '../../src/components/shared/textSelection';
 import { InteractionPreview } from './InteractionPreview';
+import workbenchCss from '../../src/achbit-gui/achbitGui.css?inline';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/achbit-gui/styles/achbitShell.css';
 import '../../src/theme/paletteBase.css';
@@ -199,4 +201,22 @@ function Preview() {
     </main><p className="fixture-result" role="status">{result}</p>
   </>;
 }
-createRoot(document.getElementById('root')!).render(<InteractionPreview><Preview /></InteractionPreview>);
+// Exercise both actual answer forms using their own controlled drafts and normal feature styles.
+function ReplySizingPreview() {
+  const [history, setHistory] = useState(''), [forwarded, setForwarded] = useState('');
+  const [submitted, setSubmitted] = useState(0);
+  const interaction = questionFact({ ...scopeQuestion, options: [] }, 1);
+  const projection = { ...useLocalAgentStore.getState().projection!, sessionId: 'session:child-preview', interactions: [interaction] };
+  return <main className="local-agent" style={{ width: '100%', maxWidth: 780, margin: 'auto' }}>
+    <style>{workbenchCss}</style>
+    <InteractionCard interaction={interaction} language="zh-CN" draft={history} onDraftChange={(_, text) => setHistory(text)}
+      onRespond={async () => setSubmitted(count => count + 1)} />
+    <ChildDecisions language="zh-CN" projection={projection} inComposer only={{ kind: 'interaction', interaction }}
+      draft={forwarded} onDraftChange={setForwarded} child={{ projection, submitting: false, readError: null, commandError: null,
+        refresh: async () => {}, submit: async command => { setSubmitted(count => count + 1); return { schemaVersion: COMMAND_REPLY_VERSION,
+          status: 'accepted', sessionId: projection.sessionId, commandId: command.commandId, revision: projection.revision + 1 }; } }} />
+    <output>{submitted}</output>
+  </main>;
+}
+createRoot(document.getElementById('root')!).render(<InteractionPreview>{new URLSearchParams(location.search).has('replySizing')
+  ? <ReplySizingPreview /> : <Preview />}</InteractionPreview>);
