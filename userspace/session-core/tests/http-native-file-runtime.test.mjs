@@ -6,6 +6,7 @@ import { isLocalAgentErrorValue, KERNEL_REPLY_VERSION, LOCAL_AGENT_PROTOCOL_VERS
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { corePromptInstructions } from '../dist/local-agent/coreInstructions.js';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { decodeProviderToolInput, encodeProviderMessage, providerMessageCodecsByCallId } from '../dist/local-agent/providerToolCodec.js';
 import { prepareApprovalReview } from '../dist/local-agent/approvalReview.js';
 import { preparePlanReview } from '../dist/local-agent/planReview.js';
@@ -100,24 +101,8 @@ const binding = { workspaceId: 'project:root', displayName: 'Project' };
 const bound = (name, possibleEffect, props, required) => ({ name, toolBindingRef: `binding:${name}`, origin: 'coreBuiltin', availability: 'callable', possibleEffects: [possibleEffect], description: `Bounds for ${name}.`, inputSchema: {type:'object', additionalProperties:false, properties:props, required} });
 const four = [bound('fs.read','workspaceRead',{path:shape,startLine:integer,maxLines:{...integer,maximum:5000},maxBytes:{...integer,maximum:1048576},startByte:integer,requestFileAccess:access},['path']), bound('bash','process',{command:shape,timeout:integer,terminal:access,requestHostPermission:shape,requestFileAccess:access,requestNetworkPermission:shape},['command']), bound('fs.edit','workspaceMutation',{path:shape,edits:{type:'array',maxItems:128},requestFileAccess:access},['path','edits']), bound('fs.write','workspaceMutation',{path:shape,content:shape,executable:{type:'boolean'},requestFileAccess:access},['path','content'])];
 const hash = text => createHash('sha256').update(text).digest('hex');
-// Compare the actual wire text, not an opaque digest: intentional edits to
-// shared instructions must be visible in review in all three preparation paths.
-const SHARED_RULES = `<tools>
-- read: Read file or directory contents
-- bash: Run project commands (reading multiple files)
-- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call
-- write: Create or overwrite files
-</tools>
-
-<rules>
-- Read paths observed in listings or input directly: project-root references from the project root; file-relative paths from the referring file.
-- For unknown paths/symbols: Use read to list a known directory or bash to search (ls or find); read hits next batch, same workspace.
-- NotFound/same-name hits: check root and source for a verified path, not a repository name prefix.
-- Use edit for targeted changes. Batch changes to one file in a single call.
-- Each edits[].oldText must exactly and uniquely match the original file. Include enough nearby text to distinguish repeated matches. Skip unchanged replacements. Keep edits non-overlapping; merge nearby changes without including large unchanged regions.
-- Use write only for new files or complete rewrites.
-- Reply concisely with clear file paths.
-</rules>`;
+// The CLI wire test and these HTTP preparation paths use the same independent literal.
+const SHARED_RULES = readFileSync(new URL('../../../fixtures/shared-coding-rules.txt', import.meta.url), 'utf8');
 for (const minimal of [false,true]) test(`prepared ${minimal?'minimal':'full'} shares the neutral four-tool prefix and preserves Kernel budgets`, async t => {
   const f=await httpPreparation(t,[],minimal);
   const extra=bound('process','process',{action:shape},['action']);
@@ -129,7 +114,7 @@ for (const minimal of [false,true]) test(`prepared ${minimal?'minimal':'full'} s
   const systems=request.messages.filter(m=>m.role==='system').map(m=>m.content);
   assert.equal(hash(systems[0]),'d2a7862631cc65f606a2cb669722c8fb9eceaa31ce7cd2c585e0726445752caa');
   const rules=systems.find(text=>text.startsWith('<tools>'));
-  assert.equal(rules, SHARED_RULES);
+  assert.equal(`${rules}\n`, SHARED_RULES);
   assert.match(rules,/read to list a known directory or bash to search/);
   assert.doesNotMatch(systems.join('\n'), /instead of (?:cat|sed)|prefer (?:the )?read tool|\bPI_\*|<response>/iu);
   const [read,shell,edit,write]=request.tools.map(tool=>tool.inputSchema.properties);
@@ -203,7 +188,7 @@ test('explicit response and environment selections reuse only their own original
     const systems = request.messages.filter(m => m.role === 'system').map(m => m.content);
     assert.equal(systems.filter(s => s === corePromptInstructions(true)[1].text).length, Number(productComponents.includes('achbit.reply-format')));
     assert.equal(systems.filter(s => s.startsWith('Command environment:')).length, Number(productComponents.includes('achbit.session-environment')));
-    assert.equal(systems.find(s => s.startsWith('<tools>')), SHARED_RULES);
+    assert.equal(`${systems.find(s => s.startsWith('<tools>'))}\n`, SHARED_RULES);
   }
 });
 

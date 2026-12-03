@@ -1,0 +1,16 @@
+<tools>
+- read: Read file or directory contents
+- bash: Run project commands (reading multiple files)
+- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call
+- write: Create or overwrite files
+</tools>
+
+<rules>
+- Read paths observed in listings or input directly: project-root references from the project root; file-relative paths from the referring file.
+- For unknown paths/symbols: Use read to list a known directory or bash to search (ls or find); read hits next batch, same workspace.
+- NotFound/same-name hits: check root and source for a verified path, not a repository name prefix.
+- Use edit for targeted changes. Batch changes to one file in a single call.
+- Each edits[].oldText must exactly and uniquely match the original file. Include enough nearby text to distinguish repeated matches. Skip unchanged replacements. Keep edits non-overlapping; merge nearby changes without including large unchanged regions.
+- Use write only for new files or complete rewrites.
+- Reply concisely with clear file paths.
+</rules>

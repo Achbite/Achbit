@@ -19,7 +19,7 @@ require = h.require
 CORE = ['read', 'bash', 'edit', 'write']
 KERNEL = ['fs.read', 'bash', 'fs.edit', 'fs.write']
 LONG = 'a' * 4095 + '中' + 'b' * 61500 + '🙂\n'
-RULE_HASH = 'a76fd1919fac7e0043d44a316be682b881bd74676f99a6bc59aed339918a89ce'
+SHARED_RULES = (h.ROOT / 'fixtures/shared-coding-rules.txt').read_bytes()
 INTRO_HASH = 'd2a7862631cc65f606a2cb669722c8fb9eceaa31ce7cd2c585e0726445752caa'
 
 
@@ -39,8 +39,8 @@ class Provider(h.MockProviderHandler):
             intro = text.splitlines()[0]
             rules = re.search(r'<tools>\n.*?</rules>', text, re.S)
             require(rules is not None and text.count('<tools>') == 1, 'missing/duplicate core rules')
-            require(hashlib.sha256(intro.encode()).hexdigest() == INTRO_HASH and
-                    hashlib.sha256(rules.group().encode()).hexdigest() == RULE_HASH, 'core source changed')
+            require(hashlib.sha256(intro.encode()).hexdigest() == INTRO_HASH, 'core introduction changed')
+            require((rules.group() + '\n').encode('utf-8') == SHARED_RULES, 'shared four-tool rules changed')
             require(names[:4] == CORE and not set(names) & {'fs_read', 'fs_edit', 'fs_write', 'powershell'}, names)
             require(text.count('Prefer a fenced Mermaid diagram') == (state.lane == 'selected'), 'product slice selection')
             require('Match your approach to the requested task and stage' not in text and '<response>' not in text,
