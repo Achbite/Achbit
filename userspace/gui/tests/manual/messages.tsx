@@ -247,7 +247,7 @@ function Preview() {
         openAttachment={async source => { Object.assign(window, { openedMessageAttachment: source }); }} openWorkspaceResource={async () => {}} setUiActionError={setError} canEditMessage={composer.canEditMessage} onEditMessage={composer.beginMessageEdit} />
     </div></div><ConversationComposer onOpenAttachment={async source => { Object.assign(window, { openedDraftAttachment: source }); }} conversationBodyRef={viewport.bodyRef} language={language} composer={composer} uiActionError={error}
       onDismissUiActionError={() => setError(null)} onEditBrowserReview={review => setResult(`浏览器批注：${JSON.stringify(review)}`)} /></main>
-    {layoutCheck && <AchbitTaskPanel projection={projection} language={language} />}
+    {layoutCheck && <AchbitTaskPanel active projection={projection} language={language} />}
     </div>
     <output className="fixture-result" aria-label="命令回执">{result}</output>
   </>;
