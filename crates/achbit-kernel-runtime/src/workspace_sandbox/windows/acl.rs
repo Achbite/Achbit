@@ -249,7 +249,7 @@ fn edit(
     })?;
     let _updated = Local(updated.cast());
     if !propagate {
-        return set_directory_metadata_dacl(handle, updated);
+        return set_directory_metadata_dacl(handle, updated, descriptor);
     }
     code("Apply sandbox ACL", unsafe {
         SetSecurityInfo(
@@ -269,7 +269,11 @@ fn edit(
 // handle API, preserving inherited entries and the current protection state.
 // MAXIMUM_ALLOWED handles also suppress propagation, but request DELETE access
 // and conflict with ordinary open working-directory handles.
-fn set_directory_metadata_dacl(handle: HANDLE, acl: *mut ACL) -> Result<(), String> {
+fn set_directory_metadata_dacl(
+    handle: HANDLE,
+    acl: *mut ACL,
+    original: PSECURITY_DESCRIPTOR,
+) -> Result<(), String> {
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn NtSetSecurityObject(
@@ -284,6 +288,14 @@ fn set_directory_metadata_dacl(handle: HANDLE, acl: *mut ACL) -> Result<(), Stri
         || unsafe { SetSecurityDescriptorDacl(pointer, 1, acl, 0) } == 0
     {
         return Err(error("Build ancestor metadata DACL"));
+    }
+    let mut control = 0;
+    let mut revision = 0;
+    let mask = SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ | SE_DACL_PROTECTED;
+    if unsafe { GetSecurityDescriptorControl(original, &mut control, &mut revision) } == 0
+        || unsafe { SetSecurityDescriptorControl(pointer, mask, control & mask) } == 0
+    {
+        return Err(error("Preserve directory DACL inheritance flags"));
     }
     let status = unsafe { NtSetSecurityObject(handle, DACL_SECURITY_INFORMATION, pointer) };
     if status < 0 {
@@ -462,6 +474,57 @@ pub(super) mod tests {
             }
         }
         false
+    }
+
+    #[test]
+    fn noninheriting_grant_keeps_directory_inheritance_state() {
+        fn flags(h: HANDLE) -> u16 {
+            let mut sd = null_mut();
+            code("read DACL", unsafe {
+                GetSecurityInfo(
+                    h,
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut sd,
+                )
+            })
+            .unwrap();
+            let _owned = Local(sd.cast());
+            let mut c = 0;
+            let mut rev = 0;
+            assert_ne!(
+                unsafe { GetSecurityDescriptorControl(sd, &mut c, &mut rev) },
+                0
+            );
+            c & (SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ | SE_DACL_PROTECTED)
+        }
+        let p = std::env::temp_dir().join(format!("achbit-meta-flags-{}", random_text()));
+        std::fs::create_dir(&p).unwrap();
+        let h = open_for_dacl(&p).unwrap();
+        let before = flags(h.0);
+        let caps = super::super::profile::Capabilities::derive(&[format!(
+            "Achbit.test.Flags.{}",
+            random_text()
+        )])
+        .unwrap();
+        edit(
+            h.0,
+            caps.sid(0),
+            GRANT_ACCESS,
+            FILE_ADD_FILE,
+            NO_INHERITANCE,
+            false,
+        )
+        .unwrap();
+        assert_eq!(flags(h.0), before);
+        edit(h.0, caps.sid(0), REVOKE_ACCESS, 0, NO_INHERITANCE, false).unwrap();
+        assert_eq!(flags(h.0), before);
+        drop(h);
+        std::fs::remove_dir(&p).unwrap();
     }
 
     #[test]
