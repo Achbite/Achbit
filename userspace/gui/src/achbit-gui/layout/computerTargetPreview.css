@@ -1,24 +1,47 @@
 .computer-target-preview { position:absolute; inset:0; z-index:6; overflow:clip; pointer-events:none; }
 .computer-target-preview[hidden], .computer-target-preview__card[hidden] { display:none; }
-.computer-target-preview__card { position:absolute; box-sizing:border-box; min-width:0; border:1px solid var(--ac-border-strong); border-radius:var(--ac-radius-inner,12px); overflow:auto; overscroll-behavior:contain; pointer-events:auto; color:var(--ac-foreground); background:var(--ac-surface-raised); box-shadow:var(--ac-shadow-small); }
+.computer-target-preview__card { position:absolute; box-sizing:border-box; min-width:0; border:1px solid var(--ac-border); border-radius:var(--ac-radius-inner,12px); overflow:auto; overscroll-behavior:contain; pointer-events:auto; color:var(--ac-foreground); background:var(--ac-surface-raised); box-shadow:var(--ac-shadow-small); }
 .computer-target-preview__card[data-raised=true] { box-shadow:var(--ac-shadow-panel); }
-.computer-target-preview__bar { display:flex; align-items:center; gap:2px; min-width:0; padding:3px 30px 3px 3px; }
-.computer-target-preview__grip.ac-button { flex:1; justify-content:flex-start; min-width:0; gap:7px; min-height:37px; padding:3px 5px; cursor:grab; user-select:none; -webkit-user-select:none; touch-action:none; text-align:start; }
+/* Live windows have no product titlebar, border, padding or letterbox. Their own pixels are the surface. */
+.computer-target-preview__card[data-picture] { border:0; border-radius:8px; background:transparent; box-shadow:0 2px 9px color-mix(in srgb,var(--ac-shadow-color) 13%,transparent); scrollbar-width:none; }
+.computer-target-preview__card[data-picture] .computer-target-preview__media { margin:0; border-radius:inherit; }
+.computer-target-preview__card[data-picture] .computer-target-preview__target { background:transparent; }
+.computer-target-preview__card[data-picture] .computer-target-preview__details { background:var(--ac-surface-raised); }
+/* One native open target for the picture and its leading glyph. Hide is an independent trailing button. */
+.computer-target-preview__open, .computer-target-preview__media > .computer-target-preview__close { position:absolute; top:5px; display:grid; place-items:center; width:28px; height:28px; min-height:0; max-width:calc(50% - 6px); max-height:calc(100% - 6px); border-radius:50%; padding:0; color:var(--ac-foreground-strong); background:color-mix(in srgb,var(--ac-surface-raised) 94%,transparent); box-shadow:var(--ac-shadow-small); opacity:0; pointer-events:none; }
+.computer-target-preview__open { inset-inline-start:6px; }
+.computer-target-preview__media > .computer-target-preview__close { inset-inline-end:6px; }
+.computer-target-preview__card[data-raised=true]:is(:hover,:focus-within):not(:has([data-dragging])) .computer-target-preview__open { opacity:1; }
+.computer-target-preview__card[data-raised=true]:is(:hover,:focus-within):not(:has([data-dragging])) .computer-target-preview__media > .computer-target-preview__close { opacity:1; pointer-events:auto; }
+.computer-target-preview__target[aria-disabled=true] { cursor:default; }
+.computer-target-preview__bar { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:2px; padding:4px; }
+.computer-target-preview__bar:has(> :nth-child(2):last-child) { grid-template-columns:minmax(0,1fr) auto; }
+.computer-target-preview__grip { display:flex; align-items:center; flex:1; justify-content:flex-start; min-width:0; gap:7px; min-height:32px; padding:2px 5px; cursor:grab; user-select:none; -webkit-user-select:none; touch-action:none; text-align:start; }
 .computer-target-preview__grip > svg { flex:none; color:var(--ac-muted); }
 .computer-target-preview__grip > span { display:grid; min-width:0; gap:2px; }
 .computer-target-preview__grip :is(strong,small) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:1.35; }
 .computer-target-preview__grip strong { color:var(--ac-foreground-strong); font-size:var(--ac-font-label); font-weight:var(--ac-weight-medium); }
 .computer-target-preview__grip small { color:var(--ac-muted); font-size:var(--ac-font-micro); }
-.computer-target-preview__target { display:grid; place-items:center; position:relative; width:100%; padding:0; color:inherit; border:0; background:var(--ac-surface-subtle); text-align:left; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; }
+.computer-target-preview__target.ac-button { display:block; box-sizing:border-box; position:relative; width:100%; min-height:0; border-radius:inherit; padding:0; color:inherit; border:0; background:var(--ac-surface-subtle); text-align:left; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; }
 .computer-target-preview__card [data-dragging] { cursor:grabbing; }
-.computer-target-preview__close { position:absolute; top:8px; right:4px; }
-.computer-target-preview__image { display:block; position:relative; max-width:100%; overflow:hidden; }
+.computer-target-preview__fold[aria-expanded='true'] > svg { transform:rotate(180deg); }
+.computer-target-preview__media { position:relative; margin:0 4px 4px; border-radius:var(--ac-radius-control); overflow:hidden; }
+.computer-target-preview__grip small[data-warning]::before { content:''; display:inline-block; vertical-align:.12em; width:.42em; height:.42em; margin-inline-end:.42em; border-radius:50%; background:var(--ac-warning); }
+.computer-target-preview__image { display:block; position:relative; width:100%; max-width:100%; overflow:hidden; }
 .computer-target-preview__image img { position:absolute; inset:0; display:block; width:100%; height:100%; object-fit:contain; pointer-events:none; }
-.computer-target-preview__pointer { position:absolute; width:8px; height:8px; border-radius:50%; border:1.5px solid white; background:#4398f0; box-shadow:0 0 0 2px #286bc888; transform:translate(-50%,-50%); pointer-events:none; }
-.computer-target-preview__pointer--pulse { box-shadow:0 0 0 5px #4398f055; }
+.computer-target-preview__pointer { position:absolute; box-sizing:border-box; width:8px; height:8px; border-radius:50%; border:1px solid white; background:#1866c4; transform:translate(-50%,-50%); pointer-events:none; }
 .computer-target-preview__placeholder { display:flex; align-items:center; gap:8px; min-height:55px; padding:10px 16px; color:var(--ac-muted); font-size:var(--ac-font-caption); }
 .computer-target-preview__placeholder svg { flex:none; }
-.computer-target-preview__error { margin:0; padding:7px 10px; font-size:var(--ac-font-caption); line-height:1.5; overflow-wrap:anywhere; color:var(--ac-muted); }
+.computer-target-preview__details { min-width:0; padding:0 5px 3px; color:var(--ac-muted); font-size:var(--ac-font-caption); }
+.computer-target-preview__details > summary { min-height:var(--ac-control-size-compact); padding:2px 5px; gap:5px; border-radius:var(--ac-radius-control); line-height:var(--ac-line-compact); }
+.computer-target-preview__details > summary > span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.computer-target-preview__details > summary > svg:first-child { color:var(--ac-warning); }
+.computer-target-preview__details > summary:is(:hover,:focus-visible) { background:var(--ac-surface-hover); color:var(--ac-foreground); }
+.computer-target-preview__diagnostics { overflow:auto; max-height:6.5em; margin:2px 0; padding:6px 8px; border-radius:var(--ac-radius-control); background:var(--ac-surface-subtle); color:var(--ac-foreground); }
+.computer-target-preview__diagnostics strong { font-size:var(--ac-font-caption); font-weight:var(--ac-weight-medium); }
+.computer-target-preview__diagnostics pre { margin:0; font:var(--ac-font-micro)/1.5 var(--ac-font-mono); white-space:pre-wrap; overflow-wrap:anywhere; -webkit-user-select:text; user-select:text; }
+.computer-target-preview__diagnostics > div + div { margin-top:6px; }
+.computer-target-preview__details[hidden], .computer-target-preview__media[hidden] { display:none; }
 .local-agent__viewport:has(> .computer-preview-returns) { display:grid; grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr); }
 .local-agent__viewport:has(> .computer-preview-returns) > .local-agent__body { grid-area:2 / 1; }
 .computer-preview-returns { grid-area:1 / 1; display:flex; align-items:center; gap:4px; min-width:0; overflow:auto; padding:3px 10px; background:var(--ac-surface); color:var(--ac-muted); font-size:var(--ac-font-caption); }

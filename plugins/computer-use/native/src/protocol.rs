@@ -11,6 +11,9 @@ pub fn foreground_requested(input: &Value) -> bool {
     input["mode"] == "foreground"
 }
 
+/// Local position feedback only; independent of observation and sharing lifetimes.
+pub const POINTER_FEEDBACK_MS: u64 = 900;
+
 /// Observations older than this must be refreshed before any action.
 pub const OBSERVATION_LIFETIME_SECONDS: u64 = 120;
 pub fn check_observation_age(age: std::time::Duration) -> Result<(), String> {

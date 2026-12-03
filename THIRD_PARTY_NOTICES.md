@@ -44,6 +44,10 @@ DeepSeek-related support should be described as best-effort support and optimiza
 
 If a public repository, article, or product is mentioned as a visual or workflow reference, that reference is descriptive only. Source code, assets, and branding must not be copied unless the relevant license allows it and attribution is preserved.
 
+## Windows workspace Git
+
+Windows packages include a modified offline Git for Windows executable (GPL v2) linked with zlib. See `third-party/windows-git/README.md` for the exact revisions and modification. The distributed package contains complete input source archives, patch, build script, and license texts in `licenses/windows-workspace-git/`. The executable is a separate program, not an official Git for Windows binary.
+
 ## Trademark Boundary
 
 All third-party names, trademarks, logos, and service marks belong to their respective owners. Their mention in Achbit documentation is for identification, attribution, compatibility, or reference context only.

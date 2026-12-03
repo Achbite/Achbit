@@ -34,9 +34,29 @@ const TRANSCRIPT_EVENTS_SQL: &str = "WITH selected AS (
           SELECT json_extract(m.payload_json,'$.messageId') FROM session_events m WHERE m.session_id=?1
           AND m.sequence BETWEEN ?2 AND ?3 AND m.event_type='message.committed' AND json_extract(m.payload_json,'$.role')='user'))
       OR (sequence<?2 AND event_type='run.settled' AND run_id IN (SELECT value FROM json_each(?5)))
-      OR (sequence<?2 AND event_type IN ('session.workspaces.updated','session.directory-index.attached','session.directory-index.detached','session.model-settings.updated','session.subagent-settings.updated','session.mode.updated'))))
+      OR (sequence<?2 AND event_type IN ('session.workspaces.updated','session.directory-index.attached','session.directory-index.detached','session.model-settings.updated','session.subagent-settings.updated','session.mode.updated')))),
+ legacy_turns AS (
+    SELECT json_extract(payload_json,'$.providerRequestId') AS request_id FROM session_events
+    WHERE session_id=?1 AND sequence BETWEEN ?2 AND ?3 AND event_type='provider.turn.settled'
+      AND json_extract(payload_json,'$.purpose')='agent' AND json_extract(payload_json,'$.outcome')='completed'
+      AND json_type(payload_json,'$.processResults') IS NULL),
+ job_sources AS (
+    SELECT run_id,sequence,CASE event_type WHEN 'process.updated' THEN 'process-update:'||event_id
+           ELSE 'tool-result:'||call_id END AS id FROM session_events
+    WHERE session_id=?1 AND sequence BETWEEN ?2 AND ?3 AND
+        ((event_type='process.updated' AND json_extract(payload_json,'$.job.status')!='active')
+         OR (event_type='tool.completed' AND json_extract(payload_json,'$.record.output.job.status')!='active')))
  SELECT e.sequence,e.event_id,e.event_type,e.occurred_at,e.run_id,e.call_id,
- CASE WHEN e.event_type='context.composed' THEN json_object('providerRequestId',json_extract(e.payload_json,'$.providerRequestId'),'purpose',json_extract(e.payload_json,'$.purpose'),'sequence',e.sequence,'runId',e.run_id)
+ CASE WHEN e.event_type='context.composed' THEN json_patch(
+    json_object('providerRequestId',json_extract(e.payload_json,'$.providerRequestId'),'purpose',json_extract(e.payload_json,'$.purpose'),'sequence',e.sequence,'runId',e.run_id),
+    CASE WHEN json_extract(e.payload_json,'$.providerRequestId') IN (SELECT request_id FROM legacy_turns)
+      AND EXISTS (SELECT 1 FROM job_sources WHERE run_id=e.run_id AND sequence<e.sequence)
+    THEN json_object('processResultContributionIds',(SELECT json_group_array(json_extract(m.value,'$.contributionId'))
+       FROM json_each(e.payload_json,'$.messages') m
+       WHERE json_extract(m.value,'$.contributionId') IN (
+           SELECT id FROM job_sources WHERE run_id=e.run_id AND sequence<e.sequence
+           UNION ALL SELECT 'process-resume:'||id FROM job_sources WHERE run_id=e.run_id AND sequence<e.sequence AND id LIKE 'tool-result:%')))
+    ELSE '{}' END)
  ELSE e.payload_json END
  FROM session_events e WHERE e.session_id=?1 AND e.sequence IN (SELECT sequence FROM selected) ORDER BY e.sequence";
 
@@ -304,6 +324,55 @@ impl SessionCatalogReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_completed_turn_exposes_only_selected_terminal_process_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("delivery.sqlite");
+        let id = "session:delivery";
+        LocalAgentJournal::open(&path)
+            .unwrap()
+            .create_session(id, "Delivery", &json!([]), None, None)
+            .unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let messages = json!([
+            {"contributionId":"tool-result:query"}, {"contributionId":"process-update:event:terminal"},
+            {"contributionId":"process-resume:tool-result:query"}, {"contributionId":"process-resume:tool-result:unknown"},
+            {"contributionId":"tool-result:ordinary"}, {"contributionId":"process-update:event:active"},
+            {"contributionId":"message:private", "content":"do not materialize"}
+        ]);
+        for (index, (kind, event, call, payload)) in [
+            ("process.updated", "event:active", None, json!({"job":{"status":"active"}})),
+            ("process.updated", "event:terminal", None, json!({"job":{"status":"completed"}})),
+            ("tool.completed", "event:query", Some("query"), json!({"record":{"output":{"job":{"status":"completed"}}}})),
+            ("context.composed", "event:request", None, json!({"purpose":"agent","providerRequestId":"old","messages":messages})),
+            ("provider.turn.settled", "event:response", None, json!({"purpose":"agent","providerRequestId":"old","outcome":"completed"})),
+            ("context.composed", "event:new", None, json!({"purpose":"agent","providerRequestId":"new","messages":messages})),
+            ("provider.turn.settled", "event:new-response", None, json!({"purpose":"agent","providerRequestId":"new","outcome":"completed","processResults":[]})),
+        ].into_iter().enumerate() {
+            conn.execute("INSERT INTO session_events(session_id,sequence,event_id,event_type,occurred_at,run_id,call_id,payload_json) VALUES(?1,?2,?3,?4,'now','run',?5,?6)",
+                params![id, index as i64 + 2, event, kind, call, payload.to_string()]).unwrap();
+        }
+        let facts = SessionCatalogReader::open(&path)
+            .unwrap()
+            .transcript_facts(id, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            facts.compositions[0]["processResultContributionIds"],
+            json!([
+                "tool-result:query",
+                "process-update:event:terminal",
+                "process-resume:tool-result:query"
+            ])
+        );
+        assert!(facts.compositions[1]
+            .get("processResultContributionIds")
+            .is_none());
+        assert!(!serde_json::to_string(&facts.compositions)
+            .unwrap()
+            .contains("do not materialize"));
+    }
 
     #[test]
     fn tail_reads_only_outstanding_prior_inputs_and_their_settlements() {

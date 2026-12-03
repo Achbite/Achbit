@@ -28,6 +28,33 @@ test('stable core stays separate from dynamic control syntax', () => {
     'tool syntax, dynamic identities and mode-specific formats do not belong in the stable core');
 });
 
+test('auto follows the conversation through tool output, option IDs and handoffs; an explicit language still wins', () => {
+  const env = { ...runtimeSnapshot('run:language').environment, locale: 'en-US', responseLanguage: 'en-US' };
+  for (const coding of [undefined, {}]) {
+    const auto = environmentInstruction({ ...env, configuration: { responseLanguage: 'auto' } }, [], coding).text;
+    assert.match(auto, /language of the user's conversation for progress updates, questions and final replies unless the user requests another language/);
+    assert.match(auto, /no indication, use en-US/);
+    assert.match(auto, /option IDs, code and tool output are not requests to switch languages/);
+    const explicit = environmentInstruction({ ...env, responseLanguage: 'zh-CN', configuration: { responseLanguage: 'zh-CN' } }, [], coding).text;
+    assert.match(explicit, /Use zh-CN for user-facing text unless the user requests another language/);
+    assert.doesNotMatch(explicit, /use en-US/i);
+  }
+});
+
+test('the default Debug request and minimal recipe send the configured language without enabling the optional environment component', () => {
+  for (const minimal of [false, true]) for (const fullEnvironment of [false, true]) {
+    const runtime = runtimeSnapshot('run:default-language', { tools: [] });
+    runtime.coreToolInterface = 'shared'; runtime.codingTools = minimal;
+    runtime.environment = { ...runtime.environment, locale: 'en-US', responseLanguage: 'zh-CN', configuration: { responseLanguage: 'zh-CN' } };
+    runtime.instructions = [...corePromptInstructions(false), ...(fullEnvironment ? [environmentInstruction(runtime.environment)] : [])];
+    const { receipt, request } = buildConversationProviderRequest({ runtime, sessionId: 'session:lang', runId: 'run:default-language', events: [],
+      purpose: 'agent', responseConstraint: 'normal', providerRequestId: 'request:lang', workspaceBindings: [] });
+    assert.equal(request.messages.filter(m => m.role === 'system' && m.content.includes('Use zh-CN for user-facing text')).length, 1);
+    assert.ok(receipt.messages.some(m => m.contributionId === 'instruction:' + (fullEnvironment ? 'achbit.session-environment' : 'achbit.response-language')));
+    if (!fullEnvironment) assert.ok(!request.messages.some(m => m.content.includes('Command environment:')));
+  }
+});
+
 test('English review guidance distinguishes file links, preparation and output delivery', () => {
   const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
   const core = stableCoreInstructions.map(item => item.text).join('\n');
@@ -42,6 +69,27 @@ test('English review guidance distinguishes file links, preparation and output d
   const text = [core, ...registry.productInstructions().map(item => item.text),
     ...sessionControlToolDefinitions(capabilities).map(tool => tool.description)].join('\n');
   assert.doesNotMatch(text, /\bplease\b|\bkindly\b|\bMUST\b|\bIMPORTANT\b|[\u3400-\u9fff]/iu);
+});
+
+test('the selected work-method component adds interface guidance before any desktop tool is activated', () => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const firstRequest = recipe => {
+    const runtime = runtimeSnapshot('run:interface-choice', { tools: [] });
+    runtime.coreToolInterface = 'shared';
+    runtime.toolSelection = { controls: [], plugins: recipe.tools?.plugins !== false };
+    runtime.instructions = [...corePromptInstructions(false), ...registry.productInstructions(recipe)];
+    return buildConversationProviderRequest({ runtime, sessionId: 'session:choice', runId: 'run:interface-choice',
+      purpose: 'agent', responseConstraint: 'normal', providerRequestId: 'request:first', events: [], workspaceBindings: [] }).request;
+  };
+  const choice = request => request.messages.filter(message => message.role === 'system' && message.content.includes('application scripting interface'));
+  const full = firstRequest({ productComponents: ['achbit.work-method'] });
+  assert.equal(full.tools.some(tool => tool.name === 'computer_control'), false);
+  assert.equal(choice(full).length, 1);
+  assert.match(choice(full)[0].content, /available, authorized CLI, MCP tool[\s\S]*read back the state of the target object/u);
+  assert.match(choice(full)[0].content, /only in the UI[\s\S]*test the interface itself[\s\S]*screenshot to verify appearance/u);
+  assert.equal(choice(firstRequest({ productComponents: [] })).length, 0);
+  assert.equal(choice(firstRequest({ productComponents: ['achbit.delivery'] })).length, 0);
+  assert.equal(choice(firstRequest({ tools: { plugins: false } })).length, 0);
 });
 
 test('minimal AC is an ordered subset of full ABC from the same prompt producers', () => {

@@ -53,9 +53,9 @@ Achbit 是一个本地优先的编程 Agent，提供桌面 GUI、TUI 和 CLI。�
 
 左侧管理项目与会话。工具结果保留在对话中，文件和浏览器预览可以在旁边打开。
 
-程序包包含运行时。WebView2、Linux 桌面依赖和各版本提供的平台包见[安装与平台要求](docs/distribution.md)。
+程序包包含运行时。WebView2、Linux 桌面依赖和各版本提供的平台包见[安装与平台要求](docs/distribution.md#简体中文)。
 
-从 0.6.61 起，应用数据目录、环境变量和集成标识统一使用 Achbit 名称。默认首次启动使用新数据目录，旧数据和凭据保留原处，不自动导入。自定义启动器或集成请参阅[数据目录说明](docs/distribution.md#product-identity-and-data-directories)。
+从 0.6.61 起，应用数据目录、环境变量和集成标识统一使用 Achbit 名称。默认首次启动使用新数据目录，旧数据和凭据保留原处，不自动导入。自定义启动器或集成请参阅[数据目录说明](docs/distribution.md#产品标识与数据目录)。
 
 ## Computer Use
 
@@ -71,7 +71,7 @@ Achbit 是一个本地优先的编程 Agent，提供桌面 GUI、TUI 和 CLI。�
 
 ## 终端
 
-通过 macOS PKG 或 Windows Setup 安装后，可以运行：
+通过 macOS PKG 安装后，如果终端找不到 `achbit`，可运行 `~/.local/bin/achbit path install --shell zsh`，再新开终端。Windows Setup 已注册用户 PATH。用 `achbit path status` 区分注册配置与当前终端的生效状态；`achbit path remove` 撤销该注册。
 
 ```sh
 achbit-cli connections
@@ -79,7 +79,17 @@ achbit-cli --model <profile-id> chat -C /path/to/project
 achbit-tui -C /path/to/project
 ```
 
-从 `connections` 复制保存的模型配置 ID。TUI 中使用 `/model` 选择模型，使用 `/sessions` 继续已有会话。GUI、TUI 和 CLI 共享连接与 Session 状态。解压版启动器见[分发说明](docs/distribution.md)。
+在项目目录中，按需要任选一种极简入口：
+
+```sh
+achbit --minimal -C .                       # 普通终端对话
+achbit-tui --minimal -C .                   # 全屏对话
+achbit --minimal ask "解释这个项目" -C .    # 一次性提问
+```
+
+`--minimal` 在新会话的首个任务前应用 `/simloop`，不改全局设置或权限。已有会话可用 `/simloop` 切入，或用 `/fullloop` 恢复该会话创建时的配置。
+
+从 `connections` 复制保存的模型配置 ID。TUI 中使用 `/model` 选择模型，使用 `/sessions` 继续已有会话。GUI、TUI 和 CLI 共享连接与 Session 状态。解压版启动器见[分发说明](docs/distribution.md#简体中文)。
 
 ## 插件
 
@@ -135,8 +145,9 @@ bash ./test.sh required  # 标准检查
 - [会话、设置与扩展](docs/product/operations.md)
 - [插件开发与协议](docs/plugins/README.md)
 - [工作区环境与权限](docs/product/execution-environments.md)
-- [安装、更新与本地数据](docs/distribution.md)
+- [安装、更新与本地数据](docs/distribution.md#简体中文)
 - [示例项目](examples/README.md)
+- [贡献指南、issue 与 PR 模板和提交规范（英文）](CONTRIBUTING.md)
 
 项目文件和会话记录保存在本地。提示词、选定的上下文和图片会发送给你配置的模型服务。已连接的工具也可能与各自服务通信。
 

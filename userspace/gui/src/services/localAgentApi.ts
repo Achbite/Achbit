@@ -2,7 +2,7 @@ import focusAttachment from '../../../../contracts/agent-runtime/focus-attachmen
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { pastedImageBytes, type PastedImageInput } from './pastedImage';
 import { isLlmReasoningEffort } from '@achbit/protocol';
-import { isProcessActivity } from '@achbit/protocol';
+import { isHostShellReceipt, isProcessActivity, isSandboxDiagnostic } from '@achbit/protocol';
 import { isShellAuthorizationScope } from '@achbit/protocol';
 import { validatePermissionPatches } from '@achbit/protocol';
 import { isErrorDiagnostics, isLocalAgentErrorValue } from '@achbit/protocol';
@@ -419,6 +419,11 @@ export class ConversationRequestError extends Error {
     super(message === code ? code : `${code}:${message}`);
     this.name = 'ConversationRequestError';
   }
+}
+
+export function isBinaryResourceReadError(error: unknown): boolean {
+  return error instanceof ConversationRequestError && error.code === 'conversation_resource_read_failed'
+    && /^conversation_resource_read_failed:unsupported_file_content: (binary_content|binary_extension)$/u.test(error.message);
 }
 
 export function isBinaryFileChange(error: unknown): boolean {
@@ -1652,7 +1657,9 @@ function isShellActivity(value: unknown, activityStatus: string): boolean {
     && value.result.environment.executionScope === value.executionScope
     && value.result.environment.terminal === value.terminal
   );
-  return isExactRecord(value, ['command', 'cwd', 'executionScope', 'terminal'], ['result'])
+  return isExactRecord(value, ['command', 'cwd', 'executionScope', 'terminal'], ['result', 'sandbox', 'host'])
+    && (value.host === undefined || value.executionScope === 'host' && isHostShellReceipt(value.host))
+    && (value.sandbox === undefined || value.executionScope === 'workspace' && isSandboxDiagnostic(value.sandbox))
     && isNonEmptyText(value.command)
     && isNonEmptyText(value.cwd)
     && (value.executionScope === 'workspace' || value.executionScope === 'host')

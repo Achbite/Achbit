@@ -33,7 +33,7 @@ export interface AgentManagementSnapshot extends AgentLifecycleState {
   run: Pick<NonNullable<SessionProjection['run']>, 'runId' | 'status'> | null;
 }
 export interface AgentSessionAccess {
-  withActor<T>(sessionId: string, operation: (actor: SessionActor) => Promise<T>): Promise<T>;
+  withActor<T>(sessionId: string, operation: (actor: SessionActor) => Promise<T>, purpose?: 'stop'): Promise<T>;
   read(sessionId: string): Promise<AgentManagementSnapshot>;
   readCapacityStart(reservation: CapacityReservation): Promise<string | null>;
 }
@@ -492,17 +492,20 @@ export class AgentManager {
     return owner?.sessionId === id ? op(owner) : this.sessions.withActor(id, op);
   }
 
-  private track(parentSessionId: string, task: AgentTaskSummary, owner?: SessionActor): TaskLease {
+  private track(parentSessionId: string, task: AgentTaskSummary, owner?: SessionActor,
+    stopping?: { child: SessionActor; stopped: Promise<void> }): TaskLease {
     const existing = this.#leases.get(task.taskId);
     if (existing) return existing;
     const lease: TaskLease = { parentSessionId, parentRunId: task.parentRunId, agentSessionId: task.agentSessionId, completion: Promise.resolve() };
-    lease.completion = this.sessions.withActor(task.agentSessionId, async child => {
+    const collect = async (child: SessionActor) => {
       const result = await child.waitForRunResult(task.childRunId!);
       await this.withParent(parentSessionId, owner, parent => parent.recordAgentEvents([
         { type: 'agent.task.completed', sessionId: parentSessionId,
           runId: task.parentRunId, payload: { taskId: task.taskId, result } },
       ]));
-    });
+    };
+    lease.completion = stopping ? stopping.stopped.then(() => collect(stopping.child))
+      : this.sessions.withActor(task.agentSessionId, collect);
     this.#leases.set(task.taskId, lease);
     // Preserve rejected promises until their parent drains them; they are never treated as task success.
     void lease.completion.then(() => {
@@ -559,21 +562,21 @@ export class AgentManager {
       task = { ...task, childRunId };
     }
     const childRunId = task.childRunId!;
-    const lease = this.track(sessionId, task, owner);
-    if (!lease.cancellation) {
-      lease.cancellation = this.sessions.withActor(task.agentSessionId, async child => {
-        const snapshot = await child.agentSnapshot();
-        const run = snapshot.run;
+    const member = task;
+    await this.sessions.withActor(member.agentSessionId, async child => {
+      const existing = this.#leases.get(member.taskId);
+      if (existing?.cancellation) return existing.cancellation;
+      const stopped = (async () => {
+        const { run } = await child.agentSnapshot();
         if (!run || run.runId !== childRunId) throw new Error('agent_child_run_mismatch');
         if (!terminal(run.status)) accepted(await child.submit({ schemaVersion: CONVERSATION_COMMAND_VERSION,
           type: 'run.cancel', sessionId: child.sessionId, runId: childRunId, commandId: id('agent-cancel') }));
-        await lease.completion;
-      });
-      void lease.cancellation.then(() => {
-        if (this.#leases.get(task.taskId) === lease) this.#leases.delete(task.taskId);
-      }, () => undefined);
-    }
-    await lease.cancellation;
+      })();
+      const lease = this.track(sessionId, member, owner, { child, stopped });
+      lease.cancellation = Promise.all([stopped, lease.completion]).then(() => {});
+      try { await lease.cancellation; }
+      finally { if (this.#leases.get(member.taskId) === lease) this.#leases.delete(member.taskId); }
+    }, 'stop');
   }
 
   async cancelRun(sessionId: string, runId: string, owner?: SessionActor): Promise<void> {

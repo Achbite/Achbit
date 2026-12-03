@@ -1,0 +1,51 @@
+/* Original workbench rail: subdued headings, relaxed rows and one boundary per group. */
+.achbit-gui-task-list-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ac-pane-line, var(--ac-border));
+  border-radius: var(--ac-radius-inner);
+  background: var(--ac-surface);
+}
+.achbit-gui-task-list-card__title {
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-medium);
+}
+.achbit-gui-task-list-card__title h2 { margin: 0; font: inherit; }
+.achbit-gui-task-list-card__empty, .achbit-gui-task-list-card__note {
+  margin: 0; color: var(--ac-faint); font-size: var(--ac-font-caption); line-height: var(--ac-line-body);
+}
+.achbit-gui-task-list-card__empty { display: grid; align-items: center; min-height: 36px; }
+.achbit-gui-task-list-card__note { margin-top: 10px; color: var(--ac-muted); }
+.achbit-gui-task-list { display: grid; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.achbit-gui-task-item { display: grid; grid-template-columns: 8px minmax(0, 1fr); align-items: start; gap: 9px; padding: 9px 0; }
+.achbit-gui-task-item__dot { width: 7px; height: 7px; margin-top: .46em; border-radius: 50%; background: var(--ac-faint); }
+.achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot { background: var(--ac-accent); }
+.achbit-gui-task-item[data-status='blocked'] .achbit-gui-task-item__dot { background: var(--ac-warning); }
+.achbit-gui-task-item[data-status='completed'] .achbit-gui-task-item__dot { background: var(--ac-success); }
+/* Both flex items are measured in this row. Reserve the complete localized status before wrapping the title.
+   If that leaves less than a short phrase, put the status on its own line under the title, not under the dot. */
+.achbit-gui-task-item__body { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 9px; min-width: 0; }
+.achbit-gui-task-item__title {
+  flex: 1 1 8.5em; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+  color: var(--ac-foreground); font-size: var(--ac-font-label); font-weight: var(--ac-weight-regular); line-height: var(--ac-line-body);
+}
+.achbit-gui-task-item__title :where(code, .conversation-markdown-inline) { white-space: normal; overflow-wrap: anywhere; }
+.achbit-gui-task-item__status {
+  flex: 0 0 auto; max-inline-size: 100%; word-break: keep-all; overflow-wrap: normal;
+  color: var(--ac-muted); font-size: var(--ac-font-micro); font-weight: var(--ac-weight-regular); line-height: var(--ac-line-compact);
+}
+.achbit-gui-output-list { min-width: 0; min-height: 0; max-height: min(320px, 40vh); overflow: auto; }
+.achbit-gui-output-page .achbit-gui-output-list { max-height: min(540px, 58vh); }
+.achbit-gui-output-page > .achbit-gui-task-list-card__title { align-items: center; justify-content: start; }
+.achbit-gui-output-more { justify-self: start; margin: 6px 0 0 -4px; color: var(--ac-muted); font-size: var(--ac-font-caption); }
+.achbit-gui-output-back { margin-inline-start: -4px; }
+@media (forced-colors: active) { .achbit-gui-task-item__dot { border: 1px solid CanvasText; } }

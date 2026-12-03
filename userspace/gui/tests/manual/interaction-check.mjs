@@ -8,11 +8,17 @@ import { resolve, join, extname, relative, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { checkNavigationRail } from './navigation-rail-check.mjs';
+import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
+import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
+import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
 import { checkSendEcho } from './send-echo-check.mjs';
 import { checkComposerPluginMentions } from './composer-plugin-mentions-check.mjs';
+import { checkQuestionReplySizing } from './question-reply-sizing-check.mjs';
+import { checkApprovalMessages } from './approval-message-check.mjs';
 import { checkPreviewDesign } from './preview-design-check.mjs';
 import { checkPreviewLayout } from './preview-layout-check.mjs';
 import { checkLiveWindows } from './live-windows-check.mjs';
@@ -23,6 +29,7 @@ import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
 import { checkCompletionSeal } from './completion-seal-check.mjs';
+import { checkUnappliedReminders } from './unapplied-reminders-check.mjs';
 import { checkFlatCompletion } from './completion-flat-check.mjs';
 const preview = resolve(process.env.UI_FIXTURE_ROOT ?? fileURLToPath(new URL('../../../../.task-artifacts/manual-preview', import.meta.url)));
 const product = process.env.UI_PRODUCT_ROOT ? resolve(process.env.UI_PRODUCT_ROOT) : preview;
@@ -124,16 +131,61 @@ try {
     return result.result.value;
   };
   const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record };
+  async function checkReasoningSliderReopen() {
+    // TCR: .task-artifacts/T-058-Reasoning_Slider_Motion-20261201/TCR.md
+    const trigger = '.achbit-session-model__selector';
+    for (const effort of ['high', 'max']) {
+      await navigate('model-panel', { control: 'slider' });
+      await click(trigger);
+      if (effort === 'max') {
+        await evaluate("document.querySelector('.achbit-reasoning-slider input').focus()");
+        await key('End');
+      }
+      await until(`window.__modelPanel.snapshot().effort === '${effort}'`);
+      const layer = effort === 'max' ? '[data-energized]' : '[data-flowing]';
+      const rates = `document.querySelector('.achbit-reasoning-slider${layer}')?.getAnimations({subtree:true}).map(animation => animation.playbackRate)`;
+      await click('.achbit-session-model__subagents');
+      await until(`${rates}?.some(rate => rate > 0 && rate < 1)`);
+      await click(trigger);
+      await click(trigger);
+      const reopenedRates = await evaluate(rates);
+      const writes = await evaluate("window.__modelPanel.snapshot().writes.filter(write => write.type === 'session.subagent-settings.set').length");
+      await record('reasoning-slider-reopen-' + effort, { reopenedRates, writes },
+        reopenedRates?.length > 0 && reopenedRates.every(rate => rate === 1) && writes === 1);
+    }
+  }
   async function completionChecks() {
     await checkFlatCompletion({ ...controls, navigateEntry });
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
   }
-  if (process.argv.includes('--artifact-opening-checks')) {
+  if (process.argv.includes('--approval-message')) {
+    await checkApprovalMessages({...controls,type});
+  } else if (process.argv.includes('--question-reply-sizing')) {
+    await checkQuestionReplySizing(controls);
+  } else if (process.argv.includes('--reasoning-slider')) {
+    await checkReasoningSliderReopen();
+  } else if (process.argv.includes('--settings-hover')) {
+    await checkSettingsFill(controls);
+  } else if (process.argv.includes('--composer-accessories')) {
+    await checkComposerAccessories({ ...controls, type }, process.argv.includes('--baseline'));
+  } else if (process.argv.includes('--reader-details')) {
+    await checkReaderLocationAndSize(controls);
+  } else if (process.argv.includes('--workbench-edges')) {
+    await checkWorkbenchEdges({ ...controls, type });
+  } else if (process.argv.includes('--navigation-checks')) {
+    await checkNavigationRail({ ...controls, type });
+    await checkReaderSplit(controls);
+    await checkSendEcho({ ...controls, type });
+  } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
   } else if (process.argv.includes('--live-window-checks')) {
-    await checkLiveWindows(controls);
+    await checkLiveWindows(controls, process.argv.includes('--baseline'));
+  } else if (process.argv.includes('--composer-overlays')) {
+    await checkComposerOverlays(controls);
+  } else if (process.argv.includes('--unapplied-reminders')) {
+    await checkUnappliedReminders(controls);
   } else if (process.argv.includes('--design-checks')) {
     await checkPreviewDesign(controls);
   } else if (process.argv.includes('--preview-checks')) {
@@ -143,6 +195,8 @@ try {
   } else {
     await checkViewportFollow(controls);
     await checkFileAttachmentCards(controls);
+    await checkQuestionReplySizing(controls);
+    await checkApprovalMessages({...controls,type});
     if (process.argv.includes('--composer-checks')) {
       await checkComposerOverlays(controls);
       await checkAttachmentThumbnails(controls);
@@ -150,9 +204,14 @@ try {
     await checkSendEcho({ ...controls, type });
   }
   async function fullSuite() {
+  await checkNavigationRail({ ...controls, type });
+  await checkWorkbenchEdges({ ...controls, type });
+  await checkComposerAccessories({ ...controls, type });
+  await checkReaderLocationAndSize(controls);
   await checkArtifactOpening(controls);
   await checkLiveWindows(controls);
   await completionChecks();
+  await checkUnappliedReminders(controls);
   await checkSettingsPages(controls);
   await checkComposerPluginMentions({ navigate, evaluate, cmd, frame, click, key, type, record });
   await checkReaderFileMenu({ navigate, evaluate, until, click, key, record });
@@ -178,6 +237,7 @@ try {
   })()`);
   assert.ok(emptyGroups.focusReachedChats && emptyGroups.projectSpace > 0 && emptyGroups.chatSpace > 0,
     'empty groups retain space and keyboard access: ' + JSON.stringify(emptyGroups));
+  await checkReasoningSliderReopen();
   await navigate('composer');
   await evaluate(`(()=>{const select=document.querySelector('select[aria-label="检查模式"]');select.value='message';select.dispatchEvent(new Event('change',{bubbles:true}))})()`); await frame();
   await evaluate(`(()=>{const input=document.querySelector('[data-ui-action="composer.controls.input"]');input.focus();const data=new DataTransfer();data.setData('text/plain',Array.from({length:80},(_,n)=>'line '+n+' alpha beta gamma delta').join('\\n'));input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))})()`); await frame();

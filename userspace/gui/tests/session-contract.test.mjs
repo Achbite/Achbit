@@ -4759,6 +4759,54 @@ test('the side overview counts latest members without history reads or a panel f
   assert.deepEqual(projection, before);
 });
 
+test('a message-only disclosure follows the assignment active at delivery within its parent run', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { AgentNavigationScope, AgentActivityDisclosure } = await loadGuiModule(t, '/src/components/local-agent/agentNavigation.tsx');
+  const member = 'session:reused';
+  const event = (sequence, phase, taskId, runId = 'parent-run') => ({ activityId: `a:${sequence}`, kind: 'agent',
+    label: 'Worker', status: 'completed', sequence, runId, agent: { phase, ...(taskId ? { taskId } : {}), agentSessionId: member } });
+  const activities = [event(1, 'started', 'old'), event(2, 'updated'), event(3, 'completed', 'old'),
+    event(4, 'updated'), event(5, 'started', 'current'), event(6, 'updated'), event(7, 'updated', undefined, 'other-parent')];
+  const tasks = [{ taskId: 'old', status: 'failed', agentSessionId: member, parentRunId: 'parent-run' },
+    { taskId: 'current', status: 'running', agentSessionId: member, parentRunId: 'parent-run', childRunId: 'current-run' }];
+  const render = (index, pendingDecisions = []) => renderToStaticMarkup(createElement(AgentNavigationScope, { tasks, activities, pendingDecisions },
+    createElement(AgentActivityDisclosure, { activities: [activities[index]], expanded: false, language: 'en-US', onChange() {} })));
+  assert.match(render(1), />Activity history</);
+  assert.match(render(3), />Activity history</);
+  assert.match(render(5), />Running</);
+  assert.match(render(5, [{ agentSessionId: member, runId: 'current-run', interactionIds: ['pending'] }]), />Needs your input</);
+  assert.match(render(6), />Activity history</);
+});
+
+test('a settled failure frees only a reusable member and reassignment preserves both task outcomes', async t => {
+  const { agentOverviewMembers } = await loadGuiModule(t, '/src/components/local-agent/AgentOverview.tsx');
+  const capabilities = { continuation: true, messaging: 'parent', delegation: false };
+  const child = { agentSessionId: 'child', displayName: 'Worker', closed: false, capabilities };
+  const failed = { ...child, taskId: 'one', childRunId: 'run:one', status: 'failed',
+    result: { outcome: 'failed', error: { code: 'work_failed', message: 'first attempt failed' } } };
+  const p = { sessionId: 'parent', agentChildren: [child], agentTasks: [failed] };
+  const status = () => agentOverviewMembers(p)[0].status;
+  assert.equal(status(), 'idle');
+  child.capabilities = { ...capabilities, continuation: false };
+  assert.equal(status(), 'ended');
+  child.closed = true;
+  assert.equal(status(), 'closed');
+  child.closed = false;
+  child.capabilities = capabilities;
+  const reassigned = { ...child, taskId: 'two', childRunId: 'run:two', status: 'running' };
+  p.agentTasks.push(reassigned);
+  assert.equal(status(), 'running');
+  p.pendingAgentDecisions = [{ agentSessionId: child.agentSessionId, runId: 'run:two', interactionIds: ['question'] }];
+  assert.equal(status(), 'needsInput');
+  p.pendingAgentDecisions = [];
+  reassigned.status = 'indeterminate';
+  assert.equal(status(), 'indeterminate');
+  reassigned.status = 'completed';
+  assert.equal(status(), 'completed');
+  assert.equal(failed.result.error.message, 'first attempt failed');
+});
+
 test('child decision positioning follows the current decision identity, not every projection update', async t => {
   const { emptySessionState, projectSession } = await import('../../session-core/dist/index.js');
   const { agentDecisionKey } = await loadGuiModule(t, '/src/components/local-agent/AgentTasksPanel.tsx');
@@ -4967,6 +5015,30 @@ test('settled managed processes render stored output without live output', async
   assert.doesNotMatch(html, /No output yet/);
 });
 
+
+test('an archived foreground Host cleanup failure expands with its recorded streams and duration', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const [{ ToolActivityGroup }, { ConversationVirtualRow }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ToolActivityDetails.tsx', '/src/components/local-agent/ConversationVirtualRow.tsx']);
+  const host = { executionScope: 'host', commandOutcome: 'exited', exitCode: 7, tempCleanup: 'failed',
+    stdout: 'archived standard output', stderr: 'archived standard error', durationMs: 37, truncated: true };
+  const activity = { activityId: 'historical', kind: 'tool', status: 'failed', label: 'bash',
+    tool: { operation: 'bash', resources: [], shell: { command: 'fixture', executionScope: 'host', cwd: '.', terminal: false, host } } };
+  const layout = { state: new Map([['tool-group:expanded', true]]) };
+  const render = () => renderToStaticMarkup(createElement(ConversationVirtualRow, {
+    rowKey: 'host-history', eager: true, virtualizer: { layout: () => layout },
+    children: () => createElement(ToolActivityGroup, { activities: [activity], language: 'zh-CN', onExpand() {}, onOpenWorkspaceResource() {} }),
+  }));
+  assert.doesNotMatch(render(), /archived standard/);
+  layout.state.set('tool:historical:expanded', true);
+  const html = render();
+  for (const text of [host.stdout, host.stderr, '37 ms', '临时目录清理失败']) assert.ok(html.includes(text), text);
+  delete host.durationMs;
+  delete host.stdout;
+  delete host.stderr;
+  assert.doesNotMatch(render(), /0 ms|37 ms|<pre>/);
+});
 
 test('mixed tool results keep the group neutral and retain the original failure in details', async t => {
   const { createElement } = await import('react');

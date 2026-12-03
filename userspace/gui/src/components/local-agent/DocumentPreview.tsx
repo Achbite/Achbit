@@ -11,9 +11,6 @@ import SourceFileView from './SourceFileView';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { ImageReview } from './ImageReview';
 import { HtmlDocumentFrame } from './HtmlDocumentFrame';
-import { BrowserViewportControl } from './BrowserViewportControl';
-import { DEFAULT_BROWSER_VIEWPORT } from './browserViewport';
-import type { BrowserViewport } from '../../services/nativeBrowser';
 
 const PdfDocumentPreview = lazy(() => loadInterfaceModule(() => import('./PdfDocumentPreview')));
 
@@ -86,8 +83,6 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
 }
 
 export function DocumentPreview({ blob, format, filename, language, readingKey, location, actions, active = true }: { active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
-  const [viewport, setViewport] = useState<BrowserViewport>(DEFAULT_BROWSER_VIEWPORT);
-  useEffect(() => setViewport(DEFAULT_BROWSER_VIEWPORT), [readingKey, filename]);
   const chinese = language === 'zh-CN';
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
@@ -110,7 +105,6 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
       <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? (chinese ? '图片' : 'Image') : format.toUpperCase()}</span>
       <div className="document-preview__actions">
         {actions}
-        {format === 'html' && !showSource && <BrowserViewportControl value={viewport} onChange={setViewport} language={language} />}
         {format !== 'pdf' && format !== 'image' && <button className="reader-icon-button" type="button" aria-pressed={showSource} onClick={() => setShowSource((value) => !value)}
           aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')}
           title={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')}>
@@ -127,7 +121,7 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
               onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
           {format === 'pdf' ? <InterfaceLoadBoundary><Suspense fallback={loading}><PdfDocumentPreview blob={blob} language={language} readingKey={readingKey} /></Suspense></InterfaceLoadBoundary>
             : content === null ? loading
-            : format === 'html' ? <HtmlDocumentFrame content={content} title={filename} viewport={viewport} />
+            : format === 'html' ? <HtmlDocumentFrame content={content} title={filename} />
               : <MarkdownDocument content={content} location={location} active={active} />}
           </UiPluginSlotView>}
   </div>;

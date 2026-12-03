@@ -5,21 +5,29 @@ mod document;
 mod fonts;
 #[path = "../../shared/i18n.rs"]
 mod i18n;
+#[path = "../../shared/terminal_approval.rs"]
+mod terminal_approval;
+#[path = "../../shared/terminal_editor.rs"]
+mod terminal_editor;
+#[path = "../../shared/terminal_mentions.rs"]
+mod terminal_mentions;
 #[cfg(windows)]
 mod windows_terminal;
 use i18n::Language;
 mod markdown;
+mod mascot;
 mod math;
 mod renderer;
 #[path = "../../shared/session_navigation.rs"]
 mod session_navigation;
+mod transcript;
 
 use achbit_kernel_client::{KernelBootstrap, KernelBootstrapOptions};
 use app::{TuiApp, TuiHostOptions};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CrosstermEvent, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+        Event as CrosstermEvent, KeyEventKind, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -71,6 +79,9 @@ async fn main() {
         eprintln!("{}", language.text("tui.font.requiresWindow"));
         exit(2);
     }
+    let local_startup_root = args.api.is_none()
+        && env::var_os("ACHBIT_API_URL").is_none()
+        && env::var_os("ACHBIT_PORT").is_none();
     let bootstrap = match KernelBootstrap::connect(
         KernelBootstrapOptions::new(args.api).auto_start(!args.no_auto_start_kernel),
     )
@@ -141,6 +152,8 @@ async fn main() {
             plugin_uris: args.plugins,
         },
     );
+    app.local_startup_root = local_startup_root;
+    app.start_minimal = args.minimal;
     if !interactive {
         if let Err(error) = app.bootstrap().await {
             eprintln!("{}", language.format("tui.initializationFailed", &[error]));
@@ -214,6 +227,7 @@ struct Args {
     session_id: Option<String>,
     plugins: Vec<String>,
     no_auto_start_kernel: bool,
+    minimal: bool,
 }
 
 impl Args {
@@ -231,12 +245,14 @@ impl Args {
             session_id: None,
             plugins: Vec::new(),
             no_auto_start_kernel: false,
+            minimal: false,
         };
         let mut index = 0;
         while index < values.len() {
             match values[index].as_str() {
                 "--help" | "-h" => parsed.help = true,
                 "--smoke" => parsed.smoke = true,
+                "--minimal" => parsed.minimal = true,
                 "--font-settings" => parsed.font_settings = true,
                 "--in-place" => parsed.in_place = true,
                 "--font" => {
@@ -282,6 +298,9 @@ impl Args {
         }
         if parsed.session_id.is_some() && parsed.workspace.is_some() {
             return Err(language.text("tui.sessionWorkspaceConflict").to_string());
+        }
+        if parsed.minimal && parsed.session_id.is_some() {
+            return Err(language.text("terminal.minimalOptions").into());
         }
         Ok(parsed)
     }
@@ -332,14 +351,8 @@ async fn run_terminal(mut app: TuiApp) -> io::Result<()> {
                 result = &mut input_task => {
                     input_task = spawn_terminal_event_task();
                     match terminal_event_result(language, result) {
-                        Ok(Some(CrosstermEvent::Key(key))) if key.kind == KeyEventKind::Press => match key.code {
-                            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break Ok(false),
-                            KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => app.push_input(c),
-                            KeyCode::Backspace => app.backspace_input(),
-                            KeyCode::Esc => app.clear_input(),
-                            _ => continue,
-                        },
-                        Ok(Some(CrosstermEvent::Paste(text))) => app.push_input_text(&text.replace("\r\n", "\n").replace('\r', "\n")),
+                        Ok(Some(CrosstermEvent::Key(key))) if key.kind != KeyEventKind::Release => { if !app.terminal_key(key,transcript::editor_width(terminal.size()?.width)).await {break Ok(false)} },
+                        Ok(Some(CrosstermEvent::Paste(text))) => app.pasted(&text),
                         Ok(Some(CrosstermEvent::Resize(..))) => {}
                         Err(error) => break Err(error),
                         _ => continue,
@@ -383,118 +396,12 @@ async fn run_terminal(mut app: TuiApp) -> io::Result<()> {
             };
             let Some(next_event) = event else { continue };
             let keep_running = match next_event {
-                CrosstermEvent::Key(key)
-                    if key.kind == KeyEventKind::Press && app.command_completion_key(key.code) =>
-                {
-                    true
+                CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+                    app.terminal_key(key, transcript::editor_width(terminal.size()?.width))
+                        .await
                 }
-                CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.interrupt().await;
-                        false
-                    }
-                    KeyCode::Esc => {
-                        if app.agent_picker_open() {
-                            app.close_agent_picker();
-                        } else if app.viewing_agent() {
-                            app.back_from_agent();
-                            app.poll().await;
-                        } else if app.session_picker_open() {
-                            app.close_session_picker();
-                        } else if app.model_picker_open() {
-                            app.model_picker_back();
-                        } else if app.plugin_picker_open() {
-                            app.dismiss_plugin_picker();
-                        } else {
-                            app.clear_input();
-                        }
-                        true
-                    }
-                    KeyCode::Backspace => {
-                        app.backspace_input();
-                        true
-                    }
-                    KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                        app.push_input('\n');
-                        true
-                    }
-                    KeyCode::Enter => {
-                        if app.agent_picker_open() {
-                            app.select_agent().await;
-                            true
-                        } else if app.session_picker_open() {
-                            app.session_picker_select().await;
-                            true
-                        } else if app.model_picker_open() {
-                            app.model_picker_select();
-                            true
-                        } else if app.plugin_picker_open() && app.plugin_picker_select() {
-                            true
-                        } else {
-                            let input = app.take_input();
-                            app.submit_line(&input).await
-                        }
-                    }
-                    KeyCode::Tab => {
-                        if app.session_picker_open() {
-                            app.session_picker_move(1);
-                        } else if app.model_picker_open() {
-                            app.model_picker_select();
-                        } else if app.plugin_picker_open() {
-                            app.plugin_picker_select();
-                        } else {
-                            app.push_input('\t');
-                        }
-                        true
-                    }
-                    KeyCode::Up if app.agent_picker_open() => {
-                        app.agent_picker_move(-1);
-                        true
-                    }
-                    KeyCode::Down if app.agent_picker_open() => {
-                        app.agent_picker_move(1);
-                        true
-                    }
-                    KeyCode::Up if app.session_picker_open() => {
-                        app.session_picker_move(-1);
-                        true
-                    }
-                    KeyCode::Down if app.session_picker_open() => {
-                        app.session_picker_move(1);
-                        true
-                    }
-                    KeyCode::Up if app.model_picker_open() => {
-                        app.model_picker_move(-1);
-                        true
-                    }
-                    KeyCode::Down if app.model_picker_open() => {
-                        app.model_picker_move(1);
-                        true
-                    }
-                    KeyCode::Up if app.plugin_picker_open() => {
-                        app.plugin_picker_move(-1);
-                        true
-                    }
-                    KeyCode::Down if app.plugin_picker_open() => {
-                        app.plugin_picker_move(1);
-                        true
-                    }
-                    KeyCode::PageDown => {
-                        app.scroll_content(true);
-                        true
-                    }
-                    KeyCode::PageUp => {
-                        app.scroll_content(false);
-                        true
-                    }
-                    KeyCode::Char(value) => {
-                        app.push_input(value);
-                        true
-                    }
-                    _ => true,
-                },
                 CrosstermEvent::Paste(text) => {
-                    app.push_input_text(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                    app.pasted(&text);
                     true
                 }
                 CrosstermEvent::Mouse(mouse) => {
@@ -648,7 +555,11 @@ fn required_arg<'a>(
 }
 
 fn print_help(language: Language) {
-    println!("{}", language.text("tui.help"));
+    println!(
+        "{}\n\n{}",
+        language.text("tui.help"),
+        language.text("terminal.launchHelp")
+    );
 }
 
 #[cfg(test)]

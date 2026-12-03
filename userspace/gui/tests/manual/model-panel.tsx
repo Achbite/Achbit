@@ -30,6 +30,7 @@ let defaultProfileId = profiles[0]!.id;
 const defaults: AgentSettings = { enabled: false, profileId: '', reasoningEffort: '', maxConcurrent: 3, maxCallsPerRun: 11,
   maxMembersPerSession: 2, allowMemberAnalysis: true, allowFullConfiguration: true, presets: '[]' };
 let settings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...Object.fromEntries(Object.entries(defaults).map(([key, value]) => [`agent.subagents.${key}`, value])) };
+if (new URLSearchParams(location.search).get('control') === 'slider') settings['gui.reasoningEffortControl'] = 'slider';
 const usage = { providerCallCount: 0, reportedCallCount: 0, inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0,
   cacheMissInputTokens: 0, cacheAvailable: false, cacheComplete: false, cacheHitRatio: null };
 let projection: SessionProjection = { schemaVersion: SESSION_PROJECTION_VERSION, sessionId: 'session:panel', revision: 1,
@@ -97,9 +98,9 @@ function Preview() {
       activeSessionId={null} draftProjectId={null} busy={false} reorderDisabled={false} reorderError={null} onReorder={() => {}}
       projectCreateMenuOpen={false} onCreatePrimarySession={() => {}} onOpenProjectCreateMenu={() => {}} onToggleProject={() => {}}
       onCreateProjectSession={() => {}} onActivateSession={() => {}} onOpenProjectContextMenu={() => {}} onOpenSessionContextMenu={() => {}}
-      onCollapse={() => setCollapsed(true)} onOpenSettings={() => { setTarget(null); setSettingsOpen(true); }} /></aside>
+      collapsed={collapsed} onOpenSettings={() => { setTarget(null); setSettingsOpen(true); }} /></aside>
       <main className="fixture-main"><div className="fixture-toolbar"><button id="open-settings" onClick={() => { setTarget(null); setSettingsOpen(true); }}>设置</button>
-        <button id="expand-sidebar" onClick={() => setCollapsed(false)}>展开侧栏</button>
+        <button id="expand-sidebar" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>{collapsed ? '展开侧栏' : '收起侧栏'}</button>
         <button id="theme" onClick={() => { document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; }}>切换主题</button></div>
         <p>正式组件隔离验证：模型 / 思考强度 / 子代理 / 设置定位。</p>
         <div className="fixture-composer"><textarea aria-label="消息" /><div><SessionModelSelector language="zh-CN" profiles={profiles} connections={[connection]}

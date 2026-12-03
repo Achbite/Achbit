@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { UsageWidget } from '../../ui-plugins/UsageWidget';
 import { ComputerTargetPreview } from './ComputerTargetPreview';
@@ -5,11 +6,13 @@ import type { ConversationReaderLayout } from '../../components/local-agent/Loca
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { restoredInterfaceView, useInterfaceReloadView } from '../../services/interfaceReload';
 import AchbitNavigationBox from './AchbitNavigationBox';
+import { useNavigationRail } from './useNavigationRail';
+import { useSettingsDeparture } from './useSettingsDeparture';
 import { usePaneWidth } from '../../components/shared/usePaneWidth';
 import { PANE_GEOMETRY } from '../../components/shared/paneGeometry';
 import { InterfaceLoadBoundary } from '../../components/shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
-import { Button, CloseButton, ModalDialog, PanelHeader, ResizeHandle } from '../../ui-components';
+import { Button, IconButton, CloseButton, ModalDialog, PanelHeader, ResizeHandle } from '../../ui-components';
 import { captureFocusReturn, focusOpenedPanel, returnInteractionFocus, useInteractionFocus, type FocusReturn } from '../../components/shared/interactionFocus';
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -120,11 +123,16 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
 
   const [settingsOpen, setSettingsOpen] = useState(() => restoredInterfaceView('settingsOpen', false));
   const [modelSettingsTarget, setModelSettingsTarget] = useState<ModelSettingsTarget | null>(null);
-  const [navigationCollapsed, setNavigationCollapsed] = useState(() => restoredInterfaceView('navigationCollapsed', false));
+  const rail = useNavigationRail();
+  const navigationCollapsed = rail.collapsed;
+  const navigationToggle = useRef<HTMLButtonElement>(null);
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  // Settings owns a separate directory; toggling it must not change the session rail preference.
+  const [settingsNavigationHidden, setSettingsNavigationHidden] = useState(false);
+  const { request: allowDeparture, dialog: departureDialog } = useSettingsDeparture(settingsOpen, language);
   const workbench = useRef<HTMLDivElement>(null);
   const completionNotification = useCompletionNotifications(catalog.sessions, language, workbench);
   const navigationWidth = usePaneWidth('navigationWidth', PANE_GEOMETRY.navigation, workbench);
-  useInterfaceReloadView('navigationCollapsed', navigationCollapsed);
   const [readerLocation, setReaderLocation] = useState<ReaderLocation | null>(() => (
     activeSessionId === null && !restoredInterfaceView('conversation', null) && !restoredInterfaceView('reader', null)
       ? { sessionId: null, target: null, visible: false, expanded: false } : null
@@ -141,46 +149,40 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const [readerLayout, setReaderLayout] = useState<ConversationReaderLayout>({ visible: false, expanded: false, conversationBounds: null });
   useInterfaceReloadView('settingsOpen', settingsOpen);
   useInterfaceReloadView('conversation', { sessionId: activeSessionId, draftProjectId });
-  const [settingsNavigation, setSettingsNavigation] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void onCompletionOpen(sessionId => {
+    void onCompletionOpen(async sessionId => {
+      if (!await allowDeparture()) return;
       setSettingsOpen(false);
-      void activateSession(sessionId);
+      await activateSession(sessionId);
     }).then(stop => { if (disposed) stop(); else unlisten = stop; })
       .catch(error => setNavigationError(String(error)));
     return () => { disposed = true; unlisten?.(); };
-  }, [activateSession]);
+  }, [activateSession, allowDeparture]);
   const settingsClose = useRef<HTMLButtonElement>(null);
   const settingsPanel = useRef<HTMLElement>(null);
   const interaction = useInteractionFocus();
-  const navigationFocusRequested = useRef(false);
-  useLayoutEffect(() => {
-    if (!navigationFocusRequested.current) return;
-    navigationFocusRequested.current = false;
-    workbench.current?.querySelector<HTMLButtonElement>(navigationCollapsed || settingsOpen
-      ? '[data-ui-action="navigation.toolbar.toggle-sidebar"]'
-      : '[data-ui-action="navigation.sidebar.collapse"]')?.focus({ preventScroll: true });
-  }, [navigationCollapsed, settingsOpen]);
-  const toggleNavigation = () => {
-    navigationFocusRequested.current = interaction?.keyboard === true;
-    setNavigationCollapsed(value => !value);
+  const dismissDrawer = () => {
+    rail.closeDrawer();
+    if (interaction?.keyboard !== false) navigationToggle.current?.focus({ preventScroll: true });
   };
+  const leaveSettings = async () => { if (await allowDeparture()) setSettingsOpen(false); };
   const settingsOpener = useRef<FocusReturn | null>(null);
   const previousSettingsOpen = useRef(settingsOpen);
   useLayoutEffect(() => {
     // Restoring an already-open settings view is not a new focus request.
     if (settingsOpen && !previousSettingsOpen.current) {
-      settingsOpener.current = interaction ? interaction.capture() : captureFocusReturn();
+      settingsOpener.current ??= interaction ? interaction.capture() : captureFocusReturn();
       if (settingsPanel.current) focusOpenedPanel(settingsPanel.current, settingsClose.current, interaction);
     } else if (!settingsOpen && settingsOpener.current) {
       returnInteractionFocus(settingsOpener.current, interaction?.keyboard ?? true);
       settingsOpener.current = null;
     }
+    if (!settingsOpen && previousSettingsOpen.current) setSettingsNavigationHidden(false);
     previousSettingsOpen.current = settingsOpen;
   }, [settingsOpen, interaction]);
-  useSettingsEscape(settingsOpen, () => setSettingsOpen(false), 'workbench');
+  useSettingsEscape(settingsOpen && !rail.drawer, () => void leaveSettings(), 'workbench');
   useEffect(() => {
     if (!settingsOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -199,6 +201,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const [projectCreateMenu, setProjectCreateMenu] = useState<{ x: number; y: number } | null>(null);
   const [projectMenu, setProjectMenu] = useState<PositionedMenu<ConversationProject> | null>(null);
   const [sessionMenu, setSessionMenu] = useState<PositionedMenu<ConversationSessionSummary> | null>(null);
+  useSettingsEscape(rail.drawer && !projectCreateMenu && !projectMenu && !sessionMenu, dismissDrawer, 'workbench');
   const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
   const [textDialog, setTextDialog] = useState<TextDialog | null>(null);
   const [deleteSessionCandidate, setDeleteSessionCandidate] = useState<ConversationSessionSummary | null>(null);
@@ -231,7 +234,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const navigate = async (direction: -1 | 1) => {
     const index = history.cursor + direction;
     const location = history.entries[index];
-    if (busy || !location) return;
+    if (busy || !location || (settingsOpen && !location.settingsOpen && !await allowDeparture())) return;
+    rail.closeDrawer();
     setNavigationError(null);
     setNavigationPending({ index, location });
     try {
@@ -251,12 +255,17 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   };
   const collapsedSet = useMemo(() => new Set(collapsedProjectIds), [collapsedProjectIds]);
 
-  const createPrimarySession = () => {
-    startNewSession(null);
+  const startDraft = async (projectId: string | null) => {
+    if (!await allowDeparture()) return;
+    setSettingsOpen(false); if (rail.drawer) dismissDrawer(); startNewSession(projectId);
   };
-
-  const createProjectSession = (project: ConversationProject) => {
-    startNewSession(project.id);
+  const createPrimarySession = () => void startDraft(null);
+  const createProjectSession = (project: ConversationProject) => void startDraft(project.id);
+  const selectSession = async (id: string) => {
+    if (!await allowDeparture()) return false;
+    setSettingsOpen(false); if (rail.drawer) dismissDrawer();
+    await activateSession(id);
+    return true;
   };
 
   const openProjectCreateMenu = (event: React.MouseEvent<HTMLElement>) => {
@@ -383,11 +392,29 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     if (confirmed) await deleteProject(project.id);
   };
 
+  const openSettings = (target: ModelSettingsTarget | null) => {
+    settingsOpener.current = interaction ? interaction.capture() : captureFocusReturn();
+    setProjectMenu(null); setProjectCreateMenu(null); setSessionMenu(null); rail.closeDrawer();
+    setModelSettingsTarget(target); setSettingsOpen(true);
+  };
+  const toolbar = (collapseAction?: ReturnType<typeof identity.action>) => {
+    const collapsed = settingsOpen ? settingsNavigationHidden : navigationCollapsed;
+    return <>
+      <IconButton {...identity.action('back', 'click')} icon="chevronLeft" aria-label={t(language, 'achbitGui.navigation.back')} disabled={busy || history.cursor <= 0} onClick={() => void navigate(-1)} />
+      <IconButton {...identity.action('forward', 'click')} icon="chevronRight" aria-label={t(language, 'achbitGui.navigation.forward')} disabled={busy || history.cursor >= history.entries.length - 1} onClick={() => void navigate(1)} />
+      <IconButton {...(!settingsOpen && !collapsed && collapseAction ? collapseAction : identity.action('toggle-sidebar', 'click'))}
+        ref={navigationToggle} icon="sidebar" className="achbit-gui-navigation-toggle" aria-expanded={!collapsed}
+        aria-controls={settingsOpen ? 'achbit-settings-navigation' : 'achbit-navigation-content'}
+        aria-label={t(language, collapsed ? 'achbitGui.navigation.expand' : 'achbitGui.navigation.collapse')}
+        onClick={settingsOpen ? () => setSettingsNavigationHidden(value => !value) : rail.toggle} />
+      {navigationError && <p className="achbit-gui-navigation-error" role="alert">{navigationError}</p>}
+      {!settingsOpen && catalogWatchError && <p className="achbit-gui-navigation-error" role="alert">{catalogWatchError}
+        <button type="button" onClick={() => useLocalAgentStore.getState().retryCatalogWatch()}>{t(language, 'achbitGui.statusAction.retry')}</button>
+      </p>}
+    </>;
+  };
   return (
-    <ModelSettingsNavigation.Provider value={target => {
-      setModelSettingsTarget(target);
-      setSettingsOpen(true);
-    }}><div className={`achbit-gui-workbench${settingsOpen ? ' achbit-gui-workbench--settings' : ''}${navigationCollapsed ? ' achbit-gui-workbench--navigation-collapsed' : ''}`}
+    <ModelSettingsNavigation.Provider value={openSettings}><div className={`achbit-gui-workbench${settingsOpen ? ' achbit-gui-workbench--settings' : ''}${navigationCollapsed ? ' achbit-gui-workbench--navigation-collapsed' : ''}${rail.drawer ? ' achbit-gui-workbench--drawer' : ''}`}
       ref={workbench} data-host-status={apiStatus} style={{ '--ac-navigation-width': `${navigationWidth.width}px` } as React.CSSProperties}
       onKeyDown={(event) => {
         if (settingsOpen && event.key !== 'Escape') event.stopPropagation();
@@ -395,31 +422,24 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       <UiRegion slot="workbench.layout" regions={{
         titlebar: <><AchbitTitlebar sessionHeaderRef={setSessionHeader} language={language} settings={settingsOpen ? <>
         <strong>{t(language, 'settings.title')}</strong>
-        <button type="button" ref={settingsClose} className="achbit-local-agent-settings__close" onClick={() => setSettingsOpen(false)}>
+        <Button ref={settingsClose} className="achbit-local-agent-settings__close" onClick={() => void leaveSettings()}>
           {t(language, 'achbitGui.settings.close')}
-        </button>
+        </Button>
       </> : undefined} /></>,
-        navigation: <UiRegion slot="navigation" data={{ kind: 'navigation', projects: sidebarOrder.projects, sessions: sidebarOrder.sessions, activeSessionId, busy: selectionBusy }}
+        navigation: <><div className="achbit-gui-navigation-box__titlebar achbit-gui-navigation-chrome" data-tauri-drag-region="deep">
+          <div className="achbit-gui-navigation-controls" ref={setToolbarHost} />
+        </div><div className="achbit-gui-session-navigation" hidden={settingsOpen} inert={settingsOpen}><UiRegion slot="navigation" data={{ kind: 'navigation', projects: sidebarOrder.projects, sessions: sidebarOrder.sessions, activeSessionId, busy: selectionBusy }}
           debugActions={{ activateSession: { unavailableReason: selectionBusy ? 'conversation_navigation_busy' : null, completion: 'session-loaded' } }}
           actions={{ activateSession: async (id: string) => {
             if (selectionBusy) throw new Error('conversation_navigation_busy');
-            await activateSession(id);
+            if (!await selectSession(id)) throw new Error('navigation_cancelled');
             const state = useLocalAgentStore.getState();
             if (state.error) throw new Error(state.error);
             if (state.sessionId !== id || state.projection?.sessionId !== id || state.loading) throw new Error('conversation_session_not_loaded');
-          } }}><AchbitNavigationBox settingsOpen={settingsOpen} settingsTargetRef={setSettingsNavigation} collapsed={navigationCollapsed}
-          resizeHandle={<ResizeHandle className="achbit-gui-navigation-resize" label={t(language, 'achbitGui.navigation.resize')}
+          } }}><AchbitSidebar renderFrame={(body, collapseAction) => <AchbitNavigationBox label={t(language, 'achbitGui.sidebar.label')} drawer={rail.drawer}
+          resizeHandle={!navigationCollapsed && !rail.narrow && <ResizeHandle className="achbit-gui-navigation-resize" label={t(language, 'achbitGui.navigation.resize')}
             value={navigationWidth.width} min={navigationWidth.min} max={navigationWidth.max} step={PANE_GEOMETRY.navigation.step}
-            direction={1} onResize={navigationWidth.setWidth} />} toolbar={<>
-            <button type="button" {...identity.action('back', 'click')} aria-label={t(language, 'achbitGui.navigation.back')} title={t(language, 'achbitGui.navigation.back')} disabled={busy || history.cursor <= 0} onClick={() => void navigate(-1)}><AchbitShellIcon name="chevronLeft" /></button>
-            <button type="button" {...identity.action('forward', 'click')} aria-label={t(language, 'achbitGui.navigation.forward')} title={t(language, 'achbitGui.navigation.forward')} disabled={busy || history.cursor >= history.entries.length - 1} onClick={() => void navigate(1)}><AchbitShellIcon name="chevronRight" /></button>
-            {(navigationCollapsed || settingsOpen) && <button type="button" {...identity.action('toggle-sidebar', 'click')} className="achbit-gui-navigation-toggle" aria-label={t(language, navigationCollapsed ? 'achbitGui.navigation.expand' : 'achbitGui.navigation.collapse')} title={t(language, navigationCollapsed ? 'achbitGui.navigation.expand' : 'achbitGui.navigation.collapse')} aria-expanded={!navigationCollapsed} aria-controls="achbit-navigation-content" onClick={toggleNavigation}><AchbitShellIcon name="sidebar" /></button>}
-            {navigationError && <p className="achbit-gui-navigation-error" role="alert">{navigationError}</p>}
-            {catalogWatchError && <p className="achbit-gui-navigation-error" role="alert">{catalogWatchError}
-              <button type="button" onClick={() => useLocalAgentStore.getState().retryCatalogWatch()}>{t(language, 'achbitGui.statusAction.retry')}</button>
-            </p>}
-          </>}>
-        <AchbitSidebar
+            direction={1} onResize={navigationWidth.setWidth} />}>{toolbarHost && createPortal(toolbar(collapseAction), toolbarHost)}{body}</AchbitNavigationBox>}
           language={language}
           catalogStatus={catalogStatus}
           projects={sidebarOrder.projects}
@@ -444,23 +464,18 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               : [...current, projectId]
           ))}
           onCreateProjectSession={createProjectSession}
-          onActivateSession={(session) => void activateSession(session.id)}
+          onActivateSession={session => void selectSession(session.id)}
           onOpenProjectContextMenu={openProjectMenu}
           onOpenSessionContextMenu={openSessionMenu}
-          onCollapse={toggleNavigation}
-          onOpenSettings={() => {
-            setModelSettingsTarget(null);
-            setProjectMenu(null); setProjectCreateMenu(null); setSessionMenu(null); setSettingsOpen(true);
-          }}
-        />
-      </AchbitNavigationBox></UiRegion>,
-        main: <>{completionNotification.error && <div className="achbit-gui-notification-error">
+          collapsed={navigationCollapsed} onOpenSettings={() => openSettings(null)}
+        /></UiRegion></div></>,
+        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{completionNotification.error && <div className="achbit-gui-notification-error">
           <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{completionNotification.error}
             {completionNotification.canRetry && <button type="button" onClick={completionNotification.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>}
           </DismissibleError>
         </div>}<div
         className={`achbit-gui-shell${showContextRail ? '' : ' achbit-gui-shell--no-context'}`}
-        data-navigation-density={navigationDensity}
+        data-navigation-density={navigationDensity} inert={settingsOpen || rail.drawer}
       >
         <InterfaceLoadBoundary>{opening.phase === 'error' ? (
           !settingsOpen && <div className="achbit-gui-conversation-opening" role="alert">
@@ -662,12 +677,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               />
             </label>
             <footer>
-              <button type="button" onClick={() => setTextDialog(null)}>
-                {t(language, 'agent.session.cancel')}
-              </button>
-              <button type="submit" disabled={!textDialog.value.trim() || catalogBusy}>
+              <Button onClick={() => setTextDialog(null)}>{t(language, 'agent.session.cancel')}</Button>
+              <Button type="submit" variant="primary" disabled={!textDialog.value.trim() || catalogBusy}>
                 {t(language, 'agent.session.save')}
-              </button>
+              </Button>
             </footer>
           </form>
         </ModalDialog>
@@ -692,21 +705,12 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               </p>
             )}
             <footer>
-              <button
-                type="button"
-                disabled={catalogBusy}
-                onClick={() => setDeleteSessionCandidate(null)}
-              >
+              <Button disabled={catalogBusy} onClick={() => setDeleteSessionCandidate(null)}>
                 {t(language, 'agent.session.cancel')}
-              </button>
-              <button
-                type="button"
-                className="achbit-gui-text-dialog__danger"
-                disabled={catalogBusy}
-                onClick={() => void confirmDeleteSession()}
-              >
+              </Button>
+              <Button variant="danger" className="achbit-gui-text-dialog__danger" disabled={catalogBusy} onClick={() => void confirmDeleteSession()}>
                 {t(language, 'agent.session.delete')}
-              </button>
+              </Button>
             </footer>
           </div>
         </ModalDialog>
@@ -775,15 +779,14 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <p className="achbit-gui-text-dialog__error" role="alert">{workspaceManager.error}</p>
             )}
             <footer>
-              <button type="button" onClick={() => setWorkspaceManager(null)}>
-                {t(language, 'achbitGui.common.done')}
-              </button>
+              <Button onClick={() => setWorkspaceManager(null)}>{t(language, 'achbitGui.common.done')}</Button>
 
             </footer>
           </div>
         </ModalDialog>
       )}
 
+      {departureDialog}
       {settingsOpen && (
         <section ref={settingsPanel} tabIndex={-1} className="achbit-gui-settings-panel" data-native-overlay aria-label={t(language, 'settings.title')}>
           <div className="achbit-local-agent-settings" onMouseDown={(event) => event.stopPropagation()}>
@@ -791,7 +794,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <SettingsCenter
                 apiStatus={apiStatus}
                 serverVersion={serverVersion}
-                navigationTarget={settingsNavigation}
+                workbenchNavigation={{ id: 'achbit-settings-navigation', hidden: settingsNavigationHidden }}
                 initialModelTarget={modelSettingsTarget}
               />
             </Suspense></InterfaceLoadBoundary>

@@ -192,10 +192,17 @@ class ReleaseTests(unittest.TestCase):
     def workflow(self, mode='local'):
         self.data['mode'] = mode
         if mode != 'local':
-            self.data.update(base='main', pr={'title': '修复：自动化提交', 'body': '## 变更\n保留实际换行\n\n## 验证\n由自动化运行。'})
+            self.data.update(base='main', pr={
+                'title': 'Preserve the original CLI diagnostic',
+                'body': '### Problem and impact\nCLI users lose the diagnostic “未完成”.\n\n'
+                        '### Reproduction or change\nPreserve the original message.\n\n'
+                        '### Verification and results\nThe CLI fixture returned “未完成”.',
+            })
         if mode == 'release':
             self.data.update(version='0.1.1', version_message='chore: version 0.1.1',
-                             release={'title': 'Release 0.1.1', 'notes': '自动化提交与发布。\n保留公开说明。', 'platforms': ['linux']})
+                             release={'title': 'Release 0.1.1', 'platforms': ['linux'],
+                                      'notes': '## English\n\nThe guide explains how to update.\n\n'
+                                               '## 简体中文\n\n指南说明了如何更新。'})
         path = write(self.root, '.task-artifacts/input.json', json.dumps(self.data, ensure_ascii=False))
         data = release.load_input(path)
         return Boundaries(self.root, data, self.output, remote=self.remote)
@@ -213,6 +220,76 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(git(self.root, 'status', '--porcelain'), before)
         self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
         self.assertFalse(self.output.exists())
+
+    def test_submission_rejects_incomplete_pr_bodies_before_any_action(self):
+        self.workflow('release')
+        path = self.root / '.task-artifacts/input.json'
+        template = (ROOT / '.github/pull_request_template.md').read_text()
+        valid = self.data['pr']['body']
+        comment_only = valid.rsplit('\n', 1)[0] + '\n<!-- add the checks here -->'
+        fenced_heading = valid.replace('### Verification and results', '```md\n### Verification and results') + '\n```'
+        decision_only = (valid.partition('### Verification and results')[0] + '## Verification and results\n'
+                         '### Maintainer decision (if needed)\nPlease confirm the scope.')
+        for mode, body, missing in (
+            ('pr', template, 'Problem and impact'),
+            ('pr', comment_only, 'Verification and results'),
+            ('merge', valid.replace('### Reproduction or change', '### Other'), 'Reproduction or change'),
+            ('release', fenced_heading, 'Verification and results'),
+            ('pr', decision_only, 'Verification and results'),
+        ):
+            with self.subTest(mode=mode, missing=missing):
+                manifest = dict(self.data, mode=mode, pr={**self.data['pr'], 'body': body})
+                if mode != 'release':
+                    manifest.pop('release')
+                path.write_text(json.dumps(manifest))
+                result = subprocess.run(['bash', 'scripts/release.sh', '--input', str(path),
+                                         '--output', str(self.output), '--confirm'],
+                                        cwd=self.root, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('pr.body needs a heading with body text: ### ' + missing, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertFalse(self.output.exists())
+                self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+                self.assertEqual(git(self.remote, 'rev-parse', '--branches'), self.initial)
+
+    def test_pr_accepts_nested_evidence_and_explicit_verification_gaps(self):
+        self.workflow('pr')
+        path = self.root / '.task-artifacts/input.json'
+        for evidence in ('#### Linux CLI\n```console\n$ achbit --version\n0.7.93\n```',
+                         'Windows was unavailable. Its installer still needs verification.'):
+            with self.subTest(evidence=evidence):
+                body = ('## Problem and impact\n#123\n\n## Reproduction or change\n'
+                        'Preserve the diagnostic.\n\n## Verification and results\n' + evidence)
+                self.data['pr']['body'] = body
+                path.write_text(json.dumps(self.data, ensure_ascii=False))
+                self.assertEqual(release.load_input(path)['pr']['body'], body)
+
+    def test_release_requires_visible_notes_in_both_languages_before_planning(self):
+        self.workflow('release')
+        path = self.root / '.task-artifacts/input.json'
+        before = git(self.root, 'status', '--porcelain')
+        for notes, missing in (
+            ('## English\nChanges for users.', '## 简体中文'),
+            ('## 简体中文\n更新说明。', '## English'),
+            ('## English\n\n## 简体中文\n更新说明。', '## English'),
+            ('## English\nChanges.\n## 简体中文\n<!-- 待填写 -->\n### 下载\n', '## 简体中文'),
+            ('## English\nExample:\n```md\n## 简体中文\n示例。\n```', '## 简体中文'),
+        ):
+            with self.subTest(notes=notes):
+                self.data['release']['notes'] = notes
+                path.write_text(json.dumps(self.data, ensure_ascii=False))
+                result = subprocess.run(['bash', 'scripts/release.sh', '--input', str(path)],
+                                        cwd=self.root, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('release.notes needs a heading with body text: ' + missing, result.stderr)
+                self.assertFalse(self.output.exists())
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+        self.assertEqual(git(self.root, 'status', '--porcelain'), before)
+
+        notes = '## 简体中文\r\n\r\n### 下载\r\n使用安装包。\r\n\r\n## English\r\n\r\nUse the installer.\r\n'
+        self.data['release']['notes'] = notes
+        path.write_text(json.dumps(self.data, ensure_ascii=False))
+        self.assertEqual(release.load_input(path)['release']['notes'], notes)
 
     def test_local_groups_real_commits_and_uses_required_then_code_build(self):
         flow = self.workflow()

@@ -1,12 +1,18 @@
-# Achbit installation and user files
+# Achbit installation and everyday use / Achbit 安装与日常使用
 
-Achbit provides a GUI, CLI, and TUI. All three share model settings, conversation history, and the background service. Packages include Node and the required application resources; no development toolchain is needed.
+[English](#english) · [简体中文](#简体中文)
 
-## macOS
+## English
+
+Achbit provides a GUI, CLI, and TUI. All three share model settings, conversation history, and the background service. Packages include Node and the required application resources. You can run Achbit without installing a development toolchain.
+
+### macOS
 
 The application supports macOS 12 and later. Native desktop capture and interaction require macOS 15.2 or later. On macOS 12–15.1, Achbit reports the requirement before enabling desktop control; chat, file tools, and browser tools remain available.
 
-Open `Achbit-<version>-macos-arm64.pkg` to install for the current user. The app is installed at `~/Applications/Achbit.app`; `achbit`, `achbit-cli`, and `achbit-tui` are installed in `~/.local/bin`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell startup file, then open a new terminal. The current user owns the application directory, so automatic updates do not require administrator privileges.
+Open `Achbit-<version>-macos-arm64.pkg` to install for the current user. The app is installed at `~/Applications/Achbit.app`; `achbit`, `achbit-cli`, and `achbit-tui` are installed in `~/.local/bin`. If `achbit` is already on your PATH, no registration is necessary. Otherwise, run `~/.local/bin/achbit path install --shell zsh` once and open a new terminal. The current user owns the application directory, so automatic updates do not require administrator privileges.
+
+For the portable archive, use `./Achbit-CLI.command path install --shell zsh` from its extracted directory and keep the package there. See [terminal command registration](#terminal-command-registration) below for status and removal.
 
 For the portable archive, open `Achbit.app`, `Achbit-CLI.command`, or `Achbit-TUI.command`. Keep their relative locations when moving the package. User files are stored separately, as listed below.
 
@@ -18,9 +24,11 @@ The macOS package contains `Achbit.app` and its separately signed helper, `Conte
 
 Use the same signing identity for macOS updates to retain the helper's permissions. First installation or a change from an ad-hoc signature may require authorization once. Routine updates should not reset permissions. Permission retention is separate from macOS reminders to continue allowing capture: the system may show another reminder for direct window capture without a signature failure. See [macOS signing](product/operations.md#macos-signing).
 
-## Windows
+### Windows
 
 Run `Achbit-<version>-win64-setup.exe`. The default application directory is `%LOCALAPPDATA%\Programs\Achbit`. Setup creates Start menu entries and adds the terminal command directory (`libexec\commands` under the installation) to the user PATH. Open a new terminal to use `achbit`, `achbit-cli`, and `achbit-tui`.
+
+In an offline Windows workspace, plain `git` prefers Achbit's bundled local-command Git. You do not need to replace system Git or change your PATH. This lets Git read the current branch and repository root; writing a tag still needs approval for that one call. A normal terminal and explicitly approved Host commands keep using your own Git and its configuration. The package does not copy credentials into the sandbox or provide Git Bash or remote helpers there.
 
 The GUI requires WebView2 Evergreen Runtime. Setup downloads and runs Microsoft's installer when WebView2 is missing and reports any installation failure. The portable archive uses the same user directories; launch `Achbit.exe`, `achbit-cli.bat`, or `achbit-tui.bat`. Uninstallation removes program files and the PATH entry added by this installation, while retaining user files.
 
@@ -28,11 +36,26 @@ The GUI requires WebView2 Evergreen Runtime. Setup downloads and runs Microsoft'
 
 The Windows TUI opens a dedicated console and uses the GUI's terminal font and code size. `/font` selects one of four bundled fonts or the system monospace font; `/font follow` reloads the GUI choice, and `--font compact` selects a startup font. Normal exit closes the console; failure retains diagnostics and waits for Enter. `--in-place`, pipes, help, and `--smoke` preserve the current terminal and font. Bundled fonts load for the current login session. Custom fonts must be installed, monospaced, and supported by the Windows console; failures are reported.
 
-## Linux
+### Linux
 
 For automatic updates, download the `.AppImage` for your architecture, place it in a directory writable by your user, make it executable, and run it. Add `--cli` or `--tui` for terminal entrypoints. The tar.gz archive provides `Achbit`, `achbit-cli`, and `achbit-tui` and is updated by manual replacement. The desktop environment still needs GTK, WebKitGTK, and ALSA (`libasound2`, for completion sounds). AppImage contains the application update unit, not a complete set of system desktop libraries. See [Execution environments](product/execution-environments.md) for workspace shell requirements.
 
-## User directories
+### Start or resume a conversation
+
+1. Open **Settings → Models & services** and add an API connection or supported subscription.
+2. Choose a project folder and a model. Try asking “Read this project's README, explain its entry points, and cite the files you read.”
+3. Read the answer and tool results in the conversation. Open a referenced file or browser preview beside it. Use the navigation to return to the project and continue the conversation.
+
+Once the terminal commands below are available, run `achbit-cli connections` to list saved profiles. Start a CLI conversation with `achbit-cli --model <profile-id> chat -C .` from the project folder, using the ID from that list. In the TUI, use `/model` to choose a profile and `/sessions` to resume a conversation.
+
+### Terminal command registration
+
+- **macOS and Linux:** Registration is opt-in and applies to the selected shell. On Linux, start with `./achbit-cli path install --shell bash` from the archive or `./Achbit.AppImage --cli path install --shell bash` (substitute the actual AppImage filename). `achbit path status --shell bash` distinguishes the entry saved in that shell's profile from the PATH inherited by this process. `achbit path remove --shell bash` removes only Achbit's marked entry; open a new terminal after install or remove. Use `zsh` or `fish` for those shells instead. Wrappers in `~/.local/share/achbit/commands` may serve multiple shells and are retained on removal. Unrelated launchers and symlinked profiles are not overwritten.
+- **Windows:** Setup normally registers the commands already. With a portable package, run `.\achbit-cli.bat path install` in its extracted directory. `achbit path status` distinguishes the saved user PATH from the current process PATH. `achbit path remove` undoes an entry owned by that installation, not an unrelated manual registration. Reopen the terminal to pick up changes.
+
+Once the commands are available, try `achbit --minimal -C .` (chat), `achbit-tui --minimal -C .` (full-screen), or `achbit --minimal ask "Explain this project" -C .` (one answer). No system-wide PATH or global runtime variables are required.
+
+### User directories
 
 | Purpose | macOS | Windows | Linux |
 | --- | --- | --- | --- |
@@ -48,7 +71,7 @@ Cache contains regenerable content. macOS WebKit website storage uses the system
 
 Set `ACHBIT_USER_ROOT` to use an isolated user root. Achbit then places configuration, persistent data, cache, temporary files, and logs in its `config`, `data`, `cache`, `tmp`, and `logs` subdirectories. Clients intended to share state must use the same value. Without it, the platform defaults above apply. Applications and launchers locate program resources automatically; no global internal resource variables are needed.
 
-## Configuration preparation and backups
+### Configuration preparation and backups
 
 Installation or first launch creates the required user directories. macOS uses the actual launching user's directories; Windows Setup uses those of the installing user.
 
@@ -56,7 +79,7 @@ When configuration conflicts are found, Achbit saves the original files and vali
 
 Valid files are not rewritten, and repeated launches do not repeat backups. Malformed JSON, read failures, and invalid default model selections retain their original errors. Backup or write failures are reported. Installation configuration preparation cannot run concurrently against an in-use application data directory.
 
-## Updates and configuration changes
+### Updates and configuration changes
 
 Local GUI builds from 0.6.63 support complete application updates. **Settings → General → Automatic updates** is enabled by default: the GUI checks after startup and every 30 minutes. Disabling it stops automatic checks and installation; a download already in progress may finish. Manual checks remain available under **Settings → About Achbit**. SSH and connect-only windows do not install updates; close them before updating the local installation.
 
@@ -74,8 +97,107 @@ Reopen Achbit after a complete program update. For individual changes, see [when
 
 PDF reading uses the bundled web reader and local Rust PDF plugin. The Documents plugin exports PDFs through the bundled Rust Typst renderer with self-contained Typst input. HTML and Markdown exports preserve their formats. Users do not need to install or configure Python.
 
-## Product identity and data directories
+### Product identity and data directories
 
 The product is Achbit, with the AC icon and main entrypoint `Achbit.app`, `Achbit.exe`, or `Achbit`. Commands are `achbit`, `achbit-cli`, and `achbit-tui`. macOS portable packages include `Achbit-CLI.command` and `Achbit-TUI.command`; Debug control uses `achbit-debug`. The Computer Use helper is `Achbit Computer Use.app` or `Achbit-Computer-Use.exe`.
 
 From 0.6.61, user directories, Debug data directories, environment variables, communication protocols, application identifiers, and the default local signing name use Achbit. A default first launch uses the directories listed above and does not discover, import, or migrate earlier product data. Existing data and credentials are not deleted. Custom launch scripts, remote Hosts, and external integrations should use the current `ACHBIT_*` variables and `achbit.*` interfaces. On macOS, `ACHBIT_MACOS_SIGN_IDENTITY` can select an existing certificate fingerprint. Consult repository Releases for available downloads and publication status.
+
+## 简体中文
+
+Achbit 提供图形界面（GUI）、命令行（CLI）和终端界面（TUI）。三者共享模型设置、会话历史和后台服务。安装包已包含 Node 和所需资源，使用时无需安装开发工具链。
+
+### 在 macOS 上安装
+
+Achbit 支持 macOS 12 及以上版本。原生桌面截屏与交互需要 macOS 15.2 及以上版本。在 macOS 12 至 15.1 上，启用桌面控制时会提示系统版本要求，聊天、文件工具和浏览器工具仍可使用。
+
+Apple Silicon 用户可以打开 `Achbit-<version>-macos-arm64.pkg`，为当前用户安装。程序位于 `~/Applications/Achbit.app`，`achbit`、`achbit-cli` 和 `achbit-tui` 位于 `~/.local/bin`。如果终端已经能找到 `achbit`，即可直接使用。否则运行一次 `~/.local/bin/achbit path install --shell zsh`，再打开一个新终端。当前用户拥有应用目录，自动更新无需管理员权限。
+
+使用便携包时，解压后打开 `Achbit.app`、`Achbit-CLI.command` 或 `Achbit-TUI.command`。需要注册命令时，在解压目录运行 `./Achbit-CLI.command path install --shell zsh`，然后保留该目录。移动整包时保持启动器与应用的相对位置。用户文件单独保存。查询或移除命令见[注册终端命令](#注册终端命令)。
+
+macOS 的 TUI 跟随 GUI **外观 → 字体详情 → 终端与代码** 的有效选择。双击 `Achbit-TUI.command` 会复用已打开的 Terminal 窗口，Shell 正常退出后关闭专用标签页。从现有终端运行该启动器，退出时会恢复原标签页的字体和标题。安装后的 `achbit-tui` 会打开专用窗口，正常退出时关闭。带有其他标签页或进程的窗口会保留。启动失败或退出码非零时会保留诊断窗口。其他终端的字体和默认设置不受影响。
+
+用 `/font` 查看四款随包字体和系统默认字体，`/font compact` 调整当前窗口，`/font follow` 重新应用 GUI 的选择。随包字体为拉丁字符保留一格，为中日韩字符保留两格。自定义字体须为等宽字体。首次启动可能请求控制 Terminal 的权限，拒绝后会显示相应错误。启动诊断分别记录字体准备、窗口创建、应用字体和 TUI 首帧。`achbit-tui --in-place`、管道输入、帮助和 `--smoke` 都在当前终端运行。详见[阅读与外观（英文）](product/operations.md#reading-and-appearance)。
+
+macOS 包含 `Achbit.app` 以及单独签名的辅助程序 `Contents/Helpers/Achbit Computer Use.app`。完整更新会一并替换主应用、辅助程序和运行资源。辅助程序负责截屏与桌面交互，首次使用时需要授权“辅助功能”和“屏幕录制”。`computer.control status` 显示实际执行进程。单独运行 `bash build.sh --stage computer-use` 更新辅助程序后，GUI、CLI 与 TUI 共用的 Host 会在下次调用前停止旧进程并启动新进程。此时应重新获取桌面观察结果。只替换辅助程序时，Kernel 工具定义和随包运行手册仍使用原版本。
+
+macOS 更新使用相同签名身份可保留辅助程序权限。首次安装或从临时签名切换时，可能需要授权一次。常规更新应保留已有权限。即使签名有效，macOS 也可能再次询问是否继续允许直接捕获窗口。详见 [macOS 签名说明（英文）](product/operations.md#macos-signing)。
+
+### 在 Windows 上安装
+
+运行 `Achbit-<version>-win64-setup.exe`。默认安装目录为 `%LOCALAPPDATA%\Programs\Achbit`。安装程序会创建开始菜单入口，并把安装目录下的 `libexec\commands` 添加到用户 PATH。打开一个新终端即可使用 `achbit`、`achbit-cli` 和 `achbit-tui`。
+
+Windows 离线工作区的 `git` 优先使用 Achbit 随包提供的本地命令版，无需替换系统 Git 或修改 PATH。读取当前分支和仓库根目录无需写权限；写标签仍需为该次调用单独批准。普通终端和明确批准的 Host 命令继续使用原有 Git 和配置。包体不会把凭据复制到沙箱，也不在其中提供 Git Bash 或远端传输助手。
+
+GUI 需要 WebView2 Evergreen Runtime。缺少时，安装程序会下载并运行微软的安装器，失败时显示原因。便携 ZIP 使用相同的用户目录，解压后可运行 `Achbit.exe`、`achbit-cli.bat` 或 `achbit-tui.bat`。卸载会移除程序文件及本次安装添加的 PATH 项，并保留用户文件。
+
+`Achbit-Computer-Use.exe` 负责截屏与桌面交互。共享 Host 在首次调用时启动它，在关闭时回收它。关闭一个 GUI 窗口时，其他客户端的任务会继续。Windows 无需单独授予辅助功能或屏幕录制权限。以普通用户运行的 Achbit 无法观察或控制以管理员身份运行的应用。替换辅助程序后，Host 会在下次调用前停止旧进程并启动新进程，此时应重新获取桌面观察结果。
+
+Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体和代码字号。`/font` 可选择四款随包字体之一或系统等宽字体，`/font follow` 重新跟随 GUI 设置，启动时可用 `--font compact` 选择字体。正常退出时会关闭控制台，失败时会保留诊断信息并等待按回车。`--in-place`、管道输入、帮助和 `--smoke` 均沿用当前终端与字体。随包字体只为本次登录会话加载。自定义字体须已安装、等宽且受 Windows 控制台支持，无法应用时会显示错误。
+
+### 在 Linux 上安装
+
+需要自动更新时，下载与 CPU 架构匹配的 `.AppImage`，放在当前用户可写的目录，赋予执行权限后运行。加 `--cli` 或 `--tui` 可启动相应的终端界面。`tar.gz` 便携包提供 `Achbit`、`achbit-cli` 和 `achbit-tui`，可通过手动替换整包更新。桌面环境需要提供 GTK、WebKitGTK 和用于完成提示音的 ALSA（`libasound2`）。工作区 Shell 的要求见[执行环境（英文）](product/execution-environments.md)。
+
+### 开始或继续会话
+
+1. 打开 **设置 → 模型与服务**，添加 API 连接或受支持的订阅。
+2. 选择项目文件夹和模型。可以试着问：“读一下这个项目的 README，说明它的入口，并列出你读过的文件。”
+3. 在会话中查看回答和工具结果。点击引用的文件或浏览器预览可在旁边查看。之后可以从导航栏回到项目并继续这段会话。
+
+注册好下文的终端命令后，运行 `achbit-cli connections` 查看已保存的模型配置。从项目目录执行 `achbit-cli --model <profile-id> chat -C .` 即可开始 CLI 会话，请将 `<profile-id>` 换成列表中的配置 ID。在 TUI 中，`/model` 用于选择模型，`/sessions` 用于继续已有会话。
+
+### 注册终端命令
+
+- **macOS 与 Linux**　按所用 Shell 自行注册。在 Linux 便携包目录中执行 `./achbit-cli path install --shell bash`，或执行 `./Achbit.AppImage --cli path install --shell bash`，并将 AppImage 文件名换成实际名称。`achbit path status --shell bash` 分别显示 Shell 配置中保存的入口和当前进程收到的 PATH。`achbit path remove --shell bash` 只移除带 Achbit 标记的条目。安装或移除后请重新打开终端。使用 Zsh 或 Fish 时将 `bash` 换成 `zsh` 或 `fish`。多个 Shell 可以共用 `~/.local/share/achbit/commands` 下的启动脚本，移除注册后这些脚本仍保留。无关启动器和符号链接指向的 Shell 配置不会被覆盖。
+- **Windows**　安装版通常已注册命令。便携包可在解压目录运行 `.\achbit-cli.bat path install`。`achbit path status` 分别显示已保存的用户 PATH 和当前进程 PATH。`achbit path remove` 移除由本次安装管理的条目，手工添加的其他路径会保留。重新打开终端即可应用更改。
+
+命令可用后，在项目目录试用 `achbit --minimal -C .`（对话）、`achbit-tui --minimal -C .`（全屏）或 `achbit --minimal ask "解释这个项目" -C .`（一次回答）。这些命令无需系统级 PATH 设置或全局运行时变量。
+
+### 用户目录
+
+| 用途 | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| 配置 | `~/Library/Application Support/Achbit/config` | `%APPDATA%\Achbit\config` | `${XDG_CONFIG_HOME:-~/.config}/Achbit` |
+| 持久数据 | `~/Library/Application Support/Achbit/data` | `%LOCALAPPDATA%\Achbit\Data` | `${XDG_DATA_HOME:-~/.local/share}/Achbit` |
+| 缓存 | `~/Library/Caches/Achbit` | `%LOCALAPPDATA%\Achbit\Cache` | `${XDG_CACHE_HOME:-~/.cache}/Achbit` |
+| 临时文件 | 系统用户临时目录下的 `Achbit` | `%TEMP%\Achbit` | 系统临时目录下的 `Achbit` |
+| 日志 | `~/Library/Logs/Achbit` | `%LOCALAPPDATA%\Achbit\Logs` | `${XDG_STATE_HOME:-~/.local/state}/Achbit/log` |
+
+配置目录中的 `user/local/settings` 保存设置和模型配置，`user/local/secrets` 保存本地凭据。持久数据目录中的 `agent-runtime` 保存会话数据库、附件、工具记录和会话工作目录。被引用的预览、截屏和生成文件随会话保留，清理缓存时应保留它们。在 macOS 和 Windows 上，Chrome 文件工具以会话的私有工作目录作为根目录和进程工作目录，相对截屏路径也从该处解析。项目和附件目录不会自动加入根目录，上游系统临时目录仍可用。
+
+缓存存放可以重新生成的内容。macOS WebKit 的网站存储使用系统 Library 目录。每次 Shell 调用有单独的临时目录，调用及其子进程结束后会移除。需要保留的文件请保存到会话工作目录或已授权的项目目录。GUI 启动诊断保存在日志目录的 `host-startup` 子目录。由 CLI 启动的后台服务写入 `achbit-kernel.log`。
+
+设置 `ACHBIT_USER_ROOT` 可切换到独立用户根目录，其下的 `config`、`data`、`cache`、`tmp` 和 `logs` 分别保存配置、持久数据、缓存、临时文件和日志。需要共享状态的客户端须使用相同的值。未设置时使用上表的系统默认路径。应用和启动器会自动查找程序资源，无需设置全局内部资源变量。
+
+### 配置准备与备份
+
+安装或首次启动时会创建所需用户目录。macOS 使用实际启动应用的用户目录，Windows 安装器使用执行安装的用户目录。
+
+遇到配置冲突时，Achbit 会将原始文件和校验错误保存在持久数据目录的 `config-backups/<record>` 下，然后移除过时的权限字段并补齐缺失的默认权限。无效的模型配置会恢复到内置模板，之后需要重新配置模型服务。有效权限和其他设置、本地凭据文件及会话数据均会保留。
+
+有效配置保持原样，重复启动也不会重复备份。JSON 格式错误、读取失败和无效的默认模型选择都会保留原始错误。备份或写入失败时会显示原因。准备安装配置前，请先关闭正在使用同一数据目录的应用。
+
+### 更新与配置变更
+
+从 0.6.63 起，本地 GUI 支持完整应用更新。**设置 → 通用 → 自动更新** 默认开启，GUI 在启动后检查一次，之后每 30 分钟检查一次。关闭该选项会停止自动检查和安装，已开始的下载仍可能完成。可以从 **设置 → 关于 Achbit** 手动检查。SSH 和仅连接模式窗口无法安装更新，更新本地安装前请先关闭这些窗口。
+
+侧栏出现感叹号表示上次更新操作失败。检查超时或 TLS 握手时连接中断时，Achbit 最多再试两次，然后显示警告。将指针移到警告上或打开 **设置 → 关于 Achbit** 可查看原始错误，点击警告可重新检查。
+
+更新从 GitHub Releases 下载并校验更新签名。自动安装会等待任务、审批和后台工作结束，使用同一安装目录的其他客户端关闭，设置保存完毕，且 Achbit 窗口连续 15 秒没有输入。在其他应用中操作不会重置计时。更新就绪后，可点击侧栏更新箭头或 **关于 Achbit → 安装更新并重启**，跳过这 15 秒等待。如果仍有任务、审批、未保存的设置或输入法正在组字，确认框会说明哪些工作将停止、哪些内容会丢失。取消后任务继续运行。确认后 Host 可以取消任务并回收资源，未完成的任务在更新后不会自动恢复。手动更新可以停止常驻 Host，但会先等在途请求结束，并等其他客户端释放同一安装。确认框打开期间，各个更新入口都会显示正在等待决定，箭头提示会显示具体等待原因。重启后恢复未发送的草稿和先前视图。GUI 已关闭时，更新器不会自行启动它。
+
+0.6.62 及更早版本需要先手动安装一次带更新器的新版本。新的 macOS 安装包安装在 `~/Applications`，此前位于 `/Applications` 的旧副本和旧启动器会保留。请启动新副本，并将 `~/.local/bin` 放在终端 PATH 前面。两个安装位置共用用户数据，请每次只打开其中一个。
+
+通过 `achbit-cli start-host` 启动的常驻 Host 会阻止自动安装，执行 `achbit-cli stop-host` 后才能继续。手动运行安装器或替换便携包前，先完成任务并关闭所有客户端。设置、会话和附件保存在独立的用户目录，替换程序包会保留这些内容。下载、签名校验或安装失败时会显示错误，可以重试。
+
+Windows 安装器无法替换程序文件时，会保留原应用或可恢复的文件，并将原始错误写入 `%LOCALAPPDATA%\Achbit\Logs\installer-error.log`。错误对话框中会显示该路径。
+
+完整更新后请重新打开 Achbit。单项设置、插件、手册或可执行文件的生效时机见[变更何时生效（英文）](product/operations.md#updates)。
+
+PDF 阅读使用随包的网页阅读器和本地 Rust PDF 插件。Documents 插件使用随包的 Rust Typst 渲染器，通过自包含的 Typst 输入导出 PDF。HTML 和 Markdown 导出会保留各自的格式。用户无需安装或配置 Python。
+
+### 产品标识与数据目录
+
+产品名为 Achbit，图标为 AC。各平台图形入口分别是 `Achbit.app`、`Achbit.exe` 和 `Achbit`，终端命令为 `achbit`、`achbit-cli` 和 `achbit-tui`。macOS 便携包另附 `Achbit-CLI.command` 和 `Achbit-TUI.command`。Debug 控制入口为 `achbit-debug`。桌面交互辅助程序为 `Achbit Computer Use.app` 或 `Achbit-Computer-Use.exe`。
+
+从 0.6.61 起，用户目录、Debug 数据目录、环境变量、通信协议、应用标识和默认本地签名名称均使用 Achbit。默认首次启动使用上表中的目录，此前产品的数据和凭据保留原处，需要自行处理旧数据的迁移。自定义启动脚本、远端 Host 和外部集成应使用当前的 `ACHBIT_*` 变量和 `achbit.*` 接口。在 macOS 上可用 `ACHBIT_MACOS_SIGN_IDENTITY` 指定现有证书指纹。可用下载和发布状态见仓库的 Releases 页面。

@@ -1,4 +1,5 @@
 import { messagesFromJournal } from '../dist/local-agent/contextComposer.js';
+import { projectSessionHistory, projectTranscriptTurn } from '../dist/local-agent/reducer.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -92,6 +93,33 @@ for (const ending of ['completed', 'cancelled', 'watch-failed']) test(`managed c
     const updates = requests[2].messages.slice(requests[1].messages.length)
       .filter(m => m.role === 'user').map(m => JSON.parse(m.content));
     assert.ok(updates.some(m => m.process?.status === 'completed'));
+    // Before explicit delivery receipts, the successful main turn and its frozen
+    // composition were the two durable halves of the acknowledgement.
+    const legacy = (await readEvents(journal, sessionId)).map(event => {
+      if (event.type !== 'provider.turn.settled') return event;
+      const { processResults, ...payload } = event.payload;
+      return { ...event, payload };
+    });
+    const terminal = legacy.find(e => e.type === 'process.updated' && e.payload.job.status === 'completed');
+    const carrier = `process-update:${terminal.eventId}`;
+    const request = legacy.find(e => e.type === 'context.composed' && e.payload.messages.some(m => m.contributionId === carrier));
+    assert.ok(request);
+    const delivery = activities => activities.find(a => a.tool?.process)?.tool.process.delivery;
+    assert.equal(delivery(projectSessionHistory(sessionId, legacy).activities), 'sent');
+    const facts = await journal.readTranscriptFacts(sessionId);
+    const legacyPage = { ...facts,
+      events: facts.events.map(e => legacy.find(item => item.sequence === e.sequence)),
+      compositions: facts.compositions.map(c => c.providerRequestId === request.payload.providerRequestId
+        ? { ...c, processResultContributionIds: [carrier] } : c),
+    };
+    assert.equal(delivery(projectTranscriptTurn(sessionId, legacyPage).content.activities), 'sent');
+    const headerOnly = { ...legacyPage, compositions: facts.compositions };
+    assert.equal(delivery(projectTranscriptTurn(sessionId, headerOnly).content.activities), undefined,
+      'a closed run without delivery evidence must not promise a future model turn');
+    const checkpoint = { type: 'context.compacted', sessionId, runId: terminal.runId, sequence: legacy.at(-1).sequence + 1,
+      payload: { compactionId: 'checkpoint:after-job', coveredThroughSequence: legacy.at(-1).sequence, summary: 'Worker finished.' } };
+    assert.equal(messagesFromJournal([...legacy, checkpoint], terminal.runId, [workspaceBinding])
+      .some(m => m.contributionId === carrier), false, 'compaction must not send an acknowledged legacy result again');
   }
   const updates = (await readEvents(journal,sessionId)).filter(e => e.type === 'process.updated');
   assert.equal(updates.filter(e => e.payload.job.status !== 'active').length,1);

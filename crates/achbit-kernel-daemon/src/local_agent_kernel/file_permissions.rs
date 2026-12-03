@@ -10,12 +10,19 @@ pub(super) struct RequestedFiles {
     pub read: Vec<PathBuf>,
     #[serde(default)]
     pub write: Vec<PathBuf>,
+    // Named subsets, never model-supplied absolute gitdirs or arbitrary paths.
+    #[serde(
+        default,
+        rename = "gitMetadataWrite",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub git_metadata_write: Vec<String>,
     pub reason: Option<String>,
 }
 
 impl RequestedFiles {
     pub fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.write.is_empty()
+        self.read.is_empty() && self.write.is_empty() && self.git_metadata_write.is_empty()
     }
 
     fn resolve(&mut self) -> Result<(), LocalAgentKernelError> {
@@ -239,6 +246,83 @@ pub(super) fn prepare_file_access(
             }
         }
     }
+    if !prepared.file_requests.git_metadata_write.is_empty() {
+        let invalid = |message: &str| {
+            LocalAgentKernelError::input(
+                "$.requestFileAccess.gitMetadataWrite",
+                "gitMetadataWriteScope",
+                message,
+                None,
+            )
+        };
+        let backend = config
+            .sandbox_backend
+            .as_deref()
+            .unwrap_or_else(|| achbit_kernel_runtime::workspace_sandbox::native_backend_id());
+        if !cfg!(windows)
+            || config.wsl.is_some()
+            || backend != "windows-lpac"
+            || !is_shell_tool(&prepared.operation)
+            || prepared.is_host_process()
+            || !prepared.workspace_policy.as_ref().is_some_and(|p| {
+                matches!(p.access, WorkspaceAccess::Project)
+                    && p.root == root
+                    && Some(&p.id) == prepared.workspace_id.as_ref()
+            })
+            || !project_roots.iter().any(|p| p == root)
+        {
+            return Err(invalid("Git metadata authority requires the selected, bound project root and native Windows LPAC. No alternate execution target was selected."));
+        }
+        if prepared.file_requests.git_metadata_write.as_slice() != ["refs/tags"]
+            || !prepared.file_requests.read.is_empty()
+            || !prepared.file_requests.write.is_empty()
+            || prepared
+                .file_requests
+                .reason
+                .as_ref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(invalid(
+                "Request only refs/tags and a reason. Request other file access separately.",
+            ));
+        }
+        let metadata = root.join(".git");
+        if !files.read_only.contains(&metadata)
+            || !metadata.join("HEAD").is_file()
+            || !metadata.join("refs").is_dir()
+            || !metadata.join("objects").is_dir()
+            || resolve_path(&metadata).map_err(file_error)? != metadata
+            || metadata
+                .join("commondir")
+                .try_exists()
+                .map_err(|_| invalid("Cannot verify the repository layout."))?
+        {
+            return Err(invalid("Only an ordinary in-project .git directory is supported. Shared and redirected metadata stay protected."));
+        }
+        for area in &prepared.file_requests.git_metadata_write {
+            let path = metadata.join(area);
+            if !achbit_kernel_runtime::file_access::git_metadata_area(area)
+                || !path.is_dir()
+                || resolve_path(&path).map_err(file_error)? != path
+            {
+                return Err(invalid("Select only the existing, non-redirected refs/tags directory. Other refs, objects, config, hooks, credentials and parent directories stay protected."));
+            }
+            prepared.file_requests.write.push(path);
+        }
+        prepared.file_requests.write.sort();
+        prepared.file_requests.write.dedup();
+        #[cfg(windows)]
+        {
+            files.git_tag_grant = Some(
+                achbit_kernel_runtime::workspace_sandbox::windows::capture_tag_grant(&metadata)
+                    .map_err(|_| {
+                        invalid(
+                            "Cannot bind the approved tag directory to its ordinary repository.",
+                        )
+                    })?,
+            );
+        }
+    }
     if matches!(
         prepared.scope,
         PreparedEffectScope::WorkspaceRead | PreparedEffectScope::WorkspaceMutation
@@ -300,6 +384,28 @@ pub(super) fn prepare_file_access(
 }
 
 impl PreparedEffect {
+    /// The session's full-access settings authorize reading one named external file,
+    /// not a reusable grant for its directory. Network permission is independent.
+    pub(super) fn full_access_covers_file_read(&self) -> bool {
+        let [target] = self.private_resolved_targets.as_slice() else {
+            return false;
+        };
+        let target = Path::new(target);
+        matches!(
+            self.input,
+            PreparedToolInput::Builtin(KernelCanonicalInvocation::FsRead { .. })
+        ) && self.permissions.shell_full_access
+            && self.permissions.shell == ShellApprovalMode::Allow
+            && self.permissions.external == PermissionMode::Allow
+            && self.permissions.constraints.allow_host_execution
+            && self.permissions.constraints.allow_external_tools
+            && self.file_requests.write.is_empty()
+            && self.file_requests.git_metadata_write.is_empty()
+            && !self.file_requests.read.is_empty()
+            && self.file_requests.read.iter().all(|path| path == target)
+            && target.is_file()
+    }
+
     pub(super) fn file_environment(&self) -> Value {
         json!({"workspaceId":self.workspace_id,"workspaceRoot":self.workspace_root,
             "shell":self.generation.executor_config.shell_program,
@@ -330,6 +436,10 @@ impl PreparedEffect {
         }
         context["fileEnvironment"] = self.file_environment();
         context["fileAccess"] = self.file_requests.display();
+        if let Some(grant) = &self.file_access.git_tag_grant {
+            // The journal compares this Kernel-only context again on dispatch.
+            context["gitTagDirectoryIds"] = json!(grant.directory_ids);
+        }
         Some(context)
     }
 
@@ -346,7 +456,7 @@ impl PreparedEffect {
     pub(super) fn execution_file_access(&self) -> FileAccessScope {
         let mut files = self.file_access.clone();
         self.file_requests.apply(&mut files);
-        if self.git_write_requested {
+        if self.git_write_requested && self.file_requests.git_metadata_write.is_empty() {
             files.read_only.retain(|path| {
                 !self
                     .file_requests
@@ -698,5 +808,120 @@ mod tests {
                 "original"
             );
         }
+    }
+
+    fn update_permissions(
+        kernel: &LocalAgentKernel,
+        request: &LocalToolExecutionRequest,
+        patches: Value,
+    ) {
+        kernel
+            .journal
+            .append(
+                &json!({"type":"session.permissions.updated", "sessionId":request.session_id,
+            "payload":{"commandId":random_id("command").unwrap(), "patches":patches}}),
+            )
+            .unwrap();
+    }
+
+    fn full_access() -> Value {
+        json!({"agent.permissions.shell":"allow", "agent.permissions.shellAccess":"full",
+            "agent.permissions.networkRead":"allow", "agent.permissions.external":"allow"})
+    }
+
+    #[test]
+    fn full_access_reads_successive_external_screenshots_without_a_reusable_grant() {
+        let resources = resources();
+        let dir = resources.0.join("outside");
+        let (a, b) = (dir.join("shot-a.png"), dir.join("shot-b.png"));
+        for path in [&a, &b] {
+            image::GrayImage::new(1, 1).save(path).unwrap();
+        }
+        let (kernel, mut read, _) =
+            crate::local_agent_kernel::attempt_control_tests::kernel_with_workspaces(
+                resources,
+                "fs.read",
+                json!({"workspaceId":"workspace:test", "path":a}),
+                crate::local_agent_product_tools::test_product_tools(),
+                KernelExecutorConfig {
+                    read_images: true,
+                    ..Default::default()
+                },
+                json!([{"workspaceId":"workspace:test", "displayName":"Project"}]),
+            );
+        assert_eq!(
+            kernel.execute(read.clone()).unwrap()["status"],
+            "approvalRequired"
+        );
+        update_permissions(
+            &kernel,
+            &read,
+            json!({"agent.permissions.external":"allow"}),
+        );
+        assert_eq!(
+            kernel.execute(read.clone()).unwrap()["status"],
+            "approvalRequired"
+        );
+        update_permissions(&kernel, &read, full_access());
+        for (name, path) in [("a", &a), ("b", &b)] {
+            read.call_id = format!("call:shot-{name}");
+            read.attempt_id = format!("attempt:shot-{name}");
+            read.input["path"] = json!(path);
+            if name == "b" {
+                read.input["requestFileAccess"] =
+                    json!({"read":[path], "reason":"Read this screenshot"});
+            }
+            let reply = kernel.execute(read.clone()).unwrap();
+            assert_eq!(reply["status"], "completed", "{reply}");
+            assert_eq!(reply["record"]["authority"]["source"], "userSetting");
+            assert_eq!(
+                reply["record"]["output"]["artifacts"][0]["contentType"],
+                "image/png"
+            );
+        }
+        let environment = kernel.prepare_tool(&read).unwrap().file_environment();
+        assert!(kernel
+            .journal
+            .file_authorizations(&read.session_id, &read.run_id, &environment)
+            .unwrap()
+            .is_empty());
+        // A fresh call after switching back must not inherit either read.
+        update_permissions(
+            &kernel,
+            &read,
+            json!({"agent.permissions.shellAccess":"workspace"}),
+        );
+        read.call_id = "call:after-switch".into();
+        read.attempt_id = "attempt:after-switch".into();
+        assert_eq!(kernel.execute(read).unwrap()["status"], "approvalRequired");
+    }
+
+    #[test]
+    fn full_access_read_does_not_authorize_broader_scopes_or_writes() {
+        let resources = resources();
+        let dir = resources.0.join("outside");
+        let file = dir.join("target.txt");
+        let (kernel, mut read, _) = kernel_with_request(
+            resources.clone(),
+            "fs.read",
+            json!({"workspaceId":"workspace:test", "path":file}),
+        );
+        update_permissions(&kernel, &read, full_access());
+        for extra in [json!({"read":[dir]}), json!({"write":[file]})] {
+            read.input["requestFileAccess"] = extra;
+            let effect = kernel.prepare_tool(&read).unwrap();
+            assert!(matches!(
+                kernel.admit(&read, &effect).unwrap(),
+                Admission::ApprovalRequired
+            ));
+        }
+        let (kernel, write, _) = kernel_with_request(
+            resources,
+            "fs.write",
+            json!({"workspaceId":"workspace:test", "path":file, "content":"changed"}),
+        );
+        update_permissions(&kernel, &write, full_access());
+        assert_eq!(kernel.execute(write).unwrap()["status"], "approvalRequired");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "original");
     }
 }

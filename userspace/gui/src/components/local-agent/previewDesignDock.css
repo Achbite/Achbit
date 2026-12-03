@@ -1,7 +1,7 @@
 /* The footer owns real space: closed controls never cover the authored canvas. */
 .preview-design { position: relative; display: grid; grid-template-columns: minmax(34px,1fr) minmax(0,max-content) minmax(34px,1fr); align-items: center; grid-column: 2; grid-row: 3; min-width: 0; padding: 6px 8px; gap: 4px; font: var(--ac-font-label)/1.4 var(--ac-font-ui); color: var(--ac-foreground); background: var(--ac-surface); }
 .preview-design[hidden] { display: none; }
-.preview-design__nav, .preview-design__tweak { display: flex; align-items: center; padding: 2px; background: var(--ac-surface); border: 1px solid var(--ac-border); border-radius: 999px; box-shadow: var(--ac-shadow-small); }
+.preview-design__nav, .preview-design__tweak { display: flex; align-items: center; padding: 2px; }
 .preview-design__nav { grid-column: 2; align-self: center; justify-self: center; max-width: 100%; }
 .preview-design__tweak { grid-column: 3; justify-self: end; }
 .preview-design__current { flex: 0 1 auto; min-width: 0; }

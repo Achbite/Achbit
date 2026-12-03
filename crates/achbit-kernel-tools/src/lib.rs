@@ -18,6 +18,10 @@ pub use types::{
 /// `KernelToolRegistry`; this module is only the typed executor boundary.
 #[doc(hidden)]
 pub mod kernel_internal {
+    /// Only these existing directory entries can be selected in a Windows LPAC
+    /// Git decision. The wire enum and both admission checks share this list.
+    pub const WINDOWS_GIT_METADATA_AREAS: &[&str] = &["refs/tags"];
+
     pub use crate::invocation_adapter::{
         canonicalize_invocation, normalize_workspace_path, InvocationNormalizationError,
     };

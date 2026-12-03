@@ -35,6 +35,7 @@ import { appendSkillReferences, scopedCheckpoint, skillSurface, type SkillSurfac
 import { cancelledPlanResult, confirmedPlanResult } from './planStage.js';
 import { workspacePermissionInstruction } from './workspaceInstructions.js';
 import { journalModelViews } from './modelView.js';
+import { processDeliveryIndex, deliveryKey } from './processDelivery.js';
 import { modelContextStart } from './modelContext.js';
 import type {
   ContextMessageContribution, SessionToolStage,
@@ -523,7 +524,10 @@ export function messagesFromJournal(
           content: (() => {
             const reply = repliesByMessage.get(event.payload.messageId);
             const question = reply && interactions.get(reply.interactionId);
-            const content = messageContentForModel(event.payload, messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
+            // The wire/journal keeps the stable option ID; the human said the label, not the ID's language.
+            const choice = question?.payload.options?.find(option => option.id === reply?.response);
+            const content = messageContentForModel(choice ? { ...event.payload, content: choice.label } : event.payload,
+              messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
             return question?.payload.mode === 'continue'
               ? `User response to question ${reply!.interactionId}: ${question.payload.prompt}\n\n${content}` : content;
           })(),
@@ -947,6 +951,24 @@ export function messagesFromJournal(
     positions.forEach((position, index) => { messages[position] = sorted[index]!; });
   }
   const result = [...retained, ...messages];
+  // A compaction checkpoint or an unsent composed view can cover a terminal even
+  // though the main request never carried it. Restore only a missing current-run
+  // result, never an unpaired tool message, and never replay the command.
+  if (checkpoint || fixed.throughSequence) {
+    const index = processDeliveryIndex(events, runId);
+    const selected = new Set(result.flatMap(item => {
+      const source = index.carriers.get(item.contributionId); return source ? [deliveryKey(source.job)] : [];
+    }));
+    for (const [key, source] of index.terminals) {
+      if (index.sent.has(key) || selected.has(key)) continue;
+      // Ordinary selected results already survive in the frozen view. Recovery
+      // here is only needed for a source omitted at/behind a real cutoff.
+      if (source.sequence > Math.max(checkpoint?.payload.coveredThroughSequence ?? 0, fixed.throughSequence)) continue;
+      const id = source.id.startsWith('process-update:') ? source.id : `process-resume:${source.id}`;
+      result.push({ contributionId: id, contributionKind:'journalMessages', label:'Managed process result',
+        sourceSequence:source.sequence, message:{role:'user', content:JSON.stringify({process:processResult(source.job, 'notification', reader)})} });
+    }
+  }
   if (skills && !includeReviewEvidence) appendSkillReferences(result, events, skills, fixed.contributions);
   return result;
 }

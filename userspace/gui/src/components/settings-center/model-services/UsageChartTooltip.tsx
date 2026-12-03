@@ -31,7 +31,7 @@ export default function UsageChartTooltip({ anchor, plotRef, id, children }: {
       let x, y;
       if (Math.max(before, after) >= box.width) {
         x = after >= before ? column.right + gap : column.left - gap - box.width;
-        const barTop = bar.firstElementChild?.getBoundingClientRect().top ?? column.top;
+        const barTop = bar.querySelector('.model-bar-fill')?.getBoundingClientRect().top ?? (column.top + column.bottom) / 2;
         y = clamp((pointerY ?? barTop) - box.height / 2, Math.max(top, column.top), Math.min(bottom, column.bottom) - box.height);
         y = clamp(y, top, bottom - box.height);
       } else {

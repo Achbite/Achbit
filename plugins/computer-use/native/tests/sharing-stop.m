@@ -130,10 +130,13 @@ static void ThumbnailFailureKeepsToolFrame(void) {
     NSDictionary *preview = Preview(owner, @{}), *accepted = owner.toolFrame;
     assert(!preview[@"frame"] && [preview[@"frameError"] containsString:@"preview could not be created"]);
     assert([accepted[@"displayTime"] unsignedLongLongValue] == tick);
-    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"]];
+    // Keep this synthetic PNG in the invoking fixture's writable scratch directory.
+    NSString *tmp = NSProcessInfo.processInfo.environment[@"TMPDIR"] ?: NSTemporaryDirectory();
+    NSString *path = [tmp stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"]];
     NSDictionary *request = @{@"windowId":@7, @"generation":@12, @"afterDisplayTime":@(tick-1),
         @"windowWidth":@800, @"windowHeight":@400, @"path":path};
     ACReply *reply = [ACReply new]; ReadToolFrame(owner, request, reply, 0);
+    if (![reply.value[@"ok"] boolValue]) fprintf(stderr, "[macOS fixture] ReadToolFrame: %s\n", [reply.value[@"error"] UTF8String]);
     assert([reply.value[@"ok"] boolValue] && [reply.value[@"data"][@"sequence"] isEqual:accepted[@"sequence"]]);
     NSBitmapImageRep *png = [[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfFile:path]];
     assert(png.pixelsWide == 800 && png.pixelsHigh == 400);
@@ -158,6 +161,65 @@ static NSDictionary *WindowBatch(NSDictionary *cursors) {
     char *raw=ac_sharing_preview([[[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] UTF8String]);
     NSDictionary *reply=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)] options:0 error:nil];
     ac_sharing_free(raw); assert([reply[@"ok"] boolValue]); return reply[@"data"];
+}
+static void DotLeaseAndOwnership(void) {
+    // Fractional points on either side of the primary display. The panel clips
+    // the circle at a target edge; its ink center still denotes the same point.
+    CGRect bounds = CGRectMake(-300, 70, 80, 20);
+    const CGPoint points[] = {{-300,70}, {-220.25,70}, {-300,89.75}, {-220.25,89.75}, {-249.5,78}};
+    for (NSUInteger i = 0; i < sizeof(points)/sizeof(*points); ++i) {
+        CGPoint p = points[i]; CGRect clip = DotClip(bounds,p); CGFloat stroke = 1.25;
+        CGRect ink = DotInk(clip,p,stroke);
+        assert(CGRectContainsRect(bounds,clip) && !CGRectIsEmpty(clip));
+        assert(CGRectGetWidth(ink)+stroke == 10 && CGRectGetHeight(ink)+stroke == 10);
+        assert(CGRectGetMinX(clip)+CGRectGetMidX(ink) == p.x && CGRectGetMaxY(clip)-CGRectGetMidY(ink) == p.y);
+        if (i == 0) assert(clip.size.width == 5 && clip.size.height == 5);
+    }
+    NSDictionary *counts = CaptureCounts();
+    Shares = [NSMutableDictionary new]; PreviewSources = [NSMutableDictionary new]; ParkedWindows = nil;
+    ACShare *a = [ACShare new], *b = [ACShare new], *other = [ACShare new];
+    for (ACShare *s in @[a,b,other]) {
+        s.key = s == other ? @"s\nother" : @"s\nr"; s.window = s == b ? 32 : 31; s.pid = 17;
+        s.generation = NextGeneration(); s.filter = (id)[FrameFilter new]; s.phase = @"active";
+    }
+    SelectWindowSource(a.key,a); SelectWindowSource(other.key,other);
+    CGSize size = CGSizeMake(800,400); uint64_t start = ac_pointer_now_ns(), end = start + 900*NSEC_PER_MSEC;
+    assert(ac_sharing_pointer_feedback(@"s",@"r",31,17,a.generation,size,0,0.999,end));
+    assert(ac_sharing_pointer_feedback(@"s",@"other",31,17,other.generation,size,0.25,0.75,end));
+    NSDictionary *position = a.pointerPosition, *p = LivePointer(position,start);
+    assert([p[@"remainingMs"] isEqual:@900] && !p[@"untilNs"] && [p[@"coordinateSpace"] isEqual:@"target-normalized"]);
+    assert([p[@"x"] isEqual:@0] && [p[@"y"] isEqual:@0.999] && [p[@"pulse"] isEqual:@NO]);
+    assert([LivePointer(position,start + 410*NSEC_PER_MSEC)[@"remainingMs"] isEqual:@490]);
+    assert([LivePointer(position,end-1)[@"remainingMs"] isEqual:@1] && !LivePointer(position,end) && !LivePointer(position,end+1));
+    p = [WindowBatch(@{})[@"windows"] firstObject][@"pointer"];
+    assert([p[@"remainingMs"] unsignedLongLongValue] > 0 && [p[@"remainingMs"] unsignedLongLongValue] <= 900 && !p[@"untilNs"]);
+    assert([Preview(a,@{})[@"pointer"][@"remainingMs"] unsignedLongLongValue] <= [p[@"remainingMs"] unsignedLongLongValue]);
+    assert(a.pointerPosition == position); // Neither preview endpoint rewrites the lease.
+    assert(!ac_sharing_pointer_feedback(@"s",@"other",31,17,a.generation,size,0.5,0.5,end));
+    assert(!ac_sharing_pointer_feedback(@"foreign",@"r",31,17,a.generation,size,0.5,0.5,end));
+    assert(!ac_sharing_pointer_feedback(@"s",@"r",31,18,a.generation,size,0.5,0.5,end));
+    assert(!ac_sharing_pointer_feedback(@"s",@"r",32,17,a.generation,size,0.5,0.5,end));
+    assert(a.pointerPosition == position && [other.pointerPosition[@"x"] isEqual:@0.25]);
+    const double invalid[] = {-0.01,1.0,NAN,INFINITY};
+    for (NSUInteger i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+        assert(!ac_sharing_pointer_feedback(@"s",@"r",31,17,a.generation,size,invalid[i],0.5,end));
+        assert(!ac_sharing_pointer_feedback(@"s",@"r",31,17,a.generation,size,0.5,invalid[i],end));
+        assert(!Preview(a,@{})[@"pointer"]);
+    }
+    assert(!ac_sharing_pointer_feedback(@"s",@"r",31,17,a.generation,CGSizeMake(801,400),0,0,end));
+    uint64_t old = a.generation;
+    assert(ac_sharing_pointer_feedback(@"s",@"r",31,17,old,size,0,0,end));
+    SelectWindowSource(b.key,b);
+    assert(a.generation != old && !Preview(a,@{})[@"pointer"] && !Preview(b,@{})[@"pointer"]);
+    assert(!ac_sharing_pointer_feedback(@"s",@"r",31,17,old,size,0,0,end));
+    SelectWindowSource(a.key,a);
+    assert(!Preview(a,@{})[@"pointer"] && !ac_sharing_pointer_feedback(@"s",@"r",31,17,old,size,0,0,end));
+    assert(ac_sharing_pointer_feedback(@"s",@"r",31,17,a.generation,size,0.5,0.5,end));
+    assert(!ac_sharing_pointer_feedback(@"s",@"r",31,17,a.generation,size,0,0,0) && !Preview(a,@{})[@"pointer"]);
+    assert([Release().value[@"ok"] boolValue] && ![WindowBatch(@{})[@"windows"] count]);
+    assert([Preview(other,@{})[@"pointer"][@"x"] isEqual:@0.25] && [CaptureCounts() isEqual:counts]);
+    ForgetWindowSource(other);
+    puts("[macOS Computer Use] PASS: centered 10pt edge clips, immutable 900ms expiry, bound preview points, no streams or captures, owner-scoped clear/release");
 }
 static void ConcurrentWindows(void) {
     NSString *key=@"s\nr"; NSDictionary *binding=@{@"sessionId":@"s",@"runId":@"r"};
@@ -189,6 +251,7 @@ int main(void) { @autoreleasepool {
     Method m = class_getInstanceMethod(SCContentSharingPicker.class, @selector(setActive:));
     assert(m); method_setImplementation(m, imp_implementationWithBlock(^(id picker, BOOL active) {}));
     NSError *already = [NSError errorWithDomain:SCStreamErrorDomain code:-3808 userInfo:nil];
+    DotLeaseAndOwnership();
     ConcurrentWindows();
     FrameAndSemanticBoundaries();
     ThumbnailFailureKeepsToolFrame();

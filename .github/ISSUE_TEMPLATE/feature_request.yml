@@ -1,0 +1,34 @@
+name: Feature request or proposal
+description: Describe a use case and how to tell whether a change meets it.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write the title and proposal in English. Issues that do not meet the contribution requirements will be rejected and closed immediately. See `CONTRIBUTING.md`.
+        Use public or synthetic examples. Remove private information from text, links and attachments before submitting.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and impact
+      description: Who needs this, what are they trying to do, and what limits them today?
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: Reproduction or change
+      description: Describe the behavior you want through a concrete use case.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification and results
+      description: Give an observable acceptance criterion. If you tried a workaround or prototype, include its actual result. A new proposal can describe an untested acceptance example.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Maintainer decision (if needed)
+      description: For a proposed change to a public interface, storage or permissions, describe the options, recommendation and impact.

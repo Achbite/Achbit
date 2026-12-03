@@ -37,7 +37,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     if (rootRef.current && !visible) return whenPreviewVisible(rootRef.current, async () => setVisible(true));
-  }, [visible]);
+  }, [visible, all.length > 0]);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const interaction = useInteractionFocus();

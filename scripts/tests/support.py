@@ -90,8 +90,8 @@ class OwnedDaemon:
         self.identity: dict[str, Any] | None = None
 
     def start(self, *, wait_for_execution: bool = True) -> None:
-        node = shutil.which("node")
-        require(node is not None, "找不到 Node runtime")
+        node = os.environ.get("ACHBIT_E2E_NODE") or shutil.which("node")
+        require(node is not None and Path(node).is_file(), "找不到 Node runtime")
         require(DAEMON_BINARY.is_file(), f"缺少 Daemon：{DAEMON_BINARY}")
         require(SESSION_BRIDGE.is_file(), f"缺少 Session bridge：{SESSION_BRIDGE}")
         environment = os.environ.copy()

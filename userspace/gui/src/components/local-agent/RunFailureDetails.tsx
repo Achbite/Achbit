@@ -125,8 +125,9 @@ export function RunFailureDetails({ projection, language, onError }: {
   const handoff = projection.contextHandoff;
   const reading = handoff?.status === 'reading';
   const switching = reading && run?.status === 'running';
+  const finishing = run?.status === 'releasing' || run?.status === 'releaseFailed';
   // A completed handoff is published as a transient notice; it is not a state this panel keeps.
-  if (!run || (!error && !switching && !['cancelled', 'indeterminate', 'releasing', 'releaseFailed'].includes(run.status))) return null;
+  if (!run || (!error && !switching && !finishing && !['cancelled', 'indeterminate'].includes(run.status))) return null;
   const zh = language === 'zh-CN';
   const canContinue = !busy && ['failed', 'cancelled'].includes(run.status);
   const label = switching ? (zh ? '正在读取此前工作' : 'Reading previous work')
@@ -167,7 +168,14 @@ export function RunFailureDetails({ projection, language, onError }: {
       <UiIcon name={switching ? 'network' : run.status === 'cancelled' ? 'stop' : error ? 'warning' : 'check'} size={15} />
       <span>{label}</span>
       {canContinue && <Button size="compact" disabled={busy} onClick={() => void continueTask(false)}>{scheduledLabel || (reading ? (zh ? '重试接手' : 'Retry handoff') : (zh ? '继续' : 'Continue'))}</Button>}
-      {switching && <Button size="compact" disabled={busy} onClick={() => void useLocalAgentStore.getState().cancelRun(projection.sessionId, run.runId).catch(cause => onError(String(cause)))}>{zh ? '停止' : 'Stop'}</Button>}
+      {(switching || finishing) && <Button size="compact" disabled={busy} onClick={async () => {
+        setBusy(true);
+        try {
+          await useLocalAgentStore.getState().cancelRun(projection.sessionId, run.runId);
+          onError(null);
+        } catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
+        finally { setBusy(false); }
+      }}>{finishing ? (zh ? '重试结束运行' : 'Retry cleanup') : (zh ? '停止' : 'Stop')}</Button>}
       {(error || snapshot) && <Button size="compact" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{zh ? '详情' : 'Details'}</Button>}
     </div>
     {error && <p className="local-agent__failure-reason" data-expanded={expanded || undefined}>{localizedError(language, error.message, error.code)}</p>}

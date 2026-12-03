@@ -12,6 +12,8 @@ mod conversation_catalog;
 mod conversation_resources;
 #[cfg(feature = "debug-control")]
 mod debug_control;
+#[cfg(all(feature = "debug-control", any(unix, windows)))]
+mod debug_git_fetch;
 #[cfg(feature = "debug-control")]
 mod debug_tools;
 mod github_plugin_account;
@@ -91,6 +93,10 @@ pub(crate) use utils::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(all(feature = "debug-control", target_os = "macos"))]
+    if debug_git_fetch::worker_entry() {
+        return;
+    }
     achbit_host_connection::startup::timing("kernel.entry");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -194,6 +200,13 @@ async fn run() {
         .unwrap_or_else(|error| panic!("无法绑定 Achbit 本地 daemon：{error}"));
     let addr = listener.local_addr().expect("读取 Host 监听地址");
     achbit_host_connection::startup::timing("kernel.listener");
+    configure_host_process_identity(addr).expect("初始化 Host 进程身份");
+    #[cfg(windows)]
+    let _force_quit_job = achbit_host_connection::attached_process::register_current_host_job(
+        &host_process_identity().instance_id,
+    )
+    .inspect_err(|error| eprintln!("host_force_quit_job_unavailable: {error}"))
+    .ok();
     match service_plugins::sources(&user_settings) {
         Ok(sources) => gui_state
             .service_plugins
@@ -204,7 +217,6 @@ async fn run() {
     let workspace_resolver = Arc::new(crate::local_agent_kernel::HostWorkspaceResolver::new(
         gui.clone(),
     ));
-    configure_host_process_identity(addr).expect("初始化 Host 进程身份");
     let desktop = Arc::new(desktop_tools::DesktopHost::new(
         host_process_identity().instance_id.clone(),
         std::env::var(HOST_SHELL_TOKEN_ENV).expect("Host shell token"),

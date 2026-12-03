@@ -147,6 +147,46 @@ test('quit confirmation defaults to cancel, preserves unsaved warnings and confi
   assert.equal(state.prompt, null); assert.equal(state.busy, true);
 });
 
+test('failed shutdown offers a separate force confirmation bound to the same local Host', async t => {
+  const calls = shell(t);
+  const [{ createQuitAction, QuitAchbitControls }, { ModalDialog }] = await loadGuiModules(t,
+    [actionPath, '/src/ui-components/index.ts']);
+  const reason = 'managed_process_cleanup_failed: Process registry lock failed';
+  window.__TAURI__.core.invoke = async (...args) => {
+    calls.push(args);
+    const { confirmHostId, force } = args[1];
+    if (force) return { status: 'exiting' };
+    return { status: 'confirmationRequired', hostId: 'host:attached', active: true,
+      ...(confirmHostId && { forceReason: reason }) };
+  };
+  let state;
+  const action = createQuitAction(next => { state = next; });
+  await action.submit(null);
+  const ordinary = state.prompt;
+  await action.submit(ordinary);
+  const forcePrompt = state.prompt;
+  const view = capture(() => QuitAchbitControls({ language: 'zh-CN', state, action }));
+  const modal = findReactElement(view, node => node.type === ModalDialog);
+  assert.match(renderToStaticMarkup(modal.props.children), /立即中断未完成的任务/);
+  assert.match(renderToStaticMarkup(modal.props.children), /Process registry lock failed/);
+  assert.equal(byAction(view, 'confirm').props.children, '强制退出');
+  const desktop = capture(() => QuitAchbitControls({ language: 'zh-CN', action,
+    state: { ...state, prompt: { ...state.prompt, hostId: 'desktop:1234', desktopOnly: true } } }));
+  const desktopText = renderToStaticMarkup(findReactElement(desktop, node => node.type === ModalDialog).props.children);
+  assert.match(desktopText, /无法确认共享 Host 的状态/);
+  assert.doesNotMatch(desktopText, /断开所有|立即中断/);
+  assert.equal(byAction(view, 'cancel').props.autoFocus, true);
+  await action.submit(ordinary);
+  action.cancel(forcePrompt);
+  await action.submit(forcePrompt);
+  assert.deepEqual(calls, [request(), request('host:attached')]);
+  await action.submit(null);
+  await action.submit(state.prompt);
+  await action.submit(state.prompt);
+  assert.deepEqual(calls.at(-1), ['achbit_quit', { confirmHostId: 'host:attached', hasUnsavedChanges: false, force: true }]);
+  assert.equal(state.busy, true);
+});
+
 test('a quit failure remains visible and retry starts with no previous Host confirmation', async t => {
   const calls = shell(t);
   const [{ createQuitAction, QuitAchbitControls }, runtime] = await loadGuiModules(t, [actionPath, runtimePath]);

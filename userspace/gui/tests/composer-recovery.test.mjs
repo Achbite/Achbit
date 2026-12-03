@@ -33,7 +33,7 @@ test('append confirmation and limits are atomic; undo fingerprint protects newer
   assert.throws(() => restoreUnappliedInputs(draft, [input('one', 1)]), /composer_restore_append_confirmation/);
   const state = restoreUnappliedInputs(draft, [input('one', 1)], true);
   assert.equal(state.draft, 'Keep my work\n\none');
-  const key = composerContentKey(state), focused = { ...state, focused: false, selectionStart: 0 };
+  const key = composerContentKey(state), focused = { ...state, focused: false, selectionStart: 0, selectionDirection: 'backward' };
   assert.equal(composerContentKey(focused), key);
   assert.equal(composerContentKey({ ...state, submissionId: 'submission:failed' }), key, 'send ownership does not invalidate a content-preserving Undo');
   assert.notEqual(composerContentKey({ ...state, draft: state.draft + ' edit' }), key);

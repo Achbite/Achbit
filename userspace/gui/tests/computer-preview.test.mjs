@@ -28,6 +28,28 @@ test('preview keeps an unchanged target frame but never carries it across target
   assert.equal(acceptPreview(active, { state: 'active', target, pointer: { x: 0.4, y: 0.2, pulse: false, sharing: { state: 'stopped' } } }).pointer, undefined);
 });
 
+test('only a fresh in-window native action marks its own current frame; polling cannot renew its deadline', async t => {
+  const { acceptPreview } = await loadGuiModule(t, '/src/services/computerPreview.ts');
+  let now = 10_050; t.mock.method(Date, 'now', () => now);
+  const point = { x: 0, y: 0.999, coordinateSpace: 'target-normalized', remainingMs: 900 };
+  const sample = { state: 'active', target, frame, pointer: point };
+  const first = acceptPreview(null, sample, 10_000);
+  assert.deepEqual(first.pointer, { x: 0, y: 0.999, expiresAt: 10_900 }, 'debit the round trip; keep the real edge position');
+  now += 250;
+  const delta = { state: 'active', target, pointer: { ...point, remainingMs: 650 } };
+  const updated = acceptPreview(first, delta, 10_250);
+  assert.equal(updated.frame, frame); assert.deepEqual(updated.pointer, first.pointer);
+  assert.equal(acceptPreview(updated, { ...delta, pointer: undefined }).pointer, undefined, 'a clear can arrive without new pixels');
+  for (const change of [{x:1}, {y:-0.001}, {x:NaN}, {y:Infinity}, {coordinateSpace:'screen'}, {remainingMs:0}, {remainingMs:901}, {remainingMs:undefined}, {sharing:{state:'stopped'}}]) {
+    assert.equal(acceptPreview(first, { ...sample, pointer:{ ...point, ...change } }).pointer, undefined, JSON.stringify(change));
+  }
+  for (const changed of [{...target,generation:4}, {...target,width:750}, {...target,pid:44}]) {
+    assert.equal(acceptPreview(updated, { ...delta, target:changed }).pointer, undefined, 'no point over a different frame');
+  }
+  assert.equal(acceptPreview(null, { ...sample, target:{ previewId:'p',url:'https://fixture.test' } }).pointer, undefined, 'page operations have no native pointer');
+  now = 11_000; assert.equal(acceptPreview(null, sample, 10_000).pointer, undefined, 'late reply cannot resurrect an expired position');
+});
+
 test('browser preview preserves target identity and removes a closed page until a new target appears', async t => {
   const { acceptPreview } = await loadGuiModule(t, '/src/services/computerPreview.ts');
   const page = { hostInstanceId: 'host:1', windowLabel: 'main', sessionId: 'session:1', previewId: 'page:1', url: 'https://example.test' };
@@ -143,7 +165,7 @@ test('manual preview position stays in the run and is constrained by sidebar, Re
   assert.equal(narrow.maxHeight, 124);
 });
 
-test('one preview image control distinguishes drag from activation and preserves keyboard movement', async t => {
+test('one preview image control supports pointer dragging and keyboard activation without a move tooltip', async t => {
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
   const { ComputerPreviewTarget } = await loadGuiModule(t, '/src/achbit-gui/layout/ComputerTargetPreview.tsx');
@@ -152,11 +174,13 @@ test('one preview image control distinguishes drag from activation and preserves
   class PreviewBounds { get left() { return 100; } get top() { return 200; } }
   const handle = { dataset: {}, setPointerCapture: id => captures.add(id), hasPointerCapture: id => captures.has(id), releasePointerCapture: id => captures.delete(id) };
   const pointer = (x, y) => ({ button: 0, isPrimary: true, pointerId: 1, clientX: x, clientY: y, currentTarget: handle, preventDefault() {} });
-  const click = detail => ({ detail, preventDefault() {}, stopPropagation() {} });
+  const click = detail => ({ button:0, detail, preventDefault() {}, stopPropagation() {} });
   function Probe() {
     const control = ComputerPreviewTarget({ view: { state: 'active', target, frame }, language: 'en-US', activating: false,
       getPosition: () => new PreviewBounds(), onMove: value => moves.push(value), onActivate: () => activations.push('activate') });
     const handlers = control.props;
+    handlers.onClick({...click(1), ctrlKey:true});
+    assert.deepEqual(activations, [], 'a context click on the picture must not open the target');
     handlers.onPointerDown(pointer(20, 30));
     handlers.onPointerMove(pointer(22, 31));
     handlers.onPointerUp(pointer(22, 31));
@@ -172,14 +196,14 @@ test('one preview image control distinguishes drag from activation and preserves
     assert.equal(activations.length, 1, 'releasing a drag must not activate the native target');
     assert.equal(handle.dataset.dragging, undefined);
     assert.equal(captures.size, 0);
-    handlers.onKeyDown({ key: 'ArrowLeft', shiftKey: true, preventDefault() {} });
-    assert.deepEqual(moves.at(-1), { left: 60, top: 200 });
+    assert.equal(handlers.onKeyDown, undefined, 'the move handler does not intercept keys');
+    assert.equal(handlers.title, undefined, 'hover has no native move tooltip');
     handlers.onClick(click(0));
     assert.equal(activations.length, 2, 'keyboard activation still reveals the target');
     handlers.onPointerDown(pointer(20, 30));
     handlers.onPointerCancel(pointer(20, 30));
     handlers.onPointerMove(pointer(80, 80));
-    assert.equal(moves.length, 2, 'cancelled gestures stop moving');
+    assert.deepEqual(moves, [{ left: 120, top: 220 }], 'cancelled gestures do not add a move');
     handlers.onClick(click(1));
     assert.equal(activations.length, 2, 'cancelling even a small gesture cannot activate the target');
     return control;
@@ -198,8 +222,12 @@ test('preview can still move while target activation is pending without submitti
   function Probe() {
     const control = ComputerPreviewTarget({ view: { state: 'active', target, frame }, language: 'en-US', activating: true,
       getPosition: () => ({ left: 100, top: 200 }), onMove: value => moves.push(value), onActivate: () => assert.fail('pending activation must not submit again') });
-    control.props.onClick({ detail: 0 });
-    control.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    control.props.onClick({ button:0, detail:0, stopPropagation() {} });
+    let captured = false;
+    const handle = {dataset:{},setPointerCapture(){captured=true;},hasPointerCapture(){return captured;},releasePointerCapture(){captured=false;}};
+    const event = {button:0,isPrimary:true,pointerId:2,currentTarget:handle,clientX:40,clientY:20,preventDefault(){}};
+    control.props.onPointerDown(event);control.props.onPointerMove({...event,clientY:30});control.props.onPointerUp({...event,clientY:30});
+    assert.equal(captured,false);
     return control;
   }
   const html = renderToStaticMarkup(createElement(Probe));
@@ -217,7 +245,7 @@ test('two preview controls move and activate their own targets without sharing d
   const captures = new Set();
   const handle = { dataset: {}, setPointerCapture: id => captures.add(id), hasPointerCapture: id => captures.has(id), releasePointerCapture: id => captures.delete(id) };
   const pointer = (x, y) => ({ button: 0, isPrimary: true, pointerId: 1, clientX: x, clientY: y, currentTarget: handle, preventDefault() {} });
-  const click = () => ({ detail: 1, preventDefault() {}, stopPropagation() {} });
+  const click = () => ({ button:0, detail:1, preventDefault() {}, stopPropagation() {} });
   function Probe() {
     const controls = [target, page].map((boundTarget, index) => ComputerPreviewTarget({
       view: { state: 'active', target: boundTarget, frame }, language: 'en-US', activating: index === 0,

@@ -51,6 +51,7 @@ extern "C" {
     fn AXUIElementIsAttributeSettable(element: Ref, name: Ref, result: *mut bool) -> i32;
     fn CGRectMakeWithDictionaryRepresentation(dictionary: Ref, rect: *mut Rect) -> bool;
     fn AXUIElementSetMessagingTimeout(element: Ref, timeout: f32) -> i32;
+    fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(value: Ref, kind: u32, result: *mut c_void) -> bool;
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> Ref;
@@ -120,6 +121,15 @@ struct VisualObservation {
     selected_by_user: bool,
 }
 impl Observation {
+    fn feedback_target(&self) -> crate::indicator::Target {
+        crate::indicator::Target {
+            window: self.window_id,
+            pid: self.pid,
+            bounds: self.bounds,
+            generation: self.visual.map(|v| v.generation),
+        }
+    }
+
     fn validate_visual(&self) -> Result<(), String> {
         if let Some(visual) = self.visual {
             crate::sharing::validate(&self.binding, self.window_id, visual.generation)?;
@@ -128,6 +138,11 @@ impl Observation {
     }
 }
 impl Rect {
+    pub(crate) fn normalized(self, point: Point) -> Option<Point> {
+        mac_observation::normalized_point(self.logical(), point.x, point.y)
+            .map(|(x, y)| Point { x, y })
+    }
+
     fn logical(self) -> crate::protocol::Bounds {
         crate::protocol::Bounds {
             x: self.origin.x,
@@ -374,7 +389,9 @@ unsafe fn window_bounds(window: Ref) -> Result<Rect, String> {
             height: 0.0,
         },
     };
-    if !AXValueGetValue(position.0, 1, (&mut rect.origin as *mut Point).cast())
+    if CFGetTypeID(position.0) != AXValueGetTypeID()
+        || CFGetTypeID(size.0) != AXValueGetTypeID()
+        || !AXValueGetValue(position.0, 1, (&mut rect.origin as *mut Point).cast())
         || !AXValueGetValue(size.0, 2, (&mut rect.size as *mut Size).cast())
         || !rect.origin.x.is_finite()
         || !rect.origin.y.is_finite()
@@ -550,7 +567,7 @@ unsafe fn tree_item(element: Ref, depth: usize) -> Result<Value, String> {
     Ok(item)
 }
 
-unsafe fn prepare_value_input(element: Ref, role: &Value) -> Result<(), String> {
+unsafe fn prepare_value_input(element: Ref, role: Option<&str>) -> Result<(), String> {
     let name = NSString::from_str("AXValue");
     let mut settable = false;
     let error =
@@ -560,10 +577,8 @@ unsafe fn prepare_value_input(element: Ref, role: &Value) -> Result<(), String> 
             "The observed control's AXValue is not writable (AX error {error}); setValue was not dispatched"
         ));
     }
-    if matches!(
-        role.as_str(),
-        Some("AXTextField" | "AXTextArea" | "AXComboBox")
-    ) && value_attribute(element, "AXFocused")? != Some(json!(true))
+    if matches!(role, Some("AXTextField" | "AXTextArea" | "AXComboBox"))
+        && value_attribute(element, "AXFocused")? != Some(json!(true))
     {
         // WebKit edits through its current editor selection. Focus the exact
         // retained control before setting its value; never inject global keys.
@@ -788,17 +803,19 @@ unsafe fn observe(
         // this does not enumerate SCK content or start/stop any stream.
         crate::sharing::request(json!({"operation":"enterAX"}), binding)?;
     }
+    let owner = binding.clone();
     let (mut items, accessibility, window_info, window_id, bounds) = if pixels {
         let id =
             window_id.ok_or("Pixel observation requires an exact windowId from listWindows")?;
-        let (owner, bounds) = window_snapshot(id)?;
-        if owner != pid {
+        let (window_pid, bounds) = window_snapshot(id)?;
+        if window_pid != pid {
             return Err("Window does not belong to the requested app".into());
         }
         if foreground && activate_requested {
             activate_pixel_target(app, pid, id, bounds)?;
         }
-        on_main_thread(app, || {
+        on_main_thread(app, move || {
+            crate::indicator::observe_target(&owner, id, pid, bounds, true);
             OBSERVED_WINDOW.with(|slot| slot.borrow_mut().take());
             Ok(())
         })?;
@@ -812,6 +829,7 @@ unsafe fn observe(
     } else {
         with_accessibility(app, pid, move |root| {
             let (element, window_id, bounds) = select_window(root, window_id, pid)?;
+            crate::indicator::observe_target(&owner, window_id, pid, bounds, kind != Kind::Ax);
             if foreground && activate_requested {
                 activate_window(pid, element.0)?;
             }
@@ -1388,7 +1406,13 @@ pub fn execute(
         } else {
             observation.as_ref().map(|saved| saved.window_id)
         };
+        let input_owner = (action != "observe").then(|| binding.clone());
         let pid: i32 = on_main_thread(gui, move || {
+            // Only a new input for an already matched observation replaces its
+            // run's old point. Status, capture and automatic reads never refresh it.
+            if let Some(owner) = input_owner {
+                crate::indicator::hide_binding(&owner);
+            }
             AX_DIAGNOSTICS.with(|slot| *slot.borrow_mut() = json!({"targetBundleId":target_bundle,"windowId":target_window,"stage":"target"}));
             let app = if let Some(id) = target_window {
                 let (pid, _) = window_snapshot(id)?;
@@ -1500,7 +1524,8 @@ pub fn execute(
                     if value_attribute(element.0, "AXEnabled")? == Some(json!(false)) {
                         return Err("The observed control is disabled; no input dispatched".into());
                     }
-                    if arguments["action"] == "computer:press" {
+                    let press = arguments["action"] == "computer:press";
+                    if press {
                         let mut actions = std::ptr::null();
                         let code = AXUIElementCopyActionNames(element.0, &mut actions);
                         if code != 0 {
@@ -1517,27 +1542,21 @@ pub fn execute(
                         {
                             return Err("The observed control does not support AXPress; no input dispatched".into());
                         }
+                    } else {
+                        let role = text_attribute(element.0, "AXRole")?;
+                        prepare_value_input(element.0, role.as_deref())?;
                     }
-                    let item = tree_item(element.0, 0)?;
-                    let marker = item["bounds"].as_object().and_then(|_| {
-                        Some(Point {
-                            x: item["bounds"]["x"].as_f64()?
-                                + item["bounds"]["width"].as_f64()? / 2.0,
-                            y: item["bounds"]["y"].as_f64()?
-                                + item["bounds"]["height"].as_f64()? / 2.0,
-                        })
+                    // Only optional geometry is best-effort. The element/window,
+                    // enabled, action, focus and writability checks above are not.
+                    // Focusing an editor can scroll it, so sample after preparation.
+                    let marker = window_bounds(element.0).ok().map(|r| Point {
+                        x: r.origin.x + r.size.width / 2.0,
+                        y: r.origin.y + r.size.height / 2.0,
                     });
-                    crate::indicator::show(
-                        saved_for_input.window_id,
-                        marker,
-                        &saved_for_input.binding,
-                        saved_for_input.visual.map(|v| v.generation),
-                    )?;
-                    let error = if arguments["action"] == "computer:press" {
+                    let error = if press {
                         let action = NSString::from_str("AXPress");
                         AXUIElementPerformAction(element.0, (&*action as *const NSString).cast())
                     } else {
-                        prepare_value_input(element.0, &item["role"])?;
                         let name = NSString::from_str("AXValue");
                         let value =
                             NSString::from_str(arguments["text"].as_str().ok_or("Missing text")?);
@@ -1549,17 +1568,18 @@ pub fn execute(
                     };
                     if error != 0 {
                         ax_failure(
-                            if arguments["action"] == "computer:press" {
-                                "AXPress"
-                            } else {
-                                "AXSetValue"
-                            },
+                            if press { "AXPress" } else { "AXSetValue" },
                             Some(error),
                             "AX effect is not confirmed",
                         );
                         return Err(format!("AX operation returned error {error}; effect is not confirmed. Observe before deciding any further action; no HID fallback was attempted."));
                     }
-                    Ok((arguments["action"] == "computer:setValue").then_some(index))
+                    crate::indicator::dispatched(
+                        saved_for_input.feedback_target(),
+                        &saved_for_input.binding,
+                        marker,
+                    );
+                    Ok((!press).then_some(index))
                 } else {
                     if !window.focused(root)? {
                         return Err("Observed window lost focus before input; observe again".into());
@@ -1726,13 +1746,17 @@ fn activate_shared_target(
     }
 }
 
+pub(crate) unsafe fn point_on_display(p: Point) -> bool {
+    let (mut display, mut count) = (0, 0);
+    CGGetDisplaysWithPoint(p, 1, &mut display, &mut count) == 0 && count > 0
+}
+
 // A single-window bitmap does not prove the same screen point is unobstructed.
 // Ask the system which window would receive mouse-down, not which rectangular
 // window bounds overlap. This also handles mouse-through panels and holes in
 // windows, and does not depend on the covering window having an AX provider.
 unsafe fn verify_pointer_target(p: Point, saved: &Observation) -> Result<(), String> {
-    let (mut display, mut count) = (0, 0);
-    if CGGetDisplaysWithPoint(p, 1, &mut display, &mut count) != 0 || count == 0 {
+    if !point_on_display(p) {
         return Err("Point is not on an active display; no input dispatched".into());
     }
     if !(saved.bounds.origin.x..saved.bounds.origin.x + saved.bounds.size.width).contains(&p.x)
@@ -1783,6 +1807,7 @@ unsafe fn dispatch_input(input: &Value, saved: &Observation) -> Result<(), Strin
         .trim_start_matches("computer:");
     let null = std::ptr::null();
     let mut events = vec![];
+    let mut scroll_displacement = false;
     match action {
         "click" => {
             let p = point(input, "x", "y", &saved)?;
@@ -1835,6 +1860,7 @@ unsafe fn dispatch_input(input: &Value, saved: &Observation) -> Result<(), Strin
                 .map_err(|_| "deltaX too large")?;
             let dy = i32::try_from(input["deltaY"].as_i64().ok_or("Missing deltaY")?)
                 .map_err(|_| "deltaY too large")?;
+            scroll_displacement = dx != 0 || dy != 0;
             events.push(Owned::new(CGEventCreateScrollWheelEvent(
                 null, 0, 2, dy, dx,
             ))?);
@@ -1843,13 +1869,16 @@ unsafe fn dispatch_input(input: &Value, saved: &Observation) -> Result<(), Strin
     }
     // Validate all sampled positions before the first mouse-down; do not
     // leave a drag half-dispatched as a consequence of a bad destination.
+    let mut verified_scroll = None;
     if matches!(action, "click" | "drag") {
         for event in &events {
             verify_pointer_target(CGEventGetLocation(event.0), saved)?;
         }
     } else if action == "scroll" {
         let cursor = Owned::new(CGEventCreate(null))?;
-        verify_pointer_target(CGEventGetLocation(cursor.0), saved)?;
+        let p = CGEventGetLocation(cursor.0);
+        verify_pointer_target(p, saved)?;
+        verified_scroll = scroll_displacement.then_some(p);
     } else if saved.pixels {
         let root = Owned::new(AXUIElementCreateApplication(saved.pid))?;
         let window = attribute(root.0,"AXFocusedWindow")?.ok_or("Pixel target's key window cannot be verified; use a fresh AX observation before keyboard input")?;
@@ -1863,20 +1892,24 @@ unsafe fn dispatch_input(input: &Value, saved: &Observation) -> Result<(), Strin
         return Err("Target changed during hit verification; no input dispatched".into());
     }
     for event in events {
-        if matches!(CGEventGetType(event.0), 1 | 2 | 6) {
-            // Decoration failure must not strand a mouse-down or mask already
-            // dispatched input. All fallible event creation and checks are above.
-            if let Err(error) = crate::indicator::show(
-                saved.window_id,
-                Some(CGEventGetLocation(event.0)),
-                &saved.binding,
-                saved.visual.map(|v| v.generation),
-            ) {
-                eprintln!("computer_pointer_feedback_unavailable: {error}");
-            }
-        }
+        let kind = CGEventGetType(event.0);
+        let marker = if matches!(kind, 1 | 2 | 6) {
+            Some(CGEventGetLocation(event.0))
+        } else {
+            // A wheel is routed at the real mouse. Never reposition it. If the
+            // preflight, event location and cursor at dispatch disagree, omit the dot.
+            verified_scroll.filter(|p| {
+                CGEventGetLocation(event.0) == *p
+                    && Owned::new(CGEventCreate(null))
+                        .ok()
+                        .is_some_and(|now| CGEventGetLocation(now.0) == *p)
+            })
+        };
         CGEventPost(0, event.0);
-        if action == "drag" && matches!(CGEventGetType(event.0), 1 | 6) {
+        if marker.is_some() {
+            crate::indicator::dispatched(saved.feedback_target(), &saved.binding, marker);
+        }
+        if action == "drag" && matches!(kind, 1 | 6) {
             // Pace the real input events, not a later replay animation. Target
             // frames and published pointer positions remain readable through
             // the separate presentation channel while this dispatch is active.

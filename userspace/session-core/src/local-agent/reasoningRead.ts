@@ -5,24 +5,35 @@ type Part = { kind: 'text' | 'summary'; content: string };
 
 // A display window, independent of the Provider replay data and journal.
 export class LiveReasoning {
-  reset(): void { this.requestId = ''; this.contents = { text: '', summary: '' }; this.total = 0; }
   private requestId = '';
   private runId = '';
-  private contents = { text: '', summary: '' };
-  private total = 0;
-  append(requestId: string, runId: string, text: string, kind: 'text' | 'summary'): void {
-    if (requestId !== this.requestId) {
-      this.requestId = requestId; this.runId = runId; this.contents = { text: '', summary: '' }; this.total = 0;
+  private parts: Part[] = [];
+  private lengths = { text: 0, summary: 0 };
+  private truncated = false;
+  reset(): void { this.requestId = this.runId = ''; this.parts = []; this.lengths = { text: 0, summary: 0 }; this.truncated = false; }
+  append(requestId: string, runId: string, text: string, kind: Part['kind']): void {
+    if (requestId !== this.requestId || runId !== this.runId) { this.reset(); this.requestId = requestId; this.runId = runId; }
+    if (!text) return;
+    const last = this.parts.at(-1);
+    if (last?.kind === kind) last.content += text;
+    else this.parts.push({ kind, content: text });
+    this.lengths[kind] += text.length;
+    if (this.lengths[kind] <= WINDOW / 2) return;
+    this.truncated = true;
+    for (const part of this.parts) {
+      if (part.kind !== kind) continue;
+      let cut = Math.min(part.content.length, this.lengths[kind] - WINDOW / 2);
+      if (/^[\uDC00-\uDFFF]/u.test(part.content.slice(cut, cut + 1))) cut++;
+      part.content = part.content.slice(cut);
+      this.lengths[kind] -= cut;
+      if (this.lengths[kind] <= WINDOW / 2) break;
     }
-    this.total += text.length;
-    this.contents[kind] = (this.contents[kind] + text).slice(-WINDOW / 2);
-    if (/^[\uDC00-\uDFFF]/u.test(this.contents[kind])) this.contents[kind] = this.contents[kind].slice(1);
+    this.parts = this.parts.filter(part => part.content.length);
   }
   read(requestId: string): JsonObject {
     const matches = this.requestId === requestId;
     return { providerRequestId: requestId, runId: matches ? this.runId : null, live: true,
-      parts: matches ? Object.entries(this.contents).filter(([, content]) => content).map(([kind, content]) => ({ kind, content })) : [],
-      truncated: matches && this.total > this.contents.text.length + this.contents.summary.length, nextOffset: null };
+      parts: matches ? this.parts.map(part => ({ ...part })) : [], truncated: matches && this.truncated, nextOffset: null };
   }
 }
 
@@ -30,29 +41,50 @@ export function reasoningReadItem(
   event: Extract<SessionEvent, { type: 'provider.turn.settled' }>, offset: number | null,
 ): JsonObject {
   const parts: Part[] = [];
+  // List reads carry placement and UTF-16 ranges only. The actual text remains a named, bounded read.
+  const spans: Array<{ start: number; end: number; after?: string }> = [];
+  let total = 0, after: string | undefined, lastReasoningAfter: string | undefined;
+  const append = (kind: Part['kind'], content: string) => {
+    if (!content) return;
+    parts.push({ kind, content });
+    if (offset === null) {
+      const last = spans.at(-1);
+      if (last && last.after === after) last.end += content.length;
+      else spans.push({ start: total, end: total + content.length, ...(after ? { after } : {}) });
+    }
+    total += content.length;
+  };
   if (event.payload.outcome === 'completed') {
     for (const block of event.payload.orderedOutputBlocks ?? []) {
-      if (block.kind !== 'reasoning') continue;
+      if (block.kind !== 'reasoning') {
+        after = block.kind === 'narrative' ? `narrative:${block.narrativeId}`
+          : block.kind === 'finalMessage' ? `message:${block.messageId}`
+          : block.kind === 'providerHosted' ? `activity:${block.activityId}` : `call:${block.callId}`;
+        continue;
+      }
+      lastReasoningAfter = after;
       const content = block.item.content;
       if (Array.isArray(content)) for (const item of content) {
         if (item && typeof item === 'object' && !Array.isArray(item)
           && item.type === 'reasoning_text' && typeof item.text === 'string') {
-          parts.push({ kind: 'text', content: item.text });
+          append('text', item.text);
         }
       }
       const summary = block.item.summary;
       if (Array.isArray(summary)) for (const item of summary) {
         if (item && typeof item === 'object' && !Array.isArray(item)
           && item.type === 'summary_text' && typeof item.text === 'string') {
-          parts.push({ kind: 'summary', content: item.text });
+          append('summary', item.text);
         }
       }
     }
     if (!parts.some((part) => part.kind === 'text') && event.payload.reasoningContent) {
-      parts.push({ kind: 'text', content: event.payload.reasoningContent });
+      after = lastReasoningAfter;
+      append('text', event.payload.reasoningContent);
     }
   }
-  const total = parts.reduce((sum, part) => sum + part.content.length, 0);
+  const identity = { sequence: event.sequence, providerRequestId: event.payload.providerRequestId,
+    runId: event.runId, kinds: [...new Set(parts.map(part => part.kind))], live: false };
   let skip = offset ?? 0;
   let remaining = WINDOW;
   const page: Part[] = [];
@@ -67,8 +99,6 @@ export function reasoningReadItem(
     if (remaining <= 1) break;
   }
   const end = (offset ?? 0) + page.reduce((sum, part) => sum + part.content.length, 0);
-  return { sequence: event.sequence, providerRequestId: event.payload.providerRequestId,
-    runId: event.runId, kinds: [...new Set(parts.map((part) => part.kind))], live: false,
-    ...(offset === null ? {} : { parts: page }),
+  return { ...identity, ...(offset === null ? { purpose: event.payload.purpose, spans } : { parts: page }),
     truncated: end < total, nextOffset: end < total ? end : null };
 }

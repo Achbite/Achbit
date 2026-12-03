@@ -120,7 +120,10 @@ pub(super) fn provider_schema_for_tool(tool: KernelToolKind) -> Value {
                     "properties": {
                         "reason": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "Explain why the external paths are needed." },
                         "read": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                        "write": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "External paths only. Select the owning workspace for project writes; this field does not grant them." }
+                        "write": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "External paths only. Select the owning workspace for project writes; this field does not grant them." },
+                        "gitMetadataWrite": { "type": "array", "minItems": 1, "maxItems": crate::kernel_internal::WINDOWS_GIT_METADATA_AREAS.len(), "uniqueItems": true,
+                            "items": { "type": "string", "enum": crate::kernel_internal::WINDOWS_GIT_METADATA_AREAS },
+                            "description": "Windows LPAC only: request one-call user approval to create or replace tag entries in the bound repository's existing .git/refs/tags. Supply a reason. Does not grant other Git metadata, the worktree, Host, or network." }
                     },
                     "additionalProperties": false
                 },
@@ -189,6 +192,23 @@ pub(super) fn provider_schema_for_tool(tool: KernelToolKind) -> Value {
             provider_schema_for_tool(KernelToolKind::ProcessShell)["properties"]
                 ["requestFileAccess"]
                 .clone();
+    }
+    if matches!(
+        tool,
+        KernelToolKind::FsRead
+            | KernelToolKind::FsWrite
+            | KernelToolKind::FsEdit
+            | KernelToolKind::FsDelete
+    ) || !cfg!(windows)
+        && matches!(
+            tool,
+            KernelToolKind::ProcessShell | KernelToolKind::ProcessPowerShell
+        )
+    {
+        schema["properties"]["requestFileAccess"]["properties"]
+            .as_object_mut()
+            .expect("file access properties")
+            .remove("gitMetadataWrite");
     }
     schema
 }

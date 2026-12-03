@@ -2,6 +2,8 @@
 //! Agent Loop. Preparation, permissions, mutation locks and executors are shared.
 use super::*;
 use tokio::sync::{Notify, Semaphore};
+#[cfg(any(target_os = "macos", windows))]
+mod git_fetch;
 
 pub(crate) type DebugPermissionReader =
     Arc<dyn Fn() -> Result<LocalAgentPermissionPolicy, LocalAgentKernelError> + Send + Sync>;
@@ -33,6 +35,8 @@ struct DebugOperation {
     cancelled: Notify,
     record: Mutex<Value>,
     approval_started: Mutex<Option<Instant>>,
+    #[cfg(any(target_os = "macos", windows))]
+    fetch: Option<Mutex<Option<crate::debug_git_fetch::Plan>>>,
 }
 
 fn failure(code: &'static str, message: impl Into<String>) -> LocalAgentKernelError {
@@ -170,6 +174,25 @@ impl LocalAgentKernel {
         tool: &str,
         input: Value,
     ) -> Result<Value, LocalAgentKernelError> {
+        self.debug_submit(control_id, tool, input, false)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn debug_git_fetch(
+        &self,
+        control_id: &str,
+        input: Value,
+    ) -> Result<Value, LocalAgentKernelError> {
+        self.debug_submit(control_id, "git.fetch", input, true)
+    }
+
+    fn debug_submit(
+        &self,
+        control_id: &str,
+        tool: &str,
+        input: Value,
+        _fetch: bool,
+    ) -> Result<Value, LocalAgentKernelError> {
         let controls = self.debug.controls.lock().map_err(|_| lock_error())?;
         let owner = controls.get(control_id).cloned().ok_or_else(|| {
             failure(
@@ -177,6 +200,23 @@ impl LocalAgentKernel {
                 "Debug component context is not bound",
             )
         })?;
+        #[cfg(any(target_os = "macos", windows))]
+        if _fetch
+            && self
+                .debug
+                .active
+                .lock()
+                .map_err(|_| lock_error())?
+                .values()
+                .filter(|op| op.fetch.is_some())
+                .count()
+                >= 4
+        {
+            return Err(failure(
+                "git_fetch_queue_full",
+                "At most four pending or active Debug fetch plans are retained",
+            ));
+        }
         let accepted = Instant::now();
         let id = random_id("debug-operation")?;
         let call_id = random_id("call")?;
@@ -204,6 +244,8 @@ impl LocalAgentKernel {
             cancelled: Notify::new(),
             record: Mutex::new(record.clone()),
             approval_started: Mutex::new(None),
+            #[cfg(any(target_os = "macos", windows))]
+            fetch: _fetch.then(Mutex::default),
         });
         self.debug
             .active
@@ -273,6 +315,10 @@ impl LocalAgentKernel {
                     + queue_time.as_micros()
             );
         })?;
+        #[cfg(any(target_os = "macos", windows))]
+        if op.fetch.is_some() {
+            return self.execute_debug_git_fetch(op, approval);
+        }
         let prepared_start = Instant::now();
         let mut prepared = match self.debug_prepare(op) {
             Ok(prepared) => prepared,
@@ -517,6 +563,11 @@ impl LocalAgentKernel {
         )?;
         prepared.file_access.sandbox_backend =
             prepared.generation.executor_config.sandbox_backend.clone();
+        if !prepared.file_requests.git_metadata_write.is_empty()
+            && prepared.network_request.is_some()
+        {
+            return Err(LocalAgentKernelError::input("$.requestNetworkPermission", "separateNetworkGrant", "Direct operations cannot combine a Git metadata approval with a new network grant.", None));
+        }
         prepared.file_access.network_access = prepared.network_request.is_some();
         if let PreparedToolInput::Container { input, target } = &mut prepared.input {
             *target = prepared
@@ -578,6 +629,9 @@ impl LocalAgentKernel {
         // seeing resourcesReleased must be able to release its control at once.
         let mut active = self.debug.active.lock().map_err(|_| lock_error())?;
         let mut current = op.record.lock().map_err(|_| lock_error())?;
+        if !active.contains_key(&op.id) {
+            return Ok(()); // A concurrent decision/cancellation already settled this owner.
+        }
         let mut record = current.clone();
         record["status"] = json!(status);
         record["completedAt"] = json!(crate::now_text());

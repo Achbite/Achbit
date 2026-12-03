@@ -250,6 +250,7 @@ impl UsageStore {
         let mut totals = Totals::default();
         let mut connections = BTreeMap::<String, Totals>::new();
         let mut sessions = BTreeMap::<String, Totals>::new();
+        let mut series = BTreeMap::<String, (Totals, Vec<Totals>)>::new();
         let db = self.db.lock().expect("usage store");
         let mut statement = db.prepare("SELECT record FROM provider_usage WHERE started_at>=?1 AND started_at<?2
             AND (?3 IS NULL OR connection_id=?3) AND (?4 IS NULL OR model=?4) AND (?5 IS NULL OR session_id=?5)
@@ -277,18 +278,35 @@ impl UsageStore {
             if let Some(id) = &record.session_id {
                 sessions.entry(id.clone()).or_default().add(&record);
             }
-            if let Some(bucket) = buckets
-                .iter_mut()
-                .find(|b| record.started_at >= b.start && record.started_at < b.end)
-            {
+            let index = buckets.partition_point(|bucket| bucket.end <= record.started_at);
+            if let Some(bucket) = buckets.get_mut(index) {
                 bucket.totals.add(&record);
             }
+            if let Some(group_by) = query.group_by {
+                let key = match group_by {
+                    UsageGroupBy::Connection => &record.connection_id,
+                    UsageGroupBy::RequestedModel => &record.requested_model,
+                };
+                let (group_total, group_buckets) = series
+                    .entry(key.clone())
+                    .or_insert_with(|| (Totals::default(), vec![Totals::default(); buckets.len()]));
+                group_total.add(&record);
+                if let Some(bucket) = group_buckets.get_mut(index) {
+                    bucket.add(&record);
+                }
+            }
         }
-        Ok(
-            json!({"query":query,"currency":"USD","coverageFrom":self.coverage_from,"totals":totals,"buckets":buckets,
+        let mut report = json!({"query":query,"currency":"USD","coverageFrom":self.coverage_from,"totals":totals,"buckets":buckets,
             "connections":connections.into_iter().map(|(id,t)| { let mut v=json!(t);v["connectionId"]=json!(id);v }).collect::<Vec<_>>(),
-            "sessions":sessions.into_iter().map(|(id,t)| { let mut v=json!(t);v["sessionId"]=json!(id);v }).collect::<Vec<_>>() }),
-        )
+            "sessions":sessions.into_iter().map(|(id,t)| { let mut v=json!(t);v["sessionId"]=json!(id);v }).collect::<Vec<_>>() });
+        if let Some(group_by) = query.group_by {
+            report["series"] = Value::Array(
+                series.into_iter().map(|(key, (totals, buckets))| {
+                    json!({ "groupBy": group_by, "key": key, "totals": totals, "buckets": buckets })
+                }).collect()
+            );
+        }
+        Ok(report)
     }
 }
 
@@ -412,6 +430,13 @@ fn estimate(price: &ModelPrice, observed: &ObservedUsage) -> (Option<f64>, bool)
     (Some(cost * multiplier / 1_000_000.0), complete)
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum UsageGroupBy {
+    Connection,
+    RequestedModel,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UsageQuery {
@@ -422,8 +447,10 @@ pub(crate) struct UsageQuery {
     connection_id: Option<String>,
     model_id: Option<String>,
     session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_by: Option<UsageGroupBy>,
 }
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Totals {
     calls: u64,
@@ -635,6 +662,7 @@ mod tests {
                     connection_id: None,
                     model_id: None,
                     session_id: None,
+                    group_by: None,
                 })
                 .unwrap()
         };
@@ -662,6 +690,82 @@ mod tests {
     }
 
     #[test]
+    fn grouped_usage_preserves_physical_attempts_model_identity_and_bucket_coverage() {
+        const HOUR: u64 = 3_600_000;
+        let store = UsageStore::open(FsPath::new(":memory:")).unwrap();
+        for (id, hour, connection, model, tokens) in [
+            ("first", 0, "a", "gpt-6.2-astra", None),
+            ("first", 0, "a", "gpt-6.2-astra", Some((100, 10))),
+            ("retry", 1, "a", "gpt-6.2-astra", None),
+            ("second", 1, "a", "gpt-6-astra", Some((20, 5))),
+            ("third", 2, "b", "gpt-6-astra", Some((8, 2))),
+        ] {
+            let record = serde_json::from_value(json!({
+                "id": id, "connectionId": connection, "startedAt": hour * HOUR, "purpose": "probe",
+                "billingMode": "subscription", "requestedModel": model, "actualModel": "shared-alias",
+                "priceComplete": false, "inputTokens": tokens.map(|(i, _)| i),
+                "outputTokens": tokens.map(|(_, o)| o)
+            })).unwrap();
+            store.save(&record).unwrap();
+        }
+        let mut query: UsageQuery = serde_json::from_value(json!({
+            "from": 0, "to": 3 * HOUR, "timeZone": "UTC", "granularity": "hour"
+        }))
+        .unwrap();
+        let ungrouped = store.query(&query).unwrap();
+        assert!(ungrouped.get("series").is_none());
+        assert!(ungrouped["query"].get("groupBy").is_none());
+        query.group_by = Some(UsageGroupBy::RequestedModel);
+        let models = store.query(&query).unwrap();
+        for field in [
+            "coverageFrom",
+            "totals",
+            "buckets",
+            "connections",
+            "sessions",
+        ] {
+            assert_eq!(models[field], ungrouped[field]);
+        }
+        let lookup = |report: &Value, key: &str| -> Value {
+            report["series"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|series| series["key"] == key)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(models["series"].as_array().unwrap().len(), 2);
+        let first = lookup(&models, "gpt-6.2-astra");
+        assert_eq!(first["groupBy"], "requestedModel");
+        assert_eq!(first["totals"]["calls"], 2);
+        assert_eq!(first["totals"]["reportedCalls"], 1);
+        assert_eq!(first["totals"]["inputTokens"], 100);
+        assert!(first["totals"]["estimatedCost"].is_null());
+        assert_eq!(first["buckets"].as_array().unwrap().len(), 3);
+        assert_eq!(first["buckets"][0]["outputTokens"], 10);
+        assert_eq!(first["buckets"][1]["calls"], 1);
+        assert_eq!(first["buckets"][1]["reportedCalls"], 0);
+        assert_eq!(first["buckets"][2]["calls"], 0);
+        assert_eq!(lookup(&models, "gpt-6-astra")["totals"]["inputTokens"], 28);
+        query.connection_id = Some("a".into());
+        let filtered = store.query(&query).unwrap();
+        assert_eq!(filtered["totals"]["calls"], 3);
+        assert_eq!(
+            lookup(&filtered, "gpt-6-astra")["totals"]["inputTokens"],
+            20
+        );
+        query.connection_id = None;
+        query.model_id = Some("gpt-6-astra".into());
+        query.group_by = Some(UsageGroupBy::Connection);
+        let connections = store.query(&query).unwrap();
+        assert_eq!(lookup(&connections, "a")["buckets"][1]["inputTokens"], 20);
+        assert_eq!(lookup(&connections, "b")["buckets"][2]["inputTokens"], 8);
+        query.model_id = Some("missing".into());
+        assert_eq!(store.query(&query).unwrap()["series"], json!([]));
+    }
+
+    #[test]
     fn local_day_buckets_follow_daylight_saving_instead_of_fixed_day_lengths() {
         let from = DateTime::parse_from_rfc3339("2026-03-08T00:00:00-05:00")
             .unwrap()
@@ -677,6 +781,7 @@ mod tests {
             connection_id: None,
             model_id: None,
             session_id: None,
+            group_by: None,
         };
         let buckets = make_buckets(&query, "America/New_York".parse().unwrap()).unwrap();
         assert_eq!(buckets.len(), 2);

@@ -101,6 +101,40 @@ test('a change during the return read requires a new sample even at the same rev
   assert.equal(reads, 3); assert.equal(f.store.getState().projection.messages[1].content, 'after change');
 });
 
+test('unfinished cleanup can be retried from the workbench for the same run', async t => {
+  const [{ RunFailureDetails }, { useLocalAgentStore: store }] = await loadGuiModules(t, [
+    '/src/components/local-agent/RunFailureDetails.tsx', '/src/state/localAgentStore.ts',
+  ]);
+  const settled = history('session:cleanup', 1);
+  const commands = [];
+  installGuiFetch(t, (url, init) => {
+    if (url.pathname.endsWith('/projection')) return ok(settled);
+    assert.ok(url.pathname.endsWith('/commands'));
+    const command = JSON.parse(init.body);
+    commands.push([command.type, command.sessionId, command.runId]);
+    return ok({ schemaVersion: 'achbit.command-reply.v3', commandId: command.commandId,
+      sessionId: settled.sessionId, status: 'accepted', revision: settled.revision });
+  });
+  for (const status of ['releasing', 'releaseFailed']) {
+    const view = { ...settled, run: { ...settled.run, status } };
+    store.setState({ sessionId: view.sessionId, projection: view, runtimeReady: true });
+    let button;
+    const errors = [];
+    function Panel() {
+      const tree = RunFailureDetails({ projection: view, language: 'zh-CN', onError: error => errors.push(error) });
+      button = findReactElement(tree, node => node.props.children === '重试结束运行');
+      return tree;
+    }
+    renderToStaticMarkup(createElement(Panel));
+    await button.props.onClick();
+    assert.deepEqual(errors, [null]);
+    assert.equal(store.getState().projection.run.status, 'completed');
+  }
+  assert.deepEqual(commands, Array(2).fill(['run.cancel', settled.sessionId, settled.run.runId]));
+  await assert.rejects(store.getState().cancelRun(settled.sessionId, settled.run.runId), /run_not_current/);
+  assert.equal(commands.length, 2);
+});
+
 test('cached controls cannot stop, continue or approve a successor while the return read is outstanding', async t => {
   const a = history('a'), b = history('b'); a.run.status = 'waiting';
   const later = structuredClone(a); later.run = { ...a.run, runId: 'successor', status: 'running' };

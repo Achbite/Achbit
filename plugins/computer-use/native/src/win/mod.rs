@@ -5,6 +5,7 @@ mod capture;
 mod desktop;
 mod indicator;
 mod input;
+mod pointer;
 mod sharing;
 #[cfg(test)]
 mod tests;
@@ -189,55 +190,52 @@ impl Executor {
         if input["observationId"] != saved.id.as_str()
             || saved.app != app
             || saved.binding != *binding
-            || saved.at.elapsed() > Duration::from_secs(protocol::OBSERVATION_LIFETIME_SECONDS)
         {
             return Err("Observation is stale; observe again before acting".into());
         }
+        protocol::check_observation_age(saved.at.elapsed())?;
         // HWNDs can be reused: the process, class and geometry must all be unchanged.
         if desktop::snapshot(saved.window.id)? != saved.window {
             return Err("Target window changed; observe again before acting".into());
         }
-        self.sharing
+        let mark = self
+            .sharing
             .validate(binding, &saved.window, saved.generation)?;
         let semantic = matches!(action, "press" | "setValue");
         // A background observation promises not to move the user's foreground window.
         let guard = (!saved.foreground).then(desktop::ForegroundGuard::capture);
-        let mut value_target = None;
-        if semantic {
-            if let Some(point) = uia::element_center(&saved.elements, input) {
-                self.sharing.point(binding, &saved.window, point)?;
-            }
-            let performed = uia::perform(&saved.elements, input, action);
-            value_target = match performed {
-                Ok(target) => target,
-                Err(error) => {
-                    return Err(
-                        match guard
-                            .as_ref()
-                            .and_then(|guard| guard.restore(&saved.window))
-                        {
-                            Some(change) => format!("{error} Foreground change: {change}"),
-                            None => error,
-                        },
-                    )
-                }
-            };
+        if !semantic && !saved.foreground {
+            return Err("This input requires an explicit foreground observation; background mode supports press and setValue only".into());
+        }
+        mark.clear();
+        indicator::notify();
+        let receipt = if semantic {
+            // Query the retained control before it can disappear; publish only after perform.
+            let center = uia::element_center(&saved.elements, input);
+            uia::perform(&saved.elements, input, action)
+                .map(|target| (target, center))
+                .map_err(
+                    |error| match guard.as_ref().and_then(|g| g.restore(&saved.window)) {
+                        Some(change) => format!("{error} Foreground change: {change}"),
+                        None => error,
+                    },
+                )
         } else {
-            if !saved.foreground {
-                return Err("This input requires an explicit foreground observation; background mode supports press and setValue only".into());
-            }
             desktop::focus(&saved.window)?;
             if desktop::snapshot(saved.window.id)? != saved.window {
                 return Err("Target window changed while restoring focus; observe again".into());
             }
-            indicator::show(&saved.window, binding, None)?;
-            if let Some(point) = input::dispatch(input, action, saved.image, saved.window.bounds)? {
-                // Feedback failure after dispatch must never invite replay of input.
-                if let Err(error) = self.sharing.point(binding, &saved.window, point) {
-                    eprintln!("computer_pointer_feedback_failed: {error}");
-                }
-            }
-        }
+            indicator::show(&saved.window, binding, &mark)?;
+            // On partial SendInput, preserve its original error and never guess the end point.
+            input::dispatch(input, action, saved.image, saved.window.bounds).map(|p| (None, p))
+        };
+        let value_target = mark.completed(
+            saved.window.bounds,
+            receipt,
+            Instant::now(),
+            desktop::point_on_display,
+        )?;
+        indicator::notify();
         // A short bounded delay lets the application process dispatched input. A
         // screenshot remains an observation, not a claim that backend work settled.
         std::thread::sleep(Duration::from_millis(200));
@@ -295,7 +293,6 @@ impl Executor {
         let (image, target, captured_at) = if let Some(id) = input["windowId"].as_u64() {
             let window = desktop::snapshot(u32::try_from(id).map_err(|_| "Invalid windowId")?)?;
             self.sharing.ensure(binding, &window)?;
-            indicator::show(&window, binding, None)?;
             let frame = wgc::snapshot(&window)?;
             if desktop::snapshot(window.id)? != window {
                 return Err("Target window changed during capture; capture again".into());
@@ -354,7 +351,6 @@ impl Executor {
             desktop::focus(&window)?;
         }
         let generation = self.sharing.ensure(binding, &window)?;
-        indicator::show(&window, binding, None)?;
         let tree = self.automation.tree(&window)?;
         let frame = wgc::snapshot(&window)?;
         self.sharing.validate(binding, &window, generation)?;

@@ -12,6 +12,13 @@ for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], proce
 assert.ok(args.get('--artifact') && args.get('--work-root'));
 const artifact = resolve(args.get('--artifact')), root = resolve(args.get('--work-root'));
 const mac = process.platform === 'darwin', win = process.platform === 'win32';
+const workspaceSandbox = args.get('--shell-scope') === 'workspace';
+// Compare a workspace-only coding session with the original opt-in full-access minimal preset.
+const workspaceRecipe = { tools: { kernel: ['fs.read', 'bash', 'powershell', 'fs.edit', 'fs.write'], controls: [], plugins: false },
+  productComponents: [], configuration: { context: { id: 'coding' }, controls: { id: 'none' }, compaction: { id: 'none' } },
+  runner: { id: 'standard', parameters: { toolExecution: 'parallel' } },
+  permissions: { 'agent.permissions.workspaceMutation': 'allow', 'agent.permissions.engineeringDecisions': 'delegate',
+    'agent.permissions.shell': 'allow', 'agent.permissions.shellAccess': 'workspace' }, permissionPolicy: { id: 'workspace-only' } };
 const contents = join(artifact, 'Achbit-Debug.app', 'Contents');
 const runtime = mac ? join(contents, 'Resources') : artifact, binaries = mac ? join(contents, 'MacOS') : artifact;
 const build = JSON.parse(await readFile(join(runtime, 'BUILDINFO.json'), 'utf8'));
@@ -59,6 +66,7 @@ const server = createServer(async (req, res) => {
     assert.ok(body.prompt_cache_key);
     const prompt = body.input[0].content;
     assert.equal(typeof prompt, 'string');
+    assert.match(prompt, /enough nearby text to distinguish repeated matches\. Skip unchanged replacements\./u);
     assert.match(prompt, /^You are a coding assistant running inside Achbit/u);
     // A blank minimal recipe has no product-operations component, project rules or user addendum.
     assert.deepEqual([...prompt.matchAll(/^<(tools|rules|docs|project_context|skills|response|environment|cwd)>$/gmu)]
@@ -74,19 +82,32 @@ const server = createServer(async (req, res) => {
       if (turn === 1) {
         call('read-seed', 'read', { path: 'seed.txt' });
         call('edit-fails', 'edit', { path: 'seed.txt', edits: [{ oldText: 'absent', newText: 'wrong' }] });
+        call('ambiguous-heading', 'edit', { path: 'headings.md', edits: [{ oldText: '## ', newText: '## ' }] });
         call('edit-succeeds', 'edit', { path: 'seed.txt', edits: [{ oldText: 'before', newText: 'after' }] });
         call('write-independent', 'write', { path: 'independent.txt', content: 'one\ntwo\nthree\n' });
         call('shell-fails', shell, { command: win ? 'Write-Output "evidence"; exit 7' : 'printf evidence; exit 7' });
       } else if (turn === 2) {
-        assert.deepEqual([...results.keys()], ['read-seed', 'edit-fails', 'edit-succeeds', 'write-independent', 'shell-fails']);
+        assert.deepEqual([...results.keys()], ['read-seed', 'edit-fails', 'ambiguous-heading', 'edit-succeeds', 'write-independent', 'shell-fails']);
+        assert.equal(JSON.parse(results.get('ambiguous-heading')).error.code, 'patch_match_ambiguous');
+        assert.equal(await readFile(join(workspace, 'headings.md'), 'utf8'), '## One\n## Two\n');
         assert.equal(JSON.parse(results.get('edit-fails')).error.code, 'patch_match_not_found');
         assert.deepEqual(JSON.parse(results.get('edit-succeeds')), { path: 'seed.txt', changed: true, editCount: 1 });
         const failedShell = JSON.parse(results.get('shell-fails'));
         assert.equal(failedShell.result.exitCode, 7); assert.match(failedShell.result.stdout, /evidence/u);
+        if (workspaceSandbox && (mac || win)) {
+          const { sandbox } = failedShell.result.details;
+          assert.equal(sandbox.actualBackend, mac ? 'sandbox-exec' : 'windows-lpac');
+          assert.equal(sandbox.phase, 'run'); assert.equal(sandbox.tempCleanup, 'removed');
+          assert.equal(sandbox.reasonCode, `${shell}_exit_nonzero`);
+        } else if (!workspaceSandbox) assert.equal(failedShell.result.details?.sandbox, undefined, 'Host output is not a sandbox receipt');
         assert.equal(await readFile(join(workspace, 'seed.txt'), 'utf8'), 'after\n');
         call('read-window', 'read', { path: 'independent.txt', limit: 1 });
+        // PI-compatible flat single edit, retried with a unique heading and an actual change.
+        call('specific-heading', 'edit', { path: 'headings.md', oldText: '## Two', newText: '## Three' });
       } else {
         const page = JSON.parse(results.get('read-window'));
+        assert.equal(JSON.parse(results.get('specific-heading')).changed, true);
+        assert.equal(await readFile(join(workspace, 'headings.md'), 'utf8'), '## One\n## Three\n');
         assert.equal(page.content, 'one\n'); assert.equal(page.nextStartLine, 2); assert.equal(page.nextByte, 4); answer();
       }
     } else if (body.model === 'minimal-truncated') {
@@ -118,6 +139,7 @@ const server = createServer(async (req, res) => {
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 try {
   await writeFile(join(workspace, 'seed.txt'), 'before\n');
+  await writeFile(join(workspace, 'headings.md'), '## One\n## Two\n');
   await debug(['launch', '--artifact', artifact, '--workspace', workspace, '--headless']); launched = true;
   const identity = await command(['inspect']); await save('identity', identity);
   const connection = JSON.parse(await readFile(join(state, 'data', 'agent-runtime', 'host-connection.json'), 'utf8'));
@@ -137,7 +159,7 @@ try {
       contextWindowTokens: 100000, maxOutputTokens: 4096, reasoningEffort: 'high', thinking: 'enabled',
     })]);
     let sessionId; const frames = [];
-    await debug(['task', 'submit', '--params', '@' + await save('task', { text: 'Exercise the minimal coding task.', profileId: model }), '--follow'], frame => {
+    await debug(['task', 'submit', '--params', '@' + await save('task', { text: 'Exercise the minimal coding task.', profileId: model, ...(workspaceSandbox ? { recipe: workspaceRecipe } : {}) }), '--follow'], frame => {
       frames.push(frame); if (frame.submission) { sessionId = frame.sessionId; sessions.add(sessionId); }
     }, model === 'minimal-text-truncated' ? 4 : 0);
     assert.ok(sessionId); const projection = await command(['task', 'inspect'], { sessionId });

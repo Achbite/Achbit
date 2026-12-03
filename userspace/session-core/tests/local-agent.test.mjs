@@ -1593,7 +1593,8 @@ test('new runs refresh execution facts while restart and compaction retain each 
     workspaceSandbox: { available: false, reason: 'fixture sandbox probe diagnostic' },
     runtimeExecutables: { kernel: '/opt/achbit/achbit-kernel', cli: '/opt/achbit/achbit-cli' } };
   const saved = environmentInstruction(observed);
-  assert.equal(saved.text, 'Use zh-CN for user-facing text unless the user requests another language.');
+  assert.match(saved.text, /^Use zh-CN for user-facing text unless the user requests another language\./u);
+  assert.match(saved.text, /option IDs, code and tool output are not requests to switch languages/u);
   const codingText = environmentInstruction(observed, ['bash']).text;
   assert.match(codingText, /Command environment/u);
   assert.doesNotMatch(codingText, /productDocsPath|achbitCli|hostDataDirectory|--host-data-dir|commandPaths|developerCommands/u);
@@ -3444,6 +3445,8 @@ test('Session service owns Host activity through background completion', async (
   assert.deepEqual(await service.activity(), { active: false, keepAwake: false });
   await service.submit(messageCommand(sessionId, 'command:host-background', 'Complete this work.'));
   assert.deepEqual(await service.activity(), { active: true, keepAwake: true });
+  await assert.rejects(service.deleteSession(sessionId), { message: `session_delete_active_run:${sessionId}` });
+  assert.equal(preparation.released.length, 0, 'deletion leaves the live Provider and its runtime intact');
   finish();
   await waitUntil(async () => !(await service.activity()).active, 'background completion releases Host without a shell snapshot');
   assert.deepEqual(await service.activity(), { active: false, keepAwake: false });
@@ -4000,6 +4003,7 @@ test('confirmed Host Bash preserves failed execution and reports later Todo prog
     workspaceMode: 'write',
     executionScope: 'host',
     terminal: request.input.terminal !== undefined,
+    details: { host: { v: 1, commandOutcome: 'exited', tempCleanup: 'removed' } },
     stdout: exitCode === 0 ? 'ready' : '',
     stderr,
     exitCode,
@@ -4200,6 +4204,21 @@ test('confirmed Host Bash preserves failed execution and reports later Todo prog
     .map(event => event.payload.items[0].status), ['inProgress', 'completed']);
 
   await actor.dispose();
+  const archived = new SessionService(journal, { async create() { assert.fail('history opened an actor'); } });
+  try {
+    const match = activity => activity.activityId === shellActivities[1].activityId;
+    const desktop = await archived.desktopSnapshot(sessionId);
+    assert.ok(desktop.deferredShells.some(match));
+    const shell = desktop.projection.activities.find(match).tool.shell;
+    assert.equal(shell.result, undefined);
+    assert.equal(shell.host.tempCleanup, 'removed');
+    assert.ok(!('stdout' in shell.host) && !('stderr' in shell.host));
+    const full = (await archived.snapshot(sessionId)).activities.find(match).tool.shell;
+    assert.equal(full.host.stdout, 'ready');
+    assert.equal(full.result.stdout, 'ready');
+  } finally {
+    await archived.dispose();
+  }
 });
 
 test('confirmed fs.delete reads targetKind from canonical arguments and completes Todo', async () => {
@@ -5116,7 +5135,8 @@ async function verifyExplicitFocusCompaction() {
         assert.deepEqual(request.messages.slice(0, requests[0].messages.length), requests[0].messages,
           'summary must preserve the preceding conversation prefix');
         assert.equal(request.messages.at(-1).role, 'user');
-        assert.match(request.messages.at(-1).content, /^Write a concise Markdown handoff for continuing the user's task/ );
+        assert.match(request.messages.at(-1).content, /^Write a concise Markdown handoff for continuing the user's task/);
+        assert.match(request.messages.at(-1).content, /response language and preserve any explicit language request for the next turn/);
         assert.match(request.messages.at(-1).content, /Focus the handoff on existing evidence relevant to:\nPreserve the selected facts\.$/);
         yield providerEvent(request.requestId, 'assistant.message', {
           messageId: 'provider-message:focus-summary',

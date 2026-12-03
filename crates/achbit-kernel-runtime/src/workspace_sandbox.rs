@@ -1,5 +1,6 @@
 //! Platform implementations of the existing workspace Shell policy.
-#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) mod diagnostics;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 use achbit_kernel_abi::KernelError;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 use achbit_kernel_abi::KernelResult;
@@ -175,12 +176,13 @@ pub fn probe_for_revision(
             return cached.status.clone();
         }
     }
-    #[cfg(windows)]
+    // This process-local cache cannot survive a binary/embedded policy update.
+    #[cfg(any(windows, target_os = "macos"))]
     let status = SandboxStatus::observed(
-        "windows-lpac",
+        native_backend_id(),
         crate::executors::probe_workspace_shell(shell, execution_path),
     );
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let status = probe();
     *probed = Some(ShellProbe {
         revision,
@@ -210,27 +212,13 @@ pub fn probe() -> SandboxStatus {
     }
     #[cfg(target_os = "macos")]
     {
-        SandboxStatus::observed(
-            "sandbox-exec",
-            std::process::Command::new("/usr/bin/sandbox-exec")
-                .args([
-                    "-p",
-                    "(version 1)(allow default)(deny network*)",
-                    "/usr/bin/true",
-                ])
-                .output()
-                .map_err(|error| format!("Start sandbox-exec probe: {error}"))
-                .and_then(|output| {
-                    if output.status.success() {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "sandbox-exec probe failed: {}",
-                            String::from_utf8_lossy(&output.stderr).trim()
-                        ))
-                    }
-                }),
-        )
+        let selected = crate::shell_environment::discover("bash").and_then(|shell| {
+            crate::shell_environment::resolved_agent_shell_path().map(|path| (shell, path))
+        });
+        match selected {
+            Ok((shell, path)) => probe_for_revision(0, &shell, &path.to_string_lossy()),
+            Err(error) => SandboxStatus::observed(native_backend_id(), Err(error.to_string())),
+        }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -241,7 +229,7 @@ pub fn probe() -> SandboxStatus {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn unavailable(tool: &str, message: impl Into<String>) -> KernelError {
     KernelError::Structured {
         code: if tool == "powershell" {

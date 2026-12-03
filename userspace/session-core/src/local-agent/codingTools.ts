@@ -63,7 +63,7 @@ export function codingToolGuidance(canonical: string, name: string): { snippet: 
     case 'fs.edit': return {
       snippet: 'Make precise file edits with exact text replacement, including multiple disjoint edits in one call',
       guidelines: [`Use ${name} for targeted changes. Batch changes to one file in a single call.`,
-        'Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.'],
+        'Each edits[].oldText must exactly and uniquely match the original file. Include enough nearby text to distinguish repeated matches. Skip unchanged replacements. Keep edits non-overlapping; merge nearby changes without including large unchanged regions.'],
       additionalGuidelines: ['Read the relevant content before editing.'],
     };
     case 'fs.write': return {
@@ -162,7 +162,7 @@ export function codingToolText(call: ToolExecutionRecord): string | undefined {
   const out = 'output' in call && record(call.output) ? call.output : {};
   const path = String(call.input.path ?? '');
   if (call.toolName === 'bash' || call.toolName === 'powershell') {
-    if (out.job || !('stdout' in out || 'stderr' in out)) return;
+    if (out.job || record(out.details) && Object.hasOwn(out.details, 'sandbox') || !('stdout' in out || 'stderr' in out)) return;
     // Separate pipes have no recorded cross-stream order. Keep the structured shell result
     // when stderr has content; a PTY has already merged its output into stdout in order.
     if (out.stderr || out.truncated) return; // Stream tails and their recovery addresses travel together.

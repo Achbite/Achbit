@@ -189,6 +189,17 @@ impl State {
         Ok(self.read_entries()?.into_iter().collect())
     }
 
+    /// A one-call ACE has been removed by handle. Other invocations' ledger
+    /// entries must survive, including concurrent grants on the same directory.
+    pub(super) fn forget_entry(&self, entry: &Entry) -> Result<(), String> {
+        let _lock = AclLock::acquire()?;
+        let mut entries = self.read_entries()?;
+        if entries.remove(entry) {
+            self.rewrite(&entries)?;
+        }
+        Ok(())
+    }
+
     /// Keep entries that could not be revoked; drop the rest.
     pub(super) fn retain(&self, failed: &[Entry]) -> Result<(), String> {
         let _lock = AclLock::acquire()?;
@@ -232,6 +243,10 @@ mod tests {
         // Reset may have failed to revoke a grant written by another worker.
         first.retain(&entries[1..]).unwrap();
         assert_eq!(second.entries().unwrap(), entries[1..]);
+        // Removing one invocation's ledger entry is not a global reset.
+        second.record(entries[0].clone()).unwrap();
+        first.forget_entry(&entries[1]).unwrap();
+        assert_eq!(second.entries().unwrap(), entries[..1]);
         // A worker opened before reset must register a newly applied ACE again.
         second.retain(&[]).unwrap();
         first.record(entries[0].clone()).unwrap();

@@ -737,6 +737,8 @@ export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay
   return { apiSurface: 'anthropicMessages', content: structuredClone(value.content) as JsonObject[] };
 }
 
+export type ProcessDeliveryRef = Pick<ManagedProcessSnapshot, 'sessionId' | 'runId' | 'callId' | 'attemptId' | 'jobId' | 'revision'>;
+
 export type ProviderTurnSettlement = {
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
@@ -746,6 +748,8 @@ export type ProviderTurnSettlement = {
   | {
       outcome: 'completed';
       orderedCallIds: string[];
+      /** Only terminal carriers selected in this acknowledged main request. */
+      processResults?: ProcessDeliveryRef[];
       providerReplay?: ProviderNativeReplay;
       reasoningContent?: string;
       reasoningSignature?: string;
@@ -1758,6 +1762,8 @@ export interface FileChangeProjection {
 }
 
 export interface ShellActivityProjection {
+  host?: import('./hostShellReceipt.js').HostShellReceipt;
+  sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   command: string;
   cwd: string;
   executionScope: 'workspace' | 'host';
@@ -1929,7 +1935,10 @@ export interface ConversationReadQuery {
   providerRequestId?: string;
 }
 
-export type TranscriptComposition = Pick<ContextCompositionProjection, 'sequence' | 'runId' | 'providerRequestId' | 'purpose'>;
+export type TranscriptComposition = Pick<ContextCompositionProjection, 'sequence' | 'runId' | 'providerRequestId' | 'purpose'> & {
+  /** Selected terminal-result IDs for replay of older main responses without an explicit acknowledgement. */
+  processResultContributionIds?: string[];
+};
 
 export interface TranscriptFacts {
   /** Identity of this immutable journal cut, internal to the reader and journal. */
@@ -2553,6 +2562,8 @@ export type ToolExecutionProgress =
 
 /** Current-run execution facts published by Kernel, independent of the start receipt. */
 export interface ManagedProcessSnapshot {
+  /** Present on native job receipts; older journals need not have this field. */
+  attemptId?: string;
   jobId: string;
   sessionId: string;
   runId: string;
@@ -2572,6 +2583,10 @@ export interface ManagedProcessSnapshot {
 }
 
 export interface ProcessActivityProjection {
+  /** A completed main Provider request is positive receipt evidence, not model interpretation. */
+  delivery?: 'running' | 'pending' | 'sent';
+  host?: import('./hostShellReceipt.js').HostShellReceipt;
+  sandbox?: import('./sandboxDiagnostic.js').SandboxDiagnostic;
   jobId: string;
   /** The current run is suspended on this still-active managed execution. */
   blocking?: boolean;

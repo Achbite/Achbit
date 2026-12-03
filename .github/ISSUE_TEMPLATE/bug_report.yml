@@ -1,0 +1,36 @@
+name: Bug report
+description: Report an observed problem with Achbit.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write the title and report in English. Issues that do not meet the contribution requirements will be rejected and closed immediately. See `CONTRIBUTING.md`.
+        Remove credentials, signed URLs, personal data and private paths from text and attachments before submitting. Ask a maintainer for the private reporting route if the report itself is sensitive.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and impact
+      description: Which entry point is affected, on which version or platform, and what task does this prevent?
+      placeholder: "Linux x64, Bash, Achbit version …, using the CLI to …"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction or change
+      description: Give the shortest steps or known trigger. Describe what happened and what you expected.
+      placeholder: "1. …\n2. …\nActual result: …\nExpected result: …"
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification and results
+      description: Give a concrete observation, exit code or short redacted excerpt. For intermittent problems, include the frequency if known. Identify any relevant check you could not run and why.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Maintainer decision (if needed)
+      description: If progress needs a maintainer decision, describe the options, your recommendation and the impact.

@@ -1,6 +1,12 @@
 use crate::app::TuiApp;
 use crate::document::Document;
 use crate::i18n::Language;
+use crate::transcript::{self, Role, Transcript};
+#[path = "renderer_pet.rs"]
+mod pet_picker;
+#[path = "renderer_welcome.rs"]
+mod welcome;
+const AC_MARK: [&str; 2] = ["▄▀▀▄ ▄▀▀▀", "█▀▀█ ▀▄▄▄"];
 use achbit_kernel_client::{
     ActivityProjection, AssistantDraftProjection, ContextCompositionProjection,
     ContextUsageProjection, ExecutionPlanStep, NarrativeProjection, PendingPlanProjection,
@@ -41,7 +47,7 @@ struct TranscriptKey {
 #[derive(Clone)]
 struct TranscriptCache {
     key: TranscriptKey,
-    document: Document<'static>,
+    document: Transcript,
 }
 
 impl Default for Renderer {
@@ -84,13 +90,29 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
             }
         }
     }
-    Some(language.format(
-        "tui.working",
-        &[
-            format!("{}", frames[tick % frames.len()]),
-            format!("{}", label),
-        ],
-    ))
+    if run.status == "running"
+        && label == language.text("tui.running")
+        && projection
+            .assistant_draft
+            .as_ref()
+            .is_some_and(|d| d.blocks.iter().any(|b| b.text().is_some()))
+    {
+        label = language.text("tui.answering").into();
+    }
+    Some(
+        language.format(
+            "tui.working",
+            &[
+                if app.appearance.motion {
+                    frames[tick % frames.len()]
+                } else {
+                    "•"
+                }
+                .into(),
+                format!("{}", label),
+            ],
+        ),
+    )
 }
 
 fn clipped(text: &str, width: u16) -> String {
@@ -557,23 +579,17 @@ fn push_activity_summary(
     language: Language,
     lines: &mut Vec<Line<'_>>,
     activity: &ActivityProjection,
-) {
+) -> Role {
     let marker = match activity.status.as_str() {
         "completed" => "✓",
         "active" => "●",
         "failed" | "denied" | "indeterminate" => "!",
         _ => "○",
     };
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("{marker} "),
-            Style::default().fg(activity_color(&activity.status)),
-        ),
-        Span::styled(
-            activity_summary(language, activity),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]));
+    lines.push(Line::from(Span::styled(
+        activity_summary(language, activity),
+        Style::default().fg(Color::DarkGray),
+    )));
     for error in tool_error_lines(activity) {
         lines.push(Line::from(Span::styled(
             error,
@@ -642,6 +658,7 @@ fn push_activity_summary(
         ),
         Style::default().fg(Color::DarkGray),
     )));
+    Role::Tool(marker, activity_color(&activity.status))
 }
 
 pub(crate) fn tool_details(
@@ -687,30 +704,6 @@ fn multiline_text(lines: Vec<Line<'static>>) -> Text<'static> {
         result.push(current);
     }
     Text::from(result)
-}
-
-/// Hard-wrap the editor by terminal cells, retaining a final cursor cell.
-fn input_lines(input: &str, width: u16) -> Vec<Line<'static>> {
-    let width = usize::from(width.max(1));
-    let mut lines = Vec::new();
-    let text = format!("{} ", input.replace('\t', "    "));
-    for part in text.split('\n') {
-        let source = Line::from(part);
-        let mut current = String::new();
-        let mut column = 0;
-        for grapheme in source.styled_graphemes(Style::default()) {
-            let cells = Span::raw(grapheme.symbol).width();
-            if column + cells > width && !current.is_empty() {
-                lines.push(Line::from(current));
-                current = String::new();
-                column = 0;
-            }
-            current.push_str(grapheme.symbol);
-            column += cells;
-        }
-        lines.push(Line::from(current));
-    }
-    lines
 }
 
 #[cfg(test)]
@@ -886,7 +879,7 @@ mod layout_tests {
             .draw(|frame| app.renderer().draw(frame, &app))
             .unwrap();
         let contents = format!("{:?}", terminal.backend().buffer());
-        assert!(contents.contains("AC"));
+        assert!(contents.contains("▄▀▀▄ ▄▀▀▀") && contents.contains("█▀▀█ ▀▄▄▄"));
         assert!(contents.contains("最后一行"));
         assert!(!contents.contains("本对话暂无任务"));
         let cursor = terminal.get_cursor_position().unwrap();
@@ -916,10 +909,8 @@ impl Renderer {
     pub fn draw(&self, frame: &mut Frame<'_>, app: &TuiApp) {
         let language = app.language();
         let area = frame.area().inner(Margin::new(1, 0));
-        let input_height = input_lines(app.input(), area.width.saturating_sub(4))
-            .len()
-            .clamp(1, 4) as u16
-            + 2;
+        let input_layout = app.input_layout(transcript::editor_width(frame.area().width));
+        let input_height = input_layout.rows.len().clamp(1, 4) as u16 + 2;
         let decision = decision_lines(language, app.projection());
         let working = working_indicator(
             app,
@@ -933,24 +924,36 @@ impl Renderer {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(if area.height < 18 { 1 } else { 2 }),
+                Constraint::Length(if area.height < 9 { 1 } else { 2 }),
                 Constraint::Min(1),
                 Constraint::Length(decision_height),
-                Constraint::Length(u16::from(working.is_some())),
+                Constraint::Length(1),
                 Constraint::Length(input_height),
                 Constraint::Length(1),
             ])
             .split(area);
-        self.draw_header(frame, rows[0], app);
+        let detail = app.resource_preview().is_some() || app.detail_preview().is_some();
+        let opening = app.welcome_draft()
+            && app.startup_message.is_none()
+            && !detail
+            && !app.context_open()
+            && !app.tasks_open();
+        if opening {
+            app.set_viewport_height(rows[1].height);
+            app.transcript_offset(0);
+            welcome::draw(self, frame, rows[0].union(rows[1]), app);
+        } else {
+            self.draw_header(frame, rows[0], app);
+        }
         if let Some(message) = app.startup_message.as_deref() {
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: false }), rows[1]);
         } else if app.context_open() {
             self.draw_context(frame, rows[1], app);
-        } else if app.resource_preview().is_some() || app.detail_preview().is_some() {
+        } else if detail {
             self.draw_resource(frame, rows[1], app);
         } else if app.tasks_open() {
             self.draw_todo(frame, rows[1], app);
-        } else {
+        } else if !opening {
             self.draw_projection(frame, rows[1], app);
         }
         if !decision.is_empty() {
@@ -965,14 +968,27 @@ impl Renderer {
                 rows[2],
             );
         }
-        if let Some(working) = working {
+        let run = app.projection().and_then(|p| p.run.as_ref());
+        let dock = working.or_else(|| {
+            if app.connection_error().is_some() {
+                return None;
+            }
+            run.map(|r| {
+                if r.status == "completed" {
+                    format!("✓ {}", language.text("tui.turnComplete"))
+                } else {
+                    run_label(language, app.projection())
+                }
+            })
+        });
+        if let Some(label) = dock {
             frame.render_widget(
-                Paragraph::new(clipped(&working, rows[3].width))
+                Paragraph::new(clipped(&label, rows[3].width))
                     .style(Style::default().fg(Color::Cyan)),
                 rows[3],
             );
         }
-        self.draw_input(frame, rows[4], app);
+        self.draw_input(frame, rows[4], app, input_layout, opening);
         if app.initialized() && app.command_picker_open() {
             self.draw_command_picker(frame, rows[1], app);
         }
@@ -988,7 +1004,28 @@ impl Renderer {
         if app.session_picker_open() {
             self.draw_session_picker(frame, rows[1], app);
         }
-        self.draw_footer(frame, rows[5], app);
+        if let Some(index) = app.appearance.picker {
+            pet_picker::draw(frame, rows[1], app, index);
+        }
+        if app.approval_menu.open() {
+            // Decisions take the reading area and decision dock; leave the live draft visible.
+            let area = rows[1].union(rows[2]);
+            frame.render_widget(Clear, area);
+            let lines = app.approval_menu.rows(
+                language,
+                usize::from(area.height.saturating_sub(2)),
+                area.width.saturating_sub(2),
+            );
+            frame.render_widget(
+                Paragraph::new(lines.join("\n")).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(language.text("terminal.decisions")),
+                ),
+                area,
+            );
+        }
+        self.draw_footer(frame, rows[5], app, opening);
     }
 
     pub fn render_plain(&self, app: &TuiApp) -> String {
@@ -1222,6 +1259,10 @@ impl Renderer {
                 );
             }
         }
+        if app.appearance.picker.is_some() {
+            output.push_str(language.text("tui.pet.usage"));
+            output.push('\n');
+        }
         output.push_str(app.status());
         output.push('\n');
         output
@@ -1258,18 +1299,44 @@ impl Renderer {
                 .map(|value| format!(" · {}", reasoning_effort_label(language, value)))
                 .unwrap_or_default()
         );
-        let status = if projection.is_none() && app.initialized() {
-            language.text("tui.ready").to_string()
-        } else {
+        let compact = area.height < 2 || area.width < 16;
+        let [top, bottom] = if compact { ["AC", ""] } else { AC_MARK };
+        let brand = Style::default()
+            .fg(app.appearance.palette.color([219, 180, 156]))
+            .add_modifier(Modifier::BOLD);
+        let side = Line::from(top).width() as u16 + 2;
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(top), Line::from(bottom)]).style(brand),
+            area,
+        );
+        let meta = Rect::new(
+            area.x + side.min(area.width),
+            area.y,
+            area.width.saturating_sub(side),
+            area.height,
+        );
+        let minimal =
+            projection.map_or(app.start_minimal, |p| p.mode.as_deref() == Some("minimal"));
+        let mut left = if projection.is_none() && app.initialized() {
+            language.text("tui.ready").to_owned()
+        } else if projection.and_then(|p| p.run.as_ref()).is_none() {
             run_label(language, projection)
+        } else {
+            String::new()
         };
-        let left = format!("AC  ·  {status}");
-        let available = area
-            .width
-            .saturating_sub(Line::from(left.as_str()).width() as u16 + 2);
-        let right = clipped(&model, available);
-        let gap = usize::from(area.width)
-            .saturating_sub(Line::from(left.as_str()).width() + Line::from(right.as_str()).width());
+        if minimal {
+            if !left.is_empty() {
+                left.push_str(" · ");
+            }
+            left.push_str("minimal");
+        }
+        let left = clipped(&left, meta.width);
+        let lw = Line::from(left.as_str()).width();
+        let right = clipped(
+            &model,
+            meta.width.saturating_sub(lw as u16 + u16::from(lw > 0)),
+        );
+        let gap = usize::from(meta.width).saturating_sub(lw + Line::from(right.as_str()).width());
         let workspace = projection
             .map(|p| {
                 p.session_directory_indexes
@@ -1281,25 +1348,15 @@ impl Renderer {
             .unwrap_or_default();
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(vec![
-                    Span::styled("AC", Style::default().add_modifier(Modifier::BOLD)),
-                    Span::styled(
-                        format!("  ·  {status}"),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::raw(" ".repeat(gap)),
-                    Span::styled(right, Style::default().fg(Color::DarkGray)),
-                ]),
-                Line::from(Span::styled(
-                    clipped(&workspace, area.width),
-                    Style::default().fg(Color::DarkGray),
-                )),
-            ]),
-            area,
+                Line::from(format!("{left}{}{right}", " ".repeat(gap))),
+                Line::from(clipped(&workspace, meta.width)),
+            ])
+            .style(Style::default().fg(Color::DarkGray)),
+            meta,
         );
     }
 
-    fn draw_footer(&self, frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+    fn draw_footer(&self, frame: &mut Frame<'_>, area: Rect, app: &TuiApp, opening: bool) {
         let language = app.language();
         let mut metrics = Vec::new();
         if let Some(projection) = app.projection() {
@@ -1333,7 +1390,7 @@ impl Renderer {
         if !agents.is_empty() {
             metrics.insert(0, agents);
         }
-        let hint = if area.width >= 84 {
+        let hint = if area.width >= 84 && !opening {
             language.text("tui.footerHint").trim()
         } else {
             "/help"
@@ -1514,21 +1571,23 @@ impl Renderer {
         };
         let mut cache = self.transcript.borrow_mut();
         if cache.as_ref().is_none_or(|cache| cache.key != key) {
-            let document = Document::new(self.transcript_text(body, app), body.width);
+            let document = self.transcript(body, app);
             *cache = Some(TranscriptCache { key, document });
         }
         let document = &cache.as_ref().unwrap().document;
         let maximum = document.maximum(body.height);
         app.set_viewport_height(body.height);
         let offset = app.transcript_offset(maximum);
-        document.draw(frame, body, offset);
+        document.draw(frame, body, offset, app.language(), app.appearance);
         if maximum > 0 {
             draw_scrollbar(frame, area, maximum, offset);
         }
     }
 
-    fn transcript_text(&self, area: Rect, app: &TuiApp) -> Text<'static> {
+    fn transcript(&self, area: Rect, app: &TuiApp) -> Transcript {
         let language = app.language();
+        let mut doc = Transcript::new(area.width);
+        let width = doc.width();
         let mut lines = Vec::new();
         if let Some(projection) = app.projection() {
             let items = timeline_items(projection);
@@ -1544,17 +1603,21 @@ impl Renderer {
                     .map(str::to_string);
                 match item {
                     TimelineItem::Message { value: message, .. } => {
-                        let role_style = if message.role == "user" {
-                            Style::default().add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(Color::DarkGray)
+                        let role = match message.role.as_str() {
+                            "assistant" => Role::Assistant,
+                            "user" => Role::User,
+                            other => {
+                                lines.push(Line::from(Span::styled(
+                                    kind_label(language, other).to_owned(),
+                                    Color::DarkGray,
+                                )));
+                                Role::Body
+                            }
                         };
-                        let role = kind_label(language, &message.role);
-                        lines.push(Line::from(Span::styled(role.to_string(), role_style)));
                         if message.role == "assistant" {
                             lines.extend(crate::markdown::render(
                                 message.display_text(),
-                                area.width,
+                                width,
                                 Style::default(),
                             ));
                         } else {
@@ -1562,7 +1625,7 @@ impl Renderer {
                         }
                         lines.extend(crate::markdown::render(
                             &source_references(language, message.source_references.as_ref()),
-                            area.width,
+                            width,
                             Style::default().fg(Color::DarkGray),
                         ));
                         if !message.filesystem_references.is_empty() {
@@ -1582,27 +1645,30 @@ impl Renderer {
                                 Style::default().fg(Color::DarkGray),
                             )));
                         }
+                        doc.push(role, multiline_text(std::mem::take(&mut lines)));
                     }
                     TimelineItem::Narrative {
                         value: narrative, ..
                     } => {
                         lines.extend(crate::markdown::render(
                             narrative.display_text(),
-                            area.width,
+                            width,
                             Style::default(),
                         ));
                         lines.extend(crate::markdown::render(
                             &source_references(language, narrative.source_references.as_ref()),
-                            area.width,
+                            width,
                             Style::default().fg(Color::DarkGray),
                         ));
+                        doc.push(Role::Assistant, multiline_text(std::mem::take(&mut lines)));
                     }
                     TimelineItem::Plan { value: plan, .. } => {
                         push_timeline_plan_lines(language, &mut lines, plan);
                     }
                     TimelineItem::ToolGroup { activities, .. } => {
                         for activity in activities {
-                            push_activity_summary(language, &mut lines, activity);
+                            let role = push_activity_summary(language, &mut lines, activity);
+                            doc.push(role, multiline_text(std::mem::take(&mut lines)));
                         }
                     }
                 }
@@ -1613,7 +1679,8 @@ impl Renderer {
                             .map(Line::from),
                     );
                 }
-                lines.push(Line::from(""));
+                doc.push(Role::Body, multiline_text(std::mem::take(&mut lines)));
+                doc.blank();
             }
             for input in &projection.queued_inputs {
                 lines.extend(
@@ -1641,18 +1708,16 @@ impl Renderer {
                     }
                     lines.push(Line::from(language.text("tui.confirmWhenGeneratedInline")));
                 }
+                doc.push(Role::Body, multiline_text(std::mem::take(&mut lines)));
                 for block in &draft.blocks {
                     if let Some((_, content)) = block.text() {
-                        lines.extend(crate::markdown::render(
-                            content,
-                            area.width,
-                            Style::default(),
-                        ));
+                        lines.extend(crate::markdown::render(content, width, Style::default()));
                         lines.push(Line::from(Span::styled(
                             "▋",
                             Style::default().fg(Color::Cyan),
                         )));
-                        lines.push(Line::from(""));
+                        doc.push(Role::Assistant, multiline_text(std::mem::take(&mut lines)));
+                        doc.blank();
                     }
                 }
             }
@@ -1667,43 +1732,41 @@ impl Renderer {
                 Style::default().fg(Color::DarkGray),
             )));
         }
-        if lines.is_empty() {
-            let logo = if area.width >= 24 && area.height >= 14 {
-                vec![
-                    r"      _        ____",
-                    r"     / \      / ___|",
-                    r"    / _ \    | |",
-                    r"   / ___ \   | |___",
-                    r"  /_/   \_\   \____|",
-                ]
-            } else {
-                vec!["", "  AC", ""]
-            };
-            lines.extend(logo.into_iter().map(|line| {
-                Line::from(Span::styled(
-                    line,
-                    Style::default().add_modifier(Modifier::BOLD),
-                ))
-            }));
-            lines.push(Line::from(""));
-            lines.push(Line::from(language.text("tui.welcome")));
-            lines.push(Line::from(Span::styled(
-                language.text("tui.welcomeHint"),
-                Style::default().fg(Color::DarkGray),
-            )));
-        }
-        multiline_text(lines)
+        doc.push(Role::Body, multiline_text(lines));
+        doc
     }
 
-    fn draw_input(&self, frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+    fn draw_input(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        app: &TuiApp,
+        layout: crate::terminal_editor::Layout,
+        opening: bool,
+    ) {
         let language = app.language();
         let selected_plugins = app.selected_plugin_labels();
-        let mut title = language.text("tui.inputTitle").to_string();
+        let mut title = app
+            .search_query()
+            .map(|q| format!("Ctrl+R: {q}"))
+            .unwrap_or_else(|| language.text("tui.inputTitle").to_string());
         if let Some(profile) = app.next_message_profile() {
             title.push_str(&language.format("tui.nextProfile", &[format!("{}", profile)]));
         }
         if selected_plugins.is_empty() {
-            title.push_str(language.text("tui.inputPluginHint"));
+            if opening {
+                let shortcuts = language.text("tui.welcome.shortcuts");
+                // Optional hints disappear as a group; never show half a shortcut in a narrow draft.
+                if Line::raw(title.as_str()).width() + Line::raw(shortcuts).width() + 4
+                    <= usize::from(area.width.saturating_sub(2))
+                {
+                    title.push_str(" · ");
+                    title.push_str(shortcuts);
+                }
+                title.push(' ');
+            } else {
+                title.push_str(language.text("tui.inputPluginHint"));
+            }
         } else {
             title.push_str(&language.format(
                 "tui.inputSelectedPlugins",
@@ -1721,7 +1784,12 @@ impl Renderer {
         let block = Block::default()
             .borders(Borders::TOP)
             // Preserve the editor's wrap width and cursor geometry without an enclosing box.
-            .padding(Padding::new(2, 2, 0, 1))
+            .padding(Padding::new(
+                transcript::gutter(area.width.saturating_sub(1)),
+                1,
+                0,
+                1,
+            ))
             .title(title)
             .title_style(Style::default().fg(Color::DarkGray))
             .border_style(Style::default().fg(Color::DarkGray));
@@ -1732,20 +1800,27 @@ impl Renderer {
         }
         frame.render_widget(
             Paragraph::new("›").style(Style::default().fg(Color::Cyan)),
-            Rect::new(area.x, inner.y, 1, 1),
+            Rect::new(inner.x.saturating_sub(2).max(area.x), inner.y, 1, 1),
         );
-        let lines = input_lines(app.input(), inner.width);
-        let column = lines
-            .last()
-            .map(|line| line.width().saturating_sub(1))
-            .unwrap_or(0) as u16;
-        let start = lines.len().saturating_sub(usize::from(inner.height));
-        let row = lines.len().saturating_sub(start + 1) as u16;
+        let (row, column) = layout.cursor;
+        let start = (row + 1).saturating_sub(usize::from(inner.height));
         frame.render_widget(
-            Paragraph::new(lines.into_iter().skip(start).collect::<Vec<_>>()),
+            Paragraph::new(
+                layout
+                    .rows
+                    .into_iter()
+                    .skip(start)
+                    .map(Line::from)
+                    .collect::<Vec<_>>(),
+            ),
             inner,
         );
-        frame.set_cursor_position((inner.x + column.min(inner.width - 1), inner.y + row));
+        if !app.approval_menu.open() && app.appearance.picker.is_none() {
+            frame.set_cursor_position((
+                inner.x + (column as u16).min(inner.width - 1),
+                inner.y + (row - start) as u16,
+            ));
+        }
     }
 
     fn draw_command_picker(&self, frame: &mut Frame<'_>, anchor: Rect, app: &TuiApp) {
@@ -1935,7 +2010,8 @@ impl Renderer {
         let mut lines = Vec::new();
         if entries.is_empty() {
             lines.push(Line::from(Span::styled(
-                language.text("tui.noMatchingPlugins"),
+                app.mention_notice()
+                    .unwrap_or_else(|| language.text("terminal.noMatches")),
                 Style::default().fg(Color::DarkGray),
             )));
         } else {

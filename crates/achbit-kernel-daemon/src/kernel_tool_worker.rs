@@ -195,6 +195,11 @@ fn translate_file_access(
     files: &mut achbit_kernel_runtime::file_access::FileAccessScope,
     distribution: &str,
 ) -> Result<(), KernelErrorEnvelope> {
+    if files.git_tag_grant.is_some() {
+        return Err(path_error(
+            "A Windows Git metadata grant cannot be transferred to a WSL worker.",
+        ));
+    }
     for path in files
         .read
         .iter_mut()
@@ -268,6 +273,7 @@ mod tests {
         let mut files = FileAccessScope {
             sandbox_backend: Some("bubblewrap".into()),
             network_access: false,
+            git_tag_grant: None,
             read: vec![host_root.into(), "/mnt/e/runtime/docs/product".into()],
             read_only: vec![format!(r"{host_root}\.git").into()],
             write: vec![WorkspaceWriteTarget {

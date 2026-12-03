@@ -165,9 +165,21 @@
 /* Read through empty accessory space; only persistent footer rows bound the transcript. */
 .local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body {
   height: calc(100% + var(--conversation-composer-overlap, 0px));
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  --conversation-edge-mask: linear-gradient(to bottom, var(--conversation-start-stops, black 0%), black calc(100% - 72px), rgba(0,0,0,.78) calc(100% - 44px), rgba(0,0,0,.28) calc(100% - 18px), transparent);
+  scroll-padding-block-end: calc(var(--reading-clearance, 0px) + 26px);
+  -webkit-mask-image: var(--conversation-edge-mask);
+  mask-image: var(--conversation-edge-mask);
 }
+
+/* Use a single mask so fading the transcript at the titlebar leaves the editor edge unchanged. */
+.local-agent--workbench .local-agent__body[data-fade-start] {
+  --conversation-start-stops: transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%);
+  scroll-padding-block-start: min(40px, 14%);
+}
+
+/* Both the standalone conversation and the workbench must let the final link scroll clear of the editor. */
+.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__transcript { padding-bottom: calc(68px + var(--reading-clearance, 0px)); }
+@media (forced-colors: active) { .local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body { -webkit-mask-image: none; mask-image: none; } }
 
 /* This viewport keeps keyboard scrolling and restored focus without a control outline. */
 :root[data-product='achbit-gui'] .local-agent__body:focus {
@@ -404,8 +416,8 @@
 .local-agent__message--user .local-agent__message-attachments { margin: 0; justify-content: flex-end; }
 .local-agent__message-attachments > button {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-  max-width: 100%; padding: 12px 16px; border: 1px solid var(--ac-border);
-  border-radius: 14px; background: var(--ac-surface-raised); color: var(--ac-foreground);
+  max-width: 100%; padding: 12px 16px; border: 0;
+  border-radius: var(--ac-radius-control); background: var(--ac-surface-subtle); color: var(--ac-foreground);
   text-align: left; overflow-wrap: anywhere; cursor: pointer;
 }
 .local-agent__pasted-text {
@@ -972,9 +984,11 @@
   -webkit-mask-image: none;
   mask-image: none;
 }
+/* The body extends behind the floating composer, so end alignment must keep that clearance;
+   16px alone parks the failure status under the editor with no scroll range to reach it. */
 .local-agent__body[data-following-tail] > .local-agent__transcript:has(> .local-agent__terminal-error) {
   align-content: safe end;
-  padding-bottom: 16px;
+  padding-bottom: calc(16px + var(--reading-clearance, 0px));
 }
 .local-agent__failure-reason { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .local-agent__failure-reason:not([data-expanded]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -1507,9 +1521,9 @@
 :where(.local-agent) button {
   min-height: 30px;
   padding: 5px 10px;
-  border: 1px solid var(--ac-border);
+  border: 0;
   border-radius: var(--ac-radius-control);
-  background: var(--ac-surface-raised);
+  background: transparent;
   color: var(--ac-foreground);
   cursor: pointer;
   -webkit-user-select: none;
@@ -1546,6 +1560,16 @@
 .conversation-change-dock > * {
   pointer-events: auto;
 }
+
+/* The change count is an accessory, not another editor row. Decisions and expanded Reader controls retain their space. */
+.local-agent:not(.local-agent--expanded) .local-agent__composer-shell:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
+  position: absolute; inset: auto auto 100% 50%; transform: translateX(-50%);
+  width: min(760px, 100cqi); min-height: 0; padding-block-end: 6px; margin: 0;
+}
+/* The existing 16px call strip already separates the controls from the editor. */
+.local-agent:not(.local-agent--expanded) .local-agent__composer-shell:has(.composer-pet) > .conversation-change-dock { padding-block-end: 0; }
+/* A native expanded Reader ends above the footer. Keep a raised control within that footer. */
+.local-agent--expanded .conversation-change-dock { margin-block-start: var(--accessory-rise, 0px); }
 
 .local-agent__composer-content {
   display: flex;
@@ -1627,6 +1651,12 @@
   transform-origin: center bottom;
   transition: transform var(--ac-motion-reveal) var(--ac-ease-out),
     background-color var(--ac-motion-feedback) ease;
+}
+
+/* A fine rim and downward contact shadow separate the normal editor from the page. */
+.local-agent__composer--message:not(.local-agent__composer--collapsed)::before {
+  border: 1px solid color-mix(in srgb, var(--ac-border) 60%, transparent);
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--ac-shadow-color) 16%, transparent);
 }
 
 .local-agent__composer:not(.local-agent__composer--approval):hover::before {
@@ -1714,6 +1744,10 @@
   user-select: text;
   -webkit-text-fill-color: var(--ac-foreground);
 }
+
+/* The committed draft owns height. Do not let intermediate native editing states resize the transcript. */
+.local-agent__composer > textarea,
+.local-agent__question-form > textarea { field-sizing: fixed; }
 
 .local-agent__composer textarea::placeholder {
   color: var(--ac-faint);
@@ -2112,6 +2146,9 @@
   box-shadow: var(--ac-shadow-small);
 }
 
+/* The same viewport action joins the available editor accessories without adding an editor row. */
+.conversation-change-dock > .local-agent__jump-latest { position: static; transform: none; flex: none; order: -1; }
+
 .local-agent__jump-latest:hover {
   background: var(--ac-surface-hover) !important;
   color: var(--ac-foreground) !important;
@@ -2201,15 +2238,6 @@
 .local-agent__composer--plan > .local-agent__composer-footer {
   min-height: 34px;
   padding: 0;
-}
-
-.local-agent .local-agent__composer:is(.local-agent__composer--plan, .local-agent__composer--interaction) .local-agent__interaction-secondary {
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid var(--ac-border);
-  border-radius: 999px;
-  color: var(--ac-foreground);
-  font-size: var(--ac-font-label);
 }
 
 .local-agent__send--decision {
@@ -2410,7 +2438,7 @@
 .local-agent__auto-review strong { font-size: 14px; font-weight: 560; }
 .local-agent__auto-review-spinner { width: 16px; height: 16px; border: 1.7px solid var(--ac-border); border-top-color: var(--ac-accent); border-radius: 50%; animation: local-agent-review-spin 1.2s linear infinite; flex: none; }
 @keyframes local-agent-review-spin { to { transform: rotate(360deg); } }
-.local-agent .local-agent__auto-review > header > button { margin-left: auto; white-space: nowrap; min-height: 29px; padding: 5px 10px; font-size: 12px; font-weight: 400; border: 1px solid var(--ac-border); border-radius: 7px; background: transparent; color: var(--ac-muted); }
+.local-agent__auto-review > header > button { margin-left: auto; white-space: nowrap; }
 .local-agent__auto-review-command { padding: 11px 13px; margin: 0 0 10px; border: 1px solid var(--ac-border); border-radius: 8px; background: var(--ac-surface-subtle); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 110px; overflow: auto; font: var(--ac-font-code-size)/var(--ac-line-code) var(--ac-font-code); }
 .local-agent__auto-review .local-agent__decision-scope { font-size: 11px; color: var(--ac-muted); }
 .local-agent__decision-scope pre { min-width: 0; max-width: 100%; max-height: 150px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

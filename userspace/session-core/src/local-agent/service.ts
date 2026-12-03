@@ -103,6 +103,7 @@ const historyIdleMs = 30_000;
 export class SessionService implements ConversationPort {
   readonly readingWindowVersion = 1;
   readonly #actors = new Map<string, Promise<SessionActor>>();
+  readonly #coldStops = new Map<string, Promise<void>>();
   readonly #openingActors = new Set<string>();
   readonly #actorUsers = new Map<string, number>();
   readonly #retirements = new Map<string, Promise<void>>();
@@ -128,7 +129,8 @@ export class SessionService implements ConversationPort {
     readonly observation?: SessionObservationSink,
   ) {
     if (agentHost) this.#agents = new AgentManager(agentHost, {
-      withActor: (id, operation) => this.withActor(id, operation),
+      withActor: (id, operation, purpose) => purpose === 'stop'
+        ? this.withStopActor(id, operation) : this.withActor(id, operation),
       read: id => this.agentManagement(id),
       readCapacityStart: reservation => this.readCapacityStart(reservation),
     }, configurations, loops);
@@ -230,7 +232,7 @@ export class SessionService implements ConversationPort {
           }
           // An explicit retry can keep its command pending until cleanup finishes. Refuse it
           // now rather than waiting for that retry and then deleting underneath its caller.
-          if (projection.run?.status === 'releaseFailed' && this.#submissions.has(id)) await this.assertDeletableRun(projection);
+          if (this.#submissions.has(id)) await this.assertDeletableRun(projection);
           const children = new Set((projection.agentChildren ?? []).map(child => child.agentSessionId));
           for (const childId of children) await visit(childId, id);
           deletionOrder.push(id);
@@ -242,7 +244,7 @@ export class SessionService implements ConversationPort {
         }
       }
       // Check physical owners for the entire tree before disposing even its first child.
-      // A releaseFailed journal alone is neither a live resource nor proof of release.
+      // An unfinished journal can outlive its Host; physical ownership is checked even for cold archives.
       await this.journal.assertSessionsDeletable(deletionOrder);
       for (const id of deletionOrder) {
         const actorPromise = this.#actors.get(id);
@@ -277,21 +279,18 @@ export class SessionService implements ConversationPort {
   }
 
   private async assertDeletableRun({ sessionId, run }: SessionProjection): Promise<void> {
-    if (!run) return;
-    if (run.status === 'releaseFailed') {
-      // Recovery keeps the old failure in the journal throughout the physical retry.
-      // Inspect only an existing Actor: opening one here would itself retry cleanup.
-      if (!this.#openingActors.has(sessionId)) {
-        const actor = await this.#actors.get(sessionId);
-        if (!actor || !await actor.hasActiveWork()) return;
-      }
-    } else if (!['running', 'waiting', 'releasing'].includes(run.status)) return;
+    if (!run || !['running', 'waiting', 'releasing', 'releaseFailed'].includes(run.status)) return;
+    // Opening an Actor would recover the archived run. Inspect only work already owned by this service.
+    if (!this.#openingActors.has(sessionId) && !this.#coldStops.has(sessionId)) {
+      const actor = await this.#actors.get(sessionId);
+      if (!actor || !await actor.hasActiveWork()) return;
+    }
     throw new Error(`session_delete_active_run:${sessionId}`);
   }
 
   async submit(command: ConversationCommand): Promise<CommandReply> {
     if (this.#deletingSessionIds.has(command.sessionId)) throw new Error('session_delete_in_progress');
-    return this.withActor(command.sessionId, async actor => {
+    const submit = async (actor: SessionActor) => {
       this.assertOpen();
       const projection = await actor.agentSnapshot();
       if (projection.agentContext && ['message.submit', 'message.edit', 'context.focus', 'session.model-settings.set', 'session.subagent-settings.set', 'session.mode.set', 'run.host.rebind', 'provider.continue'].includes(command.type)) {
@@ -312,7 +311,10 @@ export class SessionService implements ConversationPort {
         submissions.delete(pending);
         if (!submissions.size) this.#submissions.delete(command.sessionId);
       }
-    });
+    };
+    return command.type === 'run.cancel'
+      ? this.withStopActor(command.sessionId, submit)
+      : this.withActor(command.sessionId, submit);
   }
 
   /** Same-process operator API; control calls and conversation commands cannot install code. */
@@ -354,6 +356,10 @@ export class SessionService implements ConversationPort {
       deferredShells.push({ activityId: activity.activityId, sequence, summary });
       // ownSnapshot returns an independent view. The canonical cache retains both streams.
       delete shell.result;
+      if (shell.host) {
+        delete shell.host.stdout;
+        delete shell.host.stderr;
+      }
     }
     return { kind: 'desktop.history.v1' as const, projection, measurement: own.reading.measurement, deferredShells };
   }
@@ -511,7 +517,7 @@ export class SessionService implements ConversationPort {
   }
 
   async activity(): Promise<{ active: boolean; keepAwake: boolean }> {
-    if (this.#openingActors.size) return { active: true, keepAwake: true };
+    if (this.#openingActors.size || this.#coldStops.size) return { active: true, keepAwake: true };
     // Observe existing objects only; an idle read must never reopen a retiring child.
     const activity = await Promise.all([...this.#actors.values()].map(async pending =>
       (await pending).activity()));
@@ -700,6 +706,7 @@ export class SessionService implements ConversationPort {
   }
 
   private async disposeActors(cancelActiveRuns: boolean): Promise<void> {
+    await Promise.all(this.#coldStops.values());
     let agentError: unknown;
     if (!cancelActiveRuns) try { await this.#agents?.dispose(); } catch (error) { agentError = error; }
     const actorPromises = [...this.#actors.values()];
@@ -773,9 +780,39 @@ export class SessionService implements ConversationPort {
     return { ...relations, ...lifecycle };
   }
 
+  /** A stop that opens a cold archive owns cleanup only; a concurrent ordinary command can recover after it finishes. */
+  private async withStopActor<T>(sessionId: string, operation: (actor: SessionActor) => Promise<T>): Promise<T> {
+    while (this.#retirements.has(sessionId) || this.#coldStops.has(sessionId)) {
+      await (this.#retirements.get(sessionId) ?? this.#coldStops.get(sessionId));
+    }
+    if (this.#deletingSessionIds.has(sessionId)) throw new Error('session_delete_in_progress');
+    if (this.#actors.has(sessionId)) return this.withActor(sessionId, operation);
+    this.assertOpen();
+    const stopping = this.openActor(sessionId, false).then(async actor => {
+      let result: T;
+      try { result = await operation(actor); }
+      catch (failure) {
+        try { await actor.dispose(); }
+        catch (cleanup) { throw new AggregateError([failure, cleanup], 'session_actor_operation_cleanup_failed'); }
+        throw failure;
+      }
+      await actor.dispose();
+      return result;
+    });
+    const drained = stopping.then(() => {}, () => {}).finally(() => {
+      this.#coldStops.delete(sessionId);
+      this.notifyActivityChanged(sessionId);
+    });
+    this.#coldStops.set(sessionId, drained);
+    this.notifyActivityChanged(sessionId);
+    return stopping;
+  }
+
   /** Physical references only; durable ownership remains in the Session journal. */
   private async withActor<T>(sessionId: string, operation: (actor: SessionActor) => Promise<T>, retire = true): Promise<T> {
-    while (this.#retirements.has(sessionId)) await this.#retirements.get(sessionId);
+    while (this.#retirements.has(sessionId) || this.#coldStops.has(sessionId)) {
+      await (this.#retirements.get(sessionId) ?? this.#coldStops.get(sessionId));
+    }
     this.#actorUsers.set(sessionId, (this.#actorUsers.get(sessionId) ?? 0) + 1);
     let failure: unknown;
     try {
@@ -847,7 +884,7 @@ export class SessionService implements ConversationPort {
     catch (error) { try { this.observation?.failed(sessionId, error); } catch { /* Observers do not own execution. */ } }
   }
 
-  private async openActor(sessionId: string): Promise<SessionActor> {
+  private async openActor(sessionId: string, recover = true): Promise<SessionActor> {
     this.assertOpen();
     const events = await readSessionEvents(this.journal, sessionId, 'execution');
     this.assertOpen();
@@ -907,7 +944,7 @@ export class SessionService implements ConversationPort {
     });
     try {
       this.assertOpen();
-      await actor.recover(this.#lifetime.signal);
+      if (recover) await actor.recover(this.#lifetime.signal);
       this.assertOpen();
       return actor;
     } catch (error) {

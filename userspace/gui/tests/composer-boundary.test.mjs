@@ -28,10 +28,10 @@ function boundaryFixture(t) {
     },
     set scrollTop(_value) { assert.fail('layout measurement does not own scrolling'); },
   };
-  const surface = { getBoundingClientRect: () => ({ top: geometry.surfaceTop }) };
+  const surface = { matches: () => false, getBoundingClientRect: () => ({ top: geometry.surfaceTop, bottom: geometry.surfaceTop + 100, height: 100 }) };
   const panel = { querySelector(selector) { assert.equal(selector, ':scope > .local-agent__viewport'); return viewport; } };
   const shell = {
-    children: [],
+    matches: () => false, children: [],
     closest(selector) { assert.equal(selector, '.local-agent'); return panel; },
     querySelector(selector) { if (selector === ':scope > .conversation-change-dock') return null; assert.equal(selector, '.local-agent__composer'); return surface; },
   };
@@ -72,6 +72,15 @@ test('transcript boundary follows the actual input through accessories, resizing
   stop();
   assert.equal(fixture.observers[0].disconnected, true);
   assert.equal(fixture.properties.size, 0, 'unmount releases its owned CSS geometry');
+});
+
+test('ordinary messages fade to ten pixels above the editor bottom and keep the last answer scrollable clear of it', async t => {
+  const { observeConversationComposerBoundary } = await loadGuiModule(t, '/src/components/local-agent/conversationComposerBoundary.ts');
+  const f = boundaryFixture(t); f.surface.matches = s => s === '.local-agent__composer--message';
+  const stop = observeConversationComposerBoundary(f.shell, f.viewport); t.after(stop);
+  assert.equal(f.value(), '130px'); assert.equal(f.properties.get('--reading-clearance'), '100px');
+  f.shell.matches = () => true; f.observers[0].callback();
+  assert.equal(f.value(), '40px'); assert.equal(f.properties.has('--reading-clearance'), false);
 });
 
 test('only in-flow footer rows reserve reading space; hovering, pinning or expanding the list leaves its boundary unchanged', async t => {
@@ -155,9 +164,14 @@ test('the first connected resize measures the composer', async t => {
 
 test('a detached input never publishes a false zero height; its true draft size is in the first connected reading boundary', async t => {
   const {resizeComposerTextarea, observeConversationComposerBoundary}=await loadGuiModule(t,'/src/components/local-agent/conversationComposerBoundary.ts');
-  const f=boundaryFixture(t);let reads=0, height=88;
-  const input={style:{height:''},isConnected:false,clientWidth:0,clientHeight:72,get scrollHeight(){reads++;return this.isConnected?height:0;}};
-  resizeComposerTextarea(input);assert.equal(input.style.height,'auto');assert.equal(reads,0);
+  const f=boundaryFixture(t);let reads=0, height=88, assigned='', mounted=false, created=0, measured;
+  const writes=[]; const previous=globalThis.getComputedStyle;
+  globalThis.getComputedStyle=()=>({width:'780px',maxHeight:'220px'});
+  t.after(()=>{globalThis.getComputedStyle=previous;});
+  const input={style:{get height(){return assigned;},set height(v){writes.push(v); assigned=v;}},value:'restored draft',isConnected:false,clientWidth:0,
+    parentElement:{appendChild(n){assert.equal(n.inert,true);assert.match(n.style.cssText,/position:absolute/);assert.equal(n.value,input.value);mounted=true;}},
+    ownerDocument:{createElement(){created++;measured={style:{},clientHeight:72,get scrollHeight(){assert.ok(mounted);reads++;return height;},remove(){mounted=false;}};return measured;}}};
+  resizeComposerTextarea(input);assert.equal(input.style.height,'');assert.equal(reads,0);
   f.surface.isConnected=false;f.surface.querySelector=s=>{assert.equal(s,':scope > textarea');return input;};
   const stop=observeConversationComposerBoundary(f.shell,f.viewport);t.after(stop);
   f.observers[0].callback();assert.equal(reads,0);
@@ -165,7 +179,13 @@ test('a detached input never publishes a false zero height; its true draft size 
   f.observers[0].callback();assert.equal(input.style.height,'88px');assert.equal(reads,1);
   f.observers[0].callback();assert.equal(reads,1,'ordinary boundary observations do not reflow the draft every time');
   height=173;resizeComposerTextarea(input);assert.equal(input.style.height,'173px','subsequent content and width changes retain autosize');
-  height=72;resizeComposerTextarea(input);assert.equal(input.style.height,'auto','short drafts keep their native rows without a fixed-height round trip');
+  resizeComposerTextarea(input); assert.deepEqual(writes,['88px','173px'],'same-height typing never shrinks the live editor to measure it');
+  height=290;resizeComposerTextarea(input);height=370;resizeComposerTextarea(input);
+  assert.deepEqual(writes,['88px','173px','220px'],'the capped editor owns its internal scroll');
+  height=72;resizeComposerTextarea(input);assert.equal(input.style.height,'','short drafts return to native rows');
+  assert.equal(mounted,false);
+  assert.equal(created,1,'repeated edits and restores reuse the same measuring node');
+  assert.equal(measured.value,'','the detached probe does not retain draft content');
 });
 
 test('a standalone composer without a transcript installs no observer', async t => {

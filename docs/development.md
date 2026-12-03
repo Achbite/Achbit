@@ -37,13 +37,21 @@ Replace `<next-version>` with the intended semantic version, without a `v` prefi
 
 Build and package producers read the canonical version. `package-updates.py manifest` also defaults to it; an explicit `--version` remains available when preparing a feed for an isolated Debug build or an existing release. `ACHBIT_BUILD_VERSION` applies only to isolated Debug builds and leaves source metadata unchanged.
 
-A version edit changes source metadata; Git operations, builds and publication remain separate authorized actions. Existing tags and published releases retain their historical identity. The Git tag and GitHub Release title both use the exact project version, such as `0.7.90`. The publisher derives both from the version and checks both after upload and publication. Release notes describe solved problems and user-visible changes; engineering evidence belongs in the development receipt.
+A version edit changes source metadata; Git operations, builds and publication remain separate authorized actions. Existing tags and published releases retain their historical identity. The Git tag and GitHub Release title both use the exact project version, such as `0.7.90`. The publisher derives both from the version and checks both after upload and publication. Record engineering evidence in the development receipt.
+
+### Bilingual releases
+
+Publish one set of artifacts for each selected platform and architecture. The same installer, portable archive and updater serve both languages.
+
+- **GitHub Release page.** Use the headings `## English` and `## 简体中文` in the UTF-8 Markdown body. In each section, give the same user-visible changes, identify the relevant downloads, and explain any necessary upgrade or migration steps. Keep asset names, commands, paths and version numbers identical in both sections.
+- **Bundled guide.** Maintain both languages in [Installation and everyday use](distribution.md). Cover installation, first use, resuming a conversation, updates and user files in each language. The normal portable archive exposes this guide as `README.md`. The installed runtime also carries `docs/distribution.md` in its resources. Agent, debugging and plugin technical references are maintained in English.
+- **Draft review.** The release maintainer compares the two sections, checks the download names against the draft assets, and opens the bundled guide from each selected platform's staged package. Confirm both language links work offline before publishing.
 
 ### Daily source saves and pushes
 
 Release means publishing product artifacts, not an ordinary code save. A request to commit, push or change the version does not implicitly request tests, compilation, a PR, merge, tag or Release.
 
-For daily saves, use normal Git operations on the authorized development branch. Review all intended changes, group complete source changes by responsibility, stage explicit paths or reviewed hunks, inspect the staged diff, and write clear commit messages. Keep packages, logs, credentials and task-local inputs out of source commits. Synchronize a requested version with `scripts/version.py` in the development container and review its owned mirrors; a separate version commit keeps source changes reviewable.
+For daily saves, use normal Git operations on the authorized development branch. Review all intended changes, group complete source changes by responsibility, stage explicit paths or reviewed hunks, inspect the staged diff, and follow the [commit message convention](../CONTRIBUTING.md#commit-messages). Keep packages, logs, credentials and task-local inputs out of source commits. Synchronize a requested version with `scripts/version.py` in the development container and review its owned mirrors; a separate version commit keeps source changes reviewable.
 
 Push only with explicit authorization, to the verified remote and branch, without force. Preserve existing work and hooks. Remote divergence requires an integration decision rather than an automatic rebase or merge. Report the commit/push range, final status and version separately from package or publication results.
 
@@ -79,31 +87,33 @@ A minimal local input is:
 
 `branch` must be the current non-protected branch. Each `paths` item is an exact repository-relative file, not a directory, glob or hunk. Groups must cover all current non-ignored changes exactly once; an existing staged index or unlisted change is rejected rather than silently included. Renames are represented by old and new paths. Use `"commits": []` for already committed, clean source. Optional `version` and `version_message` delegate synchronization to `version.py` and produce a separate version commit only if its owned files change.
 
-For `pr`, `merge` or `release`, also fill in `base` and `pr`:
+For `pr`, `merge` or `release`, supply `base` and the English PR title and body. The CLI sends the supplied body directly to GitHub. Use the [PR template](../.github/pull_request_template.md) and [reporting guide](contributing/agent-report.md). The script checks for content under all three required headings before printing the plan or carrying out any action. It accepts level-two or level-three headings. A specific account of a skipped check and the remaining gap is valid verification information.
+
+For example, a documentation PR with a pending check can use this fragment.
 
 ```json
 {
   "base": "main",
   "pr": {
-    "title": "Release <version>: <user-visible changes>",
-    "body": "## 变更\n<changes>\n\n## 验证\n<completed checks and planned automated checks>\n\n## 发布\n<intended scope>"
+    "title": "Document how to resume a TUI conversation",
+    "body": "### Problem and impact\nTUI users need to find an existing conversation.\n\n### Reproduction or change\nAdd a /sessions example to the bundled guide.\n\n### Verification and results\nDocumentation draft only. The example still needs to be checked in a packaged TUI."
   }
 }
 ```
 
-This fragment is merged into the same input object; replace placeholders with the authorized version and actual changes. `release` mode additionally requires:
+Merge the fragment into the same input object and replace the example with your own change and verification results. `release` mode additionally requires:
 
 ```json
 {
   "release": {
-    "notes": "<solved problems and user-visible changes>",
+    "notes": "## English\n\nThe bundled guide now explains how to resume a conversation. Choose the macOS .pkg, Windows Setup .exe, or Linux .AppImage for your architecture.\n\n## 简体中文\n\n随包指南已补充继续已有会话的步骤。请按平台和架构选择 macOS 的 .pkg、Windows 的 Setup .exe 或 Linux 的 .AppImage。",
     "platforms": ["macos", "windows", "linux"],
     "prerelease": false
   }
 }
 ```
 
-Select only requested platforms; every selected platform must build successfully. PR and Release text are passed as actual UTF-8 files to `gh`, then read back and compared. Do not describe the workflow's future checks as already passed. The supplied PR title/body also provide the merge commit text. Public notes exclude test counts, TCRs and build receipts.
+Use actual changes and download names for the requested platforms. Each selected platform must build successfully. Release mode checks both language headings for body text before any Git or GitHub operation. The maintainer checks that the translations describe the same changes and instructions. PR and Release text are passed as actual UTF-8 files to `gh`, then read back and compared. Do not describe the workflow's future checks as already passed. The supplied PR title/body also provide the merge commit text. Public notes exclude test counts, TCRs and build receipts.
 
 ```bash
 # Read-only plan: no version writes, commits, container work or remote requests.
@@ -142,6 +152,15 @@ The default `runtime` stage compiles shared TypeScript and GUI resources, compil
 
 Daily builds include the current Kernel, Host, CLI/TUI, Session, GUI, runtime dependencies and product resources. They retain the existing release profile, compiler caches and user data, and generate no ZIP, tar.gz, PKG or Setup. Existing distribution archives remain from the last explicit package build. `make build` and `pnpm build` select this same path; `make package` and `pnpm package` select explicit full packaging.
 
+On Windows, an open GUI, Kernel or bundled Node can lock its image. The build checks existing program images before compiling and again before publishing; it never stops applications. To update the same `bin/win64`, close programs using that runtime and rerun the build. If nothing is running, check the reported file's write permissions. To keep the active runtime untouched and still produce a **normal** build, choose a fresh output directory inside the checkout (not inside the active runtime):
+
+```bash
+ACHBIT_OUTPUT_DIR=.task-artifacts/windows-next bash ./build.sh --stage runtime-windows
+# Runnable product: .task-artifacts/windows-next/win64/ (bin/win64 is not updated.)
+```
+
+Debug builds keep their fixed `bin/debug` root. `--stage code` alone is not a Windows runtime build.
+
 After building on macOS, open `bin/macos-arm64/Achbit.app` from this checkout. A copy installed in `~/Applications` is a separate product. Building does not restart a running GUI/Host; quit and reopen the checkout's App to load the new native code and resources.
 
 For compiler outputs alone, use `bash ./build.sh --stage code`. It compiles shared TypeScript, GUI resources, the Linux Rust workspace and native GUI shell in Docker, without updating `bin/`. Outputs remain in `userspace/*/dist`, `userspace/gui/dist-achbit-gui`, and the container's `CARGO_TARGET_DIR/release` (normally `/workspace/target/release`, backed by a Docker volume).
@@ -177,7 +196,7 @@ The default host directory is `~/.config/achbit/windows-signing`. For a differen
 
 On another authorized Mac, Linux host or Windows WSL2 distribution, restore the same `publisher.pfx` (encrypted private key and certificate), `password` and `publisher.crt` (public certificate) to the host directory **before** running `make shell`. Keep the profile and its backup in private storage outside the checkout. Protect access to both the PFX and its password. Only the public certificate is needed on a verification machine.
 
-The normal Windows package requires the profile. The build strips and signs each Achbit runtime EXE, builds the ZIP and NSIS installer from those signed bytes, and signs the NSIS uninstaller and final Setup. It verifies each signature against the profile before publishing. Node and the WebView2 loader retain their original bytes. Runtime-only builds, Debug packages and single-helper rebuilds use the profile when mounted and can be built unsigned without one. A configured but incomplete profile fails the build.
+The normal Windows package requires the profile. The build strips and signs each Achbit runtime EXE, builds the ZIP and NSIS installer from those signed bytes, and signs the NSIS uninstaller and final Setup. It verifies each signature against the profile before publishing. The bundled offline workspace Git is signed with the runtime; its full Git/zlib sources, patch and rebuild script ship in `licenses/windows-workspace-git`. Only the first Windows build needs to fetch the pinned source archives; cached inputs are verified each time. On Windows, test an extracted normal package with `python scripts/tests/windows-bundled-git-cli.py --artifact <win64> --commit <full-source-commit>`; the fixture checks the default executable hash inside LPAC without changing PATH. Node and the WebView2 loader retain their original bytes. Runtime-only builds, Debug packages and single-helper rebuilds use the profile when mounted and can be built unsigned without one. A configured but incomplete profile fails the build.
 
 Local signing works offline. To request an RFC 3161 timestamp, set `ACHBIT_WINDOWS_TIMESTAMP_URL` to your TSA URL in the build environment. A timestamp service failure stops the signed build. Generate Tauri update signatures after the final signed installer has been produced.
 
@@ -226,7 +245,7 @@ For Linux AppImage creation, `package-updates.py` first uses `ACHBIT_APPIMAGE_RU
 
 Keep the private signing key outside the checkout. The local signing command reads `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PATH`; its macOS default is `~/Library/Application Support/Achbit-build/updater.key`. CI can supply the same key and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` through secrets. Back up the existing key: changing the compiled public key does not make already-installed clients trust a new private key.
 
-Prepare a draft Release, upload every initial installer/archive plus updater asset, its `.sig`, and `latest.json`, then publish and mark it as the latest stable Release. The feed must name only available platform assets. Its version and URLs identify the new product; publishing an empty or partially uploaded feed is not a completed release. Signing and manifest creation do not themselves push or publish anything.
+Prepare a draft using the [bilingual release rules](#bilingual-releases). Upload each selected installer or archive, the updater assets and signatures, and `latest.json`. After checking the draft and packaged guides, publish it and mark a stable Release as latest. The feed must name only available platform assets. Its version and URLs identify the new product; publishing an empty or partially uploaded feed is not a completed release. Signing and manifest creation do not themselves push or publish anything.
 
 The GUI checks after startup and every 30 minutes when the saved `gui.autoUpdate` preference is enabled (the default). Turning it off prevents scheduled checks and automatic installation; manual checks remain available from About Achbit. After verifying the download, it waits for input in the Achbit window to be idle for 15 seconds and for unsaved settings to be resolved. Activity in other applications does not reset the timer. Clicking the ready update arrow requests installation immediately. If the Host reports active Session or Kernel work, the GUI asks for confirmation before stopping it; unresolved settings and IME input also require confirmation. Cancelling the dialog leaves the task running. Confirmation uses the normal Session cancellation and settlement path, drains owned resources, and restarts into the downloaded update. Transient GUI loading flags and a persistent Host do not silently block a confirmed manual update. Automatic Host preparation gates new external work and checks Session activity, Kernel work and connected clients. Manual preparation still gates admission and rechecks actual work before shutdown. A filesystem lease covers other CLI/TUI/Host processes using the same installation, even with different user roots. Manual updates stop the owned Host before waiting for its clients to release that lease; an independent instance that keeps the installation open is reported explicitly. Automatic installation is owned by a local GUI with a managed Host. SSH and connect-only windows do not initiate an installation; close them before updating the local installation. A persistent Host blocks automatic installation until explicitly stopped. Only after preparation and a confirmed Host shutdown does the updater replace program files. Drafts and view state are restored before React mounts; Session facts are reloaded from the existing store.
 
@@ -342,4 +361,4 @@ PowerShell verification scripts should stop on errors and check native command e
 
 ## Contributing
 
-Read the effective project instructions before changing source or tests. Keep changes scoped to their behavior and run the relevant registered checks. Use the current agreed branch, PR and merge policy for the intended delivery; the [version and delivery workflow](#version-updates-and-delivery) separates source synchronization from package publication. Product operation details belong in the [product documentation](product/operations.md), while version changes belong in [Release notes](https://github.com/Achbite/Achbit/releases).
+Start with the [contribution guide](../CONTRIBUTING.md) for issue and PR reporting, agent review and commit messages. Read the effective project instructions before changing source or tests. Keep changes scoped to their behavior and run the relevant registered checks. Use the current agreed branch, PR and merge policy for the intended delivery; the [version and delivery workflow](#version-updates-and-delivery) separates source synchronization from package publication. Product operation details belong in the [product documentation](product/operations.md), while version changes belong in [Release notes](https://github.com/Achbite/Achbit/releases).

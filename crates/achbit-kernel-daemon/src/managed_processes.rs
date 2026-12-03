@@ -104,8 +104,33 @@ struct Entry {
     published: Option<Instant>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    worker: Arc<Worker>,
+}
+
+struct Worker {
     cancellation: KernelCancellationToken,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<WorkerThread>,
+}
+
+enum WorkerThread {
+    Running(JoinHandle<()>),
+    Joined,
+    Failed,
+}
+
+impl Worker {
+    // A concurrent caller waits for the same physical exit, including its failure.
+    fn join(&self) -> Result<(), String> {
+        const FAILURE: &str = "Managed process thread failed";
+        let mut state = self.thread.lock().map_err(|_| FAILURE)?;
+        match std::mem::replace(&mut *state, WorkerThread::Failed) {
+            WorkerThread::Running(thread) => thread.join().map_err(|_| FAILURE)?,
+            WorkerThread::Joined => {}
+            WorkerThread::Failed => return Err(FAILURE.into()),
+        }
+        *state = WorkerThread::Joined;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -201,19 +226,7 @@ impl Jobs {
         if active >= MAX_ACTIVE_JOBS_PER_RUN {
             return Err(format!("managed_process_capacity_exceeded: this run has {active} active jobs (limit {MAX_ACTIVE_JOBS_PER_RUN}); no job was started. Resume after a job completes."));
         }
-        entries.insert(
-            id.clone(),
-            Entry {
-                snapshot,
-                visible,
-                result: None,
-                published: None,
-                stdout: vec![],
-                stderr: vec![],
-                cancellation: cancellation.clone(),
-                thread: None,
-            },
-        );
+        let worker_cancellation = cancellation.clone();
         let jobs = self.clone();
         let output_jobs = self.clone();
         let output_id = id.clone();
@@ -268,10 +281,22 @@ impl Jobs {
                 entry.snapshot["completedAt"] = json!(crate::now_text());
                 match result {
                     Ok(result) => {
+                        // Native scratch cleanup failed after cancellation: keep the
+                        // cancellation error and output, not a confirmed clean stop.
+                        let sandbox = &result.output["details"]["sandbox"];
+                        let cleanup_failed = matches!(
+                            entry.snapshot["toolName"].as_str(),
+                            Some("bash" | "powershell")
+                        ) && (sandbox["v"] == 1
+                            && sandbox["tempCleanup"] == "failed"
+                            || result.output["executionScope"] == "host"
+                                && result.output["details"]["host"]["v"] == 1
+                                && result.output["details"]["host"]["tempCleanup"] == "failed");
                         entry.snapshot["status"] = json!(if result
                             .error
                             .as_ref()
                             .is_some_and(|error| error.code == "tool_execution_cancelled")
+                            && !cleanup_failed
                         {
                             "cancelled"
                         } else if result.error.is_some() {
@@ -296,11 +321,22 @@ impl Jobs {
                 jobs.0.updated.notify_all();
                 jobs.notify_activity_changed();
             })
-            .map_err(|error| {
-                entries.remove(&id);
-                error.to_string()
-            })?;
-        entries.get_mut(&id).unwrap().thread = Some(handle);
+            .map_err(|error| error.to_string())?;
+        entries.insert(
+            id,
+            Entry {
+                snapshot,
+                visible,
+                result: None,
+                published: None,
+                stdout: vec![],
+                stderr: vec![],
+                worker: Arc::new(Worker {
+                    cancellation: worker_cancellation,
+                    thread: Mutex::new(WorkerThread::Running(handle)),
+                }),
+            },
+        );
         self.0.updated.notify_all();
         self.notify_activity_changed();
         Ok(initial)
@@ -338,11 +374,10 @@ impl Jobs {
                 .get_mut(id)
                 .ok_or("Managed foreground job missing")?;
             if let Some(result) = entry.result.clone() {
-                let mut entry = entries.remove(id).expect("registered foreground job");
+                let entry = entries.remove(id).expect("registered foreground job");
+                self.0.updated.notify_all();
                 drop(entries);
-                if let Some(handle) = entry.thread.take() {
-                    handle.join().map_err(|_| "Managed process thread failed")?;
-                }
+                entry.worker.join()?;
                 return result;
             }
             if !cancellation.is_cancelled() && Instant::now() >= deadline {
@@ -442,7 +477,7 @@ impl Jobs {
                 })
                 .ok_or("Job does not belong to this run")?;
             if action == "cancel" {
-                entry.cancellation.cancel();
+                entry.worker.cancellation.cancel();
             }
             if action == "status"
                 || entry.snapshot["status"] != "active"
@@ -463,40 +498,71 @@ impl Jobs {
     }
 
     pub fn cancel_run(&self, session: &str, run: &str) -> Result<(), String> {
-        let handles = {
-            let mut entries = self
+        self.drain_run(session, run, false)
+    }
+
+    pub fn release_run(&self, session: &str, run: &str) -> Result<(), String> {
+        self.drain_run(session, run, true)
+    }
+
+    fn drain_run(&self, session: &str, run: &str, release: bool) -> Result<(), String> {
+        let owns = |entry: &Entry| {
+            entry.snapshot["sessionId"] == session && entry.snapshot["runId"] == run
+        };
+        let mut entries = self
+            .0
+            .entries
+            .lock()
+            .map_err(|_| "Process registry lock failed")?;
+        loop {
+            let workers: BTreeMap<_, _> = entries
+                .iter()
+                .filter(|(_, entry)| owns(entry))
+                .map(|(id, entry)| (id.clone(), entry.worker.clone()))
+                .collect();
+            drop(entries);
+            for worker in workers.values() {
+                worker.cancellation.cancel();
+            }
+            let mut joined = Ok(());
+            for worker in workers.values() {
+                if let Err(error) = worker.join() {
+                    joined = Err(error);
+                }
+            }
+            joined?;
+            if !release {
+                return Ok(());
+            }
+            entries = self
                 .0
                 .entries
                 .lock()
                 .map_err(|_| "Process registry lock failed")?;
-            entries
-                .values_mut()
-                .filter(|entry| {
-                    entry.snapshot["sessionId"] == session && entry.snapshot["runId"] == run
-                })
-                .filter_map(|entry| {
-                    entry.cancellation.cancel();
-                    entry.thread.take()
-                })
-                .collect::<Vec<_>>()
-        };
-        for handle in handles {
-            handle.join().map_err(|_| "Managed process thread failed")?;
+            // Recheck under the admission lock in case a new job appeared while we joined.
+            if entries.iter().any(|(id, entry)| {
+                owns(entry)
+                    && workers
+                        .get(id)
+                        .is_none_or(|worker| !Arc::ptr_eq(worker, &entry.worker))
+            }) {
+                continue;
+            }
+            // A short foreground caller still needs the original result. It notifies us
+            // when it consumes the entry; never remove that result from under it.
+            if entries.values().any(|entry| owns(entry) && !entry.visible) {
+                entries = self
+                    .0
+                    .updated
+                    .wait(entries)
+                    .map_err(|_| "Process wait failed")?;
+                continue;
+            }
+            entries.retain(|_, entry| !owns(entry));
+            self.0.released.fetch_add(1, Ordering::Relaxed);
+            self.0.updated.notify_all();
+            return Ok(());
         }
-        Ok(())
-    }
-    pub fn release_run(&self, session: &str, run: &str) -> Result<(), String> {
-        self.cancel_run(session, run)?;
-        self.0
-            .entries
-            .lock()
-            .map_err(|_| "Process registry lock failed")?
-            .retain(|_, entry| {
-                entry.snapshot["sessionId"] != session || entry.snapshot["runId"] != run
-            });
-        self.0.released.fetch_add(1, Ordering::Relaxed);
-        self.0.updated.notify_all();
-        Ok(())
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
@@ -542,6 +608,101 @@ mod tests {
             error,
         }
     }
+    #[test]
+    fn overlapping_cancel_and_release_wait_for_the_worker_and_preserve_other_runs() {
+        use std::sync::mpsc;
+        let jobs = Jobs::default();
+        let (cancel_seen, first_cancel) = mpsc::channel();
+        let (finish_worker, block_worker) = mpsc::channel();
+        jobs.start(snapshot(), move |token, _| {
+            let _observe = token.on_cancel(move || cancel_seen.send(()).unwrap());
+            block_worker.recv().map_err(|error| error.to_string())?;
+            Ok(result(None))
+        })
+        .unwrap();
+
+        let mut other = snapshot();
+        other["jobId"] = json!("job:other");
+        other["sessionId"] = json!("session:other");
+        jobs.start(other, |_, _| Ok(result(None))).unwrap();
+
+        let cancel = {
+            let jobs = jobs.clone();
+            std::thread::spawn(move || jobs.cancel_run("session:test", "run:test"))
+        };
+        let timeout = Duration::from_secs(5);
+        first_cancel.recv_timeout(timeout).unwrap();
+
+        // This job is admitted after the first canceller took its snapshot.
+        // Its cancellation proves the second caller reached the same run's drain.
+        let (second_seen, second_cancel) = mpsc::channel();
+        let (stop_second, wait_second) = mpsc::channel();
+        let mut second = snapshot();
+        second["jobId"] = json!("job:second");
+        jobs.start(second, move |token, _| {
+            let _observe = token.on_cancel(move || {
+                second_seen.send(()).unwrap();
+                stop_second.send(()).unwrap();
+            });
+            wait_second.recv().map_err(|error| error.to_string())?;
+            Ok(result(None))
+        })
+        .unwrap();
+        let (release_done, release_result) = mpsc::channel();
+        let release = {
+            let jobs = jobs.clone();
+            std::thread::spawn(move || {
+                release_done
+                    .send(jobs.release_run("session:test", "run:test"))
+                    .unwrap()
+            })
+        };
+        second_cancel.recv_timeout(timeout).unwrap();
+        assert_eq!(
+            release_result.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "release returned before the original worker exited"
+        );
+        let snapshot = jobs
+            .control(
+                "session:test",
+                "run:test",
+                "job:test",
+                "status",
+                None,
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(snapshot["status"], "active");
+        let other = jobs
+            .control(
+                "session:other",
+                "run:test",
+                "job:other",
+                "wait",
+                None,
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(other["status"], "completed");
+
+        finish_worker.send(()).unwrap();
+        cancel.join().unwrap().unwrap();
+        release_result.recv_timeout(timeout).unwrap().unwrap();
+        release.join().unwrap();
+        assert!(jobs
+            .snapshots("session:test", "run:test", &Default::default(), 0)
+            .unwrap()
+            .is_empty());
+        jobs.release_run("session:test", "run:test").unwrap();
+        assert_eq!(
+            jobs.snapshots("session:other", "run:test", &Default::default(), 0)
+                .unwrap()[0]["result"],
+            result(None).output
+        );
+        jobs.release_run("session:other", "run:test").unwrap();
+    }
+
     #[test]
     fn job_capacity_is_atomic_per_run_and_released_by_completion() {
         let jobs = Jobs::default();
@@ -626,6 +787,31 @@ mod tests {
     }
 
     #[test]
+    fn run_release_preserves_a_short_foreground_calls_result() {
+        let jobs = Jobs::default();
+        let (ready, started) = std::sync::mpsc::channel();
+        let foreground_jobs = jobs.clone();
+        let foreground = std::thread::spawn(move || {
+            foreground_jobs.foreground(
+                snapshot(),
+                Default::default(),
+                Default::default(),
+                move |token, _| {
+                    let (stop, stopped) = std::sync::mpsc::channel();
+                    let _observe = token.on_cancel(move || stop.send(()).unwrap());
+                    ready.send(()).unwrap();
+                    stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(result(None))
+                },
+            )
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        jobs.release_run("session:test", "run:test").unwrap();
+        assert_eq!(foreground.join().unwrap().unwrap(), result(None));
+        assert!(jobs.0.entries.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn foreground_short_keeps_original_result_without_publishing_a_job() {
         let jobs = Jobs::default();
         let reply = jobs
@@ -680,6 +866,34 @@ mod tests {
         assert_eq!(terminal["result"]["stdout"], "preserved");
         jobs.release_run("session:test", "run:test").unwrap();
     }
+    #[test]
+    fn failed_host_scratch_cleanup_is_not_a_clean_cancellation() {
+        let jobs = Jobs::default();
+        let mut failure = result(Some(KernelToolExecutionFailure {
+            code: "tool_execution_cancelled".into(),
+            message: "primary".into(),
+        }));
+        failure.output = json!({"executionScope":"host", "exitCode":null, "stdout":"saved", "details":{"host":{
+            "v":1, "commandOutcome":"cancelled", "tempCleanup":"failed", "secondaryError":{"code":"shell_cleanup_failed"}
+        }}});
+        let expected = failure.output.clone();
+        jobs.start(snapshot(), move |_, _| Ok(failure)).unwrap();
+        let terminal = jobs
+            .control(
+                "session:test",
+                "run:test",
+                "job:test",
+                "wait",
+                Some(5),
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(terminal["status"], "failed");
+        assert_eq!(terminal["error"]["code"], "tool_execution_cancelled");
+        assert_eq!(terminal["result"], expected);
+        jobs.release_run("session:test", "run:test").unwrap();
+    }
+
     #[test]
     fn explicit_sync_reads_fresh_output_without_waking_the_background_feed() {
         let jobs = Jobs::default();

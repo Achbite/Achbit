@@ -1,3 +1,4 @@
+import { sandboxProgramReport } from '@achbit/protocol';
 import { deferredShell } from '../../services/desktopHistory';
 import { useHistoryDetail } from './useHistoryDetail';
 import { ShellLiveOutput, useShellStop } from './ShellCommandProgress';
@@ -119,6 +120,7 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
               pending={pendingApproval?.callId === activity.callId} reviewing={reviewingApproval} onExpand={onExpand} />
               : <ToolActivityEntry
               activity={activity}
+              waitingForApproval={Boolean(pendingApproval && pendingApproval.runId === activity.runId)}
               artifacts={artifacts}
               key={activity.activityId}
               language={language}
@@ -202,6 +204,7 @@ const ProviderHostedEntry: React.FC<ProviderHostedEntryProps> = ({ entryKey, hos
 
 interface ToolActivityEntryProps {
   activity: ActivityProjection;
+  waitingForApproval: boolean;
   artifacts: readonly ArtifactProjection[];
   language: UiLanguage;
   onExpand(node?: HTMLElement): void;
@@ -209,7 +212,7 @@ interface ToolActivityEntryProps {
 }
 
 const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
-  activity,
+  activity, waitingForApproval,
   artifacts,
   language,
   onExpand,
@@ -224,10 +227,16 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const tool = activity.tool;
   const shell = tool?.shell;
   const process = tool?.process;
+  const sandbox = shell?.sandbox ?? process?.sandbox;
+  const host = shell?.host ?? process?.host;
   const deferred = deferredShell(activity);
   const detail = useHistoryDetail(expanded ? deferred?.output : undefined);
   const result = shell?.result ?? deferred?.summary;
-  const streams = shell?.result ?? detail.value;
+  const programReport = sandboxProgramReport(sandbox, { toolName: tool?.operation, status: activity.status, errorCode: tool?.error?.code },
+    result?.exitCode ?? process?.result?.exitCode);
+  // Historical foreground cleanup failures can have a bounded receipt but no ordinary shell result.
+  const receiptOnly = !result && !process ? shell?.host : undefined;
+  const streams = shell?.result ?? detail.value ?? receiptOnly;
   const output = activity.liveOutput ?? process?.output;
   const { canStop, stopping, stop, error: stopError } = useShellStop(sessionId, activity);
   const resources = tool?.resources.filter((resource) => !(resource.kind === 'workspacePath'
@@ -276,6 +285,9 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
             : activity.status === 'cancelled' && (shell || process) ? t(language, 'agent.tool.shell.stopped')
               : batchRejectionStatus(activity, language) ?? toolActivityStatus(activity.status, language)}</span>
         )}
+        {process?.delivery && <span data-process-delivery={process.delivery}>{t(language, `agent.tool.delivery.${process.delivery}`)}
+          {process.delivery === 'pending' && waitingForApproval && <> · {t(language, 'agent.tool.delivery.approval')}</>}
+        </span>}
         {activity.status === 'active' && activity.startedAt && (
           <ToolElapsed startedAt={activity.startedAt} language={language} />
         )}
@@ -303,6 +315,14 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               {intent.query !== undefined && <span>{' · '}{intent.query}</span>}
             </div>)}
           </div>}
+          {host && <div className="local-agent__shell-result-meta">
+            {!result && !process?.result && <span>{t(language, 'agent.tool.shell.exit', { code: host.exitCode ?? t(language, 'agent.tool.shell.noExitCode') })}</span>}
+            {receiptOnly?.durationMs !== undefined && <span>{t(language, 'agent.tool.shell.duration', { duration: receiptOnly.durationMs })}</span>}
+            {host.commandOutcome === 'timedOut' && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
+            {host.commandOutcome === 'cancelled' && <span>{t(language, 'agent.tool.shell.stopped')}</span>}
+            {host.tempCleanup === 'failed' && <span>{t(language, 'agent.tool.shell.scratch.failed')}</span>}
+            {receiptOnly?.truncated && <span>{t(language, 'agent.tool.shell.truncated')}</span>}
+          </div>}
           <FileChanges activities={activities} inlineDiff />
           {readFile && sessionId && <FileReadPreview sessionId={sessionId} workspaceId={readFile.workspaceId!} path={readFile.logicalPath!} language={language} />}
           {!filePath && <dl>
@@ -310,6 +330,17 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               <dt>{t(language, 'agent.tool.detail.operation')}</dt>
               <dd><code>{tool?.operation ?? activity.label}</code></dd>
             </div>
+            {sandbox && <div><dt>{t(language, 'agent.tool.shell.sandbox')}</dt><dd>
+              {t(language, sandbox.actualBackend ? 'agent.tool.shell.backendUsed' : 'agent.tool.shell.backendSelected', { backend: sandbox.actualBackend ?? sandbox.selectedBackend })}
+              {' · '}{t(language, `agent.tool.shell.phase.${sandbox.phase}`)} (<code>{sandbox.operation}</code>)
+              {' · '}{t(language, `agent.tool.shell.started.${sandbox.commandStarted}`)}
+              {' · '}{t(language, sandbox.networkGranted ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
+              {sandbox.processReaped === true && <> · {t(language, 'agent.tool.shell.processReaped')}</>}
+              {sandbox.outputArchived === true && <> · {t(language, 'agent.tool.shell.outputArchived')}</>}
+              {sandbox.tempCleanup && <> · {t(language, `agent.tool.shell.scratch.${sandbox.tempCleanup}`)}</>}
+              {programReport && <> · {t(language, `agent.tool.shell.${programReport}`)}</>}
+              {sandbox.nativeError && <> · <code>{sandbox.nativeError.domain}: {sandbox.nativeError.code}</code></>}
+            </dd></div>}
             {process && <div><dt>{t(language, 'agent.tool.shell.command')}</dt><dd><code>{process.command}</code></dd></div>}
             {shell && (
               <>
@@ -384,9 +415,9 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               })}
             </div>
           )}
-          {result && (
+          {(result || receiptOnly?.stdout || receiptOnly?.stderr) && (
             <div className="local-agent__shell-result">
-              <div className="local-agent__shell-result-meta">
+              {result && <div className="local-agent__shell-result-meta">
                 <span>{t(language, 'agent.tool.shell.exit', {
                   code: result.exitCode ?? t(language, 'agent.tool.shell.noExitCode'),
                 })}</span>
@@ -395,7 +426,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
                 })}</span>
                 {result.timedOut && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
                 {result.truncated && <span>{t(language, 'agent.tool.shell.truncated')}</span>}
-              </div>
+              </div>}
               {streams?.stdout && (
                 <section>
                   <span>{t(language, 'agent.tool.shell.stdout')}</span>
@@ -411,7 +442,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               {deferred && !streams && (detail.error
                 ? <div role="alert">{detail.error} <button type="button" onClick={deferred.output.retry}>{t(language, 'achbitGui.statusAction.retry')}</button></div>
                 : <small role="status">{t(language, 'agent.tool.detail.loading')}</small>)}
-              {streams && !streams.stdout && !streams.stderr && (
+              {result && streams && !streams.stdout && !streams.stderr && (
                 <small>{t(language, 'agent.tool.shell.noOutput')}</small>
               )}
             </div>
@@ -421,7 +452,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
             <span>{t(language, 'agent.tool.shell.duration', {duration: process.result.durationMs})}</span>
             {process.result.timedOut && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
           </div>}
-          {!result && (output || isPendingShell(activity)) && <ShellLiveOutput output={output} language={language} />}
+          {!result && !receiptOnly?.stdout && !receiptOnly?.stderr && (output || isPendingShell(activity)) && <ShellLiveOutput output={output} language={language} />}
         </div>
         </UiPluginSlotView>
       )}
@@ -470,6 +501,10 @@ export function toolActivitySummary(activity: ActivityProjection, language: UiLa
   const operation = activity.tool?.operation ?? activity.label;
   const target = activity.tool?.resources[0]?.label;
   const command = activity.tool?.shell?.command;
+  const host = activity.tool?.process?.host ?? activity.tool?.shell?.host;
+  if (host?.tempCleanup === 'failed' && host.commandOutcome === 'exited') {
+    return t(language, 'agent.tool.shell.exitAndCleanup', { code: host.exitCode! });
+  }
   if (batchConflictRole(activity)) return operation;
   if (activity.notExecuted) return `${operation} · ${notExecutedStatus(activity, language)}`;
   if (activity.status === 'requested' || activity.status === 'waiting') {

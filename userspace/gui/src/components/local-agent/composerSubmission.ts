@@ -18,6 +18,8 @@ export interface ComposerState {
   submissionId?: string;
   selectionStart: number;
   selectionEnd: number;
+  /** Older saved drafts contain endpoints only. */
+  selectionDirection?: HTMLTextAreaElement['selectionDirection'];
   focused: boolean;
 }
 

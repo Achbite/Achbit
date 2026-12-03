@@ -652,7 +652,7 @@ fn plugin_catalog(
     let uri = "plugin://computer-use@builtin";
     let disabled_plugins = disabled_plugin_ids(settings)?;
     let disabled = disabled_plugins.iter().any(|value| value == uri);
-    // Shared guidance plus this Kernel platform's desktop identifiers and actions.
+    // Capture the source guides as part of the plugin identity; callable declarations carry model guidance.
     #[cfg(windows)]
     let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.windows.md");
     #[cfg(not(windows))]
@@ -667,7 +667,7 @@ fn plugin_catalog(
             public: PublicPluginCatalogItem {
                 uri: uri.into(),
                 display_name: "Computer Use".into(),
-                short_description: "在内置浏览器中查看页面并交互，按需使用经授权的桌面操作和截图。"
+                short_description: "在任务需要界面交互或视觉确认时，查看内置浏览器页面，或通过已获准的桌面工具操作目标窗口。"
                     .into(),
                 icon_ref: None,
                 management: Some(json!({"key":"plugins.disabled","id":uri})),
@@ -679,7 +679,7 @@ fn plugin_catalog(
             plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:computer-use".into()],
-            capability_summary: "Inspect and interact with browser pages; use authorized desktop controls and screenshots.".into(),
+            capability_summary: "Inspect built-in browser pages or use authorized desktop accessibility controls and window screenshots for UI interaction or visual verification. 页面元素、无障碍控件、截图。".into(),
             tool_prompt_provider: None,
             contribution: PluginContribution::Host,
             implementation: json!({"host":"native","plugin":"computer-use"}),
@@ -1368,6 +1368,29 @@ mod tests {
                 .diagnostics_instance()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn computer_discovery_describes_when_to_select_it_and_retains_capability_keywords() {
+        let found = search_plugins(
+            &json!({}),
+            &[],
+            "browser desktop accessibility screenshot",
+            20,
+            0,
+            false,
+        )
+        .unwrap();
+        let item = found["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["uri"] == "plugin://computer-use@builtin")
+            .unwrap();
+        assert!(item["shortDescription"]
+            .as_str()
+            .unwrap()
+            .contains("需要界面交互或视觉确认"));
     }
 
     #[test]

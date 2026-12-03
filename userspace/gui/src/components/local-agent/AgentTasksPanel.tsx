@@ -6,6 +6,7 @@ import { localizedError, t, type UiLanguage } from '../../i18n';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { ComposerDecisionPanels, ComposerQuestionPrompt } from './ComposerDecisionPanels';
 import { submitReplyOnEnter } from './replyKeyboard';
+import { observeComposerTextareaWidth, resizeComposerTextarea } from './conversationComposerBoundary';
 import { Button } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { ConversationSessionScope } from './ConversationSessionScope';
@@ -26,7 +27,7 @@ import PlanCard from './PlanCard';
 import { PlanPreviewCard } from './PlanPreviewCard';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useConversationHost } from './ConversationHost';
-import { AgentOverviewList } from './AgentOverview';
+import { AgentOverviewList, agentMemberStatus, agentMemberStatusKey } from './AgentOverview';
 import './agentTasksPanel.css';
 
 /** Read the selected child's actual parent projection, including for nested navigation. */
@@ -56,12 +57,12 @@ export function AgentTasksPanel({ projection, language, visible = true, selected
   const pending = projection.pendingAgentDecisions?.find(decision => decision.agentSessionId === selectedSessionId);
   if (!instance && !tasks.length && !pending) return <p role="alert" className="agent-tasks__error">agent_child_not_found:{selectedSessionId}</p>;
   return <AgentChildView key={selectedSessionId} sessionId={selectedSessionId} tasks={tasks} instance={instance}
-    displayName={pending?.displayName} language={language} expanded={visible} entryId={entryId} onBack={onBack} />;
+    displayName={pending?.displayName} parentNeedsInput={Boolean(pending)} language={language} expanded={visible} entryId={entryId} onBack={onBack} />;
 }
 
-function AgentChildView({ sessionId, tasks, instance, displayName, language, expanded, entryId, onBack }: {
+function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsInput, language, expanded, entryId, onBack }: {
   sessionId: string; tasks: AgentTaskProjection[]; instance?: AgentChildProjection; language: UiLanguage;
-  displayName?: string; expanded: boolean; entryId: string; onBack(): void;
+  displayName?: string; parentNeedsInput: boolean; expanded: boolean; entryId: string; onBack(): void;
 }) {
   const body = useRef<HTMLDivElement>(null);
   const decision = useRef<HTMLDivElement>(null);
@@ -71,16 +72,18 @@ function AgentChildView({ sessionId, tasks, instance, displayName, language, exp
   const bodyLinks = useConversationBodyLinks(projection, language, setLinkError);
   const name = instance?.displayName ?? tasks[0]?.displayName ?? displayName!;
   const pendingKey = agentDecisionKey(projection);
+  const status = projection?.run?.status === 'releaseFailed' ? 'indeterminate'
+    : agentMemberStatus(tasks.at(-1), instance, Boolean(pendingKey) || parentNeedsInput);
   useLayoutEffect(() => {
     const container = body.current;
     const target = decision.current;
     if (!expanded || !pendingKey || !container || !target) return;
     container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
   }, [expanded, pendingKey, entryId]);
-  return <ConversationBodyLinkScope.Provider value={bodyLinks.open}><ConversationSessionScope.Provider value={sessionId}><AgentNavigationScope sessionId={sessionId} tasks={projection?.agentTasks} pendingDecisions={projection?.pendingAgentDecisions}>
+  return <ConversationBodyLinkScope.Provider value={bodyLinks.open}><ConversationSessionScope.Provider value={sessionId}><AgentNavigationScope sessionId={sessionId} tasks={projection?.agentTasks} activities={projection?.activities} pendingDecisions={projection?.pendingAgentDecisions}>
     <section hidden={!expanded} className="agent-tasks__page" aria-label={t(language, 'agent.page.title')} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); onBack(); } }}>
       <AgentPageInformation name={name} sessionId={sessionId} projection={projection} language={language} onBack={onBack}
-        status={`${pendingKey ? t(language, 'agent.team.needsInput') : tasks.at(-1) ? t(language, `agent.team.status.${tasks.at(-1)!.status}`) : ''}${instance?.closed ? ` · ${t(language, 'agent.team.closed')}` : ''}`} />
+        status={t(language, agentMemberStatusKey(status))} />
       <div ref={body} className="agent-tasks__child-body">
           {bodyLinks.selection}
           {linkError && <p role="alert" className="agent-tasks__error">{linkError}</p>}
@@ -166,6 +169,7 @@ export function AgentConversationHistory({ projection, name, language, expanded 
       if (!item) return draft?.type === 'text'
         ? <article key={key}><MarkdownContent streaming>{draft.block.displayContent ?? draft.block.content}</MarkdownContent></article>
         : draft?.type === 'planPreview' ? <PlanPreviewCard key={key} preview={draft.value} language={language} /> : null;
+      if (item.type === 'reasoning') return null; // This compact view does not request reasoning history.
       if (item.type === 'plan') return <PlanCard key={key} plan={item.value} active={false} language={language} workspaceBindings={projection.workspaceBindings} />;
       if (item.type === 'interaction') return <InteractionCard key={key} interaction={item.value} language={language} disabled />;
       return <article key={key}>
@@ -266,9 +270,9 @@ function ChildQuestionForm({ sessionId, question, language, disabled, draft, onD
   const composing = useRef(false), commitFrame = useRef<number | null>(null);
   useLayoutEffect(() => () => { if (commitFrame.current !== null) cancelAnimationFrame(commitFrame.current); }, []);
   useLayoutEffect(() => {
-    const el = input.current;
-    if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; }
-  }, [value]);
+    if (input.current) resizeComposerTextarea(input.current);
+  }, [value, question.allowFreeform]);
+  useLayoutEffect(() => observeComposerTextareaWidth(input.current), [question.allowFreeform]);
   const answer = (text: string) => {
     if (disabled || !question.allowFreeform || !text.trim() || composing.current || commitFrame.current !== null) return;
     // Only Session reconciliation consumes a routed draft. Keep it through failures and deferral.

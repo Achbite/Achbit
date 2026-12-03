@@ -25,9 +25,17 @@ pub(crate) async fn dispatch(
 ) -> Result<Value, String> {
     let control = string(&params, "controlId")?;
     let kernel = &state.local_agent.kernel;
+    // Reject an unavailable platform or unexpected fields before preparing a
+    // control (in particular before resolving any caller-supplied plugins).
+    if method == "git.fetch" {
+        #[cfg(any(target_os = "macos", windows))]
+        crate::debug_git_fetch::validate_request(&params)?;
+        #[cfg(not(any(target_os = "macos", windows)))]
+        return Err("git_fetch_platform_unsupported: macOS or Windows Debug fixture only".into());
+    }
     if matches!(
         method,
-        "tools.list" | "tools.inspect" | "tools.call" | "components.activate"
+        "tools.list" | "tools.inspect" | "tools.call" | "components.activate" | "git.fetch"
     ) {
         if method == "components.activate" || !kernel.debug_has_control(control).map_err(error)? {
             let state = state.clone();
@@ -39,6 +47,10 @@ pub(crate) async fn dispatch(
         }
     }
     match method {
+        #[cfg(any(target_os = "macos", windows))]
+        "git.fetch" => kernel
+            .debug_git_fetch(control, params["input"].clone())
+            .map_err(error),
         "tools.list" => kernel.debug_catalog(control).map_err(error),
         "tools.inspect" => {
             let catalog = kernel.debug_catalog(control).map_err(error)?;
@@ -158,6 +170,9 @@ fn prepare_control(state: &AppState, params: &Value, replace: bool) -> Result<Va
         &[],
     )?;
     let environment = crate::session_environment::prepare(&settings, None, false)?;
+    config.environment_revision = environment["configuration"]["revision"]
+        .as_u64()
+        .unwrap_or(0);
     config.shell_program =
         serde_json::from_value(environment["shell"].clone()).map_err(|e| e.to_string())?;
     config.execution_path = Some(string(&environment, "executionPath")?.into());

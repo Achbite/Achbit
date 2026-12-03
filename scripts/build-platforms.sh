@@ -48,6 +48,7 @@ configure_cache() {
 case "${1:-}" in
   --check) check_platform "$2" ;;
   --check-runtime) check_platform "$2" runtime ;;
+  --check-windows-publish) python3 scripts/package-runtime.py check-windows-publish "$2" ;;
   --compile-shared|--shared)
     started=$SECONDS
     printf '==[build][shared][START]== dependencies, TypeScript, GUI\n'
@@ -131,7 +132,10 @@ case "${1:-}" in
       cargo build --release "${target_args[@]}" "${gui_features[@]}" --manifest-path "$GUI_MANIFEST" --message-format=json-render-diagnostics > "$messages"
       # Read this Cargo invocation's dependency output, not a glob over cached builds.
       loader="$(python3 -c 'import json,sys; from pathlib import Path; messages=map(json.loads,open(sys.argv[1])); output=next(m["out_dir"] for m in messages if m.get("reason")=="build-script-executed" and m["package_id"].split("#")[-1].startswith("webview2-com-sys@")); print(Path(output)/"x64/WebView2Loader.dll")' "$messages")"
-      assembly_args+=(--webview-loader "$loader")
+      # Both normal and Debug must ship the same native offline Git and its sources.
+      workspace_git="$(dirname "$shared")/workspace-git"
+      bash third-party/windows-git/build.sh "$CARGO_TARGET_DIR/windows-git/sources" "$workspace_git"
+      assembly_args+=(--webview-loader "$loader" --workspace-git "$workspace_git")
     else
       cargo build --release --manifest-path "$GUI_MANIFEST"
     fi
@@ -155,5 +159,5 @@ case "${1:-}" in
     fi
     python3 scripts/package-runtime.py publish "$stage" "$output/$platform_dir" "$archive" "${installer_args[@]}"
     ;;
-  *) printf 'Internal usage: --check/--check-runtime platform | --compile-shared | --shared directory | --native stage | --runtime/--package platform shared output | --computer-use-windows output\n' >&2; exit 2 ;;
+  *) printf 'Internal usage: --check/--check-runtime platform | --check-windows-publish destination | --compile-shared | --shared directory | --native stage | --runtime/--package platform shared output | --computer-use-windows output\n' >&2; exit 2 ;;
 esac

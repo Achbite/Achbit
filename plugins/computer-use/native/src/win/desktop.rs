@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -102,7 +103,12 @@ pub fn rect_bounds(rect: RECT) -> Option<Bounds> {
     })
 }
 
-fn cloaked(hwnd: HWND) -> bool {
+/// Feedback only. The virtual desktop bounding box may contain gaps between actual monitors.
+pub(super) fn point_on_display(x: i32, y: i32) -> bool {
+    !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+pub(super) fn cloaked(hwnd: HWND) -> bool {
     let mut value = 0u32;
     unsafe {
         DwmGetWindowAttribute(

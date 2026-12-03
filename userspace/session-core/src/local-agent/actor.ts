@@ -168,6 +168,13 @@ export class SessionActor {
         await this.withRuntimeActivity(() => this.finalizeRunRuntime(snapshot, run.runId, settlement));
         return;
       }
+      // Older Hosts could leave a recorded fault without a finishing event. A
+      // durable fault is not permission to restore the executor and replay work.
+      const interrupted = snapshot.state.failureSnapshots[run.runId];
+      if (interrupted) {
+        await this.withRuntimeActivity(() => this.finishFaultedRun(snapshot, run.runId, interrupted.error));
+        return;
+      }
       const activation = snapshot.state.pendingPluginActivation;
       if (activation?.phase === 'preparing') {
         // No ordinary call is still in flight at this boundary. Reconcile and release;
@@ -1725,7 +1732,7 @@ export class SessionActor {
     }
   }
 
-  private async containLoopFailure(runId: string, error: unknown): Promise<Error> {
+  private async containLoopFailure(runId: string, error: unknown): Promise<Error | undefined> {
     let failure = asError(error);
     let snapshot: LoopSnapshot;
     try {
@@ -1737,10 +1744,21 @@ export class SessionActor {
       );
     }
     try {
-      await this.withWrite(async () => { const current = await this.loadSnapshot();
-        await this.appendEvents([failureSnapshotEvent(current, runId, errorFact(failure))], current);
+      if (snapshot.state.run?.runId !== runId || isTerminal(snapshot.state.run.status)) return;
+      const fact = errorFact(failure);
+      if (!snapshot.state.failureSnapshots[runId]) await this.withWrite(async () => {
+        const current = await this.loadSnapshot();
+        await this.appendEvents([failureSnapshotEvent(current, runId, fact)], current);
       });
-    } catch (snapshotError) { failure = new AggregateError([failure, asError(snapshotError)], failure.message); }
+      snapshot = await this.loadSnapshot();
+      await this.finishFaultedRun(snapshot, runId, fact);
+      // releaseFailed has a durable retry owner. Do not poison the Actor.
+      return;
+    } catch (journalError) { failure = new AggregateError([failure, asError(journalError)], failure.message); }
+    // If the journal itself rejects finishing, contain owned resources without
+    // inventing a release receipt. The original fault remains recoverable.
+    snapshot = await this.loadSnapshot().catch(() => snapshot);
+    if (snapshot.state.pendingRunSettlements[runId]) return failure;
     const runtime = snapshot.state.runRuntimeSnapshots[runId];
     const cleanup = await Promise.allSettled([
       this.closeProcesses(),
@@ -1789,11 +1807,19 @@ export class SessionActor {
 
   private async settleRecoveryFailure(runId: string, error: unknown): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
-    const before = await this.loadSnapshot();
+    await this.finishFaultedRun(await this.loadSnapshot(), runId,
+      error instanceof LoopFailure ? errorFact(error) : { code: errorCode(message), message });
+  }
+
+  private async finishFaultedRun(before: LoopSnapshot, runId: string, error: ReturnType<typeof errorFact>): Promise<void> {
+    const original = before.state.pendingRunSettlements[runId];
+    if (original) {
+      await this.finalizeRunRuntime(before, runId, original);
+      return;
+    }
     const pending = uncompletedProviderComposition(before, runId);
     const outcome: Extract<RunSettlement, { outcome: 'failed' | 'indeterminate' }> = {
-      outcome: pending ? 'indeterminate' : 'failed',
-      error: { code: errorCode(message), message },
+      outcome: pending ? 'indeterminate' : 'failed', error,
     };
     await this.appendLifecycleEvents([
       ...(pending ? [providerTurnTerminalEvent(this.sessionId, runId, pending,
@@ -1903,8 +1929,6 @@ export class SessionActor {
     runId: string,
     settlement: RunSettlement,
   ): Promise<boolean> {
-    await this.closeProcesses();
-    snapshot = await this.loadSnapshot();
     const runtime = snapshot.state.runRuntimeSnapshots[runId];
     if (!runtime) throw new Error('run_runtime_snapshot_missing');
     if (snapshot.state.runRuntimeReleases[runId]) {
@@ -1919,6 +1943,24 @@ export class SessionActor {
     }
     let released;
     try {
+      // The feed must durably capture its final snapshots BEFORE Kernel release discards
+      // the job registry. A failed read is a retriable release failure, not a settled run.
+      if (this.#processes) await this.closeProcesses();
+      else {
+        const owned = Object.values(snapshot.state.processes).filter(job => job.runId === runId && job.status === 'active');
+        if (owned.length) {
+          const revisions = Object.fromEntries(owned.map(job => [job.jobId, job.revision]));
+          const jobs = await this.#composition.kernel.readProcesses({ sessionId: this.sessionId, runId, revisions, cancel: true });
+          const changed = jobs.filter(job => owned.some(old => old.jobId === job.jobId && old.callId === job.callId
+            && old.attemptId === job.attemptId && job.revision > old.revision) && job.status !== 'active');
+          if (changed.length) await this.appendLifecycleEvents(changed.map(job => ({ type:'process.updated', sessionId:this.sessionId,
+            runId, callId:job.callId, payload:{job} })));
+        }
+      }
+      snapshot = await this.loadSnapshot();
+      if (Object.values(snapshot.state.processes).some(job => job.runId === runId && job.status === 'active')) {
+        throw new Error('managed_process_cleanup_unconfirmed');
+      }
       const cleanup = await Promise.allSettled([
         this.#agents?.cancel(runId, this) ?? Promise.resolve(),
         this.#composition.runPreparation.release({ sessionId: this.sessionId, runId,

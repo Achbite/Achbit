@@ -111,17 +111,23 @@ pub async fn achbit_locate_path(webview: tauri::Webview, path: String) -> Result
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_locate_command(path: &Path, directory: bool) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    let package = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("pkg"));
+    if !directory || package {
+        command.arg("-R");
+    }
+    command.arg(path);
+    command
+}
+
 #[cfg(not(windows))]
 fn locate(path: &Path, directory: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let command = {
-        let mut command = Command::new("/usr/bin/open");
-        if !directory {
-            command.arg("-R");
-        }
-        command.arg(path);
-        command
-    };
+    let command = macos_locate_command(path, directory);
     #[cfg(not(target_os = "macos"))]
     let command = {
         let mut command = Command::new("xdg-open");
@@ -180,6 +186,32 @@ fn locate(path: &Path, directory: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finder_reveals_installers_and_app_bundles_and_opens_ordinary_directories() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, directory, reveal) in [
+            ("Achbit.pkg", false, true),
+            ("Legacy Installer.PKG", true, true),
+            ("Achbit Debug.app", true, true),
+            ("Releases", true, false),
+        ] {
+            let target = root.path().join(name);
+            if directory {
+                std::fs::create_dir(&target).unwrap();
+            } else {
+                std::fs::write(&target, b"xar!").unwrap();
+            }
+            let cmd = macos_locate_command(&target, is_directory(&target).unwrap());
+            assert_eq!(Path::new(cmd.get_program()), Path::new("/usr/bin/open"));
+            let mut expected = Vec::new();
+            if reveal {
+                expected.push(std::ffi::OsStr::new("-R"));
+            }
+            expected.push(target.as_os_str());
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected, "{name}");
+        }
+    }
 
     #[test]
     fn editor_accepts_directories_and_applies_positions_only_to_existing_files() {

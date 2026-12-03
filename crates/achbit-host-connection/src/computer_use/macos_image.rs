@@ -1,14 +1,23 @@
 //! An App swap can preserve contents and mtime but unlink the running executable.
 //! ScreenCaptureKit also needs its original launch path to stop existing streams.
+mod signed_bundle;
+#[cfg(test)]
+mod tests;
+
 use super::{ComputerUseHost, Connection};
+use fs2::FileExt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     ffi::OsStr,
-    fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    fs::{self, File},
+    io,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
-    process::Command,
     time::SystemTime,
 };
 
@@ -38,74 +47,138 @@ impl FileIdentity {
 }
 
 const EXECUTABLE: &str = "Contents/MacOS/Achbit-Computer-Use";
-/// Process-lifetime launch material, not an installation, updated App or service.
-/// Keep the existing signature/bundle identifier. The Host drops the private copy
-/// with the connection after its exact exit watch fires; no updater is involved.
+/// The shared lease on the cloned executable protects its launch path until exit.
 pub(super) struct LaunchImage {
-    _directory: tempfile::TempDir,
+    _lease: File,
     pub(super) app: PathBuf,
     source: PathBuf,
     installed: FileIdentity,
     launched: FileIdentity,
 }
+
 impl LaunchImage {
     pub(super) fn pin(source: &Path, installed: FileIdentity) -> Result<Self, String> {
-        let pin = (|| -> io::Result<_> {
-            // TCC may attribute a nested helper to its signed enclosing App. A
-            // loose helper changes that authority; never synthesize/re-sign a parent.
-            let container = source
-                .ancestors()
-                .skip(1)
-                .find(|p| p.extension() == Some(OsStr::new("app")))
-                .unwrap_or(source);
-            let cache = crate::UserDirectories::resolve()?.cache_dir;
-            fs::create_dir_all(&cache)?;
-            let directory = tempfile::Builder::new()
-                .prefix("achbit-computer-use-")
-                .tempdir_in(cache)?;
-            let root = directory.path().join(
-                container
-                    .file_name()
-                    .ok_or_else(|| io::Error::other("invalid helper bundle path"))?,
-            );
-            let app = root.join(source.strip_prefix(container).expect("enclosing App"));
-            // Use the same APFS copy-on-write clone as signed package publication.
-            // Only the nested helper launches, not the cloned GUI or Host.
-            let copied = Command::new("/bin/cp")
-                .arg("-ac")
-                .arg(container)
-                .arg(&root)
-                .output()?;
-            if !copied.status.success() {
-                return Err(io::Error::other(
-                    String::from_utf8_lossy(&copied.stderr).into_owned(),
-                ));
+        crate::UserDirectories::resolve()
+            .and_then(|dirs| Self::pin_in(source, installed, &dirs.cache_dir))
+            .map_err(|e| format!("computer_component_image_prepare_failed: {e}"))
+    }
+
+    fn pin_in(source: &Path, installed: FileIdentity, cache: &Path) -> io::Result<Self> {
+        let source_path = std::path::absolute(source)?;
+        let resolved = source.canonicalize()?;
+        let container = enclosing_app(&resolved);
+        let helper = resolved.strip_prefix(container).expect("enclosing App");
+
+        // Bind the slot to the logical installation and the location of the
+        // leased executable inside its signed hierarchy. An override that
+        // switches layouts must leave the previous helper's path intact.
+        let key = Sha256::new()
+            .chain_update(source_path.as_os_str().as_bytes())
+            .chain_update([0])
+            .chain_update(helper.as_os_str().as_bytes())
+            .finalize();
+        let slot = cache.join("computer-use").join(format!("{key:x}"));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&slot)?;
+        let preparation = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&slot)?;
+        let metadata = preparation.metadata()?;
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Computer Use launch directory must be owned and writable only by the current user",
+            ));
+        }
+        FileExt::lock_exclusive(&preparation)?;
+
+        // Name the stable location from the logical installation. A symlink
+        // such as Current.app may switch between differently named releases.
+        let logical = enclosing_app(&source_path);
+        let name = if logical.extension() == Some(OsStr::new("app")) {
+            logical.file_name().expect("App bundle name")
+        } else {
+            // A suffixless override still needs an enclosing App for LaunchServices.
+            OsStr::new("Computer Use.app")
+        };
+        let root = slot.join(name);
+        let staging = slot.join(".staging");
+        if staging.try_exists()? {
+            // On a filesystem without atomic exchange, a crashed publisher may
+            // have moved the working image aside without installing its successor.
+            let previous = staging.join(".previous");
+            if previous.try_exists()? && !root.try_exists()? {
+                fs::rename(previous, &root)?;
             }
-            if FileIdentity::at(&source.join(EXECUTABLE))? != installed {
+            fs::remove_dir_all(&staging)?;
+        }
+
+        let app = root.join(helper);
+        let executable = app.join(EXECUTABLE);
+        let signature = signed_bundle::Signature::verified(container, helper)?;
+        if signed_bundle::Signature::verified(&root, helper)
+            .ok()
+            .as_ref()
+            != Some(&signature)
+        {
+            // The directory lock serializes Host launch preparation. The Mach-O
+            // lock additionally covers running Hosts and helpers draining after
+            // a Host crash. Keep the old inode locked throughout publication.
+            let _previous = match File::open(&executable) {
+                Ok(file) => {
+                    FileExt::try_lock_exclusive(&file).map_err(|error| {
+                        if error.kind() == io::ErrorKind::WouldBlock {
+                            io::Error::new(error.kind(), "the previous Computer Use image is still in use; retry after its executor exits")
+                        } else {
+                            error
+                        }
+                    })?;
+                    Some(file)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            fs::create_dir(&staging)?;
+            let staged = staging.join(name);
+            signed_bundle::stage(container, &staged)?;
+            if signed_bundle::Signature::verified(&staged, helper)? != signature
+                || FileIdentity::at(&source.join(EXECUTABLE))? != installed
+            {
                 return Err(io::Error::other(
                     "installed image changed during preparation; observe again",
                 ));
             }
-            let verified = Command::new("/usr/bin/codesign")
-                .args(["--verify", "--deep", "--strict"])
-                .arg(&root)
-                .output()?;
-            if !verified.status.success() {
-                return Err(io::Error::other(
-                    String::from_utf8_lossy(&verified.stderr).into_owned(),
-                ));
-            }
-            let launched = FileIdentity::at(&app.join(EXECUTABLE))?;
-            Ok(Self {
-                _directory: directory,
-                app,
-                source: source.to_owned(),
-                installed,
-                launched,
-            })
-        })();
-        pin.map_err(|e| format!("computer_component_image_prepare_failed: {e}"))
+            signed_bundle::publish(&staged, &root)?;
+            fs::remove_dir_all(staging)?;
+        }
+
+        let lease = File::open(&executable)?;
+        FileExt::try_lock_shared(&lease)?;
+        let launched = FileIdentity::at(&executable)?;
+        if FileIdentity::at(&source.join(EXECUTABLE))? != installed {
+            return Err(io::Error::other(
+                "installed image changed during preparation; observe again",
+            ));
+        }
+        Ok(Self {
+            _lease: lease,
+            app,
+            source: source.to_owned(),
+            installed,
+            launched,
+        })
     }
+}
+
+fn enclosing_app(source: &Path) -> &Path {
+    source
+        .ancestors()
+        .skip(1)
+        .find(|p| p.extension() == Some(OsStr::new("app")))
+        .unwrap_or(source)
 }
 
 pub(super) struct ExecutorImage {

@@ -6,6 +6,7 @@ import { isLocalAgentErrorValue, KERNEL_REPLY_VERSION, LOCAL_AGENT_PROTOCOL_VERS
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { corePromptInstructions } from '../dist/local-agent/coreInstructions.js';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { decodeProviderToolInput, encodeProviderMessage, providerMessageCodecsByCallId } from '../dist/local-agent/providerToolCodec.js';
 import { prepareApprovalReview } from '../dist/local-agent/approvalReview.js';
 import { preparePlanReview } from '../dist/local-agent/planReview.js';
@@ -21,7 +22,7 @@ import { assertRuntimeContract } from './support/runtimeContract.mjs';
 
 // Exercise the production HTTP adapter with the same envelope fields emitted by
 // Host prepare-run; actor FakePort fixtures cannot detect this decoder mismatch.
-async function httpPreparation(t, promptContributions, codingTools = false, environmentInstructions) {
+async function httpPreparation(t, promptContributions, codingTools = false, environmentInstructions, timing = {}) {
   const seed = runtimeSnapshot('run:http-native');
   let provider = structuredClone(seed.provider);
   let reviewer = structuredClone(seed.provider);
@@ -36,6 +37,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
       let data;
       if (request.url === '/api/local-agent/runtime/prepare-run') {
         requests.push(input);
+        await timing.onPrepare?.();
         data = { schemaVersion: LOCAL_AGENT_PROTOCOL_VERSION, type: 'run.runtime.prepared',
           sessionId: input.sessionId, runId: input.runId, mode: codingTools ? 'minimal' : 'full', provider, approvalReviewer: reviewer,
           ...(projectInstructions === undefined ? {} : { projectInstructions }),
@@ -65,7 +67,8 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
     await new Promise(resolve => server.close(resolve));
   });
   const port = new HttpRunPreparationPort({ apiBase: `http://127.0.0.1:${server.address().port}`,
-    serviceToken: 'fixture-http-token', stableCoreInstructions: corePromptInstructions(false), promptContributions, codingTools, environmentInstructions });
+    serviceToken: 'fixture-http-token', stableCoreInstructions: corePromptInstructions(false), promptContributions, codingTools, environmentInstructions,
+    controlTimeoutMs: timing.controlTimeoutMs });
   const request = { sessionId: 'session:http-native', runId: 'run:http-native', profileId: seed.provider.profileId,
     workspaceBindingIds: [] };
   return { port, request, requests, releases,
@@ -81,13 +84,25 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
     useReviewer(extra) { reviewer = { ...seed.provider, ...extra }; } };
 }
 
+test('initial cold preparation outlives the short control deadline and releases the original catalog', async t => {
+  const f = await httpPreparation(t, [], false, undefined, {
+    controlTimeoutMs: 100, onPrepare: () => new Promise(resolve => setTimeout(resolve, 250)),
+  });
+  const { runtimeSnapshot } = await f.port.prepare(f.request);
+  const owner = { sessionId: f.request.sessionId, runId: f.request.runId, kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef };
+  await f.port.release(owner);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.releases, [owner]);
+});
+
 // TCR: T-022-Loop_Audit-20261122/最简Loop工具集/实施/TCR.md
 const shape = { type: 'string' }, integer = { type: 'integer' }, access = { type: 'object' };
 const binding = { workspaceId: 'project:root', displayName: 'Project' };
 const bound = (name, possibleEffect, props, required) => ({ name, toolBindingRef: `binding:${name}`, origin: 'coreBuiltin', availability: 'callable', possibleEffects: [possibleEffect], description: `Bounds for ${name}.`, inputSchema: {type:'object', additionalProperties:false, properties:props, required} });
 const four = [bound('fs.read','workspaceRead',{path:shape,startLine:integer,maxLines:{...integer,maximum:5000},maxBytes:{...integer,maximum:1048576},startByte:integer,requestFileAccess:access},['path']), bound('bash','process',{command:shape,timeout:integer,terminal:access,requestHostPermission:shape,requestFileAccess:access,requestNetworkPermission:shape},['command']), bound('fs.edit','workspaceMutation',{path:shape,edits:{type:'array',maxItems:128},requestFileAccess:access},['path','edits']), bound('fs.write','workspaceMutation',{path:shape,content:shape,executable:{type:'boolean'},requestFileAccess:access},['path','content'])];
 const hash = text => createHash('sha256').update(text).digest('hex');
-const RULE_DIGEST = 'a76fd1919fac7e0043d44a316be682b881bd74676f99a6bc59aed339918a89ce';
+// The CLI wire test and these HTTP preparation paths use the same independent literal.
+const SHARED_RULES = readFileSync(new URL('../../../fixtures/shared-coding-rules.txt', import.meta.url), 'utf8');
 for (const minimal of [false,true]) test(`prepared ${minimal?'minimal':'full'} shares the neutral four-tool prefix and preserves Kernel budgets`, async t => {
   const f=await httpPreparation(t,[],minimal);
   const extra=bound('process','process',{action:shape},['action']);
@@ -99,7 +114,7 @@ for (const minimal of [false,true]) test(`prepared ${minimal?'minimal':'full'} s
   const systems=request.messages.filter(m=>m.role==='system').map(m=>m.content);
   assert.equal(hash(systems[0]),'d2a7862631cc65f606a2cb669722c8fb9eceaa31ce7cd2c585e0726445752caa');
   const rules=systems.find(text=>text.startsWith('<tools>'));
-  assert.equal(hash(rules),RULE_DIGEST);
+  assert.equal(`${rules}\n`, SHARED_RULES);
   assert.match(rules,/read to list a known directory or bash to search/);
   assert.doesNotMatch(systems.join('\n'), /instead of (?:cat|sed)|prefer (?:the )?read tool|\bPI_\*|<response>/iu);
   const [read,shell,edit,write]=request.tools.map(tool=>tool.inputSchema.properties);
@@ -173,7 +188,7 @@ test('explicit response and environment selections reuse only their own original
     const systems = request.messages.filter(m => m.role === 'system').map(m => m.content);
     assert.equal(systems.filter(s => s === corePromptInstructions(true)[1].text).length, Number(productComponents.includes('achbit.reply-format')));
     assert.equal(systems.filter(s => s.startsWith('Command environment:')).length, Number(productComponents.includes('achbit.session-environment')));
-    assert.equal(hash(systems.find(s => s.startsWith('<tools>'))), RULE_DIGEST);
+    assert.equal(`${systems.find(s => s.startsWith('<tools>'))}\n`, SHARED_RULES);
   }
 });
 

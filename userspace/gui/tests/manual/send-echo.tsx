@@ -28,7 +28,15 @@ let p = blank(id);
 const otherView = blank(other);
 const run = { runId: 'run:fixture', profileId: profile.id, status: 'running' as const, workspaceBindings: [] };
 const summary = (sid: string) => ({ id: sid, title: sid, createdAt: epoch, updatedAt: epoch, workspaceBindings: [], profileId: profile.id });
-const catalog = () => ({ projects: [], sessions: [summary(other), ...(created ? [summary(id)] : [])] });
+// Representative navigation data goes through the real catalog, projection and selection paths.
+const navProjects = ['工作台设计', '资料归档'].map((title, n) => ({ id: `project:${n}`, title, createdAt: epoch, updatedAt: epoch, workspaceBindings: [] }));
+const navCatalog = { projects: navProjects, sessions: [
+  { ...summary(id), projectId: navProjects[0].id, title: '左侧导航与设置入口' },
+  ...['窗口与布局', '阅读栏联动', '会话交接', '文件缩略图', '键盘回焦', '项目整理'].map((title, n) => ({ ...summary(`session:nav:${n}`), projectId: navProjects[0].id, title })),
+  { ...summary(other), title: '一条独立对话' },
+  ...Array.from({ length: 24 }, (_, n) => ({ ...summary(`session:loose:${n}`), title: `笔记 ${n + 1}` })),
+] };
+const catalog = () => scenario === 'navigation' ? navCatalog : { projects: [], sessions: [summary(other), ...(created ? [summary(id)] : [])] };
 let created = scenario !== 'new', serial = 0;
 function message(commandId: string, text: string, messageId = `server:${++serial}`, runId?: string) {
   const sequence = p.revision + 1;
@@ -37,7 +45,25 @@ function message(commandId: string, text: string, messageId = `server:${++serial
     timeline: [...p.timeline, { kind: 'message', sequence, timelineId: 'row:' + messageId, messageId }] };
 }
 if (scenario !== 'new') message('command:old', '同一句话');
-if (scenario === 'queue') p = { ...p, run };
+if (scenario === 'queue' || scenario === 'approval-message') p = { ...p, run };
+const attempts: ConversationCommand[] = [];
+function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan') {
+  if (scenario !== 'approval-message') throw Error('Not the approval fixture');
+  const seq = p.revision + 1, identity = { runId: run.runId, sequence: seq, createdAt: epoch };
+  const a: NonNullable<SessionProjection['pendingApproval']> = { ...identity, approvalId: 'approval:fixture-read', callId: 'call:read',
+    preview: { summary: 'Read fixture.txt', effects: ['workspaceRead'], logicalTargets: ['fixture.txt'], approvalReviewer: 'agent',
+      ...(phase === 'human' ? {review: {decision:'ask',reason:'Fixture requires a human decision.'}} : {}) } };
+  const question: SessionProjection['pendingInteraction'] = decision !== 'question' ? null : { ...identity, kind: 'question', mode: 'wait',
+    interactionId: 'question:separate', callId:'call:q', status:'pending', prompt:'Which layout?', allowFreeform:true };
+  const plan = decision === 'plan' ? { ...identity, planId:'plan:separate', revision:1, callId:'call:p',
+    title:'Review the layout',summary:'Review only',steps:[{stepId:'inspect',title:'Inspect',details:'Check the layout.'}],mutationManifest:[],status:'published' as const,updatedAt:epoch } : null;
+  p = { ...p, revision:seq, run: phase === 'human' ? {...run,status:'waiting',waitingReason:'approval'} : run,
+    pendingApprovals:[a],pendingApproval:a, pendingInteraction:question,interactions:question?[question]:[],
+    pendingPlan:plan ? { ...plan,responseMode:'confirmReviseOrCancel' } : null, plans:plan?[plan]:[],
+    timeline:[...p.timeline.filter(item => item.kind !== 'plan'), ...(plan ? [{kind:'plan' as const,timelineId:'row:plan',
+      sequence:seq,providerRequestId:'request:plan',planId:plan.planId,revision:plan.revision}] : [])] };
+  return store.getState().refresh();
+}
 store.setState({ sessionId: created ? id : null, projection: created ? p : null, profiles: [profile],
   selectedProfileId: profile.id, defaultProfileId: profile.id, runtimeReady: true, profileRead: { phase: 'ready' },
   catalogStatus: 'ready', catalog: catalog(), welcomeIndex: 0 });
@@ -64,6 +90,7 @@ window.fetch = async (input, init) => {
   if (path.endsWith('/sessions') && init?.method === 'POST') { await createGate.promise; created = true; return ok(p); }
   if (path.endsWith('/commands')) {
     const command = JSON.parse(String(init?.body)) as ConversationCommand;
+    if (scenario === 'approval-message') attempts.push(command);
     if (command.type !== 'message.submit' || command.sessionId !== id || pending) throw Error('unexpected fixture command');
     const item = pending = { command, receipt: gate(), rejected: false };
     await item.receipt.promise; pending = undefined;
@@ -72,10 +99,15 @@ window.fetch = async (input, init) => {
   }
   if (path.endsWith('/projection')) {
     if (decodeURIComponent(path).includes('/'+other+'/')) return ok(otherView);
+    if (scenario === 'navigation') {
+      const sid = decodeURIComponent(path.split('/').at(-2) ?? '');
+      if (sid !== id && navCatalog.sessions.some(s => s.id === sid)) return ok(blank(sid));
+    }
     if (readGate) await readGate.promise;
     return ok(p);
   }
-  if (path.endsWith('/statuses')) return ok([p, otherView].map(v => ({ sessionId: v.sessionId, revision: v.revision, run: v.run })));
+  if (path.endsWith('/statuses')) return ok([p, otherView].map(v => ({ sessionId: v.sessionId, revision: v.revision,
+    run: v.run ? { runId:v.run.runId,status:v.run.status,waitingReason:v.run.waitingReason } : null })));
   if (path.endsWith('/catalog')) return ok(catalog());
   if (path.endsWith('/plugins')) return ok({ revision: 'fixture', plugins: [] });
   if (path.endsWith('/llm/profiles')) return ok({ profiles: [profile], connections: [], defaultProfileId: profile.id });
@@ -86,6 +118,7 @@ window.fetch = async (input, init) => {
 };
 Object.assign(window, { echoFixture: {
   create: createGate.release,
+  setApproval, attempts: () => attempts, permission: () => p.pendingApproval?.approvalId,
   command: () => pending?.command,
   selected: () => store.getState().sessionId,
   openOther: () => store.getState().activateSession(other), // same selection operation used by a desktop completion-open event

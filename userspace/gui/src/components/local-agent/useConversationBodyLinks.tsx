@@ -2,11 +2,11 @@ import { createContext, useLayoutEffect, useRef, useState, type MouseEvent } fro
 import type { SessionProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
-import { openDirectory, openPreferredFile } from './fileOpening';
+import { openDirectory, openFixedArtifact, openPreferredFile } from './fileOpening';
 import { useConversationHost, type ConversationHost } from './ConversationHost';
 import { documentFormat, imageMediaType, workspaceResourceLink } from './documentResources';
 import { bindLocalTarget, parseLocalTarget, relativeToDocument, resolveLinkRoots, resolveLocalTargets, type ResolvedLocalTarget, type SourcePosition } from './resourceLinks';
-import { artifactReaderTarget, requestReader, type ReaderTarget } from './readerState';
+import { requestReader, type ReaderTarget } from './readerState';
 import type { ResourceReference } from '../../services/conversationResources';
 import { getLocalAgentProjection } from '../../services/localAgentApi';
 import { ResourceLinkChoices } from './ResourceLinkChoices';
@@ -104,7 +104,8 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
         if (id !== requestId.current) return;
         const artifact = artifacts.find(item => item.artifactId === href.slice('artifact://'.length));
         if (!artifact) throw new Error(t(language, 'reader.artifactMissing'));
-        if (artifact.contentMode === 'fixed') requestReader(sessionId, artifactReaderTarget(artifact, document ? 'document' : 'delivery'));
+        if (artifact.contentMode === 'fixed') await openFixedArtifact(host, sessionId, artifact, document ? 'document' : 'delivery',
+          target => requestReader(sessionId, target), () => id === requestId.current);
         else if (artifact.uri && /^https?:\/\//i.test(artifact.uri)) await host.openExternalLink(artifact.uri);
         else if (artifact.workspaceId && artifact.logicalPath) await openBound(sessionId, artifact.workspaceId, artifact.logicalPath, id);
       } else await host.openExternalLink(href);

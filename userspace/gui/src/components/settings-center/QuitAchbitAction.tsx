@@ -26,7 +26,7 @@ export function createQuitAction(publish: (state: QuitState) => void) {
           show({ ...ready, prompt: { ...prompt, unsaved } }); // Newly dirty settings need informed consent too.
           return;
         }
-        const reply = await quitAchbit(prompt?.hostId ?? null, unsaved.length > 0);
+        const reply = await quitAchbit(prompt?.hostId ?? null, unsaved.length > 0, Boolean(prompt?.forceReason));
         if (reply.status === 'confirmationRequired') show({ ...ready, prompt: { ...reply, unsaved: unsavedLabels() } });
         else show({ ...ready, busy: true }); // Native accepted exit; don't issue a second request before teardown.
       } catch (error) {
@@ -62,15 +62,19 @@ export function QuitAchbitControls({ language, state, action }: {
       busy={busy} onClose={() => action.cancel(prompt)}>
       <section className="achbit-gui-text-dialog">
         <header><h2>{t(language, 'settings.quit.title')}</h2></header>
-        <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.scope')}</p>
-        {prompt.active && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.active')}</p>}
+        <p className="achbit-gui-text-dialog__message">{t(language, prompt.desktopOnly ? 'settings.quit.desktopOnly' : 'settings.quit.scope')}</p>
+        {prompt.forceReason && <>
+          {!prompt.desktopOnly && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.forceWarning')}</p>}
+          <details><summary>{t(language, 'settings.quit.errorDetails')}</summary><p>{prompt.forceReason}</p></details>
+        </>}
+        {prompt.active && !prompt.forceReason && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.active')}</p>}
         {prompt.unsaved.length > 0 && <div className="achbit-gui-text-dialog__message">
           <p>{t(language, 'settings.quit.unsaved')}</p><ul>{prompt.unsaved.map(label => <li key={label}>{label}</li>)}</ul>
         </div>}
         <footer><Button {...owner.action('cancel', 'click')} ref={cancel} autoFocus disabled={busy}
           onClick={() => action.cancel(prompt)}>{t(language, 'app.closeConfirm.cancel')}</Button>
           <Button {...owner.action('confirm', 'click')} variant="danger" disabled={busy}
-            onClick={() => void action.submit(prompt)}>{t(language, 'settings.quit.action')}</Button></footer>
+            onClick={() => void action.submit(prompt)}>{t(language, prompt.forceReason ? 'settings.quit.force' : 'settings.quit.action')}</Button></footer>
       </section>
     </ModalDialog>}
   </>;

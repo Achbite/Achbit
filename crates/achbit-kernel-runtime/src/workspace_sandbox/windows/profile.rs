@@ -19,6 +19,10 @@ unsafe impl Sync for Profile {}
 
 impl Profile {
     pub(super) fn open(name: &str) -> Result<Self, String> {
+        Self::open_traced(name, &mut super::Trace::native(false))
+    }
+
+    pub(super) fn open_traced(name: &str, trace: &mut super::Trace<'_>) -> Result<Self, String> {
         let wide_name = wide(name);
         let mut sid = null_mut();
         let result = unsafe {
@@ -35,11 +39,13 @@ impl Profile {
             let derived =
                 unsafe { DeriveAppContainerSidFromAppContainerName(wide_name.as_ptr(), &mut sid) };
             if derived < 0 {
+                trace.os_error("hresult", Some(derived));
                 return Err(format!(
                     "Open Shell AppContainer profile {name}: HRESULT {derived:#x}"
                 ));
             }
         } else if result < 0 {
+            trace.os_error("hresult", Some(result));
             return Err(format!(
                 "Create Shell AppContainer profile {name}: HRESULT {result:#x}"
             ));

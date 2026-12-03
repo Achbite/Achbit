@@ -5,6 +5,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreImage/CoreImage.h>
 #import <CoreVideo/CoreVideo.h>
+#import <QuartzCore/QuartzCore.h>
 #include <stdatomic.h>
 #include <mach/mach_time.h>
 
@@ -32,44 +33,90 @@ static NSDictionary *NativeFailure(NSString *stage, NSError *error) {
     return @{ @"ok": @NO, @"error": NativeError(error), @"diagnostics": NativeDetails(stage, error) };
 }
 
-// Draw explicit pointer pixels into the local feedback panel's backing surface,
-// independently of NSImageView template-image state and appearance tinting.
-@interface ACPointerView : NSView
+// One clock for local presentation and socket reads, including time spent asleep.
+uint64_t ac_pointer_now_ns(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
+
+static const CGFloat DotDiameter = 10.0;
+@interface ACDotPanel : NSPanel
+@property CAShapeLayer *dot;
 @end
-@implementation ACPointerView
-- (BOOL)isOpaque { return NO; }
-- (BOOL)isFlipped { return YES; }
-- (void)drawRect:(NSRect)dirtyRect {
-    [NSColor.clearColor setFill];
-    NSRectFillUsingOperation(self.bounds, NSCompositingOperationClear);
-    NSBezierPath *arrow = [NSBezierPath bezierPath];
-    [arrow moveToPoint:NSMakePoint(3, 3)];
-    [arrow lineToPoint:NSMakePoint(3, 22)];
-    [arrow lineToPoint:NSMakePoint(8, 17)];
-    [arrow lineToPoint:NSMakePoint(12, 25)];
-    [arrow lineToPoint:NSMakePoint(16, 23)];
-    [arrow lineToPoint:NSMakePoint(12, 15)];
-    [arrow lineToPoint:NSMakePoint(21, 15)];
-    [arrow closePath];
-    // Keep the local desktop arrow at 26pt. Its tip is at (3, 3) within
-    // the centered glyph, matching indicator.rs's panel anchor.
-    NSAffineTransform *position = [NSAffineTransform transform];
-    [position translateXBy:(NSWidth(self.bounds) - 26.0) / 2.0 yBy:(NSHeight(self.bounds) - 26.0) / 2.0];
-    [arrow transformUsingAffineTransform:position];
-    [[NSColor colorWithCalibratedRed:0.2 green:0.38 blue:0.94 alpha:1] setFill];
-    [arrow fill];
-    [NSColor.whiteColor setStroke];
-    arrow.lineWidth = 1;
-    [arrow stroke];
-}
+@implementation ACDotPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+// No AppKit frame adjustment at the menu bar or a display edge: clip the dot,
+// never shift its center away from the actual target point.
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { return frame; }
 @end
 
-void ac_computer_install_pointer_content(void *window) {
+static ACDotPanel *MakeDotPanel(void) {
+    ACDotPanel *panel = [[ACDotPanel alloc] initWithContentRect:NSMakeRect(0, 0, DotDiameter, DotDiameter)
+        styleMask:NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    panel.title = @"Achbit Agent Pointer"; panel.opaque = NO; panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = NO; panel.ignoresMouseEvents = YES; panel.hidesOnDeactivate = NO;
+    panel.releasedWhenClosed = NO; panel.level = NSNormalWindowLevel; panel.sharingType = NSWindowSharingNone;
+    panel.contentView.wantsLayer = YES; panel.contentView.layer.masksToBounds = YES;
+    CAShapeLayer *dot = [CAShapeLayer layer];
+    dot.fillColor = [NSColor colorWithSRGBRed:0.12 green:0.32 blue:0.78 alpha:1].CGColor;
+    dot.strokeColor = NSColor.whiteColor.CGColor; dot.lineWidth = 1.25; dot.opacity = 0;
+    if (!panel.contentView.layer || !dot) return nil;
+    [panel.contentView.layer addSublayer:dot]; panel.dot = dot;
+    return panel;
+}
+
+// An AppKit drawing/ordering exception must not escape into a dispatched
+// mouse gesture. These guards wrap presentation only, never AX or SCK admission.
+void *ac_computer_create_dot(void) {
+    @try { return (__bridge_retained void *)MakeDotPanel(); }
+    @catch (NSException *exception) { NSLog(@"computer_pointer_create_failed: %@", exception.name); return NULL; }
+}
+
+// CG uses top-left desktop coordinates; the panel and its unflipped layer use
+// bottom-left AppKit points. The target clips the shape, not its anchor.
+static CGRect DotClip(CGRect window, CGPoint point) {
+    return CGRectIntersection(window, CGRectMake(point.x - DotDiameter / 2, point.y - DotDiameter / 2, DotDiameter, DotDiameter));
+}
+static CGRect DotInk(CGRect clip, CGPoint point, CGFloat lineWidth) {
+    return CGRectInset(CGRectMake(point.x - CGRectGetMinX(clip) - DotDiameter / 2,
+        CGRectGetMaxY(clip) - point.y - DotDiameter / 2, DotDiameter, DotDiameter), lineWidth / 2, lineWidth / 2);
+}
+static bool PlaceDot(ACDotPanel *panel, CGRect bounds, CGPoint point, uint64_t untilNs) {
+    NSScreen *primary = NSScreen.screens.firstObject;
+    CGRect clip = DotClip(bounds, point);
+    if (!primary || CGRectIsEmpty(clip)) return false;
+    [panel setFrame:NSMakeRect(clip.origin.x, NSMaxY(primary.frame) - CGRectGetMaxY(clip), clip.size.width, clip.size.height) display:NO];
+    CAShapeLayer *dot = panel.dot;
+    CGPathRef path = CGPathCreateWithEllipseInRect(DotInk(clip, point, dot.lineWidth), NULL);
+    if (!path) return false;
+    [CATransaction begin];
+    @try {
+        [CATransaction setDisableActions:YES];
+        dot.frame = panel.contentView.bounds; dot.contentsScale = panel.backingScaleFactor; dot.path = path;
+        // Constant presentation opacity until expiry, then the underlying zero.
+        // No fade or pulse. Even a slow synchronous AX read cannot hold the dot onscreen.
+        uint64_t now = ac_pointer_now_ns();
+        if (now >= untilNs) { [dot removeAnimationForKey:@"feedbackExpiry"]; return false; }
+        CABasicAnimation *visible = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        visible.fromValue = @1; visible.toValue = @1;
+        visible.beginTime = [dot convertTime:CACurrentMediaTime() fromLayer:nil];
+        visible.duration = (double)(untilNs - now) / NSEC_PER_SEC;
+        [dot addAnimation:visible forKey:@"feedbackExpiry"];
+        return true;
+    } @finally { CGPathRelease(path); [CATransaction commit]; }
+}
+bool ac_computer_place_dot(void *window, CGRect bounds, CGPoint point, uint64_t untilNs) {
+    @try { return PlaceDot((__bridge ACDotPanel *)window, bounds, point, untilNs); }
+    @catch (NSException *exception) { NSLog(@"computer_pointer_draw_failed: %@", exception.name); return false; }
+}
+void ac_computer_order_dot(void *window, uint32_t above) {
     NSPanel *panel = (__bridge NSPanel *)window;
-    ACPointerView *view = [[ACPointerView alloc] initWithFrame:panel.contentView.bounds];
-    view.wantsLayer = YES;
-    panel.contentView = view;
-    view.needsDisplay = YES;
+    @try {
+        if (above) {
+            [panel orderWindow:NSWindowAbove relativeTo:above]; [panel displayIfNeeded];
+            // The main queue also dispatches the real drag; do not wait for its
+            // run loop to return before showing an already posted sample.
+            [CATransaction flush];
+        } else [panel orderOut:nil];
+    } @catch (NSException *exception) { NSLog(@"computer_pointer_order_failed: %@", exception.name); }
 }
 
 @interface ACReply : NSObject
@@ -193,7 +240,7 @@ static void Stop(ACShare *share, void (^complete)(NSError *)) {
 - (void)setPhase:(NSString *)phase {
     @synchronized (self) {
         _phase = phase;
-        if (![phase isEqual:@"active"]) { self.toolFrame = nil; self.latestFrame = nil; self.frameError = nil; }
+        if (![phase isEqual:@"active"]) { _pointerPosition = nil; self.toolFrame = nil; self.latestFrame = nil; self.frameError = nil; }
     }
     [self publish];
 }
@@ -436,27 +483,40 @@ static void Begin(NSString *key, SCWindow *window, SCContentFilter *filter, ACRe
     }];
 }
 
-// The mouse-through AppKit panel is local; GUI thumbnails draw these coordinates.
-void ac_sharing_pointer_feedback(uint32_t targetWindow, uint64_t targetGeneration,
-                                double x, double y, bool pulse) {
-    ACShare *owner = nil;
-    for (ACShare *candidate in Shares.allValues) {
-        if (candidate.window == targetWindow && candidate.generation == targetGeneration && [candidate.phase isEqual:@"active"]) {
-            owner = candidate; break;
-        }
+// Only an existing active source for this run can acquire thumbnail metadata.
+// Neither publishing nor clearing can enumerate, open a stream or dispatch input.
+bool ac_sharing_pointer_feedback(NSString *session, NSString *run, uint32_t window, pid_t pid, uint64_t generation,
+                                 CGSize size, double x, double y, uint64_t untilNs) {
+    ACShare *owner = Shares[[@[session, run] componentsJoinedByString:@"\n"]];
+    if (!owner || owner.previewOnly || owner.window != window || owner.pid != pid || owner.generation != generation ||
+        ![owner.phase isEqual:@"active"]) return false;
+    if (!untilNs || untilNs <= ac_pointer_now_ns() || !isfinite(x) || !isfinite(y) || x < 0 || y < 0 || x >= 1 || y >= 1 ||
+        !owner.filter || !CGSizeEqualToSize(owner.filter.contentRect.size, size)) {
+        owner.pointerPosition = nil; return false;
     }
-    if (!owner) return;
-    owner.pointerPosition = @{ @"x": @(x), @"y": @(y), @"coordinateSpace": @"target-normalized", @"pulse": @(pulse) };
-
+    owner.pointerPosition = @{@"x":@(x), @"y":@(y), @"coordinateSpace":@"target-normalized", @"pulse":@NO, @"untilNs":@(untilNs)};
+    return true;
 }
 
 #include "tool_frame.h"
 
+// Take the clock reading after the immutable position is selected. A concurrent
+// dispatch while the reader waits for the lock must not grant more than one lease.
+static NSDictionary *LivePointer(NSDictionary *position, uint64_t nowNs) {
+    uint64_t until = [position[@"untilNs"] unsignedLongLongValue];
+    if (until <= nowNs) return nil;
+    NSMutableDictionary *pointer = [position mutableCopy];
+    [pointer removeObjectForKey:@"untilNs"];
+    pointer[@"remainingMs"] = @(1 + (until - nowNs - 1) / NSEC_PER_MSEC);
+    return pointer;
+}
 static NSDictionary *Preview(ACShare *share, NSDictionary *request) {
     if (!share) return @{ @"state": @"inactive" };
     @synchronized (share) {
         NSMutableDictionary *value = [share.previewMetadata mutableCopy];
         if ([value[@"state"] isEqual:@"active"]) {
+            NSDictionary *pointer = LivePointer(value[@"pointer"], ac_pointer_now_ns());
+            if (pointer) value[@"pointer"] = pointer; else [value removeObjectForKey:@"pointer"];
             NSDictionary *frame = share.latestFrame;
             if (frame && ![frame[@"sequence"] isEqual:request[@"afterSequence"]]) value[@"frame"] = frame;
             if (share.frameError) value[@"frameError"] = share.frameError;

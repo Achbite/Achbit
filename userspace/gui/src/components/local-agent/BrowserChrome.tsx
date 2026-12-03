@@ -3,7 +3,6 @@ import { Button, IconButton } from '../../ui-components';
 import { t, type UiLanguage } from '../../i18n';
 import { listenNativeBrowserChrome, nativeNavigationInput, type NativePage } from '../../services/nativeBrowser';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { BrowserViewportControl } from './BrowserViewportControl';
 
 export function browserAddressError(error: unknown, language: UiLanguage): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -131,12 +130,11 @@ export function BrowserChrome({ page, active, busy, language, control, reviewing
     {page?.status === 'stopped' && <span className="native-browser-load-status" role="status">{label('stopped')}</span>}
     {toolsOpen && page && <div className="native-browser-tools" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setToolsOpen(false); } }}>
       <Button {...identity.action('find', 'click')} size="compact" onClick={openFind}>{label('find')}</Button>
-      <div className="native-browser-zoom" role="group" aria-label={label('zoom')} title={adaptive ? label('zoom') : label('zoom.adaptive')}>
-        <IconButton {...identity.action('zoom-out', 'click')} icon="minus" size="compact" aria-label={label('zoom.out')} disabled={!adaptive || busy || page.zoom <= 0.25} onClick={() => zoom(nextBrowserZoom(page.zoom, -1))} />
-        <Button {...identity.action('zoom-reset', 'click')} size="compact" aria-label={label('zoom.reset')} disabled={!adaptive || busy} onClick={() => zoom(1)}>{adaptive ? `${Math.round(page.zoom * 100)}%` : label('viewport.fixed')}</Button>
-        <IconButton {...identity.action('zoom-in', 'click')} icon="plus" size="compact" aria-label={label('zoom.in')} disabled={!adaptive || busy || page.zoom >= 3} onClick={() => zoom(nextBrowserZoom(page.zoom, 1))} />
-      </div>
-      <BrowserViewportControl value={page.viewport} language={language} disabled={busy} onChange={viewport => { void onAction({ action: 'setViewport', viewport }); }} />
+      {adaptive && <div className="native-browser-zoom" role="group" aria-label={label('zoom')}>
+        <IconButton {...identity.action('zoom-out', 'click')} icon="minus" size="compact" aria-label={label('zoom.out')} disabled={busy || page.zoom <= 0.25} onClick={() => zoom(nextBrowserZoom(page.zoom, -1))} />
+        <Button {...identity.action('zoom-reset', 'click')} size="compact" aria-label={label('zoom.reset')} disabled={busy} onClick={() => zoom(1)}>{Math.round(page.zoom * 100)}%</Button>
+        <IconButton {...identity.action('zoom-in', 'click')} icon="plus" size="compact" aria-label={label('zoom.in')} disabled={busy || page.zoom >= 3} onClick={() => zoom(nextBrowserZoom(page.zoom, 1))} />
+      </div>}
       {onReview && <Button {...identity.action('review', 'click')} size="compact" disabled={page.status !== 'ready' || busy} onClick={() => { setToolsOpen(false); onReview(); }}>{t(language, 'reader.annotation.annotation')}</Button>}
     </div>}
     {findOpen && <form className="native-browser-find" role="search" onSubmit={event => { event.preventDefault(); void findText(); }}

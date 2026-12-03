@@ -16,6 +16,37 @@ export ACHBIT_USER_ROOT=/absolute/debug-state
 
 On Windows, use `.\achbit-debug.cmd` and set `$env:ACHBIT_USER_ROOT = 'E:\debug-state'` in PowerShell. Each connection command requires an explicit state directory. Do not reuse standard application data or copy its credentials by default.
 
+## Internal macOS and Windows Git fetch experiment
+
+`python3 scripts/tests/git-fetch-debug.py <native-debug-package>` starts an isolated headless Debug Host, a disposable repository and an anonymous loopback HTTPS upload-pack service. Use `bin/debug/macos-arm64` on Apple Silicon or the local win64 Debug package on Windows. The Windows fixture uses the system-wide Git for Windows installation and its OpenSSL executable. The verifier requires a Git version that supports `git fsck --no-references` (Git 2.50 or later). The operation is available only through the attached Debug controller.
+
+The fixture registers one port and a base64 DER trust anchor in the new Host's startup environment (`ACHBIT_DEBUG_GIT_FIXTURE_PORT`, `ACHBIT_DEBUG_GIT_FIXTURE_CERT`). Neither can be supplied by the caller. Only `https://127.0.0.1:<port>/fixture.git`, the already configured `origin`, and one lowercase ASCII branch component are accepted. Every call needs a new decision. A network denial, Plan-only mutation policy or unsupported file scope cannot be overridden by this decision.
+
+```sh
+# In the fixture's already-attached Debug control (not a production repository):
+./achbit-debug git fetch --input '{"remote":"origin","branch":"main"}'
+./achbit-debug operation respond --operation-id ID --decision-id DECISION --decision allow
+./achbit-debug operation inspect --operation-id ID --wait-ms 30000
+```
+
+On macOS a Seatbelt worker performs the TLS discovery GET and `git-upload-pack` POST. An offline Apple Command Line Tools Git verifies the bounded pack. A separate Seatbelt worker installs the named pack and index and publishes one loose tracking reference.
+
+On Windows the Debug Kernel performs the two HTTPS requests directly against the registered IP, port, path and trust anchor. It disables proxy discovery, redirects and retries. A separate offline LPAC runs the fixed Git for Windows verifier against private staging. After verification the Kernel installs the pack and index and publishes the approved reference through handles bound to the repository. The fixture checks creation, fast-forward, denial, stale approval, cancellation during download, certificate and redirect rejection, competing writers and cleanup. Its in-publication cancellation test uses a macOS-specific worker.
+
+Each platform reports `output.pack`, `output.packIndex`, `output.refUpdate` and `output.cleanup` independently. On Windows a failed removal of the writer’s temporary object or ref lock also sets `output.writerCleanup` with the step, filename and error code. The original write outcome stays available. A conflicting lock or old OID ends the operation. Cancellation or a lock conflict after object installation can leave unreferenced objects. Inspect the recorded reference observation when a writer outcome is uncertain.
+
+Prototype limits: SHA-1 files backend, pre-existing `refs/remotes/origin/`, explicitly disabled remote reflog creation, no existing target reflog, no packed refs, shared/linked worktree, shallow/partial clone, custom hooks/config, alternates, submodule recursion, tags, or force updates. On macOS the staging and project object directories must share a volume for atomic no-replace installation. On Windows staging stays under the local user temporary directory and the approved repository may be on a different fixed local volume. The writer copies the verified bytes into the project object directory, then atomically renames that file within the directory. Four pending/active fetches maximum; 8 MiB per pack, 8,192 objects and 64 MiB verified logical size. **Do not reconfigure a real repository to make it pass these gates.** Public origins and default clone layouts are not accepted by this experiment.
+
+For Windows cross-volume acceptance, supply an existing writable directory outside any repository on a different fixed local volume. The fixture creates and removes its own temporary project there. Host state and verifier staging stay under the usual temporary directory. A successful cross-volume receipt reports `stagingAndProjectOnDifferentVolumes: true`.
+
+```powershell
+python scripts/tests/git-fetch-debug.py bin/debug/win64 --cross-volume-parent E:\Temp
+```
+
+## Live input while a reply is streaming
+
+Run `python3 scripts/tests/live-input-debug.py --artifact bin/debug/macos-arm64 --work-root NEW_DIR` on Apple Silicon, or use `python` and `bin/debug/win64` on Windows. The work root must be new. With an isolated Debug workbench and a loopback Provider, the script sends a follow-up while streaming and answers two pending question cards in reverse order. It checks the originating run, the stored option IDs, the labels and response-language instruction in the next Provider request, and that no answer is duplicated. GUI actions use synthetic DOM input, not OS keystrokes.
+
 ## Packaged Provider-stage checks
 
 After building, run the existing fixture script on the target host from the checkout:

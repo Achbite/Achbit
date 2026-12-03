@@ -5,7 +5,7 @@ import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { BrowserAnnotationDraft } from './browserReview';
 import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
-import { t, type UiLanguage } from '../../i18n';
+import { localizedError, t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import SessionModelSelector from './SessionModelSelector';
 import TotalCacheUsage from './TotalCacheUsage';
@@ -27,13 +27,15 @@ import { resourceFilename } from './resourceLinks';
 import { imageMediaType } from './documentResources';
 import type { OpenAttachment } from './fileOpening';
 import { QueuedInputPreview } from './QueuedInputPreview';
-import { isComposerInputTarget, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
+import { isComposerInputTarget, observeComposerTextareaWidth, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
 import { composerDecisionView } from './composerDecisions';
+import { observeComposerAccessories } from './composerAccessoryLayout';
 
 interface ConversationComposerProps {
   foregroundShells?: readonly BlockingShell[];
   showChildDecisions?: boolean;
   changeBar?: React.ReactNode;
+  onAccessoryDock?(dock: HTMLElement | null): void;
   conversationBodyRef?: React.RefObject<HTMLDivElement | null>;
   readerExpanded?: boolean;
   language: UiLanguage;
@@ -45,7 +47,7 @@ interface ConversationComposerProps {
 }
 
 export function ConversationComposer({
-  foregroundShells, showChildDecisions = false, changeBar,
+  foregroundShells, showChildDecisions = false, changeBar, onAccessoryDock,
   conversationBodyRef,
   readerExpanded = false,
   language,
@@ -57,6 +59,9 @@ export function ConversationComposer({
   const identity = useUiOwner('composer.controls', undefined, { conversationKey: composer.conversationKey });
   const [childInline, setChildInline] = useState(false);
   const editorSurface = useRef<HTMLDivElement>(null);
+  const mountAccessories = useCallback((dock: HTMLDivElement | null) => {
+    if (dock) return observeComposerAccessories(dock, onAccessoryDock);
+  }, [onAccessoryDock]);
   const refresh = useLocalAgentStore(state => state.refresh);
   const canRetryProjection = useLocalAgentStore(state => state.errorSource === 'projection' && !!state.projection);
   const showingShellWait = Boolean(foregroundShells?.length);
@@ -68,11 +73,11 @@ export function ConversationComposer({
       : undefined;
   }, [conversationBodyRef, showingShellWait, childInline]);
   const connections = useLocalAgentStore(state => state.connections);
-  const { concurrentDecisionKey, showApproval } = composerDecisionView(composer, composer.selectedTextDecision);
+  const { concurrentDecisionKey, messageViewKey, showApproval, showMessage } = composerDecisionView(composer, composer.selectedTextDecision);
   const { setSelectedTextDecision } = composer;
   // Select a view only. Both decisions and the answer draft stay in their existing owners.
-  const visibleComposer = showApproval
-    ? { ...composer, pendingPlan: null, pendingScopeAddition: null, pendingInteraction: null }
+  const visibleComposer = showApproval || showMessage
+    ? { ...composer, pendingApproval: showApproval ? composer.pendingApproval : null, pendingPlan: null, pendingScopeAddition: null, pendingInteraction: null }
     : { ...composer, pendingApproval: null };
   const decisionContentId = useId();
   const inputId = useId();
@@ -159,7 +164,7 @@ export function ConversationComposer({
       input.setSelectionRange(prior.start, prior.end, prior.direction); // Never steal focus from the user's new control.
     }
   }, [childInline, parentInputKey, textareaRef]);
-  const regionData = { kind: 'composer' as const, draft, canSend: !childInline && canSend, canStop: !childInline && showStopAction, attachments: pendingFilesystemPaths };
+  const regionData = { kind: 'composer' as const, draft, canSend: !childInline && !showApproval && canSend, canStop: !childInline && showStopAction, attachments: pendingFilesystemPaths };
   const regionActions = {
     updateDraft: (text: string) => { if (!childInline) updateDraft(text, text.length); },
     submitDraft: async () => { if (!childInline) await submitDraft(); },
@@ -244,19 +249,7 @@ export function ConversationComposer({
     if (textareaRef.current) resizeComposerTextarea(textareaRef.current);
   }, [draft, inputMode, readerInputCollapsed, textareaRef, childInline]);
 
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    let previousWidth = textarea.getBoundingClientRect().width;
-    const observer = new ResizeObserver(() => {
-      const width = textarea.getBoundingClientRect().width;
-      if (width === previousWidth) return;
-      previousWidth = width;
-      resizeComposerTextarea(textarea);
-    });
-    observer.observe(textarea);
-    return () => observer.disconnect();
-  }, [inputMode, textareaRef, childInline]);
+  useLayoutEffect(() => observeComposerTextareaWidth(textareaRef.current), [inputMode, textareaRef, childInline]);
 
   return (
     <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} className={`local-agent__composer-shell${pendingPlan || pendingInteraction || pendingApproval || childInline
@@ -275,8 +268,8 @@ export function ConversationComposer({
           }
         }}>
       {error && <DismissibleError language={language} onDismiss={composer.clearError}>{canRetryProjection
-        ? <>{error} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
-        : error}</DismissibleError>}
+        ? <>{localizedError(language, error)} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
+        : localizedError(language, error)}</DismissibleError>}
       {composer.retiredSkillNotice && <p className="local-agent__profile-notice" role="status">{composer.retiredSkillNotice}</p>}
       {attachmentError && <DismissibleError language={language} onDismiss={composer.clearAttachmentError}>{attachmentError}</DismissibleError>}
       {uiActionError && <DismissibleError language={language} onDismiss={onDismissUiActionError}>{uiActionError.includes('\n')
@@ -301,7 +294,7 @@ export function ConversationComposer({
         </button>
         {!composer.canRestoreFailedDraft && <small>{language === 'zh-CN' ? '发送或清空当前草稿后可恢复。' : 'Send or clear the current draft to restore this one.'}</small>}
       </details>)}
-      <div className="conversation-change-dock" aria-live="polite">
+      <div className="conversation-change-dock" ref={mountAccessories} aria-live="polite">
         {changeBar}
         {canCollapseInput && <IconButton
           {...identity.action('toggle-expanded', 'click')}
@@ -323,22 +316,26 @@ export function ConversationComposer({
         key={input.commandId} sessionId={current!.sessionId} input={input} language={language} />)}
       {showChildDecisions && Boolean(current?.pendingAgentDecisions?.length) && <AgentPlanReview
         key={composer.conversationKey} decisions={current!.pendingAgentDecisions!} language={language} refresh={refresh}
-        preferParent={Boolean(pendingPlan || pendingInteraction || pendingApproval || composer.editingMessage || !draftEmpty
+        preferParent={Boolean(composer.pendingApproval || pendingPlan || pendingInteraction || composer.editingMessage || !draftEmpty
           || submitting || showingShellWait || pluginPickerOpen || attachmentMenuOpen || composer.attachmentDialogOpen || composer.permissionMenuOpen
           || (typeof document !== 'undefined' && textareaRef.current && document.activeElement === textareaRef.current))}
         drafts={{ read: composer.readInteractionDraft, write: composer.updateInteractionDraft }} onInlineChange={onChildInlineChange} />}
-      {!childInline && concurrentDecisionKey && <div className="local-agent__decision-switcher" role="group"
+      {!childInline && messageViewKey && <div className="local-agent__decision-switcher" role="group"
         aria-label={t(language, 'agent.decision.pending')}>
-        <button type="button" aria-pressed={showApproval} aria-controls={decisionContentId}
+        <Button {...identity.action('show-approval', 'click')} aria-pressed={showApproval} aria-controls={decisionContentId}
           onClick={() => setSelectedTextDecision(null)}>
           <AchbitShellIcon name="shield" size={16} />{t(language, 'agent.approval.toolPermission')}
-        </button>
-        <button type="button" aria-pressed={!showApproval} aria-controls={decisionContentId}
+        </Button>
+        {concurrentDecisionKey && <Button {...identity.action('show-text-decision', 'click')} aria-pressed={!showApproval && !showMessage} aria-controls={decisionContentId}
           onClick={() => setSelectedTextDecision(concurrentDecisionKey)}>
           <AchbitShellIcon name={composer.pendingPlan ? 'artifact' : 'question'} size={16} />
           {t(language, composer.pendingPlan ? 'agent.plan.review'
             : composer.pendingInteraction?.kind === 'confirmation' ? 'agent.interaction.confirmation' : 'agent.interaction.question')}
-        </button>
+        </Button>}
+        <Button {...identity.action('show-message', 'click')} aria-pressed={showMessage} aria-controls={decisionContentId}
+          title={t(language, 'agent.decision.queueMessage')} onClick={() => setSelectedTextDecision(messageViewKey)}>
+          <AchbitShellIcon name="compose" size={16} />{t(language, 'agent.decision.writeMessage')}
+        </Button>
       </div>}
       {!childInline && <div id={decisionContentId} className="local-agent__composer-content">
       <ComposerQuestionPrompt language={language} composer={visibleComposer} />
@@ -535,7 +532,7 @@ export function ConversationComposer({
           rows={compactInput || readerInputCollapsed ? 1 : 3}
           wrap={readerInputCollapsed ? 'off' : 'soft'}
           placeholder={t(language, pendingPlan ? 'agent.composer.placeholder.plan'
-            : pendingInteraction ? 'agent.composer.placeholder.interaction' : 'agent.composer.placeholder.task')}
+            : pendingInteraction ? 'agent.composer.placeholder.interaction' : showMessage ? 'agent.decision.queueMessage' : 'agent.composer.placeholder.task')}
           disabled={Boolean(!pendingPlan && pendingInteraction && !pendingInteraction.allowFreeform || composer.editingMessage && submitting)}
           onChange={(event) => {
             // Typing after a send re-engages the surface even when focus was retained.

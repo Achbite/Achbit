@@ -430,7 +430,9 @@ fn real_window_capture_preview_pointer_and_release() {
         "inactive"
     );
     let generation = sharing.ensure(&binding, &window).unwrap();
-    sharing.point(&binding, &window, point).unwrap();
+    let position = sharing.validate(&binding, &window, generation).unwrap();
+    position.set(window.bounds, point, Instant::now());
+    super::super::indicator::notify();
     let first = sharing.preview(&binding, None).unwrap();
     assert_eq!(first["state"], "active");
     assert_eq!(first["target"]["generation"], generation);
@@ -442,6 +444,9 @@ fn real_window_capture_preview_pointer_and_release() {
         first["pointer"]["x"],
         (point.0 - window.bounds.x) / window.bounds.width
     );
+    let first_remaining = first["pointer"]["remainingMs"].as_u64().unwrap();
+    assert!((1..=crate::protocol::POINTER_FEEDBACK_MS).contains(&first_remaining));
+    assert_eq!(first["pointer"]["pulse"], false);
     let delta = sharing
         .preview(&binding, first["frame"]["sequence"].as_u64())
         .unwrap();
@@ -456,6 +461,14 @@ fn real_window_capture_preview_pointer_and_release() {
         "action location persists between calls"
     );
     assert_eq!(later["pointer"]["pulse"], false);
+    assert!(later["pointer"]["remainingMs"].as_u64().unwrap() < first_remaining);
+    std::thread::sleep(Duration::from_millis(
+        later["pointer"]["remainingMs"].as_u64().unwrap(),
+    ));
+    assert!(
+        sharing.preview(&binding, None).unwrap()["pointer"].is_null(),
+        "capture and preview reads do not renew a mark"
+    );
     let mut another = binding.clone();
     another["runId"] = json!("run:2");
     sharing.ensure(&another, &window).unwrap();
@@ -496,8 +509,16 @@ fn real_window_capture_preview_pointer_and_release() {
             &json!({"windowId":window.id,"generation":next_generation})
         )
         .is_err());
-    sharing.ensure(&binding, &window).unwrap();
-    eprintln!("Preview pointer persisted; exact run release and new generation verified");
+    let back = sharing.ensure(&binding, &window).unwrap();
+    let back_slot = sharing.validate(&binding, &window, back).unwrap();
+    let stamped = Instant::now();
+    back_slot.set(window.bounds, point, stamped);
+    sharing.ensure(&binding, &cover).unwrap();
+    assert!(
+        back_slot.sample(window.bounds, stamped).is_none(),
+        "parking a live source clears the slot used by its local dot and thumbnail"
+    );
+    eprintln!("Preview point lifetime, owner isolation, switch and exact generation verified");
     unsafe {
         SetWindowPos(
             desktop::hwnd(fixture.id),

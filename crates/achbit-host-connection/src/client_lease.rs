@@ -8,6 +8,7 @@ pub const HOST_LIFETIME_ENV: &str = "ACHBIT_HOST_LIFETIME";
 
 pub struct HostClientLease {
     stream: TcpStream,
+    pub desktop_process: Option<crate::attached_process::AttachedHostProcess>,
 }
 
 impl HostClientLease {
@@ -39,11 +40,24 @@ impl HostClientLease {
     }
 
     pub(crate) fn connect_desktop_until(
-        base_url: &str,
+        identity: &achbit_kernel_abi::HostProcessIdentity,
         token: &str,
         deadline: Instant,
     ) -> io::Result<Self> {
-        Self::register(base_url, token, "mode=client&desktop=true", deadline)
+        // Pin before the authenticated handshake: a replacement cannot answer
+        // with the original Host's private shell token.
+        let process = crate::attached_process::AttachedHostProcess::open(identity);
+        let mut lease = Self::register(
+            &identity.address,
+            token,
+            "mode=client&desktop=true",
+            deadline,
+        )?;
+        match process {
+            Ok(process) => lease.desktop_process = Some(process),
+            Err(error) => eprintln!("quit_host_process_unavailable: {error}"),
+        }
+        Ok(lease)
     }
 
     fn register(base_url: &str, token: &str, query: &str, deadline: Instant) -> io::Result<Self> {
@@ -103,7 +117,10 @@ impl HostClientLease {
             ));
         }
         stream.set_read_timeout(None)?;
-        Ok(Self { stream })
+        Ok(Self {
+            stream,
+            desktop_process: None,
+        })
     }
 }
 

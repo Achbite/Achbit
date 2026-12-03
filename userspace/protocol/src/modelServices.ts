@@ -58,6 +58,7 @@ export interface QuotaSnapshot {
   windows: QuotaWindow[];
   credits?: { unlimited: boolean; balance?: string };
 }
+export type UsageGroupBy = 'connection' | 'requestedModel';
 export interface UsageQuery {
   from: number;
   to: number;
@@ -66,6 +67,7 @@ export interface UsageQuery {
   connectionId?: string;
   modelId?: string;
   sessionId?: string;
+  groupBy?: UsageGroupBy;
 }
 export interface UsageTotals {
   calls: number;
@@ -84,6 +86,14 @@ export interface UsageBucket extends UsageTotals {
   end: number;
   label: string;
 }
+export interface UsageSeries {
+  groupBy: UsageGroupBy;
+  /** Exact connection ID or full requested model ID recorded on the physical attempt. */
+  key: string;
+  totals: UsageTotals;
+  /** One entry for each time interval in UsageReport.buckets, in the same order. */
+  buckets: UsageTotals[];
+}
 export interface UsageReport {
   query: UsageQuery;
   currency: 'USD';
@@ -92,6 +102,7 @@ export interface UsageReport {
   buckets: UsageBucket[];
   connections: Array<UsageTotals & { connectionId: string }>;
   sessions: Array<UsageTotals & { sessionId: string }>;
+  series?: UsageSeries[];
 }
 export interface ModelPrice {
   model: string;

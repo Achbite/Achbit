@@ -1,9 +1,14 @@
 use crate::i18n::Language;
 use crate::renderer::Renderer;
+use crate::terminal_approval::ApprovalMenu;
+use crate::terminal_editor::{Draft, Editor, Interrupt};
+use crate::terminal_mentions::Mentions;
+mod terminal;
 use achbit_kernel_client::{
-    cancel_command, is_terminal_run_status, plan_cancel_command, ConversationResourceReadResult,
-    ConversationSessionSummary, CreateConversationSessionRequest, HttpKernelClient,
-    PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput, SessionProjection,
+    cancel_command, is_terminal_run_status, plan_cancel_command, AgentTaskStatus,
+    ConversationResourceReadResult, ConversationSessionSummary, CreateConversationSessionRequest,
+    HttpKernelClient, PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput,
+    SessionProjection,
 };
 use crossterm::event::KeyCode;
 use serde_json::json;
@@ -40,6 +45,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("/connection", "tui.command.model", false),
     ("/context", "tui.command.context", false),
     ("/font", "tui.command.font", false),
+    ("/pet", "tui.command.pet", false),
     ("/language", "tui.command.language", false),
     ("/tasks", "tui.command.tasks", false),
     ("/agents", "tui.command.agents", false),
@@ -84,20 +90,6 @@ pub struct TuiHostOptions {
 }
 
 #[derive(Debug, Clone)]
-struct PluginPickerState {
-    trigger_start: usize,
-    query: String,
-    selected_index: usize,
-}
-
-#[derive(Debug, Clone)]
-struct SelectedMention {
-    uri: String,
-    start: usize,
-    end: usize,
-}
-
-#[derive(Debug, Clone)]
 pub struct PluginPickerEntry {
     pub display_name: String,
     pub short_description: String,
@@ -114,7 +106,7 @@ struct ModelPicker {
 
 struct AgentReturnView {
     projection: SessionProjection,
-    input: String,
+    input: Editor,
     transcript_scroll: Option<usize>,
 }
 
@@ -130,7 +122,13 @@ pub struct TuiApp {
     host: TuiHostOptions,
     projection: Option<SessionProjection>,
     pending_refresh: Option<ProjectionRead>,
-    input: String,
+    input: Editor,
+    interrupt_key: Interrupt,
+    pub(crate) approval_menu: ApprovalMenu,
+    pub(crate) appearance: crate::mascot::Appearance,
+    pub(crate) local_startup_root: bool,
+    pub(crate) start_minimal: bool,
+    pending_start_mode: bool,
     input_failed: bool,
     command_picker: Option<usize>,
     recent_commands: VecDeque<&'static str>,
@@ -147,9 +145,7 @@ pub struct TuiApp {
     agent_picker: Option<usize>,
     agent_return_views: Vec<AgentReturnView>,
     plugin_catalog: Option<PluginCatalogProjection>,
-    selected_plugins: Vec<PluginSelectionInput>,
-    selected_mentions: Vec<SelectedMention>,
-    plugin_picker: Option<PluginPickerState>,
+    mentions: Mentions,
     resource_preview: Option<ConversationResourceReadResult>,
     context_open: bool,
     tasks_open: bool,
@@ -174,7 +170,13 @@ impl TuiApp {
             host,
             projection: None,
             pending_refresh: None,
-            input: String::new(),
+            input: Editor::default(),
+            interrupt_key: Interrupt::default(),
+            approval_menu: ApprovalMenu::default(),
+            appearance: Default::default(),
+            local_startup_root: false,
+            start_minimal: false,
+            pending_start_mode: false,
             input_failed: false,
             command_picker: None,
             recent_commands: VecDeque::new(),
@@ -189,9 +191,7 @@ impl TuiApp {
             agent_picker: None,
             agent_return_views: Vec::new(),
             plugin_catalog: None,
-            selected_plugins: Vec::new(),
-            selected_mentions: Vec::new(),
-            plugin_picker: None,
+            mentions: Mentions::default(),
             resource_preview: None,
             context_open: false,
             tasks_open: false,
@@ -279,7 +279,7 @@ impl TuiApp {
     }
 
     pub fn finish_startup(&mut self, (projection, catalog): StartupData) -> Result<(), String> {
-        self.selected_plugins =
+        self.input.draft.extra_plugins =
             plugin_selections_from_uris(self.host.language, &catalog, &self.host.plugin_uris)?;
         self.plugin_catalog = Some(catalog);
         self.replace_projection(projection);
@@ -299,7 +299,7 @@ impl TuiApp {
     // session action; the shared Session service remains its sole owner.
     async fn ensure_session(&mut self) -> Result<(), String> {
         if self.projection.is_some() {
-            return Ok(());
+            return self.apply_start_mode().await;
         }
         let result = if let Some(session_id) = self.host.session_id.as_deref() {
             self.client.conversation_projection(session_id).await
@@ -324,6 +324,22 @@ impl TuiApp {
                 .language
                 .format("tui.sessionInitializationFailed", &[error.to_string()])
         })?));
+        self.pending_start_mode = self.start_minimal && self.host.session_id.is_none();
+        self.apply_start_mode().await
+    }
+    async fn apply_start_mode(&mut self) -> Result<(), String> {
+        if self.pending_start_mode {
+            let id = new_id("command");
+            let p = crate::conversation_input::start_minimal(
+                self.host.language,
+                &self.client,
+                self.projection.as_ref().unwrap(),
+                &id,
+            )
+            .await?;
+            self.replace_projection(Some(p));
+            self.pending_start_mode = false;
+        }
         Ok(())
     }
 
@@ -345,6 +361,7 @@ impl TuiApp {
     }
 
     pub async fn background_poll(&mut self) {
+        self.mentions.collect().await;
         let Some(current) = &self.projection else {
             return;
         };
@@ -378,6 +395,21 @@ impl TuiApp {
         self.input_failed = false;
         let command_input = if line.starts_with('/') { input } else { "" };
         self.record_command(command_input);
+        if command_input == "/pet" || command_input.starts_with("/pet ") {
+            let id = command_input.trim_start_matches("/pet").trim();
+            if id.is_empty() {
+                self.appearance.picker = Some(self.appearance.pet);
+            } else if let Some(index) = crate::mascot::CHOICES
+                .iter()
+                .position(|p| p.id == id || p.name(self.language()) == id)
+            {
+                self.select_pet(index);
+            } else {
+                self.input_failed = true;
+                self.status = self.language().text("tui.pet.usage").into();
+            }
+            return true;
+        }
         self.tool_detail = None;
         self.transcript_scroll.set(None);
         match command_input {
@@ -563,11 +595,16 @@ impl TuiApp {
                     self.select_model(value.trim_start_matches("/model ").trim());
                 }
             }
-            _ if input.starts_with('@') => self.select_plugin_from_plain_input(input).await,
+            _ if input.starts_with('@')
+                && self.input.draft.marks.is_empty()
+                && self.is_plugin_directive(input) =>
+            {
+                self.select_plugin_from_plain_input(input).await
+            }
             _ => self.submit_contextual_input(line).await,
         }
-        if self.input_failed && self.input.is_empty() {
-            self.input = line.to_owned();
+        if self.input_failed && self.input.text().is_empty() {
+            self.input.draft = Draft::from_text(line.to_owned());
             self.sync_input_pickers();
         }
         true
@@ -589,9 +626,8 @@ impl TuiApp {
                     .unwrap_or(0);
                 self.session_list = Some(sessions);
                 self.model_picker = None;
-                self.plugin_picker = None;
+                self.mentions.close();
                 self.session_picker = Some(selected);
-                self.status = self.host.language.text("tui.sessionsHint").into();
             }
             Err(error) => {
                 self.input_failed = true;
@@ -602,9 +638,14 @@ impl TuiApp {
 
     // A view change never submits a cancellation or copies authority to another Session.
     fn reset_session_view(&mut self) {
+        self.pending_start_mode = false;
         self.agent_return_views.clear();
+        self.appearance.picker = None;
         self.agent_picker = None;
         self.clear_input();
+        self.input = Editor::default();
+        self.approval_menu.close();
+        self.interrupt_key = Interrupt::default();
         self.next_message_profile_id = None;
         self.model_picker = None;
         self.session_picker = None;
@@ -743,20 +784,28 @@ impl TuiApp {
                     .any(|decision| decision.agent_session_id == id)
                 {
                     "agent.team.needsInput"
+                } else if task.is_some_and(|t| t.status == AgentTaskStatus::Indeterminate) {
+                    "agent.team.status.indeterminate"
+                } else if closed {
+                    "agent.team.closed"
                 } else {
-                    task.map(|task| agent_status_key(task.status))
-                        .unwrap_or("agent.team.status.idle")
+                    match task {
+                        Some(task) if task.status == AgentTaskStatus::Failed => {
+                            if task.capabilities.continuation {
+                                "agent.team.status.idle"
+                            } else {
+                                "agent.team.status.ended"
+                            }
+                        }
+                        Some(task) => agent_status_key(task.status),
+                        None => "agent.team.status.idle",
+                    }
                 };
                 let label = format!(
-                    "{}. {} · {}{}",
+                    "{}. {} · {}",
                     index + 1,
                     name,
-                    self.host.language.text(status),
-                    if closed {
-                        format!(" · {}", self.host.language.text("agent.team.closed"))
-                    } else {
-                        String::new()
-                    }
+                    self.host.language.text(status)
                 );
                 (id, label, self.agent_picker == Some(index))
             })
@@ -785,6 +834,9 @@ impl TuiApp {
                     });
                 }
                 self.replace_projection(Some(child));
+                self.interrupt_key = Interrupt::default();
+                self.mentions.close();
+                self.approval_menu.close();
                 self.agent_picker = None;
                 self.command_picker = None;
                 self.transcript_scroll.set(None);
@@ -808,6 +860,9 @@ impl TuiApp {
         if let Some(parent) = self.agent_return_views.pop() {
             self.replace_projection(Some(parent.projection));
             self.input = parent.input;
+            self.mentions.close();
+            self.approval_menu.close();
+            self.interrupt_key = Interrupt::default();
             self.command_picker = None;
             self.transcript_scroll.set(parent.transcript_scroll);
             self.detail_preview = None;
@@ -950,7 +1005,7 @@ impl TuiApp {
         };
         let target = child.as_ref().unwrap_or(projection);
         let session_id = target.session_id.clone();
-        let command = match self.contextual_input_command(target, text) {
+        let mut command = match self.contextual_input_command(target, text) {
             Ok(command) => command,
             Err(error) => {
                 self.input_failed = true;
@@ -967,6 +1022,25 @@ impl TuiApp {
             command["type"].as_str(),
             Some("message.submit" | "context.focus")
         );
+        if consumes_plugins && self.input.draft.files().next().is_some() {
+            if let Err(error) = crate::terminal_mentions::attach(
+                &self.client,
+                target,
+                &self.input.draft,
+                &mut command,
+            )
+            .await
+            {
+                self.input_failed = true;
+                self.status = error;
+                return;
+            }
+        }
+        let remembered = if self.input.text() == text {
+            self.input.draft.clone()
+        } else {
+            Draft::from_text(text.to_owned())
+        };
         if self
             .submit_command(
                 &session_id,
@@ -976,6 +1050,7 @@ impl TuiApp {
             .await
             && consumes_plugins
         {
+            self.input.remember(remembered);
             self.clear_plugin_selections();
         }
     }
@@ -985,6 +1060,7 @@ impl TuiApp {
         projection: &SessionProjection,
         text: &str,
     ) -> Result<serde_json::Value, String> {
+        let plugins: Vec<_> = self.input.draft.plugins().cloned().collect();
         crate::conversation_input::contextual_input_command(
             self.host.language,
             projection,
@@ -993,7 +1069,7 @@ impl TuiApp {
             self.next_message_profile_id.as_deref(),
             &[],
             if crate::conversation_input::consumes_plugin_selections(text) {
-                &self.selected_plugins
+                &plugins
             } else {
                 &[]
             },
@@ -1035,12 +1111,11 @@ impl TuiApp {
             Ok((connections, profiles)) => {
                 self.model_connections = Some(connections);
                 self.model_profiles = profiles.profiles;
-                self.plugin_picker = None;
+                self.mentions.close();
                 self.model_picker = Some(ModelPicker {
                     connection_id: None,
                     selected: 0,
                 });
-                self.status = self.host.language.text("tui.connectionPickerHint").into();
             }
             Err(error) => {
                 self.input_failed = true;
@@ -1561,6 +1636,19 @@ impl TuiApp {
         self.host.language
     }
 
+    pub(super) fn select_pet(&mut self, index: usize) {
+        self.appearance.pet = index;
+        self.appearance.picker = None;
+        let lang = self.language();
+        let pet = &crate::mascot::CHOICES[index];
+        let key = if pet.id != "text" && self.appearance.art(index, false).is_none() {
+            "tui.pet.textFallback"
+        } else {
+            "tui.pet.selected"
+        };
+        self.status = lang.format(key, &[pet.name(lang).into()]);
+    }
+
     pub fn renderer(&self) -> &Renderer {
         &self.renderer
     }
@@ -1580,6 +1668,10 @@ impl TuiApp {
     pub fn scroll_lines(&mut self, down: bool, lines: u16) {
         // An open picker owns navigation; do not scroll the obscured document.
         let delta = if down { 1 } else { -1 };
+        if self.appearance.picker.is_some() {
+            self.appearance.move_picker(delta);
+            return;
+        }
         if self.command_picker_open() {
             self.command_completion_key(if down { KeyCode::Down } else { KeyCode::Up });
             return;
@@ -1651,6 +1743,45 @@ impl TuiApp {
     pub fn initialized(&self) -> bool {
         self.initialized
     }
+
+    /// A selected, still-loading history is not an empty local draft. Never cover a run or decision.
+    pub(crate) fn welcome_draft(&self) -> bool {
+        if self.connection_error.is_some() {
+            return false;
+        }
+        self.projection
+            .as_ref()
+            .map_or(self.host.session_id.is_none(), |p| {
+                p.run.is_none()
+                    && p.timeline.is_empty()
+                    && p.messages.is_empty()
+                    && p.narratives.is_empty()
+                    && p.activities.is_empty()
+                    && p.assistant_draft.is_none()
+                    && p.terminal_error.is_none()
+                    && p.plans.is_empty()
+                    && p.queued_inputs.is_empty()
+                    && p.interactions.is_empty()
+                    && p.pending_interaction.is_none()
+                    && p.pending_plan.is_none()
+                    && p.current_approvals().next().is_none()
+                    && p.pending_decision_children().next().is_none()
+            })
+    }
+
+    pub(crate) fn welcome_directory(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if let Some(p) = &self.projection {
+            return p
+                .session_directory_indexes
+                .first()
+                .or_else(|| p.workspace_bindings.first())
+                .map(|dir| dir.display_name.as_str().into());
+        }
+        self.host
+            .workspace_path
+            .as_ref()
+            .map(|dir| dir.to_string_lossy())
+    }
     pub fn detail_preview(&self) -> Option<std::borrow::Cow<'_, str>> {
         let text = self.detail_preview.as_deref()?;
         if let Some((session, activity)) = &self.tool_detail {
@@ -1682,11 +1813,21 @@ impl TuiApp {
     }
 
     pub fn input(&self) -> &str {
-        &self.input
+        self.input.text()
     }
 
     pub fn status(&self) -> &str {
-        self.connection_error.as_deref().unwrap_or(&self.status)
+        if let Some(error) = self.connection_error.as_deref() {
+            return error;
+        }
+        // Picker instructions belong to the open picker, not to the draft left behind on Esc.
+        if !self.input_failed && self.model_picker.is_some() {
+            return self.language().text("tui.modelPickerKeys");
+        }
+        if !self.input_failed && self.session_picker.is_some() {
+            return self.language().text("tui.sessionsHint");
+        }
+        &self.status
     }
 
     pub fn next_message_profile(&self) -> Option<&str> {
@@ -1694,55 +1835,34 @@ impl TuiApp {
     }
 
     pub fn push_input(&mut self, value: char) {
-        self.input.push(value);
+        self.input.insert(&value.to_string(), true);
         self.sync_input_pickers();
     }
 
     pub fn push_input_text(&mut self, value: &str) {
-        self.input.push_str(value);
+        self.input.paste(value);
         self.sync_input_pickers();
     }
 
+    #[cfg(test)]
     pub fn backspace_input(&mut self) {
-        if let Some(mention) = self
-            .selected_mentions
-            .iter()
-            .find(|mention| mention.end == self.input.len())
-            .cloned()
-        {
-            self.input.truncate(mention.start);
-            self.selected_mentions
-                .retain(|candidate| candidate.uri != mention.uri);
-            self.selected_plugins
-                .retain(|selection| selection.uri != mention.uri);
-            self.sync_input_pickers();
-            return;
-        }
-        // Remove one displayed grapheme, including combining marks and emoji sequences.
-        let length = if self.input.ends_with('\n') {
-            1
-        } else {
-            ratatui::text::Line::from(self.input.as_str())
-                .styled_graphemes(ratatui::style::Style::default())
-                .last()
-                .map(|grapheme| grapheme.symbol.len())
-                .unwrap_or(0)
-        };
-        self.input.truncate(self.input.len().saturating_sub(length));
+        self.input.backspace();
         self.sync_input_pickers();
     }
 
     pub fn clear_input(&mut self) {
-        self.input.clear();
+        self.input.reset_draft();
         self.command_picker = None;
         self.clear_plugin_selections();
     }
 
+    #[cfg(test)]
     pub fn take_input(&mut self) -> String {
         self.command_picker = None;
-        self.plugin_picker = None;
-        self.selected_mentions.clear();
-        std::mem::take(&mut self.input)
+        self.mentions.close();
+        let text = self.input.text().to_owned();
+        self.input.reset_text();
+        text
     }
 
     pub fn command_picker_open(&self) -> bool {
@@ -1769,10 +1889,12 @@ impl TuiApp {
             }
             KeyCode::Tab | KeyCode::Enter => {
                 let (command, _, takes_argument) = commands[selected];
-                self.input = command.to_string();
-                if takes_argument {
-                    self.input.push(' ');
-                }
+                let value = if takes_argument {
+                    format!("{command} ")
+                } else {
+                    command.into()
+                };
+                self.input.replace(0..self.input.text().len(), &value, None);
                 self.command_picker = None;
             }
             _ => return false,
@@ -1800,8 +1922,9 @@ impl TuiApp {
     }
 
     fn matching_commands(&self) -> Vec<(&'static str, &'static str, bool)> {
-        let query = self.input.as_str();
-        if self.input.contains(['\n', '\r'])
+        let query = self.input.text();
+        if self.input.draft.cursor != query.len()
+            || query.contains(['\n', '\r'])
             || !query.starts_with('/')
             || query.chars().any(char::is_whitespace)
         {
@@ -1844,124 +1967,68 @@ impl TuiApp {
         self.command_picker = (!commands.is_empty()
             && !commands
                 .iter()
-                .any(|(command, _, _)| *command == self.input))
+                .any(|(command, _, _)| *command == self.input.text()))
         .then_some(0);
-        self.sync_plugin_picker_from_input();
+        self.mentions.refresh(
+            &self.input.draft,
+            &self.client,
+            self.projection.as_ref(),
+            self.host
+                .workspace_path
+                .as_deref()
+                .filter(|_| self.local_startup_root),
+        );
     }
 
     pub fn plugin_picker_open(&self) -> bool {
-        self.plugin_picker.is_some()
-    }
-
-    pub fn dismiss_plugin_picker(&mut self) {
-        self.plugin_picker = None;
+        self.mentions.open()
     }
 
     pub fn plugin_picker_move(&mut self, delta: isize) {
-        let count = self.filtered_plugin_items().len();
-        let Some(picker) = self.plugin_picker.as_mut() else {
-            return;
-        };
-        if count == 0 {
-            picker.selected_index = 0;
-            return;
-        }
-        picker.selected_index = if delta.is_negative() {
-            picker
-                .selected_index
-                .checked_sub(delta.unsigned_abs())
-                .unwrap_or(count - 1)
-        } else {
-            (picker.selected_index + delta as usize) % count
-        };
+        let count = self.candidates().len();
+        self.mentions.move_by(delta, count);
     }
 
     pub fn plugin_picker_select(&mut self) -> bool {
-        let Some(picker) = self.plugin_picker.clone() else {
-            return false;
+        let Some(row) = self.candidates().get(self.mentions.selected()).cloned() else {
+            return self.mentions.open();
         };
-        let Some(plugin) = self
-            .filtered_plugin_items()
-            .get(picker.selected_index)
-            .map(|plugin| (*plugin).clone())
-        else {
-            return false;
-        };
-        if let Some(error) = plugin_unavailable_reason(self.host.language, &plugin) {
-            self.status = error;
-            return true;
-        }
-        self.input.truncate(picker.trigger_start);
-        if self
-            .selected_plugins
-            .iter()
-            .any(|selection| selection.uri == plugin.uri)
+        match self
+            .mentions
+            .accept(&mut self.input, row, new_id("plugin-selection"), &[])
         {
-            self.plugin_picker = None;
-            self.status = self.host.language.format(
-                "tui.pluginAlreadySelected",
-                &[format!("{}", plugin.display_name)],
-            );
-            return true;
-        }
-        let mention = format!("@{}", plugin.display_name);
-        let start = self.input.len();
-        self.input.push_str(&mention);
-        let end = self.input.len();
-        self.input.push(' ');
-        self.selected_mentions.push(SelectedMention {
-            uri: plugin.uri.clone(),
-            start,
-            end,
-        });
-        self.selected_plugins.push(PluginSelectionInput {
-            selection_id: new_id("plugin-selection"),
-            uri: plugin.uri,
-            label: plugin.display_name.clone(),
-        });
-        self.plugin_picker = None;
-        self.status = self
-            .host
-            .language
-            .format("tui.pluginSelected", &[format!("{}", plugin.display_name)]);
+            Ok(()) => self.sync_input_pickers(),
+            Err(e) => self.status = e,
+        };
         true
     }
 
     pub fn plugin_picker_entries(&self, visible_count: usize) -> Vec<PluginPickerEntry> {
-        let selected_index = self
-            .plugin_picker
-            .as_ref()
-            .map(|picker| picker.selected_index)
-            .unwrap_or(0);
-        let start = selected_index.saturating_sub(visible_count.saturating_sub(1));
-        self.filtered_plugin_items()
+        let selected = self.mentions.selected();
+        let start = selected.saturating_sub(visible_count.saturating_sub(1));
+        self.candidates()
             .into_iter()
             .enumerate()
             .skip(start)
             .take(visible_count)
-            .map(|(index, plugin)| PluginPickerEntry {
-                already_selected: self
-                    .selected_plugins
-                    .iter()
-                    .any(|selection| selection.uri == plugin.uri),
-                display_name: plugin.display_name.clone(),
-                short_description: plugin_unavailable_reason(self.host.language, plugin)
-                    .unwrap_or_else(|| plugin.short_description.clone()),
-                uri: plugin.uri.clone(),
-                highlighted: index == selected_index,
+            .map(|(i, c)| PluginPickerEntry {
+                already_selected: self.input.draft.plugins().any(|p| p.uri == c.id),
+                display_name: c.name,
+                short_description: c.detail,
+                uri: c.id,
+                highlighted: i == selected,
             })
             .collect()
     }
 
     pub fn plugin_picker_query(&self) -> Option<&str> {
-        self.plugin_picker
-            .as_ref()
-            .map(|picker| picker.query.as_str())
+        self.mentions.query()
     }
 
     pub fn selected_plugin_labels(&self) -> Vec<&str> {
-        self.selected_plugins
-            .iter()
+        self.input
+            .draft
+            .plugins()
             .map(|selection| selection.label.as_str())
             .collect()
     }
@@ -1973,48 +2040,18 @@ impl TuiApp {
             .is_some_and(|run| matches!(run.status.as_str(), "running" | "releasing"))
     }
 
-    fn sync_plugin_picker_from_input(&mut self) {
-        let Some(trigger_start) = plugin_trigger(&self.input) else {
-            self.plugin_picker = None;
-            return;
-        };
-        let query = self.input[trigger_start + 1..].to_string();
-        let selected_index = self
-            .plugin_picker
-            .as_ref()
-            .filter(|picker| picker.trigger_start == trigger_start)
-            .map(|picker| picker.selected_index)
-            .unwrap_or(0);
-        self.plugin_picker = Some(PluginPickerState {
-            trigger_start,
-            query,
-            selected_index,
-        });
-        let count = self.filtered_plugin_items().len();
-        if let Some(picker) = self.plugin_picker.as_mut() {
-            picker.selected_index = picker.selected_index.min(count.saturating_sub(1));
-        }
+    fn candidates(&self) -> Vec<crate::terminal_mentions::Candidate> {
+        self.mentions
+            .candidates(self.plugin_catalog.as_ref(), self.host.language)
     }
-
-    fn filtered_plugin_items(&self) -> Vec<&PluginCatalogItem> {
-        let Some(catalog) = self.plugin_catalog.as_ref() else {
-            return Vec::new();
-        };
-        let query = self
-            .plugin_picker
-            .as_ref()
-            .map(|picker| picker.query.trim().to_lowercase())
-            .unwrap_or_default();
-        catalog
-            .plugins
-            .iter()
-            .filter(|plugin| {
-                query.is_empty()
-                    || plugin.display_name.to_lowercase().contains(&query)
-                    || plugin.short_description.to_lowercase().contains(&query)
-                    || plugin.uri.to_lowercase().contains(&query)
-            })
-            .collect()
+    fn is_plugin_directive(&self, text: &str) -> bool {
+        let q = text[1..].trim();
+        q.is_empty()
+            || self
+                .plugin_catalog
+                .iter()
+                .flat_map(|c| &c.plugins)
+                .any(|p| p.uri == q || p.display_name.eq_ignore_ascii_case(q))
     }
 
     async fn select_plugin_from_plain_input(&mut self, value: &str) {
@@ -2077,8 +2114,9 @@ impl TuiApp {
             return;
         }
         if self
-            .selected_plugins
-            .iter()
+            .input
+            .draft
+            .plugins()
             .any(|selection| selection.uri == plugin.uri)
         {
             self.status = self.host.language.format(
@@ -2087,7 +2125,7 @@ impl TuiApp {
             );
             return;
         }
-        self.selected_plugins.push(PluginSelectionInput {
+        self.input.draft.extra_plugins.push(PluginSelectionInput {
             selection_id: new_id("plugin-selection"),
             uri: plugin.uri,
             label: plugin.display_name.clone(),
@@ -2109,9 +2147,8 @@ impl TuiApp {
     }
 
     fn clear_plugin_selections(&mut self) {
-        self.selected_plugins.clear();
-        self.selected_mentions.clear();
-        self.plugin_picker = None;
+        self.input.draft.extra_plugins.clear();
+        self.mentions.close();
     }
 
     fn projection_label(&self) -> String {
@@ -2205,22 +2242,6 @@ fn plugin_unavailable_reason(language: Language, plugin: &PluginCatalogItem) -> 
             &[format!("{}", plugin.display_name)],
         ),
     })
-}
-
-fn plugin_trigger(input: &str) -> Option<usize> {
-    let start = input.rfind('@')?;
-    if input[..start]
-        .chars()
-        .next_back()
-        .is_some_and(|character| !character.is_whitespace())
-    {
-        return None;
-    }
-    let query = &input[start + 1..];
-    (!query
-        .chars()
-        .any(|character| character.is_whitespace() || matches!(character, '@' | '/')))
-    .then_some(start)
 }
 
 fn new_id(kind: &str) -> String {
@@ -2413,7 +2434,7 @@ mod input_tests {
     async fn command_completion_accepts_text_without_executing_or_consuming_plugins() {
         for key in [KeyCode::Tab, KeyCode::Enter] {
             let mut app = test_app();
-            app.selected_plugins.push(PluginSelectionInput {
+            app.input.draft.extra_plugins.push(PluginSelectionInput {
                 selection_id: "selection:test".into(),
                 uri: "plugin://test@builtin".into(),
                 label: "Test plugin".into(),
@@ -2606,13 +2627,13 @@ mod input_tests {
             let before = app.projection.clone();
             app.resume_session("session:missing").await;
             assert_eq!(app.projection, before);
-            assert_eq!(app.input, "draft");
+            assert_eq!(app.input(), "draft");
             assert!(app.status.contains("daemon request failed"));
             app.new_session();
             assert!(app.projection.is_none());
             assert!(app.host.session_id.is_none());
             assert_eq!(app.host.workspace_path, Some(PathBuf::from("/startup")));
-            assert!(app.input.is_empty());
+            assert!(app.input().is_empty());
             assert!(app.next_message_profile_id.is_none());
             assert!(app.detail_preview.is_none());
             assert!(app.status.contains("仍在后台运行"));
@@ -2653,7 +2674,7 @@ mod input_tests {
         app.input = "child view".into();
         app.back_from_agent();
         assert_eq!(app.projection().unwrap().session_id, main.session_id);
-        assert_eq!(app.input, "unfinished draft");
+        assert_eq!(app.input(), "unfinished draft");
         assert_eq!(app.transcript_scroll.get(), Some(7));
         assert!(!app.viewing_agent());
         app.projection
@@ -2665,6 +2686,12 @@ mod input_tests {
             .status = achbit_kernel_client::AgentTaskStatus::Completed;
         assert!(app.agent_status().is_empty());
         assert_eq!(app.agent_entries().len(), 1);
+        let parent = app.projection.as_mut().unwrap();
+        parent.agent_tasks.as_mut().unwrap()[1].status = AgentTaskStatus::Failed;
+        assert!(app.agent_entries()[0].1.contains("空闲"));
+        let parent = app.projection.as_mut().unwrap();
+        parent.agent_children.as_mut().unwrap()[0].closed = true;
+        assert!(app.agent_entries()[0].1.contains("已关闭"));
     }
 
     #[tokio::test]
@@ -2943,6 +2970,86 @@ mod input_tests {
     }
 
     #[test]
+    fn welcome_reflows_without_mutating_or_moving_the_draft() {
+        use ratatui::{backend::TestBackend, Terminal};
+        for language in [Language::ZhCn, Language::EnUs] {
+            let mut app = test_app();
+            app.host.language = language;
+            app.host.workspace_path = Some(PathBuf::from("/work/very-long/example/研究台"));
+            app.push_input_text("draft 草稿");
+            for (width, height) in [(150, 26), (80, 24), (38, 22), (20, 8)] {
+                app.initialized = false;
+                let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+                term.draw(|f| app.renderer().draw(f, &app)).unwrap();
+                let cursor = term.get_cursor_position().unwrap();
+                let startup = screen_rows(&app, width, height).join("\n");
+                app.initialized = true;
+                term.draw(|f| app.renderer().draw(f, &app)).unwrap();
+                assert_eq!(cursor, term.get_cursor_position().unwrap());
+                assert_eq!(app.input(), "draft 草稿");
+                assert!(app.projection().is_none());
+                if width >= 38 {
+                    let ready = screen_rows(&app, width, height);
+                    assert!(startup.contains(language.text("tui.welcome.draft")));
+                    assert!(ready[0].contains(language.text("tui.ready")));
+                    assert!(ready.iter().any(|r| r.contains("研究台")));
+                    assert!(ready.iter().any(|r| r.contains("/sessions")));
+                    assert!(ready.iter().any(|r| r.contains("/model")));
+                    let input_title = ready
+                        .iter()
+                        .find(|r| r.contains(language.text("tui.inputTitle").trim()))
+                        .unwrap();
+                    assert!(!input_title.contains('…'), "{input_title}");
+                    let logo = ready
+                        .iter()
+                        .position(|row| row.contains("▄▀▀▄ ▄▀▀▀"))
+                        .unwrap();
+                    let guide = ready
+                        .iter()
+                        .position(|row| row.contains(language.text("tui.welcome.start")))
+                        .unwrap();
+                    assert_eq!(logo == guide, width >= 74, "{}", ready.join("\n"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn welcome_yields_to_history_decisions_and_transient_picker_help() {
+        let mut app = test_app();
+        let title = app.language().text("tui.welcome.start");
+        app.host.session_id = Some("session:restore".into());
+        app.startup_message = Some("已提交的内容".into());
+        let history = screen_rows(&app, 80, 24).join("\n");
+        assert!(history.contains("已提交的内容") && !history.contains(title));
+        app.startup_message = None;
+        assert!(!app.welcome_draft());
+        app.projection = Some(waiting_projection("pendingPlan", serde_json::Value::Null));
+        assert!(!app.welcome_draft());
+        app.projection = None;
+        app.host.session_id = None;
+        app.initialized = true;
+        app.status = "保留上一次结果".into();
+        app.model_picker = Some(ModelPicker {
+            connection_id: None,
+            selected: 0,
+        });
+        assert_eq!(app.status(), app.language().text("tui.modelPickerKeys"));
+        app.model_picker_back();
+        assert_eq!(app.status(), "保留上一次结果");
+        app.session_picker = Some(0);
+        assert_eq!(app.status(), app.language().text("tui.sessionsHint"));
+        app.close_session_picker();
+        assert_eq!(app.status(), "保留上一次结果");
+        assert!(screen_rows(&app, 80, 24)
+            .join("\n")
+            .contains(app.language().text("tui.welcome.unbound")));
+        app.connection_error = Some("无法连接".into());
+        assert!(!app.welcome_draft());
+        assert!(!screen_rows(&app, 80, 24).join("\n").contains(title));
+    }
+
+    #[test]
     fn ready_draft_header_and_grapheme_deletion_match_the_visible_state() {
         let mut app = test_app();
         assert!(screen_rows(&app, 60, 18)[0].contains("初始化"));
@@ -3039,17 +3146,84 @@ mod input_tests {
         projection.activities.push(serde_json::from_value(json!({"activityId":"run:test","kind":"run","status":"completed","label":"Agent run","runId":"run:test","sequence":1})).unwrap());
         app.projection = Some(projection);
         let before = app.projection.clone();
+        app.appearance.palette = crate::mascot::Palette::Mono;
         for width in [60, 120] {
             let rows = screen_rows(&app, width, 30);
             let text = rows.join("\n");
-            assert!(text.contains("已完成"), "{text}");
-            assert!(text.contains("第一行\n\n **原样保留**"), "{text}");
-            assert!(text.contains("能力\n\n • 读文件\n • 跑测试"), "{text}");
+            assert!(text.contains("✓ 本轮完成"), "{text}");
+            assert!(text.contains("你：第一行\n\n       **原样保留**"), "{text}");
+            assert!(
+                text.contains("答：能力\n\n       • 读文件\n       • 跑测试"),
+                "{text}"
+            );
             assert!(!text.contains("**读文件**"));
             assert!(!text.contains("run [completed]"));
             assert!(!text.contains("⠋"));
         }
         assert_eq!(app.projection, before);
+    }
+
+    #[test]
+    fn compact_role_and_two_row_brand_in_a_terminal_buffer() {
+        let mut app = test_app();
+        let mut projection = waiting_projection("pendingPlan", serde_json::Value::Null);
+        projection.messages.push(serde_json::from_value(json!({"messageId":"q","role":"user","content":"二维问题","filesystemReferences":[],"pluginSelections":[],"sequence":1,"createdAt":"now"})).unwrap());
+        projection.timeline.push(
+            serde_json::from_value(
+                json!({"kind":"message","timelineId":"tq","sequence":1,"messageId":"q"}),
+            )
+            .unwrap(),
+        );
+        app.projection = Some(projection);
+        for width in [32, 90] {
+            let rows = screen_rows(&app, width, 20);
+            assert!(
+                rows.iter().any(|line| line.contains("你：二维问题")),
+                "{rows:?}"
+            );
+            assert!(rows[0].contains("▄▀▀▄ ▄▀▀▀") && rows[1].contains("█▀▀█ ▀▄▄▄"));
+        }
+    }
+
+    #[tokio::test]
+    async fn pet_picker_is_local_and_returns_to_the_same_editor_and_reading_position() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.initialized = true;
+        app.appearance.palette = crate::mascot::Palette::Indexed;
+        app.push_input_text("甲乙");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.terminal_key(key(KeyCode::Left), 32).await;
+        let cursor = app.input_layout(32).cursor;
+        app.transcript_scroll.set(Some(3));
+        app.tool_detail = Some(("session:test".into(), "tool:open".into()));
+        let detail = app.tool_detail.clone();
+        for exit in [KeyCode::Esc, KeyCode::Enter] {
+            app.terminal_key(key(KeyCode::F(4)), 32).await;
+            app.terminal_key(key(KeyCode::Down), 32).await;
+            app.pasted("not editor input");
+            assert_eq!(app.appearance.picker, Some(1));
+            assert_eq!(app.appearance.pet, 0, "preview does not apply");
+            app.terminal_key(key(exit), 32).await;
+            assert_eq!(app.appearance.pet, usize::from(exit == KeyCode::Enter));
+            assert_eq!(app.appearance.picker, None);
+            assert_eq!(app.input(), "甲乙");
+            assert_eq!(app.input_layout(32).cursor, cursor);
+            assert_eq!(app.transcript_scroll.get(), Some(3));
+            assert_eq!(app.tool_detail, detail);
+            assert!(
+                app.projection.is_none(),
+                "appearance must not create a Session"
+            );
+        }
+        app.submit_line("/pet text").await;
+        assert_eq!(crate::mascot::CHOICES[app.appearance.pet].id, "text");
+        app.submit_line("/pet unknown").await;
+        assert!(app.input_failed);
+        assert_eq!(crate::mascot::CHOICES[app.appearance.pet].id, "text");
+        assert_eq!(app.tool_detail, detail);
+        assert_eq!(app.transcript_scroll.get(), Some(3));
+        assert!(app.projection.is_none());
     }
 
     #[test]
@@ -3132,12 +3306,17 @@ mod input_tests {
     fn spinner_follows_shared_status_and_stops_on_waiting_or_disconnect() {
         use crate::renderer::working_indicator;
         let mut app = test_app();
+        app.appearance.motion = true;
         let mut projection = waiting_projection("pendingPlan", serde_json::Value::Null);
         projection.run.as_mut().unwrap().status = "running".into();
         app.projection = Some(projection);
         let before = app.projection.clone();
         assert!(working_indicator(&app, 0).unwrap().contains("⠋ 运行中"));
         assert!(working_indicator(&app, 1).unwrap().contains("⠙ 运行中"));
+        app.appearance.motion = false;
+        assert_eq!(working_indicator(&app, 0), working_indicator(&app, 9));
+        assert!(working_indicator(&app, 9).unwrap().contains("• 运行中"));
+        app.appearance.motion = true;
         assert!(screen_rows(&app, 60, 22)
             .join("\n")
             .contains("/cancel 停止"));
@@ -3178,9 +3357,10 @@ mod input_tests {
         projection.run.as_mut().unwrap().status = "running".into();
         projection.assistant_draft = Some(serde_json::from_value(json!({"runId":"run:test","turnId":"request:test","blocks":[{"kind":"finalMessage","streamId":"stream:test","content":"## 草稿\n\n第一段"}]})).unwrap());
         app.projection = Some(projection);
+        app.appearance.palette = crate::mascot::Palette::Mono;
         assert!(screen_rows(&app, 80, 24)
             .join("\n")
-            .contains("草稿\n\n 第一段"));
+            .contains("答：草稿\n\n       第一段"));
         if let achbit_kernel_client::AssistantDraftBlockProjection::FinalMessage {
             content, ..
         } = &mut app
@@ -3290,8 +3470,11 @@ mod input_tests {
         }
         app.plugin_picker_move(-1);
         assert!(app.plugin_picker_select());
-        assert_eq!(app.selected_plugins.len(), 1);
-        assert_eq!(app.selected_plugins[0].uri, "plugin://item9@builtin");
+        assert_eq!(app.input.draft.plugins().count(), 1);
+        assert_eq!(
+            app.input.draft.plugins().next().unwrap().uri,
+            "plugin://item9@builtin"
+        );
         assert_eq!(app.input(), "@Plugin 09 ");
     }
 

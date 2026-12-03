@@ -4,9 +4,10 @@ import { isHandoffRead } from './modelContext.js';
 import { hasHostedSearchSteps } from './contextBudget.js';
 import { shellCommandIntents } from './shellIntent.js';
 import { isAgentLifetimeEvent, reduceAgentLifetime, type AgentLifetime } from './agentLifecycle.js';
-import { isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
+import { readHostShellReceipt, sandboxDiagnosticFromOutput, isManagedProcessSnapshot, providerRuntimeForPurpose, decodeProviderNativeReplay } from '@achbit/protocol';
 import { advanceDeliverables, compareDeliverables } from './deliverables.js';
 import { advanceTodoList } from './todoState.js';
+import { deliveryKey, deliveryRef, selectedProcessResults, terminalProcessSource } from './processDelivery.js';
 import { providerTextStreamId } from './streamIdentity.js';
 import { activeConversationEvents } from './conversationHistory.js';
 import { reduceWorkspaceBindings, resolvedFileAuthorization, authorizationsAfterSettlement } from './resourceProjection.js';
@@ -96,6 +97,9 @@ export interface SessionState {
   run: SessionProjection['run'];
   activities: Record<string, ActivityProjection>;
   processes: Record<string, ManagedProcessSnapshot>;
+  /** A query can carry a terminal revision before the independent feed publishes it. */
+  processDeliveries: Record<string, string>;
+  processResultCarriers: Record<string, { job: ReturnType<typeof deliveryRef>; sequence: number }>;
   /** Presentation of the journal's current wait, not a second scheduling barrier. */
   processWait?: { runId: string; jobIds: string[] };
   artifacts: Record<string, ArtifactProjection>;
@@ -175,6 +179,8 @@ export function emptySessionState(sessionId: string): SessionState {
     run: null,
     activities: {},
     processes: {},
+    processDeliveries: {},
+    processResultCarriers: {},
     artifacts: {},
     deliverables: {},
     terminalError: null,
@@ -182,7 +188,7 @@ export function emptySessionState(sessionId: string): SessionState {
 }
 
 type WritableRecordKey = 'activities' | 'providerAttempts' | 'providerCallFacts' | 'providerTurns'
-  | 'providerUsageRequestIds' | 'processes' | 'artifacts' | 'tokenUsageHistory'
+  | 'providerUsageRequestIds' | 'processes' | 'processDeliveries' | 'processResultCarriers' | 'artifacts' | 'tokenUsageHistory'
   | 'runTimings' | 'runRuntimeSnapshots' | 'runRuntimeReleases';
 // Ownership lasts for one synchronous reducer call. It is neither a history cache
 // nor a property of the returned state. Public reductions copy each touched map
@@ -228,6 +234,10 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
 
   const next: SessionState = { ...previous, revision: event.sequence };
   recordOwnership.set(next, replay ? 'exclusive' : new Set());
+  const terminalSource = terminalProcessSource(event);
+  if (terminalSource) writableRecord(next, 'processResultCarriers')[terminalSource.id] = {
+    job: deliveryRef(terminalSource.job), sequence: terminalSource.sequence,
+  };
   const lifecycleEvent = readPlanOnly ? null : projectRunLifecycleEvent(event);
   const lifecycle = lifecycleEvent ? reduceRunLifecycle({
     run: previous.run ? { runId: previous.run.runId, status: previous.run.status,
@@ -366,6 +376,7 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       break;
     }
     case 'run.started':
+      next.processResultCarriers = {};
       delete next.processWait;
       if (event.payload.contextStart) {
         const reading = replay?.reading;
@@ -1041,6 +1052,21 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       }
       const currentTurnCallIds = currentTurnCallFacts.map(([callId]) => callId);
       const settlement = event.payload;
+      if (settlement.outcome === 'completed' && settlement.purpose === 'agent') {
+        const results = settlement.processResults ?? (Object.keys(next.processResultCarriers).length ? selectedProcessResults('messages' in receipt
+          ? receipt.messages.map(m => m.contributionId) : receipt.processResultContributionIds ?? [],
+          id => next.processResultCarriers[id], event.runId, receipt.sequence) : []);
+        for (const ref of results) {
+          if (ref.sessionId !== event.sessionId || ref.runId !== event.runId) continue;
+          const key = deliveryKey(ref);
+          writableRecord(next, 'processDeliveries')[ref.jobId] = key;
+          const job = next.processes[ref.jobId];
+          if (!job || job.status === 'active' || deliveryKey(job) !== key) continue;
+          const id = toolActivityId(job.callId), activity = next.activities[id], process = activity?.tool?.process;
+          if (process?.jobId === ref.jobId && activity?.tool) writableRecord(next, 'activities')[id] = { ...activity,
+            tool: { ...activity.tool, process: { ...process, delivery: 'sent' } } };
+        }
+      }
       const native = settlement.outcome === 'completed' && settlement.providerReplay !== undefined
         ? decodeProviderNativeReplay(settlement.providerReplay) : undefined;
       if (settlement.outcome === 'completed') {
@@ -1351,6 +1377,15 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       closeInteractions(next, event.runId);
       next.pendingApprovals = [];
       next.pendingApproval = null;
+      // A settled run has no future delivery turn. Keep confirmed acknowledgements
+      // and omit the live waiting indicator for jobs lacking that evidence.
+      for (const job of Object.values(next.processes)) {
+        if (job.runId !== event.runId) continue;
+        const id = toolActivityId(job.callId), activity = next.activities[id];
+        if (activity?.tool?.process?.delivery !== 'pending') continue;
+        const { delivery: _, ...process } = activity.tool.process;
+        writableRecord(next, 'activities')[id] = { ...activity, tool: { ...activity.tool, process } };
+      }
       settleActivity(next, runActivityId(event.runId), event.payload.outcome);
       next.terminalError = event.payload.outcome === 'failed'
         || event.payload.outcome === 'indeterminate'
@@ -2444,7 +2479,8 @@ function projectProcess(state: SessionState, job: ManagedProcessSnapshot): void 
   const activity: ActivityProjection = { ...previous, status: job.status, startedAt: job.startedAt,
     tool: { recordId: previous.tool?.recordId, operation: job.toolName,
       resources: job.targets.map(label => ({kind: 'logicalTarget', label})),
-      process: { jobId: job.jobId, command: job.command, output: structuredClone(job.output) },
+      process: { jobId: job.jobId, command: job.command, output: structuredClone(job.output),
+        delivery: job.status === 'active' ? 'running' : state.processDeliveries[job.jobId] === deliveryKey(job) ? 'sent' : 'pending' },
       shellIntents: shellCommandIntents(job.command, job.toolName),
       ...(job.error ? { error: structuredClone(job.error) } : {}) } };
   delete activity.liveOutput;
@@ -2452,11 +2488,15 @@ function projectProcess(state: SessionState, job: ManagedProcessSnapshot): void 
   if (job.result != null && (job.toolName === 'bash' || job.toolName === 'powershell'
     || job.toolName === 'container' && isRecord(job.result) && job.result.exitCode !== undefined)) {
     const result = job.result;
+    const sandbox = job.toolName === 'container' ? undefined : sandboxDiagnosticFromOutput(result);
+    const host = readHostShellReceipt({ ...job, errorCode: job.error?.code }, result);
+    if (host) activity.tool!.process!.host = host;
+    if (sandbox) activity.tool!.process!.sandbox = sandbox;
     if (isRecord(result) && (result.exitCode === null || Number.isSafeInteger(result.exitCode))
       && isNaturalSafeInteger(result.durationMs) && typeof result.timedOut === 'boolean') {
       activity.tool!.process!.result = { exitCode: result.exitCode as number | null,
         durationMs: result.durationMs, timedOut: result.timedOut };
-    } else {
+    } else if (!host && !(job.status !== 'completed' && sandbox && isRecord(result) && result.stage === 'execution' && !('exitCode' in result))) {
       activity.tool!.projectionError = {code: 'process_result_projection_invalid', message: '进程结果详情无法显示；原始记录已保留。'};
     }
   }
@@ -2558,13 +2598,20 @@ function projectShellActivity(
   // not stdout/exit status. Keep the failed record intact without inventing a
   // process result. Executed commands, including nonzero exits, still validate
   // and project their complete output below.
-  if (record.outcome === 'failed' && (
+  const diagnostic = executionScope === 'workspace' ? sandboxDiagnosticFromOutput(output) : undefined;
+  const host = readHostShellReceipt({ toolName: record.toolName, status: record.outcome, scope: executionScope,
+    attemptId: record.attemptId, errorCode: 'error' in record ? record.error?.code : undefined }, output);
+  const sandbox = diagnostic ? { sandbox: diagnostic } : host ? { host } : {};
+  // A historical wrapper or a post-wait failure may have no ordinary shell result. Do not
+  // invent a complete environment, duration or exit just to make it fit that shape.
+  if (host && isRecord(output) && !('command' in output)) return { command, cwd, executionScope, terminal, host };
+  if ((record.outcome === 'failed' || diagnostic && (record.outcome === 'indeterminate' || record.outcome === 'cancelled')) && (
     output == null
     || isRecord(output)
       && typeof output.stage === 'string'
       && Object.hasOwn(output, 'details')
       && Object.keys(output).every((key) => key === 'stage' || key === 'details')
-  )) return { command, cwd, executionScope, terminal };
+  )) return { command, cwd, executionScope, terminal, ...sandbox };
   if (output === undefined && record.outcome !== 'completed') return { command, cwd, executionScope, terminal };
   if (!isRecord(output)) throw new ToolDetailProjectionError('bash_projection_output_invalid');
   const {
@@ -2612,6 +2659,7 @@ function projectShellActivity(
     cwd,
     executionScope,
     terminal,
+    ...sandbox,
     result: {
       stdout,
       stderr,

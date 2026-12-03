@@ -1,6 +1,6 @@
 import type { InteractionProjection } from '@achbit/protocol';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { t, type UiLanguage } from '../../i18n';
+import { localizedError, t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { Button } from '../../ui-components';
@@ -9,6 +9,7 @@ import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { InteractionOptions } from './InteractionOptions';
 import { interactionResponseLabel } from './interactionPresentation';
 import { submitReplyOnEnter } from './replyKeyboard';
+import { observeComposerTextareaWidth, resizeComposerTextarea } from './conversationComposerBoundary';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useConversationSessionId } from './ConversationSessionScope';
 
@@ -37,21 +38,9 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
   const foreground = pending && answerInComposer;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
-    if (textareaRef.current) resizeReplyInput(textareaRef.current);
+    if (textareaRef.current) resizeComposerTextarea(textareaRef.current);
   }, [text, pending, interaction.allowFreeform, foreground]);
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    let previousWidth = textarea.getBoundingClientRect().width;
-    const observer = new ResizeObserver(() => {
-      const width = textarea.getBoundingClientRect().width;
-      if (width === previousWidth) return;
-      previousWidth = width;
-      resizeReplyInput(textarea);
-    });
-    observer.observe(textarea);
-    return () => observer.disconnect();
-  }, [pending, interaction.allowFreeform, foreground]);
+  useLayoutEffect(() => observeComposerTextareaWidth(textareaRef.current), [pending, interaction.allowFreeform, foreground]);
   const answer = async (response: string) => {
     if (!pending || sendingRef.current || disabled || !response.trim()) return;
     sendingRef.current = true;
@@ -87,11 +76,6 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       </form>}
     </>}
     {interaction.status === 'answered' && <p className="local-agent__question-answer">{interactionResponseLabel(interaction, interaction.response ?? '')}</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{localizedError(language, error)}</p>}
   </article>;
-}
-
-function resizeReplyInput(textarea: HTMLTextAreaElement): void {
-  textarea.style.height = 'auto';
-  textarea.style.height = `${textarea.scrollHeight}px`;
 }

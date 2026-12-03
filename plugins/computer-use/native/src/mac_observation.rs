@@ -74,6 +74,20 @@ pub fn desktop_point(
     }
 }
 
+/// Position feedback uses the validated observation's exact, half-open frame.
+/// Do not move an out-of-frame control center onto the nearest edge.
+pub fn normalized_point(window: Bounds, x: f64, y: f64) -> Option<(f64, f64)> {
+    if !window.width.is_finite() || !window.height.is_finite() {
+        return None;
+    }
+    let (dx, dy) = (x - window.x, y - window.y);
+    if !(0.0..window.width).contains(&dx) || !(0.0..window.height).contains(&dy) {
+        return None;
+    }
+    let (x, y) = (dx / window.width, dy / window.height);
+    ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)).then_some((x, y))
+}
+
 pub fn project_elements(
     elements: &mut [Value],
     window: Bounds,
@@ -211,6 +225,34 @@ mod tests {
             assert!(Kind::parse(&bad).is_err());
         }
     }
+    #[test]
+    fn feedback_retains_edges_and_rejects_nonfinite_or_outside_points() {
+        let w = Bounds {
+            x: -130.0,
+            y: 47.0,
+            width: 80.0,
+            height: 20.0,
+        };
+        assert_eq!(normalized_point(w, -130.0, 47.0), Some((0.0, 0.0)));
+        assert_eq!(
+            normalized_point(w, -50.25, 66.875),
+            Some((79.75 / 80.0, 19.875 / 20.0))
+        );
+        for (x, y) in [
+            (-50.0, 47.0),
+            (-130.01, 47.0),
+            (-110.0, 67.0),
+            (-110.0, 46.0),
+            (f64::NAN, 47.0),
+            (-110.0, f64::INFINITY),
+        ] {
+            assert_eq!(normalized_point(w, x, y), None);
+        }
+        for width in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            assert_eq!(normalized_point(Bounds { width, ..w }, -130.0, 47.0), None);
+        }
+    }
+
     #[test]
     fn points_and_image_pixels_bind_to_the_exact_observation() {
         for origin in [100.0, -1500.0] {

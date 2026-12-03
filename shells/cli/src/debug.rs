@@ -471,7 +471,10 @@ pub(super) async fn run(values: &[String]) -> Result<(), String> {
         return client.observe(params).await;
     }
     let mut result = client.call(&args.method, params.clone()).await?;
-    if args.method == "tools.call" && !args.flag("no-wait") && result["operationId"].is_string() {
+    if matches!(args.method.as_str(), "tools.call" | "git.fetch")
+        && !args.flag("no-wait")
+        && result["operationId"].is_string()
+    {
         result=client.call("operation.inspect",json!({"controlId":params["controlId"],"operationId":result["operationId"],"waitMs":params.get("waitMs").cloned().unwrap_or(json!(180000))})).await?;
     }
     if args.method == "detach" {
@@ -503,18 +506,13 @@ pub(super) async fn run(values: &[String]) -> Result<(), String> {
 
 fn command_failed(method: &str, result: &Value) -> bool {
     result["status"] == "rejected"
-        || (matches!(method, "tools.call" | "operation.inspect" | "action")
-            && matches!(
-                result["status"].as_str(),
-                Some(
-                    "inputRejected"
-                        | "failed"
-                        | "partial"
-                        | "denied"
-                        | "indeterminate"
-                        | "cancelled"
-                )
-            ))
+        || (matches!(
+            method,
+            "tools.call" | "git.fetch" | "operation.inspect" | "action"
+        ) && matches!(
+            result["status"].as_str(),
+            Some("inputRejected" | "failed" | "partial" | "denied" | "indeterminate" | "cancelled")
+        ))
 }
 
 fn gui_ready(state: &Value) -> bool {

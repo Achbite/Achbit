@@ -247,6 +247,7 @@ test('catalog loading and failure never masquerade as an empty history', async t
   assert.doesNotMatch(ready, /No projects yet|No chats yet|Loading conversations|Unable to load conversations/);
   assert.match(ready, />Projects</);
   assert.match(ready, />Chats</);
+  assert.doesNotMatch(ready, /Independent chats|achbit-gui-sidebar-count/);
   for (const name of ['New project', 'New chat']) {
     const actions = [...ready.matchAll(/<button\b[^>]*>/g)].map(match => match[0]);
     assert.ok(actions.some(tag => tag.includes(`aria-label="${name}"`) && !/\bdisabled=/.test(tag)),
@@ -449,7 +450,8 @@ test('history selection can supersede a pending read while mutations remain busy
     return tree;
   }
   renderToStaticMarkup(createElement(Probe));
-  const choose = findReactElement(tree, node => node.type === 'button' && node.props.title === 'chosen');
+  const choose = findReactElement(tree, node => node.props['data-ui-action'] === 'navigation.sidebar.open-session'
+    && JSON.parse(node.props['data-ui-target']).sessionId === sessions[1].id);
   assert.equal(choose.props.disabled, false, 'history loading does not disable another selection');
   await choose.props.onClick();
   assert.equal(store.getState().projection.sessionId, sessions[1].id);

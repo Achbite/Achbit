@@ -9,6 +9,8 @@ pub(super) enum Access {
     Read,
     Traverse,
     Write,
+    /// Add/replace entries in this directory. Do not rewrite ACLs of existing children.
+    GitDirectory,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +48,17 @@ pub(super) fn grants(
         return Err(KernelError::InvalidCommand("Invalid workspace mode".into()));
     }
     super::validate_write_scope(root, mode, targets, temporary, files)?;
+    // A Plan is not a Git grant. Never turn a coincident Plan target into an
+    // ordinary inheritable write ACE, including when a Git grant is also present.
+    if files.git_tag_grant.is_some() {
+        if targets
+            .into_iter()
+            .flatten()
+            .any(|t| files.protects(&t.path))
+        {
+            return Err(KernelError::InvalidCommand("Plan write targets must not include Git metadata; use only the separate one-call grant.".into()));
+        }
+    }
     let mut grants: Vec<Grant> = Vec::new();
     let mut add = |path: &Path, access| {
         if !grants
@@ -63,8 +76,36 @@ pub(super) fn grants(
     for path in super::writable_paths(root, mode, targets)? {
         add(&path, Access::Write);
     }
-    for path in super::writable_paths(root, "write", Some(&files.write))? {
-        add(&path, Access::Write);
+    for target in &files.write {
+        // Check the original admitted address before resolving or creating anything.
+        if let Some(metadata) = files
+            .git_tag_grant
+            .as_ref()
+            .map(|grant| &grant.metadata)
+            .filter(|m| target.path.starts_with(m))
+        {
+            let area = target
+                .path
+                .strip_prefix(metadata)
+                .expect("checked prefix")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if metadata != &root.join(".git")
+                || !crate::file_access::git_metadata_area(&area)
+                || !target.directory
+                || !target.path.is_dir()
+                || target.path.canonicalize().ok().as_ref() != Some(&target.path)
+            {
+                return Err(KernelError::InvalidCommand(
+                    "The approved Git metadata directory changed; no Shell was launched.".into(),
+                ));
+            }
+            add(&target.path, Access::GitDirectory);
+        } else {
+            for path in super::writable_paths(root, "write", Some(std::slice::from_ref(target)))? {
+                add(&path, Access::Write);
+            }
+        }
     }
     add(temporary, Access::Write);
     if let Some(home) = &files.home {

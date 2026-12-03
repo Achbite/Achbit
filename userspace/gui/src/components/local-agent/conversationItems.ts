@@ -1,6 +1,7 @@
 import { CONTROL_TURN_ISSUE, type ActivityProjection, type AssistantDraftBlockProjection, type SessionProjection, type TranscriptContent } from '@achbit/protocol';
 
 import type { LocalInput } from '../../state/localInputs';
+import { reasoningKey, reasoningPlacements, type ReasoningSlot, type ReasoningSpan } from './reasoningTimeline';
 
 export interface BatchConflictSummary { providerRequestId: string; sources: number; peers: number }
 
@@ -11,6 +12,7 @@ export function batchConflictRole(activity: ActivityProjection): 'source' | 'pee
 }
 
 export type ProjectionItem =
+  | { type: 'reasoning'; sequence: number; value: { runId: string; spans: ReasoningSpan[] } }
   | {
       type: 'message';
       sequence: number;
@@ -77,9 +79,9 @@ export function assistantDraftItems(
 }
 
 const projectionItemCache = new WeakMap<TranscriptContent, ProjectionItem[]>();
-export function projectionItems(projection: TranscriptContent | null): ProjectionItem[] {
+export function projectionItems(projection: TranscriptContent | null, reasoning?: readonly ReasoningSpan[]): ProjectionItem[] {
   if (!projection) return [];
-  const cached = projectionItemCache.get(projection);
+  const cached = !reasoning?.length && projectionItemCache.get(projection);
   if (cached) return cached;
   const messages = new Map(projection.messages.map((value) => [value.messageId, value]));
   const narratives = new Map(projection.narratives.map((value) => [value.narrativeId, value]));
@@ -142,7 +144,7 @@ export function projectionItems(projection: TranscriptContent | null): Projectio
     }
   });
   const grouped: ProjectionItem[] = [];
-  const displayItems = items.flatMap((item): ProjectionItem[] => {
+  let displayItems = items.flatMap((item): ProjectionItem[] => {
     if (item.type === 'narrative' && !(item.value.displayContent ?? item.value.content).trim()
       && !item.value.sourceReferences?.citations.length && !item.value.sourceReferences?.unresolved) return [];
     if (item.type !== 'toolGroup' || !item.values.some((activity) => activity.kind === 'interaction')) return [item];
@@ -160,6 +162,43 @@ export function projectionItems(projection: TranscriptContent | null): Projectio
     }
     return rows;
   });
+  if (reasoning?.length) {
+    // Insert into the individual activities before folding tools. One group can span
+    // multiple Provider requests, and a native output block may split that group.
+    const owner = new Map<string, string>();
+    for (const row of projection.timeline) {
+      if (row.kind === 'toolGroup' && row.providerRequestId) for (const id of row.activityIds) {
+        owner.set(`activity:${id}`, row.providerRequestId);
+        const a = activities.get(id);
+        if (a?.callId) owner.set(`call:${a.callId}`, row.providerRequestId);
+      }
+      if (row.kind === 'plan') owner.set(`plan:${row.planId}:${row.revision}`, row.providerRequestId);
+    }
+    const leaves = displayItems.flatMap((item): ProjectionItem[] => item.type === 'toolGroup'
+      ? item.values.map((a, i) => ({ ...item, groupId: i ? `${item.groupId}:${a.activityId}` : item.groupId, sequence: a.sequence, values: [a] })) : [item]);
+    const slots = leaves.map((item): ReasoningSlot => {
+      if (item.type === 'toolGroup') {
+        const a = item.values[0]!;
+        return { sequence: a.sequence, runId: a.runId, requestId: owner.get(`activity:${a.activityId}`), anchors: [`activity:${a.activityId}`, `call:${a.callId}`] };
+      }
+      const { sequence, value } = item;
+      if (item.type === 'message') return { sequence, runId: value.runId, requestId: item.value.providerRequestId, anchors: [`message:${item.value.messageId}`] };
+      if (item.type === 'narrative') return { sequence, runId: value.runId, requestId: item.value.providerRequestId, anchors: [`narrative:${item.value.narrativeId}`] };
+      if (item.type === 'plan') return { sequence, runId: value.runId, requestId: owner.get(`plan:${item.value.planId}:${item.value.revision}`), anchors: [`call:${item.value.callId}`] };
+      if (item.type === 'interaction') return { sequence, runId: value.runId, requestId: owner.get(`call:${item.value.callId}`), anchors: [`call:${item.value.callId}`] };
+      return { sequence, runId: value.runId, anchors: [] };
+    });
+    const gaps = reasoningPlacements(slots, reasoning);
+    displayItems = [];
+    for (let i = 0; i <= leaves.length; i++) {
+      for (const span of gaps.get(i) ?? []) {
+        const last = displayItems.at(-1);
+        if (last?.type === 'reasoning' && last.value.runId === span.runId) last.value.spans.push(span);
+        else displayItems.push({ type: 'reasoning', sequence: span.sequence, value: { runId: span.runId, spans: [span] } });
+      }
+      if (i < leaves.length) displayItems.push(leaves[i]!);
+    }
+  }
   // Keep one disclosure anchored to the first child event in an uninterrupted segment.
   // Later notices can pass ordinary tools into that disclosure; tools never change order.
   let agents: Extract<ProjectionItem, { type: 'toolGroup' }> | undefined;
@@ -188,7 +227,7 @@ export function projectionItems(projection: TranscriptContent | null): Projectio
     const batches = item.values.flatMap(a => batchAtActivity.get(a.activityId) ?? []);
     if (batches.length) item.batchConflicts = batches;
   }
-  projectionItemCache.set(projection, grouped);
+  if (!reasoning?.length) projectionItemCache.set(projection, grouped);
   return grouped;
 }
 
@@ -247,7 +286,8 @@ export function conversationRounds(items: ProjectionItem[], drafts: AssistantDra
         if (key) committedHosted.add(key);
       }
       append(first.runId, { key: item.hostedKeys?.get(first.activityId) ?? item.groupId, item });
-    } else append(item.value.runId ?? '', { key: streamId ?? (item.type === 'message' ? item.value.messageId : `${item.type}:${item.sequence}`), item });
+    } else append(item.value.runId ?? '', { key: streamId ?? (item.type === 'message' ? item.value.messageId
+      : item.type === 'reasoning' ? reasoningKey(item.value.spans[0]!) : `${item.type}:${item.sequence}`), item });
   }
   if (currentRunId) {
     for (const draft of drafts) {

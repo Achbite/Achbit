@@ -28,7 +28,7 @@ export interface PreparedContextCompaction {
 
 const COMPACTION_INSTRUCTIONS = `Write a concise Markdown handoff for continuing the user's task.
 Preserve the goal, confirmed decisions and plans, constraints, open questions, completed and pending work, and the identifiers, paths, commands, errors and tool results needed to continue.
-Distinguish facts, inferences and unknowns. Keep exact evidence references, note superseded conclusions, and describe past observations as past. Return only the handoff.`;
+Use the conversation's response language and preserve any explicit language request for the next turn. Distinguish facts, inferences and unknowns. Keep exact evidence references, note superseded conclusions, and describe past observations as past. Return only the handoff.`;
 
 export function prepareContextCompaction(input: {
   sessionId: string;

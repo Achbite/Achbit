@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { QueuedInputProjection } from '@achbit/protocol';
 import { Button, CloseButton, IconButton, UiIcon } from '../../ui-components';
-import { dismissUnappliedInputs, readDismissedUnappliedInputs, subscribeUnappliedInputReminders } from '../../state/unappliedInputReminders';
+import { dismissUnappliedInputs, markUnappliedInputsSeen, readDismissedUnappliedInputs, readSeenUnappliedInputs, subscribeUnappliedInputReminders } from '../../state/unappliedInputReminders';
+import { whenRecoveryOfferIsVisible } from './visibleRecoveryOffer';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { UiLanguage } from '../../i18n';
 
@@ -26,17 +27,35 @@ export function UnappliedInputs({ sessionId, inputs, language, copiedId, onCopy,
 }) {
   const identity = useUiOwner('conversation.unapplied-inputs', undefined, { sessionId });
   const [expanded, setExpanded] = useState(false);
-  const detailsId = useId();
+  const detailsId = useId(), historyId = useId();
+  const offerLabel = useRef<HTMLSpanElement>(null);
+  // Freeze the initial read for this visit: recording exposure must not take an action out from under the user.
+  const [seenOnEntry] = useState(() => new Set(readSeenUnappliedInputs(sessionId)));
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [dismissedIds, setDismissedIds] = useState(() => readDismissedUnappliedInputs(sessionId));
   useEffect(() => subscribeUnappliedInputReminders(sessionId, setDismissedIds), [sessionId]);
   const [confirmation, setConfirmation] = useState<QueuedInputProjection[] | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const history = inputs.filter(input => input.status === 'notApplied'
+  const retained = inputs.filter(input => input.status === 'notApplied'
     && !dismissedIds.includes(input.commandId)
     && !recovery?.resubmittedIds?.includes(input.commandId)
     && !recovery?.restoredIds.includes(input.commandId));
-  if (!history.length) return null;
+  const fresh = retained.filter(input => !seenOnEntry.has(input.commandId));
+  const past = retained.filter(input => seenOnEntry.has(input.commandId));
+  const browsingPast = historyOpen && past.length > 0;
+  const history = browsingPast ? past : fresh;
+  const offerKey = !browsingPast && fresh.length ? JSON.stringify(fresh.map(input => input.commandId)) : null;
+  useEffect(() => {
+    if (!offerKey || !offerLabel.current) return;
+    return whenRecoveryOfferIsVisible(offerLabel.current, () => markUnappliedInputsSeen(sessionId, JSON.parse(offerKey)));
+  }, [offerKey, sessionId]);
+  if (!retained.length) return null;
   const zh = language === 'zh-CN';
+  const toggleDetails = () => {
+    // Opening details is also an explicit presentation, including keyboard/assistive input.
+    if (!expanded) markUnappliedInputsSeen(sessionId, fresh.map(input => input.commandId));
+    setExpanded(!expanded);
+  };
   const restore = (items: QueuedInputProjection[], append = false) => {
     try {
       recovery?.restore(items, append);
@@ -53,23 +72,25 @@ export function UnappliedInputs({ sessionId, inputs, language, copiedId, onCopy,
   const dismiss = () => {
     try {
       setDismissedIds(dismissUnappliedInputs(sessionId, history.map(input => input.commandId)));
+      setHistoryOpen(false);
+      setExpanded(false);
       setConfirmation(null);
       setFeedback(null);
     } catch (cause) {
       setFeedback(`${zh ? '无法保存关闭状态' : 'Could not save reminder dismissal'}: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
   };
-  return <section className="local-agent__unapplied-inputs" aria-label={zh ? '未加入任务的消息' : 'Messages not applied'}>
+  const actions = history.length > 0 && <>
     <div className="local-agent__continuity-line">
-      <span className="local-agent__unapplied-label"><UiIcon name="session" size={15} />
-        <span>{zh ? `${history.length} 条消息未处理` : `${history.length} unapplied messages`}</span></span>
+      {!browsingPast && <span ref={offerLabel} className="local-agent__unapplied-label"><UiIcon name="session" size={15} />
+        <span>{zh ? `${fresh.length} 条消息未处理` : `${fresh.length} unapplied messages`}</span></span>}
       <div className="local-agent__continuity-actions">
         {recovery && <Button size="compact" {...identity.action('restore-all', 'click')}
           onClick={event => { event.preventDefault(); restore(history); }}>{zh ? '恢复到草稿' : 'Restore to draft'}</Button>}
-        <Button size="compact" {...identity.action('toggle', 'click')} aria-expanded={expanded} aria-controls={detailsId}
-          onClick={event => { event.preventDefault(); setExpanded(value => !value); }}>
+        {!browsingPast && <Button size="compact" {...identity.action('toggle', 'click')} aria-expanded={expanded} aria-controls={detailsId}
+          onClick={event => { event.preventDefault(); toggleDetails(); }}>
           {zh ? '详情' : 'Details'}<span style={{ display: 'inline-flex', transform: expanded ? 'rotate(180deg)' : undefined }}><UiIcon name="chevronDown" size={14} /></span>
-        </Button>
+        </Button>}
         <CloseButton size="compact" {...identity.action('dismiss', 'click')}
           aria-label={zh ? '关闭未处理消息提醒' : 'Dismiss unapplied message reminder'}
           title={zh ? '关闭提醒，不删除消息' : 'Dismiss reminder without deleting messages'}
@@ -82,7 +103,7 @@ export function UnappliedInputs({ sessionId, inputs, language, copiedId, onCopy,
       <Button size="compact" onClick={event => { event.preventDefault(); setConfirmation(null); }}>{zh ? '取消' : 'Cancel'}</Button>
     </div>}
     {feedback && <div className="local-agent__continuity-line" role="status"><span>{feedback}</span></div>}
-    <div id={detailsId} hidden={!expanded}>
+    <div id={detailsId} hidden={!expanded && !browsingPast}>
       <p>{zh ? '原任务已结束。恢复保留文字和附件，不会自动发送。' : 'The original runs ended. Recovery keeps text and attachments without sending.'}</p>
       {history.map(input => <article key={input.commandId} className="local-agent__unapplied-input" data-queued-command={input.commandId}>
         <div className="local-agent__unapplied-input-text">
@@ -102,5 +123,16 @@ export function UnappliedInputs({ sessionId, inputs, language, copiedId, onCopy,
         </div>
       </article>)}
     </div>
+  </>;
+  return <section className="local-agent__unapplied-inputs" aria-label={zh ? '未加入任务的消息' : 'Messages not applied'}>
+    {!browsingPast && actions}
+    {past.length > 0 && <div aria-live="off">
+      <Button size="compact" {...identity.action('history', 'click')} aria-expanded={browsingPast} aria-controls={historyId}
+        onClick={event => { event.preventDefault(); setHistoryOpen(!browsingPast); setExpanded(false); setConfirmation(null); setFeedback(null); }}>
+        {zh ? `未发送消息记录（${past.length}）` : `Unsent message history (${past.length})`}
+        <span style={{ display: 'inline-flex', transform: browsingPast ? 'rotate(180deg)' : undefined }}><UiIcon name="chevronDown" size={14} /></span>
+      </Button>
+      <div id={historyId} hidden={!browsingPast}>{browsingPast && actions}</div>
+    </div>}
   </section>;
 }

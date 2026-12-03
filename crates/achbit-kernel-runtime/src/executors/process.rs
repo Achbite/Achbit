@@ -1,5 +1,13 @@
 use super::*;
 mod exit_wait;
+mod host_receipt;
+use crate::workspace_sandbox::diagnostics::{Phase, Trace};
+#[cfg(target_os = "macos")]
+mod macos_probe;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_probe::probe_workspace_shell;
+#[cfg(windows)]
+mod windows_git;
 #[cfg(windows)]
 mod windows_workspace;
 use crate::shell_environment::{prepare_script_arguments, ShellProgram};
@@ -116,6 +124,8 @@ const AGENT_SHELL_ENV_ALLOWLIST: &[&str] = &[
 
 pub(super) struct ConfiguredShellExecutor {
     pub program: Option<ShellProgram>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub environment_revision: u64,
     pub execution_path: Option<String>,
     pub temporary_root: Option<PathBuf>,
     pub sandbox_backends: std::sync::Arc<crate::workspace_sandbox::SandboxBackendRegistry>,
@@ -137,13 +147,38 @@ impl KernelToolExecutor for ConfiguredShellExecutor {
             _ => false,
         };
         if workspace {
-            let backend = self.sandbox_backends.resolve(
-                context
-                    .file_access
-                    .sandbox_backend
-                    .as_deref()
-                    .unwrap_or("platform-default"),
-            )?;
+            let selected = context
+                .file_access
+                .sandbox_backend
+                .as_deref()
+                .unwrap_or("platform-default");
+            let backend = self.sandbox_backends.resolve(selected).map_err(|error| {
+                if cfg!(any(windows, target_os = "macos")) {
+                    Trace::selected(selected, context.file_access.network_access).error(error)
+                } else {
+                    error
+                }
+            })?;
+            // Darwin's negative isolation control gates this backend. Windows checks
+            // the actual suspended token and grants on every call; a cached startup
+            // check must not mask that invocation's native error or narrow its scope.
+            #[cfg(target_os = "macos")]
+            if backend.id() == crate::workspace_sandbox::native_backend_id() {
+                if let (Some(shell), Some(path)) = (&self.program, &self.execution_path) {
+                    let status = crate::workspace_sandbox::probe_for_revision(
+                        self.environment_revision,
+                        shell,
+                        path,
+                    );
+                    if !status.available {
+                        let mut trace =
+                            Trace::selected(backend.id(), context.file_access.network_access);
+                        trace.at(Phase::Resolve, "healthCheck");
+                        return Err(trace.error(crate::workspace_sandbox::unavailable(&shell.tool,
+                            format!("Workspace command not launched: selected environment check failed: {}", status.reason.as_deref().unwrap_or("unconfirmed")))));
+                    }
+                }
+            }
             return backend.execute(crate::workspace_sandbox::SandboxProcessRequest {
                 invocation,
                 context,
@@ -197,7 +232,7 @@ pub(crate) fn probe_workspace_shell(
         let input = KernelToolRegistry::new()
             .canonicalize(
                 &shell.tool,
-                serde_json::json!({"command":"exit 0","timeout":5}),
+                serde_json::json!({"command":crate::workspace_sandbox::diagnostics::windows_program::probe_command(&shell.tool),"timeout":5}),
             )
             .map_err(|error| KernelError::Other(error.to_string()))?;
         let result = invoke_shell_in_temp(
@@ -210,22 +245,13 @@ pub(crate) fn probe_workspace_shell(
             Some(execution_path),
             &scope,
             root,
+            // Windows certifies startup with its ordinary LPAC environment,
+            // including runtime variables required by the selected dialect.
+            LaunchPurpose::Command,
+            &mut Trace::native(false),
         )?;
-        if result.output["success"] != true {
-            return Err(KernelError::Other(format!(
-                "Selected {} failed in Windows LPAC (exit {}): {}; {}{}",
-                shell.executable.display(),
-                result.output["exitCode"],
-                result
-                    .error
-                    .as_ref()
-                    .map(|error| error.message.as_str())
-                    .unwrap_or_default(),
-                result.output["stdout"].as_str().unwrap_or_default(),
-                result.output["stderr"].as_str().unwrap_or_default(),
-            )));
-        }
-        Ok(())
+        crate::workspace_sandbox::diagnostics::windows_program::verify_probe(&result)
+            .map_err(KernelError::Other)
     })();
     combine_shell_results(result, temporary.cleanup())
         .map(|((), ())| ())
@@ -267,8 +293,24 @@ fn invoke_shell(
     execution_path: Option<&str>,
     temporary_root: Option<&Path>,
 ) -> KernelResult<KernelToolExecutionResult> {
+    let host = matches!(&invocation.input,
+        KernelCanonicalInvocation::ProcessShell { execution_scope, .. } | KernelCanonicalInvocation::ProcessPowerShell { execution_scope, .. }
+        if execution_scope.as_str() == "host");
+    let invocation_id = invocation.id.clone();
+    let native_workspace = cfg!(any(windows, target_os = "macos"))
+        && matches!(&invocation.input,
+        KernelCanonicalInvocation::ProcessShell { execution_scope, .. } | KernelCanonicalInvocation::ProcessPowerShell { execution_scope, .. }
+        if execution_scope.as_str() == "workspace");
+    let mut trace = Trace::native(context.file_access.network_access);
     let process_scope_id = new_process_scope_id();
-    let mut temporary = AgentShellTempDir::create(temporary_root, &process_scope_id)?;
+    let mut temporary =
+        AgentShellTempDir::create(temporary_root, &process_scope_id).map_err(|error| {
+            if native_workspace {
+                trace.error(error)
+            } else {
+                error
+            }
+        })?;
     let result = invoke_shell_in_temp(
         invocation,
         context,
@@ -276,8 +318,30 @@ fn invoke_shell(
         execution_path,
         &process_scope_id,
         temporary.path(),
+        LaunchPurpose::Command,
+        &mut trace,
     );
-    finish_shell_execution(result, temporary.cleanup())
+    if host {
+        return Ok(host_receipt::finish(
+            invocation_id,
+            result,
+            temporary.remove(),
+            &trace,
+        ));
+    }
+    let cleanup = temporary.cleanup();
+    if native_workspace {
+        trace.finish(result, cleanup)
+    } else {
+        finish_shell_execution(result, cleanup)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchPurpose {
+    Command,
+    #[allow(dead_code)] // The Darwin isolation fixture does not need user/proxy settings.
+    HealthCheck,
 }
 
 fn invoke_shell_in_temp(
@@ -287,6 +351,8 @@ fn invoke_shell_in_temp(
     execution_path: Option<&str>,
     process_scope_id: &str,
     temporary: &Path,
+    purpose: LaunchPurpose,
+    trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     let execution_path = execution_path
         .ok_or_else(|| KernelError::InvalidCommand("Prepared execution PATH is missing".into()))?;
@@ -321,6 +387,17 @@ fn invoke_shell_in_temp(
                 ))
             }
         };
+    let path_source = AGENT_SHELL_PATH_SOURCE;
+    #[cfg(windows)]
+    let mut context = context;
+    #[cfg(windows)]
+    let bundled_path =
+        windows_git::prepare(&execution_scope, &mut context.file_access, execution_path)?;
+    #[cfg(windows)]
+    let (execution_path, path_source) = match bundled_path.as_deref() {
+        Some(path) => (path, "preparedRunEnvironmentWithBundledGit"),
+        None => (execution_path, path_source),
+    };
     let write_scope = shell_write_scope(&execution_scope);
     let workspace_id = workspace_id(&context)?.to_string();
     let workspace_root = canonical_process_workspace_root(&context)?;
@@ -367,11 +444,13 @@ fn invoke_shell_in_temp(
             context,
             process_scope_id,
             temporary,
+            trace,
         );
     }
 
     let terminal = terminal_stdin.is_some();
     let arguments = prepare_script_arguments(&shell, &command_text, temporary, terminal)?;
+    trace.at(Phase::Policy, "writeScope");
     let prepared_command = prepare_shell_command(
         &arguments,
         &shell,
@@ -384,12 +463,13 @@ fn invoke_shell_in_temp(
         terminal_stdin.as_deref(),
         &context.file_access,
     )?;
+    trace.at(Phase::Launch, "prepare");
     (|| {
         let mut process = Command::new(&prepared_command.program);
         process.args(&prepared_command.arguments);
         #[cfg(unix)]
         process.process_group(0);
-        let environment = agent_shell_environment(
+        let mut environment = agent_shell_environment(
             &bash_program,
             &execution_scope,
             terminal,
@@ -398,6 +478,9 @@ fn invoke_shell_in_temp(
             temporary,
             &context.file_access,
         )?;
+        if purpose == LaunchPurpose::HealthCheck {
+            environment.retain_probe_environment();
+        }
         if environment.clear {
             process.env_clear();
         }
@@ -414,25 +497,28 @@ fn invoke_shell_in_temp(
                 &workspace_mode,
                 temporary,
                 terminal_stdin.as_deref(),
+                trace,
             )?
         } else {
-            execute_cli_command(
+            execute_traced_cli_command(
                 invocation.id,
                 process,
                 timeout_seconds,
                 tool_name,
                 &context,
                 None,
+                trace,
             )?
         };
         #[cfg(not(windows))]
-        let mut result = execute_cli_command(
+        let mut result = execute_traced_cli_command(
             invocation.id,
             process,
             timeout_seconds,
             tool_name,
             &context,
             (execution_scope == "workspace").then_some(process_scope_id),
+            trace,
         )?;
         let metadata = serde_json::json!({
             "workspaceId": workspace_id,
@@ -450,7 +536,7 @@ fn invoke_shell_in_temp(
                 "interactive": terminal,
                 "executionScope": execution_scope,
                 "terminal": terminal,
-                "pathSource": AGENT_SHELL_PATH_SOURCE,
+                "pathSource": path_source,
                 "writeScope": write_scope,
                 "homeWritable": true,
                 "networkAccess": execution_scope == "host" || context.file_access.network_access
@@ -520,6 +606,7 @@ fn invoke_terminal_shell(
     context: KernelToolExecutionContext,
     process_scope_id: &str,
     temporary: &Path,
+    trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     let tool_name = shell.tool.clone();
     let bash_program = shell.executable.clone();
@@ -534,6 +621,7 @@ fn invoke_terminal_shell(
         })
         .map_err(|error| KernelError::Other(format!("open bash pty: {error}")))?;
     let arguments = prepare_script_arguments(&shell, &command_text, temporary, true)?;
+    trace.at(Phase::Policy, "writeScope");
     let prepared_command = prepare_shell_command(
         &arguments,
         &shell,
@@ -546,6 +634,7 @@ fn invoke_terminal_shell(
         Some(&terminal_stdin),
         &context.file_access,
     )?;
+    trace.at(Phase::Launch, "prepare");
     (|| {
         let mut command = CommandBuilder::new(&prepared_command.program);
         command.args(&prepared_command.arguments);
@@ -580,9 +669,11 @@ fn invoke_terminal_shell(
             .master
             .take_writer()
             .map_err(|error| KernelError::Other(format!("open bash pty writer: {error}")))?;
+        trace.at(Phase::Launch, "spawn");
         let spawned_child = pty.slave.spawn_command(command).map_err(|error| {
             KernelError::Other(format!("spawn bash pty in {}: {error}", cwd.display()))
         })?;
+        trace.launched();
         context.progress.started();
         let mut spawned_child = spawned_child;
         #[cfg(windows)]
@@ -644,6 +735,14 @@ fn invoke_terminal_shell(
                 &context.cancellation,
             )
         });
+        if let Ok((status, timed_out, cancelled)) = &wait_result {
+            trace.observe_exit(
+                i32::try_from(status.exit_code()).ok(),
+                *timed_out,
+                *cancelled,
+                started.elapsed(),
+            );
+        }
         let process_cleanup = child.terminate_and_wait().map(|_| ());
         #[cfg(windows)]
         let process_cleanup =
@@ -660,15 +759,19 @@ fn invoke_terminal_shell(
         stop_capture.store(true, AtomicOrdering::Release);
         stdout_reader.thread().unpark();
         if let Err(cleanup) = process_cleanup {
+            trace.at(Phase::Cleanup, "processTree");
             return shell_cleanup_failure(wait_result, cleanup);
         }
-
+        trace.reaped();
         drop(pty.master);
         let stdout_result = join_output_reader(stdout_reader, "pty");
 
         let mut stdout = match stdout_result {
             Ok(stdout) => stdout,
-            Err(error) => return shell_cleanup_failure(wait_result, error),
+            Err(error) => {
+                trace.at(Phase::Cleanup, "output");
+                return shell_cleanup_failure(wait_result, error);
+            }
         };
         let (status, timed_out, cancelled) = wait_result?;
         stdout.truncated |= retain_tail_lines(&mut stdout.bytes, BASH_OUTPUT_LIMIT_LINES);
@@ -706,7 +809,9 @@ fn invoke_terminal_shell(
                 "networkAccess": execution_scope == "host" || context.file_access.network_access
             }
         });
-        archive.finish(&mut output, &stdout.bytes, &[])?;
+        archive
+            .finish(&mut output, &stdout.bytes, &[])
+            .inspect_err(|_| trace.at(Phase::Cleanup, "output"))?;
         if cancelled {
             Ok(known_failure(
                 invocation_id,
@@ -776,6 +881,54 @@ struct AgentShellEnvironment {
     /// Workspace Shells start from the allowlist instead of the Host environment.
     clear: bool,
     values: Vec<(OsString, OsString)>,
+}
+
+impl AgentShellEnvironment {
+    /// The offline support fixture needs no proxy credentials, compiler flags or
+    /// real user HOME. Keep only the constructed fixture paths and OS startup inputs.
+    fn retain_probe_environment(&mut self) {
+        self.values.retain(|(key, _)| match key.to_str() {
+            Some(
+                "HOME"
+                | "SHELL"
+                | "PATH"
+                | "TERM"
+                | "TMP"
+                | "TEMP"
+                | "TMPDIR"
+                | "LANG"
+                | "LC_ALL"
+                | "LC_CTYPE"
+                | "XDG_CONFIG_HOME"
+                | "XDG_CACHE_HOME"
+                | "ACHBIT_WORKSPACE_ROOT"
+                | "ACHBIT_AGENT_SHELL"
+                | "NO_COLOR"
+                | "CLICOLOR",
+            ) => true,
+            Some(
+                "SystemRoot"
+                | "windir"
+                | "SystemDrive"
+                | "COMSPEC"
+                | "PATHEXT"
+                | "ProgramFiles"
+                | "ProgramFiles(x86)"
+                | "ProgramW6432"
+                | "CommonProgramFiles"
+                | "CommonProgramFiles(x86)"
+                | "CommonProgramW6432"
+                | "ProgramData"
+                | "PSModulePath"
+                | "PROCESSOR_ARCHITECTURE"
+                | "OS"
+                | "USERPROFILE"
+                | "APPDATA"
+                | "LOCALAPPDATA",
+            ) => cfg!(windows),
+            _ => false,
+        });
+    }
 }
 
 /// The single environment of every Shell launch path (pipes, PTY and Windows
@@ -1080,18 +1233,21 @@ impl AgentShellTempDir {
         &self.path
     }
 
-    fn cleanup(&mut self) -> KernelResult<()> {
-        if !self.active {
-            return Ok(());
+    fn remove(&mut self) -> std::io::Result<()> {
+        if self.active {
+            fs::remove_dir_all(&self.path)?;
+            self.active = false;
         }
-        fs::remove_dir_all(&self.path).map_err(|error| {
+        Ok(())
+    }
+
+    fn cleanup(&mut self) -> KernelResult<()> {
+        self.remove().map_err(|error| {
             KernelError::Other(format!(
                 "remove bash temporary directory {}: {error}",
                 self.path.display()
             ))
-        })?;
-        self.active = false;
-        Ok(())
+        })
     }
 }
 
@@ -2541,11 +2697,31 @@ unsafe extern "C" {
 /// Plugins share the Shell runner's output, timeout and cancellation lifecycle.
 pub fn execute_cli_command(
     invocation_id: String,
+    process: Command,
+    timeout_seconds: Option<u64>,
+    tool_name: &str,
+    context: &KernelToolExecutionContext,
+    process_scope_id: Option<&str>,
+) -> KernelResult<KernelToolExecutionResult> {
+    execute_traced_cli_command(
+        invocation_id,
+        process,
+        timeout_seconds,
+        tool_name,
+        context,
+        process_scope_id,
+        &mut Trace::native(false),
+    )
+}
+
+fn execute_traced_cli_command(
+    invocation_id: String,
     mut process: Command,
     timeout_seconds: Option<u64>,
     tool_name: &str,
     context: &KernelToolExecutionContext,
     process_scope_id: Option<&str>,
+    trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     #[cfg(not(target_os = "macos"))]
     let _ = process_scope_id;
@@ -2566,7 +2742,12 @@ pub fn execute_cli_command(
         use std::os::windows::process::CommandExt;
         process.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
     }
+    trace.at(Phase::Launch, "spawn");
     let mut child = process.spawn().map_err(|error| {
+        trace.os_error(
+            if cfg!(windows) { "win32" } else { "errno" },
+            error.raw_os_error(),
+        );
         KernelError::Other(format!(
             "spawn {tool_name} in {}: {error}",
             process.get_program().to_string_lossy()
@@ -2583,6 +2764,7 @@ pub fn execute_cli_command(
                 .map(|(result, _)| result);
         }
     };
+    trace.launched();
     context.progress.started();
     #[cfg(unix)]
     let child_id = child.id();
@@ -2650,20 +2832,27 @@ pub fn execute_cli_command(
         timeout_seconds.map(Duration::from_secs),
         &context.cancellation,
     );
+    if let Ok((status, timed_out, cancelled)) = &wait_result {
+        trace.observe_exit(status.code(), *timed_out, *cancelled, started.elapsed());
+    }
     let process_cleanup = stop_process(&mut child);
     stop_capture.store(true, AtomicOrdering::Release);
     stdout_reader.thread().unpark();
     stderr_reader.thread().unpark();
     if let Err(cleanup) = process_cleanup {
+        trace.at(Phase::Cleanup, "processTree");
         return shell_cleanup_failure(wait_result, cleanup);
     }
-
+    trace.reaped();
     let stdout_result = join_output_reader(stdout_reader, "stdout");
     let stderr_result = join_output_reader(stderr_reader, "stderr");
 
     let (stdout, stderr) = match combine_shell_results(stdout_result, stderr_result) {
         Ok(streams) => streams,
-        Err(error) => return shell_cleanup_failure(wait_result, error),
+        Err(error) => {
+            trace.at(Phase::Cleanup, "output");
+            return shell_cleanup_failure(wait_result, error);
+        }
     };
     let (status, timed_out, cancelled) = wait_result?;
     complete_shell_output(
@@ -2678,6 +2867,7 @@ pub fn execute_cli_command(
         stdout,
         stderr,
     )
+    .inspect_err(|_| trace.at(Phase::Cleanup, "output"))
 }
 
 fn shell_exit_message(tool_name: &str, exit_code: Option<i32>) -> String {

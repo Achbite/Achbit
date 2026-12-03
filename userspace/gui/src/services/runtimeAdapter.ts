@@ -176,7 +176,7 @@ export async function closeAppWindow(): Promise<void> {
   await windowCommand('close', () => window.close());
 }
 
-export type QuitAchbitReply = { status: 'confirmationRequired'; hostId: string; active: boolean } | { status: 'exiting' };
+export type QuitAchbitReply = { status: 'confirmationRequired'; hostId: string; active: boolean; forceReason?: string; desktopOnly?: boolean } | { status: 'exiting' };
 
 function localQuitInvoke() {
   // A native bridge by itself (e.g. a secondary WebView) is not a bound local workbench.
@@ -185,12 +185,13 @@ function localQuitInvoke() {
 }
 export function canQuitAchbit(): boolean { return localQuitInvoke() !== null; }
 
-export async function quitAchbit(confirmHostId: string | null, hasUnsavedChanges: boolean): Promise<QuitAchbitReply> {
+export async function quitAchbit(confirmHostId: string | null, hasUnsavedChanges: boolean, force = false): Promise<QuitAchbitReply> {
   const invoke = localQuitInvoke();
   if (!invoke) throw new Error('local_quit_unavailable');
-  const reply = await invoke<QuitAchbitReply>('achbit_quit', { confirmHostId, hasUnsavedChanges });
+  const reply = await invoke<QuitAchbitReply>('achbit_quit', { confirmHostId, hasUnsavedChanges, ...(force && { force: true }) });
   if (reply?.status === 'exiting' || (reply?.status === 'confirmationRequired' && typeof reply.hostId === 'string'
-    && reply.hostId.trim() && typeof reply.active === 'boolean')) return reply;
+    && reply.hostId.trim() && typeof reply.active === 'boolean'
+    && (reply.forceReason === undefined || (typeof reply.forceReason === 'string' && reply.forceReason.trim())))) return reply;
   throw new Error('invalid_achbit_quit_reply');
 }
 
