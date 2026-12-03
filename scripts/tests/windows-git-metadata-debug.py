@@ -54,18 +54,27 @@ def main():
         # WinSock error; a PowerShell zero after a nonterminating error is not proof.
         socket="$ErrorActionPreference='Stop'; $c=$null; try {$c=[Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork); Write-Output socket-created} catch {Write-Output ('socket-error:'+ [int]$_.Exception.GetBaseException().SocketErrorCode)} finally {if ($c) {$c.Dispose()}}"
         step('metadata-offline',socket,area='refs/tags',decision='allow');step('network-only',socket,net=True,decision='allow',grant='runNetwork');write_tag('network-not-files',tags/'network-not-files',kind='blocked');write_tag('both-decisions',tags/'both-ok',area='refs/tags',decision='allow')
+    issued=0
     class Provider(ctl.f.MockProviderHandler):
         @property
         def provider_state(self): return model
         def do_POST(self):
+            nonlocal issued
             try:
                 body=json.loads(self.rfile.read(int(self.headers['content-length'])));
                 if self.respond_to_title(body):return
-                n,names,results=model.inspect(body); check(n<=len(steps)+1,'unexpected continuation'); self.send_response(200);self.send_header('content-type','text/event-stream');self.send_header('connection','close');self.end_headers()
-                if n>1:
-                    label=steps[n-2]['label'];check(label in results,('absent result',label));received[label]=results[label]
-                if n==len(steps)+1:self._send_text('fixture-scope-finished');return
-                s=steps[n-1];self._send_tool_calls([(s['label'],names['bash'],s['input'])])
+                n,names,results=model.inspect(body); check(n<=2*len(steps)+1,'unexpected continuation'); self.send_response(200);self.send_header('content-type','text/event-stream');self.send_header('connection','close');self.end_headers()
+                if issued:
+                    label=steps[issued-1]['label'];check(label in results and label not in received,('missing or repeated result',label));raw=results[label]
+                    box=raw.get('result',raw) if isinstance(raw,dict) else {};job=box.get('job',box) if isinstance(box,dict) else {}
+                    if job.get('status')=='active' and job.get('jobId'):
+                        terminal=[x['process'] for x in ctl.f.json_payloads(body) if isinstance(x.get('process'),dict) and x['process'].get('jobId')==job['jobId'] and x['process'].get('status') in qa.TERMINAL]
+                        if not terminal:
+                            self._send_text('Waiting for the fixture job to finish.');return
+                        raw=terminal[-1]
+                    received[label]=raw
+                if issued==len(steps):self._send_text('fixture-scope-finished');return
+                s=steps[issued];issued+=1;self._send_tool_calls([(s['label'],names['bash'],s['input'])])
             except BaseException as e: model.record_failure(e);self.close_connection=True
     srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider); thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
     sid=None
@@ -76,7 +85,7 @@ def main():
         while time.monotonic()<end:
             p=ctl.proj(sid); model.assert_healthy(); gate=p.get('pendingApproval'); r=p.get('run') or {}
             if gate and gate['approvalId'] not in decisions:
-                s=steps[len(model.requests)-1]; preview=gate['preview'];op=preview['operation']; inp=s['input']
+                s=steps[issued-1]; preview=gate['preview'];op=preview['operation']; inp=s['input']
                 check(s['decision'] and op['toolName']=='powershell' and op['executionScope']=='workspace' and qa.winpath(op['workspaceRoot'])==ctl.ws and op['arguments']['command']==inp['command'],('unexpected decision',s['label']))
                 recorded=next(e['payload']['input'] for e in ctl.db(sid)[0] if e['type']=='tool.requested' and e['callId']==gate['callId'])
                 check(not op['arguments'].get('requestHostPermission') and op['arguments'].get('workspaceMode')=='read' and {k:v for k,v in recorded.items() if k!='workspaceId'}==inp,'command/permission binding changed')
@@ -88,6 +97,7 @@ def main():
             time.sleep(.07)
         model.assert_healthy(); check(r.get('status')=='completed',r); check(len(received)==len(steps),'incomplete matrix')
         ev,records=ctl.db(sid);qa.dump(ctl.evidence/'scope-events.json',ev); req={e['payload']['providerCallId']:e['callId'] for e in ev if e['type']=='tool.requested'}
+        check(len(req)==len(steps) and len([e for e in ev if e['type']=='tool.requested'])==len(steps),'missing or repeated command in the journal')
         for s in steps:
             label=s['label']; cid=req.get(label); row=next((e['payload']['record'] for e in ev if e['type']=='tool.completed' and e['callId']==cid),{}); out=row.get('output') or {}; job=out.get('job')
             if job:
