@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 mod tests;
 
 pub(crate) const CWD: &str = "windows_git_cwd_reported";
+pub(crate) const TAG_LOCK: &str = "windows_git_tag_lock_reported";
 pub(crate) const MSYS: &str = "windows_msys_init_reported";
 const GIT_CWD_STDERR: &str = "fatal: Unable to read current working directory: Permission denied";
 // Observed outer process exit, distinct from the status printed by MSYS (0xC0000022).
@@ -16,12 +17,17 @@ static MSYS_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]+ +\[main\] bash \([0-9]+\) [^\r\n]+[\\/]bash\.exe: \*\*\* fatal error - NtCreateDirectoryObject\(\\BaseNamedObjects\\msys-[A-Za-z0-9.-]+\): 0xC0000022$").expect("fixed MSYS error format")
 });
 
+enum GitCommand<'a> {
+    Read,
+    UpdateTag(&'a str),
+}
+
 /// Recognize only standalone literal invocations in the native acceptance suite.
 /// Never interpret PowerShell syntax or use this recognizer to authorize execution.
-fn git_cwd_command(command: &str) -> bool {
+fn git_command(command: &str) -> Option<GitCommand<'_>> {
     let command = command.trim();
     if command.len() > 1024 || command.contains(['\r', '\n']) {
-        return false;
+        return None;
     }
     let mut parts = command.trim_end_matches(';').split(';').map(str::trim);
     let mut words = parts.next().unwrap_or_default().split_ascii_whitespace();
@@ -31,15 +37,15 @@ fn git_cwd_command(command: &str) -> bool {
             .is_none_or(|s| s.eq_ignore_ascii_case("exit $LASTEXITCODE"))
         || parts.next().is_some()
     {
-        return false;
+        return None;
     }
     match (words.next(), words.next(), words.next(), words.next()) {
         (Some("branch"), Some("--show-current"), None, None)
-        | (Some("rev-parse"), Some("--show-toplevel"), None, None) => true,
+        | (Some("rev-parse"), Some("--show-toplevel"), None, None) => Some(GitCommand::Read),
         (Some("update-ref"), Some(reference), Some(oid), None) => {
             // Deliberately narrower than Git's full ref grammar. No expansion,
             // quoting, ref deletion, symbolic revision or shell metacharacters.
-            reference.strip_prefix("refs/tags/").is_some_and(|tag| {
+            (reference.strip_prefix("refs/tags/").is_some_and(|tag| {
                 !tag.is_empty()
                     && !tag.starts_with('.')
                     && !tag.ends_with('.')
@@ -49,10 +55,27 @@ fn git_cwd_command(command: &str) -> bool {
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
             }) && matches!(oid.len(), 40 | 64)
-                && oid.bytes().all(|c| c.is_ascii_hexdigit())
+                && oid.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then_some(GitCommand::UpdateTag(reference))
         }
-        _ => false,
+        _ => None,
     }
+}
+
+fn tag_lock_message(stderr: &str, reference: &str) -> bool {
+    if stderr.len() > 4096 || stderr.chars().any(char::is_control) {
+        return false;
+    }
+    let prefix = format!("fatal: update_ref failed for ref '{reference}': cannot lock ref '{reference}': Unable to create '");
+    let Some(path) = stderr
+        .strip_prefix(&prefix)
+        .and_then(|s| s.strip_suffix("': Permission denied"))
+    else {
+        return false;
+    };
+    let path = path.replace('\\', "/");
+    matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+        && path.ends_with(&format!("/.git/{reference}.lock"))
 }
 
 pub(crate) fn report(result: &KernelToolExecutionResult) -> Option<&'static str> {
@@ -77,11 +100,15 @@ pub(crate) fn report(result: &KernelToolExecutionResult) -> Option<&'static str>
         "powershell_exit_nonzero"
             if exit == 128
                 && (shell.eq_ignore_ascii_case("pwsh.exe")
-                    || shell.eq_ignore_ascii_case("powershell.exe"))
-                && stderr == GIT_CWD_STDERR
-                && git_cwd_command(out["command"].as_str()?) =>
+                    || shell.eq_ignore_ascii_case("powershell.exe")) =>
         {
-            Some(CWD)
+            match git_command(out["command"].as_str()?)? {
+                _ if stderr == GIT_CWD_STDERR => Some(CWD),
+                GitCommand::UpdateTag(reference) if tag_lock_message(stderr, reference) => {
+                    Some(TAG_LOCK)
+                }
+                _ => None,
+            }
         }
         // Even this exact signature is just program output. Do not assert that the
         // user's first instruction did not run: e.g. a nested Bash could emit it.

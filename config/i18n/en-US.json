@@ -1022,6 +1022,7 @@
     "agent.tool.shell.outputArchived": "Output archived",
     "agent.tool.shell.scratch.removed": "Temporary directory removed",
     "agent.tool.shell.windows_git_cwd_reported": "Git reported that it could not read the current directory. This is not evidence of missing .git write access.",
+    "agent.tool.shell.windows_git_tag_lock_reported": "Git reported permission denied while creating the requested tag's lock file. This does not identify which rule denied access.",
     "agent.tool.shell.windows_msys_init_reported": "Git Bash reported an MSYS initialization failure. Additional file permissions do not resolve this error.",
     "agent.tool.delivery.running": "Running",
     "agent.tool.delivery.pending": "Finished; awaiting delivery to the main model",

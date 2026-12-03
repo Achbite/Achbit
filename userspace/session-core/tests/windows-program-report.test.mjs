@@ -6,7 +6,7 @@ import { processResult, toolResultContent } from '../dist/local-agent/modelToolR
 const trace = { v: 1, selectedBackend: 'windows-lpac', actualBackend: 'windows-lpac', phase: 'run',
   operation: 'wait', commandStarted: 'unknown', networkGranted: false, processReaped: true, tempCleanup: 'removed' };
 
-for (const [toolName, report, exitCode] of [['powershell','windows_git_cwd_reported',128],['bash','windows_msys_init_reported',-1073741502]]) {
+for (const [toolName, report, exitCode] of [['powershell','windows_git_cwd_reported',128],['powershell','windows_git_tag_lock_reported',128],['bash','windows_msys_init_reported',-1073741502]]) {
   test(`${report}: preserve the original exit and error, do not reinterpret stderr`, () => {
     const sandbox = { ...trace, reasonCode: report };
     const native = { exitCode, stderr: 'original diagnostic output', durationMs: 7, timedOut: false, details: { sandbox } };

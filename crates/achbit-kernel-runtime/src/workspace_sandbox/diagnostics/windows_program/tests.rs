@@ -119,6 +119,30 @@ fn tag_update_reports_a_cwd_error_not_a_denied_tag_write() {
 }
 
 #[test]
+fn tag_lock_report_requires_a_matching_ref_and_lock_not_just_permission_denied() {
+    let reference = "refs/tags/qa";
+    let message=format!("fatal: update_ref failed for ref '{reference}': cannot lock ref '{reference}': Unable to create 'X:/repo/.git/{reference}.lock': Permission denied");
+    let mut r = cwd();
+    r.output["command"] = json!(format!("git.exe update-ref {reference} {}", "F".repeat(40)));
+    for (text, expected) in [
+        (message.clone(), Some(TAG_LOCK)),
+        (message.replace("X:/repo", r"X:\repo"), Some(TAG_LOCK)),
+        (
+            message.replace(".git/refs/tags/qa.lock", ".git/refs/tags/other.lock"),
+            None,
+        ),
+        (message.replace("Permission denied", "File exists"), None),
+        (format!("extra\n{message}"), None),
+    ] {
+        r.output["stderr"] = json!(text);
+        assert_eq!(report(&r), expected);
+    }
+    r.output["stderr"] = json!(message);
+    r.output["command"] = json!("git branch --show-current");
+    assert_eq!(report(&r), None);
+}
+
+#[test]
 fn not_an_access_or_ownership_classifier_and_not_a_shell_parser() {
     for error in [
         "",
