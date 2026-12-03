@@ -14,6 +14,8 @@ Use the run's recorded target, shell and PATH, plus the project's build instruct
 | Network in the sandbox | `requestNetworkPermission`; file scope stays unchanged |
 | Host execution | `requestHostPermission`; obtain approval before executing |
 
+In a conversation with **Full access**, the built-in `fs.read` can read a named regular file outside the workspace without another prompt. This authorizes that read only; it does not grant the parent directory or create a reusable file approval. Requests for broader file access and external writes still follow their existing approval rules.
+
 Under delegated review, an approved read-only `requestFileAccess` scope can be reused within the current task and file environment. A file grant covers only that file; a directory grant covers its descendants, not siblings or ancestors. Later calls may omit the request or repeat the covered paths without another file approval. Revocation, relevant permission changes and task completion end the grant. Writes, network and Host execution retain their separate gates.
 
 Project files remain read-only to workspace Shell even when file-tool edits are allowed. The session has private scratch space separate from the project. Tools can return their results directly or keep intermediate files there. Shell execution follows the active permission policy. Writable ancestors of protected subtrees such as `.git` are rejected: request narrower output directories.

@@ -384,6 +384,28 @@ pub(super) fn prepare_file_access(
 }
 
 impl PreparedEffect {
+    /// The session's full-access settings authorize reading one named external file,
+    /// not a reusable grant for its directory. Network permission is independent.
+    pub(super) fn full_access_covers_file_read(&self) -> bool {
+        let [target] = self.private_resolved_targets.as_slice() else {
+            return false;
+        };
+        let target = Path::new(target);
+        matches!(
+            self.input,
+            PreparedToolInput::Builtin(KernelCanonicalInvocation::FsRead { .. })
+        ) && self.permissions.shell_full_access
+            && self.permissions.shell == ShellApprovalMode::Allow
+            && self.permissions.external == PermissionMode::Allow
+            && self.permissions.constraints.allow_host_execution
+            && self.permissions.constraints.allow_external_tools
+            && self.file_requests.write.is_empty()
+            && self.file_requests.git_metadata_write.is_empty()
+            && !self.file_requests.read.is_empty()
+            && self.file_requests.read.iter().all(|path| path == target)
+            && target.is_file()
+    }
+
     pub(super) fn file_environment(&self) -> Value {
         json!({"workspaceId":self.workspace_id,"workspaceRoot":self.workspace_root,
             "shell":self.generation.executor_config.shell_program,
@@ -786,5 +808,120 @@ mod tests {
                 "original"
             );
         }
+    }
+
+    fn update_permissions(
+        kernel: &LocalAgentKernel,
+        request: &LocalToolExecutionRequest,
+        patches: Value,
+    ) {
+        kernel
+            .journal
+            .append(
+                &json!({"type":"session.permissions.updated", "sessionId":request.session_id,
+            "payload":{"commandId":random_id("command").unwrap(), "patches":patches}}),
+            )
+            .unwrap();
+    }
+
+    fn full_access() -> Value {
+        json!({"agent.permissions.shell":"allow", "agent.permissions.shellAccess":"full",
+            "agent.permissions.networkRead":"allow", "agent.permissions.external":"allow"})
+    }
+
+    #[test]
+    fn full_access_reads_successive_external_screenshots_without_a_reusable_grant() {
+        let resources = resources();
+        let dir = resources.0.join("outside");
+        let (a, b) = (dir.join("shot-a.png"), dir.join("shot-b.png"));
+        for path in [&a, &b] {
+            image::GrayImage::new(1, 1).save(path).unwrap();
+        }
+        let (kernel, mut read, _) =
+            crate::local_agent_kernel::attempt_control_tests::kernel_with_workspaces(
+                resources,
+                "fs.read",
+                json!({"workspaceId":"workspace:test", "path":a}),
+                crate::local_agent_product_tools::test_product_tools(),
+                KernelExecutorConfig {
+                    read_images: true,
+                    ..Default::default()
+                },
+                json!([{"workspaceId":"workspace:test", "displayName":"Project"}]),
+            );
+        assert_eq!(
+            kernel.execute(read.clone()).unwrap()["status"],
+            "approvalRequired"
+        );
+        update_permissions(
+            &kernel,
+            &read,
+            json!({"agent.permissions.external":"allow"}),
+        );
+        assert_eq!(
+            kernel.execute(read.clone()).unwrap()["status"],
+            "approvalRequired"
+        );
+        update_permissions(&kernel, &read, full_access());
+        for (name, path) in [("a", &a), ("b", &b)] {
+            read.call_id = format!("call:shot-{name}");
+            read.attempt_id = format!("attempt:shot-{name}");
+            read.input["path"] = json!(path);
+            if name == "b" {
+                read.input["requestFileAccess"] =
+                    json!({"read":[path], "reason":"Read this screenshot"});
+            }
+            let reply = kernel.execute(read.clone()).unwrap();
+            assert_eq!(reply["status"], "completed", "{reply}");
+            assert_eq!(reply["record"]["authority"]["source"], "userSetting");
+            assert_eq!(
+                reply["record"]["output"]["artifacts"][0]["contentType"],
+                "image/png"
+            );
+        }
+        let environment = kernel.prepare_tool(&read).unwrap().file_environment();
+        assert!(kernel
+            .journal
+            .file_authorizations(&read.session_id, &read.run_id, &environment)
+            .unwrap()
+            .is_empty());
+        // A fresh call after switching back must not inherit either read.
+        update_permissions(
+            &kernel,
+            &read,
+            json!({"agent.permissions.shellAccess":"workspace"}),
+        );
+        read.call_id = "call:after-switch".into();
+        read.attempt_id = "attempt:after-switch".into();
+        assert_eq!(kernel.execute(read).unwrap()["status"], "approvalRequired");
+    }
+
+    #[test]
+    fn full_access_read_does_not_authorize_broader_scopes_or_writes() {
+        let resources = resources();
+        let dir = resources.0.join("outside");
+        let file = dir.join("target.txt");
+        let (kernel, mut read, _) = kernel_with_request(
+            resources.clone(),
+            "fs.read",
+            json!({"workspaceId":"workspace:test", "path":file}),
+        );
+        update_permissions(&kernel, &read, full_access());
+        for extra in [json!({"read":[dir]}), json!({"write":[file]})] {
+            read.input["requestFileAccess"] = extra;
+            let effect = kernel.prepare_tool(&read).unwrap();
+            assert!(matches!(
+                kernel.admit(&read, &effect).unwrap(),
+                Admission::ApprovalRequired
+            ));
+        }
+        let (kernel, write, _) = kernel_with_request(
+            resources,
+            "fs.write",
+            json!({"workspaceId":"workspace:test", "path":file, "content":"changed"}),
+        );
+        update_permissions(&kernel, &write, full_access());
+        assert_eq!(kernel.execute(write).unwrap()["status"], "approvalRequired");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "original");
     }
 }

@@ -1893,6 +1893,15 @@ impl LocalAgentKernel {
             match self.admit_call_authority(request, prepared)? {
                 Some(Admission::Allowed(_)) => {}
                 Some(other) => return Ok(other),
+                None if request.non_workspace_authority.is_none()
+                    && prepared.full_access_covers_file_read() =>
+                {
+                    return self.admit_non_workspace(
+                        request,
+                        prepared,
+                        PreparedEffectScope::External,
+                    );
+                }
                 None => return Ok(Admission::ApprovalRequired),
             }
         }
