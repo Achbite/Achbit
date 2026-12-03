@@ -984,9 +984,11 @@
   -webkit-mask-image: none;
   mask-image: none;
 }
+/* The body extends behind the floating composer, so end alignment must keep that clearance;
+   16px alone parks the failure status under the editor with no scroll range to reach it. */
 .local-agent__body[data-following-tail] > .local-agent__transcript:has(> .local-agent__terminal-error) {
   align-content: safe end;
-  padding-bottom: 16px;
+  padding-bottom: calc(16px + var(--reading-clearance, 0px));
 }
 .local-agent__failure-reason { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .local-agent__failure-reason:not([data-expanded]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

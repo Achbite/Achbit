@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+// The conversation body deliberately extends behind the floating composer by
+// --conversation-composer-overlap, so the last 68px+composer of the scroll range is
+// unreachable. Anything end-aligned at the transcript tail must therefore keep the
+// composer clearance or it parks behind the editor with no scroll left to reach it.
+const css = await readFile(new URL('../src/components/local-agent/localAgentPanel.css', import.meta.url), 'utf8');
+
+function ruleBody(selector) {
+  const start = css.indexOf(selector + ' {');
+  assert.notEqual(start, -1, `missing rule: ${selector}`);
+  const open = css.indexOf('{', start), close = css.indexOf('}', open);
+  return css.slice(open + 1, close).replace(/\s+/g, ' ').trim();
+}
+
+function declaration(selector, property) {
+  const match = ruleBody(selector).match(new RegExp(`(?:^|; )${property}: ([^;]+)`));
+  return match?.[1].trim();
+}
+
+test('the transcript tail reserves the floating composer clearance', () => {
+  assert.equal(declaration('.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__transcript',
+    'padding-bottom'), 'calc(68px + var(--reading-clearance, 0px))');
+  assert.match(ruleBody('.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body'),
+    /height: calc\(100% \+ var\(--conversation-composer-overlap, 0px\)\)/);
+});
+
+test('an end-aligned failure status keeps its room above the composer', () => {
+  const selector = '.local-agent__body[data-following-tail] > .local-agent__transcript:has(> .local-agent__terminal-error)';
+  const body = ruleBody(selector);
+  assert.match(body, /align-content: safe end/);
+  // A bare 16px leaves the failure card and its Continue action inside the region the
+  // composer covers, where no reader gesture can reveal it.
+  assert.equal(declaration(selector, 'padding-bottom'),
+    'calc(16px + var(--reading-clearance, 0px))');
+});
