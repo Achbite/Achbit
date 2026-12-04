@@ -7,8 +7,43 @@
   --ac-scroll-thumb: color-mix(in srgb, var(--ac-muted) 27%, transparent);
   --ac-scroll-hover: color-mix(in srgb, var(--ac-muted) 45%, transparent);
 }
-:root[data-product='achbit-gui'] * { scrollbar-width: thin; scrollbar-color: var(--ac-scroll-thumb) transparent; }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar { width: var(--ac-scroll-size); height: var(--ac-scroll-size); }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar-track, :root[data-product='achbit-gui'] ::-webkit-scrollbar-corner { background: transparent; }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar-thumb { border-radius: 9px; background: var(--ac-scroll-thumb); }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar-thumb:hover { background: var(--ac-scroll-hover); }
+
+/* WebKit repaints the native thumb when a style on the scrolling element changes. */
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *) {
+  --ac-scroll-paint: transparent;
+}
+[data-ac-scrolling] {
+  --ac-scroll-paint: var(--ac-scroll-thumb);
+}
+
+/* Keep native hit targets and gutter geometry stable while the thumb is transparent. */
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar {
+  width: var(--ac-scroll-size);
+  height: var(--ac-scroll-size);
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-track,
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+  border-radius: 9px;
+  background-color: var(--ac-scroll-paint);
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:hover,
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:active {
+  background-color: var(--ac-scroll-hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+    transition: background-color 100ms ease-out;
+  }
+}
+@media (forced-colors: active) {
+  :root[data-product='achbit-gui'] {
+    --ac-scroll-thumb: ButtonText;
+    --ac-scroll-hover: Highlight;
+  }
+  :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+    forced-color-adjust: none;
+  }
+}

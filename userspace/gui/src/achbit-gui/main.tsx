@@ -8,7 +8,7 @@ import { installPaletteDefaults } from '../theme/palette';
 import { installInterfaceUpdateMonitor } from '../services/interfaceUpdates';
 import { InterfaceUpdateNotice } from '../components/shared/InterfaceUpdateNotice';
 import React from 'react';
-import '../theme/nativeControls.css';
+import { installScrollbarActivity } from '../theme/scrollbarActivity';
 import ReactDOM from 'react-dom/client';
 import AchbitGuiApp from './AchbitGuiApp';
 import { installNativeContextMenuGuard } from '../utils/nativeContextMenuGuard';
@@ -123,6 +123,7 @@ async function mountProduct(rootEl: HTMLElement) {
   const stopUpdateMonitor = installInterfaceUpdateMonitor();
   const interaction = createInteractionFocus();
   const stopInteractionFocus = installInteractionFocus(document, interaction);
+  const stopScrollbarActivity = installScrollbarActivity(document);
   const root = ReactDOM.createRoot(rootEl);
   let compositionDisposed = false;
   const disposeComposition = () => {
@@ -134,6 +135,7 @@ async function mountProduct(rootEl: HTMLElement) {
     stopReloadShortcut();
     root.unmount();
     stopInteractionFocus();
+    stopScrollbarActivity();
     removePaletteDefaults();
   };
   const handlePageHide = (event: PageTransitionEvent) => {
