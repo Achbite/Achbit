@@ -11,6 +11,7 @@ mod container_tools;
 mod conversation_api;
 mod conversation_catalog;
 mod conversation_resources;
+mod credential_vault;
 #[cfg(feature = "debug-control")]
 mod debug_control;
 #[cfg(all(feature = "debug-control", any(unix, windows)))]
@@ -408,18 +409,16 @@ pub(crate) fn runtime_tool_configuration(
             None => Ok(""),
         }
     };
-    let secret_store = match read_optional_json_file(&gui.paths.llm_secrets_path)? {
-        Some(value) if llm_secret_store_is_current(&value) => value,
-        Some(_) => return Err("本地 LLM secret 文件不是当前字符串映射格式。".to_string()),
-        None => json!({}),
-    };
-    let secret_values: HashMap<String, String> = secret_store
-        .as_object()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(key, value)| value.as_str().map(|secret| (key, secret.to_string())))
-        .collect();
+    let search_ref = setting("agent.web.search.authSecretRef")?;
+    let key = search_ref
+        .strip_prefix("local-secret:")
+        .unwrap_or(search_ref);
+    let mut secret_values = HashMap::new();
+    if !key.is_empty() {
+        if let Some(secret) = credential_vault::read(&gui.paths, key)? {
+            secret_values.insert(key.to_owned(), secret);
+        }
+    }
     Ok((
         achbit_kernel_runtime::executors::KernelExecutorConfig {
             temporary_root: Some(gui.paths.temporary_root.clone()),

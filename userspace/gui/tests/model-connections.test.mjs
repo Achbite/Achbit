@@ -169,3 +169,11 @@ test('a fixed-effort model can send with its service default without inventing a
   assert.doesNotMatch(html, /Choose level/);
   assert.match(html, /Service default/);
 });
+
+test('subscription metadata shows configured login even when the Host omits the account label', async t => {
+  const { subscriptionLoginLabel } = await loadGuiModule(t, '/src/components/settings-center/model-services/SubscriptionAuth.tsx');
+  const en = (_zh, value) => value;
+  assert.equal(subscriptionLoginLabel({ authStatus: 'ready' }, en), 'Subscription sign-in configured');
+  assert.equal(subscriptionLoginLabel({ authStatus: 'ready', account: { label: 'Demo account' } }, en), 'Demo account');
+  assert.equal(subscriptionLoginLabel({ authStatus: 'needsLogin', account: { label: 'Old label' } }, en), 'Signed out');
+});

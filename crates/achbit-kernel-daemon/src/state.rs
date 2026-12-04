@@ -145,6 +145,7 @@ impl GuiState {
         let paths = HostPaths::in_directories(directories);
         let config_root_lease = ConfigRootLease::acquire(&paths.root_owner_lease_path)?;
         achbit_host_connection::startup::timing("kernel.config_lease");
+        crate::credential_vault::prepare_startup(&paths)?;
         let preparation = crate::config_setup::prepare_locked(&paths)?;
         if let Some(backup) = preparation.backup_directory {
             eprintln!(

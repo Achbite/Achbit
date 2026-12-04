@@ -6,6 +6,11 @@ import { Button } from '../../../ui-components';
 import { requireServiceData, serviceErrorMessage, useModelLanguage } from './modelServiceSettings';
 import { ModelSettingsHelp } from './ModelSettingsHelp';
 
+export function subscriptionLoginLabel(connection: ConnectionSummary, text: (zh: string, en: string) => string) {
+  if (connection.authStatus !== 'ready') return text('未登录', 'Signed out');
+  return connection.account?.label || text('已配置订阅登录', 'Subscription sign-in configured');
+}
+
 export default function SubscriptionAuth({ connection, onChanged }: { connection: ConnectionSummary; onChanged(): Promise<void> }) {
   const { text, language } = useModelLanguage();
   const [flow, setFlow] = useState<AuthFlow | null>(null);
@@ -62,7 +67,7 @@ export default function SubscriptionAuth({ connection, onChanged }: { connection
     <div className="model-heading"><h3>{text('账号', 'Account')}</h3>{connection.authStatus === 'ready' && <button onClick={async () => {
       setError(''); try { requireServiceData(await logoutModelConnection(connection.id)); setFlow(null); pending.current = null; await onChanged(); } catch (e) { setError(serviceErrorMessage(e)); }
     }}>{text('退出登录', 'Sign out')}</button>}</div>
-    {connection.authStatus === 'ready' ? <div className="model-account"><strong>{connection.account?.label}</strong><span>{connection.account?.plan}</span></div> : flow?.status === 'pending' ? <div className="model-auth-pending">
+    {connection.authStatus === 'ready' ? <div className="model-account"><strong>{subscriptionLoginLabel(connection, text)}</strong><span>{connection.account?.plan}</span></div> : flow?.status === 'pending' ? <div className="model-auth-pending">
       <span>{text('等待授权', 'Waiting for authorization')}</span>
       {flow.userCode && <code>{flow.userCode}</code>}
       <div className="model-actions"><button onClick={() => flow.verificationUrl && void openExternalUrl(flow.verificationUrl).catch(e => setError(serviceErrorMessage(e)))}>{text('打开登录页面', 'Open sign-in page')}</button>

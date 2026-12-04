@@ -176,9 +176,8 @@ fn write_credential(gui: &mut GuiState, id: &str, credential: &Credential) -> Re
         .unwrap_or(id)
         .to_owned();
     item["credentialRef"] = json!(format!("local-secret:{key}"));
-    let mut secrets = model_connections::secrets(gui)?;
-    secrets[&key] = json!(serde_json::to_string(credential).map_err(|_| "无法保存授权凭据。")?);
-    model_connections::store(gui, next, Some(secrets))
+    let value = serde_json::to_string(credential).map_err(|_| "无法保存授权凭据。")?;
+    model_connections::store(gui, next, Some([(key, Some(value))].into()))
 }
 
 impl AuthService {
@@ -524,13 +523,20 @@ pub(crate) async fn logout(
     let result = (|| -> Result<(), String> {
         let connection = model_connections::connection(&gui, &id)?;
         let mut next = model_connections::document(&gui)?;
-        let mut secrets = model_connections::secrets(&gui)?;
+        let mut changes = crate::credential_vault::Changes::new();
         if let Some(key) = connection
             .credential_ref
             .as_deref()
             .and_then(local_secret_ref_key)
         {
-            secrets.as_object_mut().unwrap().remove(key);
+            if !model_connections::shared_secret(
+                &gui,
+                &model_connections::connections(&gui)?,
+                &id,
+                key,
+            ) {
+                changes.insert(key.to_owned(), None);
+            }
         }
         if let Some(item) = next["connections"]
             .as_array_mut()
@@ -540,7 +546,7 @@ pub(crate) async fn logout(
         {
             item.as_object_mut().unwrap().remove("credentialRef");
         }
-        model_connections::store(&mut gui, next, Some(secrets))
+        model_connections::store(&mut gui, next, Some(changes))
     })();
     match result {
         Ok(()) => ApiResponse::ok(json!({})),

@@ -78,7 +78,7 @@ pub(crate) fn separate_connection_fields(
     if document.get("connections").is_some() {
         return Ok(());
     }
-    let previous_secrets = read_optional_json_file(secrets_path)?;
+    let previous_secrets = credential_vault::keys(secrets_path)?;
     let profiles = document
         .get_mut("profiles")
         .and_then(Value::as_array_mut)
@@ -138,10 +138,8 @@ pub(crate) fn separate_connection_fields(
                 .map(str::to_owned)
                 .or_else(|| {
                     previous_secrets
-                        .as_ref()
-                        .and_then(|v| v.get(&id))
-                        .and_then(Value::as_str)
-                        .map(|_| format!("local-secret:{id}"))
+                        .contains(&id)
+                        .then(|| format!("local-secret:{id}"))
                 }),
         };
         p.remove("baseUrl");
@@ -173,14 +171,6 @@ pub(crate) fn connection(gui: &GuiState, id: &str) -> Result<ModelConnection, St
         .ok_or_else(|| format!("连接不存在：{id}"))
 }
 
-pub(crate) fn secrets(gui: &GuiState) -> Result<Value, String> {
-    match read_optional_json_file(&gui.paths.llm_secrets_path)? {
-        Some(value) if llm_secret_store_is_current(&value) => Ok(value),
-        Some(_) => Err("本地凭据存储格式无效。".into()),
-        None => Ok(json!({})),
-    }
-}
-
 pub(crate) fn read_secret(
     gui: &GuiState,
     connection: &ModelConnection,
@@ -188,7 +178,7 @@ pub(crate) fn read_secret(
     match connection.credential_ref.as_deref() {
         Some(reference) => {
             let key = local_secret_ref_key(reference).ok_or("凭据引用无效。")?;
-            Ok(secrets(gui)?[key].as_str().map(str::to_owned))
+            credential_vault::read(&gui.paths, key)
         }
         None => Ok(None),
     }
@@ -197,24 +187,10 @@ pub(crate) fn read_secret(
 pub(crate) fn store(
     gui: &mut GuiState,
     next: Value,
-    next_secrets: Option<Value>,
+    changes: Option<credential_vault::Changes>,
 ) -> Result<(), String> {
     validate_llm_profile_store(&next)?;
-    let previous_secrets = if next_secrets.is_some() {
-        Some(secrets(gui)?)
-    } else {
-        None
-    };
-    if let Some(value) = &next_secrets {
-        atomic_write_json(&gui.paths.llm_secrets_path, value)?;
-    }
-    if let Err(error) = atomic_write_json(&gui.paths.llm_profiles_path, &next) {
-        if let Some(previous) = previous_secrets {
-            atomic_write_json(&gui.paths.llm_secrets_path, &previous)
-                .map_err(|rollback| format!("{error}; 凭据回滚失败：{rollback}"))?;
-        }
-        return Err(error);
-    }
+    credential_vault::update(&gui.paths, &next, changes.unwrap_or_default())?;
     gui.llm_profiles = LlmProfileStore::Ready(next);
     Ok(())
 }
@@ -623,36 +599,27 @@ pub(crate) fn adapter_descriptors() -> Value {
 }
 
 pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
+    let keys = credential_vault::keys(&gui.paths.llm_secrets_path)?;
     let values = connections(gui)?
         .iter()
         .map(|connection| {
             let mut value = serde_json::to_value(connection).map_err(|e| e.to_string())?;
-            let secret = read_secret(gui, connection)?;
-            if connection.credential_kind == "oauth" {
-                let credential = secret
-                    .as_deref()
-                    .map(crate::model_auth::decode_credential)
-                    .transpose()?;
-                value["authStatus"] = json!(if credential.is_some() {
-                    "ready"
-                } else {
-                    "needsLogin"
-                });
-                if let Some(credential) = credential {
-                    value["account"] = json!({"label": credential.label, "plan": credential.plan});
-                }
-            } else {
-                value["authStatus"] = json!(if connection.credential_kind == "none"
-                    || secret.is_some()
-                    || (connection.credential_ref.is_none()
+            let configured = connection
+                .credential_ref
+                .as_deref()
+                .and_then(local_secret_ref_key)
+                .is_some_and(|key| keys.contains(key));
+            value["authStatus"] = json!(match connection.credential_kind.as_str() {
+                "none" => "ready",
+                "oauth" if !configured => "needsLogin",
+                _ if configured => "ready",
+                "apiKey"
+                    if connection.credential_ref.is_none()
                         && std::env::var("ACHBIT_LLM_API_KEY")
-                            .is_ok_and(|key| !key.trim().is_empty()))
-                {
-                    "ready"
-                } else {
-                    "unconfigured"
-                });
-            }
+                            .is_ok_and(|key| !key.trim().is_empty()) =>
+                    "ready",
+                _ => "unconfigured",
+            });
             Ok(value)
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -707,6 +674,27 @@ pub(crate) async fn patch(
     }
 }
 
+pub(crate) fn shared_secret(
+    gui: &GuiState,
+    connections: &[ModelConnection],
+    owner: &str,
+    key: &str,
+) -> bool {
+    let search = gui.user_settings["agent.web.search.authSecretRef"]
+        .as_str()
+        .unwrap_or_default();
+    let search_key = search.strip_prefix("local-secret:").unwrap_or(search);
+    search_key == key
+        || connections.iter().any(|connection| {
+            connection.id != owner
+                && connection
+                    .credential_ref
+                    .as_deref()
+                    .and_then(local_secret_ref_key)
+                    == Some(key)
+        })
+}
+
 fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
     if [
         edit.connection.is_some(),
@@ -722,8 +710,7 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
     }
     let mut next = document(gui)?;
     let mut list = connections(gui)?;
-    let mut credentials = secrets(gui)?;
-    let original_credentials = credentials.clone();
+    let mut changes = credential_vault::Changes::new();
     if let Some(mut item) = edit.connection {
         item.validate()?;
         if let Some(previous) = list.iter().find(|c| c.id == item.id) {
@@ -746,23 +733,23 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
                 .and_then(local_secret_ref_key)
                 .map(str::to_owned);
             if let Some(old) = old_key.as_deref() {
-                if !list.iter().any(|c| {
-                    c.id != item.id
-                        && c.credential_ref.as_deref().and_then(local_secret_ref_key) == Some(old)
-                }) {
-                    credentials.as_object_mut().unwrap().remove(old);
+                if !shared_secret(gui, &list, &item.id, old) {
+                    changes.insert(old.to_owned(), None);
                 }
             }
-            let key_id = item.id.clone();
             if key.is_null() {
-                credentials.as_object_mut().unwrap().remove(&key_id);
                 item.credential_ref = None;
             } else {
                 let key = key
                     .as_str()
                     .filter(|key| !key.trim().is_empty())
                     .ok_or("API Key 不能为空。")?;
-                credentials[&key_id] = json!(key);
+                let key_id = if shared_secret(gui, &list, &item.id, &item.id) {
+                    new_runtime_ref("key")?
+                } else {
+                    item.id.clone()
+                };
+                changes.insert(key_id.clone(), Some(key.to_owned()));
                 item.credential_ref = Some(format!("local-secret:{key_id}"));
             }
         }
@@ -797,11 +784,8 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
             .as_deref()
             .and_then(local_secret_ref_key)
         {
-            if !list.iter().any(|c| {
-                c.id != id
-                    && c.credential_ref.as_deref().and_then(local_secret_ref_key) == Some(key)
-            }) {
-                credentials.as_object_mut().unwrap().remove(key);
+            if !shared_secret(gui, &list, &id, key) {
+                changes.insert(key.to_owned(), None);
             }
         }
         list.retain(|c| c.id != id);
@@ -820,16 +804,69 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
         }
     }
     next["connections"] = serde_json::to_value(list).map_err(|e| e.to_string())?;
-    store(
-        gui,
-        next,
-        (credentials != original_credentials).then_some(credentials),
-    )
+    store(gui, next, Some(changes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editing_one_connection_keeps_the_shared_model_and_search_tool_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let mut document = crate::llm_profiles::fixture_profiles();
+        let connections = document["connections"].as_array_mut().unwrap();
+        let original = "connection:fixture";
+        connections[0]["credentialRef"] = json!(format!("local-secret:{original}"));
+        let mut other = connections[0].clone();
+        other["id"] = json!("connection:other");
+        connections.push(other);
+        store(
+            &mut gui,
+            document,
+            Some([(original.into(), Some("shared-fixture".into()))].into()),
+        )
+        .unwrap();
+        gui.user_settings["agent.web.search.authSecretRef"] =
+            json!(format!("local-secret:{original}"));
+        let apply = |gui: &mut GuiState, key: Value| {
+            let connection = connection(gui, original).unwrap();
+            apply_edit(
+                gui,
+                serde_json::from_value(json!({"connection":connection, "apiKey":key})).unwrap(),
+            )
+            .unwrap();
+        };
+        apply(&mut gui, json!("new-fixture"));
+        assert_eq!(
+            read_secret(&gui, &connection(&gui, original).unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("new-fixture")
+        );
+        apply(&mut gui, Value::Null);
+        assert_eq!(
+            read_secret(&gui, &connection(&gui, original).unwrap()).unwrap(),
+            None
+        );
+        let other = connection(&gui, "connection:other").unwrap();
+        assert_eq!(
+            read_secret(&gui, &other).unwrap().as_deref(),
+            Some("shared-fixture")
+        );
+        apply_edit(
+            &mut gui,
+            serde_json::from_value(json!({"removeConnectionId":other.id})).unwrap(),
+        )
+        .unwrap();
+        let (_, tools) = crate::runtime_tool_configuration(&gui).unwrap();
+        assert_eq!(tools.values.len(), 1);
+        assert_eq!(
+            tools.values.get(original).map(String::as_str),
+            Some("shared-fixture")
+        );
+    }
+
     #[test]
     fn supported_templates_enable_native_search_without_overwriting_saved_choices() {
         let descriptors = adapter_descriptors();

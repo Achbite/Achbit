@@ -206,7 +206,6 @@ mod tests {
         fs::write(&paths.session_store_path, b"untouched session store").unwrap();
         let old_settings = fs::read(&paths.settings_path).unwrap();
         let old_profiles = fs::read(&paths.llm_profiles_path).unwrap();
-        let old_secrets = fs::read(&paths.llm_secrets_path).unwrap();
         {
             let gui = crate::GuiState::open_at(&root.0).unwrap();
             assert!(gui
@@ -275,7 +274,13 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(fs::read(&paths.llm_secrets_path).unwrap(), old_secrets);
+        assert!(!paths.llm_secrets_path.exists());
+        assert_eq!(
+            crate::credential_vault::read(&paths, "user-key")
+                .unwrap()
+                .as_deref(),
+            Some("fixture-secret")
+        );
         assert_eq!(
             fs::read(&paths.session_store_path).unwrap(),
             b"untouched session store"
