@@ -142,6 +142,7 @@ test('minimal AC is an ordered subset of full ABC from the same prompt producers
     assert.equal((body(map).match(/<tools>/gu) ?? []).length, 1);
     assert.equal((body(map).match(/<docs>/gu) ?? []).length, 1);
     assert.ok(body(map).includes('/actual/product/guides'));
+    assert.match(map.get('instruction:achbit.product-docs'), /external-agent-setup\.md/u);
     assert.doesNotMatch(body(map), /- read:|- fs_read:/u);
   }
   const rich = compose(false, ['achbit.rich-replies']);
@@ -315,6 +316,16 @@ test('product Shell paths require a successful read of the installed operations 
   const input = {runtime,runId:'run:shell',tools:[shell],events:[]};
   const read = (path,extra={}) => ({runId:input.runId,callId:'call:product',type:'tool.completed',payload:{record:{
     toolName:'fs.read',preparedEffect:{origin:'coreBuiltin'},outcome:'completed',input:{path},...extra}}});
+  const reader = {name:'fs.read',origin:'coreBuiltin',availability:'callable'};
+  const [byDefault] = registry.productToolGuidance();
+  const readerInput = {...input,tools:[reader]};
+  assert.match(byDefault(readerInput)[0].text, /\/product\/docs\/external-agent-setup\.md/u);
+  assert.deepEqual(registry.productToolGuidance({productComponents:[]}), []);
+  assert.deepEqual(byDefault({...readerInput,runtime:{...runtime,instructions:productDocumentation(runtime.environment)}}), []);
+  assert.deepEqual(byDefault({...readerInput,tools:[{...reader,origin:'extension'}]}), []);
+  const winRoot = 'C:\\Achbit App\\docs\\product';
+  const windowsReader = byDefault({...readerInput,runtime:{...runtime,environment:{...runtime.environment,os:'windows',productDocsPath:winRoot}}});
+  assert.ok(windowsReader[0].text.includes(JSON.stringify(winRoot + '\\external-agent-setup.md')));
   const guide = '/product/docs/operations.md';
   assert.deepEqual(contribute(input), []);
   for (const event of [read('/fixture/operations.md'),read(guide,{outcome:'failed'}),read(guide,{toolName:'skill.read'}),

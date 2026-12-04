@@ -5,7 +5,7 @@ fn planner(text: &str) -> Store {
     let reg =
         json!({"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true,"model":"first"});
     st.cmd(
-        json!({"action":"registry.save","expectedRevision":1,"entity":reg}),
+        json!({"action":"registry.save","expectedRevision":0,"entity":reg}),
         false,
     )
     .unwrap();

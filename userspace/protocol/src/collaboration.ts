@@ -8,6 +8,10 @@ export interface CollaborationRegistration {
   enabled: boolean;
   executable: string;
   accountHome?: string;
+  /** Host identity of a newly created external registration; absent on legacy entries. */
+  instanceId?: string;
+  pendingRemoval?: boolean;
+  accountProfile?: 'managed' | 'official';
   transport?: 'native-protocol' | 'oneshot-stdio';
   launchMode?: 'managed' | 'manual';
   args?: string[];
@@ -23,6 +27,41 @@ export interface CollaborationRegistration {
     reason?: string;
   };
   revision: number;
+}
+
+export interface RegistrationReference {
+  kind: 'member' | 'team' | 'template' | 'attempt';
+  id: string | null;
+  name: string | null;
+  projectId?: string;
+  projectName?: string;
+  sessionId?: string | null;
+  sessionName?: string | null;
+  templateId?: string;
+  templateName?: string;
+  taskId?: string;
+}
+export type RegistrationRemovalReceipt =
+  | {status: 'ready' | 'blocked'; instanceId: string; references: RegistrationReference[]}
+  | {status: 'removed'; references: []};
+
+export type ExternalAccountAction = 'status' | 'login' | 'cancel' | 'usage' | 'logout';
+export interface ExternalAccountReceipt {
+  registrationId: string;
+  provider: 'codex' | 'dsh';
+  state: 'signedIn' | 'signedOut' | 'pending' | 'cancelled' | 'expired' | 'failed' | 'unknown';
+  accountProfile?: 'official' | 'managed';
+  executionBinding?: 'unavailable';
+  canSignOut?: boolean;
+  account?: { type?: string | null; label?: string | null; plan?: string | null };
+  login?: { attemptId: string; url?: string };
+  usage?: {
+    kind: 'rateLimits' | 'balance';
+    windows?: { label: string; usedPercent: number; windowMinutes?: number | null; resetsAt?: number | null }[];
+    credits?: { label: string; hasCredits: boolean; unlimited: boolean; balance?: string | null }[];
+    balances?: { currency: string; wallet: 'bonus' | 'recharge'; total: string }[];
+  };
+  error?: string;
 }
 
 export interface CollaborationTemplateMember {
@@ -265,7 +304,9 @@ export type CollaborationUserCommand =
   | {action: 'registry.list' | 'template.list'}
   | ({action: 'template.save'} & Save<CollaborationTemplate>)
   | ({action: 'template.apply'; templateId: string; templateRevision: number; requestId: string; managerId?: string} & Project)
+  | {action: `registry.account.${ExternalAccountAction}`; id: string; attemptId?: string; locale?: string; timezoneOffsetSeconds?: number}
   | {action: 'registry.resolve' | 'registry.probe'; id: string}
+  | {action: 'registry.remove.preview' | 'registry.remove'; id: string; expectedRevision: number; instanceId: string}
   | ({action: 'registry.save'} & Save<CollaborationRegistration>)
   | ({action: 'project.snapshot'; afterRevision?: string; waitMs?: number} & Project)
   | ({action: 'team.activate'; scopeSessionId: string} & Project)

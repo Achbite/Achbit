@@ -27,14 +27,14 @@ function useTemplates(active: boolean) {
   return { templates, error, loading, refresh: () => setVersion(v => v + 1) };
 }
 
-export function TemplateLibrary({ language, active, adding, endAdding }: {
-  language: UiLanguage; active: boolean; adding: boolean; endAdding(): void;
+export function TemplateLibrary({ language, active, adding, endAdding, initialSelection = '' }: {
+  language: UiLanguage; active: boolean; adding: boolean; endAdding(): void; initialSelection?: string;
 }) {
   const tr = projectText(language);
   const { templates, error, loading, refresh } = useTemplates(active);
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(initialSelection);
   const [editing, setEditing] = useState<CollaborationTemplate | null>(null);
-  const current = templates.find(t => t.id === selected) ?? templates[0];
+  const current = selected ? templates.find(t => t.id === selected) : templates[0];
   useEffect(() => {
     if (adding) setEditing({ id: crypto.randomUUID(), name: '', members: [blankRole()], revision: 0 });
   }, [adding]);
@@ -43,15 +43,15 @@ export function TemplateLibrary({ language, active, adding, endAdding }: {
     {error && <p role="alert">{error}<Button onClick={refresh}>{tr('retry')}</Button></p>}
     <div className="project-registry-layout">
       <div className="project-list">{templates.map(t => <Button key={t.id} className="project-member-choice" aria-pressed={t.id === current?.id} onClick={() => setSelected(t.id)}>
-        <strong>{t.name}</strong><small>{tr('memberCount', { n: t.members.length })} · {tr('revision', { n: t.revision })}</small>
+        <strong>{t.name}</strong><small>{tr('memberCount', { n: t.members.length })}</small>
       </Button>)}</div>
-      {current ? <section className="project-panel"><PanelHeader><h3>{current.name}</h3><small>{tr('revision', { n: current.revision })}</small></PanelHeader>
+      {current ? <section className="project-panel"><PanelHeader><h3>{current.name}</h3></PanelHeader>
         <p className="project-hint">{tr('templateScope')}</p>
         {current.members.map(m => <div key={m.id} className="project-item"><strong>{m.name}</strong>
           {m.roleDescription && <small>{m.roleDescription}</small>}<small>{m.registrationId} · {m.model || tr('runtimeDefault')} · {m.effort || tr('runtimeDefault')}</small></div>)}
         <div className="project-actions"><Button size="compact" onClick={() => setEditing(current)}>{tr('edit')}</Button>
           <Button size="compact" onClick={() => setEditing({ ...current, id: crypto.randomUUID(), name: tr('copyName',{ name: current.name }), revision: 0 })}>{tr('duplicate')}</Button></div>
-      </section> : !error && <p role="status">{tr(loading ? 'loading' : 'empty')}</p>}
+      </section> : !error && <p role="status">{tr(loading ? 'loading' : selected ? 'removal.templateMissing' : 'empty')}</p>}
     </div>
     {editing && <TemplateEditor language={language} initial={editing} onClose={close} onSave={() => { close(); setSelected(editing.id); refresh(); }} />}
   </>;
@@ -127,7 +127,7 @@ export function ApplyTemplate({ language, snapshot, onClose, onSave }: { languag
     return collaboration.applyTemplate(snapshot.projectId, template.id, template.revision, id, managerId || undefined, snapshot.scopeSessionId);
   }}>
     <label>{tr('template')}<NativeSelect data-editor-focus value={templateId} required onChange={e => setTemplateId(e.target.value)}>
-      <option value="">{tr('choose')}</option>{library.templates.map(t => <option key={t.id} value={t.id}>{t.name} · {tr('revision', { n: t.revision })}</option>)}</NativeSelect></label>
+      <option value="">{tr('choose')}</option>{library.templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</NativeSelect></label>
     {library.error && <p role="alert">{library.error} <Button onClick={library.refresh}>{tr('retry')}</Button></p>}
     {template && <p>{template.members.map(m => m.name).join(', ')}</p>}
     <label>{tr('manager')}<NativeSelect value={managerId} onChange={e => setManagerId(e.target.value)}><option value="">{tr('lead')}</option>

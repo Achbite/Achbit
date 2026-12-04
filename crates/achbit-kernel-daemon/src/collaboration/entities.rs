@@ -1,19 +1,52 @@
 use super::*;
 
 pub(super) fn seed(db: &Connection) -> R<()> {
-    for (kind, name, executable) in [
-        ("native", "Achbit", ""),
-        ("pi", "Pi CLI", "pi"),
-        ("dsh", "DeepSeek Harness", "dsh"),
-        ("codex", "Codex CLI", "codex"),
+    let native = json!({"id":"native","name":"Achbit","kind":"native","enabled":true,"executable":"",
+        "model":"","effort":"","networkAccess":false,"revision":1});
+    db.execute(
+        "INSERT OR IGNORE INTO collab_registry VALUES('native',?)",
+        [native.to_string()],
+    )?;
+    super::templates::seed(db)
+}
+
+/// Run inside the management request's transaction. Decisions to retain entries
+/// are final even if the original project or account directory is removed later.
+pub(super) fn retire_external_seeds(db: &Transaction<'_>, data_dir: &FsPath) -> R<()> {
+    if db.execute(
+        "INSERT OR IGNORE INTO collab_migrations(id) VALUES ('retire_external_seeds_v1')",
+        [],
+    )? == 0
+    {
+        return Ok(());
+    }
+    for (kind, name) in [
+        ("pi", "Pi CLI"),
+        ("dsh", "DeepSeek Harness"),
+        ("codex", "Codex CLI"),
     ] {
-        let data = json!({"id":kind,"name":name,"kind":kind,"enabled":kind=="native","executable":executable,"model":"","effort":"","networkAccess":false,"revision":1});
+        let original = json!({"id":kind,"name":name,"kind":kind,"enabled":false,"executable":kind,
+            "model":"","effort":"","networkAccess":false,"revision":1});
+        let row = read_json(db, "SELECT data FROM collab_registry WHERE id=?", [kind])?;
+        if row.as_ref() != Some(&original) {
+            continue;
+        }
+        let account = crate::external_agent::account_home_path(data_dir, kind);
+        // A missing directory is the only filesystem result that proves it is unused.
+        if !matches!(std::fs::symlink_metadata(account), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         db.execute(
-            "INSERT OR IGNORE INTO collab_registry VALUES(?,?)",
-            params![kind, data.to_string()],
+            "DELETE FROM collab_registry WHERE id=?1
+             AND NOT EXISTS (SELECT 1 FROM collab_members WHERE json_extract(data,'$.registrationId')=?1)
+             AND NOT EXISTS (SELECT 1 FROM collab_templates t, json_each(t.data,'$.members') m WHERE json_extract(m.value,'$.registrationId')=?1)
+             AND NOT EXISTS (SELECT 1 FROM collab_team_defaults t, json_each(t.data,'$.members') m WHERE json_extract(m.value,'$.registrationId')=?1)
+             AND NOT EXISTS (SELECT 1 FROM collab_attempts WHERE json_extract(data,'$.registration.id')=?1)",
+            [kind],
         )?;
     }
-    super::templates::seed(db)
+    Ok(())
 }
 pub(super) fn revision(v: &Value, old: Option<&Value>) -> R<i64> {
     let current = old.and_then(|x| x["revision"].as_i64()).unwrap_or(0);
@@ -27,7 +60,15 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
         "registry.list" => Ok(
             json!({"registrations":json_rows(db,"SELECT data FROM collab_registry ORDER BY id",[])?, "templates":super::templates::list(db)?}),
         ),
-        "registry.resolve" | "registry.probe" => registration(db, id(v, "id")?),
+        "registry.resolve"
+        | "registry.probe"
+        | "registry.account.status"
+        | "registry.account.login"
+        | "registry.account.cancel"
+        | "registry.account.usage"
+        | "registry.account.logout" => registration(db, id(v, "id")?),
+        "registry.remove.preview" => super::registry_removal::prepare(db, v, false),
+        "registry.remove" => super::registry_removal::prepare(db, v, true),
         "registry.save" => {
             let e = &v["entity"];
             let key = id(e, "id")?;
@@ -36,6 +77,12 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                 return fail("Unsupported Agent driver");
             }
             let old = read_json(db, "SELECT data FROM collab_registry WHERE id=?", [key])?;
+            if old
+                .as_ref()
+                .is_some_and(|entry| entry["pendingRemoval"] == true)
+            {
+                return fail("Registration cleanup is pending");
+            }
             if old.as_ref().is_some_and(|x| x["kind"] != kind) {
                 return fail("Existing registration has a different driver");
             }
@@ -56,6 +103,28 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                 return fail("Unsupported driver transport");
             }
             let mut data = json!({"launchMode":launch,"transport":transport,"id":key,"name":req(e,"name")?,"kind":kind,"executable":exe,"model":e["model"].as_str().unwrap_or(""),"effort":e["effort"].as_str().unwrap_or(""),"networkAccess":bool_field(e,"networkAccess",false)?,"enabled":bool_field(e,"enabled",true)?,"revision":revision(v,old.as_ref())?});
+            if kind != "native" {
+                if let Some(instance) = old.as_ref().and_then(|entry| opt(entry, "instanceId")) {
+                    data["instanceId"] = json!(instance);
+                } else if old.is_none() {
+                    data["instanceId"] = json!(random_id(db)?);
+                }
+            }
+            if kind == "codex" {
+                let profile = match e.get("accountProfile") {
+                    Some(v) => v
+                        .as_str()
+                        .ok_or_else(|| Failure("Invalid Codex account profile".into()))?,
+                    None => old
+                        .as_ref()
+                        .and_then(|x| x["accountProfile"].as_str())
+                        .unwrap_or("managed"),
+                };
+                if !matches!(profile, "managed" | "official") {
+                    return fail("Invalid Codex account profile");
+                }
+                data["accountProfile"] = json!(profile);
+            }
             if kind == "custom" {
                 if !FsPath::new(exe).is_absolute() {
                     return fail("A one-shot executable must be an absolute path");

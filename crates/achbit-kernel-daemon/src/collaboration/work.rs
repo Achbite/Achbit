@@ -704,6 +704,7 @@ pub(crate) struct ExternalJob {
     pub(crate) task_id: String,
     pub(crate) attempt_id: String,
     pub(crate) registration_id: String,
+    pub(crate) storage_key: String,
     pub(crate) kind: String,
     pub(crate) transport: String,
     pub(crate) args: Vec<String>,
@@ -834,6 +835,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             task_id: tid,
             attempt_id: id(&a, "id")?.into(),
             registration_id: base.into(),
+            storage_key: crate::external_agent::registration_storage_key(reg).map_err(Failure)?,
             kind: req(reg, "kind")?.into(),
             transport: opt(reg, "transport").unwrap_or("native-protocol").into(),
             args: reg["args"]

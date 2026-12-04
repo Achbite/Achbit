@@ -5,7 +5,7 @@ use crate::collaboration::activity::{read, record_external, record_frame};
 fn legacy_activity_and_new_execution_history_replay_together_without_migration() {
     let st = Store::new();
     st.run_command(
-        json!({"action":"registry.save","expectedRevision":1,
+        json!({"action":"registry.save","expectedRevision":0,
         "entity":{"id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi"}}),
         false,
     );
@@ -346,7 +346,7 @@ fn tool_parts_page_unicode_only_for_the_owning_member_call_and_cascade_with_atte
         json!({"action":"coordinator.bind","projectId":"p","sessionId":"a","runId":"main"}),
         true,
     );
-    st.run_command(json!({"action":"registry.save","expectedRevision":1,"entity":{"id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi"}}),false);
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi"}}),false);
     st.save("worker", "pi", Some("coordinator-a"), None);
     let t=st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","requestId":"body","memberId":"worker","title":"fixture"}),false);
     let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
@@ -487,9 +487,9 @@ fn native_tool_detail_respects_session_run_call_and_conversation_revisions() {
         1,
         "tool.requested",
         "member-run",
-        json!({"input":{"path":"public.txt","authorization":"hidden-key"}}),
+        json!({"toolName":"bash","input":{"command":"echo public.txt Authorization=hidden-key\necho private-second-line","authorization":"hidden-key"}}),
     );
-    st.fact("b",2,"tool.completed","member-run",json!({"record":{"output":{"stdout":"native public output","reasoningContent":"hidden-thought"}}}));
+    st.fact("b",2,"tool.completed","member-run",json!({"record":{"outcome":"completed","toolName":"bash","output":{"stdout":"native public output","reasoningContent":"hidden-thought"}}}));
     st.fact(
         "b",
         3,
@@ -507,6 +507,16 @@ fn native_tool_detail_respects_session_run_call_and_conversation_revisions() {
     let read = |part| {
         st.cmd(json!({"action":"attempt.tool.read","projectId":"p","scopeSessionId":"a","memberId":"worker","taskId":t["id"],"attemptId":aid,"itemId":"call","part":part}),false)
     };
+    let history = || {
+        st.run_command(json!({"action":"attempt.read","projectId":"p","scopeSessionId":"a","memberId":"worker","taskId":t["id"],"attemptId":aid}),false)
+    };
+    let detail = history();
+    assert_eq!(
+        detail["activity"][0]["commandPreview"],
+        "echo public.txt Authorization=[redacted]…"
+    );
+    assert!(!detail.to_string().contains("private-second-line"));
+    assert!(!detail.to_string().contains("hidden-"));
     let input = read("input").unwrap();
     assert!(input["text"].as_str().unwrap().contains("public.txt"));
     assert!(!input.to_string().contains("hidden-"));
@@ -524,4 +534,5 @@ fn native_tool_detail_respects_session_run_call_and_conversation_revisions() {
         json!({"fromSequence":1,"throughSequence":2}),
     );
     assert!(read("output").is_err());
+    assert!(history()["activity"][0].get("commandPreview").is_none());
 }

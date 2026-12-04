@@ -454,3 +454,106 @@ test('member Shell history retains its command through settlement and opens scop
   assert.doesNotMatch(view('failed'), /Recorded tool details|data-tool-part|data-status="failed"/);
   assert.doesNotMatch(view('completed'), /Unfinished|data-shell-status|data-tool-part/);
 });
+
+test('registering starts with six local setup choices and never saves by selecting a preset', async t => {
+  const [{ RegistrationPicker }, { Button }] = await loadGuiModules(t, [
+    '/src/components/collaboration/RegistrationPicker.tsx', '/src/ui-components/index.ts',
+  ]);
+  const drafts = [];
+  let cancelled = false;
+  const writes = [];
+  installGuiFetch(t, (url, options) => { writes.push([url.pathname, options.method]); return ok({}); });
+  const picker = RegistrationPicker({ language: 'zh-CN', onChoose: value => drafts.push(value), onCancel() { cancelled = true; } });
+  const html = renderToStaticMarkup(picker);
+  const resting = html.replace(/<span[^>]*role="tooltip"[^>]*>[\s\S]*?<\/span>/g, '');
+  assert.doesNotMatch(resting, /<h3|Codex app-server|Pi RPC|ACP|单次文本|帮我配置/);
+  assert.match(resting, /aria-label="配置帮助"/);
+  assert.match(html, /帮我配置 Codex CLI/);
+  const cases = [['Codex CLI', 'codex'], ['DeepSeek Harness', 'dsh'], ['Pi CLI', 'pi'],
+    ['Claude Code', 'custom'], ['Antigravity', 'custom'], ['Hermes', 'custom'], ['自定义执行器', 'custom']];
+  for (const [name, kind] of cases) {
+    const row = findReactElement(picker, node => node.props.name === name && typeof node.props.onChoose === 'function');
+    let tree;
+    function RowProbe() { tree = row.type(row.props); return tree; }
+    renderToStaticMarkup(createElement(RowProbe));
+    const button = findReactElement(tree, node => node.type === Button && node.props['aria-label'] === name);
+    const tooltip = findReactElement(tree, node => node.props.role === 'tooltip');
+    assert.equal(button.props['aria-describedby'], tooltip.props.id);
+    assert.equal(tooltip.props.popover, 'manual');
+    assert.equal(typeof button.props.onFocus, 'function');
+    assert.equal(typeof button.props.onMouseEnter, 'function');
+    if (name !== '自定义执行器') assert.match(tooltip.props.children, kind === 'custom' ? /单次文本/ : /Codex app-server|ACP|Pi RPC/);
+    button.props.onClick();
+    const draft = drafts.at(-1);
+    assert.equal(draft.kind, kind);
+    assert.equal(draft.name, name === '自定义执行器' ? '' : name);
+    assert.equal(draft.accountProfile, kind === 'codex' ? 'official' : undefined);
+    assert.equal(draft.revision, 0);
+    assert.equal(draft.enabled, false);
+    assert.equal(draft.networkAccess, false);
+    assert.equal(draft.executable, '');
+  }
+  assert.equal(new Set(drafts.map(row => row.id)).size, cases.length);
+  findReactElement(picker, node => node.type === Button && node.props.children === '取消').props.onClick();
+  assert.equal(cancelled, true);
+  assert.deepEqual(writes, []);
+});
+
+// TCR: external-agent-setup-20261204/Registration-GUI-TCR.md.
+test('setup messages distinguish a supplied destination from an invitation to choose one on the target Host', async t => {
+  const [{ registrationMessage, absoluteHostPath }] = await loadGuiModules(t, ['/src/components/collaboration/RegistrationSetup.tsx']);
+  for (const path of ['/opt/my agent', 'C:\\Agents\\helper.exe', 'C:/工具', '\\\\server\\share\\tool'])
+    assert.equal(absoluteHostPath(path), true, path);
+  for (const path of ['', ' ', '~/.local/bin', 'dsh', 'C:tool.exe', '\\relative-to-drive'])
+    assert.equal(absoluteHostPath(path), false, path);
+  const source = registrationMessage('zh-CN', 'DeepSeek Harness', 'source', '/work/src/dsh', '');
+  assert.match(source, /DeepSeek Harness/);
+  assert.match(source, /本地源码仓库「\/work\/src\/dsh」/);
+  assert.match(source, /建议一个安装目录，并在写入前向我确认/);
+  const official = registrationMessage('en-US', 'Custom runner', 'official', '/not-selected', 'D:\\My Tools');
+  assert.match(official, /Custom runner/);
+  assert.match(official, /official source/);
+  assert.ok(official.includes('D:\\My Tools'));
+  assert.doesNotMatch(official, /not-selected|ask me to confirm/);
+});
+
+test('an edited setup request and its retry target one independent catalog conversation', async t => {
+  const [{ agentSetupConversations }] = await loadGuiModules(t, ['/src/components/collaboration/agentSetupConversation.ts']);
+  const service = new SessionService(new InMemoryCommandJournal(), { async create() {
+    return { composition: { kernel: emptyKernel(), runPreparation: fakeRunPreparation().port,
+      provider: { async *stream() { assert.fail('the HTTP retry fixture does not run a provider'); } }, async dispose() {} } };
+  } });
+  t.after(() => service.dispose(true));
+  const id = 'session:agent-setup:test-draft';
+  const projection = await service.createSession({ sessionId: id, displayTitle: 'New', workspaceBindings: [] });
+  const requests = [];
+  const opened = [];
+  let attempts = 0;
+  installGuiFetch(t, async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.pathname.endsWith('/sessions')) {
+      assert.deepEqual(body, { sessionId: id });
+      if (attempts++) return Response.json({ ok: false, error: 'conversation_session_exists' });
+      return ok(projection);
+    }
+    if (init.method === 'PATCH') {
+      assert.deepEqual(body, { title: '配置 Codex CLI' });
+      assert.equal(decodeURIComponent(url.pathname), '/api/conversation/sessions/' + id);
+      return ok({ projects: [], sessions: [] });
+    }
+    assert.equal(decodeURIComponent(url.pathname), '/api/conversation/sessions/' + id + '/commands');
+    requests.push(body);
+    if (requests.length === 1) throw new Error('lost acknowledgement');
+    return ok({ schemaVersion: 'achbit.command-reply.v3', commandId: body.commandId, sessionId: id, status: 'replayed', revision: 3 });
+  });
+  const catalog = [{ id, title: 'My renamed setup chat' }, { id: 'session:ordinary', title: '配置 Codex CLI' }];
+  const actions = agentSetupConversations(catalog, 'zh-CN', async id => { opened.push(id); return true; });
+  const draft = { requestId: 'test-draft', agentName: 'Codex CLI', message: '我的编辑\n保留这一行  ' };
+  assert.deepEqual(actions.recent, [{ sessionId: id, title: 'My renamed setup chat' }]);
+  await assert.rejects(actions.start(draft), /lost acknowledgement/);
+  assert.deepEqual(opened, []);
+  await actions.start(draft);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[1].text, draft.message);
+  assert.deepEqual(opened, [id]);
+});

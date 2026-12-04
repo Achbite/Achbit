@@ -1,3 +1,7 @@
+mod account;
+mod account_cleanup;
+mod account_codex;
+mod account_dsh;
 mod activity;
 #[cfg(target_os = "macos")]
 pub(crate) mod guardian;
@@ -11,7 +15,11 @@ mod protocol;
 mod protocol_inbox_tests;
 mod session_home;
 mod tool_content;
+#[cfg(any(windows, test))]
+mod windows_cli;
 mod worker;
+pub(crate) use account::{command as account_command, release_registration_account};
+pub(crate) use account_cleanup::clear_registration_credentials;
 pub(crate) use session_home::session_home_path;
 
 use crate::collaboration::ExternalJob;
@@ -33,6 +41,23 @@ use tokio::sync::watch;
 pub(crate) use worker::{account_home_path, start_workers};
 
 const MAX_LINE: usize = 1_048_576;
+
+/// Preserve the original account directory of an existing installation. A new
+/// registration gets its own CLI profile even if its user-facing ID is reused.
+pub(crate) fn registration_storage_key(registration: &Value) -> Result<String, String> {
+    let id = registration["id"]
+        .as_str()
+        .ok_or("external_agent_registration_invalid")?;
+    match registration.get("instanceId") {
+        None => Ok(id.to_owned()),
+        Some(instance) => {
+            let instance = instance
+                .as_str()
+                .ok_or("external_agent_registration_invalid")?;
+            Ok(format!("{id}\0{instance}"))
+        }
+    }
+}
 
 pub(crate) fn member_entry() -> Result<(), String> {
     member::entry()
@@ -608,6 +633,7 @@ read -r more
             task_id: "t".into(),
             attempt_id: "a".into(),
             registration_id: "r".into(),
+            storage_key: "r".into(),
             revision: 1,
             model: String::new(),
             effort: String::new(),

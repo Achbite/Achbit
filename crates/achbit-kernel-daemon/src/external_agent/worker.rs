@@ -107,7 +107,7 @@ pub(crate) fn account_home_path(user_data_dir: &Path, registration_id: &str) -> 
         .join("external-agents")
         .join(format!("{:x}", Sha256::digest(registration_id.as_bytes())))
 }
-fn registration_home(data_root: &Path, id: &str) -> Result<PathBuf, String> {
+pub(super) fn registration_home(data_root: &Path, id: &str) -> Result<PathBuf, String> {
     let path = account_home_path(data_root, id);
     let root = path.parent().ok_or("external_agent_account_home_invalid")?;
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
@@ -144,7 +144,7 @@ async fn run_job(
             return Err("external_agent_transport_invalid".into());
         }
         let program = executable(kind, &job.executable)?;
-        let account = registration_home(&data, &job.registration_id)?;
+        let account = registration_home(&data, &job.storage_key)?;
         // Standalone legacy members have no owner Session. Their vendor state
         // is attempt-local and disappears when the process is reaped.
         let ephemeral;
@@ -152,7 +152,7 @@ async fn run_job(
             let runtime = catalog
                 .parent()
                 .ok_or("external_agent_runtime_directory_invalid")?;
-            super::session_home::private_home(runtime, owner, &job.member_id, &job.registration_id)
+            super::session_home::private_home(runtime, owner, &job.member_id, &job.storage_key)
                 .map_err(|e| e.to_string())?
         } else {
             ephemeral = tempfile::Builder::new()

@@ -6,7 +6,7 @@ use tokio::io::{duplex, split, AsyncRead, AsyncWrite};
 fn setup(kind: &str) -> Store {
     let st = Store::new();
     st.run_command(
-        json!({"action":"registry.save","expectedRevision":1,"entity":{
+        json!({"action":"registry.save","expectedRevision":0,"entity":{
         "id":kind,"kind":kind,"name":kind,"enabled":true,"executable":kind}}),
         false,
     );

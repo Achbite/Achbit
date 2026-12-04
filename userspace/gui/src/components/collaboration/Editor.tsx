@@ -5,8 +5,8 @@ import WindowControls from '../window-controls/WindowControls';
 import { projectText } from './projectView';
 import './projectEditor.css';
 
-export function Editor({ title, children, language, submit, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
-  title: string; children: ReactNode; submit(): Promise<unknown>;
+export function Editor({ title, titleHelp, children, language, submit, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
+  title: string; titleHelp?: ReactNode; children: ReactNode; submit(): Promise<unknown>;
 }) {
   const tr = projectText(language);
   const titleId = useId();
@@ -24,7 +24,7 @@ export function Editor({ title, children, language, submit, onClose, onSave }: {
   }
   return <ModalDialog className="project-editor-layer" aria-labelledby={titleId} busy={busy} onClose={onClose}>
     <form ref={form} className="project-dialog project-form project-editor-panel" onSubmit={handleSubmit} aria-busy={busy}>
-      <PanelHeader><h2 id={titleId}>{title}</h2>
+      <PanelHeader>{titleHelp ? <div className="project-registration-heading"><h2 id={titleId}>{title}</h2>{titleHelp}</div> : <h2 id={titleId}>{title}</h2>}
         <CloseButton aria-label={tr('close')} disabled={busy} onClick={onClose} />
       </PanelHeader>
       <div className="project-editor-scroll">

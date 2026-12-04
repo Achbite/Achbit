@@ -17,7 +17,7 @@ pub(crate) fn session_home_path(runtime_dir: &Path, session_id: &str) -> PathBuf
         .join(digest(session_id))
 }
 
-fn directory(parent: &Path, name: &std::ffi::OsStr) -> io::Result<PathBuf> {
+pub(super) fn directory(parent: &Path, name: &std::ffi::OsStr) -> io::Result<PathBuf> {
     let path = parent.join(name);
     match fs::create_dir(&path) {
         Ok(()) => {}
@@ -60,7 +60,7 @@ pub(super) fn provision(kind: Kind, account: &Path, home: &Path) -> io::Result<(
             &["models.json", "auth.json", "settings.json"],
         ),
         Kind::Dsh => (&[".dsh"], &[".env", "settings.json", "config.json"]),
-        Kind::Codex => (&[".codex"], &["auth.json", "config.toml"]),
+        Kind::Codex => (&[".codex"], &["config.toml"]),
         Kind::Custom => return Ok(()),
     };
     let mut src = account.to_owned();
@@ -76,6 +76,15 @@ pub(super) fn provision(kind: Kind, account: &Path, home: &Path) -> io::Result<(
                 Err(e) if e.kind() == io::ErrorKind::NotFound => present = false,
                 Err(e) => return Err(e),
             }
+        }
+    }
+    if kind == Kind::Codex {
+        // Earlier releases staged a registered auth.json here. Remove only this
+        // member-owned directory entry, including a stale symlink without following it.
+        match fs::remove_file(dest.join("auth.json")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     for name in files {
@@ -140,9 +149,17 @@ mod tests {
             "old registration run",
         )
         .unwrap();
+        fs::write(
+            account.join(".codex/auth.json"),
+            "registered credential fixture",
+        )
+        .unwrap();
         for s in ["chat-a", "chat-b"] {
             let home = private_home(tmp.path(), s, "worker", "codex").unwrap();
+            fs::create_dir(home.join(".codex")).unwrap();
+            fs::write(home.join(".codex/auth.json"), "legacy scoped fixture").unwrap();
             provision(Kind::Codex, &account, &home).unwrap();
+            assert!(!home.join(".codex/auth.json").exists());
             assert!(home.starts_with(session_home_path(tmp.path(), s)));
             assert_eq!(
                 fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
@@ -169,7 +186,7 @@ mod tests {
             assert!(provision(Kind::Pi, &account, &a).is_err());
             symlink(
                 account.join(".codex/sessions/unrelated"),
-                account.join(".codex/auth.json"),
+                account.join(".codex/config.toml"),
             )
             .unwrap();
             assert!(provision(Kind::Codex, &account, &a).is_err());

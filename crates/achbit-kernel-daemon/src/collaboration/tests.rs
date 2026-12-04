@@ -53,6 +53,9 @@ impl Store {
             .unwrap();
     }
 }
+mod registry;
+mod registry_removal_tests;
+
 #[test]
 fn mail_receipt_survives_reopen_without_polling_and_revocation_rechecks_visibility() {
     let st = Store::new();
@@ -98,7 +101,7 @@ fn external_claim_is_single_and_retry_pins_a_new_configuration_and_rejects_late_
     let mut reg =
         json!({"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true,"model":"first"});
     st.cmd(
-        json!({"action":"registry.save","expectedRevision":1,"entity":reg}),
+        json!({"action":"registry.save","expectedRevision":0,"entity":reg}),
         false,
     )
     .unwrap();
@@ -107,7 +110,7 @@ fn external_claim_is_single_and_retry_pins_a_new_configuration_and_rejects_late_
     let t=st.cmd(json!({"action":"task.create","projectId":"p","requestId":"q1","memberId":"pi","sessionId":"a","title":"review"}),true).unwrap();
     reg["model"] = json!("next");
     st.cmd(
-        json!({"action":"registry.save","expectedRevision":2,"entity":reg}),
+        json!({"action":"registry.save","expectedRevision":1,"entity":reg}),
         false,
     )
     .unwrap();
@@ -297,7 +300,7 @@ fn planner_role_is_frozen_per_active_run_and_event_rule_fires_once() {
 #[test]
 fn external_wait_releases_slot_and_only_matching_mail_resumes_with_frozen_checkpoint() {
     let st = Store::new();
-    st.cmd(json!({"action":"registry.save","expectedRevision":1,"entity":{"id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi","model":"pinned"}}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi","model":"pinned"}}),false).unwrap();
     st.save("bob", "native", None, Some("b"));
     st.save("pi", "pi", Some("bob"), None);
     st.cmd(json!({"action":"task.create","projectId":"p","requestId":"create","memberId":"pi","title":"get the report"}),false).unwrap();
@@ -597,7 +600,7 @@ fn scripted_source_rescans_and_missed_schedules_have_durable_occurrence_receipts
 #[test]
 fn concurrent_claims_serialize_while_a_wal_session_writer_is_active() {
     let st = Store::new();
-    st.cmd(json!({"action":"registry.save","entity":{"id":"pi","name":"Pi","kind":"pi","executable":"pi","enabled":true},"expectedRevision":1}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","entity":{"id":"pi","name":"Pi","kind":"pi","executable":"pi","enabled":true},"expectedRevision":0}),false).unwrap();
     st.save("pi", "pi", None, None);
     st.cmd(json!({"action":"task.create","projectId":"p","memberId":"pi","requestId":"claim","title":"review"}),false).unwrap();
     let active = Connection::open(&st.s).unwrap();
@@ -624,7 +627,7 @@ fn concurrent_claims_serialize_while_a_wal_session_writer_is_active() {
 #[test]
 fn manual_pairing_is_local_one_use_scoped_and_revocable() {
     let st = Store::new();
-    st.cmd(json!({"action":"registry.save","entity":{"id":"pi","name":"Pi","kind":"pi","executable":"pi","launchMode":"manual","enabled":true},"expectedRevision":1}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","entity":{"id":"pi","name":"Pi","kind":"pi","executable":"pi","launchMode":"manual","enabled":true},"expectedRevision":0}),false).unwrap();
     st.save("pi", "pi", None, None);
     let task=st.cmd(json!({"action":"task.create","projectId":"p","memberId":"pi","title":"Review","requestId":"first"}),false).unwrap();
     assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
@@ -1092,7 +1095,7 @@ mod inbox_wake_tests;
 #[test]
 fn session_delete_checks_running_drivers_and_fences_new_dispatch_without_cancelling() {
     let st = Store::new();
-    st.cmd(json!({"action":"registry.save","expectedRevision":1,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true}}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true}}),false).unwrap();
     st.save("lead", "native", None, Some("a"));
     st.save("worker", "pi", Some("lead"), None);
     let db = Connection::open(&st.c).unwrap();
@@ -1199,3 +1202,32 @@ fn session_delete_releases_waits_and_cursors_but_preserves_project_receipts_and_
 mod activity;
 
 mod team;
+
+#[test]
+fn codex_account_source_is_explicit_and_only_available_to_user_management() {
+    let st = Store::new();
+    let mut entry = json!({"id":"codex-test","kind":"codex","name":"Codex","executable":"codex"});
+    let save = |entry: &Value, revision: u64| {
+        st.cmd(
+            json!({
+                "action":"registry.save","entity":entry,"expectedRevision":revision
+            }),
+            false,
+        )
+    };
+    assert_eq!(save(&entry, 0).unwrap()["accountProfile"], "managed");
+    entry["accountProfile"] = json!("official");
+    assert_eq!(save(&entry, 1).unwrap()["accountProfile"], "official");
+    entry.as_object_mut().unwrap().remove("accountProfile");
+    assert_eq!(save(&entry, 2).unwrap()["accountProfile"], "official");
+    entry["accountProfile"] = json!("/untrusted/location");
+    assert!(save(&entry, 3).is_err());
+    for action in ["status", "login", "cancel", "usage", "logout"] {
+        let request = json!({"action": format!("registry.account.{action}"),"id":"codex-test"});
+        assert!(st.cmd(request.clone(), true).is_err());
+        assert_eq!(
+            st.cmd(request, false).unwrap()["accountProfile"],
+            "official"
+        );
+    }
+}

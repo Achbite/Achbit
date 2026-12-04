@@ -5,7 +5,7 @@ const URL: &str = "https://www.rfc-editor.org/rfc/rfc2606.txt";
 
 fn setup(mode: &str) -> (Store, ExternalJob, EvidenceStore) {
     let st = Store::new();
-    st.cmd(json!({"action":"registry.save","expectedRevision":1,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true}}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true}}),false).unwrap();
     st.save("alice", "native", None, Some("a"));
     st.save("pi", "pi", Some("alice"), None);
     st.fact(

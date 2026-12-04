@@ -76,6 +76,7 @@ export interface ConversationResourceReadResult {
 
 export async function createLocalAgentSession(
   input: {
+    sessionId?: string;
     workspacePaths?: string[];
     projectId?: string;
     profileId?: string;
@@ -92,7 +93,7 @@ export async function createLocalAgentSession(
       signal,
     },
   );
-  return decodeProjection(projection);
+  return decodeProjection(projection, input.sessionId);
 }
 
 export async function getConversationCatalog(

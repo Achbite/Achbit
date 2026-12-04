@@ -25,6 +25,7 @@ import { conversationOpening, useLocalAgentStore } from '../../state/localAgentS
 import { useSessionStatuses } from '../../state/useSessionStatuses';
 import { useShallow } from 'zustand/react/shallow';
 import AchbitSidebar from './AchbitSidebar';
+import { AgentSetupConversationContext, agentSetupConversations } from '../../components/collaboration/agentSetupConversation';
 import { RegistryNavigation } from '../../components/collaboration/registryNavigation';
 import { ModelSettingsNavigation, type ModelSettingsTarget } from '../../components/settings-center/modelSettingsNavigation';
 import { useSettingsEscape } from '../../components/settings-center/useSettingsEscape';
@@ -783,6 +784,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         <section ref={settingsPanel} tabIndex={-1} className="achbit-gui-settings-panel" data-native-overlay aria-label={t(language, 'settings.title')}>
           <div className="achbit-local-agent-settings" onMouseDown={(event) => event.stopPropagation()}>
             <InterfaceLoadBoundary><Suspense fallback={null}>
+              <AgentSetupConversationContext.Provider value={agentSetupConversations(catalog.sessions, language, selectSession)}>
               <SettingsCenter
                 apiStatus={apiStatus}
                 serverVersion={serverVersion}
@@ -790,6 +792,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
                 initialModelTarget={modelSettingsTarget}
                 initialRegistry={openRegistry}
               />
+              </AgentSetupConversationContext.Provider>
             </Suspense></InterfaceLoadBoundary>
           </div>
         </section>

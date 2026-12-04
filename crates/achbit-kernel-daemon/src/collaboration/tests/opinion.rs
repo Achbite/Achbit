@@ -211,6 +211,7 @@ fn pending_review_cannot_cross_recipient_reappointment() {
     let job = isolated(&st);
     let members = snapshot(&st)["members"].as_array().unwrap().clone();
     let mut worker = members.into_iter().find(|m| m["id"] == "worker").unwrap();
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":false}}), false);
     worker["registrationId"] = json!("pi");
     st.cmd(
         json!({"action":"member.save","projectId":"p","entity":worker,"expectedRevision":1}),

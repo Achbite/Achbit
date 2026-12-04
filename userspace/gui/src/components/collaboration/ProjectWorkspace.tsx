@@ -184,12 +184,11 @@ function AttemptControls({projectId, language, task, attempt:a, snapshot, active
         </details> : a.review.note && <p>{a.review.note}</p>}
       </section>}
       <details><DisclosureSummary>{tr('binding')}</DisclosureSummary><dl className="project-fields">
-        <dt>{tr('binding')}</dt><dd>{a.registration.name} · {tr('revision', { n: a.registrationRevision })}</dd>
+        <dt>{tr('binding')}</dt><dd>{a.registration.name}</dd>
         <dt>{tr('runner')}</dt><dd>{runnerNames[a.registration.kind]}</dd>
         <dt>{tr('model')}</dt><dd>{a.registration.model || tr('runtimeDefault')}{a.sources && ' · ' + tr('from.' + a.sources.model)}</dd>
         <dt>{tr('effort')}</dt><dd>{a.registration.effort || tr('runtimeDefault')}{a.sources && ' · ' + tr('from.' + a.sources.effort)}</dd>
-        {a.sources?.templateId && <><dt>{tr('template')}</dt><dd>{a.sources.templateId} · {tr('revision', { n: a.sources.templateRevision ?? 0 })}</dd></>}
-        {a.sources && <><dt>{tr('memberConfig')}</dt><dd>{tr('revision', { n: a.sources.memberRevision })}</dd></>}
+        {a.sources?.templateId && <><dt>{tr('template')}</dt><dd>{a.sources.templateId}</dd></>}
       </dl></details>
       <details><DisclosureSummary>{tr('references')}</DisclosureSummary><dl className="project-fields">
         <dt>{tr('task')}</dt><dd>{target.taskId}</dd>

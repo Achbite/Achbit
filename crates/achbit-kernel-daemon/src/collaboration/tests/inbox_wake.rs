@@ -228,7 +228,7 @@ fn manual_and_one_shot_do_not_activate_and_uncertain_input_remains_reconcilable(
     assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
     let reg = json!({"id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi"});
     st.cmd(
-        json!({"action":"registry.save","expectedRevision":1,"entity":reg}),
+        json!({"action":"registry.save","expectedRevision":0,"entity":reg}),
         false,
     )
     .unwrap();
@@ -269,7 +269,7 @@ fn rejected_live_input_gets_one_new_wake_and_delivery_after_terminal_race_is_not
     let reg =
         json!({"id":"codex","kind":"codex","name":"Codex","enabled":true,"executable":"codex"});
     st.cmd(
-        json!({"action":"registry.save","expectedRevision":1,"entity":reg}),
+        json!({"action":"registry.save","expectedRevision":0,"entity":reg}),
         false,
     )
     .unwrap();
@@ -340,7 +340,7 @@ fn handshake_completion_checks_attempt_authority_even_with_an_empty_mailbox() {
         let st = Store::new();
         let pi = json!({"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true});
         st.cmd(
-            json!({"action":"registry.save","expectedRevision":1,"entity":pi}),
+            json!({"action":"registry.save","expectedRevision":0,"entity":pi}),
             false,
         )
         .unwrap();

@@ -17,6 +17,7 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
     '- ../distribution.md: installation, updates and user files',
     '- operations.md: tools, permissions, Plans, collaboration, outputs and update timing',
     ...(expanded ? ['  See session-query.md, document-delivery.md and interactive-previews.md for details.'] : []),
+    '- external-agent-setup.md: read when asked to install, build, register or verify an external Agent CLI from an upstream or local repository.',
     '- model-services.md: models, context and usage',
     ...(expanded ? ['  Includes profiles, authentication and image input.'] : []),
     '- execution-environments.md, managed-processes.md: Shell and command lifecycle',
@@ -66,6 +67,18 @@ const productShellGuidance: ToolGuidanceContributor = ({ runtime, events, runId,
   return shells.map(tool => ({ toolName: tool.name, text, contributionId }));
 };
 
+// Default chats omit optional product prose. The installed reader still carries the setup entry point.
+const productToolGuidance: ToolGuidanceContributor = input => {
+  const shell = productShellGuidance(input);
+  const { runtime, tools } = input;
+  const root = runtime.environment.productDocsPath;
+  if (typeof root !== 'string' || !root || runtime.instructions.some(item => item.id === 'achbit.product-docs')
+    || !tools.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'fs.read' && tool.availability === 'callable')) return shell;
+  const separator = runtime.environment.os === 'windows' ? '\\' : '/';
+  const path = root + (root.endsWith('/') || root.endsWith(separator) ? '' : separator) + 'external-agent-setup.md';
+  return [{ toolName: 'fs.read', text: `To set up an external Agent CLI, read the installed guide at ${JSON.stringify(path)}.` }, ...shell];
+};
+
 /** Installed by the Achbit product. The standalone Session registry has no product defaults. */
 export const achbitProductComponents: readonly SessionProductComponent[] = [
   { id: 'achbit.collaboration', enabledByDefault: true, text: `For work that needs investigation or action, briefly tell the user what you will establish, then proceed. Update them at meaningful discoveries, changes of approach, blockers or substantial waits. One update can cover related operations; avoid narrating every tool call.
@@ -89,7 +102,7 @@ Keep simple explanations inline. Routine source references can be file links wit
   { id: 'achbit.rich-replies', enabledByDefault: true, text: `Prefer a fenced Mermaid diagram labeled mermaid when it makes a flow, interaction sequence, or state transition easier to follow.
 Prefer a Markdown table when comparing items across the same fields. Use prose or a short list when clearer.
 Standalone components can be previewed interactively within a reply. For self-contained HTML demos and design reviews, make the inline preview the default: put the delivered artifact URI alone in an achbit-preview fence where the user should try it. Use a sidebar browser for an actual application, development server or cross-page workflow, not just to show another scene. Frontend Design covers the design; interactive-previews.md under Product guides describes optional scene navigation and quick adjustments.` },
-  { id: 'achbit.product-operations', enabledByDefault: true, environmentInstructions: productDocumentation, toolGuidance: productShellGuidance },
+  { id: 'achbit.product-operations', enabledByDefault: true, environmentInstructions: productDocumentation, toolGuidance: productToolGuidance },
   replyFormatInstruction,
   { id: 'achbit.session-environment', environmentInstructions: environment => [environmentInstruction(environment)] },
   { id: 'achbit.conversation-title', enabledByDefault: true },

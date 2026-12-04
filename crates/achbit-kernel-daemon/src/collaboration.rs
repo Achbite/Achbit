@@ -18,6 +18,7 @@ pub(crate) mod network;
 mod opinion;
 mod pairing;
 mod recovery;
+mod registry_removal;
 mod review;
 pub(crate) use pairing::paired_command;
 mod session_delete;
@@ -207,8 +208,12 @@ fn member(db: &Connection, p: &str, m: &str) -> R<Value> {
     team::with_root(db, p, value)
 }
 fn registration(db: &Connection, key: &str) -> R<Value> {
-    read_json(db, "SELECT data FROM collab_registry WHERE id=?", [key])?
-        .ok_or_else(|| Failure("Unknown registration".into()))
+    let entry = read_json(db, "SELECT data FROM collab_registry WHERE id=?", [key])?
+        .ok_or_else(|| Failure("Unknown registration".into()))?;
+    if entry["pendingRemoval"] == true {
+        return fail("Registration cleanup is pending");
+    }
+    Ok(entry)
 }
 fn enabled_member(db: &Connection, p: &str, m: &str) -> R<Value> {
     let ent = member(db, p, m)?;
@@ -315,17 +320,33 @@ pub(crate) async fn session_command(
     transport(state, v, true).await
 }
 async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiResponse> {
-    let (paths, settings_path) = match state.gui.lock() {
+    let (paths, settings_path, data_dir) = match state.gui.lock() {
         Ok(gui) => (
             (
                 gui.paths.catalog_store_path.clone(),
                 gui.paths.session_store_path.clone(),
             ),
             gui.paths.settings_path.clone(),
+            gui.paths.directories.data_dir.clone(),
         ),
         Err(_) => return ApiResponse::error("collaboration_store", "Host catalog lock failed"),
     };
     let action = opt(&v, "action").unwrap_or("").to_owned();
+    let _registration_operation = if !internal
+        && (matches!(action.as_str(), "registry.remove" | "registry.probe")
+            || action.starts_with("registry.account."))
+    {
+        let key = match id(&v, "id") {
+            Ok(key) => key,
+            Err(e) => return ApiResponse::error("collaboration_command_rejected", e.to_string()),
+        };
+        match registry_removal::operation(&data_dir, key).await {
+            Ok(lock) => Some(lock),
+            Err(e) => return ApiResponse::error("collaboration_store", e.to_string()),
+        }
+    } else {
+        None
+    };
     let wait_ms = if matches!(
         action.as_str(),
         "project.snapshot"
@@ -370,40 +391,78 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
             None
         };
         let settings = settings_path.clone();
+        let registry_data =
+            (!internal && action.starts_with("registry.")).then(|| data_dir.clone());
         let check_network = action.starts_with("evidence.") || action == "project.snapshot";
         match tokio::task::spawn_blocking(move || {
             transaction(&c, &s, |db| {
+                if let Some(data) = &registry_data {
+                    entities::retire_external_seeds(db, data)?;
+                }
                 if check_network && network::global_denies(&settings)? {
                     network::deny_pending(db)?;
                 }
                 if let Some(options) = &model_options {
                     return configure_model(db, &cmd, options.as_deref().map_err(String::as_str));
                 }
-                dispatch(db, &cmd, internal)
+                let result = dispatch(db, &cmd, internal)?;
+                if let Some(data) = &registry_data {
+                    if cmd["action"] == "registry.remove" && result["status"] == "pending" {
+                        registry_removal::check_directories(db, data, &cmd)?;
+                    }
+                }
+                Ok(result)
             })
         })
         .await
         {
             Ok(Ok(mut result)) => {
+                if action == "registry.remove" && result["status"] == "pending" {
+                    let (Some(storage_key), Some(kind)) =
+                        (result["storageKey"].as_str(), result["kind"].as_str())
+                    else {
+                        return ApiResponse::error(
+                            "collaboration_store",
+                            "Missing registration cleanup identity",
+                        );
+                    };
+                    if let Err(message) =
+                        crate::external_agent::release_registration_account(&data_dir, storage_key)
+                            .await
+                    {
+                        return ApiResponse::error("external_agent_account", message);
+                    }
+                    let (c, s) = paths.clone();
+                    let (data, command) = (data_dir.clone(), v.clone());
+                    let (storage_key, kind) = (storage_key.to_owned(), kind.to_owned());
+                    return match tokio::task::spawn_blocking(move || {
+                        crate::external_agent::clear_registration_credentials(
+                            &data,
+                            &storage_key,
+                            &kind,
+                        )
+                        .map_err(Failure)?;
+                        registry_removal::finish(&c, &s, &data, &command)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => ApiResponse::ok(json!({"status":"removed","references":[]})),
+                        Ok(Err(e)) => ApiResponse::error("collaboration_cleanup", e.to_string()),
+                        Err(e) => ApiResponse::error("collaboration_store", e.to_string()),
+                    };
+                }
                 if action == "pairing.issue" {
                     result["address"] = json!(crate::host_process_identity().address);
                 }
                 if matches!(action.as_str(), "registry.list" | "registry.resolve") {
-                    let data_dir = match state.gui.lock() {
-                        Ok(gui) => gui.paths.directories.data_dir.clone(),
-                        Err(_) => {
-                            return ApiResponse::error(
-                                "collaboration_store",
-                                "Host catalog lock failed",
-                            )
-                        }
-                    };
                     let expose = |entry: &mut Value| {
                         if entry["kind"] != "native" {
-                            if let Some(key) = opt(entry, "id") {
-                                entry["accountHome"] =
-                                    json!(crate::external_agent::account_home_path(&data_dir, key)
-                                        .to_string_lossy());
+                            if let Ok(key) = crate::external_agent::registration_storage_key(entry)
+                            {
+                                entry["accountHome"] = json!(
+                                    crate::external_agent::account_home_path(&data_dir, &key)
+                                        .to_string_lossy()
+                                );
                             }
                         }
                     };
@@ -412,6 +471,14 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                     } else {
                         expose(&mut result);
                     }
+                }
+                if let Some(op) = action.strip_prefix("registry.account.") {
+                    return match crate::external_agent::account_command(&data_dir, &result, op, &v)
+                        .await
+                    {
+                        Ok(account) => ApiResponse::ok(account),
+                        Err(message) => ApiResponse::error("external_agent_account", message),
+                    };
                 }
                 if action == "registry.probe" {
                     return probe_and_save(&state, &paths, result).await;

@@ -1,4 +1,7 @@
 -- Companion tables in the Host-owned conversation catalog.
+CREATE TABLE IF NOT EXISTS collab_migrations (
+    id TEXT PRIMARY KEY NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS collab_registry (
     id TEXT PRIMARY KEY NOT NULL,
     data TEXT NOT NULL CHECK(json_valid(data))

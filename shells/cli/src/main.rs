@@ -554,6 +554,23 @@ impl Args {
                 }
             }
         };
+        if matches!(
+            command,
+            Command::Configure(
+                model_services::ConfigCommand::Executors
+                    | model_services::ConfigCommand::RegisterExecutor { .. }
+                    | model_services::ConfigCommand::VerifyExecutor(_)
+            )
+        ) && (workspace.is_some()
+            || session_id.is_some()
+            || !files.is_empty()
+            || !directories.is_empty()
+            || profile_id.is_some()
+            || !plugins.is_empty()
+            || plain)
+        {
+            return Err(language().text("cli.executorUsage").into());
+        }
         if minimal
             && (session_id.is_some()
                 || recipe.is_some()

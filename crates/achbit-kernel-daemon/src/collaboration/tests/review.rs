@@ -239,6 +239,7 @@ fn review_wake_only_inherits_a_shared_original_request_for_plan_opinions() {
         st.save("manager", "native", None, Some("a"));
         st.save("worker", "native", Some("manager"), Some("b"));
         st.save("reviewer", "native", Some("manager"), None);
+        st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":false}}), false);
         st.save("pi", "pi", Some("manager"), None);
         st.fact(
             "a",

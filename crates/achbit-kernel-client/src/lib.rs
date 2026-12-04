@@ -12,6 +12,8 @@ use thiserror::Error;
 
 mod bootstrap;
 mod conversation;
+mod executors;
+pub use executors::{ExecutorEdit, ExecutorInventory, ExecutorSummary, ExecutorVerification};
 mod model_services;
 pub use model_services::*;
 

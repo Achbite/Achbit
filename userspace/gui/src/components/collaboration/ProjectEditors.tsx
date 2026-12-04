@@ -34,10 +34,10 @@ export function MemberEditor({ initial, ...props }: Props & { initial: Collabora
       </NativeSelect></label>
       {error && <p role="alert">{error} <Button onClick={refresh}>{tr('retry')}</Button></p>}
       {loaded && !entries.length && <p>{tr('registerFirst')}</p>}
-      {initial.templateId && <small>{tr('template')} · {initial.templateId} · {tr('revision', { n: initial.templateRevision ?? 0 })}</small>}
+      {initial.templateId && <small>{tr('template')} · {initial.templateId}</small>}
       {initial.registrationRevision && binding && initial.registrationId === binding.id && initial.registrationRevision !== binding.revision &&
         <label className="project-check"><ToggleSwitch checked={adoptRegistration} onChange={e => setAdoptRegistration(e.target.checked)} />
-          {tr('adoptDefaults', { from: initial.registrationRevision, to: binding.revision })}</label>}
+          {tr('adoptDefaults')}</label>}
       <div className="project-pair">{(['model', 'effort'] as const).map(key => {
         const templateValue = key === 'model' ? initial.templateModel : initial.templateEffort;
         const inherited = templateValue || effectiveBinding?.[key];

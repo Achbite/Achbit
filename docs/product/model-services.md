@@ -45,6 +45,19 @@ achbit-cli models probe PROFILE_ID
 
 `--input -` reads JSON from a pipe. `--api-key-file -` reads a key from a pipe without echoing it; JSON and key cannot both consume stdin. Keys are stored by the Host, never printed. Saving a key only establishes local configuration. `models probe` makes the same real request as the GUI Test button, prints the original result and exits nonzero on failure. Settings take effect for new runs; an active run retains its snapshot. Do not edit live settings/secrets files to bypass this update path.
 
+## External CLI accounts
+
+To obtain a CLI and register its executable, follow [external Agent setup](external-agent-setup.md).
+
+Open **Settings → Agent management**, select a registered Codex or DeepSeek Harness executable, and select **Check sign-in**. **Sign in** starts the vendor's login flow. Complete authorization in the browser on the CLI host. For a remote host, use **Copy sign-in link** and open it there. Returning to the panel shows the account state. The panel reads account information when you ask and polls an in-progress sign-in.
+
+| Registered CLI | Account source | Information from the CLI |
+| --- | --- | --- |
+| Codex | Select the local official CLI profile to reuse an existing sign-in, or select a dedicated registration profile. Older registrations default to their dedicated profile. | The official app server reports account type, any supplied plan, usage windows and reset times, and available credit fields. Signing out of the local profile also signs out its other CLI users. |
+| DeepSeek Harness | A dedicated vendor profile for this registration. Its official Web Host owns browser authorization and credential storage. | The Host checks the profile and returns recharge and bonus wallet balances by currency. Each amount is displayed as returned. |
+
+Member task execution has a separate permission boundary. A successful account check applies to the registered CLI profile. The member session keeps its own execution history and sandbox.
+
 **Models & services** configures the connections used directly by Achbit. Its existing Codex Coding Plan connection has a separate login lifecycle. API keys, plan keys and OAuth credentials managed by Achbit use the Host operating system credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). On Windows, saving, migrating or rotating a key makes its new entry persistent for the current user on this device. Existing Credential Manager entries retain their original persistence until rotated. On first start with the new Host, legacy plaintext values are installed and verified before their old file is removed. If the operating system refuses the migration, Achbit keeps the original file and opens local conversations. A model request retries the import for its selected connection. Credentials already verified in the system store can be used while another import is pending. The connection list shows which credentials are configured. A successful model request verifies access. On macOS, an error from Keychain names the failing operation and includes the OSStatus when available. If the login keychain requests authentication, complete it in macOS and retry in Achbit. Keep the instance data directory with its original operating-system account when you need access to its credential references.
 
 ## API and Coding Plan selection

@@ -1,7 +1,7 @@
 use super::*;
 
 fn external(st: &Store) {
-    st.cmd(json!({"action":"registry.save","expectedRevision":1,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false).unwrap();
 }
 
 fn delegated(st: &Store, member: &str) -> ExternalJob {

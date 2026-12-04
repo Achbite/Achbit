@@ -39,6 +39,21 @@
 .project-fields dd small { display: block; }
 .project-work pre { margin: .4em 0; font: var(--ac-font-caption)/var(--ac-line-body) var(--ac-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-registry { container-type: inline-size; }
+.project-registration-heading { display: inline-flex; gap: 4px; align-items: center; }
+.project-registration-heading .ac-icon-button { color: var(--ac-muted); }
+.project-registration-picker { max-inline-size: 42rem; margin-inline: auto; }
+.project-preset-list { display: grid; gap: 6px; margin-block-start: 14px; }
+.project-registration-picker .project-preset-row { min-block-size: 44px; gap: 12px; padding: 7px 12px; text-align: start; justify-content: start; background: var(--ac-surface-raised); border: 1px solid var(--ac-border); border-radius: var(--ac-radius-control); }
+.project-registration-picker .project-preset-row:hover { background: var(--ac-surface-hover); }
+.project-preset-icon { display: grid; place-items: center; flex: none; inline-size: 26px; block-size: 26px; border-radius: var(--ac-radius-control); background: var(--ac-surface-active); color: var(--ac-muted); }
+.project-preset-row > svg:last-child { flex: none; margin-inline-start: auto; color: var(--ac-muted); }
+.project-registration-recent { margin-block: 8px; }
+.project-registration-recent .ac-button { justify-self: start; }
+.project-setup-form { padding: clamp(12px, 3cqi, 20px); border: 1px solid var(--ac-border); border-radius: var(--ac-radius-inner); background: var(--ac-surface-raised); }
+.project-setup-field { display: grid; gap: 4px; }
+.project-setup-path { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+.project-setup-form .project-actions { justify-content: flex-end; margin-block-start: 4px; padding-block-start: 12px; border-block-start: 1px solid var(--ac-border); }
+.project-setup-form textarea { resize: vertical; }
 .project-registry-layout { display: grid; grid-template-columns: minmax(9em,1fr) minmax(0,2fr); align-items: start; gap: 15px; margin-top: 12px; }
 .project-list { display: grid; gap: 4px; margin: 0; }
 .project-list .project-member-choice { display: grid; justify-content: stretch; text-align: start; padding: 9px; }
@@ -114,3 +129,11 @@
 @media (forced-colors: active) {
   .project-mode-options input:checked + span { outline: 1px solid Highlight; }
 }
+
+.project-account { padding-block: .75rem; border-block-start: 1px solid var(--ac-border); }
+.project-account header { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
+.project-account p, .project-account header span, .project-account-usage small { font-size: .88em; color: var(--ac-muted); }
+.project-account-usage { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem 1rem; align-items: baseline; }
+.project-account-usage dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.project-account-usage small { display: block; }
+.project-account .project-actions { flex-wrap: wrap; }

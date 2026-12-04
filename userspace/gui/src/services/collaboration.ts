@@ -1,4 +1,4 @@
-import type { CollaborationAttempt, CollaborationAttemptActivity, CollaborationToolPart, CollaborationEvent, CollaborationMember, CollaborationMemberHistory, CollaborationRegistration,
+import type { ExternalAccountAction, ExternalAccountReceipt, RegistrationRemovalReceipt, CollaborationAttempt, CollaborationAttemptActivity, CollaborationToolPart, CollaborationEvent, CollaborationMember, CollaborationMemberHistory, CollaborationRegistration,
   CollaborationReviewRoute, CollaborationRule, CollaborationSnapshot, CollaborationTask, CollaborationTemplate, CollaborationUserCommand, CollaborationEventsPage } from '@achbit/protocol';
 import { getKernelApiBase } from './hostTarget';
 import { request } from './localAgentApi';
@@ -20,8 +20,17 @@ export const collaboration = {
   applyTemplate: (projectId: string, templateId: string, templateRevision: number, requestId: string, managerId?: string, scopeSessionId?: string) =>
     call({ action: 'template.apply', projectId, templateId, templateRevision, requestId, managerId, scopeSessionId }),
   registrations: (signal?: AbortSignal) => call<{ registrations: CollaborationRegistration[] }>({ action: 'registry.list' }, signal),
-  saveRegistration: (entity: CollaborationRegistration) => call({ action: 'registry.save', entity, expectedRevision: entity.revision }),
+  saveRegistration: (entity: CollaborationRegistration) => call<CollaborationRegistration>({ action: 'registry.save', entity, expectedRevision: entity.revision }),
+  account: (id: string, action: ExternalAccountAction, signal: AbortSignal, attemptId?: string) =>
+    call<ExternalAccountReceipt>({ action: `registry.account.${action}`, id, attemptId,
+      locale: navigator.language, timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60 }, signal),
   probe: (id: string) => call<Record<string, unknown>>({ action: 'registry.probe', id }),
+  previewRemoval: (entry: CollaborationRegistration, signal: AbortSignal) => call<RegistrationRemovalReceipt>({
+    action: 'registry.remove.preview', id: entry.id, expectedRevision: entry.revision, instanceId: entry.instanceId ?? 'legacy',
+  }, signal),
+  removeRegistration: (entry: CollaborationRegistration, instanceId: string) => call<RegistrationRemovalReceipt>({
+    action: 'registry.remove', id: entry.id, expectedRevision: entry.revision, instanceId,
+  }),
   saveMember: (projectId: string, entity: CollaborationMember, adoptRegistration = false, scopeSessionId?: string) =>
     call({ action: 'member.save', projectId, entity, expectedRevision: entity.revision, adoptRegistration, scopeSessionId }),
   decideEvidence: (projectId: string, approvalId: string, decision: 'allow' | 'deny') =>

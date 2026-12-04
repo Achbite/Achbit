@@ -10,6 +10,7 @@ Use this manual to find out how to use the running copy of Achbit, which limits 
 | Check whether a change needs a new request, a GUI reload or a rebuilt Host | [Updates and source builds](operations.md#updates) |
 | Use tools, review permissions, follow a Plan or coordinate agents | [Product operations](operations.md) |
 | Choose a connection or model, check its context settings or read usage | [Connections, models and usage](model-services.md) · [Set up DeepSeek](deepseek.md) |
+| Set up an external Agent from GitHub, a local checkout or an installed CLI | [External Agent setup and registration](external-agent-setup.md) |
 | Choose a Shell or workspace, or understand a denied command | [Execution environments](execution-environments.md) |
 | Start a background command, wait for it or cancel it | [Managed commands](managed-processes.md) |
 | Reopen a saved conversation or find the result of a particular tool call | [Read a conversation in the GUI](conversation-reading.md) · [Query Session records](session-query.md) |
