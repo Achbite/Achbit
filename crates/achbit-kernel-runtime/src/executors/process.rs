@@ -491,10 +491,8 @@ fn invoke_shell_in_temp(
         if purpose == LaunchPurpose::HealthCheck {
             environment.retain_probe_environment();
         }
-        if environment.clear {
-            process.env_clear();
-        }
-        process.envs(environment.values).current_dir(&cwd);
+        environment.apply_to_command(&mut process);
+        process.current_dir(&cwd);
         #[cfg(windows)]
         let mut result = if execution_scope == "workspace" {
             windows_workspace::execute(
@@ -663,12 +661,7 @@ fn invoke_terminal_shell(
             temporary,
             &context.file_access,
         )?;
-        if environment.clear {
-            command.env_clear();
-        }
-        for (key, value) in environment.values {
-            command.env(key, value);
-        }
+        environment.apply_to_terminal(&mut command);
         command.cwd(&cwd);
 
         let archive = ShellOutputArchive::create(&context)?;
@@ -911,7 +904,37 @@ struct AgentShellEnvironment {
     values: Vec<(OsString, OsString)>,
 }
 
+// Host-scope Shell inherits ordinary user settings; its explicit management
+// CLI resolves a private connection from --host-data-dir after Host approval.
+const PRIVATE_HOST_ENV: [&str; 3] = [
+    achbit_kernel_abi::HOST_SHELL_TOKEN_ENV,
+    achbit_kernel_abi::HOST_UI_TOKEN_ENV,
+    "ACHBIT_LOCAL_AGENT_TOKEN",
+];
+
 impl AgentShellEnvironment {
+    fn apply_to_command(self, command: &mut Command) {
+        if self.clear {
+            command.env_clear();
+        }
+        command.envs(self.values);
+        for key in PRIVATE_HOST_ENV {
+            command.env_remove(key);
+        }
+    }
+
+    fn apply_to_terminal(self, command: &mut CommandBuilder) {
+        if self.clear {
+            command.env_clear();
+        }
+        for (key, value) in self.values {
+            command.env(key, value);
+        }
+        for key in PRIVATE_HOST_ENV {
+            command.env_remove(key);
+        }
+    }
+
     /// The offline support fixture needs no proxy credentials, compiler flags or
     /// real user HOME. Keep only the constructed fixture paths and OS startup inputs.
     fn retain_probe_environment(&mut self) {
@@ -1639,6 +1662,34 @@ fn macos_sandbox_path(path: &Path, label: &str) -> KernelResult<String> {
 #[cfg(test)]
 mod plan_scope_tests {
     use super::*;
+
+    #[test]
+    fn model_shells_drop_ambient_host_credentials_and_retain_other_host_environment() {
+        use std::ffi::OsStr;
+        let host = || AgentShellEnvironment {
+            clear: false,
+            values: Vec::new(),
+        };
+        let mut piped = Command::new("node");
+        let mut terminal = CommandBuilder::new("node");
+        for name in PRIVATE_HOST_ENV {
+            piped.env(name, "synthetic-marker");
+            terminal.env(name, "synthetic-marker");
+        }
+        let marker = "ACHBIT_TEST_ORDINARY_VARIABLE";
+        piped.env(marker, "present");
+        terminal.env(marker, "present");
+        host().apply_to_command(&mut piped);
+        host().apply_to_terminal(&mut terminal);
+        // Inspect the real child environment without echoing any values.
+        piped.arg("-e").arg("process.exit(process.argv.slice(1).every(k => process.env[k] === undefined) && process.env.ACHBIT_TEST_ORDINARY_VARIABLE === 'present' ? 0 : 1)")
+            .args(PRIVATE_HOST_ENV);
+        assert!(piped.status().unwrap().success());
+        for name in PRIVATE_HOST_ENV {
+            assert!(terminal.get_env(name).is_none());
+        }
+        assert_eq!(terminal.get_env(marker), Some(OsStr::new("present")));
+    }
 
     #[test]
     fn workspace_shell_environment_is_shared_and_uses_program_visible_paths() {
