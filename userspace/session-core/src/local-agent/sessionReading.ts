@@ -28,7 +28,7 @@ export function sessionReadScope(currentId: string, events: readonly SessionEven
       // names caller-assigned identifiers supported by the public Session API.
       for (const match of event.payload.content.matchAll(/(?<![\w:./-])(session:[\w:@./-]+)|\bsessionId\s*=\s*"([^"\r\n]+)"/gu)) {
         const id = match[2] ?? match[1]!.replace(/[.:]+$/u, '');
-        if (id.length <= 128 && id !== 'session') named.add(id);
+        if (id !== 'session') named.add(id);
       }
     }
     if (!images) images = eventImages(event).length > 0;

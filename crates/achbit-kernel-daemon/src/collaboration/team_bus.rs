@@ -143,7 +143,7 @@ pub(super) fn delivery_seq(db: &Connection, p: &str, audit: i64) -> R<i64> {
     Ok(db.query_row("SELECT coalesce((SELECT seq FROM collab_session_bus WHERE project=?1 AND audit_seq=?2),?2)",params![p,audit],|r|r.get(0))?)
 }
 pub(super) fn head_for_member(db: &Connection, p: &str, me: &Value) -> R<i64> {
-    let Some(root) = team::root_for_member(db, p, id(me, "id")?)? else {
+    let Some(root) = team::root_for_member(db, p, member_id(me)?)? else {
         return seq(db, p);
     };
     Ok(db.query_row("SELECT coalesce(max(b.seq),0) FROM collab_session_bus b JOIN collab_members r ON r.project=b.project AND r.session=b.session WHERE r.project=? AND r.id=?",params![p,root],|r|r.get(0))?)

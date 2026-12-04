@@ -67,7 +67,7 @@ pub(super) fn admitted(db: &Connection, p: &str, task: &Value, member: &Value) -
         JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
         WHERE i.project=? AND i.wake_task=? AND i.state='scheduled' AND d.ack=0 AND d.recipient=?
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals w WHERE w.project=d.project AND w.delivery=d.id)")?;
-    let mut rows = select.query(params![p, id(task, "id")?, id(member, "id")?])?;
+    let mut rows = select.query(params![p, id(task, "id")?, member_id(member)?])?;
     while let Some(row) = rows.next()? {
         if mail::visible(
             db,

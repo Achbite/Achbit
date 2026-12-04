@@ -22,7 +22,7 @@ pub(super) fn owner_session(db: &Connection, p: &str, member_id: &str) -> R<Opti
 
 pub(super) fn with_root(db: &Connection, p: &str, mut value: Value) -> R<Value> {
     if value["teamRootId"].is_null() {
-        if let Some(root) = root_for_member(db, p, id(&value, "id")?)? {
+        if let Some(root) = root_for_member(db, p, member_id(&value)?)? {
             value["teamRootId"] = json!(root);
         }
     }
@@ -47,7 +47,7 @@ pub(super) fn command_root(db: &Connection, p: &str, v: &Value) -> R<Option<Stri
     verify_session(db, p, session)?;
     session_delete::guard_member_binding(db, Some(session))?;
     let owner = actor(db, p, session)?;
-    root_for_member(db, p, id(&owner, "id")?)?
+    root_for_member(db, p, member_id(&owner)?)?
         .map(Some)
         .ok_or_else(|| Failure("Session has no collaboration team".into()))
 }
@@ -69,7 +69,7 @@ pub(super) fn bind_edges(
     let mut root = command_root(db, p, v)?;
     let mut edges = Vec::new();
     if let Some(old) = old {
-        edges.push(id(old, "id")?.to_owned());
+        edges.push(member_id(old)?.to_owned());
     }
     if let Some(m) = opt(data, "managerId") {
         edges.push(m.to_owned());
@@ -121,7 +121,7 @@ fn configuration(db: &Connection, p: &str, root: &str) -> R<Value> {
     let members = members_for_root(db, p, root)?;
     let mut keys = HashMap::new();
     for (i, m) in members.iter().enumerate() {
-        let id = id(m, "id")?;
+        let id = member_id(m)?;
         keys.insert(
             id,
             if id == root {
@@ -156,7 +156,7 @@ fn configuration(db: &Connection, p: &str, root: &str) -> R<Value> {
                 "subscriptions",
             ],
         );
-        role["key"] = json!(keys[id(m, "id")?]);
+        role["key"] = json!(keys[member_id(m)?]);
         if let Some(manager) = opt(m, "managerId").and_then(|v| keys.get(v)) {
             role["manager"] = json!(manager);
         }
@@ -214,7 +214,7 @@ pub(super) fn initialize(db: &Connection, p: &str, owner: Value, fresh: bool) ->
     if owner["plannerMandate"] != true || owner["teamInitialized"] == true || !fresh {
         return Ok(owner);
     }
-    let root = id(&owner, "id")?.to_owned();
+    let root = member_id(&owner)?.to_owned();
     let config = read_json(
         db,
         "SELECT data FROM collab_team_defaults WHERE project=?",

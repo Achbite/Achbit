@@ -95,7 +95,7 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
 }
 pub(super) fn add_member(db: &Connection, p: &str, data: &Value) -> R<Value> {
     session_delete::guard_member_binding(db, opt(data, "sessionId"))?;
-    let key = id(data, "id")?;
+    let key = member_id(data)?;
     if let Some(root) = opt(data, "teamRootId") {
         let session = team::owner_session(db, p, root)?;
         session_delete::guard_member_binding(db, session.as_deref())?;
@@ -303,6 +303,26 @@ pub(super) fn resolve_recipient(
         ))),
     }
 }
+/// An address longer than a display name can only designate an exact stored
+/// member ID. Both paths apply the caller's communication mandate.
+pub(super) fn resolve_member_address(
+    db: &Connection,
+    project: &str,
+    address: &Value,
+    allowed: impl Fn(&Value) -> bool,
+) -> R<Value> {
+    let Some(address) = address.as_str().filter(|s| !s.trim().is_empty()) else {
+        return fail("Invalid recipient");
+    };
+    if address.len() <= 65536 {
+        return resolve_recipient(db, project, address, allowed);
+    }
+    let member = enabled_member(db, project, address)?;
+    if !allowed(&member) {
+        return fail("Recipient is outside the current communication mandate");
+    }
+    Ok(member)
+}
 pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<Value> {
     if a == "rule.preview" {
         let r = read_json(
@@ -318,11 +338,11 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         );
     }
     let e = &v["entity"];
-    let key = id(e, "id")?;
-    let table = if a == "member.save" {
-        "collab_members"
+    // Members and user-defined rules have separate identifier contracts.
+    let (key, table) = if a == "member.save" {
+        (member_id(e)?, "collab_members")
     } else {
-        "collab_rules"
+        (id(e, "id")?, "collab_rules")
     };
     let old = read_json(
         db,
@@ -507,7 +527,7 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
     {
         return Ok(out);
     }
-    let peers = match team::root_for_member(db, &p, id(&me, "id")?)? {
+    let peers = match team::root_for_member(db, &p, member_id(&me)?)? {
         Some(root) => team::members_for_root(db, &p, &root)?,
         None => members(db, &p)?,
     };

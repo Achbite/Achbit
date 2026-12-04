@@ -126,7 +126,7 @@ pub(super) fn inspected(
     {
         return Ok(false);
     }
-    let (tid, aid, who) = (id(task, "id")?, id(attempt, "id")?, id(actor, "id")?);
+    let (tid, aid, who) = (id(task, "id")?, id(attempt, "id")?, member_id(actor)?);
     db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.ownerId',?1,'$.review.inspectedBy',?1) WHERE project=?2 AND task=?3 AND id=?4",
         params![who,p,tid,aid])?;
     append(

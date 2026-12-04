@@ -144,7 +144,7 @@ impl LocalAgentRuntime {
             ("sessionId", request.session_id.as_str()),
             ("runId", request.run_id.as_str()),
         ] {
-            if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+            if !achbit_kernel_abi::valid_session_identity(value) {
                 return Err(RunPreparationError::new(
                     "run_runtime_identity_invalid",
                     format!("{field} 不是有效标识。"),

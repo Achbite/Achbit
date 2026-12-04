@@ -61,18 +61,60 @@ impl From<serde_json::Error> for Failure {
 fn fail<T>(s: &str) -> R<T> {
     Err(Failure(s.to_owned()))
 }
-fn req<'a>(v: &'a Value, k: &str) -> R<&'a str> {
+fn required_text<'a>(v: &'a Value, k: &str) -> R<&'a str> {
     v.get(k)
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| Failure(format!("Missing or invalid {k}")))
 }
+fn req<'a>(v: &'a Value, k: &str) -> R<&'a str> {
+    let text = required_text(v, k)?;
+    if text.len() > 65536 {
+        return Err(Failure(format!("Missing or invalid {k}")));
+    }
+    Ok(text)
+}
 fn id<'a>(v: &'a Value, k: &str) -> R<&'a str> {
-    let s = req(v, k)?;
-    if s.len() > 180 || s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\')) {
+    let s = identity_field(v, k)?;
+    let session_reference = matches!(
+        k,
+        "sessionId"
+            | "ownerSessionId"
+            | "scopeSessionId"
+            | "proposedSessionId"
+            | "recoverySessionId"
+            | "runId"
+            | "commandId"
+            | "requestId"
+            | "messageId"
+    );
+    let member_reference = matches!(
+        k,
+        "memberId"
+            | "member"
+            | "targetId"
+            | "reviewerId"
+            | "requestedBy"
+            | "senderId"
+            | "sender"
+            | "from"
+            | "owner"
+    );
+    if !session_reference && !member_reference && s.len() > 180 {
         return fail("Invalid identifier");
     }
     Ok(s)
+}
+fn identity_field<'a>(v: &'a Value, k: &str) -> R<&'a str> {
+    let s = required_text(v, k)?;
+    if !achbit_kernel_abi::valid_session_identity(s) || s.contains(['/', '\\']) {
+        return fail("Invalid identifier");
+    }
+    Ok(s)
+}
+// A member can be derived from the complete identity of its owning Session.
+fn member_id(member: &Value) -> R<&str> {
+    identity_field(member, "id")
 }
 fn opt<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
@@ -88,10 +130,14 @@ fn strings(v: &Value, k: &str) -> R<Vec<String>> {
         return fail("Too many entries");
     }
     let mut r = Vec::new();
+    let references = matches!(
+        k,
+        "contacts" | "dependsOn" | "recipientIds" | "supervisionChain" | "to"
+    );
     for value in list {
         let s = value
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 180)
+            .filter(|s| !s.is_empty() && (references || s.len() <= 180))
             .ok_or_else(|| Failure(format!("Invalid {k}")))?;
         if !r.iter().any(|v| v == s) {
             r.push(s.to_string());
@@ -435,7 +481,7 @@ fn repeat(
 fn configure_model(db: &Connection, v: &Value, models: Result<&[Value], &str>) -> R<Value> {
     let project = id(v, "projectId")?;
     let owner = actor(db, project, id(v, "sessionId")?)?;
-    repeat(db, project, id(&owner, "id")?, v, || {
+    repeat(db, project, member_id(&owner)?, v, || {
         model_config::configure(db, project, v, &owner, models)
     })
 }
@@ -519,7 +565,7 @@ fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
             source::require_planner(
                 db,
                 id(v, "sessionId")?,
-                opt(v, "callerRunId").unwrap_or(req(v, "runId")?),
+                opt(v, "callerRunId").unwrap_or(required_text(v, "runId")?),
             )?;
         }
     }
@@ -578,7 +624,7 @@ fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
             let owner = from
                 .as_ref()
                 .ok_or_else(|| Failure("Opinion requester is not a project member".into()))?;
-            repeat(db, p, id(owner, "id")?, v, || {
+            repeat(db, p, member_id(owner)?, v, || {
                 opinion::request(db, p, v, owner)
             })
         }

@@ -713,7 +713,7 @@
       "additionalProperties": false,
       "required": ["contributionRef", "canonicalToolName", "usageGuidelines"],
       "properties": {
-        "contributionRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contributionRef": { "$ref": "#/$defs/Id" },
         "canonicalToolName": {
           "type": "string",
           "minLength": 1,
@@ -750,8 +750,8 @@
         "usageGuidelines"
       ],
       "properties": {
-        "contributionRef": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "preparedToolBindingRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contributionRef": { "$ref": "#/$defs/Id" },
+        "preparedToolBindingRef": { "$ref": "#/$defs/Id" },
         "canonicalToolName": {
           "type": "string",
           "minLength": 1,

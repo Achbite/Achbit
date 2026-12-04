@@ -783,7 +783,7 @@ fn validate_title(value: &str) -> Result<(), String> {
 }
 
 fn validate_record_id(field: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+    if !achbit_kernel_abi::valid_session_identity(value) {
         return Err(format!("{field} 不是有效本地标识。"));
     }
     Ok(())
@@ -839,6 +839,27 @@ mod tests {
             session_workdir: false,
             created_at: "now".into(),
         }
+    }
+
+    #[test]
+    fn session_identities_round_trip_without_changing_the_display_title_contract() {
+        let path = Store::new();
+        let db = path.path();
+        let mut catalog = ConversationCatalog::load(&db).unwrap();
+        let id = "会话资料".repeat(512);
+        let mut entry = session(&id);
+        entry.title = "Setup".into();
+        catalog.write_rows(&db, vec![], None, Some(entry)).unwrap();
+        assert_eq!(
+            ConversationCatalog::load(&db)
+                .unwrap()
+                .session(&id)
+                .unwrap()
+                .title,
+            "Setup"
+        );
+        assert!(validate_record_id("sessionId", "bad\0id").is_err());
+        assert!(validate_title(&id).is_err());
     }
 
     #[test]

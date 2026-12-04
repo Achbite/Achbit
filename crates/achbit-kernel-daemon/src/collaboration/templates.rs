@@ -125,7 +125,7 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
                     });
                 let found = matching
                     .next()
-                    .map(|m| id(&m, "id").map(str::to_owned))
+                    .map(|m| member_id(&m).map(str::to_owned))
                     .transpose()?;
                 if matching.next().is_some() {
                     return fail("Ambiguous template installation in this conversation");

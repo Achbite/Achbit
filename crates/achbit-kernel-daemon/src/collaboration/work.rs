@@ -263,7 +263,7 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
         .and_then(|list| list.iter().find(|a| a["id"] == aid))
         .ok_or_else(|| Failure("Unknown attempt for this task".into()))?;
     if let Some(who) = actor {
-        let changed = supervision::inspected(db, p, &t, a, id(who, "id")?)?
+        let changed = supervision::inspected(db, p, &t, a, member_id(who)?)?
             || review::inspected(db, p, &t, a, who)?;
         let mut receipt = if changed {
             let refreshed = task(db, p, id(&t, "id")?)?;
@@ -343,7 +343,7 @@ pub(super) fn task_action(
         return create_from(
             db,
             p,
-            id(&target, "id")?,
+            member_id(&target)?,
             req(v, "title")?,
             who.and_then(|a| opt(a, "id")),
             &dependencies,
@@ -404,7 +404,7 @@ pub(super) fn task_action(
                 return fail("The referenced attempt is no longer current");
             }
             if status != "failed"
-                || !supervision::is_owner(db, p, &t, id(actor, "id")?)?
+                || !supervision::is_owner(db, p, &t, member_id(actor)?)?
                 || attempt["supervision"]["ownerId"] != actor["id"]
                 || attempt["supervision"]["inspectedBy"] != actor["id"]
                 || attempt["supervision"]["status"] != "assigned"

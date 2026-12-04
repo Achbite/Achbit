@@ -1,5 +1,82 @@
 use super::*;
 
+#[test]
+fn session_identities_preserve_long_scope_and_run_in_collaboration_context() {
+    let st = Store::new();
+    let session = "团队会话".repeat(5600);
+    let run = format!("run:{session}");
+    Connection::open(&st.c)
+        .unwrap()
+        .execute(
+            "UPDATE session_catalog SET session_id=?1 WHERE session_id='a'",
+            [&session],
+        )
+        .unwrap();
+    Connection::open(&st.s)
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET session_id=?1 WHERE session_id='a'",
+            [&session],
+        )
+        .unwrap();
+    planner(&st, &session);
+    let coordinator = activate(&st, &session);
+    let root = format!("coordinator-{session}");
+    assert_eq!(coordinator["id"], root);
+    assert_eq!(activate(&st, &session)["id"], root);
+    st.save("reviewer", "native", Some(&root), Some("b"));
+    st.fact(
+        &session,
+        3,
+        "run.started",
+        &run,
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let ctx = st.run_command(
+        json!({"action":"project.context","sessionId":session,"runId":run}),
+        true,
+    );
+    assert_eq!(ctx["memberId"], coordinator["id"]);
+    for (origin, recipient, key) in [
+        (session.as_str(), "reviewer", "out"),
+        ("b", root.as_str(), "back"),
+    ] {
+        let receipt = st.run_command(
+            json!({"action":"message.send","sessionId":origin,"runId":run,
+            "projectId":"p","requestId":key,"to":[recipient],"text":key}),
+            true,
+        );
+        assert_eq!(receipt["deliveries"][0]["to"], recipient);
+    }
+    let bus = st.run_command(
+        json!({"action":"events.read","projectId":"p","scopeSessionId":session}),
+        false,
+    );
+    let messages: Vec<_> = bus["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "message.sent")
+        .collect();
+    assert_eq!(messages.len(), 2);
+    for (event, (from, to, body)) in messages.iter().zip([
+        (root.as_str(), "reviewer", "out"),
+        ("reviewer", root.as_str(), "back"),
+    ]) {
+        assert_eq!(event["senderId"], from);
+        assert_eq!(event["recipientIds"], json!([to]));
+        assert_eq!(event["payload"]["text"], body);
+    }
+    let too_long = "x".repeat(65537);
+    for (field, value) in [("text", json!(too_long)), ("to", json!([too_long]))] {
+        let mut invalid = json!({"action":"message.send","sessionId":session,"runId":run,
+            "projectId":"p","requestId":"invalid","to":["reviewer"],"text":"sample"});
+        invalid[field] = value;
+        assert!(st.cmd(invalid, true).is_err());
+    }
+    assert!(id(&json!({"id":root}), "id").is_err());
+}
+
 fn activate(st: &Store, s: &str) -> Value {
     st.cmd(
         json!({"action":"team.activate","projectId":"p","scopeSessionId":s}),
@@ -200,6 +277,65 @@ fn concurrent_activation_preserves_explicit_empty_team_and_per_session_source_re
     assert_eq!(b["events"][0]["payload"]["text"], "b");
     assert!(seq(&db, "p").unwrap() >= old_head);
     assert_eq!(db.query_row("SELECT count(*) FROM collab_events WHERE type='source.received' AND json_extract(payload,'$.text')='a'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+}
+
+#[test]
+fn deleting_owned_team_preserves_long_parent_and_assigned_child_identities() {
+    let st = Store::new();
+    let db = Connection::open(&st.c).unwrap();
+    let journal = Connection::open(&st.s).unwrap();
+    let parent = format!("session:{}", "主会话".repeat(45));
+    let child = format!("session:{}", "成员会话".repeat(38));
+    for session in [&parent, &child] {
+        db.execute(
+            "INSERT INTO session_catalog VALUES(?, 'Team', 'p','[]',NULL,'1','1')",
+            [session],
+        )
+        .unwrap();
+        journal
+            .execute("INSERT INTO sessions VALUES(?, 'Team',NULL,'1')", [session])
+            .unwrap();
+    }
+    planner(&st, &parent);
+    let owner = activate(&st, &parent);
+    st.save("worker", "native", owner["id"].as_str(), None);
+    let task = st.run_command(
+        json!({"action":"task.create","projectId":"p","scopeSessionId":parent,
+        "memberId":"worker","requestId":"dispatch","title":"Child task"}),
+        false,
+    );
+    // A retried claim must honor the Session already proposed for this attempt.
+    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.proposedSessionId',?1) WHERE project='p' AND task=?2",
+        params![child, task["id"].as_str().unwrap()]).unwrap();
+    let job = st.run_command(json!({"action":"native.next","capacity":1}), true)["job"].clone();
+    assert_eq!(job["proposedSessionId"], child);
+    st.run_command(
+        json!({"action":"native.bind","projectId":"p","taskId":task["id"],
+        "attemptId":job["attemptId"],"sessionId":child,"runId":job["runId"]}),
+        true,
+    );
+    st.run_command(
+        json!({"action":"native.fail","projectId":"p","taskId":task["id"],
+        "attemptId":job["attemptId"],"result":"test worker finished with an error"}),
+        true,
+    );
+    let children = session_delete::check_session_delete(&db, std::slice::from_ref(&parent), &st.s)
+        .expect("an owned terminal assignment should be removable");
+    assert_eq!(children, vec![child.clone()]);
+
+    let mut catalog = crate::conversation_catalog::ConversationCatalog::load(&st.c).unwrap();
+    catalog
+        .finish_session_deletion(&st.c, &[parent.clone(), child.clone()], None)
+        .unwrap();
+    assert!(catalog.session(&parent).is_none() && catalog.session(&child).is_none());
+    assert!(catalog.session("b").is_some());
+    assert!(!db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM collab_tasks WHERE id=?)",
+            [task["id"].as_str().unwrap()],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap());
 }
 
 #[test]

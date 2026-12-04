@@ -178,7 +178,7 @@ const PLAN_SCHEMA: JsonObject = {
         additionalProperties: false,
         required: ['stepId', 'title', 'details'],
         properties: {
-          stepId: { type: 'string', minLength: 1, maxLength: 128 },
+          stepId: { type: 'string', minLength: 1 },
           title: PLAN_TITLE_SCHEMA,
           details: { type: 'string', minLength: 1 },
           verification: {
@@ -537,8 +537,8 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       }
       return { action: input.action, to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
         ...(input.replyTo === undefined ? {} : { replyTo: requiredIdentifier(input.replyTo, 'replyTo') }),
-        ...(input.type === undefined ? {} : { type: requiredIdentifier(input.type, 'type') }),
-        ...(Array.isArray(input.tags) ? { tags: input.tags.map(tag => requiredIdentifier(tag, 'tags')) } : {}),
+        ...(input.type === undefined ? {} : { type: requiredIdentifier(input.type, 'type', 128) }),
+        ...(Array.isArray(input.tags) ? { tags: input.tags.map(tag => requiredIdentifier(tag, 'tags', 128)) } : {}),
         ...(typeof input.broadcast === 'boolean' ? { broadcast: input.broadcast } : {}),
         ...(typeof input.subscribers === 'boolean' ? { subscribers: input.subscribers } : {}) };
     }
@@ -898,9 +898,9 @@ function requiredText(value: unknown, field: string): string {
   return value;
 }
 
-function requiredIdentifier(value: unknown, field: string): string {
+function requiredIdentifier(value: unknown, field: string, maxLength?: number): string {
   const id = requiredText(value, field);
-  if (id.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(id)) {
+  if (maxLength !== undefined && id.length > maxLength || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(id)) {
     throw new SessionControlError(
       'session_control_identifier_invalid',
       `Session control 字段 ${field} 不是有效标识。`,

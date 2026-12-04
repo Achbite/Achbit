@@ -85,9 +85,9 @@ pub(super) fn request(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<V
     let opinion = work::create(
         db,
         p,
-        id(&reviewer, "id")?,
+        member_id(&reviewer)?,
         &title,
-        Some(id(owner, "id")?),
+        Some(member_id(owner)?),
         &[],
     )?;
     let tid = id(&opinion, "id")?;

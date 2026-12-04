@@ -33,7 +33,7 @@ fn inbox_page(db: &Connection, p: &str, me: &Value, v: &Value, checkpoint: bool)
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id)
         AND NOT EXISTS(SELECT 1 FROM collab_external_inputs i WHERE i.project=d.project AND i.delivery=d.id AND (i.state='offered' OR (?3 AND i.state!='scheduled')))
         ORDER BY d.seq")?;
-    let recipient = id(me, "id")?;
+    let recipient = member_id(me)?;
     let mut rows = st.query(params![p, recipient, checkpoint])?;
     let current = opt(v, "replyTo")
         .map(|key| latest_for_task(db, p, key))
@@ -83,7 +83,7 @@ pub(super) fn subscribed_to(member: &Value, kind: &str, tags: &[String]) -> R<bo
 }
 
 fn send(db: &Connection, p: &str, me: &Value, v: &Value, attempt: Option<&str>) -> R<Value> {
-    let sender = id(me, "id")?;
+    let sender = member_id(me)?;
     let mut targets = Vec::new();
     let broadcast = bool_field(v, "broadcast", false)?;
     let subscribed = bool_field(v, "subscribers", false)?;
@@ -98,13 +98,10 @@ fn send(db: &Connection, p: &str, me: &Value, v: &Value, attempt: Option<&str>) 
             .filter(|items| items.len() <= 512)
             .ok_or_else(|| Failure("Invalid recipients".into()))?;
         for address in addresses {
-            let name = address
-                .as_str()
-                .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
-                .ok_or_else(|| Failure("Invalid recipient".into()))?;
-            let recipient =
-                entities::resolve_recipient(db, p, name, |m| entities::may_send(me, m, kind))?;
-            let target = id(&recipient, "id")?.to_owned();
+            let recipient = entities::resolve_member_address(db, p, address, |m| {
+                entities::may_send(me, m, kind)
+            })?;
+            let target = member_id(&recipient)?.to_owned();
             if !targets.contains(&target) {
                 targets.push(target);
             }
@@ -116,7 +113,7 @@ fn send(db: &Connection, p: &str, me: &Value, v: &Value, attempt: Option<&str>) 
     }
     if broadcast || subscribed {
         for m in entities::members(db, p)? {
-            let recipient = id(&m, "id")?.to_string();
+            let recipient = member_id(&m)?.to_string();
             if !entities::may_send(me, &m, kind) || enabled_member(db, p, &recipient).is_err() {
                 continue;
             }
@@ -300,7 +297,7 @@ pub(super) fn external_command(
             let mut contacts = Vec::new();
             for target in entities::members(db, p)? {
                 if entities::related(&me, &target)
-                    && enabled_member(db, p, id(&target, "id")?).is_ok()
+                    && enabled_member(db, p, member_id(&target)?).is_ok()
                 {
                     contacts.push(json!({"id":target["id"], "name":target["name"], "canDelegate":entities::may_delegate(&me,&target)}));
                 }
@@ -391,7 +388,7 @@ pub(super) fn wake_waiters(db: &Connection) -> R<()> {
 }
 
 fn await_dependency(db: &Connection, p: &str, me: &Value, v: &Value) -> R<Value> {
-    let member = id(me, "id")?;
+    let member = member_id(me)?;
     let session = id(v, "sessionId")?;
     let run = id(v, "runId")?;
     let request = id(v, "requestId")?;
@@ -475,7 +472,7 @@ pub(super) fn matching_reply(
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id)
         ORDER BY d.seq DESC")?;
     let current = latest_for_task(db, p, reply)?;
-    let mut rows = query.query(params![p, id(me, "id")?, reply, delivery])?;
+    let mut rows = query.query(params![p, member_id(me)?, reply, delivery])?;
     while let Some(row) = rows.next()? {
         let sender: String = row.get(2)?;
         let mut payload = delivery_payload(row)?;

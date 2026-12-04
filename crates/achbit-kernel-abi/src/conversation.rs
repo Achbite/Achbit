@@ -1,5 +1,11 @@
 //! Shared value formats used by the Session journal and its Rust clients.
 
+/// Session identities are opaque SQLite TEXT keys. Filesystem consumers derive
+/// their own portable directory names from the full key.
+pub fn valid_session_identity(value: &str) -> bool {
+    !value.is_empty() && !value.chars().any(char::is_control)
+}
+
 pub fn valid_logical_path(value: &str) -> bool {
     if value.is_empty() || value.len() > 4_096 || value.contains('\0') || value.contains('\\') {
         return false;

@@ -6922,7 +6922,11 @@ fn validate_display_title(value: &str) -> Result<(), LocalAgentStoreError> {
 }
 
 fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentStoreError> {
-    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+    let bounded_name = matches!(
+        field,
+        "canonicalName" | "wireName" | "windowLabel" | "toolName" | "toolPromptCanonicalName"
+    );
+    if !achbit_kernel_abi::valid_session_identity(value) || (bounded_name && value.len() > 128) {
         return Err(LocalAgentStoreError::new(
             "local_agent_identity_invalid",
             format!("{field} 不是有效标识。"),
@@ -6970,6 +6974,68 @@ fn sql_error(code: &'static str) -> impl FnOnce(rusqlite::Error) -> LocalAgentSt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_identities_round_trip_setup_and_unicode_through_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite3");
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        let setup = "session:agent-setup:7d0e880e-2e67-4528-b531-126be2b850c9";
+        let unicode = "资料员🧪".repeat(384);
+        for session in [setup, unicode.as_str()] {
+            let run = format!("{session}:run:mq21yoj1:2");
+            let runtime_ref = format!("run-runtime:{session}:{run}");
+            if session == setup {
+                assert_eq!(runtime_ref.len(), 140);
+            }
+            journal
+                .create_session(session, "Setup", &json!([]), None, None)
+                .unwrap();
+            let mut runtime = runtime_snapshot();
+            runtime["runRuntimeSnapshotRef"] = json!(runtime_ref);
+            journal.append(&json!({"type":"run.started","sessionId":session,"runId":run,
+                "payload":{"inputMessageId":"message:setup","workspaceBindings":[],"runtimeSnapshot":runtime}})).unwrap();
+            let command = format!("command:{session}");
+            let mut batch = settings_commit(&command);
+            batch["command"]["sessionId"] = json!(session);
+            batch["events"][0]["sessionId"] = json!(session);
+            batch["reply"]["sessionId"] = json!(session);
+            journal.commit_command(&batch).unwrap();
+            assert_eq!(
+                journal.commit_command(&batch).unwrap_err().code,
+                "session_command_already_recorded"
+            );
+        }
+        drop(journal);
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        for session in [setup, unicode.as_str()] {
+            let run = format!("{session}:run:mq21yoj1:2");
+            let events = journal.read_events(session, 0).unwrap();
+            assert_eq!(events.len(), 3);
+            assert_eq!(events[1]["sessionId"], session);
+            assert_eq!(events[1]["runId"], run);
+            assert_eq!(
+                events[1]["payload"]["runtimeSnapshot"]["runRuntimeSnapshotRef"],
+                format!("run-runtime:{session}:{run}")
+            );
+            let command = format!("command:{session}");
+            let record = journal.read_command(session, &command).unwrap().unwrap();
+            assert_eq!(record["reply"]["commandId"], command);
+            assert_eq!(record["command"]["sessionId"], session);
+        }
+        for invalid in ["", "bad\u{0085}id", "bad\0id"] {
+            assert_eq!(
+                journal.read_events(invalid, 0).unwrap_err().code,
+                "local_agent_identity_invalid"
+            );
+        }
+        let mut runtime = runtime_snapshot();
+        runtime["runRuntimeSnapshotRef"] = json!(" trailing ");
+        assert_eq!(
+            validate_run_runtime_snapshot(&runtime).unwrap_err().code,
+            "local_agent_identity_invalid"
+        );
+    }
 
     #[test]
     fn lifecycle_batch_preserves_individual_revisions_duplicates_cursors_and_missing_errors() {

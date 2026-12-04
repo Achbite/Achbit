@@ -212,7 +212,7 @@ fn valid_people(db: &Connection, p: &str, record: &Value, envelope: &Value) -> R
     mail::check_reply(
         db,
         p,
-        id(&author, "id")?,
+        member_id(&author)?,
         opt(&envelope["message"], "replyTo"),
     )?;
     Ok(())

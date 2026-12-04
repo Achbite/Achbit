@@ -24,17 +24,17 @@ pub(super) fn check(db: &Connection, ids: &str, journal: &FsPath) -> R<Vec<Strin
       UNION ALL SELECT 'project='||t.project||', task='||t.id||', member='||t.member FROM collab_tasks t
         WHERE ((t.project,t.id) IN owned) != ((t.project,t.member) IN members)
       ", [ids])?;
-    let sessions=json_rows(db,"SELECT DISTINCT json_object('session',json_extract(a.data,'$.provisionedSessionId'),'project',t.project,
-        'owner',json_extract(t.data,'$.ownerSessionId'),'member',t.member) FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+    let sessions=json_rows(db,"SELECT DISTINCT json_object('sessionId',json_extract(a.data,'$.provisionedSessionId'),'project',t.project,
+        'ownerSessionId',json_extract(t.data,'$.ownerSessionId'),'member',t.member) FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
         WHERE json_extract(t.data,'$.ownerSessionId') IN (SELECT value FROM json_each(?1)) AND json_type(a.data,'$.provisionedSessionId')='text'
         AND json_type(t.data,'$.opinionFor') IS NULL",[ids])?;
     let mut archive = None;
     let mut children = BTreeSet::new();
     for child in sessions {
-        let session = id(&child, "session")?;
+        let session = id(&child, "sessionId")?;
         let (p, owner, m) = (
             id(&child, "project")?,
-            id(&child, "owner")?,
+            id(&child, "ownerSessionId")?,
             id(&child, "member")?,
         );
         let catalog_project: Option<Option<String>> = db

@@ -14,6 +14,7 @@ import { emptySessionState } from '../dist/local-agent/reducer.js';
 import { prepareContextCompaction } from '../dist/local-agent/compaction.js';
 import { achbitProductComponents } from '../dist/local-agent/productInstructions.js';
 import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
+import { SessionActor, recoverSession } from '../dist/index.js';
 import { HttpRunPreparationPort } from '../dist/local-agent/httpPorts.js';
 import { actorWith, completedExecutionReply, createSession, emptyKernel, fakeRunPreparation, messageCommand,
   providerEvent, readEvents, runtimeSnapshot, waitForProjection, waitUntil } from './local-agent-fixtures.mjs';
@@ -48,6 +49,8 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
           pluginConfig: { extensionGenerationRef: seed.extensionGenerationRef, permissions: seed.permissions, selectedPlugins: [] },
           selectedPlugins: seed.selectedPlugins, environment: seed.environment,
           agentCapabilities: seed.agentCapabilities, agentToolsEnabled: true, subagentSettings: seed.subagentSettings, contextManagement: seed.contextManagement };
+      } else if (request.url === '/api/local-agent/runtime/retire-tool-views') {
+        data = { sessionId: input.sessionId, runId: input.runId, keepKernelCatalogSnapshotRef: input.keepKernelCatalogSnapshotRef };
       } else if (request.url === '/api/local-agent/runtime/release-run') {
         releases.push(input);
         data = { schemaVersion: KERNEL_REPLY_VERSION, type: 'tool.catalog.released', ...input,
@@ -83,6 +86,51 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
     useProvider(extra) { provider = { ...seed.provider, ...extra }; },
     useReviewer(extra) { reviewer = { ...seed.provider, ...extra }; } };
 }
+
+test('the GUI setup conversation preserves its original compound runtime reference', async t => {
+  const fixture = await httpPreparation(t);
+  const sessionId = 'session:agent-setup:7d0e880e-2e67-4528-b531-126be2b850c9';
+  const runId = sessionId + ':run:mq21yoj1:2';
+  const expected = `run-runtime:${sessionId}:${runId}`;
+  assert.ok(Buffer.byteLength(expected) >= 140);
+  const { runtimeSnapshot } = await fixture.port.prepare({ ...fixture.request, sessionId, runId });
+  assert.equal(runtimeSnapshot.runRuntimeSnapshotRef, expected);
+});
+
+test('the actor preserves long Unicode session identities through commit, release and replay', async t => {
+  const sessionId = 'session:' + '会话🙂'.repeat(48);
+  const journal = new InMemoryCommandJournal();
+  await createSession(journal, sessionId);
+  const fixture = await httpPreparation(t);
+  fixture.useReviewer({ providerRuntimeRef: 'reviewer:identity-fixture' });
+  const actor = new SessionActor(sessionId, journal, {
+    kernel: emptyKernel(), runPreparation: fixture.port,
+    provider: { async *stream(request) {
+      yield providerEvent(request.requestId, 'text.delta', { text: 'Done.' });
+      yield providerEvent(request.requestId, 'completed', {});
+    } },
+    async dispose() {},
+  });
+  t.after(() => actor.dispose());
+  const reply = await actor.submit(messageCommand(sessionId, 'command:fixture', 'Test'));
+  assert.equal(reply.status, 'accepted', JSON.stringify(reply));
+  const final = await waitForProjection(actor, p => ['completed', 'failed', 'indeterminate'].includes(p.run?.status));
+  assert.equal(final.run.status, 'completed', JSON.stringify(final.terminalError));
+  const events = await readEvents(journal, sessionId);
+  const started = events.find(e => e.type === 'run.started');
+  const released = events.find(e => e.type === 'run.runtime.released');
+  const ref = `run-runtime:${sessionId}:${started.runId}`;
+  assert.ok(started.runId.startsWith(sessionId + ':run:'));
+  assert.ok(started.payload.inputMessageId.startsWith(sessionId + ':'));
+  assert.equal(started.payload.runtimeSnapshot.runRuntimeSnapshotRef, ref);
+  assert.equal(released.payload.runRuntimeSnapshotRef, ref);
+  assert.equal(recoverSession(sessionId, events).runRuntimeSnapshots[started.runId].runRuntimeSnapshotRef, ref);
+  const historicalRef = 'custom:previously-persisted';
+  const archived = structuredClone(events);
+  archived.find(e => e.type === 'run.started').payload.runtimeSnapshot.runRuntimeSnapshotRef = historicalRef;
+  archived.find(e => e.type === 'run.runtime.released').payload.runRuntimeSnapshotRef = historicalRef;
+  assert.equal(recoverSession(sessionId, archived).runRuntimeSnapshots[started.runId].runRuntimeSnapshotRef, historicalRef);
+});
 
 test('initial cold preparation outlives the short control deadline and releases the original catalog', async t => {
   const f = await httpPreparation(t, [], false, undefined, {

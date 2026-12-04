@@ -299,7 +299,7 @@ function decodeCommand(value: unknown): ConversationCommand {
       if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'settings'])
         || !isRecord(value.settings)
         || !hasExactKeys(value.settings, ['profileId', 'reasoningEffortOverride'])
-        || !validId(value.settings.profileId)
+        || !validModelProfileId(value.settings.profileId)
         || !validReasoningOverride(value.settings.reasoningEffortOverride)) {
         throw new Error('conversation_command_invalid');
       }
@@ -339,7 +339,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         || typeof value.text !== 'string'
         || (value.filesystemReferences !== undefined
           && !isFilesystemReferenceArray(value.filesystemReferences))
-        || (value.profileId !== undefined && !validId(value.profileId))
+        || (value.profileId !== undefined && !validModelProfileId(value.profileId))
         || (value.reasoningEffortOverride !== undefined && !validReasoningOverride(value.reasoningEffortOverride))
         || !validPluginSelections(value.pluginSelections)
         || !validGuidanceReferences(value.guidanceReferences)
@@ -359,7 +359,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         || !value.task.trim()
         || (value.filesystemReferences !== undefined
           && !isFilesystemReferenceArray(value.filesystemReferences))
-        || (value.profileId !== undefined && !validId(value.profileId))
+        || (value.profileId !== undefined && !validModelProfileId(value.profileId))
         || (value.reasoningEffortOverride !== undefined && !validReasoningOverride(value.reasoningEffortOverride))
         || !validPluginSelections(value.pluginSelections)
         || !validGuidanceReferences(value.guidanceReferences)
@@ -546,10 +546,13 @@ function validPluginSelections(value: unknown): boolean {
   });
 }
 
+function validModelProfileId(value: unknown): value is string {
+  return validId(value) && value.length <= 128;
+}
+
 function validId(value: unknown): value is string {
   return typeof value === 'string'
     && value.length > 0
-    && value.length <= 128
     && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 

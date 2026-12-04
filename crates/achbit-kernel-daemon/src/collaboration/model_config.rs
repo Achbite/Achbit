@@ -115,12 +115,11 @@ pub(super) fn configure(
         return fail("Only the project coordinator can change member model defaults");
     }
     let (origin, text) = human_instruction(db, p, id(v, "sessionId")?, id(v, "runId")?)?;
-    let address = req(v, "member")?;
     let allowed_target = |t: &Value| {
         owner["canDelegate"] == true && (owner["id"] == t["id"] || entities::may_delegate(owner, t))
     };
-    let mut m = entities::resolve_recipient(db, p, address, allowed_target)?;
-    let target = id(&m, "id")?.to_owned();
+    let mut m = entities::resolve_member_address(db, p, &v["member"], allowed_target)?;
+    let target = member_id(&m)?.to_owned();
     let reg = registration(db, id(&m, "registrationId")?)?;
     let models = if reg["kind"] == "native" {
         catalog.map_err(|error| Failure(error.into()))?

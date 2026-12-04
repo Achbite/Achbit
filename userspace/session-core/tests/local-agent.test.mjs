@@ -403,7 +403,7 @@ test('subagent model command overrides agree with the public schema', async () =
       assert.throws(() => decodeSessionControlCall('call:model-selection', 'agent', invalid));
     }
   }
-  const assignment = { action: 'assign', agentId: 'session:member', task: 'Follow up in the original Session.' };
+  const assignment = { action: 'assign', agentId: 'session:member:' + 'a'.repeat(160), task: 'Follow up in the original Session.' };
   assertRuntimeContract('AgentOperation', assignment);
   assert.deepEqual(decodeSessionControlCall('call:assign', 'agent', assignment).operation, assignment);
   for (const invalid of [{ ...assignment, task: '' }, { ...assignment, profileId: 'profile:other' },
@@ -2453,6 +2453,13 @@ test('tool prompt preparation binds exact callable tools and rejects invalid own
     catalogRevision: 'plugin-catalog:fixture',
     plugins: [],
   };
+  const longRef = 'tool-prompt:' + 'a'.repeat(150);
+  const [owner] = decodeToolPromptProviderSnapshots([{ providerRef: longRef + ':provider', origin: 'coreBuiltin',
+    contributions: [{ contributionRef: longRef, canonicalToolName: 'fs.read', usageGuidelines: ['Read text.'] }] }]);
+  const [preparedLong] = prepareToolPromptContributions([owner], [{ ...readTool, toolBindingRef: longRef + ':binding' }], selectedPlugins);
+  assertRuntimeContract('PreparedToolPromptContribution', preparedLong);
+  assert.equal(preparedLong.contributionRef, longRef);
+  assert.equal(preparedLong.preparedToolBindingRef, longRef + ':binding');
   const providers = decodeToolPromptProviderSnapshots([{
     providerRef: 'tool-prompt-provider:core',
     origin: 'coreBuiltin',
@@ -5653,12 +5660,16 @@ test('the real Session bridge persists model commands and passes effort through 
   const healthReplies = [await nextReply(), await nextReply()];
   assert.deepEqual(new Set(healthReplies.map((reply) => reply.requestId)), new Set(['bridge-limit', 'bridge-next']));
   assert.ok(healthReplies.every((reply) => reply.ok && reply.data.state === 'ready'));
-  const sessionId = 'session:bridge-settings';
+  const sessionId = 'session:bridge-settings:' + '会话🙂'.repeat(48);
   assert.equal((await send('createSession', { sessionId, displayTitle: 'Bridge fixture', workspaceBindings: [] })).ok, true);
-  const command = { schemaVersion: 'achbit.command.v3', type: 'session.model-settings.set', commandId: 'command:wire-settings', sessionId, settings: { profileId: 'profile:wire', reasoningEffortOverride: 'medium' } };
+  const command = { schemaVersion: 'achbit.command.v3', type: 'session.model-settings.set', commandId: sessionId + ':command:wire-settings', sessionId, settings: { profileId: 'profile:wire', reasoningEffortOverride: 'medium' } };
   const saved = await send('submit', { command });
   assert.equal(saved.ok, true, JSON.stringify(saved));
   const projection = (await send('snapshot', { sessionId })).data;
+  assert.equal(projection.sessionId, sessionId);
+  assert.deepEqual((await send('submit', { command })).data, { ...saved.data, status: 'replayed' });
+  const malformed = await send('submit', { command: { ...command, sessionId: sessionId + '\n' } });
+  assert.equal(malformed.error.code, 'conversation_command_invalid');
   assert.deepEqual(projection.modelSettings, command.settings);
   assert.equal(projection.run, null);
   const team = { ...command, type: 'session.subagent-settings.set', commandId: 'command:wire-team', settings: { ...projection.subagentSettings, enabled: true } };

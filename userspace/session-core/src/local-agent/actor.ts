@@ -915,7 +915,7 @@ export class SessionActor {
   private async handleDirectoryIndexDetach(
     command: Extract<ConversationCommand, { type: 'session.directory-index.detach' }>,
   ): Promise<CommandReply> {
-    if (!validProfileId(command.workspaceId)) {
+    if (!validSessionIdentity(command.workspaceId)) {
       return await this.recordRejection(
         command,
         'session_directory_index_invalid',
@@ -1323,7 +1323,7 @@ export class SessionActor {
   private async handleMessageFeedback(
     command: Extract<ConversationCommand, { type: 'message.feedback.set' }>,
   ): Promise<CommandReply> {
-    if (!validProfileId(command.messageId)) {
+    if (!validSessionIdentity(command.messageId)) {
       return await this.recordRejection(
         command,
         'message_feedback_target_invalid',
@@ -2315,7 +2315,7 @@ function validWorkspaceBinding(value: unknown): value is {
   const binding = value as Record<string, unknown>;
   return Object.keys(binding).every((key) => ['workspaceId', 'displayName'].includes(key))
     && typeof binding.workspaceId === 'string'
-    && validProfileId(binding.workspaceId)
+    && validSessionIdentity(binding.workspaceId)
     && typeof binding.displayName === 'string'
     && Boolean(binding.displayName.trim())
     && binding.displayName.length <= 160
@@ -2399,8 +2399,11 @@ function closesAssistantDraft(
 }
 
 function validProfileId(value: string): boolean {
+  return validSessionIdentity(value) && value.length <= 128;
+}
+
+function validSessionIdentity(value: string): boolean {
   return typeof value === 'string' && value.length > 0
-    && value.length <= 128
     && value.trim() === value
     && !/[\u0000-\u001f\u007f]/u.test(value);
 }
@@ -2423,7 +2426,7 @@ function validateFilesystemReferences(
       !reference
       || typeof reference !== 'object'
       || typeof reference.referenceId !== 'string'
-      || !validProfileId(reference.referenceId)
+      || !validSessionIdentity(reference.referenceId)
       || referenceIds.has(reference.referenceId)
       || !validWorkspaceBinding({
         workspaceId: reference.workspaceId,

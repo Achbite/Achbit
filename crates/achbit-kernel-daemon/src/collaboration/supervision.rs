@@ -118,7 +118,7 @@ pub(super) fn owner(db: &Connection, p: &str, task: &Value, chain: &[String]) ->
     Ok(None)
 }
 pub(super) fn busy(db: &Connection, p: &str, actor: &Value, failed_task: &str) -> R<bool> {
-    let member = id(actor, "id")?;
+    let member = member_id(actor)?;
     let owned:bool=db.query_row("WITH delivered AS (SELECT id,json_extract(data,'$.retryTicket') AS ticket FROM collab_attempts
         WHERE project=?1 AND task=?3 ORDER BY rowid DESC LIMIT 1)
         SELECT EXISTS(SELECT 1 FROM collab_tasks t JOIN collab_attempts a ON a.project=t.project AND a.task=t.id
@@ -157,7 +157,7 @@ pub(super) fn assign(db: &Connection, p: &str, task: &Value, attempt: &str, resu
     chain.push(id(task, "memberId")?.to_owned());
     let mut case = json!({"status":"human","taskId":t,"attemptId":attempt,"reason":"no_authorized_supervisor"});
     if let Some(actor) = owner(db, p, task, &chain)? {
-        let recipient = id(&actor, "id")?;
+        let recipient = member_id(&actor)?;
         let (msg, delivery) = deliver_result(db, p, task, attempt, recipient, "failed", result)?;
         case = json!({"status":"assigned","taskId":t,"attemptId":attempt,"ownerId":recipient,
             "reason":"failure_notified","messageId":msg,"deliveryId":delivery});
@@ -179,7 +179,7 @@ fn activate(
     chain: &[String],
     case: &mut Value,
 ) -> R<()> {
-    let owner = id(actor, "id")?;
+    let owner = member_id(actor)?;
     let reg = registration(db, id(actor, "registrationId")?)?;
     if reg["launchMode"] == "manual" {
         case["status"] = json!("human");
@@ -190,7 +190,7 @@ fn activate(
     let member = id(task, "memberId")?;
     let prompt=format!("Investigate failed project task {t}, attempt {attempt}, member {member}. Read the attempt and inspect its evidence. Decide a bounded remedy within your current mandate or request human review. Do not repeat an operation with unknown effects without evidence.");
     let triage = work::create(db, p, owner, &prompt, None, &[])?;
-    let assigned = id(&triage, "id")?;
+    let assigned = member_id(&triage)?;
     let origin = json!({"taskId":t,"attemptId":attempt,"memberId":member});
     db.execute("UPDATE collab_tasks SET data=json_set(data,'$.supervises',json(?),'$.supervisionChain',json(?)) WHERE project=? AND id=?",
         params![origin.to_string(),serde_json::to_string(chain)?,p,assigned])?;

@@ -3733,9 +3733,7 @@ fn selected_profile_id(
     Ok(selected.to_string())
 }
 
-pub(crate) fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
-}
+pub(crate) use achbit_kernel_abi::valid_session_identity as valid_id;
 
 fn random_id(prefix: &str) -> Result<String, SessionServiceError> {
     let mut entropy = [0_u8; 16];
