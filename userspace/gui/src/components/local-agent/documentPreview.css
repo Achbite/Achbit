@@ -57,7 +57,8 @@
 }
 .local-agent__reader {--ac-code-background:var(--ac-surface);grid-column:3;grid-row:2 / 4;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--ac-surface,var(--bg-panel));overflow:hidden;}
 .local-agent__reader[hidden], .reader-pane[hidden] {display:none;}
-.reader-resize {grid-column:2;grid-row:2 / 4;justify-self:center;}
+/* The center divider owns its grid track, not the edge of either scrollport. */
+.local-agent > .reader-resize {grid-column:2;grid-row:2 / 4;width:100%;}
 .reader-tabs {display:flex;align-items:stretch;gap:4px;min-height:40px;padding:4px 8px 0;background:var(--ac-surface,var(--bg-panel));}
 .reader-tabs__list {display:flex;align-items:stretch;min-width:0;overflow-x:auto;gap:4px;scroll-padding-inline:var(--ac-radius-inner);}
 /* Explicit widths include both feet in the strip's intrinsic width, even with one tab. */
@@ -241,7 +242,8 @@
 .reader-diff .conversation-diff-editor { flex:1; min-height:0; overflow:auto; }
 .reader-tree-panel { position:relative; display:flex; flex:none; flex-direction:column; min-height:0; background:var(--reader-tree-surface); }
 .reader-tree-panel[hidden] { display:none; }
-.reader-tree-panel > .reader-tree-resize { position:absolute; inset-block:0; left:0; transform:translateX(-50%); }
+.reader-tree-panel:has(> .reader-tree-resize) { box-sizing:border-box; padding-inline-start:var(--ac-resize-hit-width, 15px); }
+.reader-tree-panel > .reader-tree-resize { position:absolute; inset-block:0; inset-inline-start:0; }
 .resource-tree { display:flex; flex-direction:column; width:100%; flex:1; min-height:0; border-left:0; background:transparent; font-size:12px; }
 .resource-tree__filter { display:flex; align-items:center; gap:5px; margin:8px 12px; padding:7px 8px; border:0; border-radius:var(--ac-radius-control,8px); background:var(--ac-surface); }
 .resource-tree svg { flex:none; width:14px; height:14px; color:var(--ac-muted); }

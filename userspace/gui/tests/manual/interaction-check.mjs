@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { checkScrollbars } from './scrollbar-check.mjs';
+import { checkWorkbenchScrollbarOwners } from './scrollbar-separator-check.mjs';
 import { checkNavigationRail } from './navigation-rail-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
@@ -175,6 +176,7 @@ try {
   } else if (process.argv.includes('--workbench-edges')) {
     await checkWorkbenchEdges({ ...controls, type });
   } else if (process.argv.includes('--scrollbars')) {
+    await checkWorkbenchScrollbarOwners(controls);
     if (process.env.UI_PRODUCT_ROOT) await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/index.html');
     await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/completion.html');
   } else if (process.argv.includes('--navigation-checks')) {
@@ -208,6 +210,7 @@ try {
     await checkSendEcho({ ...controls, type });
   }
   async function fullSuite() {
+  await checkWorkbenchScrollbarOwners(controls);
   await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/completion.html');
   await checkNavigationRail({ ...controls, type });
   await checkWorkbenchEdges({ ...controls, type });

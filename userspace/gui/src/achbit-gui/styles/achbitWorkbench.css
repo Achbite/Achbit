@@ -60,7 +60,10 @@
   background: transparent;
 }
 
-.achbit-gui-navigation-box > .achbit-gui-navigation-resize { position:absolute; inset-block:var(--ac-titlebar-height) 0; right:0; transform:translateX(50%); }
+/* Reserve the separator's lane. A native scrollbar must receive the original press,
+   even when its thumb is transparent; a captured resize cannot hand it back. */
+.achbit-gui-navigation-body:has(+ .achbit-gui-navigation-resize) { padding-inline-end: var(--ac-resize-hit-width, 15px); }
+.achbit-gui-navigation-box > .achbit-gui-navigation-resize { position:absolute; inset-block:var(--ac-titlebar-height) 0; inset-inline-end:0; }
 
 .achbit-gui-navigation-box__titlebar {
   display: flex;
