@@ -3,7 +3,8 @@
   --ac-control-background: transparent;
   --ac-control-foreground: var(--ac-foreground);
   --ac-control-border: var(--ac-border-strong);
-  --ac-scroll-size: 6px;
+  /* A slim painted thumb inside a wider, native hit target on either axis. */
+  --ac-scroll-size: 10px;
   --ac-scroll-thumb: color-mix(in srgb, var(--ac-muted) 27%, transparent);
   --ac-scroll-hover: color-mix(in srgb, var(--ac-muted) 45%, transparent);
 }
@@ -26,11 +27,14 @@
   background: transparent;
 }
 :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
   border-radius: 9px;
+  background-clip: padding-box;
   background-color: var(--ac-scroll-paint);
 }
 :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:hover,
 :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
   background-color: var(--ac-scroll-hover);
 }
 @media (prefers-reduced-motion: no-preference) {

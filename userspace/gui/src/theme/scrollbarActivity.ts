@@ -1,6 +1,7 @@
 import './nativeControls.css';
 
-const idleDelayMs = 350;
+// Leave time to move from the wheel/trackpad to the thumb before it fades.
+const idleDelayMs = 1400;
 const activityAttribute = 'data-ac-scrolling';
 
 export function installScrollbarActivity(doc: Document): () => void {

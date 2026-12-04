@@ -40,7 +40,11 @@ export async function checkScrollbars({ navigateEntry, cmd, evaluate, frame, unt
     type, x, y, buttons, button: buttons || type === 'mouseReleased' ? 'left' : 'none',
     ...(type === 'mouseMoved' ? {} : { clickCount: 1 }),
   });
-  const rest = () => new Promise(done => setTimeout(done, 510));
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  const idle = async axis => {
+    await until(`!document.getElementById('scroll-test-${axis}').hasAttribute('data-ac-scrolling')`);
+    await pause(150); // allow the optional paint transition to finish
+  };
   const sample = async axis => { const p = await position(axis); return pixel(p.x, p.y); };
 
   try {
@@ -52,7 +56,8 @@ export async function checkScrollbars({ navigateEntry, cmd, evaluate, frame, unt
       for (const axis of ['x', 'y']) {
         await evaluate("document.getElementById('scroll-test-y').scrollTop = 0; document.getElementById('scroll-test-x').scrollLeft = 0");
         await mouse('mouseMoved', 50, 65);
-        await rest();
+        await frame(); // resetting either axis can enqueue its own scroll event
+        await Promise.all([idle('x'), idle('y')]);
         const initial = await position(axis);
         assert.ok(initial.gutter > 0, 'exercise a classic scrollbar with reserved space');
         const bg = await sample(axis);
@@ -66,10 +71,12 @@ export async function checkScrollbars({ navigateEntry, cmd, evaluate, frame, unt
         assert.equal(moved.gutter, initial.gutter, 'scroll activity preserves the cross-axis viewport size');
         const active = await sample(axis);
         assert.notEqual(active, bg, axis + ' thumb paints during scrolling');
-        await rest();
+        await pause(600);
+        assert.ok((await position(axis)).active, axis + ' leaves time to acquire the thumb after a wheel event');
+        await idle(axis);
         assert.equal(await sample(axis), bg, axis + ' hides while pointer stays over content');
         await mouse('mouseMoved', moved.x, moved.y);
-        await rest();
+        await pause(200);
         assert.notEqual(await sample(axis), bg, axis + ' stationary hover keeps thumb visible');
         await mouse('mousePressed', moved.x, moved.y, 1);
         await frame();
@@ -77,13 +84,14 @@ export async function checkScrollbars({ navigateEntry, cmd, evaluate, frame, unt
         await frame();
         const dragX = moved.x + (left ? 16 : -12), dragY = moved.y + (left ? -12 : 16);
         await mouse('mouseMoved', dragX, dragY, 1);
-        await rest();
+        await frame();
+        await idle(axis);
         const dragged = await position(axis);
         assert.ok(dragged.offset > moved.offset, axis + ' native drag moves the viewport');
         assert.notEqual(await sample(axis), bg, axis + ' thumb stays visible while pressed off the rail');
         await mouse('mouseReleased', dragX, dragY);
         await mouse('mouseMoved', 50, 65);
-        await rest();
+        await idle(axis);
         assert.equal(await sample(axis), bg, axis + ' released thumb hides');
         assert.equal((await position(axis)).gutter, initial.gutter, 'idle preserves the gutter');
         await record(windowName + '-scrollbar-' + axis + '-contrast-' + contrast,
