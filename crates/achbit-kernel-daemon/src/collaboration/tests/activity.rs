@@ -419,6 +419,24 @@ fn tool_parts_page_unicode_only_for_the_owning_member_call_and_cascade_with_atte
         )
         .to_string()
         .contains("🦀"));
+    let scoped = json!({"action":"attempt.read","projectId":"p","scopeSessionId":"a","memberId":"worker",
+        "taskId":t["id"],"attemptId":job.attempt_id});
+    let old_cursor = st.run_command(scoped.clone(), false)["activityCursor"].clone();
+    let command = format!("echo {}\nprivate continuation", "界".repeat(200));
+    let input = json!({"command":command,"cwd":"/private/member-dir"}).to_string();
+    record_frame(&st.c, &st.s, &job, vec![], vec![mk("input", input, false)]).unwrap();
+    let updated = st.run_command(scoped, false);
+    let preview = updated["activity"][0]["commandPreview"].as_str().unwrap();
+    assert_eq!(preview, format!("echo {}…", "界".repeat(175)));
+    assert_ne!(updated["activityCursor"], old_cursor);
+    assert!(updated["activity"][1].get("commandPreview").is_none());
+    assert!(!updated.to_string().contains("/private/member-dir"));
+    for query in [
+        json!({"action":"attempt.read","projectId":"p","taskId":t["id"],"attemptId":job.attempt_id}),
+        json!({"action":"events.read","projectId":"p","scopeSessionId":"a"}),
+    ] {
+        assert!(!st.run_command(query, false).to_string().contains("echo 界"));
+    }
     // A completion supersedes the streamed text, never repeats it.
     record_frame(
         &st.c,

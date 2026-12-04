@@ -218,3 +218,35 @@ test('the shared disclosure keeps an opened search and the real command error wh
     assert.ok(html.indexOf('command failed')<html.indexOf('<code>ws_A</code>'));
   }
 });
+
+test('Shell rows keep one command and state; approval belongs to the pending user decision', async t => {
+  const [{ ToolActivityGroup }, { ConversationVirtualRow }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ToolActivityDetails.tsx', '/src/components/local-agent/ConversationVirtualRow.tsx']);
+  const layout = { state: new Map([['tool-group:expanded', true]]) };
+  const command = 'Get-ChildItem -Path .\nGet-Location';
+  const item = { ...local, activityId: 'tool:windows', callId:'call:windows', label:'powershell',
+    tool:{operation:'powershell', resources:[], process:{command, delivery:'sent', result:{exitCode:0,durationMs:8}, output:{stdout:'tree-output'}}} };
+  const render = (entry, language = 'zh-CN', props = {}) => renderToStaticMarkup(createElement(ConversationVirtualRow,
+    { rowKey:'shell', eager:true, virtualizer:{layout:()=>layout}, children:()=>createElement(ToolActivityGroup,
+      { activities:[entry], language, onOpenWorkspaceResource(){}, onExpand(){}, ...props }) }));
+  assert.match(render(item), /<strong>Get-ChildItem -Path .\nGet-Location<\/strong>/u);
+  assert.doesNotMatch(render(item), /data-shell-status|data-process-delivery|送入|tree-output/);
+  for (const [state, key] of [['active','agent.run.status.running'],['waiting','agent.tool.status.waiting'],['requested','agent.tool.status.requested'],
+    ['failed','agent.tool.shell.incomplete'],['denied','agent.tool.shell.incomplete'],['cancelled','agent.tool.shell.incomplete']]) {
+    assert.ok(render({...item, status:state}).includes('data-shell-status="' + key + '"'));
+  }
+  const nonzero = {...item, tool:{...item.tool,process:{...item.tool.process,result:{exitCode:7,durationMs:8}}}};
+  assert.match(render(nonzero), />未完成</u);
+  assert.match(render(nonzero, 'en-US'), />Unfinished</u);
+  const pendingApproval = {runId,callId:item.callId};
+  const pending = {...item,status:'waiting'};
+  assert.match(render(pending,'zh-CN',{pendingApproval}), /local-agent__shell-approval/u);
+  assert.doesNotMatch(render(pending,'zh-CN',{pendingApproval,reviewingApproval:true}), /local-agent__shell-approval/u);
+  assert.doesNotMatch(render(pending,'zh-CN',{pendingApproval:{...pendingApproval,callId:'other'}}), /local-agent__shell-approval/u);
+  layout.state.set('tool:tool:windows:expanded',true);
+  const expanded = render(nonzero);
+  assert.match(expanded,/tree-output/);
+  assert.match(expanded,/退出码[^<]*7/u);
+  assert.match(expanded,/执行详情/u);
+  assert.equal(expanded.split(command).length-1,1);
+});

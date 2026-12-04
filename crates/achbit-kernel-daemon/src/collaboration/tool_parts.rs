@@ -137,6 +137,81 @@ pub(super) fn write(db: &Connection, project: &str, attempt: &str, parts: &[Tool
     Ok(())
 }
 
+/// Only the scoped member reader requests commands. Full arguments and results stay paged.
+pub(super) fn command_previews(
+    db: &Connection,
+    project: &str,
+    attempt: &Value,
+    activity: &mut [Value],
+) -> R<()> {
+    let native = attempt["registration"]["kind"] == "native";
+    let mut calls = activity
+        .iter_mut()
+        .filter(|row| {
+            row["kind"] == "tool"
+                && matches!(
+                    opt(row, "label"),
+                    Some("bash" | "powershell" | "commandExecution" | "execute")
+                )
+        })
+        .peekable();
+    if calls.peek().is_none() {
+        return Ok(());
+    }
+    let (sql, owner, run) = if native {
+        let Some((session, run)) = opt(attempt, "sessionId").zip(opt(attempt, "runId")) else {
+            return Ok(());
+        };
+        if !source::has_journal(db)? {
+            return Ok(());
+        }
+        ("SELECT coalesce(json_extract(payload_json,'$.input.command'),json_extract(payload_json,'$.record.input.command')) AS cmd
+          FROM journal.session_events e WHERE session_id=?2 AND run_id=?4 AND call_id=?3
+          AND event_type IN ('tool.requested','tool.completed') AND typeof(cmd)='text'
+          AND EXISTS(SELECT 1 FROM session_catalog WHERE project_id=?1 AND session_id=?2)
+          AND NOT EXISTS(SELECT 1 FROM journal.session_events edit WHERE edit.session_id=?2 AND edit.sequence>e.sequence
+             AND edit.event_type='conversation.revised' AND e.sequence BETWEEN json_extract(edit.payload_json,'$.fromSequence') AND json_extract(edit.payload_json,'$.throughSequence'))
+          ORDER BY sequence DESC LIMIT 1", session, Some(run))
+    } else {
+        ("SELECT CASE WHEN json_valid(body) THEN CASE WHEN json_type(body,'$.command')='text'
+          THEN substr(json_extract(body,'$.command'),1,181) END END
+          FROM collab_execution_tool_parts WHERE project=?1 AND attempt=?2 AND item=?3 AND part='input' AND start=0",
+          id(attempt, "id")?, None)
+    };
+    let mut stmt = db.prepare(sql)?;
+    for row in calls {
+        let Some(item) = opt(row, "itemId") else {
+            continue;
+        };
+        let command: Option<String> = match run {
+            Some(run) => stmt
+                .query_row(params![project, owner, item, run], |r| r.get(0))
+                .optional()?
+                .flatten(),
+            None => stmt
+                .query_row(params![project, owner, item], |r| r.get(0))
+                .optional()?
+                .flatten(),
+        };
+        if let Some(command) = command {
+            // External tool parts were scrubbed at ingestion. Scrub native text before shortening it.
+            let command = if native { safe_text(&command) } else { command };
+            let first = command.lines().next().unwrap_or_default();
+            let mut chars = first.chars();
+            let mut preview: String = chars.by_ref().take(180).collect();
+            if !preview.trim().is_empty() {
+                if chars.next().is_some()
+                    || first.len() < command.trim_end_matches(['\r', '\n']).len()
+                {
+                    preview.push('…');
+                }
+                row["commandPreview"] = json!(preview);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn external(
     db: &Connection,
     p: &str,

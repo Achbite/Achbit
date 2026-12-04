@@ -562,7 +562,7 @@
 .local-agent__provider-stage--releaseFailed > .local-agent__stage-dot { color: var(--ac-danger); background: currentColor; }
 .local-agent__input-rejection { font-size: calc(12px * var(--ac-ui-font-scale, 1)); overflow-wrap: anywhere; }
 .local-agent__input-rejection > div { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }
-.local-agent__tool-entry--rejected .local-agent__tool-entry-heading { color: var(--ac-warning); }
+.local-agent__tool-entry--rejected:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading { color: var(--ac-warning); }
 
 .local-agent__run-spinner {
   box-sizing: border-box;
@@ -814,11 +814,21 @@
   color: var(--ac-faint);
 }
 
-.local-agent__tool-entry--failed .local-agent__tool-entry-heading span,
-.local-agent__tool-entry--denied .local-agent__tool-entry-heading span,
-.local-agent__tool-entry--indeterminate .local-agent__tool-entry-heading span {
+.local-agent__tool-entry--failed:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading span,
+.local-agent__tool-entry--denied:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading span,
+.local-agent__tool-entry--indeterminate:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading span {
   color: var(--ac-danger);
 }
+
+.local-agent__tool-entry--shell .local-agent__tool-entry-heading[aria-expanded='true'] strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.local-agent__tool-entry-heading [data-shell-status] { white-space: nowrap; }
+.local-agent__tool-entry-heading .local-agent__shell-approval { color: var(--ac-warning); }
+.local-agent__shell-diagnostics > summary { cursor: pointer; color: var(--ac-muted); }
 
 .local-agent__tool-entry-chevron {
   display: grid;

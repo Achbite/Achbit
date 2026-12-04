@@ -202,6 +202,11 @@
 .project-activity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
 .project-activity-line time { margin-inline-start: auto; font-size: var(--ac-font-caption); color: var(--ac-muted); font-variant-numeric: tabular-nums; }
 .project-activity-line strong { font-weight: var(--ac-weight-medium); }
+.project-activity-line--shell { flex-wrap: nowrap; }
+.project-activity-line--shell strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-activity-line--shell [data-shell-status] { flex: none; color: var(--ac-muted); }
+.project-recorded-tool[open] .project-activity-line--shell strong { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-tool-record > time { color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .project-activity-line > svg { flex-shrink: 0; color: var(--ac-muted); }
 .project-activity-text { white-space: pre-wrap; }
 .project-activity-list details > summary { align-items: start; }

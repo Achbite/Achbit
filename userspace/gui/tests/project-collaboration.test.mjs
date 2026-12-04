@@ -438,3 +438,19 @@ test('rail summaries preserve ordinary titles and resolve waiting peers from the
   assert.deepEqual(waitReference(snapshot, events, 'question'), { title: 'Review the evidence', recipients: ['researcher'] });
   assert.equal(waitReference(snapshot, events, 'outside-the-loaded-journal'), undefined);
 });
+
+test('member Shell history retains its command through settlement and opens scoped details on demand', async t => {
+  const [{ AttemptActivity }] = await loadGuiModules(t, ['/src/components/collaboration/AttemptActivity.tsx']);
+  const target = {projectId:'p',scopeSessionId:'parent',memberId:'m',taskId:'t',attemptId:'a'};
+  const first = {itemId:'i',sequence:1,kind:'tool',state:'running',createdAt:'2026-12-03T09:00:00Z',
+    label:'commandExecution', commandPreview:'git status --short'};
+  const view = state => renderToStaticMarkup(createElement(AttemptActivity, {
+    events:[first,{itemId:'i',sequence:2,kind:'tool',state,createdAt:'2026-12-03T09:01:00Z',text:'Recorded tool details.'}],
+    status:'succeeded',target,language:'en-US'}));
+  assert.match(view('failed'), /class="project-recorded-tool" data-tool-item="i"/);
+  assert.match(view('failed'), /project-activity-line--shell/);
+  assert.match(view('failed'), /<strong>git status --short<\/strong>/);
+  assert.match(view('failed'), />Unfinished</);
+  assert.doesNotMatch(view('failed'), /Recorded tool details|data-tool-part|data-status="failed"/);
+  assert.doesNotMatch(view('completed'), /Unfinished|data-shell-status|data-tool-part/);
+});

@@ -81,6 +81,8 @@ export interface CollaborationAttemptActivity {
   kind: 'tool' | 'reasoning' | 'message';
   state: 'requested' | 'running' | 'completed' | 'failed' | 'cancelled' | 'denied' | 'indeterminate' | 'skipped' | 'expired';
   itemId?: string;
+  /** First line of a displayable Shell command, available in scoped member history. */
+  commandPreview?: string;
   label?: string;
   text?: string;
 }

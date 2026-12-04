@@ -9,4 +9,5 @@ These rules supplement the repository's parent `AGENTS.md`.
 - `useUiOwner` is diagnostic identity, not a component factory or a state store. Do not add a parallel registry of mounted business state.
 - Use the [framework layers and naming guide](src/ui-components/README.md#framework-layers-and-entry-points) to place a component, hook, container or extension at its owner.
 - For a change to scrolling, feedback or nested surfaces, use the container and interaction contracts in [the component guide](src/ui-components/README.md#containers-and-feedback). Check the normal user action and the owning surface together.
+- Use the command and its current state for Shell summaries in conversation and member history. Keep technical details in the expanded row and emphasize actions that need the user. Follow the [Shell tool row guide](src/ui-components/README.md#shell-calls-in-conversation-history).
 - Keep GUI typechecks, builds and tests in the verified project development container. Preserve the existing behavior checks when moving native controls behind shared components.

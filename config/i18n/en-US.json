@@ -991,6 +991,8 @@
     "agent.tool.activity.didNotComplete": "{operation} did not complete{target}",
     "agent.tool.activity.runningOperation": "Running {operation}{target}",
     "agent.tool.detail.operation": "Tool",
+    "agent.tool.shell.incomplete": "Unfinished",
+    "agent.tool.shell.executionDetails": "Execution details",
     "agent.tool.shell.running": "Shell running",
     "agent.tool.shell.awaitingResult": "Waiting for Shell result",
     "agent.tool.shell.managed": "Managed command",

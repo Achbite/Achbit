@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CollaborationAttemptActivity, CollaborationTaskStatus } from '@achbit/protocol';
 import { readAttemptTool, readProjectAttempt, type AttemptIdentity, type AttemptToolTarget, type ToolContentPart } from '../../services/collaboration';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
+import { shellStatusKey } from '../local-agent/shellProgress';
 import { Button, DisclosureSummary, UiIcon } from '../../ui-components';
 import { projectText } from './projectView';
 
@@ -14,7 +15,10 @@ function recentActivity(events: readonly CollaborationAttemptActivity[], deliver
     const texts = previous?.texts ?? [];
     if (event.text && !texts.includes(event.text)) texts.push(event.text);
     rows.delete(key);
-    rows.set(key, { event: { ...event, label: event.label ?? previous?.event.label }, texts });
+    rows.set(key, { event: {
+      ...event, label: event.label ?? previous?.event.label,
+      commandPreview: event.commandPreview ?? previous?.event.commandPreview,
+    }, texts });
   }
   return Array.from(rows, ([key, row]) => ({ key, ...row })).reverse();
 }
@@ -63,20 +67,27 @@ export function AttemptActivity({ events, status, language, deliveredText, targe
   const clock = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const list = (items: typeof rows) => <ol className="project-activity-list">{items.map(({ key, event, texts }) => {
     const stamp = new Date(event.createdAt);
-    const line = (
-      <div className="project-activity-line">
-        <UiIcon name={event.kind === 'tool' ? 'tool' : event.kind === 'message' ? 'session' : 'activity'} size={13} />
-        <strong>{event.label || tr(event.kind === 'reasoning' && !event.text ? 'activity.reasoningPhase' : 'activity.' + event.kind)}</strong>
-        {(event.kind === 'tool' || (event.kind === 'reasoning' && !event.text)) &&
-          <small className="project-status" data-status={event.state}>{tr('activity.' + event.state)}</small>}
-        {Number.isFinite(stamp.getTime()) && <time dateTime={stamp.toISOString()}>{clock.format(stamp)}</time>}
-      </div>
-    );
     const scopedTool = event.kind === 'tool' && event.itemId && target?.scopeSessionId && target.memberId ?
       {...target, scopeSessionId:target.scopeSessionId, memberId:target.memberId, itemId:event.itemId} : null;
+    const shell = event.kind === 'tool' && Boolean(event.commandPreview || ['bash', 'powershell', 'commandExecution', 'execute'].includes(event.label ?? ''));
+    const state = shell ? shellStatusKey(event.state) : undefined;
+    const time = Number.isFinite(stamp.getTime()) && <time dateTime={stamp.toISOString()}>{clock.format(stamp)}</time>;
+    const line = (
+      <div className={shell ? 'project-activity-line project-activity-line--shell' : 'project-activity-line'}>
+        <UiIcon name={shell ? 'terminal' : event.kind === 'tool' ? 'tool' : event.kind === 'message' ? 'session' : 'activity'} size={13} />
+        <strong>{event.commandPreview || event.label || tr(event.kind === 'reasoning' && !event.text ? 'activity.reasoningPhase' : 'activity.' + event.kind)}</strong>
+        {shell ? state && <small data-shell-status={state}>{t(language, state)}</small>
+          : (event.kind === 'tool' || (event.kind === 'reasoning' && !event.text)) &&
+            <small className="project-status" data-status={event.state}>{tr('activity.' + event.state)}</small>}
+        {(!shell || !scopedTool) && time}
+      </div>
+    );
+    const notes = texts.map(text => <p key={text} className="project-activity-text">{text}</p>);
     return <li key={key}>
-      {scopedTool ? <RecordedTool key={JSON.stringify(scopedTool)} target={scopedTool} language={language} active={active} stage={event.state} heading={line} /> : line}
-      {texts.map(text => <p key={text} className="project-activity-text">{text}</p>)}
+      {scopedTool ? <RecordedTool key={JSON.stringify(scopedTool)} target={scopedTool} language={language} active={active} stage={event.state} heading={line}>
+        {shell && <>{time}{notes}</>}
+      </RecordedTool> : line}
+      {(!shell || !scopedTool) && notes}
     </li>;
   })}</ol>;
   return <section className="project-activity" aria-label={tr('activity.title')}>
@@ -85,13 +96,14 @@ export function AttemptActivity({ events, status, language, deliveredText, targe
   </section>;
 }
 
-function RecordedTool({target, language, stage, heading, active}: {
-  target: AttemptToolTarget; language: UiLanguage; stage: string; heading: ReactNode; active: boolean;
+function RecordedTool({target, language, stage, heading, active, children}: {
+  target: AttemptToolTarget; language: UiLanguage; stage: string; heading: ReactNode; active: boolean; children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return <details className="project-recorded-tool" open={open} data-tool-item={target.itemId} onToggle={event => setOpen(event.currentTarget.open)}>
     <DisclosureSummary>{heading}</DisclosureSummary>
     {open && <div className="project-tool-record">
+      {children}
       <ToolContent target={target} part="input" language={language} active={active} />
       <ToolContent key={stage} target={target} part="output" language={language} active={active} />
     </div>}

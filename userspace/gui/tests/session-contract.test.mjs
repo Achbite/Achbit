@@ -5138,10 +5138,9 @@ test('queued tools and permission review never claim that execution has started'
   ]);
   const tool = { activityId: 'tool:queued', kind: 'tool', status: 'requested', label: 'bash', runId: 'run:test', sequence: 1,
     tool: { operation: 'bash', resources: [], shell: { command: 'git status', cwd: '/project', executionScope: 'workspace', terminal: false } } };
-  assert.match(toolActivitySummary(tool, 'zh-CN'), /已请求/);
-  assert.doesNotMatch(toolActivitySummary(tool, 'zh-CN'), /正在运行|已运行/);
-  assert.match(toolActivitySummary({ ...tool, status: 'waiting' }, 'zh-CN'), /等待中/);
-  assert.match(toolActivitySummary({ ...tool, status: 'active' }, 'zh-CN'), /正在运行/);
+  for (const status of ['requested', 'waiting', 'active']) {
+    assert.equal(toolActivitySummary({ ...tool, status }, 'zh-CN'), 'git status');
+  }
   const mixed = toolGroupSummary([{ ...tool, status: 'active' }, tool, tool, tool], 'zh-CN');
   assert.equal(mixed, '运行命令', 'a mixed group describes commands without counts or a claim that queued calls have run');
   const { createElement } = await import('react');
@@ -5622,15 +5621,16 @@ test('draft subagent edits save future defaults without starting a Session; crea
   assert.deepEqual(useSettingsStore.getState().effectiveSettings, userSettingsWithSubagents(defaults));
 });
 
-test('shell search and read summaries distinguish intent from exact fs.read evidence', async t => {
+test('shell history identifies the command independently of intent and preserves exact fs.read evidence', async t => {
   const { toolActivitySummary } = await loadGuiModule(t, '/src/components/local-agent/ToolActivityDetails.tsx');
   const activity = { kind: 'tool', label: 'bash', status: 'active', tool: { operation: 'bash', resources: [],
     shell: { command: 'rg TODO src', cwd: '.' }, shellIntents: [{ kind: 'search', query: 'TODO', targets: ['src'] }] } };
-  assert.equal(toolActivitySummary(activity, 'zh-CN'), '在 src 中搜索“TODO”');
-  assert.equal(toolActivitySummary({ ...activity, status: 'completed' }, 'zh-CN'), '已在 src 中搜索“TODO”');
+  assert.equal(toolActivitySummary(activity, 'zh-CN'), 'rg TODO src');
+  assert.equal(toolActivitySummary({ ...activity, status: 'completed' }, 'zh-CN'), 'rg TODO src');
   assert.doesNotMatch(toolActivitySummary({ ...activity, status: 'failed' }, 'zh-CN'), /已在|已读取/);
+  activity.tool.shell.command = 'cat README.md';
   activity.tool.shellIntents = [{ kind: 'read', targets: ['README.md'] }];
-  assert.equal(toolActivitySummary({ ...activity, status: 'completed' }, 'zh-CN'), '读取目标: README.md');
+  assert.equal(toolActivitySummary({ ...activity, status: 'completed' }, 'zh-CN'), 'cat README.md');
   assert.match(toolActivitySummary({ ...activity, status: 'completed', tool: { operation: 'fs.read', resources: [{ label: 'README.md' }] } }, 'zh-CN'), /已读取/);
 });
 

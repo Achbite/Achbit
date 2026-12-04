@@ -291,7 +291,10 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
             .filter(|s| *s > 0 && v.get("afterActivityCursor").is_none())
             .ok_or_else(|| Failure("Invalid earlier activity boundary".into()))?,
     };
-    let (activity, more) = activity::read(db, p, a, before)?;
+    let (mut activity, more) = activity::read(db, p, a, before)?;
+    if v.get("scopeSessionId").is_some() {
+        tool_parts::command_previews(db, p, a, &mut activity)?;
+    }
     // Include status and review even for a silent attempt. Unrelated bus events
     // cannot invalidate the selected task's execution cursor.
     use sha2::{Digest, Sha256};
@@ -299,7 +302,11 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
         .last()
         .and_then(|r| r["sequence"].as_i64())
         .unwrap_or(0);
-    let cursor = format!("{:x}:{}", Sha256::digest(serde_json::to_vec(&t)?), latest);
+    let cursor = format!(
+        "{:x}:{}",
+        Sha256::digest(serde_json::to_vec(&(&t, &activity))?),
+        latest
+    );
     Ok(
         json!({"task":t,"attempt":a,"activity":activity,"activityCursor":cursor,"nextBeforeActivitySequence":more}),
     )

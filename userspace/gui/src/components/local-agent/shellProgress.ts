@@ -24,3 +24,21 @@ export function shellCommandPreview(activity: ActivityProjection): string {
   const first = command.split(/\r?\n/)[0] ?? '';
   return first.length > 180 || first.length < command.length ? `${first.slice(0, 180)}…` : first;
 }
+
+export function historyShellCommand(activity: ActivityProjection): string | undefined {
+  const tool = activity.tool;
+  const operation = tool?.operation ?? activity.label;
+  if (activity.kind !== 'tool' || !(tool?.shell || (operation === 'bash' || operation === 'powershell'))) return undefined;
+  return tool?.shell?.command || tool?.process?.command || operation;
+}
+
+export function shellStatusKey(state: string): string | undefined {
+  switch (state) {
+    case 'completed': return undefined;
+    case 'active':
+    case 'running': return 'agent.run.status.running';
+    case 'requested': return 'agent.tool.status.requested';
+    case 'waiting': return 'agent.tool.status.waiting';
+    default: return 'agent.tool.shell.incomplete';
+  }
+}

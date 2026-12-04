@@ -70,20 +70,25 @@ def run_sample(ctl, srv, pool, approval, ordinal):
         p=qa.until(ready,30,'Run did not enter gated/idle state'); run=p['run']['runId']
         workers=[a for a in p['activities'] if a.get('tool',{}).get('process',{}).get('jobId')==c.job]; qa.check(len(workers)==1,('expected one activity',len(workers)))
         c.call_id=workers[0]['callId']; qa.open_card(c)
-        sel=c.card+' [data-process-delivery="pending"]'; txt=qa.DELIVERY['pending']
-        ctl.action('wait',{'waitFor':{'selector':c.card+' [data-process-delivery="running"]','text':qa.DELIVERY['running'],'visible':True}})
+        sel = c.card + '.local-agent__tool-entry--completed ' + qa.QUIET_HEADING
+        txt = c.command.split(';', 1)[0]
+        qa.check_delivery(c, 'running')
+        ctl.action('wait',{'waitFor':{'selector':c.card + ' ' + qa.SHELL_RUNNING,'text':'运行中','visible':True}})
         # Begin observing before opening the worker gate; both routes use the
         # same machine's epoch clock. A late observer only overestimates latency.
         watcher=pool.submit(ctl.action,'wait',{'waitFor':{'selector':sel,'text':txt,'visible':True,'timeoutMs':6000}},False)
         c.gate.write_text('release'); obs=watcher.result(timeout=12); actual=obs['result']; qa.check(actual['condition']['matched'] and actual['timing']['rendered'] and txt in actual['after']['text'],'GUI terminal text not rendered')
         gui=obs['acceptedAtMs']+math.ceil(obs['responseDurationMs']); qa.dump(c.rec/'gui-observation.json',{'renderedThroughMs':gui,'source':obs['operationId'],'text':actual['after']['text'],'timing':actual['timing']})
+        qa.check_delivery(c, 'pending')
         if approval:
             gate=p['pendingApproval']; op=gate['preview']['operation']; qa.check(op['toolName']=='fs.read' and qa.winpath(op['arguments']['path'])==c.external and not gate['preview']['fileAccess']['write'],('wrong fixture decision',op))
-            qa.check(not c.arrived.is_set() and '等待审批' in actual['after']['text'],('approval not visible or turn out of order',actual['after']['text']))
+            ctl.action('wait', {'waitFor': {'selector': '.local-agent__decision button[aria-label="拒绝"]', 'visible': True}})
+            qa.check(not c.arrived.is_set(), 'Main turn overtook the pending read approval')
             # Reject this one fixture read: no external data or lasting grant is needed.
             ctl.debug('task','respond',params={'sessionId':c.sid,'command':{'type':'approval.respond','runId':run,'callId':gate['callId'],'approvalId':gate['approvalId'],'decision':'deny'}})
         qa.until(lambda:(c.model.assert_healthy() or c.arrived.is_set()),12,'Provider never received terminal result'); c.respond.set()
         qa.until(lambda: ctl.proj(c.sid)['run']['status']=='completed',12,'run did not settle')
+        qa.check_delivery(c, 'sent')
         ev,_=ctl.db(c.sid); terms=[e for e in ev if e['type']=='process.updated' and e['payload']['job']['jobId']==c.job and e['payload']['job']['status']!='active']; qa.check(len(terms)==1,'terminal event not unique'); term=terms[0]; j=term['payload']['job']
         ack=[ref for e in ev if e['type']=='provider.turn.settled' and e['payload']['purpose']=='agent' and e['payload']['outcome']=='completed' for ref in e['payload'].get('processResults',[])]; qa.check(ack==[{k:j[k] for k in ('sessionId','runId','callId','attemptId','jobId','revision')}],('delivery receipt mismatch',ack))
         base=int(term['at']); approved=max([base]+[int(e['at']) for e in ev if e['type']=='approval.resolved']); sample={'guiMs':gui-base,'providerMs':c.received-approved,'gateWaitMs':approved-base,'terminalMs':base,'receivedMs':c.received,'renderedMs':gui,'eligibleMs':approved,'delivery':ack[0]}; qa.check(min(sample['guiMs'],sample['providerMs'])>=0,'Clock or event ordering disagreement');qa.dump(c.rec/'sample.json',sample);return sample

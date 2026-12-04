@@ -991,6 +991,8 @@
     "agent.tool.activity.didNotComplete": "{operation} 未完成{target}",
     "agent.tool.activity.runningOperation": "正在执行 {operation}{target}",
     "agent.tool.detail.operation": "工具",
+    "agent.tool.shell.incomplete": "未完成",
+    "agent.tool.shell.executionDetails": "执行详情",
     "agent.tool.shell.running": "Shell 正在运行",
     "agent.tool.shell.awaitingResult": "等待 Shell 结果",
     "agent.tool.shell.managed": "托管命令",
