@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Write the title and report in English. Issues that do not meet the contribution requirements will be rejected and closed immediately. See `CONTRIBUTING.md`.
+        Write the title and report in English. Issues that do not meet the [contribution requirements](https://github.com/Achbite/Achbit/blob/main/CONTRIBUTING.md) will be rejected and closed immediately.
         Remove credentials, signed URLs, personal data and private paths from text and attachments before submitting. Ask a maintainer for the private reporting route if the report itself is sensitive.
   - type: textarea
     id: problem
@@ -26,7 +26,7 @@ body:
     id: verification
     attributes:
       label: Verification and results
-      description: Give a concrete observation, exit code or short redacted excerpt. For intermittent problems, include the frequency if known. Identify any relevant check you could not run and why.
+      description: Say where you observed the result (your device, CI, a fixture, or someone else's report). Give an exit code or short redacted observation, the frequency if known, and any relevant check you could not run. A failing reproduction is useful evidence.
     validations:
       required: true
   - type: textarea
