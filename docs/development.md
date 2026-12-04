@@ -64,7 +64,7 @@ For an explicitly requested validated automation or artifact-publication workflo
 | `mode` | Effects after `--confirm` |
 | --- | --- |
 | `local` | Grouped local commits, optional version commit, `test.sh required`, `build.sh --stage code`; no remote access |
-| `pr` | Local flow, push to `origin`, create/update the matching open PR; no merge |
+| `pr` | Local flow, push to `origin`, create a PR or verify and reuse a matching open PR; no merge |
 | `merge` | PR flow, merge commit, fast-forward the selected local source branch; no tag or Release |
 | `release` | Merge flow, package explicit platforms from the merged commit, sign/feed, tag, draft/upload, publish and verify |
 
@@ -87,7 +87,9 @@ A minimal local input is:
 
 `branch` must be the current non-protected branch. Each `paths` item is an exact repository-relative file, not a directory, glob or hunk. Groups must cover all current non-ignored changes exactly once; an existing staged index or unlisted change is rejected rather than silently included. Renames are represented by old and new paths. Use `"commits": []` for already committed, clean source. Optional `version` and `version_message` delegate synchronization to `version.py` and produce a separate version commit only if its owned files change.
 
-For `pr`, `merge` or `release`, supply `base` and the English PR title and body. The CLI sends the supplied body directly to GitHub. Use the [PR template](../.github/pull_request_template.md) and [reporting guide](contributing/agent-report.md). The script checks for content under all three required headings before printing the plan or carrying out any action. It accepts level-two or level-three headings. A specific account of a skipped check and the remaining gap is valid verification information.
+For `pr`, `merge` or `release`, supply `base` and the English PR title and body. The CLI uses the supplied text to create a new PR. For an existing PR it reads the live title and body; it never replaces them with the manifest. Use the [PR template](../.github/pull_request_template.md) and [reporting guide](contributing/agent-report.md). The script checks for content under all three required headings before printing the plan or carrying out any action. It accepts level-two or level-three headings. A specific account of a skipped check and the remaining gap is valid verification information.
+
+If the existing title or body differs, the command stops before merging and writes `PR-text.diff` (live text → manifest) in its local output directory. The source branch may already have been pushed. Review the diff privately. If the live text is right, copy it to the manifest; if a passage needs an update, reconcile it with the author or maintainer, edit just that passage on GitHub, and align the manifest with the newly read text. Do not drop qualifications or media to make the comparison pass. A merge activation rechecks the text immediately before its request; `--match-head-commit` pins the source commit, not the description. Follow the interrupted-run procedure below rather than replaying remote effects blindly.
 
 For example, a documentation PR with a pending check can use this fragment.
 

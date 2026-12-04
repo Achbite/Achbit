@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from difflib import unified_diff
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -387,6 +388,24 @@ class Workflow:
         self.container_run(*command, environment=environment)
         self.clean()
 
+    def verified_pr(self, number, head):
+        fields = 'number,url,title,body,baseRefName,headRefName,headRefOid,isCrossRepository,state,statusCheckRollup'
+        pr = json.loads(self.gh('pr', 'view', number, '--json', fields))
+        require(str(pr['number']) == number and pr['state'] == 'OPEN' and pr['isCrossRepository'] is False and
+                pr['baseRefName'] == self.data['base'] and pr['headRefName'] == self.data['branch'] and
+                pr['headRefOid'] == head, 'PR source/target/state changed')
+        desired = self.data['pr']
+        if any(pr[key] != desired[key] for key in ('title', 'body')):
+            diff = self.output / 'PR-text.diff'
+            lines = []
+            for key in ('title', 'body'):
+                lines.extend(unified_diff(pr[key].split('\n'), desired[key].split('\n'),
+                                          fromfile=f'live/{key}', tofile=f'manifest/{key}', lineterm=''))
+            diff.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            raise WorkflowError(f'PR #{number} text differs from the manifest. No PR text was overwritten; '
+                                f'review {diff} locally and reconcile with the author before continuing.')
+        return pr
+
     def pull_request(self):
         with self.stage('push-pr'):
             self.clean()
@@ -401,22 +420,17 @@ class Workflow:
             body.write_text(self.data['pr']['body'], encoding='utf-8')
             if prs:
                 number = str(prs[0]['number'])
-                self.gh('pr', 'edit', number, '--title', self.data['pr']['title'], '--body-file', str(body))
             else:
                 url = self.gh('pr', 'create', '--base', self.data['base'], '--head', self.data['branch'],
                               '--title', self.data['pr']['title'], '--body-file', str(body))
                 number = url.splitlines()[-1].rstrip('/').split('/')[-1]
                 require(number.isdigit(), 'PR creation did not return a PR URL')
-            fields = 'number,url,title,body,baseRefName,headRefName,headRefOid,state,statusCheckRollup'
-            pr = json.loads(self.gh('pr', 'view', number, '--json', fields))
-            require(pr['title'] == self.data['pr']['title'] and pr['body'] == self.data['pr']['body'], 'Stored PR text differs from input')
-            require(pr['baseRefName'] == self.data['base'] and pr['headRefName'] == self.data['branch'] and
-                    pr['headRefOid'] == head and pr['state'] == 'OPEN', 'PR source/target/state changed')
-            self.receipt['pr'] = pr
+            self.receipt['pr'] = self.verified_pr(number, head)
         if self.data['mode'] == 'pr':
             return
         with self.stage('merge'):
-            # The server enforces required checks/queues. A queued request is not a completed merge.
+            # The server pins the head, not the description. Recheck the reviewed text before requesting a merge.
+            self.verified_pr(number, head)
             self.gh('pr', 'merge', number, '--merge', '--match-head-commit', head,
                     '--subject', self.data['pr']['title'], '--body-file', str(self.output / 'PR.md'))
             merged = json.loads(self.gh('pr', 'view', number, '--json', 'state,mergeCommit,url'))
