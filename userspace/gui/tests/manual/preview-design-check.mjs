@@ -20,7 +20,23 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
     assert(pos.hit,JSON.stringify(pos));for(const type of ['mousePressed','mouseReleased']) await cmd('Input.dispatchMouseEvent',{type,x:pos.x,y:pos.y,button:'left',clickCount:1});await frame();
   };
   const disabled = sel => evaluate(`document.querySelector(${JSON.stringify(sel)}).disabled`);
-  const openMore = async () => {if(!await evaluate(`document.querySelector('${part('more')}').getAttribute('aria-expanded')==='true'`))await click(part('more'));};
+  const openMore = async () => {
+    const trigger = part('more');
+    if (await evaluate(`document.querySelector('${trigger}').getAttribute('aria-expanded')==='true'`)) return;
+    // A longer source can leave the toolbar above the visible transcript. A wheel gesture detaches tail following.
+    const scroll = await evaluate(`(() => {
+      const button = document.querySelector('${trigger}'), body = button.closest('.local-agent__body').getBoundingClientRect();
+      const top = button.getBoundingClientRect().top;
+      return top < body.top ? { x: body.right - 24, y: body.top + body.height / 3, deltaY: top - body.top - 120 } : null;
+    })()`);
+    if (scroll) {
+      await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', deltaX: 0, ...scroll });
+      await frame();
+    }
+    await stableHit(trigger);
+    await click(trigger);
+    await until(`document.querySelector('${trigger}').getAttribute('aria-expanded')==='true'`);
+  };
   const takePng = async n => {await openMore();await click(part('save'));await until(`window.readerWorkbench.designImages.length===${n}`);};
   await cmd('Emulation.setDeviceMetricsOverride',{width:1380,height:850,deviceScaleFactor:1,mobile:false});
   await navigate('reader-workbench',{artifactOpening:'design'});
@@ -50,7 +66,8 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
   assert.equal(png[0].accent,0);assert(png[1].accent>30,JSON.stringify(png));
   const canvas=await child('[document.body.scrollWidth,document.body.scrollHeight]');assert.deepEqual([png[1].width,png[1].height],canvas.map(x=>x*2));
   await openMore();await click(part('toggle-source'));await until(`document.querySelector('${card}[data-show-source]')`);
-  await openMore();await click(part('toggle-source'));await settle(s=>s.summary===adjusted.summary&&s.heading===adjusted.heading);
+  await openMore();await click(part('toggle-source'));await until(`!document.querySelector('${card}[data-show-source]')`);
+  await settle(s=>s.summary===adjusted.summary&&s.heading===adjusted.heading);
   await openMore();await click(part('open-reader'));await until(`document.querySelector('${part('tweaks',sidebar)}')`);
   const secondary=await settle(s=>s.heading==='系统指令'&&s.summary==='Plus · 3 轮对话'&&!s.standalone,sidebar);
   assert(await evaluate(`document.querySelector('${card} iframe')===window.designFrame && window.artifactOpening.reads.length===2`));

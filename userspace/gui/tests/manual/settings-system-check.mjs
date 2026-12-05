@@ -22,7 +22,7 @@ export async function checkCompletionWindow({ navigateEntry, evaluate, cmd, clic
 // Cross the production settings navigation and measure the active pane, not the window width.
 export async function checkSettingsPages(controls) {
   const { navigate, evaluate, cmd, click, until, frame, record } = controls;
-  const pages = ['general', 'gui', 'agent', 'environment', 'permissions', 'llm', 'plugins', 'about'];
+  const pages = ['general', 'gui', 'agent', 'members', 'environment', 'permissions', 'llm', 'plugins', 'about'];
   for (const [mode, viewport, language, font] of [['light',1120,'zh-CN','normal'], ['dark',620,'en-US','large']]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width: viewport, height: 780, deviceScaleFactor: 1, mobile: false });
     await navigate('settings-layout', { fullSettings: '1', theme: mode, lang: language, font });
@@ -41,7 +41,7 @@ export async function checkSettingsPages(controls) {
         const {data} = await cmd('Page.captureScreenshot',{format:'png',clip:box});
         actual.uniformSelection = await evaluate(`(async()=>{const img=new Image();img.src='data:image/png;base64,${data}';await img.decode();const c=document.createElement('canvas');c.width=img.width;c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0);const pixel=x=>ctx.getImageData(x,0,1,1).data.join(',');const selected=document.querySelector('${nav}'),other=document.querySelector('.settings-nav-item:not([aria-current])');return pixel(2)===pixel(img.width-6) && getComputedStyle(selected).backgroundColor!==getComputedStyle(other).backgroundColor})()`);
       }
-      const choices = {gui: '.settings-theme-card', plugins: '.plugin-manager__nav button'}[page];
+      const choices = {gui: '.settings-theme-card', members: '#setting-page-members .ac-segmented-control button', plugins: '.plugin-manager__nav button'}[page];
       if (choices) actual.sameSelection = await evaluate(`(async()=>{const a=document.querySelector('${choices}[aria-pressed=true]'),b=document.querySelector('${nav}');
         await Promise.all([a,b].flatMap(el=>el.getAnimations().map(t=>t.finished)));return getComputedStyle(a).backgroundColor===getComputedStyle(b).backgroundColor})()`);
       await record(`settings-${page}-${mode}`,actual,actual.sameSelection!==false && actual.uniformSelection!==false && !!actual.title && actual.navSelected==='page' && actual.visiblePages===1 && actual.actions>0 && actual.overflow<=1 && actual.navOverflow<=1 && !actual.outside.length && !actual.alerts.length);

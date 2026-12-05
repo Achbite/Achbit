@@ -28,7 +28,8 @@ export function attachmentWorkbench(host: ConversationHost, session: string, mod
     ['阅读样例.HTM', new Blob(['<!doctype html><html><head><title>静态文档</title></head><body><h1>只读 HTML 正例</h1><p>附件正文与输入框分开。</p><script>document.body.dataset.ran="unexpected"</script></body></html>'], { type: 'text/html' })],
     ['两页.PDF', samplePdf()], ['示意.svg', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="100%" height="100%" fill="#6ba0ab"/></svg>'], {type:'image/svg+xml'})],
     ['损坏.pdf', new Blob(['%PDF-1.4\nnot a PDF page\n%%EOF'], {type:'application/pdf'})],
-    ['不可读.bin', new Blob([new Uint8Array([0x61,0x00,0xff])])], ['较大.txt', new Blob(['x'.repeat(300_000)], {type:'text/plain'})],
+    ['不可读.bin', new Blob([new Uint8Array([0x61,0x00,0xff])])],
+    ['编码损坏.txt', new Blob([new Uint8Array([0x00,0xff])])], ['较大.txt', new Blob(['x'.repeat(300_000)], {type:'text/plain'})],
   ]);
   const refs: FilesystemReference[] = [{ referenceId:'ref:folder',workspaceId,logicalPath:folder,displayName:folder,kind:'directory' }, ...Array.from(files, ([name, blob]) =>
     ({ referenceId:'ref:'+name,workspaceId,logicalPath:name,displayName:name,kind:'file' as const,mediaType:blob.type,byteLength:blob.size }))];

@@ -83,6 +83,9 @@ window.fetch = async (input, init) => {
     marketplace.requests++;
     return marketplace.requests === 1 ? new Response(null, { status: 503 }) : Response.json(marketplaceIndex);
   }
+  if (path === '/api/conversation/collaboration' && JSON.parse(String(init?.body)).action === 'registry.list') {
+    return Response.json({ ok: true, data: { registrations: [] } });
+  }
   if (path === '/api/llm/connections') return Response.json({ ok: true, data: { connections: [sampleConnection], adapters: [{ id: 'custom', name: 'Fixture', protocols: ['openaiCompatible'], billingModes: ['metered'], authMethods: ['apiKey'], models: modelTemplates, source: 'builtin' }] } });
   if (path === '/api/llm/profiles') return Response.json({ ok: true, data: { connections: [sampleConnection], profiles: [], defaultProfileId: null } });
   if (path === '/api/llm/usage') {

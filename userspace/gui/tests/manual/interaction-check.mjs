@@ -210,23 +210,26 @@ try {
     await checkSendEcho({ ...controls, type });
   }
   async function fullSuite() {
-  await checkWorkbenchScrollbarOwners(controls);
-  await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/completion.html');
-  await checkNavigationRail({ ...controls, type });
-  await checkWorkbenchEdges({ ...controls, type });
-  await checkComposerAccessories({ ...controls, type });
-  await checkReaderLocationAndSize(controls);
-  await checkArtifactOpening(controls);
-  await checkLiveWindows(controls);
-  await completionChecks();
-  await checkUnappliedReminders(controls);
-  await checkSettingsPages(controls);
-  await checkComposerPluginMentions({ navigate, evaluate, cmd, frame, click, key, type, record });
-  await checkReaderFileMenu({ navigate, evaluate, until, click, key, record });
-  await checkReaderSplit({ navigate, evaluate, cmd, until, frame, click, record });
-  await checkComposerOverlays({ navigate, evaluate, cmd, until, frame, click, key, record });
-  await checkAttachmentThumbnails({ navigate, evaluate, cmd, until, frame, click, key, record });
-  await navigate('ui-components');
+  // Each check can run alone with a fresh test profile and the standard workbench viewport.
+  // Keep preferences within a check, including across its reloads.
+  const resetFixture = async () => {
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cmd('Emulation.setEmulatedMedia', { features: [] });
+    await navigate('ui-components');
+    await evaluate('localStorage.clear(); sessionStorage.clear(); true');
+  };
+  const workbenchControls = { ...controls, type, navigateEntry };
+  for (const check of [
+    checkWorkbenchScrollbarOwners,
+    c => checkScrollbars(c, '/built-reminder/completion.html'),
+    checkNavigationRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
+    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages,
+    checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkComposerOverlays, checkAttachmentThumbnails,
+  ]) {
+    await resetFixture();
+    await check(workbenchControls);
+  }
+  await resetFixture();
   const closeButton = '[aria-label="紧凑关闭"]';
   await evaluate(`document.querySelector('${closeButton}').focus()`); await key('Enter');
   assert.equal(await evaluate('document.querySelector("#events").textContent'), 'compact-close');

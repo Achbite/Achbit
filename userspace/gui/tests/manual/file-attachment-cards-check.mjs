@@ -60,7 +60,7 @@ export async function checkFileAttachmentCards({ navigate, evaluate, cmd, until,
     assert.equal(await visible('.local-agent__reader'),false,'VS Code must not also open a tab');
     await pref('reader');
     // A thumbnail may be outside the horizontally scrolling attachment rail.
-    for (const [name,state] of [[text,'text'],[html,'text'],[pdf,'page'],['损坏.pdf','error'],['不可读.bin','error'],['较大.txt','large']]) {
+    for (const [name,state] of [[text,'text'],[html,'text'],[pdf,'page'],['损坏.pdf','error'],['不可读.bin','unsupported'],['编码损坏.txt','error'],['较大.txt','large']]) {
       const b = card(name); await evaluate(`document.querySelector('${b}').scrollIntoView({block:'nearest',inline:'nearest'})`);
       try { await until(`document.querySelector('${b}').parentElement.dataset.previewState==='${state}'`); }
       catch (error) { throw new Error(`${mode}/${name}: `+await evaluate(`document.querySelector('${b}').title`), {cause:error}); }
