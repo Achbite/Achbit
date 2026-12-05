@@ -9,12 +9,18 @@
   --ac-scroll-hover: color-mix(in srgb, var(--ac-muted) 45%, transparent);
 }
 
-/* WebKit repaints the native thumb when a style on the scrolling element changes. */
+/* WebKit repaints the native thumb when a style on the scrolling element changes.
+   Each element resets the paint so a nested pane never borrows its parent's thumb. */
 :where([data-product='achbit-gui'], [data-product='achbit-gui'] *) {
   --ac-scroll-paint: transparent;
+  --ac-scroll-highlight: transparent;
 }
+/* Scrolling reveals the thumb. A vertical rail never reveals a resting thumb on hover;
+   a horizontal rail keeps its hover affordance, which is how wide tables announce
+   that they scroll sideways. A press emphasizes either rail. */
 [data-ac-scrolling] {
   --ac-scroll-paint: var(--ac-scroll-thumb);
+  --ac-scroll-highlight: var(--ac-scroll-hover);
 }
 
 /* Keep native hit targets and gutter geometry stable while the thumb is transparent. */
@@ -32,7 +38,15 @@
   background-clip: padding-box;
   background-color: var(--ac-scroll-paint);
 }
-:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:hover,
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:vertical:hover {
+  border-width: 1px;
+  background-color: var(--ac-scroll-highlight);
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:horizontal:hover {
+  border-width: 1px;
+  background-color: var(--ac-scroll-hover);
+}
+/* A press owns the thumb even while it rests invisibly, so the grab stays visible. */
 :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:active {
   border-width: 1px;
   background-color: var(--ac-scroll-hover);

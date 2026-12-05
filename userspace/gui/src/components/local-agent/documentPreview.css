@@ -40,7 +40,7 @@
 /* Both rows place the divider from the full workspace width. The titlebar
    reserves its window buttons from the space after that divider. */
 .local-agent--reading, .local-agent__header--reading {
-  --reader-divider-width: 5px;
+  --reader-divider-width: var(--ac-resize-hit-width, 6px);
   --reader-pane-width: max(var(--reader-split-min, 280px), calc(var(--reader-width-percent, 55) * var(--reader-row-unit, 1%)));
   --conversation-pane-width: max(260px, calc(100 * var(--reader-row-unit, 1%) - var(--reader-pane-width) - var(--reader-divider-width)));
 }
@@ -244,6 +244,7 @@
 .reader-tree-panel[hidden] { display:none; }
 .reader-tree-panel:has(> .reader-tree-resize) { box-sizing:border-box; padding-inline-start:var(--ac-resize-hit-width, 15px); }
 .reader-tree-panel > .reader-tree-resize { position:absolute; inset-block:0; inset-inline-start:0; }
+.reader-tree-resize::before { inset-inline: 0 auto; }
 .resource-tree { display:flex; flex-direction:column; width:100%; flex:1; min-height:0; border-left:0; background:transparent; font-size:12px; }
 .resource-tree__filter { display:flex; align-items:center; gap:5px; margin:8px 12px; padding:7px 8px; border:0; border-radius:var(--ac-radius-control,8px); background:var(--ac-surface); }
 .resource-tree svg { flex:none; width:14px; height:14px; color:var(--ac-muted); }

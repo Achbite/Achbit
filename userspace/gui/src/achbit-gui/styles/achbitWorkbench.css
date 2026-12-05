@@ -174,9 +174,11 @@
 .achbit-gui-navigation-backdrop { position: absolute; inset: var(--ac-titlebar-height) 0 0 var(--ac-drawer-width); z-index: var(--ac-workbench-layer-titlebar); border: 0; padding: 0; background: color-mix(in srgb, var(--ac-foreground) 7%, transparent); }
 /* Settings replaces both workbench columns, without resizing the mounted conversation behind it. */
 .achbit-gui-settings-panel .achbit-local-agent-settings { border-radius: 0; }
+.achbit-gui-settings-panel .settings-center { background: var(--ac-background); }
+.achbit-gui-settings-panel .settings-body { border-top-left-radius: var(--ac-radius-inner); }
 .settings-navigation-slot { flex: 0 0 var(--ac-navigation-width); display: flex; min-height: 0; min-width: 0; }
 .settings-navigation-slot[hidden] { display: none; }
-.settings-navigation-slot .settings-nav { width: 100%; border-right: 0; background: var(--ac-sidebar); }
+.settings-navigation-slot .settings-nav { width: 100%; border-right: 0; background: var(--ac-background); }
 .achbit-gui-workbench--settings .achbit-gui-settings-header { padding-inline-start: max(8px, calc(var(--ac-navigation-leading) - var(--ac-sidebar-width))); }
 /* Give a stacked Reader its own chrome row instead of hiding its tabs or covering window controls. */
 @media (max-width: 520px) {
@@ -206,6 +208,5 @@
 
 .achbit-gui-session-header[hidden] { display: none; }
 .achbit-gui-settings-header { display: flex; align-items: center; gap: 16px; padding: 0 16px; min-width: 0; }
-.achbit-gui-settings-header > strong { font-size: calc(13px * var(--ac-ui-font-scale, 1)); font-weight: 600; }
 .achbit-gui-settings-header > button { margin-left: auto; }
 .achbit-gui-titlebar { position: relative; z-index: var(--ac-workbench-layer-titlebar); }

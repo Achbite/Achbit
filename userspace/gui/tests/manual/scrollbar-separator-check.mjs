@@ -47,7 +47,25 @@ export async function checkWorkbenchScrollbarOwners(controls) {
   await navigate('send-echo', { scene: 'navigation' });
   await until("document.querySelector('#achbit-navigation-content')?.scrollHeight > document.querySelector('#achbit-navigation-content')?.clientHeight + 150");
   await checkScrollbarSeparator(controls);
+  // The directory truncates its rows, so vertical scrolling must not paint a bottom bar.
+  const horizontal = await evaluate(`(() => {
+    const s = document.querySelector('#achbit-navigation-content');
+    return { overflowX: getComputedStyle(s).overflowX, bar: s.offsetHeight - s.clientHeight,
+      clipped: s.scrollWidth - s.clientWidth, gutter: s.offsetWidth - s.clientWidth };
+  })()`);
+  const horizontalPass = horizontal.overflowX === 'hidden' && horizontal.bar === 0 && horizontal.gutter > 0;
+  await controls.record('navigation-horizontal-scrollbar', horizontal, horizontalPass);
+  assert.ok(horizontalPass, 'the navigation directory must draw only its vertical scrollbar');
   const divider = "document.querySelector('.achbit-gui-navigation-resize')";
+  const seam = await evaluate(`(() => {
+    const handle = ${divider}, list = document.querySelector('#achbit-navigation-content');
+    const pane = handle.parentElement.getBoundingClientRect(), grip = handle.getBoundingClientRect();
+    return { gap: pane.right - list.getBoundingClientRect().right, grip: grip.width,
+      lineInset: parseFloat(getComputedStyle(handle, '::before').right), edge: pane.right - grip.right };
+  })()`);
+  const adjacent = seam.grip > 0 && seam.gap <= 6.5 && Math.abs(seam.gap - seam.grip) < .5 && seam.lineInset === 0 && seam.edge === 0;
+  await controls.record('navigation-edge-alignment', seam, adjacent);
+  assert.ok(adjacent, 'the desktop grip separates the scrollbar from a line on the pane seam');
   const width = () => evaluate(`Number(${divider}.getAttribute('aria-valuenow'))`);
   const beforeKeys = await width(); await evaluate(`${divider}.focus()`);
   await controls.key('ArrowLeft'); assert.ok(await width() < beforeKeys, 'keyboard still resizes the focused separator');

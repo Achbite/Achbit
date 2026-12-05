@@ -72,13 +72,18 @@
   --ac-control-gap: 6px;
   --ac-control-padding: 10px;
   --ac-panel-header-gap: 8px;
-  --ac-resize-hit-width: 15px;
+  --ac-resize-hit-width: 6px;
   --ac-settings-row-height: 52px;
   --ac-usage-handle-width: 18px;
   --ac-usage-handle-height: 28px;
   --ac-radius-outer: 16px;
   --ac-radius-inner: 12px;
   --ac-radius-control: 8px;
+}
+
+/* Keep a wider grab area for a coarse primary pointer. */
+@media (pointer: coarse) {
+  :root[data-product='achbit-gui'] { --ac-resize-hit-width: 15px; }
 }
 
 /* The native macOS caption occupies the first 32px; custom chrome has no leading window buttons. */
