@@ -216,9 +216,12 @@ function WaitRow({ snapshot, events, memberId, replyTo, tr, openAttempt }: {
   </div>;
 }
 
+export type ProjectSetupAction = 'manage' | 'member' | 'template';
+
 type ProjectWorkspaceProps = {
   project: ProjectWorkTarget; parentSessionId: string; language: UiLanguage; active: boolean; onClose?(): void;
   onNavigate?(target: ProjectWorkTarget): void;
+  initialSetup?: ProjectSetupAction; focusOnOpen?: boolean;
 };
 function readAttempt(snapshot:CollaborationSnapshot|null, sessionId:string, target:AttemptTarget, returnToRail:boolean) {
   const task=snapshot?.tasks.find(t=>t.id===target.taskId && t.attempts.some(a=>a.id===target.attemptId));
@@ -252,12 +255,47 @@ function ProjectMemberReader({project, parentSessionId, language, active, onClos
     {missing && <p role="alert">{tr('memberHistory.missingAttempt')}</p>}</>;
 }
 
+export function DraftProjectWorkspace({ projectId, language, onClose, onSetup }: {
+  projectId: string; language: UiLanguage; onClose(): void; onSetup(action: ProjectSetupAction): void;
+}) {
+  const tr = projectText(language);
+  const name = useLocalAgentStore(s => s.catalog.projects.find(p => p.id === projectId)?.title ?? projectId);
+  const prepare = useLocalAgentStore(s => s.prepareDraftCollaboration);
+  const busy = useLocalAgentStore(s => s.submitting || s.modelSettingsBusy || s.subagentSettingsBusy);
+  const [error, setError] = useState('');
+  async function openSetup(action: ProjectSetupAction) {
+    setError('');
+    onSetup(action);
+    try { await prepare(); } catch (cause) { setError(String(cause)); }
+  }
+  return <div className="project-work project-workspace" onKeyDown={event => {
+    if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); }
+  }}>
+    <div className="project-overview">
+      <PanelHeader className="project-rail-heading">
+        <IconButton size="compact" icon="arrowUp" className="project-return-arrow" aria-label={tr('backChat')} onClick={onClose} />
+        <div><h2>{tr('project')}</h2><small>{name}</small></div>
+      </PanelHeader>
+      <section className="project-panel project-session-members" aria-busy={busy}>
+        <PanelHeader><h3>{tr('sessionMembers')}</h3>
+          <IconButton data-project-manage size="compact" icon="more" disabled={busy} aria-label={tr('teamManagement')}
+            title={tr('teamManagement')} onClick={() => void openSetup('manage')} /></PanelHeader>
+        <div className="project-actions">
+          <Button size="compact" disabled={busy} onClick={() => void openSetup('member')}><UiIcon name="plus" size={13} />{tr('addMember')}</Button>
+          <Button size="compact" disabled={busy} onClick={() => void openSetup('template')}>{tr('applyTemplate')}</Button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+      </section>
+    </div>
+  </div>;
+}
+
 export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   const {project,parentSessionId}=props;
   if (project.memberId || project.attempt) return <ProjectMemberReader key={JSON.stringify([parentSessionId,project.projectId,project.memberId])} {...props}/>;
   return <ProjectWorkOverview key={JSON.stringify([parentSessionId,project.projectId])} {...props}/>;
 }
-function ProjectWorkOverview({ project, parentSessionId, language, active, onClose, onNavigate }: ProjectWorkspaceProps) {
+function ProjectWorkOverview({ project, parentSessionId, language, active, onClose, onNavigate, initialSetup, focusOnOpen = true }: ProjectWorkspaceProps) {
   const { projectId } = project;
   const openRegistry = useContext(RegistryNavigation);
   const placement = onNavigate ? 'rail' : 'reader';
@@ -282,11 +320,15 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
     } catch (cause) { if (!owner.signal.aborted) setReceipt(String(cause)); }
     finally { if (owner === historyRead.current) setLoadingHistory(false); }
   }
-  const [editor, setEditor] = useState<Editor | null>(null);
-  const [management, setManagement] = useState(false);
+  const [editor, setEditor] = useState<Editor | null>(() => {
+    if (initialSetup === 'member') return { kind: 'member', initial: emptyMember() };
+    if (initialSetup === 'template') return { kind: 'template' };
+    return null;
+  });
+  const [management, setManagement] = useState(!!initialSetup);
   const overview = useRef<HTMLDivElement>(null);
   const homeScroll = useRef(0);
-  const managingBefore = useRef(false);
+  const managingBefore = useRef(!!initialSetup);
   const managementOrigin = useRef<HTMLElement | null>(null);
   function manage(trigger: HTMLButtonElement) {
     homeScroll.current = overview.current?.scrollTop ?? 0;
@@ -307,8 +349,8 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
     destination?.focus({preventScroll:true});
   }, [management]);
   useLayoutEffect(() => {
-    if (active && !workspace.current?.contains(document.activeElement)) head.current?.focus({ preventScroll: true });
-  }, [active]);
+    if (active && focusOnOpen && !workspace.current?.contains(document.activeElement)) head.current?.focus({ preventScroll: true });
+  }, [active, focusOnOpen]);
   const readerTrigger=useRef<HTMLElement|null>(null);
   const readMember = (memberId:string) => {
     readerTrigger.current?.focus({preventScroll:true});

@@ -51,6 +51,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const language = normalizeUiLanguage(effectiveSettings['workbench.language']);
   const sessionId = useLocalAgentStore((state) => state.sessionId);
   const draftProjectId = useLocalAgentStore((state) => state.draftProjectId);
+  const preparedFromProjectId = useLocalAgentStore(state => state.preparedFromProjectId);
   const catalog = useLocalAgentStore((state) => state.catalog);
   const projection = useLocalAgentStore((state) => state.projection);
   const current = projection;
@@ -71,11 +72,12 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const presentation = usePresentedCommittedContent(projection, language);
   const activeSummary = catalog.sessions.find((session) => session.id === sessionId);
   const activeProject = catalog.projects.find((project) => (
-    project.id === (activeSummary?.projectId ?? draftProjectId)
+    project.id === (activeSummary?.projectId ?? draftProjectId ?? preparedFromProjectId)
   ));
-  const title = activeSummary?.title.trim()
-    || projection?.display.creationTitle.trim()
-    || t(language, 'agent.session.newTitle');
+  const storedTitle = activeSummary?.title.trim()
+    || (projection && projection.sessionId === sessionId ? projection.display.creationTitle.trim() : '');
+  const emptyPreparedChat = preparedFromProjectId && !projection?.run && !projection?.messages.length;
+  const title = emptyPreparedChat && storedTitle === t('zh-CN', 'agent.session.newTitle') ? '' : storedTitle;
   const conversationItems = projectionItems(content);
   const foregroundShells = useMemo(() => current && content && current.sessionId === sessionId ? blockingShells({run: current.run, activities: content.activities}) : [], [sessionId, current, content]);
   const assistantDraft = current?.assistantDraft ?? null;
@@ -162,10 +164,10 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         }} regions={{ heading: <div className="local-agent__header-conversation">
         <div className="local-agent__heading">
           {!headerTarget && <span className="local-agent__heading-mark"><AchbitShellIcon name="session" /></span>}
-          <div>
-            <strong>{title}</strong>
+          {(title || (!headerTarget && activeProject)) && <div>
+            {title && <strong>{title}</strong>}
             {!headerTarget && activeProject && <span>{activeProject.title}</span>}
-          </div>
+          </div>}
           <CollaborationControl language={language} disabled={loading || composer.submitting} />
         </div>
         </div>, reader: <div className="local-agent__header-preview">
@@ -185,7 +187,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   return (
     <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.visible ? ' local-agent--reading' : ''}${resourcePreview.expanded ? ' local-agent--expanded' : ''}`} style={readerLayout}>
       {headerTarget ? createPortal(header, headerTarget) : header}
-      <ConversationSurface memberView={memberView} title={title} language={language} input={composer.textareaRef} leaveMember={leaveMember}>
+      <ConversationSurface memberView={memberView} title={title || t(language, 'agent.conversation.main')} language={language} input={composer.textareaRef} leaveMember={leaveMember}>
       <div className="local-agent__viewport">
       <ConversationBodies sessionId={sessionId} createdAt={activeSummary?.createdAt} projection={projection} viewport={viewport} draftCommand={localInputs[0]?.commandId}>
         <ConversationTranscript

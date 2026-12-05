@@ -26,6 +26,7 @@ import { useSessionStatuses } from '../../state/useSessionStatuses';
 import { useShallow } from 'zustand/react/shallow';
 import AchbitSidebar from './AchbitSidebar';
 import { AgentSetupConversationContext, agentSetupConversations } from '../../components/collaboration/agentSetupConversation';
+import { useCollaborationMode } from '../../components/collaboration/projectView';
 import { RegistryNavigation } from '../../components/collaboration/registryNavigation';
 import { ModelSettingsNavigation, type ModelSettingsTarget } from '../../components/settings-center/modelSettingsNavigation';
 import { useSettingsEscape } from '../../components/settings-center/useSettingsEscape';
@@ -89,9 +90,13 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     ? 'compact'
     : 'comfortable';
   const showContextRail = effectiveSettings['gui.showContextRail'] !== false;
+  const { collaborationProjectId } = useCollaborationMode();
+  const contextVisible = showContextRail || !!collaborationProjectId;
   const projection = useLocalAgentStore((state) => state.projection);
   const activeSessionId = useLocalAgentStore((state) => state.sessionId);
   const draftProjectId = useLocalAgentStore((state) => state.draftProjectId);
+  const preparedFromProjectId = useLocalAgentStore(state => state.preparedFromProjectId);
+  const contextOwner = preparedFromProjectId ?? activeSessionId ?? draftProjectId;
   const catalog = useLocalAgentStore((state) => state.catalog);
   const catalogStatus = useLocalAgentStore((state) => state.catalogStatus);
   const catalogWatchError = useLocalAgentStore(state => state.catalogWatchError);
@@ -413,12 +418,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         if (settingsOpen && event.key !== 'Escape') event.stopPropagation();
       }}>
       <UiRegion slot="workbench.layout" regions={{
-        titlebar: <><AchbitTitlebar sessionHeaderRef={setSessionHeader} language={language} settings={settingsOpen ? <>
-        <strong>{t(language, 'settings.title')}</strong>
+        titlebar: <><AchbitTitlebar sessionHeaderRef={setSessionHeader} language={language} settings={settingsOpen ?
         <Button ref={settingsClose} className="achbit-local-agent-settings__close" onClick={() => void leaveSettings()}>
           {t(language, 'achbitGui.settings.close')}
-        </Button>
-      </> : undefined} /></>,
+        </Button> : undefined} /></>,
         navigation: <><div className="achbit-gui-navigation-box__titlebar achbit-gui-navigation-chrome" data-tauri-drag-region="deep">
           <div className="achbit-gui-navigation-controls" ref={setToolbarHost} />
         </div><div className="achbit-gui-session-navigation" hidden={settingsOpen} inert={settingsOpen}><UiRegion slot="navigation" data={{ kind: 'navigation', projects: sidebarOrder.projects, sessions: sidebarOrder.sessions, activeSessionId, busy: selectionBusy }}
@@ -467,7 +470,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             {completionNotification.canRetry && <button type="button" onClick={completionNotification.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>}
           </DismissibleError>
         </div>}<div
-        className={`achbit-gui-shell${showContextRail ? '' : ' achbit-gui-shell--no-context'}`}
+        className={`achbit-gui-shell${contextVisible ? '' : ' achbit-gui-shell--no-context'}`}
         data-navigation-density={navigationDensity} inert={settingsOpen || rail.drawer}
       >
         <InterfaceLoadBoundary>{opening.phase === 'error' ? (
@@ -482,7 +485,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               request: readerRequest, onChange: setReaderLocation,
               onTabClosed: (sessionId, tabId) => setHistory(current => forgetClosedBrowser(current, sessionId, tabId)),
             }} />
-            {showContextRail && <AchbitTaskPanel active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
+            {contextVisible && <AchbitTaskPanel key={JSON.stringify([contextOwner, collaborationProjectId])} collaborationProjectId={collaborationProjectId} showContextRail={showContextRail} active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
           </div>
         </Suspense>}</InterfaceLoadBoundary>
         <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} />

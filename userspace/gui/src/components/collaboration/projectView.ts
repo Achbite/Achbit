@@ -10,7 +10,7 @@ export function projectText(language: UiLanguage) {
 
 export function useProjectId() {
   return useLocalAgentStore(state => state.sessionId
-    ? state.catalog.sessions.find(session => session.id === state.sessionId)?.projectId ?? null
+    ? state.catalog.sessions.find(session => session.id === state.sessionId)?.projectId ?? state.preparedFromProjectId
     : state.draftProjectId);
 }
 
@@ -20,6 +20,17 @@ export function roleView(projection: SessionProjection | null, draftRole: 'plann
   const current = active && projection?.run
     ? (projection.run.mode === 'minimal' ? 'standard' : projection.run.collaborationRole ?? 'standard') : selected;
   return { selected, current, pending: active && selected !== current };
+}
+
+export function useCollaborationMode() {
+  const projectId = useProjectId();
+  const sessionId = useLocalAgentStore(state => state.sessionId);
+  const projection = useLocalAgentStore(state => state.projection);
+  const draftRole = useLocalAgentStore(state => state.draftCollaborationRole);
+  const role = roleView(projection, draftRole);
+  const child = Boolean(projection?.agentContext);
+  const collaborationProjectId = !child && (role.selected === 'planner' || role.current === 'planner') ? projectId : null;
+  return { ...role, sessionId, projectId, child, collaborationProjectId };
 }
 
 export function useProject(projectId: string | null, active: boolean, scopeSessionId: string | null, activate = true) {

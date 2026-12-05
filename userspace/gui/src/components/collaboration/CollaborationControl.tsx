@@ -4,17 +4,8 @@ import type { UiLanguage } from '../../i18n';
 import { Button, UiIcon } from '../../ui-components';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { requestReader } from '../local-agent/readerState';
-import { projectAttention, projectText, roleView, useProject, useProjectId } from './projectView';
+import { projectAttention, projectText, useCollaborationMode, useProject } from './projectView';
 import './collaboration.css';
-
-function useCollaborationMode() {
-  const projection = useLocalAgentStore(state => state.projection);
-  const draft = useLocalAgentStore(state => state.draftCollaborationRole);
-  const sessionId = useLocalAgentStore(state => state.sessionId);
-  const projectId = useProjectId();
-  const child = Boolean(projection?.agentContext);
-  return { ...roleView(projection, draft), sessionId, projectId, child };
-}
 
 export function CollaborationControl({ language, disabled }: { language: UiLanguage; disabled: boolean }) {
   const tr = projectText(language);
@@ -56,11 +47,10 @@ export function ProjectWorkMenuItem({ language, onOpen }: { language: UiLanguage
 
 export function ProjectWorkSummary({ active, language, onOpen }: { active: boolean; language: UiLanguage; onOpen(projectId: string): void }) {
   const tr = projectText(language);
-  const { projectId, sessionId, selected, current } = useCollaborationMode();
+  const { collaborationProjectId: projectId, sessionId } = useCollaborationMode();
   const identity = useUiOwner('collaboration.summary', undefined, { projectId, sessionId });
-  const visible = Boolean(sessionId && projectId && (selected === 'planner' || current === 'planner'));
-  const { snapshot, error, refresh } = useProject(projectId, active && visible, sessionId);
-  if (!visible || !sessionId || !projectId) return null;
+  const { snapshot, error, refresh } = useProject(projectId, active, sessionId);
+  if (!projectId) return null;
   const attention = snapshot ? projectAttention(snapshot) : null;
   return <section className="achbit-gui-task-list-card project-work-summary">
     <header className="project-work-summary__heading">
@@ -75,7 +65,7 @@ export function ProjectWorkSummary({ active, language, onOpen }: { active: boole
         {attention.reviews.length > 0 && <span>{tr('review.pending')} {attention.reviews.length}</span>}
         {attention.waiting.length + attention.memberWaits.length > 0 && <span>{tr('waiting')} {attention.waiting.length + attention.memberWaits.length}</span>}</p>}
       {!snapshot.members.some(member => member.enabled) && <p>{tr('noEligibleMember')}</p>}
-    </> : !error && <p role="status">{tr('loading')}</p>}
+    </> : sessionId && !error && <p role="status">{tr('loading')}</p>}
     {error && <div role="alert">{error} <Button size="compact" onClick={refresh}>{tr('retry')}</Button></div>}
   </section>;
 }

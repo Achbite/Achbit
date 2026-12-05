@@ -272,12 +272,23 @@ export function useAgentComposer(
           ...readSelection(textarea, draft.length, previous),
           focused: document.activeElement === textarea || previous?.focused === true,
         };
-    composerStatesRef.current.set(previousKey, outgoing);
-    saveComposerDraft(previousKey,outgoing);
+    const { preparedFromProjectId, sessionId: preparedSessionId } = useLocalAgentStore.getState();
+    const preparingSameDraft = preparedFromProjectId && composerStateKey === preparedSessionId && previousKey === `new:${preparedFromProjectId}`;
+    const previousDraft = preparingSameDraft ? emptyComposerState() : outgoing;
+    composerStatesRef.current.set(previousKey, previousDraft);
+    saveComposerDraft(previousKey, previousDraft);
 
-    const incoming = cloneComposerState(
-      composerStatesRef.current.get(composerStateKey) ?? { ...readComposerDraft(composerStateKey), focused: outgoing.focused },
-    );
+    const incoming = cloneComposerState(preparingSameDraft ? outgoing :
+      composerStatesRef.current.get(composerStateKey) ?? { ...readComposerDraft(composerStateKey), focused: outgoing.focused });
+    if (preparingSameDraft) {
+      composerStatesRef.current.set(composerStateKey, incoming);
+      setFailedDrafts(current => {
+        if (!current[previousKey]) return current;
+        const next = { ...current, [composerStateKey]: current[previousKey] };
+        delete next[previousKey];
+        return next;
+      });
+    }
     activeComposerStateKeyRef.current = composerStateKey;
     pendingComposerRestoreRef.current = { key: composerStateKey, state: incoming };
     setDraft(incoming.draft);

@@ -79,6 +79,100 @@ test('selecting the collaboration radio from minimal restores full through the S
   assert.equal(radio('planner').props.checked,true);
 });
 
+test('project drafts reveal team setup before a message and resume a single scoped session after a lost receipt', async t => {
+  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }] =
+    await loadGuiModules(t, ['/src/state/localAgentStore.ts', views, '/src/achbit-gui/layout/AchbitTaskPanel.tsx',
+      '/src/components/local-agent/ConversationDisplayProvider.tsx']);
+  const service = new SessionService(new InMemoryCommandJournal(), { async create() {
+    return { composition: { kernel: emptyKernel(), runPreparation: fakeRunPreparation().port,
+      provider: { async *stream(request) { yield { type: 'completed', requestId: request.requestId }; } }, async dispose() {} } };
+  } });
+  t.after(() => service.dispose(true));
+  const projectId = 'project:team-setup';
+  const projects = [{ id: projectId, title: 'Atlas', workspaceBindings: [], createdAt: 'now', updatedAt: 'now' }];
+  const initial = { ...store.getInitialState() };
+  t.after(() => Object.assign(store.getInitialState(), initial));
+  store.setState({ catalog: { projects, sessions: [] }, draftProjectId: projectId,
+    selectedProfileId: 'profile:test', profiles: [{ id: 'profile:test', enabled: true }] });
+  const creates = [], commands = [];
+  let created;
+  installGuiFetch(t, async (url, init) => {
+    if (url.pathname.endsWith('/sessions')) {
+      const body = JSON.parse(init.body);
+      creates.push(body);
+      if (created) return Response.json({ ok: false, error: 'conversation_session_exists' });
+      created = await service.createSession({ sessionId: body.sessionId, displayTitle: 'New', workspaceBindings: [] });
+      throw new Error('lost creation receipt');
+    }
+    if (url.pathname.endsWith('/catalog')) return ok({ projects, sessions: [] });
+    assert.ok(url.pathname.includes(encodeURIComponent(created.sessionId)), url.pathname);
+    if (url.pathname.endsWith('/commands')) {
+      const cmd = JSON.parse(init.body);
+      commands.push(cmd);
+      return ok(await service.submit(cmd));
+    }
+    if (url.pathname.endsWith('/read')) return ok(await service.read({ ...JSON.parse(init.body), sessionId: created.sessionId }));
+    if (url.pathname.endsWith('/projection')) return ok(await service.snapshot(created.sessionId));
+    assert.fail(url.pathname);
+  });
+  function renderRail() {
+    Object.assign(store.getInitialState(), store.getState());
+    function Rail() {
+      const { collaborationProjectId } = useCollaborationMode();
+      return createElement(TaskPanel, { active: true, language: 'en-US', collaborationProjectId, projection: store.getState().projection });
+    }
+    return renderToStaticMarkup(createElement(ConversationDisplayProvider, null, createElement(Rail)));
+  }
+  await store.getState().setCollaborationRole('planner');
+  assert.match(renderRail(), /data-project-manage/);
+  assert.match(renderRail(), /Add member/i);
+  assert.match(renderRail(), /Apply template/i);
+  assert.doesNotMatch(renderRail(), /achbit-gui-task-list-card/);
+  await store.getState().setCollaborationRole('standard');
+  assert.match(renderRail(), /achbit-gui-task-list-card/);
+  assert.deepEqual(creates, []);
+  await store.getState().setCollaborationRole('planner');
+  await assert.rejects(store.getState().prepareDraftCollaboration(), /lost creation receipt/);
+  assert.equal(store.getState().sessionId, null);
+  await Promise.all([store.getState().prepareDraftCollaboration(), store.getState().prepareDraftCollaboration()]);
+  assert.equal(creates.length, 2);
+  assert.deepEqual(creates[0], creates[1]);
+  assert.equal(creates[0].projectId, projectId);
+  assert.equal(creates[0].profileId, 'profile:test');
+  assert.deepEqual(commands.map(cmd => cmd.type), ['session.collaboration.set']);
+  assert.equal(store.getState().projection.collaborationRole, 'planner');
+  assert.equal(store.getState().projection.run, null);
+  assert.match(renderRail(), /project-rail-expanded/);
+  await store.getState().sendMessage('First team message');
+  assert.equal(creates.length, 2);
+  assert.deepEqual(commands.map(cmd => [cmd.type, cmd.sessionId]),
+    [['session.collaboration.set', created.sessionId], ['message.submit', created.sessionId]]);
+});
+
+test('leaving project team setup ignores a late creation receipt', async t => {
+  const [{ useLocalAgentStore: store }] = await loadGuiModules(t, ['/src/state/localAgentStore.ts']);
+  const service = new SessionService(new InMemoryCommandJournal(), { async create() {
+    return { composition: { kernel: emptyKernel(), runPreparation: fakeRunPreparation().port,
+      provider: { async *stream() { assert.fail('team setup cannot start inference'); } }, async dispose() {} } };
+  } });
+  t.after(() => service.dispose(true));
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  installGuiFetch(t, async (url, init) => {
+    assert.ok(url.pathname.endsWith('/sessions'), url.pathname);
+    await delayed;
+    return ok(await service.createSession({ sessionId: JSON.parse(init.body).sessionId, displayTitle: 'New', workspaceBindings: [] }));
+  });
+  store.setState({ draftProjectId: 'project:first', draftCollaborationRole: 'planner', runtimeReady: false });
+  const preparing = store.getState().prepareDraftCollaboration();
+  store.getState().startNewSession('project:second');
+  release();
+  await assert.rejects(preparing, { name: 'AbortError' });
+  assert.equal(store.getState().sessionId, null);
+  assert.equal(store.getState().draftProjectId, 'project:second');
+  assert.equal(store.getState().draftCollaborationRole, 'standard');
+});
+
 test('project subscriptions wait at the committed cursor, ignore duplicate delivery and stop on navigation', async t => {
   const [{ watchProject }] = await loadGuiModules(t, [api]);
   const control = new AbortController();

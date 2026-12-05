@@ -6,7 +6,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const toggle = '.achbit-gui-navigation-toggle', gear = '[data-ui-action="navigation.sidebar.settings"]';
   const back = '[data-ui-action="navigation.toolbar.back"]', forward = '[data-ui-action="navigation.toolbar.forward"]';
   const fresh = '[data-ui-action="navigation.sidebar.new-chat"][data-ui-target*=primary]';
-  const project = '[data-ui-action="navigation.sidebar.toggle-project"]', independent = '.achbit-gui-standalone-toggle';
+  const project = '[data-ui-action="navigation.sidebar.toggle-project"]', independent = '[data-ui-action="navigation.sidebar.toggle-standalone"]';
   const other = '[data-ui-action="navigation.sidebar.open-session"][data-ui-target*=other]', input = '[data-ui-action="composer.controls.input"]';
   const settings = '.achbit-gui-settings-panel', read = '[data-ui-action="reader.controls.toggle"]';
   const at = async ({x,y}) => {
@@ -35,6 +35,55 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   assert.equal(await evaluate(q(decorations)),null);
   await click(project); assert.equal(await evaluate(q(project)+`.getAttribute('aria-expanded')`),'false'); assert.equal(await evaluate(q(decorations)),null); await click(project);
   assert.equal(await evaluate(q(independent)+'.textContent.trim()'),'对话');
+  const groups = '[data-ui-action="navigation.sidebar.toggle-projects"]';
+  const pointer = (x, y) => cmd('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+  const readFold = selector => evaluate(`(() => {
+    const button = ${q(selector)}, branch = document.getElementById(button.getAttribute('aria-controls'));
+    const arrow = button.querySelector('.achbit-gui-sidebar-chevron');
+    const folder = button.querySelector('.achbit-gui-project-folder');
+    const range = document.createRange(); range.selectNodeContents(button.querySelector('.achbit-gui-project-name') ?? button.firstChild);
+    return { visible: getComputedStyle(arrow).opacity, direction: arrow.dataset.uiIcon, folder: folder && getComputedStyle(folder).opacity,
+      expanded: button.getAttribute('aria-expanded') === 'true', hidden: branch.hidden, textX: range.getBoundingClientRect().left };
+  })()`);
+  for (const selector of [groups, project, independent]) {
+    await evaluate(q(selector) + '.scrollIntoView({block:"nearest"})');
+    await pointer(600, 20); await frame();
+    const resting = await readFold(selector);
+    assert.equal(resting.visible, '0'); assert.equal(resting.hidden, !resting.expanded);
+    if (selector === project) assert.equal(resting.folder, '1');
+    const p = await point(selector); await pointer(p.x, p.y); await frame();
+    const hovered = await readFold(selector);
+    assert.equal(hovered.visible, '1'); assert.equal(hovered.textX, resting.textX);
+    if (selector === project) assert.equal(hovered.folder, '0');
+    await click(selector);
+    const folded = await readFold(selector);
+    assert.equal(folded.hidden, resting.expanded); assert.equal(folded.expanded, !resting.expanded);
+    assert.equal(folded.direction, folded.expanded ? 'chevronDown' : 'chevronRight');
+    await pointer(600, 20); await key('Tab'); await evaluate(q(selector) + '.focus()');
+    const focused = await readFold(selector);
+    assert.equal(focused.visible, '1'); assert.equal(focused.textX, resting.textX);
+    await key('Enter'); assert.equal((await readFold(selector)).expanded, resting.expanded);
+    await evaluate(q(selector) + '.blur()');
+  }
+  await evaluate(q(directory)+'.scrollTop=0'); await frame();
+  const background = selector => evaluate(`getComputedStyle(${q(selector)}).backgroundColor`);
+  const windowFill = await background('.achbit-gui-workbench');
+  assert.notEqual(await background('.achbit-gui-navigation-body'), windowFill);
+  assert.equal(await background(fresh), 'rgba(0, 0, 0, 0)');
+  assert.ok(await evaluate(`parseFloat(getComputedStyle(${q(fresh)}).borderRadius) > 0`));
+  const mainFill = await background('.achbit-gui-session-main');
+  const cards = '.achbit-gui-context-panel .achbit-gui-task-list-card';
+  await until(q(cards + '.achbit-gui-output-card'));
+  const frames = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(cards)}), card => {
+    const style = getComputedStyle(card);
+    return { title: card.querySelector('h2').textContent, fill: style.backgroundColor,
+      widths: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+      radii: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius] };
+  })`);
+  assert.deepEqual(frames.map(card => card.title), ['任务', '产出']);
+  await record('workbench-context-cards', frames, await background('.achbit-gui-context-panel') === mainFill &&
+    frames.every(card => card.fill === mainFill && card.widths.every(width => width === '1px') &&
+      card.radii.every(radius => parseFloat(radius) > 0)));
   const heading = '.achbit-gui-titlebar .local-agent__heading';
   assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
   assert.deepEqual(await evaluate(`Array.from(${q(heading)}.querySelectorAll('[role="radiogroup"] input'), e => e.value)`), ['standard','planner']);
@@ -62,6 +111,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   assert.equal(await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),46);
   await at(points[3]); await until(q('.settings-nav-item')); assert.equal(await evaluate(q(settings)+`.contains(${q('.settings-nav')})`),true);
   const close='.achbit-local-agent-settings__close', nav='.settings-navigation-slot';
+  assert.equal(await background(nav + ' .settings-nav'), windowFill);
   const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
   assert.ok(await fullSettings()); await at(points[0]); assert.equal(await evaluate(q(nav)+'.hidden'),true); await at(points[0]); assert.equal(await evaluate(q(nav)+'.hidden'),false);
   await at(points[3]); assert.equal(await evaluate(`!!${q(settings)}`),true); await click(close); await until('!'+q(settings)); assert.equal(await opened(),false);
@@ -91,6 +141,19 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`),true);
   await metrics(1420); assert.equal(await opened(),false); // a drawer never changes the desktop choice
   await click(toggle);
+  const projectChat = '.achbit-gui-project-archive-group__compose';
+  const namedChat = '[data-ui-action="navigation.sidebar.open-session"][data-ui-target*="session:echo"]';
+  const title = heading + ' strong', modes = heading + ' [role="radiogroup"]';
+  assert.equal(await evaluate(q(title)), null);
+  assert.equal(await evaluate(q(modes)), null);
+  const row = await point(project); await pointer(row.x, row.y); await frame();
+  await click(projectChat); await until(q(modes));
+  assert.equal(await evaluate(q(title)), null);
+  await click(namedChat); await until(q(title) + '?.textContent === "左侧导航与设置入口"');
+  await navigate('send-echo', {scene: 'new'}); await until(q(input));
+  await type(input, '尚未发送的草稿');
+  await record('new-chat-empty-heading', { title: await evaluate(q(title)), draft: await evaluate(q(input) + '.value') },
+    await evaluate(q(title) + ' === null') && await hit(fresh) && await evaluate(q(input) + '.value') === '尚未发送的草稿');
 
   // Compare the custom titlebar with the native leading inset; actual macOS window loading is a separate check.
   for (const width of [550,390,335]) {
