@@ -1,7 +1,7 @@
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useId, useState } from 'react';
 import type { UiLanguage } from '../../i18n';
-import { Button, UiIcon } from '../../ui-components';
+import { Button, RadioSegment, SegmentedControl, UiIcon } from '../../ui-components';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { requestReader } from '../local-agent/readerState';
 import { projectAttention, projectText, useCollaborationMode, useProject } from './projectView';
@@ -22,14 +22,12 @@ export function CollaborationControl({ language, disabled }: { language: UiLangu
     try { await setRole(role); } catch (cause) { setError(String(cause)); } finally { setSaving(false); }
   }
   return <div className="project-collaboration-control">
-    <div className="project-mode-options" role="radiogroup" aria-label={tr('mode')} aria-busy={saving}>
+    <SegmentedControl role="radiogroup" aria-label={tr('mode')} aria-busy={saving}>
       {(['standard', 'planner'] as const).map(role =>
-        <label key={role} title={tr('modeHint.' + role)}>
-          <input {...identity.action('select', 'click', { role })} type="radio" name={group} value={role}
-            checked={selected === role} disabled={disabled || saving} onChange={() => void switchMode(role)} />
-          <span>{tr(role)}</span>
-        </label>)}
-    </div>
+        <RadioSegment key={role} title={tr('modeHint.' + role)} {...identity.action('select', 'click', { role })}
+          name={group} value={role} checked={selected === role} disabled={disabled || saving}
+          onChange={() => void switchMode(role)}>{tr(role)}</RadioSegment>)}
+    </SegmentedControl>
     {pending && <small role="status" title={tr('pending', { current: tr(current) })} aria-label={tr('pending', { current: tr(current) })}>{tr('nextRun')}</small>}
     {error && <small role="alert">{error}</small>}
   </div>;

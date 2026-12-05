@@ -300,44 +300,6 @@
   font-weight: var(--ac-weight-medium);
 }
 
-.achbit-gui-sidebar-text-action,
-.achbit-gui-sidebar-new-chat,
-.achbit-gui-project-archive-group__compose,
-.achbit-gui-project-archive-group__menu,
-.achbit-gui-session-row__menu {
-  display: grid;
-  min-height: 26px;
-  place-items: center;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ac-muted);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
-}
-
-.achbit-gui-sidebar-text-action {
-  width: 27px;
-  padding: 0;
-}
-
-.achbit-gui-sidebar-new-chat,
-.achbit-gui-project-archive-group__compose,
-.achbit-gui-project-archive-group__menu,
-.achbit-gui-session-row__menu {
-  width: 27px;
-  padding: 0;
-}
-
-.achbit-gui-sidebar-text-action svg,
-.achbit-gui-sidebar-new-chat svg,
-.achbit-gui-project-archive-group__compose svg,
-.achbit-gui-project-archive-group__menu svg,
-.achbit-gui-session-row__menu svg {
-  width: 16px;
-  height: 16px;
-}
-
 .achbit-gui-sidebar-reveal-action,
 .achbit-gui-sidebar-new-chat {
   pointer-events: none;
@@ -353,15 +315,6 @@
 .achbit-gui-sidebar-new-chat:focus-visible {
   pointer-events: auto;
   opacity: 1;
-}
-
-.achbit-gui-sidebar-text-action:hover,
-.achbit-gui-sidebar-new-chat:hover,
-.achbit-gui-project-archive-group__compose:hover,
-.achbit-gui-project-archive-group__menu:hover,
-.achbit-gui-session-row__menu:hover {
-  background: var(--ac-surface-hover);
-  color: var(--ac-foreground);
 }
 
 .achbit-gui-project-archive-list {
@@ -1457,10 +1410,9 @@
 .achbit-session-model__current span { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; max-width: 100%; color: var(--ac-muted); }
 .achbit-session-model__current span > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .achbit-session-model__current span > svg { flex-shrink: 0; }
-/* Own the full inset here so lazy conversation CSS cannot change this surface. */
-.achbit-session-model__efforts { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 11px; padding: 3px; border-radius: 10px; background: var(--ac-surface-subtle); }
-.achbit-session-model__menu .achbit-session-model__efforts button { flex: 1 0 auto; width: auto; justify-content: center; min-height: 32px; padding: 4px 3px; border: 1px solid transparent; font-size: var(--ac-font-caption); color: var(--ac-muted); }
-.achbit-session-model__menu :is(.achbit-session-model__model-list, .achbit-session-model__efforts) button[aria-checked="true"] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
+.achbit-session-model__efforts { display: flex; margin-top: 11px; }
+.achbit-session-model__efforts > .ac-button { flex: 1 0 auto; }
+.achbit-session-model__menu .achbit-session-model__model-list button[aria-checked="true"] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
 .achbit-reasoning-slider { --effort-track-height: 30px; --effort-thumb-size: 36px; --effort-end-inset: calc((var(--effort-thumb-size) - var(--effort-track-height)) / 2); margin-top: 11px; padding-top: 3px; }
 .achbit-reasoning-slider__control { position: relative; isolation: isolate; height: 48px; }
 /* Concentric right caps stay inside the highest-effort thumb instead of peeking past it. */

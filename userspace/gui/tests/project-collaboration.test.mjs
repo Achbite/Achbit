@@ -61,7 +61,9 @@ test('selecting the collaboration radio from minimal restores full through the S
     let tree;
     function Probe() { tree = CollaborationControl({ language:'en-US',disabled:false }); return tree; }
     renderToStaticMarkup(createElement(Probe));
-    return findReactElement(tree,node=>node.type==='input' && node.props.value===role);
+    const option = findReactElement(tree, node => node.props['data-ui-action'] === 'collaboration.mode.select' && node.props.value === role);
+    assert.match(renderToStaticMarkup(option), /<input[^>]*type="radio"/);
+    return option;
   };
   assert.equal(radio('standard').props.checked,true);
   const planner = radio('planner');

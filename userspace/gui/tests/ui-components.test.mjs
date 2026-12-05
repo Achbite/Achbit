@@ -59,6 +59,31 @@ test('Button preserves refs, native submission, events and owner identity withou
   assert.match(disabled, /form="save"/);
 });
 
+test('segmented choices preserve the native control, owner action and selection semantics', async t => {
+  const { SegmentedControl, RadioSegment, Button } = await loadGuiModule(t, '/src/ui-components/index.ts');
+  const ref = { current: null };
+  const onChange = () => {};
+  const radio = RadioSegment({ children: '协作', name: 'mode', value: 'planner', checked: true, disabled: true,
+    ref, onChange, 'data-ui-action': 'collaboration.mode.select' });
+  const input = radio.props.children[0];
+  assert.equal(input.type, 'input');
+  assert.equal(input.props.ref, ref);
+  assert.equal(input.props.onChange, onChange);
+  assert.equal(input.props['data-ui-action'], 'collaboration.mode.select');
+  const group = renderToStaticMarkup(createElement(SegmentedControl, { role: 'radiogroup', 'aria-label': '会话模式' }, radio));
+  assert.match(group, /role="radiogroup"/);
+  assert.match(group, /aria-label="会话模式"/);
+  assert.match(group, /<input[^>]+type="radio"/);
+  assert.match(group, /name="mode"/);
+  assert.match(group, /value="planner"/);
+  assert.match(group, /checked=""/);
+  assert.match(group, /disabled=""/);
+  const filters = renderToStaticMarkup(createElement(SegmentedControl, { 'aria-label': '事件类型' },
+    createElement(Button, { 'aria-pressed': true }, '通信')));
+  assert.match(filters, /role="group"/);
+  assert.match(filters, /<button[^>]+aria-pressed="true"/);
+});
+
 test('CloseButton exposes one native action with its accessible name, icon and owner', async t => {
   const { CloseButton, IconButton } = await loadGuiModule(t, '/src/ui-components/index.ts');
   const ref = { current: null };

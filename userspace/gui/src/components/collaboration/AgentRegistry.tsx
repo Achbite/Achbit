@@ -2,7 +2,7 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useContext, useRef, useState } from 'react';
 import type { CollaborationAgentKind, CollaborationRegistration } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
-import { Button, DisclosureSummary, NativeSelect, PanelHeader, ToggleSwitch } from '../../ui-components';
+import { Button, DisclosureSummary, NativeSelect, PanelHeader, SegmentedControl, ToggleSwitch } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import { projectText } from './projectView';
 import './collaboration.css';
@@ -90,8 +90,8 @@ export function AgentRegistry({ language, active }: { language: UiLanguage; acti
           catch (cause) { setOperationError(String(cause)); } }}>{chat.title}</Button>)}</div>
     </details>}
     {operationError && <p role="alert">{operationError}</p>}
-    <div className="project-tabs">{(['all', 'native', 'cli', 'templates'] as const).map(value =>
-      <Button key={value} size="compact" aria-pressed={filter === value} onClick={() => setFilter(value)}>{tr(value)}</Button>)}</div>
+    <SegmentedControl aria-label={tr('registry')}>{(['all', 'native', 'cli', 'templates'] as const).map(value =>
+      <Button key={value} size="compact" aria-pressed={filter === value} onClick={() => setFilter(value)}>{tr(value)}</Button>)}</SegmentedControl>
     {filter === 'templates' ? <TemplateLibrary language={language} active={active} initialSelection={linkedTemplate} adding={addingTemplate} endAdding={() => setAddingTemplate(false)} /> : <>
     {registry.error && <p role="alert">{registry.error} <Button onClick={registry.refresh}>{tr('retry')}</Button></p>}
     <div className="project-registry-layout">

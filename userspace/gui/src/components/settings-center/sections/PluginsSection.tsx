@@ -3,7 +3,7 @@ import GitHubPluginAccount from './GitHubPluginAccount';
 import { manageLocalPlugin } from '../../../services/pluginManagement';
 import { watchServicePlugins, type ServicePluginStatus } from '../../../services/servicePlugins';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
-import { Button, DisclosureSummary, IconButton, ModalDialog, ToggleSwitch } from '../../../ui-components';
+import { Button, DisclosureSummary, IconButton, SegmentedControl, ModalDialog, ToggleSwitch } from '../../../ui-components';
 import { localizePlugin, uiPluginText } from '../../../pluginLocalization';
 import { useUiLanguage } from '../../../useUiLanguage';
 import { useSettingsSearchEntries } from '../settingsSearch';
@@ -345,7 +345,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         </Button>}
       </header>
       <div className="plugin-manager__toolbar">
-        <div className="plugin-manager__nav" role="group" aria-label={t(language, 'settings.plugins.market.sections')}>
+        <SegmentedControl className="plugin-manager__nav" aria-label={t(language, 'settings.plugins.market.sections')}>
           {(['all', 'enabled'] as const).map(key => (
             <Button key={key} aria-pressed={tab === key} onClick={() => setView({ tab: key, search })}>
               {t(language, 'settings.plugins.views.' + key)}{' '}
@@ -355,7 +355,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
           <Button id="setting-plugin-marketplace" aria-pressed={tab === 'discover'} onClick={() => setView({ tab: 'discover', search })}>
             {t(language, 'settings.plugins.market.discover')}
           </Button>
-        </div>
+        </SegmentedControl>
         {tab !== 'discover' && <div className="plugin-manager__tools">
           <label>
             <AchbitShellIcon name="search" />
@@ -427,14 +427,12 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                   disabled={busy}
                   onChange={(event) => void save(item, event.target.checked)}
               />
-              <button
+              <IconButton icon={expanded === item.id ? 'chevronDown' : 'chevronRight'}
                 className="reader-icon-button"
                 aria-label={t(language, 'settings.plugins.details', { name: item.name })}
                 aria-expanded={expanded === item.id}
                 onClick={() => setExpanded(expanded === item.id ? null : item.id)}
-              >
-                <AchbitShellIcon name={expanded === item.id ? 'chevronDown' : 'chevronRight'} />
-              </button>
+               />
             </div>
             {(item.error || itemErrors[item.id]) && (
               <p role="alert" className="settings-error">

@@ -350,7 +350,6 @@
 .plugin-manager__heading .settings-title { margin:0; }
 .plugin-manager__heading p {margin:6px 0 0;color:var(--ac-muted,var(--text-muted));font-size:calc(13px * var(--ac-ui-font-scale, 1));}
 .plugin-manager__toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin:-8px 0 18px; padding-bottom:6px; border-bottom:1px solid var(--ac-border); }
-.plugin-manager__nav { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
 .plugin-manager__nav small { color:var(--ac-muted); }
 .plugin-market { --market-muted: var(--ac-muted); container-type: inline-size; }
 .plugin-market__tools { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
@@ -358,8 +357,7 @@
 .plugin-market__search:focus-within, .plugin-manager__tools label:focus-within { outline:2px solid var(--ac-accent); outline-offset:1px; }
 .plugin-market__search input { width:100%; min-width:0; border:0; outline:0; padding:0; font:inherit; color:var(--ac-foreground); background:transparent; }
 .plugin-market__verified { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
-.plugin-market__categories { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:13px 0 11px; border-bottom:1px solid var(--ac-border); }
-.plugin-market__categories .ac-button { color:var(--market-muted); padding-inline:10px; }
+.plugin-market__categories { margin-block: 13px 11px; }
 .plugin-market__entry { display:grid; grid-template-columns:36px minmax(0,1fr) auto; gap:5px 12px; align-items:start; padding:15px 0 12px; border-bottom:1px solid var(--ac-border); }
 .plugin-market__icon { display:grid; place-items:center; width:36px; height:36px; background:var(--ac-surface-subtle); border:1px solid var(--ac-border); border-radius:9px; color:var(--ac-foreground); }
 .plugin-market__copy { min-width:0; overflow-wrap:anywhere; }
@@ -380,8 +378,6 @@
 @container (max-width:430px) {
   .plugin-market__tools { gap:6px 10px; }
   .plugin-market__search { flex-basis:100%; }
-  .plugin-market__categories { gap:2px; }
-  .plugin-market__categories .ac-button { padding-inline:8px; }
   .plugin-market__entry { grid-template-columns:28px minmax(0,1fr) auto; gap:4px 8px; }
   .plugin-market__icon { width:28px; height:28px; border-radius:7px; }
   .plugin-market__copy { display:contents; }
@@ -445,8 +441,6 @@
 .settings-body [data-settings-revealed] { background-color: var(--ac-surface-hover); }
 .plugin-manager__add { white-space: nowrap; }
 .plugin-manager__add svg { width: var(--ac-control-icon-size); height: var(--ac-control-icon-size); flex: none; }
-.settings-center .reader-icon-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px; width: 30px; height: 30px; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ac-muted); cursor: pointer; }
-.settings-center .reader-icon-button:hover { background: var(--ac-surface-hover); }
 .plugin-import { box-sizing: border-box; max-height: calc(100dvh - 64px); overflow: auto; }
 
 .settings-palette__summary { --ac-disclosure-icon-size: 14px; gap: 8px; padding: 8px 0; font-size: calc(13px * var(--ac-ui-font-scale, 1)); font-weight: 560; }

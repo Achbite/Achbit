@@ -93,30 +93,6 @@
 .project-member-history .project-history-task { margin-block: 4px; }
 .project-member-history .project-history-task > summary { padding-block: 12px; }
 .project-bus-tools,.project-bus-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.project-bus-segment {
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  align-items: stretch;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--ac-radius-control);
-  background: light-dark(#e9ebe5, var(--ac-surface-subtle));
-}
-.project-bus-segment .ac-button {
-  min-height: 24px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  font-size: var(--ac-font-caption);
-  line-height: 1.4;
-  font-weight: var(--ac-weight-regular);
-  white-space: nowrap;
-}
-.project-work .project-bus-segment .ac-button[aria-pressed='true'] {
-  background: light-dark(white, var(--ac-surface-active));
-  color: var(--ac-foreground-strong);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--ac-foreground) 13%, transparent);
-}
 .project-bus-filter > .ac-button { min-height: 30px; }
 .project-bus-filter { position: relative; }
 .project-bus-filter-menu { position: absolute; z-index: 3; inset-inline-end: 0; top: calc(100% + 4px); max-height: min(370px,48vh); overflow: auto;

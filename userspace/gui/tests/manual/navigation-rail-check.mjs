@@ -35,6 +35,15 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   assert.equal(await evaluate(q(decorations)),null);
   await click(project); assert.equal(await evaluate(q(project)+`.getAttribute('aria-expanded')`),'false'); assert.equal(await evaluate(q(decorations)),null); await click(project);
   assert.equal(await evaluate(q(independent)+'.textContent.trim()'),'对话');
+  for (const selector of [
+    '[data-ui-action="navigation.sidebar.project-create-menu"]',
+    '.achbit-gui-project-archive-group__actions [data-ui-action="navigation.sidebar.new-chat"]',
+    '[data-ui-action="navigation.sidebar.project-menu"]',
+    '[data-ui-action="navigation.sidebar.new-chat"][data-ui-target*=standalone]',
+    '[data-ui-action="navigation.sidebar.session-menu"]',
+  ]) {
+    assert.equal(await evaluate(q(selector) + ".matches('button[data-ui-component=IconButton][aria-label]')"), true, selector);
+  }
   const groups = '[data-ui-action="navigation.sidebar.toggle-projects"]';
   const pointer = (x, y) => cmd('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
   const readFold = selector => evaluate(`(() => {
@@ -87,6 +96,17 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const heading = '.achbit-gui-titlebar .local-agent__heading';
   assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
   assert.deepEqual(await evaluate(`Array.from(${q(heading)}.querySelectorAll('[role="radiogroup"] input'), e => e.value)`), ['standard','planner']);
+  const radioFace = heading + ' [data-ui-component="RadioSegment"]:checked + span';
+  const selectedSkin = await evaluate(`(() => {
+    const face = ${q(radioFace)}, sample = document.createElement('i');
+    sample.style.backgroundColor = 'var(--ac-selection)';
+    face.parentElement.append(sample);
+    const shared = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return { fill: getComputedStyle(face).backgroundColor, shared, shadow: getComputedStyle(face).boxShadow };
+  })()`);
+  assert.equal(selectedSkin.fill, selectedSkin.shared);
+  assert.equal(selectedSkin.shadow, 'none');
   assert.equal(await evaluate(q(heading)+`.querySelectorAll('svg,i,small').length`),0);
   assert.equal(await evaluate(`getComputedStyle(${q(heading+' strong')}).fontWeight`),'600');
   await click(independent); assert.equal(await evaluate(q(independent)+`.getAttribute('aria-expanded')`),'false'); await click(independent);

@@ -1,7 +1,7 @@
 import {useId, useRef, useState} from 'react';
 import type {CollaborationEvent, CollaborationMember, CollaborationTask} from '@achbit/protocol';
 import type {UiLanguage} from '../../i18n';
-import {Button, DisclosureSummary, UiIcon} from '../../ui-components';
+import {Button, DisclosureSummary, SegmentedControl, UiIcon} from '../../ui-components';
 import {useDismissibleLayer} from '../shared/useDismissibleLayer';
 import {projectText} from './projectView';
 
@@ -124,9 +124,9 @@ export function ProjectBus({events,members,tasks,language,name,inspect,open,earl
       <small className="project-bus-count" role="status" title={events.length ? tr('bus.range',{first:events[0]!.sequence,last:events.at(-1)!.sequence}) : undefined}>
         {tr(category==='all' && !filter.agents.length && !filter.words ? 'bus.total' : 'bus.count',{n:shown.length,total:events.length})}
       </small></header>
-    <div className="project-bus-tools"><div className="project-bus-segment" role="group" aria-label={tr('eventType')}>
+    <div className="project-bus-tools"><SegmentedControl aria-label={tr('eventType')}>
       {(['all','communication','status'] as const).map(key=><Button key={key} size="compact" aria-pressed={category===key} onClick={()=>setCategory(key)}>{tr('bus.'+key)}</Button>)}
-    </div><FilterMenu members={members} filter={filter} apply={setFilter} tr={tr}/></div>
+    </SegmentedControl><FilterMenu members={members} filter={filter} apply={setFilter} tr={tr}/></div>
     {earlier && events.length>0 && <small className="project-bus-range">{tr('bus.range',{first:events[0]!.sequence,last:events.at(-1)!.sequence})}</small>}
     <ol className="project-events">{shown.map(e=><EventRow key={e.sequence} event={e} members={members}
       task={tasks.find(task=>task.id===e.taskId)} inspect={inspect} name={name} tr={tr} open={open} language={language}/>)}</ol>

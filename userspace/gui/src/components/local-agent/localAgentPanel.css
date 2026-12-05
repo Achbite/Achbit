@@ -59,7 +59,7 @@
 }
 
 .local-agent__heading strong,
-.local-agent__heading span {
+.local-agent__heading > div > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -72,7 +72,7 @@
   font-weight: var(--ac-weight-semibold);
 }
 
-.local-agent__heading span {
+.local-agent__heading > div > span {
   color: var(--ac-faint);
   font-size: var(--ac-font-micro);
 }

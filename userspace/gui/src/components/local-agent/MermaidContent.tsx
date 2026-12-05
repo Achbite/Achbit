@@ -1,3 +1,4 @@
+import { IconButton } from '../../ui-components';
 import { ContentImageSave } from './ContentImageSave';
 import { diagramImage } from './contentImage';
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
@@ -69,8 +70,8 @@ export function MermaidContent({ source }: { source: string }) {
     '--diagram-width': image.size.width + 'px', '--diagram-min-width': Math.min(550, image.size.width * .75) + 'px',
   } as CSSProperties : undefined}>
     <div data-image-export-exclude="" className="conversation-diagram__actions" role="group" aria-label={t(language, 'content.diagram.more')}>
-      <button {...control('source')} type="button" className="reader-icon-button" aria-label={label} title={label}
-        aria-pressed={showSource} aria-controls={id + '-content'} onClick={() => { setShowSource(!showSource); setMenu(false); }}><AchbitShellIcon name="code" /></button>
+      <IconButton icon="code" {...control('source')} className="reader-icon-button" aria-label={label}
+        aria-pressed={showSource} aria-controls={id + '-content'} onClick={() => { setShowSource(!showSource); setMenu(false); }} />
       <ContentImageSave {...control('save')} disabled={!image}
         createImage={() => diagramImage(image!.svg, title, 'png', theme === 'dark' ? '#1e1f22' : '#fff')} />
       <div className="conversation-diagram__more" ref={popup} onKeyDown={event => {
@@ -85,9 +86,9 @@ export function MermaidContent({ source }: { source: string }) {
           : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
         items[next]?.focus();
       }}>
-        <button {...control('more')} ref={more} type="button" className="reader-icon-button" aria-haspopup="menu" aria-expanded={menu} aria-controls={id + '-menu'}
+        <IconButton icon={copied ? 'check' : 'more'} {...control('more')} ref={more} className="reader-icon-button" aria-haspopup="menu" aria-expanded={menu} aria-controls={id + '-menu'}
           aria-label={t(language, 'content.diagram.more')} title={t(language, copied ? 'content.code.copied' : 'content.diagram.more')}
-          onClick={() => setMenu(!menu)}><AchbitShellIcon name={copied ? 'check' : 'more'} /></button>
+          onClick={() => setMenu(!menu)} />
         {menu && <div ref={menuRef} id={id + '-menu'} className="conversation-diagram__menu" role="menu" tabIndex={-1} aria-label={t(language, 'content.diagram.more')}>
           <button {...control('copy')} type="button" role="menuitem" onClick={() => {
             closeMenu(); setActionError(''); setCopyFeedback(null);
@@ -100,9 +101,9 @@ export function MermaidContent({ source }: { source: string }) {
           }}><AchbitShellIcon name="download" />{t(language, 'content.diagram.download')}<small>SVG</small></button>
         </div>}
       </div>
-      <button {...control('expand')} type="button" className="reader-icon-button" disabled={!image} aria-haspopup="dialog"
-        aria-label={t(language, 'content.diagram.expand')} title={t(language, 'content.diagram.expand')}
-        onClick={() => trigger.current?.click()}><AchbitShellIcon name="expand" /></button>
+      <IconButton icon="expand" {...control('expand')} className="reader-icon-button" disabled={!image} aria-haspopup="dialog"
+        aria-label={t(language, 'content.diagram.expand')}
+        onClick={() => trigger.current?.click()} />
     </div>
     {actionError && <small className="conversation-copy-error" role="alert">{actionError}</small>}
     {tooLarge ? <span role="status">{t(language, 'content.diagram.tooLarge', { limit: maxMermaidSourceLength })}</span>

@@ -1,5 +1,6 @@
 import { ContextMenu } from './ContextMenu';
 import { Button } from './Button';
+import { RadioSegment, SegmentedControl } from './SegmentedControl';
 import { IconButton } from './IconButton';
 import { CloseButton } from './CloseButton';
 import { PanelHeader } from './PanelHeader';
@@ -17,6 +18,8 @@ import UiIcon from '../icons/registry';
 export const UI_COMPONENTS = Object.freeze({
   ContextMenu: { family: 'menu', component: ContextMenu, purpose: 'Viewport-positioned pointer menu with shared dismissal and keyboard navigation.' },
   Button: { family: 'action', component: Button, purpose: 'Native action with shared sizes and visual variants.' },
+  SegmentedControl: { family: 'input', component: SegmentedControl, purpose: 'Named group of related compact choices.' },
+  RadioSegment: { family: 'input', component: RadioSegment, purpose: 'Labelled native radio option in a segmented control.' },
   IconButton: { family: 'action', component: IconButton, base: 'Button', purpose: 'Named icon-only action.' },
   CloseButton: { family: 'action', component: CloseButton, base: 'IconButton', purpose: 'Owner-controlled close action.' },
   PanelHeader: { family: 'layout', component: PanelHeader, purpose: 'Panel title and trailing controls.' },
@@ -29,7 +32,7 @@ export const UI_COMPONENTS = Object.freeze({
 } as const);
 
 export type UiComponentName = keyof typeof UI_COMPONENTS;
-export { ContextMenu, Button, IconButton, CloseButton, PanelHeader, DisclosureSummary, ModalDialog, ToggleSwitch, NativeSelect, ResizeHandle, UiIcon };
+export { ContextMenu, Button, SegmentedControl, RadioSegment, IconButton, CloseButton, PanelHeader, DisclosureSummary, ModalDialog, ToggleSwitch, NativeSelect, ResizeHandle, UiIcon };
 export type { ButtonProps, ButtonVariant, ControlSize } from './Button';
 export type { IconButtonProps } from './IconButton';
 export type { CloseButtonProps } from './CloseButton';

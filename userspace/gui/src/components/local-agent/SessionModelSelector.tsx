@@ -7,7 +7,7 @@ import type { ContextWindowReading } from '../../state/contextWindowReading';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useDisplayTheme } from '../../ui-plugins/UiPlugins';
-import { UiIcon as AchbitShellIcon, IconButton } from '../../ui-components';
+import { UiIcon as AchbitShellIcon, Button, IconButton, SegmentedControl } from '../../ui-components';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import ReasoningEffortSlider, { FLOW_EXIT_MS } from './ReasoningEffortSlider';
 import { REASONING_CONTROL_SETTING, reasoningControlStyle, type ReasoningControlStyle } from './reasoningControlStyle';
@@ -203,13 +203,13 @@ export default function SessionModelSelector({ language, profiles, connections =
             key={`${sliderMount}:${candidate?.id}`} efforts={efforts} value={candidateEffort} disabled={busy || !candidate?.enabled}
             language={language} subagentsEnabled={subagentsEnabled && confirmed && candidate?.id === selectedProfileId}
             subagentEnableRequest={subagentEnableRequest} exiting={!open} onSelect={effort => choose(effort)} />}
-          {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'segments' && <div className="achbit-session-model__efforts" role="radiogroup"
+          {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'segments' && <SegmentedControl className="achbit-session-model__efforts" role="radiogroup"
             aria-label={t(language, 'settings.llm.reasoningEffort')}>
-            {efforts.map(effort => <button
+            {efforts.map(effort => <Button
               {...identity.action('select-effort', 'click', { profileId: candidate?.id, effort })}
-              key={effort} type="button" role="radio" aria-checked={confirmed && candidate?.id === selectedProfileId && effectiveEffort === effort}
-              disabled={!candidate?.enabled} aria-disabled={busy || !candidate?.enabled} onClick={() => void choose(effort)}>{t(language, `settings.llm.effort.${effort}`)}</button>)}
-          </div>}
+              key={effort} role="radio" aria-checked={confirmed && candidate?.id === selectedProfileId && effectiveEffort === effort}
+              disabled={!candidate?.enabled} aria-disabled={busy || !candidate?.enabled} onClick={() => void choose(effort)}>{t(language, `settings.llm.effort.${effort}`)}</Button>)}
+          </SegmentedControl>}
         </>}
         {(actionError || styleError) && <p className="achbit-session-model__error" role="alert">{actionError || styleError}</p>}
       </div>}

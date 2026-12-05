@@ -32,7 +32,7 @@ export function ReaderFileLocation({ active, chinese, resolve, copy }: {
     setOpen(next); setError(''); setPath('');
     if (next && active) void resolve().then(value => { if (current(id)) setPath(value); }, reason => { if (current(id)) setError(String(reason)); });
   }}>
-    <summary ref={trigger} className="reader-icon-button" aria-label={label} title={label}><UiIcon name="info" /></summary>
+    <summary ref={trigger} className="ac-button ac-icon-button" aria-label={label} title={label}><UiIcon name="info" /></summary>
     <div className="reader-location-detail" data-native-overlay={open || undefined}>
       {error ? <span role="alert">{error}</span> : <code>{path || (chinese ? '正在读取…' : 'Loading…')}</code>}
       {path && !error && <Button onClick={() => {

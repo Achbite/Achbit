@@ -1,5 +1,5 @@
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { CloseButton, ResizeHandle } from '../../ui-components';
+import { IconButton, CloseButton, ResizeHandle } from '../../ui-components';
 import { usePaneWidth } from '../shared/usePaneWidth';
 import { PANE_GEOMETRY, boundedPaneWidth } from '../shared/paneGeometry';
 import { UiRegion } from '../../ui-plugins/UiRegion';
@@ -468,15 +468,11 @@ export function ResourcePreview({
               </div>
             ))}
           </div>
-          {preview.sessionId && <button
+          {preview.sessionId && <IconButton icon="plus"
             className="reader-icon-button"
-            type="button"
             onClick={preview.newPage}
             aria-label={chinese ? '打开预览' : 'Open preview'}
-            title={chinese ? '打开预览' : 'Open preview'}
-          >
-            <AchbitShellIcon name="plus" />
-          </button>}
+           />}
           <div className="reader-tabs__actions">
             <UiRegion slot="reader.toolbar" data={readerData} actions={readerActions}>
               {ready && <ReaderFileActions sessionId={activeSessionId} target={activeTarget} language={language} />}
@@ -579,14 +575,10 @@ export function ReaderControls({ sessionId, language, preview, disabled }: {
   const expandLabel = preview.expanded ? (chinese ? '返回并排' : 'Restore split view') : (chinese ? '铺满工作区' : 'Expand preview');
   const sidebarLabel = t(language, 'agent.resource.preview');
   return <>
-    {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <button type="button" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={chinese ? '文件树' : 'File tree'} title={chinese ? '文件树' : 'File tree'} aria-pressed={preview.treeVisible} onClick={preview.toggleTree}><AchbitShellIcon name="folder" /></button>}
-    {preview.visible && <button type="button" {...identity.action('toggle-expanded', 'click')} className="reader-icon-button" onClick={preview.expand} aria-label={expandLabel} title={expandLabel}>
-      <AchbitShellIcon name={preview.expanded ? 'collapse' : 'expand'} />
-    </button>}
+    {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <IconButton icon="folder" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={chinese ? '文件树' : 'File tree'} aria-pressed={preview.treeVisible} onClick={preview.toggleTree} />}
+    {preview.visible && <IconButton icon={preview.expanded ? 'collapse' : 'expand'} {...identity.action('toggle-expanded', 'click')} className="reader-icon-button" onClick={preview.expand} aria-label={expandLabel} />}
     <SshConnection language={language} />
-    <button type="button" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} title={sidebarLabel} aria-pressed={preview.visible} onClick={preview.toggle}>
-      <AchbitShellIcon name="sidebar" />
-    </button>
+    <IconButton icon="sidebar" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} aria-pressed={preview.visible} onClick={preview.toggle} />
   </>;
 }
 
@@ -849,17 +841,14 @@ function ReaderDocument({
             </button>
           </>
         )}
-        <button
+        <IconButton icon="refresh"
           className="reader-icon-button"
           onClick={() => {
             if (reference) { setWatchReady(false); setWatchAttempt(value => value + 1); }
             else setRevision(value => value + 1);
           }}
           aria-label={chinese ? '重新读取' : 'Reload'}
-          title={chinese ? '重新读取' : 'Reload'}
-        >
-          <AchbitShellIcon name="refresh" />
-        </button>
+         />
     </>;
   return (
     <>

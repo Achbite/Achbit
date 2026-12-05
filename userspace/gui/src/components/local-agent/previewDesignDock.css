@@ -20,9 +20,8 @@
 .preview-design__field input[type=range] { width: 100%; margin: 0; accent-color: var(--ac-accent); }
 .preview-design__field input[type=color] { width: 2.5em; height: var(--ac-control-size-compact); padding: 1px; }
 .preview-design__field output, .preview-design__contents small { color: var(--ac-muted); font-variant-numeric: tabular-nums; }
-.preview-design__segments { display: flex; flex-wrap: wrap; gap: 2px; }
 .preview-design__segments .ac-button { flex: 1 1 auto; max-width: 100%; overflow-wrap: anywhere; }
-.preview-design__nav.preview-design__segments { grid-column: 2; justify-self: center; border-radius: var(--ac-radius-control); }
+.preview-design__nav.preview-design__segments { grid-column: 2; justify-self: center; }
 .preview-design__contents { display: grid; gap: 2px; }
 .preview-design__contents .ac-button { justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .preview-design__contents [aria-current='page'] { background: var(--ac-selection); color: var(--ac-foreground-strong); }

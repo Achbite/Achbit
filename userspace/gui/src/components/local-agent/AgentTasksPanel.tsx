@@ -7,7 +7,7 @@ import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { ComposerDecisionPanels, ComposerQuestionPrompt } from './ComposerDecisionPanels';
 import { submitReplyOnEnter } from './replyKeyboard';
 import { observeComposerTextareaWidth, resizeComposerTextarea } from './conversationComposerBoundary';
-import { Button, DisclosureSummary } from '../../ui-components';
+import { IconButton, Button, DisclosureSummary } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { ConversationSessionScope } from './ConversationSessionScope';
 import { InteractionCard } from './InteractionCard';
@@ -132,7 +132,7 @@ export function AgentPageInformation({ name, sessionId, projection, language, on
   const modelName = model?.model ?? t(language, projection ? 'agent.page.unavailable' : 'agent.team.loading');
   return <>
     <div className="document-preview__toolbar native-browser-address agent-tasks__toolbar" aria-label={t(language, 'agent.page.information')}>
-      <button type="button" className="reader-icon-button" onClick={onBack} aria-label={t(language, 'agent.page.back')} title={t(language, 'agent.page.back')}><AchbitShellIcon name="chevronLeft" /></button>
+      <IconButton icon="chevronLeft" className="reader-icon-button" onClick={onBack} aria-label={t(language, 'agent.page.back')} />
       <AchbitShellIcon name="subagents" />
       <div className="agent-tasks__identity">
         {([['name', name], ['id', sessionId]] as const).map(([key, value]) => <button key={key} type="button" className={`agent-tasks__identity-${key}`}

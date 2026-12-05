@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ConnectionSummary, UsageBucket, UsageReport } from '@achbit/protocol';
-import { Button } from '../../../ui-components';
+import { Button, SegmentedControl } from '../../../ui-components';
 import { useModelLanguage } from './modelServiceSettings';
 import { ModelSettingsHelp } from './ModelSettingsHelp';
 import { cacheHitRate, formatUsageTokens, usageTokenBreakdown } from './usageFormatting';
@@ -53,10 +53,10 @@ export default function UsageChart({ report, connections, metric, showCost, onMe
 
   return <>
     <div className="model-chart-heading">
-      <div className="model-segments" role="group" aria-label={text('用量指标', 'Usage metric')}>
+      <SegmentedControl aria-label={text('用量指标', 'Usage metric')}>
         <Button size="compact" aria-pressed={isTokens} onClick={() => onMetricChange('tokens')}>Tokens</Button>
         {showCost && <Button size="compact" aria-pressed={!isTokens} onClick={() => onMetricChange('cost')}>{text('费用', 'Cost')}</Button>}
-      </div>
+      </SegmentedControl>
       {isTokens && !grouping && <div className="model-chart-legend">{series.map(s => <span key={s.id} data-series={s.id}><i className="model-chart-swatch" aria-hidden="true" />{text(s.zh, s.en)}</span>)}</div>}
       <ModelSettingsHelp>{text('记录起始', 'Records since')}: {new Date(coverageFrom).toLocaleString(language)}{isDaily && ` · ${text('点击某天查看小时分布。', 'Select a day for hourly usage.')}`}
         {grouping && ` · ${text('点击表中名称可显示或隐藏曲线。占比按此范围内已报告的 Token 计算。', 'Select a name in the table to show or hide its line. Shares use all reported tokens in this range.')}`}

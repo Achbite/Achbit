@@ -1,3 +1,4 @@
+import { IconButton } from '../../ui-components';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -105,12 +106,9 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
       <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? (chinese ? '图片' : 'Image') : format.toUpperCase()}</span>
       <div className="document-preview__actions">
         {actions}
-        {format !== 'pdf' && format !== 'image' && <button className="reader-icon-button" type="button" aria-pressed={showSource} onClick={() => setShowSource((value) => !value)}
-          aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')}
-          title={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')}>
-          <AchbitShellIcon name="code" />
-        </button>}
-        <a className="reader-icon-button" href={download || undefined} download={filename.split(/[\\/]/).at(-1)} aria-label={chinese ? '下载文档' : 'Download'} title={chinese ? '下载文档' : 'Download'}>
+        {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={() => setShowSource((value) => !value)}
+          aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')} />}
+        <a className="ac-button ac-icon-button" href={download || undefined} download={filename.split(/[\\/]/).at(-1)} aria-label={chinese ? '下载文档' : 'Download'} title={chinese ? '下载文档' : 'Download'}>
           <AchbitShellIcon name="download" />
         </a>
       </div>

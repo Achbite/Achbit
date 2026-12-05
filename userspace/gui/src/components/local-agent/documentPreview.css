@@ -81,10 +81,6 @@
 .reader-tab button:first-child span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .reader-tab__kind {flex:none;font:inherit;color:var(--ac-muted);}
 .reader-tab button[role=tab] svg {width:15px;height:15px;flex-shrink:0;}
-.local-agent .reader-icon-button,.achbit-gui-session-header .reader-icon-button {display:inline-flex;align-items:center;justify-content:center;flex:0 0 30px;width:30px;height:30px;padding:5px;border:0;border-radius:6px;background:transparent;color:var(--ac-muted,var(--text-muted));cursor:pointer;}
-.reader-icon-button svg {width:18px;height:18px;flex:none;}
-:is(.local-agent,.achbit-gui-session-header) .reader-icon-button:hover {background:var(--ac-surface-hover);color:var(--ac-foreground);}
-.reader-icon-button:disabled {opacity:.4;cursor:default;}
 .reader-panes {display:flex;flex:1;min-height:0;min-width:0;}
 .reader-pane {display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;}
 .reader-location {position:relative;flex:none;}
@@ -204,15 +200,12 @@
 .document-preview__file-toolbar { position: sticky; top: 0; z-index: 2; flex: none; min-height: 36px; flex-wrap: nowrap; gap: 8px; padding: 2px 10px 5px; background: var(--ac-surface, var(--bg-panel)); }
 .document-preview__format { flex: none; font-size: calc(11px * var(--ac-ui-font-scale, 1)); color: var(--ac-muted, var(--text-muted)); }
 .document-preview__actions { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; margin-left: auto; }
-.document-preview__actions .reader-icon-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; min-height: 28px; margin: 0; padding: 5px; border: 0; border-radius: 6px; color: var(--ac-muted, var(--text-muted)); background: transparent; cursor: pointer; }
-.document-preview__actions .reader-icon-button svg { width: 16px; height: 16px; }
-.document-preview__actions .reader-icon-button:hover { color: var(--ac-foreground); background: var(--ac-surface-hover); }
 
 .local-agent__reader .reader-source-body { display: flex; flex-direction: column; overflow: hidden; }
 .reader-source-editor { flex: 1; min-height: 0; min-width: 0; width: 100%; }
 .reader-source-body > small, .reader-source-body > button { flex: none; }
 .document-preview__actions .reader-wrap-button { min-height: 28px; padding: 4px 8px; border: 0; background: transparent; white-space: nowrap; }
-:is(.local-agent,.achbit-gui-session-header,.document-preview__actions) :is(.reader-icon-button,.reader-wrap-button)[aria-pressed=true],
+:is(.local-agent,.achbit-gui-session-header,.document-preview__actions) .reader-wrap-button[aria-pressed=true],
 .native-browser-address button[aria-pressed=true] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
 
 .native-browser-review-controls { display: flex; align-items: center; gap: 3px; border: 0; border-radius: var(--ac-radius-control,8px); background:var(--ac-surface-subtle); padding: 0 3px; }

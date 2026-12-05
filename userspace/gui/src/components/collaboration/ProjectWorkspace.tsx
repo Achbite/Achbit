@@ -47,6 +47,26 @@ function MemberHistoryLink({ member, activity, language, read }: {
   </Button>;
 }
 
+function SessionMembersPanel({ tr, count, busy, manage, children }: {
+  tr: Tr; count?: number; busy?: boolean; manage(trigger: HTMLButtonElement): void; children: React.ReactNode;
+}) {
+  return <section className="project-panel project-session-members" aria-busy={busy}>
+    <PanelHeader><h3>{tr('sessionMembers')}{count !== undefined && <> <small className="project-count">{count}</small></>}</h3>
+      <IconButton data-project-manage size="compact" icon="more" disabled={busy} aria-label={tr('teamManagement')}
+        onClick={event => manage(event.currentTarget)} /></PanelHeader>
+    {children}
+  </section>;
+}
+
+function TeamSetupActions({ tr, busy, addMember, applyTemplate }: {
+  tr: Tr; busy?: boolean; addMember(): void; applyTemplate(): void;
+}) {
+  return <div className="project-actions">
+    <Button size="compact" disabled={busy} onClick={addMember}><UiIcon name="plus" size={13} />{tr('addMember')}</Button>
+    <Button size="compact" disabled={busy} onClick={applyTemplate}>{tr('applyTemplate')}</Button>
+  </div>;
+}
+
 function SessionMembers({ data, sessionId, language, read, manage }: {
   data: CollaborationSnapshot; sessionId: string; language: UiLanguage; read(id: string): void; manage(trigger: HTMLButtonElement): void;
 }) {
@@ -54,14 +74,12 @@ function SessionMembers({ data, sessionId, language, read, manage }: {
   const statuses = useSessionStatuses();
   const members = [...data.members].sort((a,b) => Number(b.sessionId===sessionId) - Number(a.sessionId===sessionId) ||
     a.name.localeCompare(b.name, language));
-  return <section className="project-panel project-session-members">
-    <PanelHeader><h3>{tr('sessionMembers')} <small className="project-count">{members.length}</small></h3>
-      <IconButton data-project-manage size="compact" icon="more" aria-label={tr('teamManagement')} title={tr('teamManagement')} onClick={e => manage(e.currentTarget)} /></PanelHeader>
+  return <SessionMembersPanel tr={tr} count={members.length} manage={manage}>
     {members.map(member => <MemberHistoryLink key={member.id} member={member} language={language} read={() => read(member.id)}
       activity={memberActivity(member.enabled, (data.waiting ?? []).some(wait => wait.memberId===member.id),
         member.sessionId ? statuses[member.sessionId]?.run : null, data.tasks.filter(task => task.memberId===member.id))} />)}
     {!members.length && <p>{tr('noEligibleMember')}</p>}
-  </section>;
+  </SessionMembersPanel>;
 }
 
 function MemberRow({ member, activity, snapshot, language, edit, refresh, read }: {
@@ -276,16 +294,10 @@ export function DraftProjectWorkspace({ projectId, language, onClose, onSetup }:
         <IconButton size="compact" icon="arrowUp" className="project-return-arrow" aria-label={tr('backChat')} onClick={onClose} />
         <div><h2>{tr('project')}</h2><small>{name}</small></div>
       </PanelHeader>
-      <section className="project-panel project-session-members" aria-busy={busy}>
-        <PanelHeader><h3>{tr('sessionMembers')}</h3>
-          <IconButton data-project-manage size="compact" icon="more" disabled={busy} aria-label={tr('teamManagement')}
-            title={tr('teamManagement')} onClick={() => void openSetup('manage')} /></PanelHeader>
-        <div className="project-actions">
-          <Button size="compact" disabled={busy} onClick={() => void openSetup('member')}><UiIcon name="plus" size={13} />{tr('addMember')}</Button>
-          <Button size="compact" disabled={busy} onClick={() => void openSetup('template')}>{tr('applyTemplate')}</Button>
-        </div>
+      <SessionMembersPanel tr={tr} busy={busy} manage={() => void openSetup('manage')}>
+        <TeamSetupActions tr={tr} busy={busy} addMember={() => void openSetup('member')} applyTemplate={() => void openSetup('template')} />
         {error && <p role="alert">{error}</p>}
-      </section>
+      </SessionMembersPanel>
     </div>
   </div>;
 }
@@ -427,10 +439,8 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
           <details className="project-team-actions">
             <DisclosureSummary><span className="project-section-name"><UiIcon name="subagents" size={15}/>{tr('organization')} <small className="project-count">{snapshot.members.length}</small></span>
               <span className="project-team-manage">{tr('manage')}</span></DisclosureSummary>
-            <div className="project-actions">
-              <Button size="compact" onClick={() => setEditor({ kind: 'member', initial: emptyMember() })}><UiIcon name="plus" size={12}/>{tr('addMember')}</Button>
-              <Button size="compact" onClick={() => setEditor({ kind: 'template' })}>{tr('applyTemplate')}</Button>
-            </div>
+            <TeamSetupActions tr={tr} addMember={() => setEditor({ kind: 'member', initial: emptyMember() })}
+              applyTemplate={() => setEditor({ kind: 'template' })} />
           </details>
           <Organization data={snapshot} language={language} tr={tr} sessionId={parentSessionId} refresh={refresh}
             read={readMember}

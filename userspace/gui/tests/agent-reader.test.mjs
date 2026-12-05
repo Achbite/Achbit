@@ -111,8 +111,9 @@ test('sidebar entry, grouped list, detail back and selection cycle all reuse the
   function BackProbe() {
     const information = AgentPageInformation({ name: 'Worker', sessionId: 'session:working', projection: {}, language: 'en-US',
       onBack: () => requestAgentOverview(projection.sessionId) });
-    findReactElement(information, node => node.type === 'button'
-      && node.props['aria-label'] === 'Back to subagents').props.onClick();
+    const back = findReactElement(information, node => node.props['aria-label'] === 'Back to subagents');
+    assert.match(renderToStaticMarkup(back), /^<button\b/);
+    back.props.onClick();
     return information;
   }
   renderToStaticMarkup(createElement(BackProbe));

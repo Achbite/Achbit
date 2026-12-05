@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t, type UiLanguage } from '../../../i18n';
-import { Button, DisclosureSummary, IconButton, UiIcon } from '../../../ui-components';
+import { Button, DisclosureSummary, IconButton, SegmentedControl, UiIcon } from '../../../ui-components';
 import {
   fetchInstalledMarketplacePlugins, fetchPluginMarketplace, installMarketplacePlugin,
   PLUGIN_MARKETPLACE_REPOSITORY_URL, type PluginMarketplaceEntry,
@@ -117,9 +117,9 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
       <IconButton icon="refresh" size="compact" aria-label={t(language, 'settings.plugins.refresh')} onClick={refresh} />
       {link(PLUGIN_MARKETPLACE_REPOSITORY_URL + '/blob/main/' + (language === 'zh-CN' ? 'CONTRIBUTING.zh-CN.md' : 'CONTRIBUTING.md'), label('contribute'))}
     </div>
-    <div className="plugin-market__categories" role="group" aria-label={label('categories')}>
+    <SegmentedControl className="plugin-market__categories" aria-label={label('categories')}>
       {kinds.map(value => <Button key={value} size="compact" aria-pressed={kind === value} onClick={() => { setKind(value); setPage(1); }}>{label('category.' + value)}</Button>)}
-    </div>
+    </SegmentedControl>
     {linkError && <p role="alert" className="settings-error">{linkError}</p>}
     {inventoryError && <p role="alert" className="settings-error">{label('inventoryFailed', { error: inventoryError })}</p>}
     {catalog.phase === 'loading' && <p role="status">{label('loading')}</p>}
