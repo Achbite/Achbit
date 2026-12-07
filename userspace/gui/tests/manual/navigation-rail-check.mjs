@@ -94,9 +94,10 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
     frames.every(card => card.fill === mainFill && card.widths.every(width => width === '1px') &&
       card.radii.every(radius => parseFloat(radius) > 0)));
   const heading = '.achbit-gui-titlebar .local-agent__heading';
+  const modes = '.achbit-gui-sidebar-brand .project-collaboration-control [role="radiogroup"]';
   assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
-  assert.deepEqual(await evaluate(`Array.from(${q(heading)}.querySelectorAll('[role="radiogroup"] input'), e => e.value)`), ['standard','planner']);
-  const radioFace = heading + ' [data-ui-component="RadioSegment"]:checked + span';
+  assert.deepEqual(await evaluate(`Array.from(${q(modes)}.querySelectorAll('input'), e => e.value)`), ['standard','planner']);
+  const radioFace = modes + ' [data-ui-component="RadioSegment"]:checked + span';
   const selectedSkin = await evaluate(`(() => {
     const face = ${q(radioFace)}, sample = document.createElement('i');
     sample.style.backgroundColor = 'var(--ac-selection)';
@@ -163,9 +164,9 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await click(toggle);
   const projectChat = '.achbit-gui-project-archive-group__compose';
   const namedChat = '[data-ui-action="navigation.sidebar.open-session"][data-ui-target*="session:echo"]';
-  const title = heading + ' strong', modes = heading + ' [role="radiogroup"]';
+  const title = heading + ' strong';
   assert.equal(await evaluate(q(title)), null);
-  assert.equal(await evaluate(q(modes)), null);
+  assert.ok(await hit(modes));
   const row = await point(project); await pointer(row.x, row.y); await frame();
   await click(projectChat); await until(q(modes));
   assert.equal(await evaluate(q(title)), null);
@@ -175,15 +176,98 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await record('new-chat-empty-heading', { title: await evaluate(q(title)), draft: await evaluate(q(input) + '.value') },
     await evaluate(q(title) + ' === null') && await hit(fresh) && await evaluate(q(input) + '.value') === '尚未发送的草稿');
 
-  // Compare the custom titlebar with the native leading inset; actual macOS window loading is a separate check.
-  for (const width of [550,390,335]) {
-    await metrics(width,720); await navigate('reader-workbench'); await until(q('.reader-tab--active [role=tab]'));
-    for (const chrome of ['custom','nativeOverlay']) {
-      await evaluate(`document.documentElement.dataset.achbitWindowChrome=${JSON.stringify(chrome)};document.querySelector('.window-controls').style.display=${chrome==='custom' ? "''" : "'none'"}`); await frame();
-      const selectors=[toggle,gear,'.reader-tab--active [role=tab]',read,'[data-ui-action="reader.controls.toggle-tree"]','[data-ui-action="reader.controls.toggle-expanded"]',...(chrome==='custom'?['.window-control--close']:[])];
-      const misses=[]; for (const selector of selectors) if (!await hit(selector)) misses.push(selector);
-      await record(`navigation-reader-${width}-${chrome}`,{width,chrome,misses,tabList:await evaluate(q('.reader-tabs__list')+'.clientWidth'),overflow:await evaluate('document.documentElement.scrollWidth-innerWidth')},!misses.length&&await evaluate(q('.reader-tabs__list')+'.clientWidth>0 && document.documentElement.scrollWidth===innerWidth'));
+  await checkSidebarMode({ navigate, cmd, evaluate, until, click, frame, record });
+  await metrics(1200,900);
+}
+
+// These measurements run in the browser against the composed workbench.
+function sidebarModeLayout() {
+  const find = selector => document.querySelector(selector);
+  const bounds = element => element?.getBoundingClientRect();
+  const hit = element => {
+    const rect = bounds(element);
+    return !!rect?.width && !!rect.height && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  };
+  const brand = find('.achbit-gui-sidebar-brand .achbit-gui-brand');
+  const mark = bounds(brand?.querySelector('svg'));
+  const group = find('.achbit-gui-sidebar-brand [role="radiogroup"]');
+  const brandRect = bounds(brand), groupRect = bounds(group);
+  const toggle = find('.achbit-gui-navigation-toggle');
+  const readerTab = find('.reader-tab--active [role=tab]');
+  const title = find('.achbit-gui-titlebar .local-agent__heading strong');
+  const windowBox = bounds(find('.window-controls'));
+  const toolbar = bounds(find('.achbit-gui-navigation-controls'));
+  const titleBox = bounds(title);
+  const overlaps = (a, b) => a && b && Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+    Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+  return {
+    opened: toggle.getAttribute('aria-expanded') === 'true', gap: brandRect && groupRect ? groupRect.left - brandRect.right : null,
+    markHeight: mark?.height ?? 0, groupHeight: groupRect?.height ?? 0,
+    centerOffset: mark && groupRect ? Math.abs(mark.y + mark.height / 2 - groupRect.y - groupRect.height / 2) : null,
+    sameRow: !!(brandRect && groupRect && Math.min(brandRect.bottom, groupRect.bottom) > Math.max(brandRect.top, groupRect.top)),
+    labels: group ? Array.from(group.querySelectorAll('label'), l => l.textContent.trim()) : [],
+    optionsHit: !!group && [...group.querySelectorAll('input')].every(hit),
+    groupsVisible: [...document.querySelectorAll('.project-collaboration-control [role=radiogroup]')].filter(g => !!bounds(g)?.width).length,
+    topbarModes: document.querySelectorAll('.achbit-gui-navigation-controls .project-collaboration-control,.achbit-gui-titlebar .project-collaboration-control').length,
+    toolbarHit: hit(toggle) && ['back','forward'].every(action => hit(find('[data-ui-action="navigation.toolbar.' + action + '"]'))),
+    windowHit: !windowBox?.width || hit(find('.window-control--close')),
+    readerHit: !!readerTab && [readerTab, ...['toggle','toggle-tree','toggle-expanded'].map(action => find('[data-ui-action="reader.controls.' + action + '"]'))].every(hit),
+    readerTabWidth: bounds(readerTab)?.width ?? 0, titleWidth: titleBox?.width ?? 0,
+    titleClipped: !!title && title.scrollWidth > title.clientWidth,
+    titleOverlapsControls: !!(overlaps(titleBox, toolbar) || overlaps(titleBox, windowBox)),
+    overflow: document.documentElement.scrollWidth - innerWidth,
+  };
+}
+
+export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, frame, record }) {
+  const toggle = '.achbit-gui-navigation-toggle';
+  const group = '.achbit-gui-sidebar-brand [role=radiogroup]';
+  const currentSelection = role => `document.querySelector('${group} input:checked')?.value === '${role}'`;
+  const isOpen = () => evaluate(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'true'`);
+  const setOpen = async open => { if (await isOpen() !== open) await click(toggle); await frame(); };
+  const geometry = () => evaluate(`(${sidebarModeLayout.toString()})()`);
+  for (const language of ['zh-CN','en-US']) {
+    const labels = language === 'zh-CN' ? ['对话','协作'] : ['Chat','Team'];
+    const title = (language === 'zh-CN' ? '长期项目中的会话标题与导航布局' : 'Long conversation title and project navigation ').repeat(10);
+    for (const width of [335,390,755,1420]) {
+      await cmd('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+      for (const scene of ['chat','reader']) {
+        if (scene === 'chat') {
+          await navigate('send-echo',{scene:'navigation',language,title});
+          await until(`document.querySelector('.achbit-gui-titlebar .local-agent__heading strong')?.textContent === ${JSON.stringify(title.trim())} || document.querySelector('.achbit-gui-titlebar .local-agent__heading strong')?.textContent === ${JSON.stringify(title)}`);
+        } else {
+          await navigate('reader-workbench',{language});
+          await until("document.querySelector('.reader-tab--active [role=tab]')");
+        }
+        for (const chrome of ['custom','nativeOverlay']) {
+          await evaluate(`document.documentElement.dataset.achbitWindowChrome=${JSON.stringify(chrome)};document.querySelector('.window-controls').style.display=${chrome === 'custom' ? "''" : "'none'"}`);
+          await setOpen(false);
+          const folded = await geometry();
+          assert.equal(folded.groupsVisible,0,JSON.stringify({width,scene,language,chrome,folded}));
+          assert.ok(folded.toolbarHit && folded.windowHit && !folded.overflow && !folded.topbarModes, JSON.stringify(folded));
+          if (scene === 'reader') assert.ok(folded.readerHit && folded.readerTabWidth>0,JSON.stringify({width,chrome,folded}));
+          else assert.ok(folded.titleWidth>=80 && folded.titleClipped && !folded.titleOverlapsControls,JSON.stringify({width,chrome,folded}));
+          await setOpen(true);
+          const expanded = await geometry();
+          assert.equal(expanded.groupsVisible,1);
+          assert.deepEqual(expanded.labels,labels);
+          assert.equal(expanded.markHeight,29);
+          assert.equal(expanded.groupHeight,expanded.markHeight);
+          assert.ok(expanded.centerOffset <= 0.5,JSON.stringify(expanded));
+          assert.ok(expanded.sameRow && expanded.gap>=0 && expanded.optionsHit && !expanded.overflow && !expanded.topbarModes,JSON.stringify(expanded));
+          if (width>744 && scene==='reader') assert.ok(expanded.readerHit,JSON.stringify(expanded));
+          if (width>744 && scene==='chat') assert.ok(expanded.titleWidth>0 && !expanded.titleOverlapsControls,JSON.stringify(expanded));
+          if (scene === 'chat') {
+            for (const role of ['planner','standard']) {
+              await click(group + ' input[value=' + role + ']');
+              await until(currentSelection(role));
+            }
+            const commands = await evaluate("window.echoFixture.attempts().slice(-2).map(c=>[c.sessionId,c.type,c.role])");
+            assert.deepEqual(commands,[['session:echo','session.collaboration.set','planner'],['session:echo','session.collaboration.set','standard']]);
+          }
+          await record(`sidebar-mode-${language}-${width}-${scene}-${chrome}`,{language,width,scene,chrome,folded,expanded},true);
+        }
+      }
     }
   }
-  await metrics(1200,900);
 }

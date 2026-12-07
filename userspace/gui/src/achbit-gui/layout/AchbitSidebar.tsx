@@ -14,6 +14,7 @@ import { runReadMarker } from './useReadRunMarkers';
 import { canDropSidebarItem, type SidebarDragItem, type SidebarDropEdge } from './sidebarOrder';
 
 interface AchbitSidebarProps {
+  modeSwitch?: React.ReactNode;
   language: UiLanguage;
   catalogStatus: 'pending' | 'ready' | 'error';
   projects: ConversationProject[];
@@ -89,6 +90,7 @@ function renderCatalogRows<T>(items: T[], isActive: (item: T) => boolean, render
 const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
   language,
   catalogStatus,
+  modeSwitch,
   projects,
   sessions,
   sessionStatuses,
@@ -288,6 +290,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
     >
       <div className="achbit-gui-sidebar-brand">
         <AchbitBrand />
+        {modeSwitch}
       </div>
       <div className="achbit-gui-sidebar-actions">
         <button

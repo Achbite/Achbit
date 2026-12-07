@@ -81,17 +81,16 @@ test('selecting the collaboration radio from minimal restores full through the S
   assert.equal(radio('planner').props.checked,true);
 });
 
-test('project drafts reveal team setup before a message and resume a single scoped session after a lost receipt', async t => {
-  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }] =
+for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'project' : 'independent'} drafts reveal team setup before a message and resume a single scoped session after a lost receipt`, async t => {
+  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }, {CollaborationControl}] =
     await loadGuiModules(t, ['/src/state/localAgentStore.ts', views, '/src/achbit-gui/layout/AchbitTaskPanel.tsx',
-      '/src/components/local-agent/ConversationDisplayProvider.tsx']);
+      '/src/components/local-agent/ConversationDisplayProvider.tsx','/src/components/collaboration/CollaborationControl.tsx']);
   const service = new SessionService(new InMemoryCommandJournal(), { async create() {
     return { composition: { kernel: emptyKernel(), runPreparation: fakeRunPreparation().port,
       provider: { async *stream(request) { yield { type: 'completed', requestId: request.requestId }; } }, async dispose() {} } };
   } });
   t.after(() => service.dispose(true));
-  const projectId = 'project:team-setup';
-  const projects = [{ id: projectId, title: 'Atlas', workspaceBindings: [], createdAt: 'now', updatedAt: 'now' }];
+  const projects = projectId ? [{ id: projectId, title: 'Atlas', workspaceBindings: [], createdAt: 'now', updatedAt: 'now' }] : [];
   const initial = { ...store.getInitialState() };
   t.after(() => Object.assign(store.getInitialState(), initial));
   store.setState({ catalog: { projects, sessions: [] }, draftProjectId: projectId,
@@ -125,6 +124,10 @@ test('project drafts reveal team setup before a message and resume a single scop
     }
     return renderToStaticMarkup(createElement(ConversationDisplayProvider, null, createElement(Rail)));
   }
+  Object.assign(store.getInitialState(), store.getState());
+  const mode=renderToStaticMarkup(createElement(CollaborationControl,{language:'en-US',disabled:false}));
+  assert.match(mode,/value="planner"/);
+  assert.equal(store.getState().sessionId,null);assert.deepEqual(creates,[]);
   await store.getState().setCollaborationRole('planner');
   assert.match(renderRail(), /data-project-manage/);
   assert.match(renderRail(), /Add member/i);
@@ -139,7 +142,8 @@ test('project drafts reveal team setup before a message and resume a single scop
   await Promise.all([store.getState().prepareDraftCollaboration(), store.getState().prepareDraftCollaboration()]);
   assert.equal(creates.length, 2);
   assert.deepEqual(creates[0], creates[1]);
-  assert.equal(creates[0].projectId, projectId);
+  assert.equal(creates[0].projectId, projectId ?? undefined);
+  if (!projectId) assert.equal(creates[0].sessionId, store.getState().independentDraftSessionId);
   assert.equal(creates[0].profileId, 'profile:test');
   assert.deepEqual(commands.map(cmd => cmd.type), ['session.collaboration.set']);
   assert.equal(store.getState().projection.collaborationRole, 'planner');
@@ -250,10 +254,10 @@ test('attempt activity shows independent tool calls and reported summaries witho
   for (const phrase of ['Denied','lookup-b','Started','Reasoning summary','Compare release dates.','Checked the index.']) assert.ok(html.includes(phrase), phrase);
   assert.ok(html.indexOf('Checked the index.') < html.indexOf('Compare release dates.'));
   const combined = renderToStaticMarkup(createElement(AttemptActivity, {language:'en-US', status:'succeeded',
-    deliveredText:'Already shown as the delivery.', events:[
+    deliveryItemId:'delivery-message', events:[
       {...fact,sequence:1,itemId:'read',label:'read_evidence',text:'Public request for one source.'},
       {...fact,sequence:2,itemId:'read',state:'completed',text:'Public result from the source.'},
-      {...fact,sequence:3,kind:'message',text:'Already shown as the delivery.'},
+      {...fact,sequence:3,kind:'message',itemId:'delivery-message',text:'Already shown as the delivery.'},
     ]}));
   assert.match(combined,/Public request for one source/);
   assert.match(combined,/Public result from the source/);
@@ -328,11 +332,21 @@ test('member history reads only its main session and member, checks receipts and
   installGuiFetch(t, (_, init) => { sent.push(JSON.parse(init.body)); return ok(response); });
   const signal = new AbortController().signal;
   assert.deepEqual(await readMemberHistory(target, signal), history);
-  assert.deepEqual(sent.pop(), { action:'member.history', ...target });
+  assert.deepEqual(sent.pop(), { action:'member.history', ...target, limit:20 });
   for (const mismatch of [{projectId:'other'}, {sessionId:'another'}, {member:{id:'other'}}, {tasks:[{...task,memberId:'other'}]}]) {
     response = {...history, ...mismatch};
     await assert.rejects(readMemberHistory(target,signal), /member_history_mismatch/);
   }
+  const before = {createdSequence:5,taskId:'inspect'};
+  response = history;
+  assert.deepEqual(await readMemberHistory(target,signal,{before}), history);
+  assert.deepEqual(sent.pop(), {action:'member.history',...target,before,limit:20});
+  response = {...history,tasks:[],revision:'r1',unchanged:true};
+  assert.deepEqual(await readMemberHistory(target,signal,{ifRevision:'r1'}), response);
+  assert.deepEqual(sent.pop(), {action:'member.history',...target,ifRevision:'r1',limit:20});
+  await assert.rejects(readMemberHistory(target,signal,{ifRevision:'r2'}), /member_history_mismatch/);
+  response = {...history,focusedTask:{...task,id:'wrong'}};
+  await assert.rejects(readMemberHistory(target,signal,{focusTaskId:task.id}), /member_history_mismatch/);
   response = {task,attempt:{id:'run-1'}};
   const identity = {...target,taskId:task.id,attemptId:'run-1'};
   await readProjectAttempt(identity,signal);
@@ -354,6 +368,10 @@ test('member header displays frozen active model and distinguishes archived memb
   const current = view(member,[{attempts:[{status:'running',registration:{model:'effective-model'}}]}]);
   assert.match(current,/effective-model/);
   assert.doesNotMatch(current,/next-model/);
+  const official = view(member,[{attempts:[{status:'running',registration:{model:'requested-model'},
+    historySource:{kind:'official',driver:'dsh',model:'acknowledged-model'}}]}]);
+  assert.match(official,/acknowledged-model/);
+  assert.doesNotMatch(official,/requested-model|next-model/);
   const archived = view({id:'analyst',name:'Analyst',historical:true,registrationDefaults:{model:'past-model'}},[]);
   assert.match(archived,/Historical member/);
   assert.match(archived,/past-model/);
@@ -405,6 +423,40 @@ test('a settled attempt releases its wait and refreshes later review decisions w
   assert.deepEqual(seen,[['running','pending'],['succeeded','pending'],['succeeded','accepted']]);
 });
 
+test('the bus keeps its disclosure and filters per session while newer facts only update the collapsed count', async t => {
+  const [{ProjectBus},{saveViewState}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx','/src/components/local-agent/readerState.ts']);
+  const values=new Map(), previous=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+  Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{getItem:key=>values.get(key) ?? null,setItem:(key,value)=>values.set(key,value)}});
+  t.after(()=>{if(previous) Object.defineProperty(globalThis,'sessionStorage',previous);else delete globalThis.sessionStorage;});
+  const events=['requested information','unrelated note'].map((summary,index)=>({
+    type:'message.sent',category:'communication',sequence:17+index,createdAt:'2026-12-05T10:00:00Z',payload:{},summary,
+  }));
+  const render=(session,total)=>renderToStaticMarkup(createElement(ProjectBus,{scope:{projectId:'P',scopeSessionId:session},events,total,
+    members:[],tasks:[],language:'zh-CN',name:id=>id,inspect(){},open(){},earlier:false,loading:false,loadEarlier(){}}));
+  const closed=render('A',18);
+  assert.match(closed,/<summary[^>]*[\s\S]*?会话总线/);
+  assert.match(closed,/18 条/);
+  assert.doesNotMatch(closed,/project-bus-tools|requested information|unrelated note/);
+  const filter={agents:[],words:'requested'};
+  saveViewState('A:project-bus',{expanded:true,category:'all',filter});
+  const restored=render('A',19);
+  assert.match(restored,/project-bus-tools/);
+  assert.match(restored,/<small class="project-bus-count">19 条<\/small>/);
+  assert.match(restored,/已显示 1 条匹配记录，会话共 19 条/);
+  assert.match(restored,/requested information/);
+  const legacy=render('A',undefined);
+  assert.match(legacy,/<small class="project-bus-count">已加载 2 条<\/small>/);
+  assert.match(legacy,/已加载的 2 条记录中，有 1 条符合筛选/);
+  assert.match(render('B',0),/<small class="project-bus-count">0 条<\/small>/);
+  assert.doesNotMatch(restored,/unrelated note/);
+  saveViewState('A:project-bus',{expanded:true,category:'all',filter:{agents:[],words:'',objectId:'requested',tag:'unrelated'}});
+  assert.match(render('A',19),/已显示 2 条匹配记录，会话共 19 条/);
+  assert.doesNotMatch(render('B',32),/project-bus-tools|requested information/);
+  saveViewState('A:project-bus',{expanded:false,category:'all',filter});
+  assert.match(render('A',20),/20 条/);
+  assert.doesNotMatch(render('A',20),/project-bus-tools|requested information/);
+});
+
 test('conversation bus summaries name the route and transition, without copying raw tool output into the log', async t => {
   const [{EventRow}, {projectText}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',views]);
   const row = event => renderToStaticMarkup(createElement(EventRow,{event:{sequence:12,createdAt:'2026-12-03T10:00:00Z',
@@ -425,6 +477,41 @@ test('conversation bus summaries name the route and transition, without copying 
   assert.doesNotMatch(message+state,/private output sentinel/);
 });
 
+test('bus detail renders the communication body once and keeps a generated assignment prompt in diagnostics', async t => {
+  const [{EventRow},{projectText}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',views]);
+  const render=(event,task)=>renderToStaticMarkup(createElement(EventRow,{
+    event:{sequence:1,createdAt:'2026-12-05T12:00:00Z',...event}, members:[], task, name:id=>id,
+    inspect(){},open(){},tr:projectText('en-US'),language:'en-US',
+  }));
+  const message=render({type:'message.sent',payload:{text:'Check the **delivery receipt**.',role:'user'}});
+  assert.equal(message.split('delivery receipt').length-1,1);
+  assert.match(message,/<strong>delivery receipt<\/strong>/);
+  assert.doesNotMatch(message,/data-author="human"/);
+  const prompt='Review delivered project work. Use projectInspect for each pending attempt.';
+  const dispatch=render({type:'task.created',taskId:'T',payload:{text:prompt}},
+    {id:'T',memberId:'m',title:prompt,attempts:[],reviewWake:true});
+  assert.equal(dispatch.split(prompt).length-1,1);
+  assert.match(dispatch,/Check the delivery against the request/);
+  assert.ok(dispatch.indexOf(prompt)>dispatch.indexOf('class="project-bus-technical"'));
+});
+
+test('automatic dispatch uses typed workflow flags on the first layer and preserves the original task', async t => {
+  const [{EventRow},{projectText}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',views]);
+  const title='Read your delivered independent opinions';
+  const row=(task,type='task.created')=>renderToStaticMarkup(createElement(EventRow,{
+    event:{type,sequence:12,createdAt:'2026-12-03T10:00:00Z',summary:title,payload:{}},
+    task:{id:'T',title,memberId:'A',attempts:[],...task},members:[],inspect:()=>{},name:id=>id,tr:projectText('zh-CN'),open:()=>{},
+  }));
+  for(const [task,label] of [[{reviewWake:true},'审查已返回的工作'],[{inboxWake:true},'处理定向来信'],[{opinionFor:{messageId:'M'}},'提交独立复核意见']]) {
+    const html=row(task), summary=html.slice(0,html.indexOf('</summary>'));
+    assert.ok(summary.includes(label)); assert.ok(!summary.includes(title));
+    const technical=html.slice(html.indexOf('class="project-bus-technical"')).split('</details>')[0];
+    assert.ok(technical.includes(title));
+  }
+  assert.ok(row({}).split('</summary>')[0].includes(title));
+  assert.ok(row({reviewWake:true},'message.sent').split('</summary>')[0].includes(title));
+});
+
 test('bus execution links locate the recorded retry and resolve legacy dispatch to the first attempt',async t=>{
   const [{EventRow},{projectText}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',views]);
   const task={id:'T',memberId:'pi',title:'Review',attempts:[{id:'first'},{id:'retry'}]};
@@ -442,7 +529,7 @@ test('bus execution links locate the recorded retry and resolve legacy dispatch 
   assert.deepEqual(read({type:'message.sent'}),{memberId:'pi'});
 });
 
-test('bus filters intersect route participants or status subject with all words across title and text',async t=>{
+test('bus filters intersect route participants or status subject with any term across title and text',async t=>{
   const [{filterProjectEvents}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx']);
   const base={type:'message.sent',senderId:'lead',recipientIds:['pi','harness'],taskId:'check',payload:{text:'Official License Document'}};
   const events=[{...base,sequence:1},{...base,sequence:2,recipientIds:['codex'],payload:{text:'another reply'}},
@@ -452,7 +539,7 @@ test('bus filters intersect route participants or status subject with all words 
   assert.deepEqual(query('all',[],''),[3,2,1]);
   assert.deepEqual(query('communication',['harness'],'KERnel LICENSE'),[1]);
   assert.deepEqual(query('status',['pi','codex'],'evidence'),[3]);
-  assert.deepEqual(query('all',['lead'],'Kernel another'),[2]);
+  assert.deepEqual(query('all',['lead'],'Kernel another'),[2,1]);
   assert.deepEqual(query('communication',['codex'],'License'),[]);
 });
 
@@ -578,11 +665,13 @@ test('registering starts with six local setup choices and never saves by selecti
     assert.equal(tooltip.props.popover, 'manual');
     assert.equal(typeof button.props.onFocus, 'function');
     assert.equal(typeof button.props.onMouseEnter, 'function');
-    if (name !== '自定义执行器') assert.match(tooltip.props.children, kind === 'custom' ? /单次文本/ : /Codex app-server|ACP|Pi RPC/);
+    if (name === 'Antigravity') assert.match(tooltip.props.children, /stream-json/);
+    else if (name !== '自定义执行器') assert.match(tooltip.props.children, kind === 'custom' ? /单次文本/ : /Codex app-server|ACP|Pi RPC/);
     button.props.onClick();
     const draft = drafts.at(-1);
     assert.equal(draft.kind, kind);
     assert.equal(draft.name, name === '自定义执行器' ? '' : name);
+    if (name === 'Antigravity') assert.equal(draft.transport, 'antigravity-headless');
     assert.equal(draft.accountProfile, kind === 'codex' ? 'official' : undefined);
     assert.equal(draft.revision, 0);
     assert.equal(draft.enabled, false);
@@ -652,4 +741,350 @@ test('an edited setup request and its retry target one independent catalog conve
   assert.deepEqual(requests[0], requests[1]);
   assert.equal(requests[1].text, draft.message);
   assert.deepEqual(opened, [id]);
+});
+
+
+test('bus filters use scoped identities, message types and tags, and detail reads reject a foreign session', async t=>{
+  const [{filterProjectEvents},{collaboration}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',api]);
+  const event={sequence:9,scopeSessionId:'s',type:'message.sent',messageType:'question',category:'communication',
+    messageId:'m1',recipientIds:['A'],replyTo:'older',tags:['page'],payload:{},createdAt:'2026-12-05T00:00:00Z'};
+  const rows=[event,{...event,sequence:10,messageType:'delivery',tags:['other']}];
+  const match=words=>filterProjectEvents(rows,[],'all',{agents:[],words}).map(row=>row.sequence);
+  assert.deepEqual(match('QUEst missing'),[9]);
+  assert.deepEqual(match('page delivery page'),[10,9]);
+  assert.deepEqual(match('ldEr'),[10,9]);
+  assert.deepEqual(match('unmatched'),[]);
+  const write={...event,type:'file.write.finished',tags:['file.write'],payload:{approvalId:'file-AbCd1234'}};
+  assert.deepEqual(filterProjectEvents([write],[],'all',{agents:[],words:'WRITE ABCd1234 write'}),[write]);
+  installGuiFetch(t,(_,init)=>{
+    const command=JSON.parse(init.body);
+    if (command.action==='bus.detail') {
+      assert.deepEqual(command,{action:'bus.detail',projectId:'P',scopeSessionId:'s',messageId:'m1'});
+      return ok({event:{...event,scopeSessionId:'other'},deliveries:[],payload:{}});
+    }
+    assert.deepEqual(command.terms,['write','review']);
+    assert.equal(command.scopeSessionId,'s');
+    return ok({throughSequence:9,hasEarlierEvents:false,termsApplied:true,events:[event]});
+  });
+  const remotePage=await collaboration.busPage('P','s',{terms:['write','review']},new AbortController().signal);
+  assert.equal(remotePage.termsApplied,true);
+
+  await assert.rejects(collaboration.busDetail('P','s',{messageId:'m1'},new AbortController().signal),/scope|detail_mismatch/);
+});
+
+test('equal messages in separate official items stay visible, and a completed item replaces its own preview', async t=>{
+  const [{AttemptActivity}]=await loadGuiModules(t,['/src/components/collaboration/AttemptActivity.tsx']);
+  const fact={state:'completed',kind:'message',role:'assistant',createdAt:'2026-12-05T00:00:00Z'};
+  const html=renderToStaticMarkup(createElement(AttemptActivity,{language:'en-US',status:'succeeded',deliveryItemId:'C',events:[
+    {...fact,sequence:1,itemId:'A',text:'preview'},...['A','B','C'].map((itemId,i)=>({...fact,sequence:i+2,itemId,text:'same body'}))]}));
+  assert.equal((html.match(/same body/g)??[]).length,2);
+  assert.doesNotMatch(html,/preview/);
+});
+
+test('only an original message ID opens communication; native decisions belong to the current session and run', async t=>{
+  const [{originalMessageId},{nativeDecisionItem}]=await loadGuiModules(t,[
+    '/src/components/collaboration/ProjectBus.tsx','/src/components/collaboration/NativeMemberDecision.tsx',
+  ]);
+  assert.equal(originalMessageId({type:'message.sent',messageType:'task.result',payload:{},replyTo:'T1'}),undefined);
+  assert.equal(originalMessageId({type:'message.acknowledged',messageId:'M1',payload:{}}),'M1');
+  assert.equal(originalMessageId({type:'message.sent',messageType:'answer',replyTo:'M0',payload:{replyMessageId:'M1'}}),'M1');
+  const run={runId:'R',status:'waiting',waitingReason:'plan'};
+  const source={sessionId:'A',run,pendingPlan:{runId:'R',planId:'P',revision:3},effectivePermissions:{},interactions:[]};
+  assert.equal(nativeDecisionItem('A','R',source).plan.revision,3);
+  assert.equal(nativeDecisionItem('A','other',source),undefined);
+  assert.equal(nativeDecisionItem('B','R',source),undefined);
+  assert.equal(nativeDecisionItem('A','R',{...source,pendingPlan:null}),undefined);
+  assert.equal(nativeDecisionItem('A','R',{...source,pendingPlan:{...source.pendingPlan,review:{status:'reviewing'}},
+    effectivePermissions:{'agent.permissions.workspaceMutation':'review'}}),undefined);
+  const question={...source,run:{...run,waitingReason:'userInput'},interactions:[{interactionId:'Q',runId:'R',status:'pending'}]};
+  assert.equal(nativeDecisionItem('A','R',question).interaction.interactionId,'Q');
+  assert.equal(nativeDecisionItem('A','R',{...question,interactions:[]}),undefined);
+});
+
+test('moved and independent chats keep their team scope on management commands', async t=>{
+  const [{collaborationRoute},{collaboration}]=await loadGuiModules(t,[views, api]);
+  assert.equal(collaborationRoute('S1',{projectId:'p2'},'p1'),'p2');
+  assert.equal(collaborationRoute('S1',{},'p1'),'S1');
+  assert.equal(collaborationRoute('S1',undefined,'p1'),'p1');
+  assert.equal(collaborationRoute('S1',undefined,'p1',[{id:'p1'}]),'p1');
+  assert.equal(collaborationRoute('S1',undefined,'deleted',[]),'S1');
+  const sent=[]; installGuiFetch(t, (_,init)=>{sent.push(JSON.parse(init.body));return ok({});});
+  const target={projectId:'S1',scopeSessionId:'S1',memberId:'A',taskId:'T',attemptId:'A2'};
+  await collaboration.changeTask('retry','S1','T','retry-1','S1','A2');
+  await collaboration.changeTask('cancel','S1','T','cancel-1','S1','A2');
+  await collaboration.review(target,'decision','accept','checked','review-1');
+  await collaboration.issuePairing(target,'A');
+  await collaboration.revokePairing('S1','pair','S1');
+  await collaboration.decideEvidence('S1','ev','allow','S1');
+  await collaboration.previewRule('S1','rule','S1');
+  assert.deepEqual(sent.map(c=>c.action),['task.retry','task.cancel','task.review','pairing.issue','pairing.revoke','evidence.decide','rule.preview']);
+  assert.ok(sent.every(c=>c.projectId==='S1' && c.scopeSessionId==='S1'));
+  assert.ok(sent.slice(0,4).every(c=>c.taskId==='T' && c.attemptId==='A2'));
+});
+
+test('session move preview reads only its original scope and offers every project in a scrollable selector',async t=>{
+  const [{sessionMoveImpact,SessionProjectChoices,deletionScope}]=await loadGuiModules(t,['/src/achbit-gui/layout/SessionMoveDialog.tsx']);
+  const view={projectId:'p1',scopeSessionId:'S1',members:[],tasks:[],events:[]};
+  assert.deepEqual(sessionMoveImpact(view,'p1','S1'),{linked:false,members:0,tasks:0});
+  const linked={...view,members:[{sessionId:'S1'},{sessionId:'A'}],retiredMembers:[{historicalSessionId:'B'}],tasks:[{id:'T'}]};
+  assert.deepEqual(sessionMoveImpact(linked,'p1','S1'),{linked:true,members:2,tasks:1});
+  const deletion=deletionScope({...linked,tasks:[{id:'T',memberId:'A',title:'check',attempts:[
+    {id:'A1',status:'succeeded'},{id:'A2',status:'waiting'},{id:'A3',status:'queued'}]}]},'S1');
+  assert.equal(deletion.members.length,2);
+  assert.deepEqual(deletion.attempts.map(row=>row.attempt.id),['A2','A3']);
+  assert.throws(()=>sessionMoveImpact(linked,'p2','S1'),/scope|session_view/);
+  const projects=Array.from({length:9},(_,i)=>({id:'p'+(i+1),title:'Project '+(i+1)}));
+  let target;
+  const tree=SessionProjectChoices({projects,source:'p1',value:'p1',change:value=>{target=value;},language:'en-US',disabled:false});
+  const control=findReactElement(tree,node=>node.type==='select');
+  const html=renderToStaticMarkup(tree);
+  assert.equal(control.props.size,6);
+  assert.equal((html.match(/<option\b/g) ?? []).length,10);
+  assert.match(html,/value="p9"/);
+  const filtered=SessionProjectChoices({projects,source:'p1',value:'p1',change:()=>{},language:'en-US',disabled:false,query:'PROJECT 9'});
+  const options=renderToStaticMarkup(filtered);assert.match(options,/value="p9"/);assert.doesNotMatch(options,/value="p8"/);
+  control.props.onChange({currentTarget:{value:'p9'}});assert.equal(target,'p9');
+  control.props.onChange({currentTarget:{value:''}});assert.equal(target,'');
+});
+
+test('only human file requests reach the overview and the member decision stays bound to its attempt',async t=>{
+  const [{FileApprovalNotices,MemberFileApproval},{decideFileApproval,readProjectAttempt}]=await loadGuiModules(t,[
+    '/src/components/collaboration/MemberFileApproval.tsx',api]);
+  const addr={projectId:'P',scopeSessionId:'S1',memberId:'A',taskId:'T1',attemptId:'A1'};
+  const row={...addr,approvalId:'approval:1',requestId:'proposal:1',operation:'write',state:'human',target:'/external/order',
+    reason:'Generate report',bytes:14,sha256:'sha-new',preview:'private <text>',authority:'user'};
+  let opened;
+  const notice=FileApprovalNotices({rows:[row,{...row,approvalId:'2'},{...row,approvalId:'3',state:'model'},
+    {...row,approvalId:'4',state:'completed'}],name:id=>id,open:target=>{opened=target;},language:'en-US'});
+  const overview=renderToStaticMarkup(notice);
+  assert.match(overview,/Review file write · A \(2\)/);
+  assert.doesNotMatch(overview,/private|\/external\/order|Generate report/);
+  findReactElement(notice,node=>typeof node.props.onClick==='function').props.onClick();
+  assert.deepEqual(opened,{taskId:'T1',attemptId:'A1',anchor:'file:approval:1'});
+  const card=(state)=>renderToStaticMarkup(createElement(MemberFileApproval,{...addr,record:{...row,state},language:'en-US',refresh(){}}));
+  assert.match(card('human'),/private &lt;text&gt;/);
+  assert.match(card('human'),/Allow this write/);
+  assert.match(card('approved'),/Approved, awaiting write result/);
+  assert.doesNotMatch(card('reviewing'),/Allow this write|Deny this write/);
+  assert.match(card('completed'),/Write completed/);
+  const [{EventRow},{projectText}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',views]);
+  const summary=renderToStaticMarkup(createElement(EventRow,{event:{type:'file.write.requested',sequence:1,createdAt:'2026-12-05T12:00:00Z',
+    senderId:'A',recipientIds:['@user'],summary:'file.write.requested',payload:{status:'human'}},members:[],inspect(){},name:id=>id,open(){},tr:projectText('en-US')})).split('</summary>')[0];
+  assert.match(summary,/Member requested a file write/);
+  assert.match(summary,/Awaiting your decision/);
+  assert.doesNotMatch(summary,/file\.write\.requested|@user/);
+  assert.match(card('executing'),/Writing file/);
+  assert.doesNotMatch(card('executing'),/Allow this write|Deny this write|Write completed/);
+  const command={action:'file.decide',...addr,approvalId:row.approvalId,decision:'allow',requestId:'user:1'};
+  const replies=[{...row,state:'approved'},{...row,attemptId:'A2'},
+    {task:{id:'T1',memberId:'A'},attempt:{id:'A1'},fileApprovals:[{...row,memberId:'B'}]}];
+  installGuiFetch(t,async(_url,init)=>{
+    const cmd=JSON.parse(init.body);
+    if (cmd.action==='file.decide') assert.deepEqual(cmd,command);
+    return ok(replies.shift());
+  });
+  assert.equal((await decideFileApproval(command)).state,'approved');
+  await assert.rejects(decideFileApproval(command),/identity_mismatch/);
+  await assert.rejects(readProjectAttempt(addr),/attempt_mismatch/);
+});
+
+test('official account usage renders measured windows and wallet currencies with no imputed balance',async t=>{
+  const [{OfficialUsage,ExternalAccount,accountErrorKey}]=await loadGuiModules(t,['/src/components/collaboration/ExternalAccount.tsx']);
+  assert.equal(accountErrorKey('codex_account_login_callback_failed'),'accountError.callbackFailed');
+  assert.equal(accountErrorKey('codex_account_login_transport_failed'),'accountError.loginTransport');
+  assert.equal(accountErrorKey('codex_account_login_failed'),'accountError.loginFailed');
+  assert.equal(accountErrorKey(undefined),'');
+  assert.equal(accountErrorKey('unknown_vendor_failure'),'accountReadError');
+  const account=(kind,accountProfile)=>renderToStaticMarkup(createElement(ExternalAccount,{entry:{id:'entry',kind,accountProfile},language:'en-US'}));
+  assert.match(account('codex','official'),/Local Codex CLI account/);
+  assert.match(account('dsh','official'),/Local DSH CLI account/);
+  assert.doesNotMatch(account('dsh',undefined),/Local DSH CLI account/);
+  const [{collaboration}]=await loadGuiModules(t,[api]);
+  const target={accountTarget:'member',projectId:'P',scopeSessionId:'S',memberId:'A',instanceId:'registration:1'};
+  const record={provider:'dsh',registrationId:'entry',state:'signedIn',accountProfile:'managed',executionBinding:'member',
+    accountScope:'member',scopeSessionId:'S',memberId:'A'};
+  const replies=[record,{...record,accountScope:undefined},{...record,memberId:'B'},record];
+  const calls=[];
+  installGuiFetch(t,async(_url,init)=>{calls.push(JSON.parse(init.body));return ok(replies.shift());});
+  const query=where=>collaboration.account('entry','status',new AbortController().signal,undefined,where);
+  assert.equal((await query(target)).executionBinding,'member');
+  for(const where of [target,target,undefined]) await assert.rejects(query(where),/account_identity_mismatch/);
+  for(const [k,v] of Object.entries(target))assert.equal(calls[0][k],v);
+  assert.equal(calls.at(-1).accountTarget,undefined);
+  const render=usage=>renderToStaticMarkup(createElement(OfficialUsage,{usage,language:'en-US'}));
+  const week=render({kind:'rateLimits',windows:[{label:'Official bucket',usedPercent:29,windowMinutes:10080}]});
+  assert.match(week,/7 days/);
+  assert.match(week,/29% used|Used 29%/i);
+  assert.match(week,/71% remaining/);
+  const wallet=render({kind:'balance',balances:[{wallet:'recharge',currency:'CNY',total:'0.00'}]});
+  assert.match(wallet,/0\.00 CNY/);
+  const empty=render({kind:'balance'});
+  assert.doesNotMatch(empty,/%|0\.00/);
+});
+
+test('member reading mounts original input, tools, deliveries and coordinator history only after their stage opens',async t=>{
+  const [{MemberReadingSection,memberReadingPreview},{MemberHistoryHeading},{AttemptActivity}]=await loadGuiModules(t,[
+    '/src/components/collaboration/MemberReadingSection.tsx','/src/components/collaboration/MemberHistoryPage.tsx','/src/components/collaboration/AttemptActivity.tsx']);
+  let reads=0;
+  function FullText(){reads++;return 'Original full contents';}
+  for(const stage of ['input','execution','delivery','conversation']){
+    const html=renderToStaticMarkup(createElement(MemberReadingSection,{stage,title:stage},createElement(FullText)));
+    assert.ok(html.includes('data-member-stage="'+stage+'"'));assert.doesNotMatch(html,/Original full contents/);
+  }
+  assert.equal(reads,0);
+  const opened=renderToStaticMarkup(createElement(MemberReadingSection,{stage:'delivery',title:'Delivery',reveal:true},createElement(FullText)));
+  assert.match(opened,/Original full contents/);assert.equal(reads,1);
+  assert.equal(memberReadingPreview('  🐈协作𠀀！\nsecond line',3),'🐈协作…');
+  const unknown=renderToStaticMarkup(createElement(MemberHistoryHeading,{language:'zh-CN',
+    data:{member:{id:'A',enabled:true,name:'A',model:'future'},tasks:[{attempts:[{status:'running',registration:{model:''}}]}]}}));
+  assert.doesNotMatch(unknown,/agent-tasks__model|跟随运行器|future/);
+  const facts=renderToStaticMarkup(createElement(AttemptActivity,{language:'en-US',status:'succeeded',
+    events:[{sequence:1,kind:'message',state:'completed',itemId:'A',role:'assistant',text:'First finding\nLong original paragraph',createdAt:'2026-12-05T00:00:00Z'},
+      {sequence:2,kind:'tool',state:'completed',itemId:'B',label:'read_file',text:'Full private output',createdAt:'2026-12-05T00:00:00Z'}],
+    target:{projectId:'P',scopeSessionId:'S',memberId:'M',taskId:'T',attemptId:'A1'}}));
+  assert.match(facts,/First finding/);assert.match(facts,/data-tool-item="B"/);assert.doesNotMatch(facts,/Long original paragraph|Full private output/);
+});
+
+test('human questions follow verified incident ownership through multiple levels and use the originating run and question',async t=>{
+  const [{questionLineage,activeQuestions,ProjectQuestionCards},{usesProjectQuestionCards}]=await loadGuiModules(t,[
+    '/src/components/collaboration/ProjectQuestions.tsx','/src/components/collaboration/projectView.ts']);
+  const receipt=(taskId,attemptId,ownerId,triageTaskId,ownerRole)=>({status:'assigned',taskId,attemptId,ownerId,triageTaskId,ownerRole});
+  const first={id:'T1',memberId:'A',title:'Reconcile reports',attempts:[{id:'A1',supervision:receipt('T1','A1','B','T2','specialist')}]};
+  const second={id:'T2',memberId:'B',supervises:{taskId:'T1',attemptId:'A1',memberId:'A'},attempts:[{id:'A2',supervision:receipt('T2','A2','C','T3','coordinator')}]};
+  const third={id:'T3',memberId:'C',supervises:{taskId:'T2',attemptId:'A2',memberId:'B'}};
+  const snapshot={tasks:[first,second,third],members:['A','B','C'].map(id=>({id,name:id}))};
+  assert.deepEqual(questionLineage(snapshot,third,'en-US'),{names:['A','B','C'],subject:'Reconcile reports'});
+  assert.equal(questionLineage(snapshot,first,'en-US'),undefined);
+  assert.equal(questionLineage(snapshot,{...third,memberId:'X'},'en-US'),undefined);
+  first.attempts[0].supervision.ownerRole=undefined; assert.equal(questionLineage(snapshot,third,'en-US'),undefined);
+  const q={interactionId:'Q',callId:'call',runId:'R',status:'pending',kind:'question',mode:'wait',prompt:'Choose a route',allowFreeform:true,options:[{id:'rerun',label:'Run again'}]};
+  const view={sessionId:'S',collaborationRole:'planner',run:{runId:'R',collaborationRole:'planner',status:'waiting',waitingReason:'userInput'},interactions:[q,{...q,interactionId:'Q2',prompt:'Second choice'},{...q,status:'answered'},{...q,runId:'old'}]};
+  assert.deepEqual(activeQuestions(view,'S','R').map(x=>x.interactionId),['Q','Q2']);
+  assert.deepEqual(activeQuestions(view,'Other','R'),[]); assert.deepEqual(activeQuestions({...view,run:{...view.run,status:'completed'}},'S','R'),[]);
+  assert.equal(usesProjectQuestionCards(view),true);assert.equal(usesProjectQuestionCards({...view,agentContext:{ownerSessionId:'P'}}),false);
+  assert.equal(usesProjectQuestionCards({...view,run:{...view.run,mode:'minimal'}}),false);
+  const keys=[];
+  const html=renderToStaticMarkup(createElement(ProjectQuestionCards,{sessionId:'S',questions:activeQuestions(view,'S','R'),names:['A','B','C'],subject:'Reconcile reports',language:'en-US',
+    drafts:{read:key=>{keys.push(key);return 'Unsaved answer';},write(){}},busy:false,respond:async()=>{}}));
+  assert.match(html,/data-question-source="S"/);assert.match(html,/data-question-id="Q2"/);
+  assert.match(html,/A › B › C/);assert.match(html,/Reconcile reports/);assert.match(html,/Run again/);assert.match(html,/Unsaved answer/);
+  assert.equal((html.match(/<textarea/g)??[]).length,1);assert.deepEqual(keys,[JSON.stringify(['S','R','Q'])]);
+});
+
+test('member reading merges native and official records by recorded time and proves human authorship',async t=>{
+  const [{memberFlow,sourceSpeaker,readingClock},{MemberConversationRow,ReadingMessage,AttemptMessage,TaskAnnouncement}]=await loadGuiModules(t,[
+    '/src/components/collaboration/memberReadingFlow.ts','/src/components/collaboration/MemberReadingRows.tsx']);
+  const at=n=>new Date(Date.UTC(2026,11,5,12,0,n)).toISOString();
+  const sessionId='S';
+  const native={id:'A',runId:'R',sessionId,status:'succeeded',registration:{kind:'native'},completedAt:at(10),result:'Final answer'};
+  const codex={id:'B',status:'succeeded',registration:{kind:'codex'},completedAt:at(15),result:'Delivered',deliveryItemId:'item-4'};
+  const first={id:'T1',title:'A complete assignment\n\nA second paragraph',status:'succeeded',createdAt:at(1),attempts:[native]};
+  const second={id:'T2',reviewWake:true,title:'internal review prompt',status:'succeeded',createdAt:at(7),attempts:[codex]};
+  const input=(id,n,role,extra={})=>({messageId:id,createdAt:String(+new Date(at(n))),content:id,role,sequence:n,...extra});
+  const messages=[input('accepted',2,'user',{commandId:'agent-input:public-api-idempotency-key'}),input('assignedByRun',3,'user',{commandId:'legacy-worker'}),
+    input('assignedByCommand',4,'user',{commandId:'A'}),input('unenrolled',5,'user'),input('machine',6,'system',{commandId:'gui-x'}),
+    input('raw tool',7,'tool'),input('answer',8,'assistant',{runId:'normal'}),input('final-native',10,'assistant',{runId:'R',content:'Final answer'})];
+  const session={sessionId,messages,narratives:[],activities:[],plans:[],interactions:[],
+    timeline:messages.map(m=>({kind:'message',sequence:m.sequence,messageId:m.messageId})),
+    tokenUsageHistory:[{runId:'R',inputMessageId:'assignedByRun'}]};
+  const fact=(itemId,sequence,role,text,extra={})=>({itemId,sequence,role,text,kind:'message',state:'completed',createdAt:at(sequence),...extra});
+  const events=[fact('item-1',7,'user','Official CLI input'),fact('item-2',9,'assistant','part'),fact('item-2',11,'assistant','same'),
+    fact('item-3',12,'assistant','same'),fact('item-4',13,'assistant','Delivered')];
+  const nativeEvents=[fact('confirmedChildUser',3,'user','A real Achbit intervention',{source:'achbit.userInput'}),
+    fact('accepted',2,'user','accepted',{source:'achbit.userInput'}),fact('old-client',4,'user','Unverified client input')];
+  const facts=new Map([['A',{attempt:native,activity:nativeEvents}],['B',{attempt:codex,activity:events}]]);
+  const flow=memberFlow([first,second],session,facts);
+  assert.deepEqual(flow.map(row=>row.kind==='assignment'?row.task.id:row.kind==='attempt'?row.attempt.id:
+    row.kind==='session'?row.item.value.messageId:row.fact.itemId),['T1','accepted','confirmedChildUser','T2','answer','A','item-2','item-3','B']);
+  assert.equal(readingClock(String(+new Date(at(1)))),readingClock(at(1)));
+  assert.equal(readingClock(undefined),undefined);
+  assert.equal(sourceSpeaker({...nativeEvents[0],source:'achbit.userInput'},codex),undefined);
+  const html=flow.map(row=>{
+    if(row.kind==='assignment')return renderToStaticMarkup(createElement(TaskAnnouncement,{task:row.task,language:'en-US'}));
+    if(row.kind==='session')return renderToStaticMarkup(createElement(MemberConversationRow,{row,projection:session,member:'Coordinator',language:'en-US'}));
+    if(row.kind==='reply')return renderToStaticMarkup(createElement(AttemptMessage,{row,name:'Member',active:true,language:'en-US'}));
+    return renderToStaticMarkup(createElement(ReadingMessage,{name:'Member',author:'assistant',text:row.attempt.result,at:row.at,language:'en-US'}));
+  }).join('');
+  assert.equal((html.match(/data-member-message="human"/g)??[]).length,2);
+  assert.equal((html.match(/local-agent__message--user/g)??[]).length,2);
+  assert.equal((html.match(/>same</g)??[]).length,2);
+  assert.match(html,/data-task-id="T1"/);assert.match(html,/data-task-id="T2"/);
+  assert.doesNotMatch(html.replace(/<[^>]+>/g,''),/T1|T2/,'task references stay available to navigation without becoming chat text');
+  assert.match(html,/<strong>Task<\/strong>/);assert.match(html,/A second paragraph/);assert.match(html,/Review a delivery/);
+  assert.doesNotMatch(html,/Official CLI input|internal review prompt|assignedByRun|unenrolled|Unverified client input/);
+});
+
+test('legacy member history keeps directory order, and earlier pages retain the explicitly located attempt',async t=>{
+  const [{memberFlow,visibleFlow}]=await loadGuiModules(t,['/src/components/collaboration/memberReadingFlow.ts']);
+  const tasks=Array.from({length:28},(_,i)=>({id:'T'+i,title:'task '+i,
+    attempts:[{id:'A'+i,status:'succeeded',registration:{kind:'native'},result:'ok'}]}));
+  const attempt=tasks[27].attempts[0];
+  const records=Array.from({length:100},(_,sequence)=>({sequence,kind:'message',text:'reply '+sequence,itemId:String(sequence)}));
+  const history=memberFlow(tasks,undefined,new Map([[attempt.id,{attempt,activity:records}]]));
+  assert.deepEqual(history.filter(row=>row.kind==='assignment').map(row=>row.task.id),tasks.map(task=>task.id));
+  assert.ok(history.every(row=>row.at===undefined));
+  const recent=visibleFlow(history,20,'A0');
+  assert.ok(recent.earlier>0);
+  assert.equal(recent.rows.filter(row=>row.kind==='reply').length,20);
+  assert.ok(recent.rows.some(row=>row.key==='task:T0'));assert.ok(recent.rows.some(row=>row.key==='attempt:A0'));
+  assert.deepEqual(recent.rows.filter(row=>row.kind==='reply').map(row=>row.fact.sequence),records.slice(-20).map(row=>row.sequence));
+  const all=visibleFlow(history,200);
+  assert.equal(all.earlier,0);assert.deepEqual(all.rows,history);
+});
+
+test('a native progress excerpt opens the original narrative at its session, run, sequence and item only',async t=>{
+  const [{AttemptMessage,originalNarrative}]=await loadGuiModules(t,['/src/components/collaboration/MemberReadingRows.tsx']);
+  const text='猫'.repeat(512);
+  const native={id:'A',sessionId:'S',runId:'R',registration:{kind:'native'}};
+  const fact={itemId:'N',sequence:42,kind:'message',role:'assistant',state:'completed',text};
+  const view=(attempt,f)=>renderToStaticMarkup(createElement(AttemptMessage,{row:{kind:'reply',task:{id:'T'},fact:f,attempt},name:'Member',language:'en-US',active:true}));
+  assert.match(view(native,fact),/Read original message/);
+  assert.doesNotMatch(view(native,{...fact,text:'short'}),/Read original message/);
+  assert.doesNotMatch(view({...native,registration:{kind:'codex'}},fact),/Read original message/);
+  const page={sessionId:'S',content:{narratives:[{narrativeId:'N',runId:'R',sequence:42,content:text+' full ending'}]}};
+  assert.equal(originalNarrative(page,'S','R',42,'N'),text+' full ending');
+  for(const invalid of [['another','R',42,'N'],['S','other',42,'N'],['S','R',43,'N'],['S','R',42,'wrong']])
+    assert.throws(()=>originalNarrative(page,...invalid),/narrative_not_found/);
+});
+
+test('member transcript interleaves business mail, tool calls and speech without replaying a vendor prompt', async t => {
+  const [{memberFlow}, {MemberMail, AttemptMessage, TaskAnnouncement}, {MemberToolRow}] = await loadGuiModules(t, [
+    '/src/components/collaboration/memberReadingFlow.ts', '/src/components/collaboration/MemberReadingRows.tsx',
+    '/src/components/collaboration/MemberToolRow.tsx']);
+  const at = second => new Date(Date.UTC(2026, 11, 6, 0, 0, second)).toISOString();
+  const attempt = {id:'attempt', registration:{kind:'codex'}, status:'succeeded', result:'已交付', completedAt:at(11)};
+  const task = {id:'task', title:'请整理花名', createdAt:at(1), attempts:[attempt]};
+  const nextTask = {id:'next', title:'请核对清单', createdAt:at(12), attempts:[]};
+  const event = (sequence, itemId, kind, second, fields) => ({sequence,itemId,kind,createdAt:at(second), ...fields});
+  const speech = (sequence, itemId, second, text) => event(sequence,itemId,'message',second,{role:'assistant',text});
+  const mail = (direction, type, sequence, second, text) => ({direction,type,sequence,createdAt:at(second),text,
+    messageId:'backend-routing-id-'+sequence, sender:{id:'sender',name:'顾问'},recipients:[{id:'receiver',name:'顾问'}]});
+  const question = mail('sent','question',231,5,'你选哪个花名？');
+  const answer = {...mail('received','answer',228,2,'我选木槿。'),receivedAt:at(8)};
+  const tool = {label:'project_mailbox',state:'running'};
+  const progress = [
+    event(1,'vendor-user','message',2,{role:'user',text:'Task contacts: INTERNAL. Resume this task from its saved checkpoint: INTERNAL'}),
+    speech(2,'start',3,'我先问顾问。'), event(3,'send','tool',4,tool),
+    event(4,'send','tool',6,{...tool,state:'completed'}), speech(5,'continue',7,'收到后我会核对。'),
+    speech(6,'end',10,'核对完成。')];
+  const evidence = event(1200,'evidence:receipt','tool',9,{label:'evidence.read',state:'completed'});
+  const details = new Map([[attempt.id,{attempt,activity:progress,communications:[answer,question,question],hostActivity:[evidence]}]]);
+  const rows = memberFlow([task,nextTask],undefined,details);
+  assert.deepEqual(rows.map(row => row.fact?.itemId ?? row.mail?.type ?? row.kind),
+    ['assignment','start','send','question','continue','answer','evidence:receipt','end','attempt','assignment']);
+  assert.equal(rows.find(row => row.kind === 'tool').fact.state,'completed');
+  const html = rows.map(row => {
+    const props = {row, language:'zh-CN', active:true};
+    if (row.kind === 'assignment') return renderToStaticMarkup(createElement(TaskAnnouncement,{...props,task:row.task}));
+    if (row.kind === 'reply') return renderToStaticMarkup(createElement(AttemptMessage,{...props,name:'整理员'}));
+    if (row.kind === 'tool') return renderToStaticMarkup(createElement(MemberToolRow,{...props,fact:row.fact,target:{}}));
+    if (row.kind === 'mail') return renderToStaticMarkup(createElement(MemberMail,{...props,initiallyOpen:true}));
+    return '';
+  }).join('');
+  assert.match(html,/发出问题/);
+  assert.match(html,/收到答复/);
+  assert.equal(html.split('你选哪个花名？').length-1,1);
+  assert.match(html,/我选木槿。/);
+  assert.doesNotMatch(html.replace(/<[^>]+>/g,''),/Task contacts|saved checkpoint|INTERNAL|backend-routing-id/);
+  assert.doesNotMatch(html,/data-member-message="human"/);
 });

@@ -106,8 +106,8 @@ export function MermaidContent({ source }: { source: string }) {
         onClick={() => trigger.current?.click()} />
     </div>
     {actionError && <small className="conversation-copy-error" role="alert">{actionError}</small>}
-    {tooLarge ? <span role="status">{t(language, 'content.diagram.tooLarge', { limit: maxMermaidSourceLength })}</span>
-      : current && 'error' in current && <span role="status">{t(language, 'content.diagram.error', { error: current.error })}</span>}
+    {tooLarge ? <span role="status" data-diagram-fallback="oversize">{t(language, 'content.diagram.tooLarge', { limit: maxMermaidSourceLength })}</span>
+      : current && 'error' in current && <span role="status" data-diagram-fallback="syntax">{t(language, 'content.diagram.error', { error: current.error })}</span>}
     <div id={id + '-content'}>
       {showSource && <CodeContent code={source} language="mermaid" />}
       {!showSource && !tooLarge && !current && <span role="status" data-conversation-pending>{t(language, 'content.diagram.loading')}</span>}

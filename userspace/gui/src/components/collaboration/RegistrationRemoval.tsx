@@ -1,3 +1,4 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CollaborationRegistration, RegistrationReference, RegistrationRemovalReceipt } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
@@ -6,6 +7,7 @@ import { Button, ContextMenu, DisclosureSummary, IconButton, ModalDialog } from 
 import { projectText } from './projectView';
 import { MemberHistoryPage } from './MemberHistoryPage';
 import { AttemptActivityPages } from './AttemptActivity';
+import {presentAssignment, failureSummary} from './attemptPresentation';
 import './registrationRemoval.css';
 
 export function RemovalReference({ item, language, onOpenTemplate }: {
@@ -15,8 +17,7 @@ export function RemovalReference({ item, language, onOpenTemplate }: {
   const [reading, setReading] = useState(false);
   const fields = [['project', item.projectId], ['session', item.sessionId], ['template', item.templateId],
     ['task', item.taskId], [item.kind === 'attempt' ? 'attempt' : 'member', item.id]] as const;
-  const path = [item.projectName || item.projectId, item.sessionName || item.sessionId, item.templateName || item.templateId,
-    item.name || item.taskId || item.id].filter(Boolean).join(' › ');
+  const path = [item.projectName, item.sessionName, item.templateName, item.name].filter(Boolean).join(' › ');
   return <details><DisclosureSummary><span><strong>{tr('removal.' + item.kind)}</strong> {path}</span></DisclosureSummary>
     <p>{tr('removal.handle.' + item.kind)}</p>
     <dl>{fields.map(([type, value]) => value && <div key={type}><dt>{tr('removal.id.' + type)}</dt><dd>{value}</dd></div>)}</dl>
@@ -51,10 +52,10 @@ function RemovalAttempt({ language, projectId, taskId, attemptId, close }: {
   }, [projectId, taskId, attemptId]);
   return <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={tr('removal.openAttempt')} onClose={close}>
     <section className="achbit-gui-text-dialog registration-removal-attempt">
-      <header><h2>{data?.task.title || tr('removal.openAttempt')}</h2><Button onClick={close}>{tr('close')}</Button></header>
-      {error ? <p role="alert">{error}</p> : data ? <><p>{tr(data.attempt.status)}</p>
-        <AttemptActivityPages target={{projectId, taskId, attemptId}} latest={data} status={data.attempt.status} language={language} active deliveredText={data.attempt.result} />
-        {data.attempt.result && <p>{data.attempt.result}</p>}</> : <p role="status">{tr('loading')}</p>}
+      <header><h2>{data ? presentAssignment(data.task,language).heading : tr('removal.openAttempt')}</h2><Button onClick={close}>{tr('close')}</Button></header>
+      {error ? <CollaborationErrorNotice language={language} error={error}/> : data ? <><p>{tr(data.attempt.status)}</p>
+        <AttemptActivityPages target={{projectId, taskId, attemptId}} latest={data} status={data.attempt.status} language={language} active deliveryItemId={data.attempt.deliveryItemId} />
+        {data.attempt.result && (data.attempt.status==='failed' ? <CollaborationErrorNotice language={language} error={data.attempt.result} summary={failureSummary(data.attempt.result,language)}/> : <p>{data.attempt.result}</p>)}</> : <p role="status">{tr('loading')}</p>}
     </section>
   </ModalDialog>;
 }
@@ -122,7 +123,7 @@ export function RegistrationRemoval({ entry, language, onRemoved, onRefresh, onO
           <div className="registration-removal-references">{receipt.references.map((item, index) =>
             <RemovalReference key={index} item={item} language={language} onOpenTemplate={onOpenTemplate} />)}</div>
         </>}
-        {error && <p role="alert">{error}</p>}
+        {error && <CollaborationErrorNotice language={language} error={error}/>}
         {!receipt && !error && <p role="status">{tr('removal.checking')}</p>}
         <footer><Button ref={cancel} disabled={busy} onClick={close}>{tr('cancel')}</Button>
           {receipt?.status === 'blocked' || (!receipt && error)

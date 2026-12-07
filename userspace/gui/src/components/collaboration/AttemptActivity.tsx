@@ -5,14 +5,16 @@ import { t, type UiLanguage } from '../../i18n';
 import { shellStatusKey } from '../local-agent/shellProgress';
 import { Button, DisclosureSummary, UiIcon } from '../../ui-components';
 import { projectText } from './projectView';
+import { CollaborationErrorNotice } from './CollaborationErrorNotice';
+import { memberReadingPreview } from './MemberReadingSection';
 
-function recentActivity(events: readonly CollaborationAttemptActivity[], deliveredText?: string) {
+function recentActivity(events: readonly CollaborationAttemptActivity[], deliveryItemId?: string) {
   const rows = new Map<string, { event: CollaborationAttemptActivity; texts: string[] }>();
   for (const event of events) {
-    const key = event.kind === 'tool' && event.itemId ? 'tool:' + event.itemId : 'event:' + event.sequence;
-    if (event.kind === 'message' && event.text && event.text.trim() === deliveredText?.trim()) continue;
+    const key = event.itemId ? event.kind + ':' + event.itemId : 'event:' + event.sequence;
+    if (event.kind === 'message' && event.itemId && event.itemId === deliveryItemId) continue;
     const previous = rows.get(key);
-    const texts = previous?.texts ?? [];
+    const texts = event.kind==='message' ? [] : previous?.texts ?? [];
     if (event.text && !texts.includes(event.text)) texts.push(event.text);
     rows.delete(key);
     rows.set(key, { event: {
@@ -23,9 +25,25 @@ function recentActivity(events: readonly CollaborationAttemptActivity[], deliver
   return Array.from(rows, ([key, row]) => ({ key, ...row })).reverse();
 }
 
-export function AttemptActivityPages({target, latest, status, language, active, deliveredText}: {
-  target: AttemptIdentity; latest: {activity?: CollaborationAttemptActivity[]; nextBeforeActivitySequence?: number | null};
-  status: CollaborationTaskStatus; language: UiLanguage; active: boolean; deliveredText?: string;
+function isExecutorInput(fact: CollaborationAttemptActivity) {
+  return fact.kind === 'message' && fact.role === 'user' && fact.source !== 'achbit.userInput' && fact.phase !== 'turnStart';
+}
+
+function ExecutorInputDetails({events, language}: {events: CollaborationAttemptActivity[]; language: UiLanguage}) {
+  const [open, setOpen] = useState(false);
+  if (!events.length) return null;
+  return <details data-member-diagnostic="executor-input" open={open} onToggle={event => {
+    if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+  }}>
+    <DisclosureSummary>{language === 'zh-CN' ? '技术诊断 · 执行器原始输入' : 'Diagnostics · Original executor input'}</DisclosureSummary>
+    {open && <ol className="project-activity-list">{recentActivity(events).map(({key, texts}) =>
+      <li key={key}>{texts.map(text => <pre key={text}>{text}</pre>)}</li>)}</ol>}
+  </details>;
+}
+
+export function AttemptActivityPages({target, latest, status, language, active, deliveryItemId, hideReplies}: {
+  target: AttemptIdentity; latest: {activity?: CollaborationAttemptActivity[]; hostActivity?: CollaborationAttemptActivity[]; nextBeforeActivitySequence?: number | null};
+  status: CollaborationTaskStatus; language: UiLanguage; active: boolean; deliveryItemId?: string; hideReplies?: 'sourced'|'native';
 }) {
   const tr = projectText(language);
   const [boundaries, setBoundaries] = useState<number[]>([]);
@@ -46,8 +64,16 @@ export function AttemptActivityPages({target, latest, status, language, active, 
   }, [projectId, taskId, attemptId, scopeSessionId, memberId, active, before, retry]);
   const shown = before === undefined ? latest : page;
   const older = shown?.nextBeforeActivitySequence;
-  return <>{shown && <AttemptActivity active={active} target={target} deliveredText={deliveredText} events={shown.activity ?? []} status={status} language={language} />}
-    {error ? <p role="alert">{error} <Button onClick={() => setRetry(n=>n+1)}>{tr('retry')}</Button></p> :
+  const activity = shown?.activity ?? [];
+  const publicEvents = activity.filter(fact => {
+    if (before !== undefined || !hideReplies || fact.kind !== 'message') return true;
+    return fact.role !== 'assistant' && !(hideReplies === 'native' && (!fact.role || fact.source === 'achbit.userInput'));
+  });
+  return <>{shown && <AttemptActivity active={active} target={target} deliveryItemId={deliveryItemId} events={publicEvents} status={status} language={language} />}
+    <ExecutorInputDetails key={[attemptId, before].join(':')} events={activity.filter(isExecutorInput)} language={language}/>
+    {before===undefined && !!latest.hostActivity?.length && <details><DisclosureSummary>{tr('memberHistory.hostEvidence')}</DisclosureSummary>
+      <AttemptActivity active={active} target={target} events={latest.hostActivity} status={status} language={language}/></details>}
+    {error ? <CollaborationErrorNotice language={language} error={error} onRetry={()=>setRetry(n=>n+1)}/> :
       !shown && <p role="status">{tr('loading')}</p>}
     {(before !== undefined || older != null) && <div className="project-actions">
       {before !== undefined && <Button size="compact" onClick={() => setBoundaries(stack => stack.slice(0,-1))}>{tr('activity.newerPage')}</Button>}
@@ -57,11 +83,11 @@ export function AttemptActivityPages({target, latest, status, language, active, 
   </>;
 }
 
-export function AttemptActivity({ events, status, language, deliveredText, target, active = true }: {
-  events: readonly CollaborationAttemptActivity[]; deliveredText?: string; status: CollaborationTaskStatus; language: UiLanguage; target?: AttemptIdentity; active?: boolean;
+export function AttemptActivity({ events, status, language, deliveryItemId, target, active = true }: {
+  events: readonly CollaborationAttemptActivity[]; deliveryItemId?: string; status: CollaborationTaskStatus; language: UiLanguage; target?: AttemptIdentity; active?: boolean;
 }) {
   const tr = projectText(language);
-  const rows = recentActivity(events, deliveredText);
+  const rows = recentActivity(events.filter(fact => fact.phase !== 'turnStart' && !isExecutorInput(fact)), deliveryItemId);
   const pending = status === 'queued' || status === 'running' || status === 'waiting';
   if (!rows.length && !pending) return null;
   const clock = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -75,42 +101,61 @@ export function AttemptActivity({ events, status, language, deliveredText, targe
     const line = (
       <div className={shell ? 'project-activity-line project-activity-line--shell' : 'project-activity-line'}>
         <UiIcon name={shell ? 'terminal' : event.kind === 'tool' ? 'tool' : event.kind === 'message' ? 'session' : 'activity'} size={13} />
-        <strong>{event.commandPreview || event.label || tr(event.kind === 'reasoning' && !event.text ? 'activity.reasoningPhase' : 'activity.' + event.kind)}</strong>
+        <strong>{event.commandPreview || event.label || (event.kind==='message' && event.role ? tr('activity.role.'+event.role) : undefined) || tr(event.kind === 'reasoning' && !event.text ? 'activity.reasoningPhase' : 'activity.' + event.kind)}</strong>
         {shell ? state && <small data-shell-status={state}>{t(language, state)}</small>
           : (event.kind === 'tool' || (event.kind === 'reasoning' && !event.text)) &&
             <small className="project-status" data-status={event.state}>{tr('activity.' + event.state)}</small>}
         {(!shell || !scopedTool) && time}
       </div>
     );
-    const notes = texts.map(text => <p key={text} className="project-activity-text">{text}</p>);
+    const notes = texts.map(text=><ActivityNote key={text} text={text} language={language}/>);
     return <li key={key}>
       {scopedTool ? <RecordedTool key={JSON.stringify(scopedTool)} target={scopedTool} language={language} active={active} stage={event.state} heading={line}>
-        {shell && <>{time}{notes}</>}
+        {shell && time}{notes}
+        {!!event.vendorChildren?.length && <details><DisclosureSummary>{tr('activity.vendorChildren')}</DisclosureSummary><ul>
+          {event.vendorChildren.map(child=><li key={child.sessionId}><code>{child.sessionId}</code>{child.state && <> · {child.state}</>}</li>)}
+        </ul></details>}
       </RecordedTool> : line}
-      {(!shell || !scopedTool) && notes}
+      {!scopedTool && notes}
     </li>;
   })}</ol>;
   return <section className="project-activity" aria-label={tr('activity.title')}>
-    <h3>{tr('activity.title')}</h3>
     {rows.length ? list(rows) : <p className="project-activity-pending">{tr('activity.pending.' + status)}</p>}
   </section>;
 }
 
-function RecordedTool({target, language, stage, heading, active, children}: {
-  target: AttemptToolTarget; language: UiLanguage; stage: string; heading: ReactNode; active: boolean; children?: ReactNode;
+function ActivityNote({text,language}:{text:string;language:UiLanguage}) {
+  const preview=memberReadingPreview(text,140);
+  const [open,setOpen]=useState(false);
+  if (text.trim()===preview) return <p className="project-activity-text">{text}</p>;
+  return <details className="member-reading-message" open={open} onToggle={e=>{
+    if(e.target===e.currentTarget)setOpen(e.currentTarget.open);
+  }}><DisclosureSummary>{preview || projectText(language)('messageBody')}</DisclosureSummary>
+    {open && <p className="project-activity-text">{text}</p>}</details>;
+}
+
+type ToolTextRenderer = (text: string, complete: boolean, part: ToolContentPart) => ReactNode;
+
+export function RecordedTool({target, language, stage, heading, active, children, renderText, initiallyOpen = false, onDisclosureChange}: {
+  target: AttemptToolTarget; language: UiLanguage; stage: string; heading: ReactNode; active: boolean; children?: ReactNode; renderText?: ToolTextRenderer;
+  initiallyOpen?: boolean; onDisclosureChange?(open: boolean): void;
 }) {
-  const [open, setOpen] = useState(false);
-  return <details className="project-recorded-tool" open={open} data-tool-item={target.itemId} onToggle={event => setOpen(event.currentTarget.open)}>
+  const [open, setOpen] = useState(initiallyOpen);
+  return <details className="project-recorded-tool" open={open} data-tool-item={target.itemId} onToggle={event => {
+    if (event.target !== event.currentTarget || event.currentTarget.open === open) return;
+    setOpen(event.currentTarget.open);
+    onDisclosureChange?.(event.currentTarget.open);
+  }}>
     <DisclosureSummary>{heading}</DisclosureSummary>
     {open && <div className="project-tool-record">
       {children}
-      <ToolContent target={target} part="input" language={language} active={active} />
-      <ToolContent key={stage} target={target} part="output" language={language} active={active} />
+      <ToolContent target={target} part="input" language={language} active={active} renderText={renderText} />
+      <ToolContent key={stage} target={target} part="output" language={language} active={active} renderText={renderText} />
     </div>}
   </details>;
 }
 
-function ToolContent({target, part, language, active}: {target: AttemptToolTarget; part: ToolContentPart; language: UiLanguage; active: boolean}) {
+function ToolContent({target, part, language, active, renderText}: {target: AttemptToolTarget; part: ToolContentPart; language: UiLanguage; active: boolean; renderText?: ToolTextRenderer}) {
   const tr = projectText(language);
   const {projectId,scopeSessionId,memberId,taskId,attemptId,itemId} = target;
   const [offset, setOffset] = useState(0);
@@ -137,10 +182,10 @@ function ToolContent({target, part, language, active}: {target: AttemptToolTarge
   }, [projectId,scopeSessionId,memberId,taskId,attemptId,itemId,part,offset,retry,active]);
   return <section data-tool-part={part}>
     <strong>{tr('activity.' + part)}</strong>
-    {content && (content.text ? <pre>{content.text}</pre> :
+    {content && (content.text ? (renderText ? renderText(content.text, content.nextOffset === null, part) : <pre>{content.text}</pre>) :
       <p>{tr(content.available ? 'activity.emptyPart' : 'activity.unrecordedPart')}</p>)}
     {loading && <p role="status">{tr('loading')}</p>}
-    {error ? <p role="alert">{error} <Button size="compact" onClick={() => setRetry(n=>n+1)}>{tr('retry')}</Button></p> :
+    {error ? <CollaborationErrorNotice language={language} error={error} onRetry={()=>setRetry(n=>n+1)}/> :
       !loading && content?.nextOffset != null && <Button size="compact" onClick={() => setOffset(content.nextOffset!)}>{tr('activity.moreContent')}</Button>}
   </section>;
 }

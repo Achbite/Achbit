@@ -1,3 +1,4 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useContext, useRef, useState } from 'react';
 import type { CollaborationAgentKind, CollaborationRegistration } from '@achbit/protocol';
@@ -89,11 +90,11 @@ export function AgentRegistry({ language, active }: { language: UiLanguage; acti
         className="project-preset-row" onClick={async () => { setOperationError(''); try { await conversations.open(chat.sessionId); }
           catch (cause) { setOperationError(String(cause)); } }}>{chat.title}</Button>)}</div>
     </details>}
-    {operationError && <p role="alert">{operationError}</p>}
+    {operationError && <CollaborationErrorNotice language={language} error={operationError}/>}
     <SegmentedControl aria-label={tr('registry')}>{(['all', 'native', 'cli', 'templates'] as const).map(value =>
       <Button key={value} size="compact" aria-pressed={filter === value} onClick={() => setFilter(value)}>{tr(value)}</Button>)}</SegmentedControl>
     {filter === 'templates' ? <TemplateLibrary language={language} active={active} initialSelection={linkedTemplate} adding={addingTemplate} endAdding={() => setAddingTemplate(false)} /> : <>
-    {registry.error && <p role="alert">{registry.error} <Button onClick={registry.refresh}>{tr('retry')}</Button></p>}
+    {registry.error && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
     <div className="project-registry-layout">
       <div className="project-list" aria-label={tr('bindings')}>{rows.map(entry => <Button {...identity.action('binding', 'click', { registrationId: entry.id })} className="project-member-choice" key={entry.id}
         aria-pressed={selected?.id === entry.id} onClick={() => setSelection(entry.id)}>
@@ -121,7 +122,7 @@ export function AgentRegistry({ language, active }: { language: UiLanguage; acti
             {selected.kind === 'custom' && <><dt>{tr('arguments')}</dt><dd><pre>{selected.args?.join('\n') || tr('empty')}</pre></dd></>}
           </dl></details>}
         {active && (selected.kind === 'codex' || selected.kind === 'dsh') &&
-          <ExternalAccount key={JSON.stringify([selected.id, selected.revision])} entry={selected} language={language} />}
+          <ExternalAccount entry={selected} language={language} />}
         <div className="project-verification"><strong>{tr('verification')}</strong>
           <p role="status">{missingProgram ? tr('setup.programMissing', { name: selected.executable }) :
             tr(status === 'verified' && selected.kind === 'custom' ? 'setup.fileVerified' : status ?? 'unverified')}
@@ -154,29 +155,44 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
   const [argumentsText, setArgumentsText] = useState(initial.args?.join('\n') ?? '');
   const preset = initial.revision === 0 && Boolean(initial.name);
   return <Editor language={language} title={preset ? initial.name : tr('binding')}
-    titleHelp={preset && draft.kind === 'custom' && <RegistrationHelp label={tr('setupHelp')} description={tr('oneShotSetupHint', { name: initial.name })} />}
+    titleHelp={preset && draft.kind === 'custom' && <RegistrationHelp label={tr('setupHelp')} description={draft.transport === 'antigravity-headless' ? tr('protocolHint', { protocol: 'Antigravity stream-json' }) : tr('oneShotSetupHint', { name: initial.name })} />}
     onClose={onClose} onSave={() => onSave(draft.kind)} submit={() =>
-    collaboration.saveRegistration(draft.kind === 'custom' ? { ...draft, transport: 'oneshot-stdio', launchMode: 'managed',
-      model: '', effort: '', args: argumentsText ? argumentsText.split('\n') : [] } : draft)}>
+    collaboration.saveRegistration(draft.kind === 'custom' ? { ...draft, transport: draft.transport ?? 'oneshot-stdio', launchMode: 'managed', args: argumentsText ? argumentsText.split('\n') : [] } : draft)}>
       <div className="project-pair">
         <label>{tr('name')}<input data-editor-focus required value={draft.name}
           onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
         <label>{tr('runner')}<NativeSelect value={draft.kind} disabled={initial.revision > 0 || preset} onChange={event =>
           setDraft({ ...draft, kind: event.target.value as CollaborationAgentKind, accountProfile: event.target.value === 'codex' ? 'official' : undefined })}>
           {Object.entries(runnerNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</NativeSelect></label></div>
+      {draft.kind === 'custom' && <label>{tr('runner')}<NativeSelect value={draft.transport ?? 'oneshot-stdio'} onChange={e =>
+          setDraft({ ...draft, transport: e.target.value === 'antigravity-headless' ? 'antigravity-headless' : 'oneshot-stdio' })}>
+          <option value="oneshot-stdio">stdin / stdout</option><option value="antigravity-headless">Antigravity stream-json</option>
+        </NativeSelect></label>}
       {draft.kind === 'custom' ? <label>{tr('timeout')}<input type="number" min="1" max="900000" required value={draft.timeoutMs ?? 300000}
           onChange={e => setDraft({ ...draft, timeoutMs: e.target.valueAsNumber || undefined })} /></label>
         : draft.kind !== 'native' && <label>{tr('launchMode')}<NativeSelect value={draft.launchMode ?? 'managed'}
         onChange={e => setDraft({ ...draft, launchMode: e.target.value === 'manual' ? 'manual' : 'managed' })}>
         <option value="managed">{tr('managed')}</option><option value="manual">{tr('manual')}</option></NativeSelect></label>}
-      {draft.kind === 'codex' && <label>{tr('accountSource')}
+      {(draft.kind === 'codex' || draft.kind === 'dsh') && <label>{tr('accountSource')}
         <NativeSelect value={draft.accountProfile ?? 'managed'} onChange={e => setDraft({ ...draft, accountProfile: e.target.value === 'official' ? 'official' : 'managed' })}>
-          <option value="official">{tr('officialProfile')}</option><option value="managed">{tr('managedProfile')}</option>
+          <option value="official">{tr('officialProfile',{name:draft.kind==='codex'?'Codex CLI':'DSH CLI'})}</option><option value="managed">{tr('managedProfile')}</option>
         </NativeSelect></label>}
-      {draft.kind !== 'custom' && <div className="project-pair">{(['model', 'effort'] as const).map(key =>
+      <div className="project-pair">{(['model', 'effort'] as const).map(key =>
         <label key={key}>{tr(key === 'model' ? 'defaultModel' : 'defaultEffort')}
           <input value={draft[key]} placeholder={tr('runtimeDefault')} onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
-        </label>)}</div>}
+        </label>)}</div>
+      {['pi','dsh','codex'].includes(draft.kind) && <details className="project-registration-paths">
+        <DisclosureSummary chevronPosition="leading">{language === 'zh-CN' ? '模型供应商接口' : 'Model provider connection'}</DisclosureSummary>
+        <label>{language === 'zh-CN' ? 'CLI 已配置的供应商 ID' : 'Provider ID configured in the CLI'}
+          <input value={draft.providerProfile ?? ''} onChange={e=>setDraft({...draft,providerProfile:e.target.value || undefined,expectedEndpoint:e.target.value ? draft.expectedEndpoint : undefined})} /></label>
+        {draft.providerProfile && draft.kind !== 'dsh' && <label>{language === 'zh-CN' ? '派单时核对的接口地址' : 'Expected endpoint at dispatch'}
+          <input type="url" value={draft.expectedEndpoint ?? ''} onChange={e=>setDraft({...draft,expectedEndpoint:e.target.value || undefined})} /></label>}
+      </details>}
+      {(draft.kind === 'dsh' || draft.kind === 'codex') && <label>{language === 'zh-CN' ? '官方 CLI 子代理' : 'Official CLI subagents'}
+        <NativeSelect value={draft.officialSubagents ?? ''} onChange={e=>setDraft({...draft,officialSubagents:e.target.value === 'allowed' ? 'allowed' : e.target.value === 'disabled' ? 'disabled' : undefined})}>
+          <option value="">{tr('runtimeDefault')}</option><option value="disabled">{language === 'zh-CN' ? '禁用' : 'Disabled'}</option>
+          <option value="allowed">{language === 'zh-CN' ? '允许' : 'Allowed'}</option>
+        </NativeSelect></label>}
       {draft.kind !== 'native' && <label className="project-check"><ToggleSwitch checked={draft.networkAccess} onChange={e =>
         setDraft({ ...draft, networkAccess: e.target.checked })} />{tr('network')}</label>}
       <label className="project-check"><ToggleSwitch checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />{tr('enabled')}</label>

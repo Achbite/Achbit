@@ -123,6 +123,25 @@ test('Pane resizing follows the grabbed edge and stops at the usable width limit
   assert.equal(resizedPaneWidth(240, 32, -1, 1, tree.min, 240), 208, 'a subsequent drag starts at the displayed width');
 });
 
+test('Project rail starts at the rendered CSS width and restores its preference after a narrower view', async t => {
+  const { projectRailGeometry, readProjectRailWidth } = await loadGuiModule(t, '/src/achbit-gui/layout/ProjectRail.tsx');
+  assert.equal(projectRailGeometry(1030, 381.1, null).width, 381.1);
+  const existing = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  let saved = null;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: {
+    getItem(key) { assert.equal(key, 'achbit.gui.project-rail-width'); return saved; },
+  } } });
+  t.after(() => {
+    if (existing) Object.defineProperty(globalThis, 'window', existing);
+    else delete globalThis.window;
+  });
+  assert.equal(readProjectRailWidth(), null);
+  saved = '1790';
+  assert.deepEqual(projectRailGeometry(1000, 381.1, readProjectRailWidth()), { width: 640, min: 240, max: 640 });
+  assert.equal(projectRailGeometry(2150, 640, readProjectRailWidth()).width, 1790);
+  for (saved of ['0', '-1', 'Infinity', 'broken']) assert.equal(readProjectRailWidth(), null);
+});
+
 test('Preview resizing uses its container width for percentage units', async t => {
   const { PANE_GEOMETRY, resizedPaneWidth } = await loadGuiModule(t, '/src/components/shared/paneGeometry.ts');
   const preview = PANE_GEOMETRY.preview;
@@ -4665,10 +4684,11 @@ test('child updates have their own compact disclosure beside ordinary tools with
   const onlyAgent = renderGroup([agent]);
   assert.match(onlyAgent, /1 个子代理/);
   assert.match(onlyAgent, /aria-expanded="false"/);
-  assert.doesNotMatch(onlyAgent, /Frontend|local-agent__tool-group-summary/);
+  assert.match(onlyAgent, /class="agent-tasks__names"[^>]*>Frontend</);
+  assert.doesNotMatch(onlyAgent, /data-agent-entry=|agent-tasks__event-list|local-agent__tool-group-summary/);
   assert.match(renderGroup([read]), /已读取文件/);
   layout.state.set('tool-group:expanded', true);
-  assert.equal(renderGroup([agent]).match(/>Frontend</g)?.length, 1, 'an expanded disclosure has one Reader control per activity');
+  assert.equal(renderGroup([agent]).match(/data-agent-entry="activity:agent"/g)?.length, 1, 'an expanded disclosure has one Reader control per activity');
   const secondAgent = { ...agent, activityId: 'activity:second', label: 'Tests',
     agent: { taskId: 'task:b', agentSessionId: 'session:b', phase: 'completed' } };
   assert.equal(renderGroup([agent, secondAgent]).match(/aria-pressed="false"/g)?.length, 2, 'each member retains its own clickable history entry');
@@ -4731,7 +4751,7 @@ test('a reused child keeps historical task outcomes while only the matching live
       agent: { taskId: task.taskId, agentSessionId: task.agentSessionId, phase: 'started' },
     })) })));
   assert.equal(contiguous.match(/aria-pressed="false"/g)?.length, 2, 'contiguous tasks on one Session keep separate history entries');
-  assert.match(contiguous, />1 subagent</);
+  assert.match(contiguous, /aria-label="1 subagent · North · Needs your input"/);
   assert.equal(contiguous.match(/>Started</g)?.length, 2, 'both distinct task starts stay in the event list');
   assert.doesNotMatch(contiguous, />Completed</, 'a mixed summary is not all complete');
   assert.match(contiguous, />Needs your input</);

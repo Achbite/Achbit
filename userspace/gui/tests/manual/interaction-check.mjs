@@ -10,7 +10,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { checkScrollbars } from './scrollbar-check.mjs';
 import { checkWorkbenchScrollbarOwners } from './scrollbar-separator-check.mjs';
-import { checkNavigationRail } from './navigation-rail-check.mjs';
+import { checkNavigationRail, checkSidebarMode } from './navigation-rail-check.mjs';
+import { checkReadingRail } from './reading-rail-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
 import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
@@ -19,6 +20,9 @@ import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
 import { checkSendEcho } from './send-echo-check.mjs';
 import { checkComposerPluginMentions } from './composer-plugin-mentions-check.mjs';
+import { checkProjectQuestions } from './project-questions-check.mjs';
+import { checkMemberRichScale } from './member-rich-scale-check.mjs';
+import { checkAnsweredMemberReading } from './answered-member-reading-check.mjs';
 import { checkQuestionReplySizing } from './question-reply-sizing-check.mjs';
 import { checkApprovalMessages } from './approval-message-check.mjs';
 import { checkPreviewDesign } from './preview-design-check.mjs';
@@ -161,10 +165,21 @@ try {
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
   }
-  if (process.argv.includes('--approval-message')) {
+  if (process.argv.includes('--member-rich-scale')) {
+    await checkMemberRichScale(controls);
+  } else if (process.argv.includes('--reading-rail')) {
+    await checkReadingRail(controls);
+  } else if (process.argv.includes('--approval-message')) {
     await checkApprovalMessages({...controls,type});
+  } else if (process.argv.includes('--external-account')) {
+    await navigate('external-account');
+    await until('document.querySelector("#outcome")?.textContent');
+    assert.equal(await evaluate('document.querySelector("#outcome").textContent'), 'passed');
+  } else if (process.argv.includes('--project-questions')) {
+    await checkProjectQuestions({...controls,type});
   } else if (process.argv.includes('--question-reply-sizing')) {
     await checkQuestionReplySizing(controls);
+    await checkAnsweredMemberReading(controls);
   } else if (process.argv.includes('--reasoning-slider')) {
     await checkReasoningSliderReopen();
   } else if (process.argv.includes('--settings-hover')) {
@@ -179,6 +194,10 @@ try {
     await checkWorkbenchScrollbarOwners(controls);
     if (process.env.UI_PRODUCT_ROOT) await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/index.html');
     await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/completion.html');
+  } else if (process.argv.includes('--answered-member-reading')) {
+    await checkAnsweredMemberReading(controls);
+  } else if (process.argv.includes('--sidebar-mode')) {
+    await checkSidebarMode(controls);
   } else if (process.argv.includes('--navigation-checks')) {
     await checkNavigationRail({ ...controls, type });
     await checkReaderSplit(controls);
@@ -202,6 +221,8 @@ try {
     await checkViewportFollow(controls);
     await checkFileAttachmentCards(controls);
     await checkQuestionReplySizing(controls);
+    await checkAnsweredMemberReading(controls);
+    await checkProjectQuestions({...controls,type});
     await checkApprovalMessages({...controls,type});
     if (process.argv.includes('--composer-checks')) {
       await checkComposerOverlays(controls);
@@ -222,7 +243,7 @@ try {
   for (const check of [
     checkWorkbenchScrollbarOwners,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
-    checkNavigationRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
+    checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
     checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages,
     checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {

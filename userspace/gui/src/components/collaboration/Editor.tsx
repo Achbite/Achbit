@@ -1,3 +1,4 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import React, { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { Button, CloseButton, ModalDialog, PanelHeader } from '../../ui-components';
@@ -31,7 +32,7 @@ export function Editor({ title, titleHelp, children, language, submit, onClose, 
         <fieldset className="project-editor-fields" disabled={busy}>{children}</fieldset>
       </div>
       <footer className="project-editor-footer">
-        {error && <p role="alert">{error}</p>}
+        {error && <CollaborationErrorNotice language={language} error={error}/>}
         <div className="project-actions"><Button disabled={busy} onClick={onClose}>{tr('cancel')}</Button>
           <Button variant="primary" type="submit" disabled={busy}>{tr('save')}</Button></div>
       </footer>

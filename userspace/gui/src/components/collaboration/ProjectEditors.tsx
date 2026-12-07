@@ -1,3 +1,5 @@
+import {presentAssignment} from './attemptPresentation';
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import React, { useState } from 'react';
 import type { CollaborationMember, CollaborationRule, CollaborationSnapshot } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
@@ -13,6 +15,7 @@ type Props = { language: UiLanguage; snapshot: CollaborationSnapshot; onClose():
 export function MemberEditor({ initial, ...props }: Props & { initial: CollaborationMember }) {
   const { language, snapshot } = props;
   const [draft, setDraft] = useState(initial);
+  const [remember, setRemember] = useState(false);
   const [adoptRegistration, setAdoptRegistration] = useState(false);
   const [types, setTypes] = useState({ sendTypes: (initial.sendTypes ?? []).join(', '), receiveTypes: (initial.receiveTypes ?? []).join(', ') });
   const [subscriptions, setSubscriptions] = useState(initial.subscriptions.join(', '));
@@ -21,10 +24,12 @@ export function MemberEditor({ initial, ...props }: Props & { initial: Collabora
   const binding = entries.find(entry => entry.id === draft.registrationId);
   const effectiveBinding = draft.registrationId === initial.registrationId && !adoptRegistration ? initial.registrationDefaults ?? binding : binding;
   const sessions = useLocalAgentStore(state => state.catalog.sessions);
-  const available = sessions.filter(session => session.projectId === snapshot.projectId && !otherMembers.some(m => m.sessionId === session.id));
+  const currentProject=snapshot.projectId===snapshot.scopeSessionId ? undefined : snapshot.projectId;
+  const available = sessions.filter(session => session.projectId === currentProject && !otherMembers.some(m => m.sessionId === session.id));
   const tr = projectText(language);
   return <Editor {...props} title={tr(initial.revision ? 'editMember' : 'addMember')} submit={() => collaboration.saveMember(snapshot.projectId,
-    { ...draft, subscriptions: [...new Set(subscriptions.split(/[,，]/).map(value => value.trim()).filter(Boolean))] }, adoptRegistration, snapshot.scopeSessionId)}>
+    { ...draft, subscriptions: [...new Set(subscriptions.split(/[,，]/).map(value => value.trim()).filter(Boolean))] }, adoptRegistration, snapshot.scopeSessionId, remember)}>
+    <label className="project-check"><ToggleSwitch checked={remember} onChange={e=>setRemember(e.target.checked)} />{tr('rememberTeam')}</label>
     <label>{tr('name')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <label>{tr('roleDescription')}<textarea value={draft.roleDescription ?? ''} onChange={e => setDraft({ ...draft, roleDescription: e.target.value })} /></label>
     <fieldset className="project-editor-group"><legend>{tr('memberExecution')}</legend>
@@ -32,7 +37,7 @@ export function MemberEditor({ initial, ...props }: Props & { initial: Collabora
         <option value="">{tr('choose')}</option>
         {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {runnerNames[entry.kind]}{entry.enabled ? '' : ' · ' + tr('disabled')}</option>)}
       </NativeSelect></label>
-      {error && <p role="alert">{error} <Button onClick={refresh}>{tr('retry')}</Button></p>}
+      {error && <CollaborationErrorNotice language={language} error={error} onRetry={refresh}/>}
       {loaded && !entries.length && <p>{tr('registerFirst')}</p>}
       {initial.templateId && <small>{tr('template')} · {initial.templateId}</small>}
       {initial.registrationRevision && binding && initial.registrationId === binding.id && initial.registrationRevision !== binding.revision &&
@@ -86,7 +91,7 @@ export function DutyEditor({ initial, ...props }: Props & { initial: Collaborati
       {draft.source === 'timer' ? <label>{tr('interval')}<input type="number" required min="1" value={draft.intervalSeconds ?? ''} onChange={e =>
         setDraft({ ...draft, intervalSeconds: e.target.valueAsNumber || undefined })} /></label>
         : <label>{tr('eventType')}<NativeSelect required value={draft.eventType} onChange={e => setDraft({ ...draft, eventType: e.target.value })}>
-          <option value="">{tr('choose')}</option>{['message.sent', 'run.settled', 'agent.task.completed', 'source.received'].map(type => <option key={type}>{type}</option>)}</NativeSelect></label>}</div>
+          <option value="">{tr('choose')}</option>{['message.sent', 'run.settled', 'agent.task.completed', 'source.received'].map(type => <option key={type}>{tr('event.'+type)}</option>)}</NativeSelect></label>}</div>
     <label>{tr('tag')}<input value={draft.tag} onChange={e => setDraft({ ...draft, tag: e.target.value })} /></label>
     <label className="project-check"><ToggleSwitch checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />{tr('dutyEnabled')}</label>
   </Editor>;
@@ -109,6 +114,6 @@ export function DispatchEditor(props: Props & { scopeSessionId?: string }) {
     <label>{tr('task')}<textarea data-editor-focus required value={title} onChange={e => setTitle(e.target.value)} /></label>
     {!!props.snapshot.tasks.length && <fieldset className="project-choice-set"><legend>{tr('dependsOn')}</legend>
       {props.snapshot.tasks.map(task => <label className="project-check" key={task.id}><input type="checkbox" checked={dependsOn.includes(task.id)}
-        onChange={e => setDependsOn(e.target.checked ? [...dependsOn, task.id] : dependsOn.filter(id => id !== task.id))} />{task.title}</label>)}</fieldset>}
+        onChange={e => setDependsOn(e.target.checked ? [...dependsOn, task.id] : dependsOn.filter(id => id !== task.id))} />{presentAssignment(task,props.language).heading}</label>)}</fieldset>}
   </Editor>;
 }

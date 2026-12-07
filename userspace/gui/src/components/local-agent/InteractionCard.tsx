@@ -1,5 +1,5 @@
 import type { InteractionProjection } from '@achbit/protocol';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
@@ -15,11 +15,12 @@ import { useConversationSessionId } from './ConversationSessionScope';
 
 /** Answers identify the journal question, even while another Provider turn runs. */
 export function InteractionCard({ interaction, language, onRespond, disabled = false,
-  answerInComposer = false, onFocusComposer, draft, onDraftChange }: {
+  answerInComposer = false, onFocusComposer, draft, onDraftChange, renderError }: {
   interaction: InteractionProjection; language: UiLanguage;
   onRespond?: (response: string, interactionId: string) => Promise<unknown>;
   disabled?: boolean;
   answerInComposer?: boolean;
+  renderError?(error: string): ReactNode;
   onFocusComposer?: () => void;
   draft?: string;
   onDraftChange?: (interactionId: string, text: string) => void;
@@ -76,6 +77,6 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       </form>}
     </>}
     {interaction.status === 'answered' && <p className="local-agent__question-answer">{interactionResponseLabel(interaction, interaction.response ?? '')}</p>}
-    {error && <p role="alert">{localizedError(language, error)}</p>}
+    {error && (renderError ? renderError(error) : <p role="alert">{localizedError(language, error)}</p>)}
   </article>;
 }

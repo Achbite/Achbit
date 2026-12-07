@@ -1,3 +1,4 @@
+import { usesProjectQuestionCards } from '../collaboration/projectView';
 import type { SessionProjection } from '@achbit/protocol';
 import { composerContentKey, readResubmittedInputs, rememberResubmittedInputs, restoreUnappliedInputs } from './composerRecovery';
 import type { QueuedInputProjection } from '@achbit/protocol';
@@ -73,7 +74,7 @@ export function useAgentComposer(
   });
   const current = projection;
   const conversationKey = sessionId ?? `new:${draftProjectId ?? 'independent'}`;
-  const pendingInteractions = useMemo(() => foregroundInteractions(projection), [projection]);
+  const pendingInteractions = useMemo(() => usesProjectQuestionCards(projection) ? [] : foregroundInteractions(projection), [projection]);
   const [interactionSelection, setInteractionSelection] = useState<{ conversationKey: string; interactionId: string } | null>(null);
   const selectedInteractionIndex = pendingInteractions.findIndex(item => (
     interactionSelection?.conversationKey === conversationKey && item.interactionId === interactionSelection.interactionId
@@ -272,8 +273,10 @@ export function useAgentComposer(
           ...readSelection(textarea, draft.length, previous),
           focused: document.activeElement === textarea || previous?.focused === true,
         };
-    const { preparedFromProjectId, sessionId: preparedSessionId } = useLocalAgentStore.getState();
-    const preparingSameDraft = preparedFromProjectId && composerStateKey === preparedSessionId && previousKey === `new:${preparedFromProjectId}`;
+    const { preparedFromProjectId, independentDraftSessionId, sessionId: preparedSessionId, projection } = useLocalAgentStore.getState();
+    const preparedIndependent = !!preparedSessionId && independentDraftSessionId === preparedSessionId && projection?.collaborationRole==='planner';
+    const preparingSameDraft = (preparedFromProjectId || preparedIndependent) && composerStateKey === preparedSessionId
+      && previousKey === `new:${preparedFromProjectId ?? 'independent'}`;
     const previousDraft = preparingSameDraft ? emptyComposerState() : outgoing;
     composerStatesRef.current.set(previousKey, previousDraft);
     saveComposerDraft(previousKey, previousDraft);

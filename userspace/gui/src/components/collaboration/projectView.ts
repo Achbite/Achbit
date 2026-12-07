@@ -1,17 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { CollaborationEvent, CollaborationSnapshot, CollaborationSupervision, CollaborationTask, ConversationSessionStatus, SessionProjection } from '@achbit/protocol';
+import type { CollaborationAttempt, CollaborationEvent, CollaborationSnapshot, CollaborationSupervision, CollaborationTask, ConversationSessionStatus, SessionProjection } from '@achbit/protocol';
 import { watchProject } from '../../services/collaboration';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { t, type UiLanguage } from '../../i18n';
+
+export function effectiveAttemptModel(attempt: CollaborationAttempt) {
+  const source = attempt.historySource;
+  return (source?.kind === 'official' && source.model) || attempt.registration.model;
+}
 
 export function projectText(language: UiLanguage) {
   return (key: string, values?: Record<string, string | number>) => t(language, 'collaboration.' + key, values);
 }
 
+/** A loaded catalog row is authoritative even when the user selected Independent chats. */
+export function collaborationRoute(sessionId:string, session:{projectId?:string}|undefined, pendingProjectId?:string|null,
+  visibleProjects?: ReadonlyArray<{id:string}>) {
+  if (session) return session.projectId ?? sessionId;
+  return pendingProjectId && (!visibleProjects || visibleProjects.some(row=>row.id===pendingProjectId)) ? pendingProjectId : sessionId;
+}
+
 export function useProjectId() {
   return useLocalAgentStore(state => state.sessionId
-    ? state.catalog.sessions.find(session => session.id === state.sessionId)?.projectId ?? state.preparedFromProjectId
-    : state.draftProjectId);
+    ? collaborationRoute(state.sessionId,state.catalog.sessions.find(session => session.id === state.sessionId),state.preparedFromProjectId,
+      state.catalogStatus==='ready' ? state.catalog.projects : undefined)
+    : state.draftProjectId ?? (state.draftCollaborationRole==='planner' ? state.independentDraftSessionId : null));
 }
 
 export function roleView(projection: SessionProjection | null, draftRole: 'planner' | 'standard') {
@@ -20,6 +33,10 @@ export function roleView(projection: SessionProjection | null, draftRole: 'plann
   const current = active && projection?.run
     ? (projection.run.mode === 'minimal' ? 'standard' : projection.run.collaborationRole ?? 'standard') : selected;
   return { selected, current, pending: active && selected !== current };
+}
+
+export function usesProjectQuestionCards(projection: SessionProjection | null) {
+  return Boolean(projection && !projection.agentContext && roleView(projection,'standard').current==='planner');
 }
 
 export function useCollaborationMode() {

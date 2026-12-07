@@ -1,3 +1,4 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import React, { useState } from 'react';
 import type { CollaborationEvidenceRequest, CollaborationReviewRoute, CollaborationSnapshot } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
@@ -31,7 +32,7 @@ function ReviewRouteEditor({ initial, onClose, snapshot, language, refresh }: Pr
       {reviewers.map(m => <option value={m.id} key={m.id}>{m.name}</option>)}
     </NativeSelect></label>
     {registry.loaded && !reviewers.length && <small>{tr('noReviewer')}</small>}
-    {registry.error && <p role="alert">{registry.error} <Button onClick={registry.refresh}>{tr('retry')}</Button></p>}
+    {registry.error && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
     <label>{tr('reviewTimeout')}<input type="number" min={1} max={86400} required value={draft.timeoutSeconds ?? ''}
       onChange={e => setDraft({ ...draft, timeoutSeconds: e.target.value ? e.target.valueAsNumber : undefined })}/></label>
     <label className="project-check"><ToggleSwitch checked={draft.enabled}
@@ -66,7 +67,7 @@ export function MessageReviewRules(props: ProjectProps & { openAttempt(taskId: s
   </details>{edit && <ReviewRouteEditor {...props} initial={edit} onClose={() => setEdit(null)}/>}</>;
 }
 
-function EvidenceRead({ request, language, member, refresh, open }: { request: CollaborationEvidenceRequest; language: UiLanguage;
+function EvidenceRead({ request, projectId, scopeSessionId, language, member, refresh, open }: { projectId:string; scopeSessionId?:string; request: CollaborationEvidenceRequest; language: UiLanguage;
   member: string; refresh(): void; open():void }) {
   const tr = projectText(language);
   const [busy, setBusy] = useState(false);
@@ -74,7 +75,7 @@ function EvidenceRead({ request, language, member, refresh, open }: { request: C
   const decide = async (decision: 'allow' | 'deny') => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await collaboration.decideEvidence(request.projectId, request.id, decision); refresh(); }
+    try { await collaboration.decideEvidence(projectId, request.id, decision, scopeSessionId); refresh(); }
     catch (cause) { setError(String(cause)); } finally { setBusy(false); }
   };
   return <details className="project-governance-item" open={request.status === 'human' ? true : undefined}>
@@ -85,7 +86,7 @@ function EvidenceRead({ request, language, member, refresh, open }: { request: C
       <Button size="compact" variant="secondary" disabled={busy} onClick={() => void decide('allow')}>{tr('allowOnce')}</Button>
       <Button size="compact" disabled={busy} onClick={() => void decide('deny')}>{tr('denyRead')}</Button></div>}
     <Button size="compact" data-evidence-attempt onClick={open}>{tr('attempt')}<UiIcon name="chevronRight" size={12}/></Button>
-    {error && <small role="alert">{error}</small>}
+    {error && <CollaborationErrorNotice language={language} error={error}/>}
   </details>;
 }
 
@@ -94,7 +95,7 @@ export function EvidenceRequests({ snapshot, language, refresh, openAttempt }: P
   if (!requests.length) return null;
   return <section className="project-panel project-network-reads">
     <h3><UiIcon name="shield" size={15}/>{projectText(language)('networkReads')} <small className="project-count">{requests.length}</small></h3>
-    {requests.map(r => <EvidenceRead key={r.id} request={r} language={language} refresh={refresh} open={()=>openAttempt({taskId:r.taskId,attemptId:r.attemptId})}
+    {requests.map(r => <EvidenceRead key={r.id} projectId={snapshot.projectId} scopeSessionId={snapshot.scopeSessionId} request={r} language={language} refresh={refresh} open={()=>openAttempt({taskId:r.taskId,attemptId:r.attemptId})}
       member={snapshot.members.find(m => m.id === r.memberId)?.name ?? r.memberId}/>)}
   </section>;
 }

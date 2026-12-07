@@ -366,3 +366,39 @@ test('historical non-blocking answers still submit the original option and quest
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(answers, [['local', interaction.interactionId]]);
 });
+
+test('a coordinator waiting for human answers retains the ordinary message editor and its draft',async t=>{
+  const previous=globalThis.sessionStorage;
+  globalThis.sessionStorage={getItem:key=>key==='achbit:composer:S' ? JSON.stringify({draft:'Main draft',filesystemPaths:[],pastedTexts:[],pastedImages:[],pluginSelections:[]}) : null,setItem(){},removeItem(){}};
+  t.after(()=>{if(previous===undefined)delete globalThis.sessionStorage;else globalThis.sessionStorage=previous;});
+  const [{useAgentComposer},{useLocalAgentStore:store}]=await loadGuiModules(t,['/src/components/local-agent/useAgentComposer.ts','/src/state/localAgentStore.ts']);
+  const q={interactionId:'Q',runId:'R',status:'pending',kind:'question',prompt:'Approval scope',allowFreeform:true};
+  const projection={sessionId:'S',run:{runId:'R',status:'waiting',waitingReason:'userInput',collaborationRole:'planner'},pendingInteraction:q,
+    collaborationRole:'planner',interactions:[q],plans:[],contextCompositions:[],queuedInputs:[]};
+  store.setState({sessionId:'S',projection,loading:false,submitting:false});Object.assign(store.getInitialState(),store.getState());
+  let composer;function Probe(){composer=useAgentComposer('en-US',()=>{});return null;}
+  renderToStaticMarkup(createElement(Probe));
+  assert.equal(composer.pendingInteraction,null);assert.equal(composer.textDecision,false);assert.equal(composer.foregroundInteractionId,null);
+  assert.equal(composer.draft,'Main draft');assert.equal(projection.pendingInteraction.interactionId,'Q');
+});
+
+test('only a rendered matching answered question is replaced by its reply; member history preserves the question and human label',async t=>{
+  const [{projectionItems},{MemberConversationRow}]=await loadGuiModules(t,[
+    '/src/components/local-agent/conversationItems.ts','/src/components/collaboration/MemberReadingRows.tsx']);
+  const q={interactionId:'same',callId:'ask-1',sequence:1,status:'answered',kind:'question',prompt:'看简报还是全文？',
+    options:[{id:'short',label:'简报'}],response:'short'};
+  const other={...q,interactionId:'other',callId:'ask-2',sequence:2};
+  const human={role:'user',messageId:'reply',commandId:'answer',sequence:3,content:'short',replyToInteraction:{interactionId:q.interactionId,prompt:q.prompt}};
+  const projection={sessionId:'S',activities:[{activityId:'event-1',kind:'interaction',callId:'ask-1'},{activityId:'event-2',kind:'interaction',callId:'ask-2'}],
+    narratives:[],plans:[],interactions:[q,other],messages:[human],timeline:[
+      {kind:'toolGroup',sequence:1,timelineId:'questions',activityIds:['event-1','event-2']},
+      {kind:'message',sequence:3,messageId:'reply'}]};
+  const rows=projectionItems(projection);
+  assert.deepEqual(rows.map(item=>item.type==='interaction'?item.value.interactionId:item.type),['other','message']);
+  assert.deepEqual(projectionItems({...projection,timeline:projection.timeline.slice(0,1)}).map(item=>item.value.interactionId),['same','other']);
+  const html=renderToStaticMarkup(createElement(MemberConversationRow,{row:{kind:'session',item:rows[1]},projection,member:'统筹',language:'zh-CN'}));
+  assert.equal(html.match(/看简报还是全文/g)?.length,1);
+  assert.match(html,/data-member-message="human"/);
+  assert.match(html,/>简报</);
+  assert.doesNotMatch(html,/>short</);
+});

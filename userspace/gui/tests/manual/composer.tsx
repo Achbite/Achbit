@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { COMMAND_REPLY_VERSION, type CommandReply, type InteractionProjection, type ModelInteractionRequest, type PluginSelectionInput } from '@achbit/protocol';
 import { ConversationComposer } from '../../src/components/local-agent/ConversationComposer';
+import { ProjectQuestionCards } from '../../src/components/collaboration/ProjectQuestions';
 import { InteractionCard } from '../../src/components/local-agent/InteractionCard';
 import { ChildDecisions } from '../../src/components/local-agent/AgentTasksPanel';
 import { useAgentComposer } from '../../src/components/local-agent/useAgentComposer';
@@ -82,15 +83,17 @@ function Preview() {
   const initialized = useRef(false);
   const setDecision = (next: string) => {
     setMode(next); setResult('');
-    const interactions = next === 'questions' || next === 'questions-three'
-      ? Array.from({ length: next === 'questions-three' ? 3 : 5 }, (_, index) => numberedQuestion(index))
+    const interactions = next === 'project-questions' || next === 'questions' || next === 'questions-three'
+      ? Array.from({ length: next === 'project-questions' ? 2 : next === 'questions-three' ? 3 : 5 }, (_, index) => numberedQuestion(index))
       : next === 'interaction' ? [questionFact(question, 0)]
       : next === 'concurrent' || next === 'blocking' ? [questionFact({ ...scopeQuestion, mode: 'wait' }, 0)] : [];
     const pendingPlan = next === 'plan' ? plan : next === 'plan-reviewed' ? reviewedPlan
       : next === 'plan-workspace' ? workspacePlan
       : next === 'plan-review' ? { ...plan, review: { status: 'reviewing' } } : null;
     useLocalAgentStore.setState({ projection: { ...useLocalAgentStore.getState().projection,
-      run: ['running', 'waiting', 'releasing', 'cancelled'].includes(next) ? { runId: 'run:preview', status: next }
+      collaborationRole: next==='project-questions' ? 'planner':'standard',
+      run: next==='project-questions' ? {runId:'run:preview',status:'waiting',waitingReason:'userInput',collaborationRole:'planner'}
+        : ['running', 'waiting', 'releasing', 'cancelled'].includes(next) ? { runId: 'run:preview', status: next }
         : next === 'review' || next === 'questions' || next === 'plan-review' ? { runId: 'run:preview', status: 'running' }
         : pendingPlan ? { runId: 'run:preview', status: 'waiting', waitingReason: 'plan' }
         : ['interaction', 'blocking', 'questions-three'].includes(next) ? { runId: 'run:preview', status: 'waiting', waitingReason: 'userInput' }
@@ -164,7 +167,12 @@ function Preview() {
     });
   }
   const composer = useAgentComposer('zh-CN', () => {});
-  const input = <ConversationComposer onOpenAttachment={async source => setResult(JSON.stringify(source))} language="zh-CN" composer={composer} uiActionError={null}
+  const caseQuestions = mode==='project-questions';
+  const projectItems=composer.projection?.interactions.filter(q=>q.status==='pending') ?? [];
+  const input = <ConversationComposer projectQuestions={caseQuestions && <div className="project-questions"><ProjectQuestionCards
+    sessionId={composer.conversationKey} questions={projectItems} names={['执行成员','专职排查','中心']} subject="核对报告" language="zh-CN"
+    drafts={{read:composer.readInteractionDraft,write:composer.updateInteractionDraft}} busy={false} respond={composer.respondInteraction}/></div>}
+    onOpenAttachment={async source => setResult(JSON.stringify(source))} language="zh-CN" composer={composer} uiActionError={null}
     onDismissUiActionError={() => {}} onEditBrowserReview={review => setResult(`浏览器批注：${JSON.stringify(review)}`)} />;
   if (firstMessage) return <main className="local-agent local-agent--workbench local-agent--empty" style={{ height: '100dvh' }}>
     {input}<output id="mention-sends">{JSON.stringify(sends)}</output>
@@ -176,7 +184,7 @@ function Preview() {
   return <>
     <style>{`*{box-sizing:border-box}html,body,#root{margin:0;min-height:100%;font-family:var(--ac-font-ui);color:var(--ac-foreground);background:var(--ac-surface)}.fixture-toolbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:16px 24px;max-width:920px;margin:auto;font-size:14px}.fixture-toolbar select,.fixture-toolbar button{font:inherit}.fixture-main{height:calc(100dvh - 190px);min-height:380px;width:100%;max-width:960px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden}.fixture-context{flex:1;min-height:0;overflow:auto;padding:24px 44px;color:var(--ac-muted);font-size:14px}.fixture-context strong{display:block;color:var(--ac-foreground);font-size:18px;margin-bottom:18px}.fixture-result{max-width:800px;margin:16px auto;font-size:14px}.local-agent__composer-shell{width:100%;flex-shrink:0}.fixture-context article{margin:20px 0}`}</style>
     <nav className="fixture-toolbar"><span>输入区检查</span><select aria-label="检查模式" value={mode} onChange={(e) => setDecision(e.target.value)}>
-      <option value="message">普通输入</option>
+      <option value="message">普通输入</option><option value="project-questions">协作用户问题</option>
       {new URLSearchParams(location.search).has('pet') && ['running', 'waiting', 'releasing', 'cancelled'].map(status =>
         <option key={status} value={status}>{status}</option>)}<option value="approval">权限确认</option><option value="review">工具自动审核</option><option value="plan">Plan 确认</option>
       <option value="plan-reviewed">审核后人工确认</option><option value="plan-workspace">工作区授权确认</option><option value="plan-review">计划自动审核</option>
@@ -193,7 +201,7 @@ function Preview() {
       <span>{projection.run?.status === 'running' ? '运行中' : projection.run?.waitingReason === 'approval' ? '等待授权' : '等待用户回答'}</span>
     </nav>}
     <main className="local-agent fixture-main" style={{ maxWidth: compact ? 420 : 960 }}><div className="fixture-context" role="region" aria-label="对话历史"><strong>内置浏览器交互渲染测试</strong>创建页面并核对按钮、开关和文本输入。
-      {projection.interactions.map(item => <InteractionCard key={item.interactionId} interaction={item} language="zh-CN"
+      {!caseQuestions && projection.interactions.map(item => <InteractionCard key={item.interactionId} interaction={item} language="zh-CN"
         answerInComposer={item.interactionId === composer.foregroundInteractionId} onFocusComposer={composer.focusInteraction} />)}
       {projection.interactions.length > 0 && <p>已继续完成与这些答案无关的检查。</p>}
     </div>

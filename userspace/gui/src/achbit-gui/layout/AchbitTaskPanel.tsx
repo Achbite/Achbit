@@ -13,6 +13,7 @@ import { DraftProjectWorkspace, ProjectWorkspace, type ProjectSetupAction } from
 import type { ProjectWorkTarget } from '../../components/local-agent/readerState';
 import { ProjectWorkSummary } from '../../components/collaboration/CollaborationControl';
 import { TaskProgressCard, OutputListCard } from './WorkbenchContextCards';
+import { ProjectRail } from './ProjectRail';
 
 export function ConversationTasks({ language, items, ended }: {
   language: UiLanguage; items: NonNullable<SessionProjection['todoList']>['items']; ended: boolean;
@@ -47,11 +48,11 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
     setSetupAction(undefined);
     requestAnimationFrame(() => document.getElementById('project-work-open')?.focus());
   }
-  if (expanded) return <aside className="achbit-gui-context-panel project-rail-expanded">
+  if (expanded) return <ProjectRail language={language}>
     {sessionId ? <ProjectWorkspace project={expanded} parentSessionId={sessionId} language={language} active={active}
       initialSetup={setupAction} focusOnOpen={!!setupAction || focusOnOpen} onClose={closeProject} onNavigate={setExpanded} />
       : <DraftProjectWorkspace projectId={expanded.projectId} language={language} onSetup={setSetupAction} onClose={closeProject} />}
-  </aside>;
+  </ProjectRail>;
   return <aside className="achbit-gui-context-panel">
     {showContextRail && <UiRegion slot="task.panel" data={{ kind: 'tasks', todoList: todoList ?? null, run: todoRun ?? null }}>
       <ConversationTasks language={language} items={todoList?.items ?? []} ended={Boolean(todoRun?.outcome)} />

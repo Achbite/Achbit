@@ -147,6 +147,11 @@ if (surfaceReview) {
   useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings,
     loadUserSettings: async () => { useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings }); } });
 }
+const fixtureLanguage = new URLSearchParams(location.search).get('language');
+if (fixtureLanguage === 'en-US' || fixtureLanguage === 'zh-CN') {
+  const settings = { ...useSettingsStore.getState().effectiveSettings, 'workbench.language': fixtureLanguage };
+  useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings });
+}
 const InputPolicy = overlayCase || cards || artifactCase ? InteractionPreview : React.Fragment;
 if (overlayCase === 'split') saveViewState('panel-width', 62);
 // Delivery scenarios start with an unopened Reader; document/layout fixtures start with Agent.md.

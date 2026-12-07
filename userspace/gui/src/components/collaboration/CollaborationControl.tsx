@@ -1,9 +1,13 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
+import { HumanBlockers } from './HumanBlockers';
+import { NativeDecisionNotices } from './NativeMemberDecision';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useId, useState } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { Button, RadioSegment, SegmentedControl, UiIcon } from '../../ui-components';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { requestReader } from '../local-agent/readerState';
+import { EvidenceRequests } from './ProjectGovernance';
 import { projectAttention, projectText, useCollaborationMode, useProject } from './projectView';
 import './collaboration.css';
 
@@ -15,7 +19,7 @@ export function CollaborationControl({ language, disabled }: { language: UiLangu
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const group = useId();
-  if (!projectId || child) return null;
+  if (child) return null;
   async function switchMode(role: 'standard' | 'planner') {
     if (role === selected || saving) return;
     setSaving(true); setError('');
@@ -29,7 +33,7 @@ export function CollaborationControl({ language, disabled }: { language: UiLangu
           onChange={() => void switchMode(role)}>{tr(role)}</RadioSegment>)}
     </SegmentedControl>
     {pending && <small role="status" title={tr('pending', { current: tr(current) })} aria-label={tr('pending', { current: tr(current) })}>{tr('nextRun')}</small>}
-    {error && <small role="alert">{error}</small>}
+    {error && <CollaborationErrorNotice language={language} error={error}/>}
   </div>;
 }
 
@@ -55,15 +59,27 @@ export function ProjectWorkSummary({ active, language, onOpen }: { active: boole
       <h2>{tr('project')}</h2>
       <Button {...identity.action('open', 'click')} id="project-work-open" size="compact" variant="secondary" onClick={() => onOpen(projectId)}>{tr('openProject')}<UiIcon name="chevronRight" size={12}/></Button>
     </header>
+    {snapshot && sessionId && <>
+      <NativeDecisionNotices snapshot={snapshot} scopeSessionId={sessionId} active={active} language={language} open={attempt=>{
+        const task=snapshot.tasks.find(t=>t.id===attempt.taskId);
+        if (task) requestReader(sessionId,{kind:'agent',parentSessionId:sessionId,project:{projectId,memberId:task.memberId,attempt}});
+      }}/>
+      <EvidenceRequests language={language} snapshot={{...snapshot,evidenceRequests:snapshot.evidenceRequests?.filter(r=>r.status==='human')}} refresh={refresh}
+        openAttempt={attempt=>{const memberId=snapshot.tasks.find(t=>t.id===attempt.taskId)?.memberId;
+          if(memberId) requestReader(sessionId,{kind:'agent',parentSessionId:sessionId,project:{projectId,memberId,attempt}});}}/>
+      <HumanBlockers snapshot={snapshot} language={language} open={attempt=>{
+        const task=snapshot.tasks.find(t=>t.id===attempt.taskId);
+        if (task) requestReader(sessionId,{kind:'agent',parentSessionId:sessionId,project:{projectId,memberId:task.memberId,attempt}});
+      }}/>
+    </>}
     {snapshot ? <>
       <p>{tr('summary', { members: snapshot.members.filter(member => member.enabled).length,
         running: snapshot.tasks.filter(task => task.status === 'running').length, queued: snapshot.tasks.filter(task => task.status === 'queued').length })}</p>
-      {attention && (attention.incidents.length > 0 || attention.reviews.length > 0 || attention.waiting.length + attention.memberWaits.length > 0) && <p className="project-summary-status">
-        {attention.incidents.length > 0 && <span>{tr('supervision')} {attention.incidents.length}</span>}
+      {attention && (attention.reviews.length > 0 || attention.waiting.length + attention.memberWaits.length > 0) && <p className="project-summary-status">
         {attention.reviews.length > 0 && <span>{tr('review.pending')} {attention.reviews.length}</span>}
         {attention.waiting.length + attention.memberWaits.length > 0 && <span>{tr('waiting')} {attention.waiting.length + attention.memberWaits.length}</span>}</p>}
       {!snapshot.members.some(member => member.enabled) && <p>{tr('noEligibleMember')}</p>}
     </> : sessionId && !error && <p role="status">{tr('loading')}</p>}
-    {error && <div role="alert">{error} <Button size="compact" onClick={refresh}>{tr('retry')}</Button></div>}
+    {error && <CollaborationErrorNotice language={language} error={error} onRetry={refresh}/>}
   </section>;
 }

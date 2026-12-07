@@ -1,3 +1,4 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import React, { useEffect, useState } from 'react';
 import type { CollaborationSnapshot, CollaborationTemplate } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
@@ -33,6 +34,9 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
   const tr = projectText(language);
   const { templates, error, loading, refresh } = useTemplates(active);
   const [selected, setSelected] = useState(initialSelection);
+  const [removing,setRemoving] = useState('');
+  const [removalError,setRemovalError] = useState('');
+  const [removalBusy,setRemovalBusy] = useState(false);
   const [editing, setEditing] = useState<CollaborationTemplate | null>(null);
   const current = selected ? templates.find(t => t.id === selected) : templates[0];
   useEffect(() => {
@@ -40,7 +44,7 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
   }, [adding]);
   const close = () => { endAdding(); setEditing(null); };
   return <>
-    {error && <p role="alert">{error}<Button onClick={refresh}>{tr('retry')}</Button></p>}
+    {error && <CollaborationErrorNotice language={language} error={error} onRetry={refresh}/>}
     <div className="project-registry-layout">
       <div className="project-list">{templates.map(t => <Button key={t.id} className="project-member-choice" aria-pressed={t.id === current?.id} onClick={() => setSelected(t.id)}>
         <strong>{t.name}</strong><small>{tr('memberCount', { n: t.members.length })}</small>
@@ -50,7 +54,12 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
         {current.members.map(m => <div key={m.id} className="project-item"><strong>{m.name}</strong>
           {m.roleDescription && <small>{m.roleDescription}</small>}<small>{m.registrationId} · {m.model || tr('runtimeDefault')} · {m.effort || tr('runtimeDefault')}</small></div>)}
         <div className="project-actions"><Button size="compact" onClick={() => setEditing(current)}>{tr('edit')}</Button>
-          <Button size="compact" onClick={() => setEditing({ ...current, id: crypto.randomUUID(), name: tr('copyName',{ name: current.name }), revision: 0 })}>{tr('duplicate')}</Button></div>
+          <Button size="compact" onClick={() => setEditing({ ...current, id: crypto.randomUUID(), name: tr('copyName',{ name: current.name }), revision: 0 })}>{tr('duplicate')}</Button>
+          <Button size="compact" disabled={removalBusy} onClick={()=>{setRemovalError('');setRemoving(current.id);}}>{tr('removeTemplate')}</Button></div>
+        {removing===current.id && <div className="project-panel"><p>{tr('removeTemplateHint')}</p>
+          <Button size="compact" disabled={removalBusy} onClick={()=>{setRemovalBusy(true);void collaboration.deleteTemplate(current, 'remove-'+current.id+'-'+current.revision).then(()=>{setSelected('');setRemoving('');refresh();}).catch(e=>setRemovalError(String(e))).finally(()=>setRemovalBusy(false));}}>{tr('removeTemplate')}</Button>
+          <Button size="compact" disabled={removalBusy} onClick={()=>setRemoving('')}>{tr('cancel')}</Button>
+          {removalError && <CollaborationErrorNotice language={language} error={removalError}/>}</div>}
       </section> : !error && <p role="status">{tr(loading ? 'loading' : selected ? 'removal.templateMissing' : 'empty')}</p>}
     </div>
     {editing && <TemplateEditor language={language} initial={editing} onClose={close} onSave={() => { close(); setSelected(editing.id); refresh(); }} />}
@@ -78,19 +87,23 @@ function TemplateEditor({ initial, language, onClose, onSave }: {
   function remove() {
     const members = others.map(m => ({ ...m, managerId: m.managerId === roleId ? undefined : m.managerId,
       contacts: m.contacts?.filter(id => id !== roleId) }));
-    setDraft({ ...draft, members }); setRoleId(members[0]?.id ?? '');
+    setDraft({ ...draft, members, failureReviewerRoleId:draft.failureReviewerRoleId===roleId ? undefined : draft.failureReviewerRoleId }); setRoleId(members[0]?.id ?? '');
   }
   return <Editor title={tr('template')} language={language} onClose={onClose} onSave={onSave} submit={() => collaboration.saveTemplate(draft)}>
     <label>{tr('templateName')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <PanelHeader><h3>{tr('roles')}</h3><Button size="compact" onClick={add}>{tr('addMember')}</Button></PanelHeader>
     <NativeSelect aria-label={tr('roles')} value={roleId} onChange={e => setRoleId(e.target.value)}>
       {draft.members.map((m, i) => <option key={m.id} value={m.id}>{m.name || tr('newRole',{ n: i + 1 })}</option>)}</NativeSelect>
+    <label>{tr('problem.reviewer')}<NativeSelect value={draft.failureReviewerRoleId ?? ''} onChange={e=>setDraft({...draft,failureReviewerRoleId:e.target.value||undefined})}>
+      <option value="">{tr('problem.automaticReviewer')}</option>
+      {draft.members.filter(role=>registry.entries.some(r=>r.id===role.registrationId && r.enabled && !r.pendingRemoval && r.launchMode!=='manual' && ['native','pi','dsh','codex'].includes(r.kind))).map(role=><option key={role.id} value={role.id}>{role.name}</option>)}
+    </NativeSelect></label>
     {member && <>
       <label>{tr('name')}<input value={member.name} required onChange={e => edit({ name: e.target.value })} /></label>
       <label>{tr('roleDescription')}<textarea value={member.roleDescription ?? ''} onChange={e => edit({ roleDescription: e.target.value })} /></label>
       <label>{tr('binding')}<NativeSelect required value={member.registrationId} onChange={e => edit({ registrationId: e.target.value })}>
         {registry.entries.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</NativeSelect></label>
-      {registry.error && <p role="alert">{registry.error} <Button onClick={registry.refresh}>{tr('retry')}</Button></p>}
+      {registry.error && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
       <div className="project-pair">{(['model','effort'] as const).map(key => <label key={key}>{tr(key)}<input value={member[key] ?? ''}
         placeholder={registry.entries.find(r => r.id === member.registrationId)?.[key] || tr('runtimeDefault')} onChange={e => edit({ [key]: e.target.value })}/></label>)}</div>
       <label>{tr('manager')}<NativeSelect value={member.managerId ?? ''} onChange={e => edit({ managerId: e.target.value || undefined })}>
@@ -128,7 +141,7 @@ export function ApplyTemplate({ language, snapshot, onClose, onSave }: { languag
   }}>
     <label>{tr('template')}<NativeSelect data-editor-focus value={templateId} required onChange={e => setTemplateId(e.target.value)}>
       <option value="">{tr('choose')}</option>{library.templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</NativeSelect></label>
-    {library.error && <p role="alert">{library.error} <Button onClick={library.refresh}>{tr('retry')}</Button></p>}
+    {library.error && <CollaborationErrorNotice language={language} error={library.error} onRetry={library.refresh}/>}
     {template && <p>{template.members.map(m => m.name).join(', ')}</p>}
     <label>{tr('manager')}<NativeSelect value={managerId} onChange={e => setManagerId(e.target.value)}><option value="">{tr('lead')}</option>
       {snapshot.members.filter(m => m.enabled && m.canDelegate).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</NativeSelect></label>

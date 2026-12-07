@@ -1,3 +1,8 @@
+import { ReaderMessage } from './ReaderMessage';
+import { AgentReaderBody } from './AgentReaderBody';
+import { ReaderProcessRows } from './ConversationProcess';
+import { conversationDisplay } from './conversationDisplay';
+import { ReaderInteractionAnswer } from './InteractionReplyQuote';
 import { ConversationBodyLinkScope, useConversationBodyLinks } from './useConversationBodyLinks';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CONVERSATION_COMMAND_VERSION, type AgentChildProjection, type AgentTaskProjection,
@@ -21,13 +26,14 @@ import { requestWorkspacePreview, type AgentReaderTarget } from './readerState';
 import { AgentNavigationScope, requestAgentOverview } from './agentNavigation';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { useAutoDismiss } from '../shared/useAutoDismiss';
-import { projectionItems, assistantDraftItems, conversationRounds } from './conversationItems';
+import { projectionItems, assistantDraftItems, conversationRounds, isConversationProcessRow, type ConversationRow } from './conversationItems';
 import { ToolActivityGroup } from './ToolActivityDetails';
 import PlanCard from './PlanCard';
 import { PlanPreviewCard } from './PlanPreviewCard';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useConversationHost } from './ConversationHost';
 import { AgentOverviewList, agentMemberStatus, agentMemberStatusKey } from './AgentOverview';
+import { memberReadingPreview } from '../collaboration/MemberReadingSection';
 import './agentTasksPanel.css';
 
 /** Read the selected child's actual parent projection, including for nested navigation. */
@@ -69,33 +75,32 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
   sessionId: string; tasks: AgentTaskProjection[]; instance?: AgentChildProjection; language: UiLanguage;
   displayName?: string; parentNeedsInput: boolean; expanded: boolean; entryId: string; onBack(): void;
 }) {
-  const page = useRef<HTMLElement>(null);
-  const body = useRef<HTMLDivElement>(null);
   const decision = useRef<HTMLDivElement>(null);
   const child = useAgentChildConversation(sessionId, expanded);
   const projection = child.projection;
   const [linkError, setLinkError] = useState<string | null>(null);
-  const bodyLinks = useConversationBodyLinks(projection, language, setLinkError);
+  const bodyLinks = useConversationBodyLinks(projection, language, setLinkError, true);
   const name = instance?.displayName ?? tasks[0]?.displayName ?? displayName!;
   const pendingKey = agentDecisionKey(projection);
   const status = projection?.run?.status === 'releaseFailed' ? 'indeterminate'
     : agentMemberStatus(tasks.at(-1), instance, Boolean(pendingKey) || parentNeedsInput);
-  useLayoutEffect(() => { if (expanded) page.current?.focus({preventScroll:true}); }, [expanded, entryId]);
   useLayoutEffect(() => {
-    const container = body.current;
     const target = decision.current;
+    const container = target?.closest<HTMLElement>('.agent-tasks__child-body');
     if (!expanded || !pendingKey || !container || !target) return;
     container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
+    if (!container.contains(document.activeElement)) container.focus({preventScroll:true});
   }, [expanded, pendingKey, entryId]);
   return <ConversationBodyLinkScope.Provider value={bodyLinks.open}><ConversationSessionScope.Provider value={sessionId}><AgentNavigationScope sessionId={sessionId} tasks={projection?.agentTasks} activities={projection?.activities} pendingDecisions={projection?.pendingAgentDecisions}>
-    <section ref={page} tabIndex={-1} hidden={!expanded} className="agent-tasks__page" aria-label={t(language, 'agent.page.title')} onKeyDown={event => {
+    <section hidden={!expanded} className="agent-tasks__page" aria-label={t(language, 'agent.page.title')} onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !event.repeat) {
         event.preventDefault(); event.stopPropagation(); onBack();
       }
     }}>
       <AgentPageInformation name={name} sessionId={sessionId} projection={projection} language={language} onBack={onBack}
         status={t(language, agentMemberStatusKey(status))} />
-      <div ref={body} className="agent-tasks__child-body">
+      <AgentReaderBody viewKey={JSON.stringify([sessionId,entryId])} active={expanded} ready={!!projection || !!child.readError}
+        addressed={!!pendingKey} language={language}>
           {bodyLinks.selection}
           {linkError && <p role="alert" className="agent-tasks__error">{linkError}</p>}
         {child.readError && <div role="alert" className="agent-tasks__error"><p>{child.readError}</p>
@@ -103,13 +108,13 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
         {child.commandError && <p role="alert" className="agent-tasks__error">{child.commandError}</p>}
         {!projection && !child.readError && <p role="status">{t(language, 'agent.team.loading')}</p>}
         {projection && expanded && <>
-          <AgentConversationHistory projection={projection} name={name} language={language} tasks={tasks} expanded />
+          <AgentConversationHistory projection={projection} language={language} tasks={tasks} expanded />
           <ArtifactLinks location="agent" artifacts={projection.artifacts} onOpen={(workspaceId, path) => requestWorkspacePreview(sessionId, workspaceId, path)} />
           <div ref={decision}><ChildDecisions key={`${projection.pendingPlan?.planId ?? ''}:${projection.pendingPlan?.revision ?? ''}`}
             child={child} projection={projection} language={language} /></div>
           {projection.terminalError && <p role="alert" className="agent-tasks__error" title={projection.terminalError.message}>{localizedError(language, projection.terminalError.message, projection.terminalError.code)}</p>}
         </>}
-      </div>
+      </AgentReaderBody>
     </section>
   </AgentNavigationScope></ConversationSessionScope.Provider></ConversationBodyLinkScope.Provider>;
 }
@@ -164,17 +169,20 @@ export function agentDecisionKey(projection: SessionProjection | null): string |
 }
 
 /** Child history consumes the same canonical rows and activity/Plan components as the main view. */
-export function AgentConversationHistory({ projection, name, language, expanded, tasks }: {
-  projection: SessionProjection; name: string; language: UiLanguage; expanded: boolean; tasks?: AgentTaskProjection[];
+export function AgentConversationHistory({ projection, language, expanded, tasks, recentRoundLimit }: {
+  projection: SessionProjection; language: UiLanguage; expanded: boolean; tasks?: AgentTaskProjection[]; recentRoundLimit?: number;
 }) {
+  const [earlierShown,setEarlierShown] = useState(0);
   if (!expanded) return null;
   const openResource = (workspaceId: string, path: string) => requestWorkspacePreview(projection.sessionId, workspaceId, path);
   const rounds = conversationRounds(projectionItems(projection), assistantDraftItems(projection.assistantDraft), projection.run?.runId);
+  const settled = conversationDisplay(projection).displaySettledRunIds;
+  const timings = new Map(projection.runTimings?.map(timing => [timing.runId, timing.responseElapsedMs]));
   const assigned = new Map(tasks?.filter(task => task.childRunId).map(task => [task.childRunId, task]));
   const assignmentInputIds = new Set((projection.tokenUsageHistory ?? []).filter(run => assigned.has(run.runId)).map(run => run.inputMessageId));
   const taskIds = new Set(tasks?.map(task => task.taskId));
   const assignmentCommands = new Set(tasks?.map(task => 'agent-input:' + task.taskId));
-  const rows = (round: typeof rounds[number]) => round.rows.map(({ key, item, draft }) => {
+  const renderRow = ({ key, item, draft }: ConversationRow) => {
       if (item?.type === 'toolGroup' || draft?.type === 'providerHostedGroup') {
         const group = item?.type === 'toolGroup' ? item : undefined;
         return <ToolActivityGroup key={key} activities={group?.values ?? []} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
@@ -182,7 +190,7 @@ export function AgentConversationHistory({ projection, name, language, expanded,
           pendingApproval={projection.pendingApproval} reviewingApproval={isAutomaticApproval(projection.pendingApproval, projection.run)} onOpenWorkspaceResource={openResource} />;
       }
       if (!item) return draft?.type === 'text'
-        ? <article key={key}><MarkdownContent streaming>{draft.block.displayContent ?? draft.block.content}</MarkdownContent></article>
+        ? <ReaderMessage key={key} author="assistant"><MarkdownContent streaming>{draft.block.displayContent ?? draft.block.content}</MarkdownContent></ReaderMessage>
         : draft?.type === 'planPreview' ? <PlanPreviewCard key={key} preview={draft.value} language={language} /> : null;
       if (item.type === 'reasoning') return null; // This compact view does not request reasoning history.
       if (item.type === 'plan') return <PlanCard key={key} plan={item.value} active={false} language={language} workspaceBindings={projection.workspaceBindings} />;
@@ -190,36 +198,75 @@ export function AgentConversationHistory({ projection, name, language, expanded,
       if (item.type === 'message' && (item.value.assignmentTaskId && taskIds.has(item.value.assignmentTaskId)
         || assignmentInputIds.has(item.value.messageId)
         || !!item.value.commandId && assignmentCommands.has(item.value.commandId))) return null;
-      const role = item.type === 'message' ? item.value.role : 'assistant';
-      const assignment = item.type === 'message' && item.value.assignmentTaskId;
-      const speaker = assignment ? t(language, 'agent.team.input') :
-        role === 'assistant' ? name : t(language, 'agent.history.' + role);
-      return <article key={key}>
-        <header>{speaker}</header>
-        <MarkdownContent>{item.value.displayContent ?? item.value.content}</MarkdownContent>
-      </article>;
-    });
+      const message = item.type==='message' ? item.value : undefined;
+      const role = message?.role ?? 'assistant';
+      const human = role==='user' && !!message?.commandId && !message.assignmentTaskId && !message.commandId.startsWith('agent-input:');
+      const author = human ? 'human' : role==='assistant' ? 'assistant' : 'input';
+      const speaker = human ? t(language,'agent.history.user') : role==='assistant' ? undefined :
+        message?.assignmentTaskId ? t(language,'agent.team.input') : role==='user'
+          ? t(language,'collaboration.activity.role.user') : t(language,'agent.history.'+role);
+      return <ReaderMessage key={key} author={author} name={speaker} itemId={message?.messageId ?? (item.type === 'narrative' ? item.value.narrativeId : undefined)}>
+        {message?.replyToInteraction && role === 'user' ? <ReaderInteractionAnswer sessionId={projection.sessionId} message={message}
+          interactions={projection.interactions} language={language}/> : <MarkdownContent>{item.value.displayContent ?? item.value.content}</MarkdownContent>}
+      </ReaderMessage>;
+    };
+  const rows = (round: typeof rounds[number], retainedFinal = false) => <ReaderProcessRows rows={round.rows} sessionId={projection.sessionId} language={language}
+    renderRow={renderRow} processFor={row => (retainedFinal || settled.has(round.runId)) && isConversationProcessRow(row) && row.item?.type !== 'reasoning'
+      && !(row.item?.type === 'interaction' && row.item.value.status === 'pending')
+      && !(row.item?.type === 'plan' && row.item.value.planId === projection.pendingPlan?.planId && row.item.value.revision === projection.pendingPlan.revision)
+      ? {id: round.runId, elapsedMs: timings.get(round.runId)} : undefined}/>;
 
   const displayed = new Set(rounds.map(round => round.runId));
+  const pageSize=recentRoundLimit ?? rounds.length;
+  const start=Math.max(0,rounds.length-pageSize-earlierShown);
+  const visibleRounds=rounds.slice(start);
   return <div className="agent-tasks__conversation">
-    {rounds.map(round => {
+    {start>0 && <Button size="compact" onClick={()=>setEarlierShown(n=>n+pageSize)}>
+      {t(language,'collaboration.memberReading.earlierRounds',{n:Math.min(start,pageSize)})}
+    </Button>}
+    {visibleRounds.map((round,index) => {
       const task = assigned.get(round.runId);
-      return task ? <AgentAssignment key={round.key} task={task} language={language} current={task === tasks?.at(-1)}>
-        {rows(round)}
-      </AgentAssignment> : <div key={round.key} className="agent-tasks__round">{rows(round)}</div>;
+      if (recentRoundLimit) {
+        const input=round.rows.find(row=>row.item?.type==='message' && row.item.value.role==='user')?.item;
+        const title=input?.type==='message' ? memberReadingPreview(input.value.displayContent ?? input.value.content) : '';
+        return <MemberConversationRound key={round.key} label={t(language,'collaboration.memberReading.round',{n:start+index+1})}
+          title={title} latest={round===rounds.at(-1)} render={()=>rows(round)}/>;
+      }
+      if (!task) return <div key={round.key} className="agent-tasks__round">{rows(round)}</div>;
+      const retainedFinal = task.status === 'completed'
+        && (round.runId !== projection.run?.runId || projection.run.status === 'completed' && !projection.assistantDraft)
+        && !round.rows.some(row => row.item?.type === 'message' && row.item.value.role === 'assistant'
+          && (!task.result?.finalMessageId || row.item.value.messageId === task.result.finalMessageId)) ? task.result?.content : undefined;
+      return <AgentAssignment key={round.key} task={task} language={language} current={task === tasks?.at(-1)}>
+        {rows(round, Boolean(retainedFinal))}
+        {retainedFinal && <ReaderMessage author="assistant" itemId={task.result?.finalMessageId}>
+          <MarkdownContent>{retainedFinal}</MarkdownContent></ReaderMessage>}
+      </AgentAssignment>;
     })}
     {tasks?.filter(task => !task.childRunId || !displayed.has(task.childRunId)).map(task =>
       <AgentAssignment key={task.taskId} task={task} language={language} current={task === tasks.at(-1)}>
         {task.result?.content && <MarkdownContent>{task.result.content}</MarkdownContent>}
       </AgentAssignment>)}
     {tasks && !tasks.length && !rounds.length && <p>{t(language, 'collaboration.memberHistory.empty')}</p>}
-    {projection.fileChangeRounds?.map(round => <FileChanges key={round.runId} activities={roundChangeActivities(projection, round.runId)} />)}
+    {projection.fileChangeRounds?.filter(change=>!recentRoundLimit || visibleRounds.some(round=>round.runId===change.runId)).map(round => <FileChanges key={round.runId} activities={roundChangeActivities(projection, round.runId)} />)}
   </div>;
 }
 
+function MemberConversationRound({label,title,latest,render}:{label:string;title:string;latest:boolean;render():ReactNode}) {
+  const [open,setOpen]=useState(latest);
+  return <details className="member-reading-round" open={open} onToggle={event=>{
+    if(event.target===event.currentTarget) setOpen(event.currentTarget.open);
+  }}>
+    <DisclosureSummary><small>{label}</small>{title && <span>{title}</span>}</DisclosureSummary>
+    {open && <div className="agent-tasks__round">{render()}</div>}
+  </details>;
+}
+
 function AgentAssignment({ task, language, current, children }: { task: AgentTaskProjection; language: UiLanguage; current: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(current);
-  return <details className="project-history-task" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+  const [open, setOpen] = useState(current || task.status === 'completed');
+  return <details className="project-history-task" open={open} onToggle={event => {
+    if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+  }}>
     <DisclosureSummary><strong>{task.text || t(language,'agent.team.input')}</strong>
       <small>{t(language, agentMemberStatusKey(task.status))}</small></DisclosureSummary>
     <div className="agent-tasks__round">{children}</div>

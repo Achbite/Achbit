@@ -802,6 +802,22 @@
   box-shadow: none;
 }
 
+.achbit-gui-session-move { max-height: calc(100dvh - 40px); overflow-y: auto; }
+.achbit-gui-session-move > p, .achbit-gui-session-move > [role="alert"] { margin: 8px 16px; }
+.achbit-gui-session-move select {
+  width: 100%;
+  min-height: 36px;
+  overflow-y: auto;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-control);
+  background: var(--ac-surface-raised);
+  color: var(--ac-foreground);
+  font: inherit;
+}
+.achbit-gui-session-move option { padding: 5px 8px; }
+.achbit-gui-delete-impact { margin: 8px 16px; max-height: 35dvh; overflow-y: auto; }
+.achbit-gui-delete-impact:empty { display: none; }
+
 .achbit-gui-workspace-manager {
   width: min(680px, calc(100vw - 48px));
   max-height: calc(100vh - 80px);

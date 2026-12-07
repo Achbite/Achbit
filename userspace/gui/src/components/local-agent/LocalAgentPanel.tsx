@@ -8,11 +8,14 @@ import { stillLocal } from '../../state/localInputs';
 import useAppStatusStore from '../../state/appStatusStore';
 import { usePresentedCommittedContent } from '../../presentation/PresentationRuntime';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
+import { JumpToLatest } from './JumpToLatest';
 import ProjectFolderDialog from '../workspace-open-dialog/ProjectFolderDialog';
 import { projectionItems, assistantDraftItems } from './conversationItems';
 import { useConversationViewport } from './useConversationViewport';
 import { useConversationUpdates, useProfilesUpdated } from './useConversationUpdates';
 import { DismissibleError } from './DismissibleError';
+import { ProjectQuestions } from '../collaboration/ProjectQuestions';
+import { usesProjectQuestionCards } from '../collaboration/projectView';
 import { CollaborationControl } from '../collaboration/CollaborationControl';
 import { useAgentComposer } from './useAgentComposer';
 import { FileChanges, roundChangeActivities } from './FileChanges';
@@ -116,6 +119,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const { bodyRef, showJumpToLatest, scrollToLatest } = viewport;
   const [accessoryDock, setAccessoryDock] = useState<HTMLElement | null>(null);
   const composer = useAgentComposer(language, viewport.setLatestFollowMode);
+  const projectQuestions = usesProjectQuestionCards(current);
   const hasQuestionDraft = current?.interactions.some(question => question.status === 'pending');
   const hasUnappliedInput = current?.queuedInputs.some(input => input.status === 'notApplied');
   const automaticApproval = isAutomaticApproval(current?.pendingApproval ?? null, current?.run) ? current!.pendingApproval : null;
@@ -168,7 +172,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
             {title && <strong>{title}</strong>}
             {!headerTarget && activeProject && <span>{activeProject.title}</span>}
           </div>}
-          <CollaborationControl language={language} disabled={loading || composer.submitting} />
+          {mode!=='workbench' && <CollaborationControl language={language} disabled={loading || composer.submitting} />}
         </div>
         </div>, reader: <div className="local-agent__header-preview">
           {resourcePreview.visible && <div className="reader-header-tabs" ref={setReaderHeader} />}
@@ -181,8 +185,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
 
   // The transcript still owns following and the action, even if a layout plugin replaces the editor.
   const jump = showJumpToLatest && hasConversationContent && (!resourcePreview.expanded || memberView) &&
-    <button type="button" className="local-agent__jump-latest" onClick={scrollToLatest}
-      aria-label={t(language, 'agent.jumpLatest')} title={t(language, 'agent.jumpLatest')}><AchbitShellIcon name="chevronDown" /></button>;
+    <JumpToLatest language={language} onClick={scrollToLatest}/>;
 
   return (
     <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.visible ? ' local-agent--reading' : ''}${resourcePreview.expanded ? ' local-agent--expanded' : ''}`} style={readerLayout}>
@@ -213,6 +216,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           unappliedRecovery={hasUnappliedInput ? composer.unappliedRecovery : undefined}
           automaticReview={automaticReview}
           foregroundShells={foregroundShells}
+          separatePendingQuestions={projectQuestions}
           foregroundInteractionId={composer.foregroundInteractionId}
           onFocusInteraction={hasQuestionDraft ? composer.focusInteraction : undefined}
           readInteractionDraft={hasQuestionDraft ? composer.readInteractionDraft : undefined}
@@ -230,6 +234,8 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         <button type="button" onClick={updates.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>
       </DismissibleError>}
       <ConversationComposer key={`composer:${sessionId}`}
+        projectQuestions={projectQuestions && current && <ProjectQuestions key={current.sessionId} source={current} language={language}
+          drafts={{read:composer.readInteractionDraft,write:composer.updateInteractionDraft}}/>}
         showChildDecisions={hostReady && current?.sessionId === sessionId}
         foregroundShells={foregroundShells}
         conversationBodyRef={bodyRef} onAccessoryDock={setAccessoryDock}

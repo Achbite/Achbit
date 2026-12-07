@@ -10,6 +10,7 @@ interface RunnerPreset {
   name: string;
   kind: Exclude<CollaborationAgentKind, 'native'>;
   protocol?: string;
+  transport?: CollaborationRegistration['transport'];
 }
 
 const presets: RunnerPreset[] = [
@@ -17,7 +18,7 @@ const presets: RunnerPreset[] = [
   { name: 'DeepSeek Harness', kind: 'dsh', protocol: 'ACP' },
   { name: 'Pi CLI', kind: 'pi', protocol: 'Pi RPC' },
   { name: 'Claude Code', kind: 'custom' },
-  { name: 'Antigravity', kind: 'custom' },
+  { name: 'Antigravity', kind: 'custom', protocol: 'stream-json', transport: 'antigravity-headless' },
   { name: 'Hermes', kind: 'custom' },
 ];
 
@@ -44,6 +45,7 @@ export function RegistrationPicker({ language, onChoose, onCancel }: {
     onChoose({
       id: crypto.randomUUID(), kind, name: preset?.name ?? '', executable: '',
       model: '', effort: '', enabled: false, networkAccess: false, revision: 0,
+      ...(preset?.transport && { transport: preset.transport }),
       ...(kind === 'codex' && { accountProfile: 'official' as const }),
     });
   };

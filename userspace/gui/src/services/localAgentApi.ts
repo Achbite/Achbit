@@ -1272,7 +1272,8 @@ function isContextComposition(value: unknown): value is ContextCompositionProjec
     'partitions',
     'sequence',
     'createdAt',
-  ], ['kernelCatalogSnapshotRef'])
+  ], ['kernelCatalogSnapshotRef','outputAudience'])
+    && (value.outputAudience===undefined || value.purpose==='agent' && (value.outputAudience==='internal' || value.outputAudience==='user'))
     && (value.kernelCatalogSnapshotRef === undefined || isIdentifier(value.kernelCatalogSnapshotRef))
     && isIdentifier(value.providerRequestId)
     && ['agent', 'contextCompaction', 'approvalReview'].includes(String(value.purpose))

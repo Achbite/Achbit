@@ -28,7 +28,6 @@
 .project-item { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding-top: 8px; border-top: 1px solid var(--ac-border); }
 .project-item > .ac-button { justify-self: start; white-space: normal; text-align: start; }
 .project-events, .project-list { list-style: none; margin: 8px 0 0; padding: 0; }
-.project-events > li { padding: 5px 0; border-top: 1px solid var(--ac-border); }
 .project-events summary { cursor: pointer; }
 .project-event-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; flex: 1; }
 .project-event-summary time { margin-inline-start: auto; font-size: .85em; color: var(--ac-muted); }
@@ -66,6 +65,13 @@
 .project-work-summary { gap: 5px; }
 .achbit-gui-shell:has(.project-rail-expanded):not(:has(.local-agent--reading)) { grid-template-columns: minmax(0,1fr) min(37%,29rem); }
 @media (min-width: 1121px) {
+  .project-rail-expanded { position: relative; }
+  .project-rail-expanded[data-resized] { width: var(--ac-project-rail-width); box-sizing: border-box; }
+  .achbit-gui-shell:has(.project-rail-expanded[data-resized]):not(:has(.local-agent--reading)) {
+    grid-template-columns: minmax(0,1fr) auto;
+  }
+  .project-rail-expanded > .project-rail-resize { position: absolute; inset: 0 auto 0 0; width: 9px; }
+  .project-rail-resize::before { inset-inline: 0 auto; }
   .achbit-gui-shell:has(.project-rail-expanded):not(:has(.local-agent--reading)) .achbit-gui-session-main {
     border-start-end-radius: var(--ac-radius-inner);
   }
@@ -101,9 +107,14 @@
 .project-event-fold[open] > summary { margin-bottom: 8px; }
 
 .project-account { padding-block: .75rem; border-block-start: 1px solid var(--ac-border); }
-.project-account header { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
-.project-account p, .project-account header span, .project-account-usage small { font-size: .88em; color: var(--ac-muted); }
+.project-account > summary { font-weight: var(--ac-weight-semibold); }
+.project-account p, .project-account > summary small, .project-account-usage small { font-size: .88em; color: var(--ac-muted); }
 .project-account-usage { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem 1rem; align-items: baseline; }
 .project-account-usage dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
 .project-account-usage small { display: block; }
 .project-account .project-actions { flex-wrap: wrap; }
+
+.project-error-notice { min-width: 0; overflow-wrap: anywhere; }
+.project-error-notice > [role="alert"] { color: var(--ac-danger); }
+.project-error-notice details { margin-block: .3rem; font-size: .875em; }
+.project-error-notice pre { white-space: pre-wrap; overflow-wrap: anywhere; }

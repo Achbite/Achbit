@@ -106,6 +106,14 @@ export function useAgentChildConversation(sessionId: string, expanded: boolean, 
     setSubmitting(true);
     setCommandError(null);
     try {
+      if (command.type === 'interaction.respond') {
+        const view=latest.current;
+        if (view?.sessionId !== sessionId || view.run?.runId !== command.runId
+          || !['running','waiting'].includes(view.run.status)
+          || !view.interactions.some(q=>q.runId===command.runId && q.interactionId===command.interactionId && q.status==='pending')) {
+          throw new Error('interaction_response_missing');
+        }
+      }
       if (route?.kind === 'interaction' && (command.type !== 'interaction.respond' || route.interactionId !== command.interactionId
         || !pendingChildInteraction(latest.current, command, route.decision))) throw new Error('interaction_response_missing');
       if (command.type === 'approval.respond' && !pendingChildApproval(latest.current, command, route?.kind === 'approval' ? route.decision : undefined)) {

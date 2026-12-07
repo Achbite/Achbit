@@ -1,3 +1,4 @@
+import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import React, { useContext, useId, useRef, useState } from 'react';
 import type { CollaborationRegistration } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
@@ -75,7 +76,7 @@ export function RegistrationSetup({ initial, language, onBack, onClose, onReload
         if (!absoluteHostPath(program)) return;
         const entity = { ...initial, name: name.trim(), executable: program.trim() };
         if (entity.kind === 'custom') {
-          entity.transport = 'oneshot-stdio';
+          entity.transport ??= 'oneshot-stdio';
           entity.launchMode = 'managed';
           entity.args = args ? args.split(/\r?\n/) : [];
         }
@@ -97,7 +98,7 @@ export function RegistrationSetup({ initial, language, onBack, onClose, onReload
     return <div className="project-setup-field"><div className="project-registration-heading">
       <label htmlFor={formId + key}>{label}</label>
       {key === 'target' && <small>{tr('setup.optional')}</small>}
-      {file && initial.kind === 'custom' && <RegistrationHelp label={tr('setupHelp')} description={tr('oneShotSetupHint', { name: name || tr('customRunner') })} />}
+      {file && initial.kind === 'custom' && <RegistrationHelp label={tr('setupHelp')} description={initial.transport === 'antigravity-headless' ? tr('protocolHint', { protocol: 'Antigravity stream-json' }) : tr('oneShotSetupHint', { name: name || tr('customRunner') })} />}
     </div>
     <div className="project-setup-path"><input id={formId + key} value={value}
       placeholder={tr(key === 'target' ? 'setup.askTargetHint' : 'setup.absolutePath')}
@@ -128,7 +129,7 @@ export function RegistrationSetup({ initial, language, onBack, onClose, onReload
             {draft && source !== draft.source && <small>{tr('setup.changed')}</small>}
           </>}
         </>}
-        {error && <div><p role="alert">{error}</p>
+        {error && <div><CollaborationErrorNotice language={language} error={error}/>
           {route === 'program' && <Button onClick={onReload}>{tr('setup.reload')}</Button>}</div>}
         {reviewing && !conversations && <p role="status">{tr('setup.noChat')}</p>}
         <div className="project-actions">

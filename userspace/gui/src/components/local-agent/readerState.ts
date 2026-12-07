@@ -4,7 +4,9 @@ import type { ArtifactProjection } from '@achbit/protocol';
 import { canonicalFileKey, type SourcePosition } from './resourceLinks';
 import type { NativePage } from '../../services/nativeBrowser';
 export type AgentReaderTarget = { kind: 'agent'; parentSessionId: string; agentSessionId?: string; entryId?: string; returnToConversation?: boolean; project?: ProjectWorkTarget };
-export type ProjectWorkTarget = { projectId: string; memberId?: string; returnToRail?: boolean; attempt?: { taskId: string; attemptId: string } };
+export type ProjectAttemptAnchor = 'failure' | 'delivery' | 'supervision' | 'review' | `file:${string}` | `native:${string}`;
+export type ProjectAttemptTarget = { taskId: string; attemptId: string; anchor?: ProjectAttemptAnchor };
+export type ProjectWorkTarget = { projectId: string; memberId?: string; returnToRail?: boolean; attempt?: ProjectAttemptTarget };
 export type ReaderFileTarget = (({ kind: 'workspace'; workspaceId: string; logicalPath: string } & SourcePosition)
   | { kind: 'resource'; resource: ResourceReference; name: string }
   | { kind: 'file'; path: string }) & { canonicalPath?: string; sourceSessionId?: string; mediaType?: string };

@@ -14,13 +14,32 @@ import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/achbit-gui/achbitGui.css';
 
-const scenario = new URLSearchParams(location.search).get('scene');
+const query = new URLSearchParams(location.search);
+const memberBenchmark = query.has('member-benchmark');
+const benchmarkSize = Number(query.get('size') ?? '1200');
+const benchmarkDelay = Number(query.get('delay') ?? '150');
+const benchmark = {memberReads:0, attemptReads:0, projectionReads:0, historyBytes:0,
+  detailsBytes:0, cancelled:0, unchanged:0, olderPages:0, returnedTasks:0, firstPageTasks:0, firstPageBytes:0, version:0, delay:benchmarkDelay};
+const richFixture = ['## 成员丰富文本', '', '| 编号 | '+ Array.from({length:9},(_,i)=>'宽列 '+(i+1)).join(' | ')+' |',
+  '| --- | '+ Array.from({length:9},()=> '---').join(' | ')+' |',
+  ...Array.from({length:7},(_,row)=>'| '+row+' | '+ Array.from({length:9},(_,i)=>'prefix_'+ 'longvalue'.repeat(8)+'_'+row+'_'+i).join(' | ')+' |'),
+  '', '```mermaid','flowchart LR','A[Input] --> B[Process] --> C[Result]','```','',
+  '```mermaid','flowchart LR','A[unfinished','```','',
+  '```mermaid','%% '+ 'x'.repeat(50_100),'flowchart LR','A --> B','```','',
+  '图表后正文仍可阅读'].join('\n');
+const syntheticPause = (signal:AbortSignal|undefined, delay:number) => new Promise<void>((resolve,reject)=>{
+  const abort=()=>{clearTimeout(timer);benchmark.cancelled++;reject(new DOMException('Aborted','AbortError'));};
+  const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},delay);
+  if(signal?.aborted) abort();
+  else signal?.addEventListener('abort',abort,{once:true});
+});
+const scenario = query.get('scene');
 // This case starts with an empty draft, not attachments saved by another fixture in the same tab.
 if (scenario === 'new') sessionStorage.removeItem('achbit:composer:new:independent');
 const id = scenario === 'folders' ? 'session:folder-picker' : 'session:echo', other = 'session:other', epoch = '2026-01-01T00:00:00Z';
 const profile = { id: 'profile:echo', connectionId: 'connection:fixture', name: 'Fixture', model: 'fixture',
   providerFlavor: 'openai', kind: 'responses', thinking: 'disabled', enabled: true } as const;
-const settings = { ...DEFAULT_USER_SETTINGS, 'workbench.language': 'zh-CN' };
+const settings = { ...DEFAULT_USER_SETTINGS, 'workbench.language': query.get('language') === 'en-US' ? 'en-US' : 'zh-CN' };
 useSettingsStore.setState({ effectiveSettings: settings, userSettings: settings, storePath: '/fixture/settings.json' });
 const blank = (sessionId: string): SessionProjection => ({ ...projectSession(emptySessionState(sessionId)), revision: 1,
   modelSettings: { profileId: profile.id, reasoningEffortOverride: null } });
@@ -31,7 +50,7 @@ const summary = (sid: string) => ({ id: sid, title: sid, createdAt: epoch, updat
 // Representative navigation data goes through the real catalog, projection and selection paths.
 const navProjects = ['工作台设计', '资料归档'].map((title, n) => ({ id: `project:${n}`, title, createdAt: epoch, updatedAt: epoch, workspaceBindings: [] }));
 const navCatalog = { projects: navProjects, sessions: [
-  { ...summary(id), projectId: navProjects[0].id, title: '左侧导航与设置入口' },
+  { ...summary(id), projectId: navProjects[0].id, title: query.get('title') || '左侧导航与设置入口' },
   ...['窗口与布局', '阅读栏联动', '会话交接', '文件缩略图', '键盘回焦', '项目整理'].map((title, n) => ({ ...summary(`session:nav:${n}`), projectId: navProjects[0].id, title })),
   { ...summary(other), title: '一条独立对话' },
   ...Array.from({ length: 24 }, (_, n) => ({ ...summary(`session:loose:${n}`), title: `笔记 ${n + 1}` })),
@@ -45,6 +64,9 @@ function message(commandId: string, text: string, messageId = `server:${++serial
     timeline: [...p.timeline, { kind: 'message', sequence, timelineId: 'row:' + messageId, messageId }] };
 }
 if (scenario !== 'new') message('command:old', '同一句话');
+if (scenario === 'reading-rail') {
+  for (let i=0;i<16;i++) message('command:turn:'+i, '阅读位置 '+i);
+}
 if (scenario === 'queue' || scenario === 'approval-message') p = { ...p, run };
 const attempts: ConversationCommand[] = [];
 function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan') {
@@ -67,8 +89,10 @@ function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan
 store.setState({ sessionId: created ? id : null, projection: created ? p : null, profiles: [profile],
   selectedProfileId: profile.id, defaultProfileId: profile.id, runtimeReady: true, profileRead: { phase: 'ready' },
   catalogStatus: 'ready', catalog: catalog(), welcomeIndex: 0 });
+if(memberBenchmark) store.getState().observeHistory('ready');
 function gate() { let release!: () => void; const promise = new Promise<void>(done => { release = done; }); return { release, promise }; }
 const createGate = gate();
+let memberRevision = 0;
 let readGate: ReturnType<typeof gate> | null = null;
 let pending: { command: Extract<ConversationCommand, {type: 'message.submit'}>; receipt: ReturnType<typeof gate>; rejected: boolean } | undefined;
 const ok = (data: unknown) => Response.json({ ok: true, data });
@@ -88,8 +112,121 @@ window.fetch = async (input, init) => {
     }
   }
   if (path.endsWith('/sessions') && init?.method === 'POST') { await createGate.promise; created = true; return ok(p); }
+  if ((scenario==='reading-rail' || scenario==='navigation') && path.endsWith('/collaboration')) {
+    const {action,projectId,scopeSessionId,afterRevision,...identity}=JSON.parse(String(init?.body));
+    const member={id:'helper',name:'花名顾问',enabled:true,registrationId:'dsh',contacts:[],subscriptions:[],revision:1};
+    const members=query.has('member-reading')?[{...member,id:'center',name:'项目统筹',sessionId:scopeSessionId,plannerMandate:true},member]:[];
+    if(memberBenchmark) {
+      const makeTask=(n:number) => {
+        const rich=n===benchmarkSize-1, t=epoch;
+        const attempt={id:'scale-a:'+n,status:'succeeded',startedAt:t,completedAt:t,
+          registration:{id:'codex',kind:'codex'},result:rich ? richFixture+'\n\n回执版本 '+benchmark.version : '历史正文 '+n+' '+ '短段复核结果。'.repeat(20)};
+        return {id:'scale-t:'+n,title:'归档工单 '+n,memberId:'helper',inputOrigin:'user',status:'succeeded',attempts:[attempt]};
+      };
+      if(action==='member.history') {
+        benchmark.memberReads++;
+        const revision='fixture-'+benchmark.version;
+        const before=identity.before?.createdSequence;
+        const end=typeof before==='number' ? before : benchmarkSize;
+        const start=Math.max(0,end-Number(identity.limit ?? benchmarkSize));
+        const unchanged=identity.ifRevision===revision;
+        const tasks=unchanged ? [] : Array.from({length:end-start},(_,i)=>makeTask(i+start));
+        const response={projectId,sessionId:scopeSessionId,member,tasks,throughSequence:99+benchmark.version,
+          revision,unchanged,nextBefore:!unchanged && start>0 ? {createdSequence:start,taskId:'scale-t:'+start} : null};
+        if(unchanged) benchmark.unchanged++;
+        if(before!==undefined) benchmark.olderPages++;
+        benchmark.returnedTasks=tasks.length;
+        benchmark.historyBytes=new TextEncoder().encode(JSON.stringify(response)).length;
+        if(!benchmark.firstPageTasks && !unchanged && before===undefined) {
+          benchmark.firstPageTasks=tasks.length;
+          benchmark.firstPageBytes=benchmark.historyBytes;
+        }
+        await syntheticPause(init?.signal ?? undefined,benchmark.delay);
+        return ok(response);
+      }
+      if(action==='attempt.read') {
+        benchmark.attemptReads++;
+        const n=Number(String(identity.attemptId).split(':').at(-1));const task=makeTask(n);
+        const item={task,attempt:task.attempts[0], activity:[{kind:'message',role:'assistant',state:'completed',
+          itemId:'activity:'+n,sequence:1,createdAt:epoch,text:'过程正文 '+n+' '+ '中间说明。'.repeat(32)}],nextBeforeActivitySequence:null};
+        benchmark.detailsBytes+=new TextEncoder().encode(JSON.stringify(item)).length;
+        await syntheticPause(init?.signal ?? undefined,22);
+        return ok(item);
+      }
+      if(action==='project.snapshot'){
+        if(afterRevision) return new Promise<Response>((_,reject)=>init?.signal?.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true}));
+        return ok({projectId,scopeSessionId,snapshotRevision:'scale',throughSequence:0,busEventCount:0,members,tasks:[],rules:[],waiting:[],events:[]});
+      }
+    }
+    const live=query.has('member-live'), done=!live || memberRevision>=3;
+    const sourceTurns=query.has('member-source-turns');
+    const waitingRound=query.has('member-waiting-round');
+    const waitingAttempt={id:'paused-mail',status:'waiting',replyTo:'question:mail',startedAt:'2026-01-01T00:00:01Z',
+      completedAt:'2026-01-01T00:00:04Z',registration:{id:'codex',kind:'codex'}};
+    const attempt={id:'A',status:done?'succeeded':'running',result:done?'完成核查':undefined,registration:{id:'dsh',kind:'dsh'},
+      ...(sourceTurns ? {historySource:{kind:'official',driver:'dsh'}} : {}),
+      ...(waitingRound ? {replyTo:'question:mail',startedAt:'2026-01-01T00:00:06Z',completedAt:'2026-01-01T00:00:10Z',
+        registration:{id:'codex',kind:'codex'}} : {})};
+    const task={id:'T',title:'检查资料',memberId:member.id,status:attempt.status,attempts:waitingRound?[waitingAttempt,attempt]:[attempt],
+      ...(sourceTurns || waitingRound ? {inputOrigin:'user'} : {})};
+    const oldAttempt={...attempt,id:'old',status:'succeeded',result:Array.from({length:45},(_,n)=>'历史正文 '+n).join('\n\n')};
+    const oldTask={...task,id:'old-task',title:'上一项交付',status:'succeeded',attempts:[oldAttempt]};
+    const tasks=members.length?(live?[oldTask,task]:[task]):[];
+    if(action==='member.history')return ok({projectId,sessionId:scopeSessionId,member,tasks,throughSequence:9+memberRevision});
+    if(action==='attempt.read' && identity.attemptId==='old')return ok({task:oldTask,attempt:oldAttempt,activity:[]});
+    if(action==='attempt.read' && waitingRound) {
+      const paused=identity.attemptId===waitingAttempt.id;
+      const at=(second:number)=>new Date(Date.UTC(2026,0,1,0,0,second)).toISOString();
+      return ok({task,attempt:paused?waitingAttempt:attempt,activity:[
+        {kind:'message',role:'assistant',sequence:1,itemId:paused?'before-pause':'after-reply',
+          createdAt:at(paused?2:7),state:'completed',text:paused?'准备邮寄问题':'收到答复后核对'},
+        {kind:'tool',sequence:2,itemId:paused?'send-first':'read-second',createdAt:at(paused?3:8),state:'completed',
+          label:paused?'projectSend':'projectRead'},
+      ]});
+    }
+    if(action==='attempt.read' && sourceTurns) {
+      const fact=(sequence:number, kind:string, fields:object) => ({sequence,kind,state:'completed',
+        createdAt:new Date(Date.UTC(2026,0,1,0,0,sequence)).toISOString(),itemId:'turn-fixture-'+sequence,...fields});
+      return ok({task,attempt,nextBeforeActivitySequence:null,activity:[
+        fact(1,'message',{role:'user',text:'PROMPT-PRIVATE'}),
+        fact(2,'message',{role:'assistant',text:'第一轮前置说明',vendorTurn:1}),
+        fact(3,'tool',{label:'commandExecution',commandPreview:'pwd',vendorTurn:1}),
+        fact(4,'message',{role:'assistant',text:'第一轮中间说明',vendorTurn:1}),
+        fact(5,'message',{role:'assistant',phase:'final',text:'第一轮正式答复',vendorTurn:1}),
+        fact(6,'message',{role:'user',phase:'turnStart',vendorTurn:2}),
+        fact(7,'message',{role:'assistant',text:'第二轮前置说明',vendorTurn:2}),
+        fact(8,'tool',{label:'commandExecution',commandPreview:'ls',vendorTurn:2}),
+        fact(9,'message',{role:'assistant',phase:'final',text:'第二轮正式答复',vendorTurn:2}),
+      ]});
+    }
+    if(action==='attempt.read')return ok({task,attempt,activity:[
+      {kind:'tool',state:'completed',itemId:'read',sequence:1,label:'read',inputPreview:'project/文档/'+ 'long-path-'.repeat(18)+'notes.md'},
+      {kind:'tool',state:'failed',itemId:'search',sequence:2,label:'grep',inputPreview:'boundary'},
+      ...(live ? [
+        {kind:'tool',state:'completed',itemId:'edit',sequence:3,label:'fileChange',inputPreview:'src/reader.ts'},
+        {kind:'tool',state:'completed',itemId:'shell',sequence:4,label:'commandExecution',commandPreview:'node --test reader.mjs'},
+      ] : []),
+      ...Array.from({length:Math.min(memberRevision,2)},(_,n)=>({kind:'message',role:'assistant',state:'completed',
+        itemId:'comment-'+n,sequence:5+n,text:'正在核对第 '+(n+1)+' 批资料'})),
+    ],nextBeforeActivitySequence:null});
+    if(action==='attempt.tool.read') {
+      const calls=Number(document.documentElement.dataset.toolReads??0);
+      document.documentElement.dataset.toolReads=String(calls+1);
+      return ok({projectId,scopeSessionId,...identity,available:true,text:'记录内容',nextOffset:null});
+    }
+    if (action==='team.activate') return ok({});
+    if (action==='project.snapshot') {
+      if (afterRevision) return new Promise<Response>((_,reject)=>init?.signal?.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true}));
+      return ok({projectId,scopeSessionId,snapshotRevision:'fixture',throughSequence:0,busEventCount:0,members,tasks,rules:[],waiting:[],events:[]});
+    }
+  }
   if (path.endsWith('/commands')) {
     const command = JSON.parse(String(init?.body)) as ConversationCommand;
+    if (scenario === 'navigation' && command.type === 'session.collaboration.set' && command.sessionId === id) {
+      attempts.push(command);
+      p = { ...p, revision: p.revision + 1, collaborationRole: command.role };
+      return ok({ schemaVersion: COMMAND_REPLY_VERSION, commandId: command.commandId, sessionId: id, revision: p.revision, status: 'accepted' });
+    }
     if (scenario === 'approval-message') attempts.push(command);
     if (command.type !== 'message.submit' || command.sessionId !== id || pending) throw Error('unexpected fixture command');
     const item = pending = { command, receipt: gate(), rejected: false };
@@ -98,6 +235,7 @@ window.fetch = async (input, init) => {
       ...(item.rejected ? { status: 'rejected', error: { code: 'input_declined', message: '此消息未送达。' } } : { status: 'accepted' }) });
   }
   if (path.endsWith('/projection')) {
+    if(memberBenchmark) benchmark.projectionReads++;
     if (decodeURIComponent(path).includes('/'+other+'/')) return ok(otherView);
     if (scenario === 'navigation') {
       const sid = decodeURIComponent(path.split('/').at(-2) ?? '');
@@ -118,6 +256,21 @@ window.fetch = async (input, init) => {
 };
 Object.assign(window, { echoFixture: {
   create: createGate.release,
+  advanceMember() { memberRevision++; },
+  readerBenchmark:()=>({...benchmark}),
+  changeMemberReceipt() { benchmark.version++; },
+  slowMember(delay:number) { benchmark.delay=delay; },
+  openPrimary:()=>store.getState().activateSession(id),
+  readingContent(kind: 'empty'|'task'|'output'|'project') {
+    if (scenario!=='reading-rail') throw Error('Wrong reading fixture');
+    const revision=p.revision+1;
+    p={...p,revision,collaborationRole:kind==='project'?'planner':'standard',
+      todoList:kind==='task'?{runId:run.runId,revision,sequence:revision,updatedAt:epoch,items:[{text:'Read the source',status:'pending'}]}:null,
+      deliverables:kind==='output'?[{sessionId:id,runId:run.runId,presentationRunId:run.runId,recordId:'record',callId:'call',
+        deliveryId:'delivery',artifactId:'file',sequence:revision,contentType:'text/plain',contentMode:'fixed',label:'Actual output',
+        createdAt:epoch,presentedAt:epoch,updatedAt:epoch}]:[]};
+    store.setState({projection:p});
+  },
   setApproval, attempts: () => attempts, permission: () => p.pendingApproval?.approvalId,
   command: () => pending?.command,
   selected: () => store.getState().sessionId,

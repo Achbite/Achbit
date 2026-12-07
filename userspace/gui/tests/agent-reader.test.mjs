@@ -129,7 +129,8 @@ test('ordinary agent history groups by assigned run and can show a retained resu
     {messageId:'assigned',role:'user',runId:'run:verified',content:'Task from agent session:parent: Read the first document'},
     {messageId:'typed-schema',role:'user',assignmentTaskId:'a',runId:'run:verified',content:'Typed original delegated payload'},
     {messageId:'m1',role:'assistant',runId:'run:verified',content:'Observed answer'},
-    {messageId:'typed',role:'user',runId:'run:human',content:'Task from agent session:parent: Read the first document'},
+    {messageId:'unproven',role:'user',runId:'run:human',content:'Recorded input without a matching receipt'},
+    {messageId:'typed',role:'user',commandId:'chat-send',runId:'run:human',content:'Task from agent session:parent: Read the first document'},
   ];
   const projection={sessionId:'session:child',messages,narratives:[],plans:[],activities:[],interactions:[],
     tokenUsageHistory:[{runId:'run:verified',inputMessageId:'assigned'},{runId:'run:human',inputMessageId:'typed'}],
@@ -141,7 +142,56 @@ test('ordinary agent history groups by assigned run and can show a retained resu
   assert.equal(cards.length,2);
   assert.doesNotMatch(view,/Typed original delegated payload/);
   assert.equal(view.split('Task from agent session:parent:').length - 1,1);
-  assert.match(view,/<header>You<\/header>/);
+  assert.equal((view.match(/data-member-message="human"/g)??[]).length,1);
+  assert.match(view,/data-member-message="human" data-source-item="typed"[^>]*local-agent__message--user/);
+  assert.match(view,/data-member-message="input" data-source-item="unproven"/);
+  assert.match(view,/data-member-message="assistant" data-source-item="m1"/);
+  assert.doesNotMatch(view,/<span>Worker<\/span>/);
   assert.match(cards[0],/Read the first document/); assert.match(cards[0],/Observed answer/);
   assert.match(cards[1],/Reported failure/); assert.doesNotMatch(cards[1],/Observed answer/);
+});
+
+test('a coordinator starts with five recent rounds while ordinary agent histories retain their original reading order',async t=>{
+  const [{AgentConversationHistory}]=await loadGuiModules(t,['/src/components/local-agent/AgentTasksPanel.tsx']);
+  const messages=Array.from({length:8},(_,n)=>['user','assistant'].map(role=>({
+    role,messageId:role+n,runId:'run:'+n,content:(role==='user'?'问题 ':'答复 ')+(n+1),
+  }))).flat();
+  const projection={sessionId:'session:center',messages,narratives:[],plans:[],activities:[],interactions:[],
+    tokenUsageHistory:messages.filter(m=>m.role==='user').map(m=>({runId:m.runId,inputMessageId:m.messageId})),
+    timeline:messages.map((m,i)=>({kind:'message',messageId:m.messageId,timelineId:'row'+i,sequence:i+1}))};
+  const render=props=>renderToStaticMarkup(createElement(AgentConversationHistory,{projection,language:'zh-CN',expanded:true,name:'中心',...props}));
+  const sliced=render({recentRoundLimit:5});
+  assert.equal((sliced.match(/class="member-reading-round"/g)??[]).length,5);
+  assert.match(sliced,/查看更早的 3 轮/);
+  assert.match(sliced,/问题 4/);
+  assert.match(sliced,/答复 8/);
+  assert.doesNotMatch(sliced,/问题 3|答复 4/);
+  const ordinary=render({});
+  assert.match(ordinary,/答复 1/); assert.match(ordinary,/答复 8/);
+});
+
+test('the child reader folds commentary only after its committed final is settled', async t => {
+  const [{ AgentConversationHistory }] = await loadGuiModules(t, ['/src/components/local-agent/AgentTasksPanel.tsx']);
+  const runId = 'child-run';
+  const projection = {sessionId:'child', activities:[], plans:[], interactions:[],
+    messages:[{runId, role:'assistant', messageId:'final', content:'交付正文'}],
+    narratives:[{runId, narrativeId:'step', content:'正在核对资料'}],
+    timeline:[{kind:'narrative', narrativeId:'step', streamId:'step-stream', sequence:1},
+      {kind:'message', messageId:'final', sequence:2}]};
+  const read = status => renderToStaticMarkup(createElement(AgentConversationHistory,
+    {projection:{...projection,run:{runId,status}}, language:'zh-CN', expanded:true, name:'成员'}));
+  const live = read('running');
+  assert.match(live,/正在核对资料/);
+  assert.doesNotMatch(live,/展开执行过程/);
+  const done = read('completed');
+  assert.match(done,/aria-expanded="false"[^>]*>[\s\S]*展开执行过程/);
+  assert.match(done,/交付正文/);
+  assert.doesNotMatch(done,/正在核对资料/);
+  const partial = {...projection, messages:[], timeline:projection.timeline.slice(0,1)};
+  const archived = renderToStaticMarkup(createElement(AgentConversationHistory,{projection:partial,
+    tasks:[{taskId:'saved',text:'核对资料',childRunId:runId,status:'completed',result:{finalMessageId:'retained',content:'留存的交付正文'}}],
+    language:'zh-CN',expanded:true,name:'成员'}));
+  assert.match(archived,/data-source-item="retained"/);
+  assert.match(archived,/留存的交付正文/);
+  assert.doesNotMatch(archived,/正在核对资料/);
 });

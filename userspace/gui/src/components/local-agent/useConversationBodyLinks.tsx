@@ -1,4 +1,4 @@
-import { createContext, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { createContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { SessionProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
@@ -28,7 +28,7 @@ async function openResolvedResource(host: ConversationHost, resource: ResolvedLo
 
 type ReaderLinkSource = { sessionId: string; document: { path?: string; reference?: ResourceReference } };
 
-type WindowLinkSource = { sessionId: string; resolveProjection(): Promise<SessionProjection> };
+type WindowLinkSource = { sessionId: string; resolveProjection?(): Promise<SessionProjection>; absoluteOnly?: boolean };
 export function useConversationBodyLinks(source: SessionProjection | ReaderLinkSource | WindowLinkSource | null, language: UiLanguage,
   setError: (message: string | null) => void, revealUnbound = false) {
   const host = useConversationHost();
@@ -65,9 +65,12 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
     const displayed = useLocalAgentStore.getState().projection;
     const navigate = async () => {
       const owner = projection ?? (displayed?.sessionId === sessionId ? displayed :
-        'resolveProjection' in source && (local || href.startsWith('artifact://')) ? await source.resolveProjection() : null);
+        'resolveProjection' in source && source.resolveProjection && (local || href.startsWith('artifact://')) ? await source.resolveProjection() : null);
       if (id !== requestId.current) return;
       if (local) {
+        if (!local.absolute && 'absoluteOnly' in source && source.absoluteOnly) {
+          throw new Error(language === 'zh-CN' ? '此消息没有可确认的相对路径起点。' : 'The original folder for this relative path is unavailable.');
+        }
         const reference = document?.reference;
         let target = local;
         if (document && !local.absolute) {
@@ -80,7 +83,7 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
           for (const ref of message.filesystemReferences) workspaces.add(ref.workspaceId);
         }
         if (reference && 'workspaceId' in reference) workspaces.add(reference.workspaceId);
-        else if (document && !owner) {
+        else if (!owner) {
           const accessible = await host.resources.listResourceRoots(sessionId);
           for (const entry of accessible) {
             if (entry.kind !== 'file' && 'workspaceId' in entry.resource) workspaces.add(entry.resource.workspaceId);
@@ -121,4 +124,17 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
         .catch(error => failure(choices.id, error, target.path));
     }} />;
   return { open, selection };
+}
+
+/** Read links in the source Achbit conversation without mounting a second message renderer. */
+export function ConversationReadingLinks({ sessionId, language, absoluteOnly, children }: {
+  sessionId: string; language: UiLanguage; absoluteOnly?: boolean; children: ReactNode;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  useLayoutEffect(() => setError(null), [sessionId]);
+  const links = useConversationBodyLinks({ sessionId, absoluteOnly }, language, setError, true);
+  return <ConversationBodyLinkScope.Provider value={links.open}>{children}
+    {error && <p role="alert" className="agent-tasks__error">{error}</p>}
+    {links.selection}
+  </ConversationBodyLinkScope.Provider>;
 }

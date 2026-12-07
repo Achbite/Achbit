@@ -111,6 +111,7 @@ export interface LocalAgentState {
   welcomeIndex: number;
   sessionId: string | null;
   draftProjectId: string | null;
+  independentDraftSessionId: string | null;
   /** Origin of a draft promoted by team setup before its first message. */
   preparedFromProjectId: string | null;
   draftCollaborationRole: 'standard' | 'planner';
@@ -527,6 +528,7 @@ const store = create<LocalAgentState>((set, get) => ({
   welcomeIndex: Math.floor(Math.random() * 4),
   sessionId: null,
   draftProjectId: null,
+  independentDraftSessionId: null,
   preparedFromProjectId: null,
   draftCollaborationRole: 'standard',
   selectedProfileId: null,
@@ -738,6 +740,7 @@ const store = create<LocalAgentState>((set, get) => ({
       projection: null,
       contextWindowReading: null,
       draftProjectId: projectId,
+      independentDraftSessionId:null,
       preparedFromProjectId: null,
       draftCollaborationRole: 'standard',
       draftSubagentSettings: defaults.storePath && !defaults.errorMessage ? subagentDefaults(defaults.effectiveSettings) : null,
@@ -804,7 +807,7 @@ const store = create<LocalAgentState>((set, get) => ({
     set({
       sessionId, projection: null, contextWindowReading: null, ...cached,
       localInputs: get().localInputs.filter(input => input.sessionId !== null),
-      messageSubmission: null, draftProjectId: null, preparedFromProjectId: null, draftCollaborationRole: 'standard', selectedProfileId: summary.profileId ?? get().defaultProfileId, reasoningEffortOverride: null,
+      messageSubmission: null, draftProjectId: null, independentDraftSessionId:null, preparedFromProjectId: null, draftCollaborationRole: 'standard', selectedProfileId: summary.profileId ?? get().defaultProfileId, reasoningEffortOverride: null,
       ...projectModelSettings(cached?.projection ?? null),
       submitting: false, modelSettingsBusy: false, subagentSettingsBusy: false, loading: !cached, loadingPurpose: cached ? null : 'session',
       error: null, errorSource: null,
@@ -831,10 +834,10 @@ const store = create<LocalAgentState>((set, get) => ({
     if (draftPreparation) return draftPreparation;
     const state = get();
     const projectId = state.draftProjectId;
-    if (!projectId || state.sessionId || state.draftCollaborationRole !== 'planner' || state.submitting
+    if (state.sessionId || state.draftCollaborationRole !== 'planner' || state.submitting
       || state.modelSettingsBusy || state.subagentSettingsBusy) throw new Error('collaboration_project_draft_unavailable');
     const owner = beginSubmission(set);
-    const sessionId = draftPreparationId ??= nextId('session');
+    const sessionId = draftPreparationId ??= state.independentDraftSessionId ?? nextId('session');
     const signal = viewReadController.signal;
     const prepare = async () => {
       const observedAt = observationAtRead();
@@ -862,10 +865,12 @@ const store = create<LocalAgentState>((set, get) => ({
   },
 
   setCollaborationRole: async (role) => {
-    const { sessionId, draftProjectId, submitting } = get();
+    const { sessionId, draftProjectId, independentDraftSessionId, submitting } = get();
     if (!sessionId) {
-      if (!draftProjectId || submitting) throw new Error('collaboration_project_draft_unavailable');
-      set({ draftCollaborationRole: role });
+      if (submitting) throw new Error('collaboration_project_draft_unavailable');
+      // Reserve an identity locally so setup and the first message can share one Session.
+      set({ draftCollaborationRole: role, independentDraftSessionId: !draftProjectId && role==='planner'
+        ? independentDraftSessionId ?? nextId('session') : independentDraftSessionId });
       return;
     }
     await submitCommandAndReconcile(set, get, {
@@ -1449,7 +1454,7 @@ async function submitNewRun(
     if (!sessionId) {
       // Materialize the visible draft, not a newer profile from another window before the first message.
       const observedAt = observationAtRead();
-      const created = await createDraftSession(get(), messageProfileId, reasoningEffortOverride, draftPreparationId);
+      const created = await createDraftSession(get(), messageProfileId, reasoningEffortOverride, draftPreparationId ?? get().independentDraftSessionId ?? undefined);
       if (created.collaborationRole === 'planner' && !intendedRole) intendedRole = 'standard';
       if (generation !== submissionGeneration) throw new Error('conversation_session_changed');
       sessionId = created.sessionId;

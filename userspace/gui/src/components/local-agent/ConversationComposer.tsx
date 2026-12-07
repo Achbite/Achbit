@@ -36,6 +36,7 @@ interface ConversationComposerProps {
   foregroundShells?: readonly BlockingShell[];
   showChildDecisions?: boolean;
   changeBar?: React.ReactNode;
+  projectQuestions?: React.ReactNode;
   onAccessoryDock?(dock: HTMLElement | null): void;
   conversationBodyRef?: React.RefObject<HTMLDivElement | null>;
   readerExpanded?: boolean;
@@ -49,7 +50,7 @@ interface ConversationComposerProps {
 }
 
 export function ConversationComposer({
-  foregroundShells, showChildDecisions = false, changeBar, onAccessoryDock,
+  foregroundShells, showChildDecisions = false, changeBar, projectQuestions, onAccessoryDock,
   conversationBodyRef,
   readerExpanded = false,
   inspection,
@@ -263,6 +264,7 @@ export function ConversationComposer({
     <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} className={`local-agent__composer-shell${pendingPlan || pendingInteraction || pendingApproval || childInline
       ? ' local-agent__composer-shell--decision'
       : ''}${canCollapseInput ? ' local-agent__composer-shell--reader' : ''}${readerInputCollapsed ? ' local-agent__composer-shell--collapsed' : ''}`} onKeyDown={(event) => {
+          if (event.target instanceof Element && event.target.closest('.project-questions')) return;
           if (childInline) return; // A child's keys must never cancel or submit the parent's decision or edit.
           if (composer.editingMessage && event.key === 'Escape' && !event.repeat
             && !event.nativeEvent.isComposing && !event.defaultPrevented) {
@@ -288,6 +290,7 @@ export function ConversationComposer({
           {language === 'zh-CN' ? '撤销恢复' : 'Undo recovery'}
         </Button>
       </div>}
+      {projectQuestions}
       <HostRebind run={current?.run ?? null} />
       {composer.failedDrafts.map((failed, index) => <details className="local-agent__failed-draft" key={index}>
         <DisclosureSummary>{language === 'zh-CN' ? '未发送草稿已保留' : 'Unsent draft saved'}</DisclosureSummary>

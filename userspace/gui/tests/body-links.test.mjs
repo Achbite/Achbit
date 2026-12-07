@@ -6,7 +6,47 @@ import { installGuiFetch, loadGuiModule, loadGuiModules } from './gui-projection
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function bodyLinks(t, root = '/work/A') {
+test('scoped Markdown and ordinary chat open the same full working directory, including spaces', async t => {
+  const oldSelf = globalThis.self;
+  globalThis.self = {};
+  t.after(() => { if (oldSelf === undefined) delete globalThis.self; else globalThis.self = oldSelf; });
+  const [{ ReadingMarkdown, MarkdownContent }, { ConversationReadingLinks }, { readableResourceLinks }] = await loadGuiModules(t, [
+    '/src/components/local-agent/BufferedMarkdown.tsx', '/src/components/local-agent/useConversationBodyLinks.tsx',
+    '/src/components/local-agent/resourceLinks.ts',
+  ]);
+  const dir = '/Users/test/Library/Application Support/Achbit-Debug-Experiments/T052/external-agent-sessions/abcd0123/work';
+  const source = '目录 ' + dir + '，接着查看 /tmp/another/work。';
+  const h = createElement;
+  for (const content of [h(ReadingMarkdown, { text: source }), h(MarkdownContent, null, source)]) {
+    const html = renderToStaticMarkup(h(ConversationReadingLinks, {sessionId:'child', language:'zh-CN'}, content));
+    assert.ok(html.includes('href="' + dir + '"'));
+    assert.ok(html.includes('href="/tmp/another/work"'));
+    assert.equal([...html.matchAll(/<a\b/gu)].length, 2);
+  }
+  assert.doesNotMatch(renderToStaticMarkup(h(ReadingMarkdown, {text:source})), /<a\b/u);
+  const quoted = 'Open “/tmp/A Folder” or /tmp/Base and /elsewhere/p.';
+  const tree = readableResourceLinks({type:'root', children:[{type:'text',value:quoted}]});
+  assert.deepEqual(tree.children.filter(n=>n.tagName==='a').map(n=>n.properties.href),
+    ['/tmp/A Folder','/tmp/Base','/elsewhere/p']);
+  for (const ending of ['」', '。', '）', '”']) {
+    const sentence = '「回执（已核对）：真实工作目录 = ' + dir + ending;
+    const linked = readableResourceLinks({type:'root', children:[{type:'text',value:sentence}]});
+    const anchors = linked.children.filter(n=>n.tagName==='a');
+    assert.equal(anchors.length,1);
+    assert.equal(anchors[0].properties.href,dir);
+    assert.equal(anchors[0].properties.title,dir);
+    assert.equal(linked.children.at(-1).value,ending);
+  }
+  const { host, click, locations, errors } = await bodyLinks(t, '/Users/test/Library');
+  await click(dir);
+  assert.deepEqual(locations,[dir]);
+  host.locatePath=undefined; // A remote conversation has no native local-directory capability.
+  await click(dir);
+  assert.deepEqual(locations,[dir]);
+  assert.match(errors.at(-1),/desktop Host/);
+});
+
+async function bodyLinks(t, root = '/work/A', source) {
   const [{ useConversationBodyLinks }, { useConversationHost }] = await loadGuiModules(t, [
     '/src/components/local-agent/useConversationBodyLinks.tsx', '/src/components/local-agent/ConversationHost.tsx',
   ]);
@@ -36,7 +76,7 @@ async function bodyLinks(t, root = '/work/A') {
   };
   host.locatePath = async path => { locations.push(path); };
   let open;
-  function View() { open = useConversationBodyLinks(projection, 'en-US', message => errors.push(message), true).open; return null; }
+  function View() { open = useConversationBodyLinks(source ?? projection, 'en-US', message => errors.push(message), true).open; return null; }
   renderToStaticMarkup(createElement(View));
   function click(href, button = 0) {
     const anchor = new Anchor(href);
@@ -47,6 +87,14 @@ async function bodyLinks(t, root = '/work/A') {
   }
   return { host, errors, locations, reads, click };
 }
+
+test('member mail with an unknown original working directory keeps relative links out of the current parent workspace', async t => {
+  const { click, reads, locations, errors } = await bodyLinks(t, '/current-project', {sessionId:'session:test', absoluteOnly:true});
+  await click('notes/relative.md');
+  assert.deepEqual(reads,[]);
+  assert.deepEqual(locations,[]);
+  assert.match(errors.at(-1),/original folder/);
+});
 
 test('an exact absolute link can use healthy A; unknown or denied targets never fall back to the OS', async t => {
   const { click, locations, reads, errors } = await bodyLinks(t);
