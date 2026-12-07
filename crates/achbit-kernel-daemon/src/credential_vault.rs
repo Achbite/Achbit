@@ -1,5 +1,5 @@
 //! The root owner lease serializes writers across Host processes. The index holds
-//! opaque native entry names and a redo record, never key or token material.
+//! opaque entry references and a redo record. Credential values stay in their backend.
 use crate::{llm_secret_store_is_current, read_optional_json_file, HostPaths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,13 +9,47 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod encrypted_file;
+
 pub(crate) type Changes = BTreeMap<String, Option<String>>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Storage {
+    #[default]
+    System,
+    #[cfg(any(target_os = "macos", all(unix, test)))]
+    EncryptedFile,
+}
+
+impl Storage {
+    fn is_system(&self) -> bool {
+        *self == Self::System
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Item {
     id: String,
     parts: usize,
+    #[serde(default, skip_serializing_if = "Storage::is_system")]
+    storage: Storage,
+}
+
+impl Item {
+    fn new(value: &str, storage: Storage) -> Result<Self, String> {
+        Ok(Self {
+            id: crate::new_runtime_ref("entry")?,
+            parts: if storage.is_system() {
+                value.len().div_ceil(PART_SIZE)
+            } else {
+                1
+            },
+            storage,
+        })
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -73,6 +107,11 @@ fn account(item: &Item, part: usize) -> String {
 #[cfg(not(test))]
 mod native {
     use keyring::{Entry, Error};
+
+    #[cfg(target_os = "macos")]
+    pub(super) const STORAGE: super::Storage = super::Storage::EncryptedFile;
+    #[cfg(not(target_os = "macos"))]
+    pub(super) const STORAGE: super::Storage = super::Storage::System;
 
     fn explain(error: Error) -> String {
         #[cfg(target_os = "macos")]
@@ -137,6 +176,10 @@ mod native {
             })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) use crate::utils::remove_macos_keychain_entry as remove;
+
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn remove(service: &str, id: &str) -> Result<(), String> {
         match Entry::new(service, id)
             .map_err(explain)?
@@ -150,6 +193,8 @@ mod native {
 
 #[cfg(test)]
 mod native {
+    // This backend simulates a lockable system credential store on every test host.
+    pub(super) const STORAGE: super::Storage = super::Storage::System;
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     static LOCKED: LazyLock<Mutex<std::collections::HashSet<String>>> =
@@ -262,13 +307,18 @@ fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
         return Ok(());
     }
     let legacy = &paths.llm_secrets_path;
-    let service = service(legacy);
     let mut pending = Vec::new();
     for item in index.garbage.drain(..) {
-        let removed =
-            (0..item.parts).try_for_each(|part| native::remove(&service, &account(&item, part)));
+        let removed = match item.storage {
+            Storage::System => {
+                let service = service(legacy);
+                (0..item.parts).try_for_each(|part| native::remove(&service, &account(&item, part)))
+            }
+            #[cfg(any(target_os = "macos", all(unix, test)))]
+            Storage::EncryptedFile => encrypted_file::remove(paths, &item),
+        };
         if let Err(error) = removed {
-            eprintln!("已保留系统凭据清理记录，稍后重试：{error}");
+            eprintln!("已保留凭据清理记录，稍后重试：{error}");
             pending.push(item);
         }
     }
@@ -277,23 +327,34 @@ fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
     Ok(())
 }
 
-fn read_item(service: &str, item: &Item) -> Result<String, String> {
+fn read_item(paths: &HostPaths, item: &Item) -> Result<String, String> {
+    #[cfg(any(target_os = "macos", all(unix, test)))]
+    if item.storage == Storage::EncryptedFile {
+        return encrypted_file::read(paths, item);
+    }
+    let service = service(&paths.llm_secrets_path);
     let mut bytes = Vec::new();
     for part in 0..item.parts {
-        bytes.extend(native::get(service, &account(item, part))?);
+        bytes.extend(native::get(&service, &account(item, part))?);
     }
     String::from_utf8(bytes).map_err(|_| "系统库中的凭据编码无效。".into())
 }
 
-fn get(legacy: &Path, key: &str) -> Result<Option<String>, String> {
-    let Some(index) = load(legacy)? else {
+fn get(paths: &HostPaths, key: &str, storage: Storage) -> Result<Option<String>, String> {
+    let Some(mut index) = load(&paths.llm_secrets_path)? else {
         return Ok(None);
     };
-    index
-        .items
-        .get(key)
-        .map(|item| read_item(&service(legacy), item))
-        .transpose()
+    let Some(item) = index.items.get(key) else {
+        return Ok(None);
+    };
+    let value = read_item(paths, item)?;
+    if item.storage.is_system() && !storage.is_system() {
+        // The old item remains authoritative until its encrypted replacement reads back.
+        finish(paths, &mut index)?;
+        let replacement = [(key.to_owned(), Some(value.clone()))].into();
+        change(paths, index, None, replacement, storage).map_err(String::from)?;
+    }
+    Ok(Some(value))
 }
 
 /// The caller holds the GUI state lock; a retry and a credential edit cannot race.
@@ -307,7 +368,7 @@ pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, Strin
     {
         return Err("待迁移凭据的旧文件缺失，请恢复原文件后重试。".into());
     }
-    get(legacy, key).map_err(|error| format!("读取当前连接的系统凭据失败：{error}"))
+    get(paths, key, native::STORAGE).map_err(|error| format!("读取当前连接的凭据失败：{error}"))
 }
 
 pub(crate) fn keys(legacy: &Path) -> Result<BTreeSet<String>, String> {
@@ -444,13 +505,7 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
         if index.pending_imports.is_none() {
             let mut pending = BTreeMap::new();
             for (key, value) in &values {
-                pending.insert(
-                    key.clone(),
-                    Item {
-                        id: crate::new_runtime_ref("entry")?,
-                        parts: value.len().div_ceil(PART_SIZE),
-                    },
-                );
+                pending.insert(key.clone(), Item::new(value, native::STORAGE)?);
             }
             index.pending_imports = Some(pending);
             index.import_source = Some(source);
@@ -462,18 +517,29 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
             .filter(|key| selected.is_none_or(|selected| key.as_str() == selected))
             .cloned()
             .collect();
-        let service = service(legacy);
         for key in keys {
             let item = &index.pending_imports.as_ref().unwrap()[&key];
             let value = values.get(&key).ok_or_else(|| {
                 MigrationError::Deferred("待迁移的凭据已从旧配置消失。已保留其余条目。".into())
             })?;
-            if value.len().div_ceil(PART_SIZE) != item.parts {
+            if item.storage.is_system() && value.len().div_ceil(PART_SIZE) != item.parts {
                 return Err(MigrationError::Deferred(
                     "待迁移凭据的长度发生变化。已保留旧配置。".into(),
                 ));
             }
-            write_verified(&service, item, value)?;
+            // An interrupted older import may already have staged a native entry.
+            if item.storage.is_system() && !native::STORAGE.is_system() {
+                let replacement = Item::new(value, native::STORAGE)?;
+                let old = index
+                    .pending_imports
+                    .as_mut()
+                    .unwrap()
+                    .insert(key.clone(), replacement)
+                    .unwrap();
+                index.garbage.push(old);
+                persist(&dest, &index)?;
+            }
+            write_verified(paths, &index.pending_imports.as_ref().unwrap()[&key], value)?;
             let item = index
                 .pending_imports
                 .as_mut()
@@ -536,20 +602,28 @@ pub(crate) fn update(paths: &HostPaths, profiles: &Value, changes: Changes) -> R
     if changes.is_empty() {
         return persist(&paths.llm_profiles_path, profiles);
     }
-    change(paths, index, profiles, changes).map_err(String::from)
+    change(paths, index, Some(profiles), changes, native::STORAGE).map_err(String::from)
 }
 
-fn write_verified(service: &str, item: &Item, value: &str) -> Result<(), MigrationError> {
-    for (part, bytes) in value.as_bytes().chunks(PART_SIZE).enumerate() {
-        native::set(service, &account(item, part), bytes)
-            .map_err(|e| MigrationError::Deferred(format!("向系统凭据库写入条目失败：{e}")))?;
+fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), MigrationError> {
+    match item.storage {
+        Storage::System => {
+            let service = service(&paths.llm_secrets_path);
+            for (part, bytes) in value.as_bytes().chunks(PART_SIZE).enumerate() {
+                native::set(&service, &account(item, part), bytes).map_err(|e| {
+                    MigrationError::Deferred(format!("向系统凭据库写入条目失败：{e}"))
+                })?;
+            }
+        }
+        #[cfg(any(target_os = "macos", all(unix, test)))]
+        Storage::EncryptedFile => {
+            encrypted_file::write(paths, item, value).map_err(MigrationError::Deferred)?
+        }
     }
-    let stored = read_item(service, item)
-        .map_err(|e| MigrationError::Deferred(format!("回读系统凭据库的新条目失败：{e}")))?;
+    let stored = read_item(paths, item)
+        .map_err(|e| MigrationError::Deferred(format!("回读新凭据失败：{e}")))?;
     if stored != value {
-        return Err(MigrationError::Configuration(
-            "系统凭据库写入校验失败。".into(),
-        ));
+        return Err(MigrationError::Configuration("凭据写入校验失败。".into()));
     }
     Ok(())
 }
@@ -557,8 +631,9 @@ fn write_verified(service: &str, item: &Item, value: &str) -> Result<(), Migrati
 fn change(
     paths: &HostPaths,
     mut index: Index,
-    profiles: &Value,
+    profiles: Option<&Value>,
     changes: Changes,
+    storage: Storage,
 ) -> Result<(), MigrationError> {
     let legacy = &paths.llm_secrets_path;
     let dest = index_path(legacy);
@@ -568,10 +643,7 @@ fn change(
             if value.is_empty() {
                 return Err(MigrationError::Configuration("凭据不能为空。".into()));
             }
-            let item = Item {
-                id: crate::new_runtime_ref("entry")?,
-                parts: value.len().div_ceil(PART_SIZE),
-            };
+            let item = Item::new(value, storage)?;
             staged.push((key, value, item));
         }
     }
@@ -582,9 +654,8 @@ fn change(
         .garbage
         .extend(staged.iter().map(|(_, _, item)| item.clone()));
     persist(&dest, &index)?;
-    let service = service(legacy);
     for (_, value, item) in &staged {
-        write_verified(&service, item, value)?;
+        write_verified(paths, item, value)?;
     }
     index.garbage.truncate(previous_garbage);
     index
@@ -593,7 +664,9 @@ fn change(
     for (key, _, item) in staged {
         index.items.insert(key.clone(), item);
     }
-    index.profiles_to_install = Some(profiles.clone());
+    if let Some(profiles) = profiles {
+        index.profiles_to_install = Some(profiles.clone());
+    }
     index.legacy_retired = index.pending_imports.is_none();
     persist(&dest, &index)?;
     finish(paths, &mut index)?;
@@ -631,10 +704,12 @@ mod tests {
         prepare(&paths).unwrap();
         assert!(!legacy.exists());
         assert_eq!(
-            get(legacy, "inherited").unwrap().as_deref(),
+            get(&paths, "inherited", native::STORAGE)
+                .unwrap()
+                .as_deref(),
             Some("old sample")
         );
-        assert_eq!(get(legacy, "first").unwrap(), None);
+        assert_eq!(get(&paths, "first", native::STORAGE).unwrap(), None);
         assert!(load(legacy).unwrap().unwrap().garbage.is_empty());
     }
 
@@ -656,7 +731,10 @@ mod tests {
         fs::write(legacy.with_extension("json.tmp"), "old provisional bytes").unwrap();
         prepare(&paths).unwrap();
         assert!(!legacy.exists() && !legacy.with_extension("json.tmp").exists());
-        assert_eq!(get(legacy, "unused").unwrap().unwrap(), oauth);
+        assert_eq!(
+            get(&paths, "unused", native::STORAGE).unwrap().unwrap(),
+            oauth
+        );
         let item = &load(legacy).unwrap().unwrap().items["unused"];
         assert!(item.parts > 1);
         assert_eq!(item.parts, oauth.len().div_ceil(PART_SIZE));
@@ -677,12 +755,12 @@ mod tests {
             &load(legacy).unwrap().unwrap(),
         )
         .unwrap();
-        assert!(get(&other.llm_secrets_path, "model").is_err());
+        assert!(get(&other, "model", native::STORAGE).is_err());
         prepare(&paths).unwrap();
         crate::atomic_write_json(legacy, &json!({"model":"stale"})).unwrap();
         assert!(prepare(&paths).is_err());
         assert_eq!(
-            get(legacy, "model").unwrap().as_deref(),
+            get(&paths, "model", native::STORAGE).unwrap().as_deref(),
             Some("fixture-model-key")
         );
         assert!(legacy.exists());
@@ -698,7 +776,7 @@ mod tests {
         update(&paths, &json!({}), [("model".into(), None)].into()).unwrap();
         crate::atomic_write_json(legacy, &json!({"model":"obsolete"})).unwrap();
         assert!(prepare(&paths).is_err());
-        assert_eq!(get(legacy, "model").unwrap(), None);
+        assert_eq!(get(&paths, "model", native::STORAGE).unwrap(), None);
     }
 
     #[test]
@@ -713,6 +791,7 @@ mod tests {
         let abandoned = Item {
             id: "fixture-abandoned".into(),
             parts: 2,
+            storage: Storage::System,
         };
         native::set(&service_name, &account(&abandoned, 0), b"incomplete").unwrap();
         let mut index = Index {
@@ -725,6 +804,7 @@ mod tests {
         let live = Item {
             id: "fixture-live".into(),
             parts: 1,
+            storage: Storage::System,
         };
         native::set(&service_name, &account(&live, 0), b"new value").unwrap();
         index.items.insert("active".into(), live);
@@ -740,7 +820,10 @@ mod tests {
             "new-profile"
         );
         assert!(!legacy.exists());
-        assert_eq!(get(legacy, "active").unwrap().as_deref(), Some("new value"));
+        assert_eq!(
+            get(&paths, "active", native::STORAGE).unwrap().as_deref(),
+            Some("new value")
+        );
         assert!(load(legacy).unwrap().unwrap().profiles_to_install.is_none());
     }
 }

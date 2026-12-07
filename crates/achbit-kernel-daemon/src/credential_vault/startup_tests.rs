@@ -25,6 +25,7 @@ fn locked_legacy_host_opens_history_and_retries_the_original_model_credential_af
         garbage: vec![Item {
             id: "fixture-precommit".into(),
             parts: 1,
+            storage: Storage::System,
         }],
         ..Index::default()
     };
