@@ -202,22 +202,26 @@ pub(crate) async fn release_vendor_threads(catalog: &Path, scope: &str) -> Resul
     };
     for (member, storage, driver, thread, program) in routes {
         #[cfg(unix)]
-        crate::external_agent::history::delete_codex(
-            catalog, scope, &member, &storage, &program, &thread,
-        )
-        .await
-        .map_err(|e| format!("成员 {member} 的 {driver} 会话 {thread} 删除待重试：{e}"))?;
+        {
+            crate::external_agent::history::delete_codex(
+                catalog, scope, &member, &storage, &program, &thread,
+            )
+            .await
+            .map_err(|e| format!("成员 {member} 的 {driver} 会话 {thread} 删除待重试：{e}"))?;
+            let db = catalog_connection(catalog)?;
+            db.execute("WITH RECURSIVE tree(session) AS (SELECT ?5 UNION SELECT r.session FROM collab_vendor_routes r JOIN tree t ON r.parent=t.session WHERE r.scope=?1 AND r.member=?2 AND r.storage=?3 AND r.driver=?4)
+          UPDATE collab_vendor_routes SET state='released' WHERE scope=?1 AND member=?2 AND storage=?3 AND driver=?4 AND session IN tree",
+          params![scope,member,storage,driver,thread]).map_err(|e|e.to_string())?;
+        }
         #[cfg(not(unix))]
         {
-            let _ = program;
+            // No vendor execution backend can own these threads on this platform yet.
+            // Report the bound route instead of marking it released without deleting it.
+            let _ = (storage, program);
             return Err(format!(
                 "成员 {member} 的 {driver} 会话 {thread} 需要支持该厂商的执行平台。"
             ));
         }
-        let db = catalog_connection(catalog)?;
-        db.execute("WITH RECURSIVE tree(session) AS (SELECT ?5 UNION SELECT r.session FROM collab_vendor_routes r JOIN tree t ON r.parent=t.session WHERE r.scope=?1 AND r.member=?2 AND r.storage=?3 AND r.driver=?4)
-          UPDATE collab_vendor_routes SET state='released' WHERE scope=?1 AND member=?2 AND storage=?3 AND driver=?4 AND session IN tree",
-          params![scope,member,storage,driver,thread]).map_err(|e|e.to_string())?;
     }
     Ok(())
 }

@@ -343,6 +343,8 @@ bash ./test.sh full       # Complete registered suite, including shared shells a
 
 `bash ./test.sh static` checks version consistency, shell syntax and Git whitespace and can run on the host. A container snapshot without accessible host-owned Git metadata reports that diff check as skipped; run it on the host separately. Skipped checks are not passing checks.
 
+`required` and the profiles above it also compile the Windows native package set (`x86_64-pc-windows-gnu`) when the GNU cross toolchain and Rust target are installed, so a POSIX-only module cannot break the Windows runtime without failing the standard checks. A container without that toolchain reports the cross-build as skipped. The check compiles the Kernel, Host, CLI and TUI; the Tauri shell is compiled by the Windows package stages.
+
 On Windows, `node --test scripts/tests/windows-installer.test.mjs` executes the replacement script with Windows PowerShell 5.1 against disposable installations. It covers fresh installation, upgrades, ownership preservation, and rollback. The cross-volume case requires the checkout and TEMP to be on different volumes; otherwise that case reports a skip.
 
 The end-to-end suite uses local fixture providers; its results do not establish real-provider connectivity or native desktop behavior. For explicitly requested standard-package/installer acceptance, use the target package for a real CLI conversation and TUI/GUI startup. A Debug test package alone does not require those checks. Documentation-only changes use static and content/link checks without rebuilding the runtime.

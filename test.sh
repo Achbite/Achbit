@@ -79,6 +79,23 @@ run_required() {
   pnpm --filter @achbit/client typecheck
   dev_printf '[test] Manual preview types\n' '[test] 手工预览类型接线\n'
   pnpm --filter @achbit/client typecheck:manual
+  run_windows_cross_check
+}
+
+# Windows is built from this container with the GNU cross toolchain. Compile the
+# same native package set so a POSIX-only change cannot break the Windows runtime
+# without the Linux checks noticing.
+run_windows_cross_check() {
+  local target='x86_64-pc-windows-gnu'
+  if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 \
+    || [ ! -d "$(rustc --print target-libdir --target "$target" 2>/dev/null)" ]; then
+    skipped_checks=$((skipped_checks + 1))
+    dev_printf '[test] Windows cross-build: SKIP (GNU cross toolchain or Rust target is unavailable; bin/win64 was not compiled)\n' '[test] Windows 交叉编译：SKIP（缺少 GNU 交叉工具链或 Rust 目标；未编译 bin/win64）\n'
+    return 0
+  fi
+  dev_printf '[test] Windows cross-build\n' '[test] Windows 交叉编译\n'
+  cargo check --target "$target" -p achbit-kernel-daemon -p achbit-first-party-tools \
+    -p achbit-host-web -p achbit-cli -p achbit-tui
 }
 
 run_workspace_shell() {
