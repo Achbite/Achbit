@@ -821,6 +821,10 @@ impl SessionProjection {
                     .command_id
                     .as_deref()
                     .is_some_and(|id| message.role != "user" || id.is_empty() || id.trim() != id)
+                || message
+                    .assignment_task_id
+                    .as_deref()
+                    .is_some_and(|id| message.role != "user" || id.is_empty() || id.trim() != id)
                 || message.reply_to_interaction.as_ref().is_some_and(|reply| {
                     message.role != "user"
                         || reply.interaction_id.is_empty()
@@ -1668,6 +1672,7 @@ pub struct WorkspaceBindingDisplay {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectionMessage {
     pub guidance_references: Option<Vec<GuidanceReference>>,
+    pub assignment_task_id: Option<String>,
     pub message_id: String,
     pub command_id: Option<String>,
     pub run_id: Option<String>,
@@ -3326,6 +3331,34 @@ mod tests {
             Some("command:first")
         );
         value["messages"][1]["commandId"] = json!("command:first");
+        assert!(decode(&value).is_err());
+    }
+
+    #[test]
+    fn assigned_input_remains_decodable_and_user_scoped() {
+        let mut value = projection_value();
+        let decode =
+            |data: &Value| crate::decode_projection(json!({"ok": true, "data": data}), None);
+        assert!(decode(&value).is_ok());
+        value["messages"][0]["assignmentTaskId"] = json!("task:assigned");
+        assert_eq!(
+            decode(&value).unwrap().messages[0]
+                .assignment_task_id
+                .as_deref(),
+            Some("task:assigned")
+        );
+        for invalid in ["", " task:assigned", "task:assigned "] {
+            value["messages"][0]["assignmentTaskId"] = json!(invalid);
+            assert!(decode(&value).is_err());
+        }
+        value["messages"][0]["assignmentTaskId"] = json!("task:assigned");
+        value["messages"][1]["assignmentTaskId"] = json!("task:assigned");
+        assert!(decode(&value).is_err());
+        value["messages"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("assignmentTaskId");
+        value["messages"][0]["unknownAssignmentField"] = json!(true);
         assert!(decode(&value).is_err());
     }
 
