@@ -101,7 +101,7 @@ export class AgentManager {
     const caller = await this.snapshot(sessionId);
     if (caller.run?.runId !== runId || caller.run.status !== 'running') throw new Error('agent_caller_run_not_active');
     const { capabilities, project: projectEnabled, planner, projectAssignment } = await this.sessions.withActor(sessionId, actor => actor.agentRunAccess(runId));
-    const allowed = operation.action === 'projectSend' || operation.action === 'projectWait' ? capabilities.messaging
+    const allowed = operation.action === 'projectPublish' ? planner && projectEnabled && !caller.agentContext : operation.action === 'projectSend' || operation.action === 'projectWait' ? capabilities.messaging
       : operation.action === 'models' || operation.action === 'send' || operation.action === 'projectMembers' || operation.action === 'projectInspect' ? capabilities.messaging || capabilities.delegation
       : capabilities.delegation;
     if (!allowed) throw new Error('agent_capability_unavailable');
@@ -109,6 +109,13 @@ export class AgentManager {
       ? projectContext(this.host.collaboration.bind(this.host), sessionId, runId, planner, signal)
       : undefined;
     switch (operation.action) {
+      case 'projectPublish':
+        if (!planner || !projectEnabled || caller.agentContext) throw new Error('project_coordinator_required');
+        return {audience:'user'};
+      case 'projectSetFailureReviewer':
+      case 'projectCreateMember':
+        if (!planner || !projectEnabled || caller.agentContext) throw new Error('project_coordinator_required');
+        // Fall through to the same scoped transport as other coordinator operations.
       case 'projectMembers':
       case 'projectAssign':
       case 'projectInspect':
@@ -139,7 +146,8 @@ export class AgentManager {
           : allowedAgentProfiles(settings, presets, owner.run?.profileId);
         const canSpawn = canSpawnAgent(settings, capabilities, !!caller.agentContext) && presets.length > 0;
         const context = await project();
-        const operations = agentOperationDefinitions(capabilities, { project: Boolean(context?.memberId), projectPlanner: Boolean(context?.memberId) && planner && !projectAssignment && !caller.agentContext,
+        const operations = agentOperationDefinitions(capabilities, { project: Boolean(context?.memberId), projectCoordinator: Boolean(context?.memberId) && planner && !caller.agentContext,
+          allowCustomMembers:context?.allowCustomMembers === true, projectPlanner: Boolean(context?.memberId) && planner && !projectAssignment && !caller.agentContext,
           opinionReviewerIds: Array.isArray(context?.opinionReviewerIds) ? context.opinionReviewerIds.filter((id): id is string => typeof id === 'string') : undefined,
           fullConfiguration, helperMenu:menu !== undefined, canSpawn, coordinator: !caller.agentContext,
           allowChildDelegation: settings.allowMemberAnalysis,
@@ -221,7 +229,7 @@ export class AgentManager {
           const target = family.find(item => item.sessionId === operation.agentId);
           if (!target || target.run && !terminal(target.run.status)) throw new Error('agent_child_not_idle');
           const task = await this.start(caller, runId, callId, { action: 'spawn', name: child.displayName,
-            task: operation.task, delivery: 'async', requestCapacity: operation.requestCapacity }, signal, child, grant);
+            task: operation.task, delivery: 'async', requestCapacity: operation.requestCapacity, referenceIds: operation.referenceIds }, signal, child, grant);
           return { taskId: task.taskId, agentId: task.agentSessionId };
         }), signal);
       }
@@ -265,6 +273,8 @@ export class AgentManager {
     caller = await this.snapshot(caller.sessionId);
     if (caller.run?.runId !== runId || caller.run.status !== 'running') throw new Error('agent_caller_run_not_active');
     if (!caller.subagentSettings) throw new Error('agent_settings_missing');
+    const references = operation.referenceIds?.length
+      ? await this.sessions.withActor(caller.sessionId, actor => actor.resolveAgentReferences(operation.referenceIds!)) : [];
     const settings = caller.subagentSettings;
     if (!settings.enabled) throw new Error('agent_disabled');
     const customConfiguration = [operation.capabilities, operation.permissions, operation.runner,
@@ -381,7 +391,7 @@ export class AgentManager {
       if (!existingChild) {
         await this.host.createSession({ sessionId: task.agentSessionId, displayTitle: task.displayName,
           subagentSettings: structuredClone(settings),
-          workspaceBindings: caller.run!.workspaceBindings, profileId: modelSelection!.profileId, recipe,
+          workspaceBindings: caller.workspaceBindings, profileId: modelSelection!.profileId, recipe,
           agentContext: { capabilities, model: instanceModel, ...(operation.peerGroup ? {peerGroup:operation.peerGroup} : {}),
             ...(helpers ? {helpers:structuredClone(helpers)} : {}), ownerSessionId: ownerId, parentSessionId: caller.sessionId,
             parentRunId: runId, parentCallId: callId } });
@@ -395,7 +405,7 @@ export class AgentManager {
         accepted(await child.submit({ schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'message.submit',
           sessionId: task.agentSessionId, commandId: grant ? capacityInputId(task.taskId) : id('agent-input'),
           text: `Task from agent ${caller.sessionId}:\n${task.text}`,
-          ...modelSelection }, {taskId:task.taskId, beforeRunStart:async childRunId => {
+          ...(references.length ? { filesystemReferences: references } : {}), ...modelSelection }, {taskId:task.taskId, beforeRunStart:async childRunId => {
             await this.sessions.withActor(caller.sessionId, parent => parent.recordAgentEvents([{ type: 'agent.task.started', sessionId: caller.sessionId, runId,
               payload: { taskId: task.taskId, childRunId } }]));
             task.childRunId = childRunId;

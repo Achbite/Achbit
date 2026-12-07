@@ -57,7 +57,7 @@ pub(super) fn prepare(db: &Connection, cmd: &Value, confirm: bool) -> R<Value> {
         if let Some(root) = team::root_for_member(db, project, member_id(reference)?)? {
             if let Some(session) = read_json(db,
                 "SELECT json_object('id',s.session_id,'name',s.title) FROM collab_members m
-                 JOIN session_catalog s ON s.project_id=m.project AND s.session_id=m.session WHERE m.project=? AND m.id=?",
+                 JOIN collab_session_identity s ON s.project_id=m.project AND s.session_id=m.session WHERE m.project=? AND m.id=?",
                 params![project,root])? {
                 reference["sessionId"] = session["id"].clone();
                 reference["sessionName"] = session["name"].clone();

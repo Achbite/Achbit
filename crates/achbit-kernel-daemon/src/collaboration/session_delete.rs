@@ -79,12 +79,15 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
                 set.contains(&(PathBuf::from(c), attempt.clone()))
             })
         });
-        if creating || !matches!(status.as_str(), "succeeded" | "failed" | "cancelled") {
+        let handed_off = row.get::<_, bool>(9)?;
+        if creating
+            || (!matches!(status.as_str(), "succeeded" | "failed" | "cancelled") && !handed_off)
+        {
             return fail(&format!(
                 "协作任务仍处于 {status}。请先停止或完成任务并等待回收，再重试删除（{address}）。"
             ));
         }
-        if row.get::<_, Option<bool>>(7)?.unwrap_or(false) {
+        if row.get::<_, Option<bool>>(7)?.unwrap_or(false) || row.get::<_, bool>(8)? {
             return fail(&format!(
                 "外部执行器的回收尚无确认记录，请核对运行环境（{address}）。"
             ));
@@ -123,10 +126,7 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
         let shared: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM collab_members WHERE session=?1)
             OR EXISTS(SELECT 1 FROM collab_attempts WHERE (session=?1 OR json_extract(data,'$.proposedSessionId')=?1)
             AND NOT (project=?2 AND id=?3))", params![s,project,attempt], |r|r.get(0))?;
-        if shared
-            || project_of_session
-                .is_some_and(|classification| classification.as_deref() != Some(&project))
-        {
+        if shared || project_of_session.is_some_and(|_| verify_session(db, &project, &s).is_err()) {
             return fail(&format!(
                 "审查会话 {s} 已另行绑定或移动，请先处理共享引用（{address}）。"
             ));

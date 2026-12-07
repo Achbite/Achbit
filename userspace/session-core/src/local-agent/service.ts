@@ -314,9 +314,9 @@ export class SessionService implements ConversationPort {
     await this.withActor(sessionId, async () => undefined);
   }
 
-  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false): Promise<CommandReply> {
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, workspaceBindings?: readonly WorkspaceBindingDisplay[]): Promise<CommandReply> {
     return this.withActor(command.sessionId, actor => this.submitWhileOpen(command.sessionId,
-      () => actor.submitProject(command, runId, dutyReadOnly, requiresPlanner, projectOpinion)));
+      () => actor.submitProject(command, runId, dutyReadOnly, requiresPlanner, projectOpinion, workspaceBindings)));
   }
 
   private async submitWhileOpen(sessionId: string, submit: () => Promise<CommandReply>): Promise<CommandReply> {

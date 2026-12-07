@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-pub const DESCRIPTION: &str = "Use message.send to address project contacts by display name in to, with text, business type, and optional tags. The project routes each message to its recipients. Use task.create with member and title to assign work. Existing member IDs are also accepted. Use member.contacts to discover eligible peers. Reply with replyTo when answering a particular message. Receive mail with message.recv and acknowledge a deliveryId. Use message.wait with replyTo and a checkpoint when further work depends on a reply. Inspect a delegated result with attempt.read, then use task.review to accept it or request revision with evidence. Use task.retry to dispatch the revision or a permitted recovery.";
+pub const DESCRIPTION: &str = "Use message.send to address project contacts by display name in to, with text, business type, and optional tags. The project routes each message to its recipients. Use task.create with member and title to assign work. Existing member IDs are also accepted. Use member.contacts to discover eligible peers. To answer a question, use its replyWith fields and add your answer in text. For additional mail use message.recv and acknowledge the returned deliveryId. Questions already delivered with this turn include their sender and replyWith address. To suspend your task until a reply arrives, use message.wait with your own outgoing question messageId in replyTo and save the next step in checkpoint. Inspect a delegated result with attempt.read, then use task.review to accept it or request revision with evidence. Use task.retry to dispatch the revision or a permitted recovery.";
 
 /// JSON-RPC IDs are scoped to one connection. Retried frames reuse their request
 /// identity, while subsequent clients can start numbering at one again.
@@ -14,6 +14,16 @@ impl CallIdentities {
     }
     pub fn arguments(&self, raw: &Value) -> Value {
         let mut args = raw["params"]["arguments"].clone();
+        if raw["params"]["name"] == "write_file" && args.is_object() {
+            args["action"] = json!("file.write");
+            if args.get("requestId").is_none() {
+                // The Host scopes this identity to the bound attempt. A vendor reconnect or a
+                // fresh JSON-RPC call can still be the same immutable write proposal.
+                let fields = json!([args["path"], args["content"], args["reason"]]);
+                let digest = Sha256::digest(fields.to_string().as_bytes());
+                args["requestId"] = json!(format!("write-{digest:x}"));
+            }
+        }
         if args.get("requestId").is_none()
             && matches!(
                 args["action"].as_str(),
@@ -55,6 +65,16 @@ pub fn schema() -> Value {
 
 /// Parse only the mailbox MCP's public protocol. Tool execution stays with the bound client.
 pub fn control(raw: &Value, manual: bool) -> Option<Result<Value, String>> {
+    control_with_files(raw, manual, false)
+}
+
+pub const WRITE_DESCRIPTION: &str = "Ask Achbit to create or replace one exact file with the supplied UTF-8 content. Specify the absolute destination and why it is needed for this assignment. The Host shows the proposed bytes for approval and returns the write receipt or refusal.";
+
+pub fn control_with_files(
+    raw: &Value,
+    manual: bool,
+    managed_files: bool,
+) -> Option<Result<Value, String>> {
     match raw["method"].as_str() {
         Some("initialize") => Some(Ok(
             json!({"protocolVersion":raw["params"]["protocolVersion"].as_str().unwrap_or("2025-03-26"),"capabilities":{"tools":{}},"serverInfo":{"name":"achbit-member","version":"1"}}),
@@ -87,11 +107,43 @@ pub fn control(raw: &Value, manual: bool) -> Option<Result<Value, String>> {
                 description.push(' ');
                 description.push_str(EVIDENCE_READ_DESCRIPTION);
             }
-            Some(Ok(
-                json!({"tools":[{"name":"project_mailbox","description":description,"inputSchema":input}]}),
-            ))
+            let mut tools = vec![
+                json!({"name":"project_mailbox","description":description,"inputSchema":input}),
+            ];
+            if managed_files && !manual {
+                tools.push(json!({"name":"write_file","description":WRITE_DESCRIPTION,"inputSchema":{
+                    "type":"object","additionalProperties":false,"properties":{
+                        "path":{"type":"string","description":"Absolute destination filename."},
+                        "content":{"type":"string","description":"Complete UTF-8 file contents, including desired line endings."},
+                        "reason":{"type":"string","description":"Purpose of the proposed write."},
+                        "requestId":{"type":"string","description":"Optional key to replay the same immutable request after reconnect."}},
+                    "required":["path","content","reason"]}}));
+            }
+            Some(Ok(json!({"tools":tools})))
         }
-        Some("tools/call") if raw["params"]["name"] == "project_mailbox" => None,
+        Some("tools/call")
+            if raw["params"]["name"] == "project_mailbox"
+                && raw["params"]["arguments"]["action"] != "file.write" =>
+        {
+            None
+        }
+        Some("tools/call") if managed_files && !manual && raw["params"]["name"] == "write_file" => {
+            let args = &raw["params"]["arguments"];
+            if args.as_object().is_some_and(|o| {
+                o.keys()
+                    .all(|k| matches!(k.as_str(), "path" | "content" | "reason" | "requestId"))
+            }) && ["path", "content", "reason"]
+                .iter()
+                .all(|k| args[*k].is_string())
+                && args.get("requestId").is_none_or(Value::is_string)
+            {
+                None
+            } else {
+                Some(Err(
+                    "write_file requires path, content, reason and an optional requestId".into(),
+                ))
+            }
+        }
         _ => Some(Err("unsupported member method".into())),
     }
 }
@@ -112,6 +164,48 @@ pub fn tool_result(value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owned_file_tool_freezes_body_and_uses_attempt_transport_identity() {
+        let list = json!({"method":"tools/list"});
+        let supports = |manual, files| {
+            control_with_files(&list, manual, files).unwrap().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "write_file")
+        };
+        assert!(supports(false, true));
+        assert!(!supports(false, false));
+        assert!(!supports(true, true));
+        let request = json!({"id":3,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"/data/x","content":"a\nb","reason":"test"}}});
+        assert!(control_with_files(&request, false, true).is_none());
+        let ids = CallIdentities::new().unwrap();
+        let args = ids.arguments(&request);
+        assert_eq!(args["action"], "file.write");
+        assert_eq!(args["content"], "a\nb");
+        assert_eq!(args, ids.arguments(&request));
+        assert!(args["requestId"].is_string());
+        let mut retry = request.clone();
+        retry["id"] = json!(24);
+        let repeat = CallIdentities::new().unwrap().arguments(&retry);
+        assert_eq!(repeat["requestId"], ids.arguments(&request)["requestId"]);
+        for (field, value) in [
+            ("path", "/data/y"),
+            ("content", "other"),
+            ("reason", "new proposal"),
+        ] {
+            let mut changed = retry.clone();
+            changed["params"]["arguments"][field] = json!(value);
+            assert_ne!(repeat["requestId"], ids.arguments(&changed)["requestId"]);
+        }
+        retry["params"]["arguments"]["requestId"] = json!("explicit-new-write");
+        assert_eq!(ids.arguments(&retry)["requestId"], "explicit-new-write");
+        let mut other = request.clone();
+        other["params"]["arguments"]["attemptId"] = json!("foreign");
+        assert!(control_with_files(&other, false, true).unwrap().is_err());
+        assert!(control_with_files(&request, false, false).unwrap().is_err());
+    }
+
     #[test]
     fn managed_read_is_discoverable_and_denial_is_a_tool_error() {
         let request = json!({"method":"tools/list"});

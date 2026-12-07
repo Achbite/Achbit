@@ -12,8 +12,18 @@ fn descriptor(
     let message = |sender: &str, to: Value, ty: &str| json!({"senderId":sender,"recipientIds":to,"messageType":ty});
     let state = |subject: &str, from: Value, to: &str| json!({"stateSubject":subject,"fromStatus":from,"toStatus":to});
     let entry = match kind {
+        "team.failureReviewer.updated" => message(
+            req(payload, "actorId")?,
+            json!([opt(payload, "reviewerId").unwrap_or(actor)]),
+            kind,
+        ),
         "message.sent" => message(actor, payload["to"].clone(), req(payload, "type")?),
-        "message.acknowledged" | "message.undeliverable" => {
+        "message.acknowledged"
+        | "message.undeliverable"
+        | "message.external.offered"
+        | "message.external.accepted"
+        | "message.external.deferred"
+        | "message.external.uncertain" => {
             let sender: Option<String> = db
                 .query_row(
                     "SELECT sender FROM collab_deliveries WHERE project=? AND id=?",
@@ -47,6 +57,43 @@ fn descriptor(
             json!([actor]),
             kind,
         ),
+        "attempt.queued" if payload["dispatch"].is_string() => {
+            message(req(payload, "senderId")?, json!([actor]), "task.reassigned")
+        }
+        "attempt.supervision" => {
+            let before = payload
+                .get("previousPhase")
+                .unwrap_or(&payload["fromStatus"]);
+            let after = opt(payload, "phase")
+                .or_else(|| opt(payload, "status"))
+                .unwrap_or("assigned");
+            if before.as_str() == Some(after) {
+                return Ok(None);
+            }
+            state("supervision", before.clone(), after)
+        }
+        "attempt.review.inspected" => state("review", json!("pending"), "inspected"),
+        "run.waiting" if payload["reason"] == "plan" => state("plan", Value::Null, "awaitingUser"),
+        "plan.confirmed"
+        | "plan.revision.requested"
+        | "plan.cancelled"
+        | "plan.invalidated"
+        | "plan.review.requested"
+            if payload["closesHumanWait"] == true =>
+        {
+            state(
+                "plan",
+                json!("awaitingUser"),
+                match kind {
+                    "plan.confirmed" => "confirmed",
+                    "plan.revision.requested" => "revisionRequested",
+                    "plan.cancelled" => "cancelled",
+                    "plan.invalidated" => "invalidated",
+                    _ => "reviewing",
+                },
+            )
+        }
+        "attempt.opinion.blocked" => state("review", Value::Null, "blocked"),
         "attempt.opinion.requested" => message(actor, json!([id(payload, "reviewerId")?]), kind),
         "attempt.opinion.returned" => message(id(payload, "senderId")?, json!([actor]), kind),
         "attempt.review.assigned" => message("@host", json!([actor]), kind),
@@ -55,6 +102,26 @@ fn descriptor(
             json!([actor]),
             kind,
         ),
+        "file.write.requested" | "file.write.deferred" => message(
+            actor,
+            json!([match opt(payload, "status") {
+                Some("model" | "reviewing") => "@approval-reviewer",
+                Some("human") => "@user",
+                _ => "@host",
+            }]),
+            kind,
+        ),
+        "file.write.reviewed" | "file.write.decided" => message(
+            if kind == "file.write.reviewed" {
+                "@approval-reviewer"
+            } else {
+                "@user"
+            },
+            json!([actor]),
+            kind,
+        ),
+        "file.write.review.started" => state("file.write", json!("model"), "reviewing"),
+        "file.write.finished" => state("file.write", Value::Null, req(payload, "status")?),
         "evidence.requested" => message(
             actor,
             json!([match opt(payload, "status") {
@@ -77,11 +144,22 @@ fn descriptor(
         "attempt.running" | "attempt.waiting" | "attempt.queued" | "attempt.succeeded"
         | "attempt.failed" | "attempt.cancelled" => {
             let next = kind.strip_prefix("attempt.").unwrap();
+            if payload["fromStatus"] == next
+                && kind == "attempt.queued"
+                && payload["previousAttemptId"].is_string()
+            {
+                return Ok(Some(state("attempt", Value::Null, "queued")));
+            }
             if payload["fromStatus"] == next {
                 return Ok(None);
             }
             state("attempt", payload["fromStatus"].clone(), next)
         }
+        "member.draining" | "member.stopping" | "member.retired" => state(
+            "member",
+            payload["fromStatus"].clone(),
+            kind.strip_prefix("member.").unwrap(),
+        ),
         "member.waiting" => state("dependency", Value::Null, "waiting"),
         "member.resumed" => state("dependency", json!("waiting"), "resolved"),
         _ => return Ok(None),
@@ -102,7 +180,7 @@ pub(super) fn record(
     let Some(actor) = member_id else {
         return Ok(());
     };
-    let Some(mut entry) = descriptor(db, p, kind, actor, payload)? else {
+    let Some(entry) = descriptor(db, p, kind, actor, payload)? else {
         return Ok(());
     };
     let Some(root) = team::root_for_member(db, p, actor)? else {
@@ -119,23 +197,59 @@ pub(super) fn record(
     let Some(session) = session else {
         return Ok(());
     };
-    // A status notification carries correlation only. Evidence and tool output
-    // remain in the originating attempt even when the terminal result is long.
-    entry["payload"] = if entry.get("stateSubject").is_some() {
-        let mut v = json!({});
-        for key in ["runId", "replyTo", "requestId", "reason"] {
-            if let Some(value) = payload.get(key).filter(|value| value.is_string()) {
-                v[key] = value.clone();
-            }
-        }
-        v
-    } else {
-        payload.clone()
+    write(
+        db, p, &session, audit_seq, kind, member_id, task, attempt, payload, entry,
+    )
+}
+
+pub(super) fn restore(
+    db: &Connection,
+    p: &str,
+    session: &str,
+    audit: i64,
+    kind: &str,
+    actor: &str,
+    task: Option<&str>,
+    attempt: Option<&str>,
+    payload: &Value,
+) -> R<()> {
+    let Some(entry) = descriptor(db, p, kind, actor, payload)? else {
+        return Ok(());
     };
+    write(
+        db,
+        p,
+        session,
+        audit,
+        kind,
+        Some(actor),
+        task,
+        attempt,
+        payload,
+        entry,
+    )
+}
+
+fn write(
+    db: &Connection,
+    p: &str,
+    session: &str,
+    audit_seq: i64,
+    kind: &str,
+    member_id: Option<&str>,
+    task: Option<&str>,
+    attempt: Option<&str>,
+    payload: &Value,
+    entry: Value,
+) -> R<()> {
+    let mut entry = bus_reader::projection(entry, kind, payload);
+    bus_reader::attach_cause(db, p, payload, &mut entry)?;
     db.execute("INSERT INTO collab_session_bus(project,session,seq,audit_seq,type,member,task,attempt,payload,at)
         SELECT ?1,?2,coalesce((SELECT max(seq) FROM collab_session_bus WHERE project=?1 AND session=?2),0)+1,
-          ?3,?4,?5,?6,?7,?8,at FROM collab_events WHERE project=?1 AND seq=?3",
-        params![p,session,audit_seq,kind,member_id,task,attempt,entry.to_string()])?;
+          ?3,?4,?5,?6,?7,?8,coalesce(CASE WHEN length(?9)>=12 AND ?9 NOT GLOB '*[^0-9]*' THEN strftime('%Y-%m-%dT%H:%M:%fZ',cast(?9 AS REAL)/1000,'unixepoch') ELSE ?9 END,at) FROM collab_events WHERE project=?1 AND seq=?3",
+        params![p,session,audit_seq,kind,member_id,task,attempt,entry.to_string(),opt(payload,"occurredAt")])?;
+    let sequence = delivery_seq(db, p, audit_seq)?;
+    bus_reader::index(db, p, session, sequence, member_id, task, attempt, &entry)?;
     Ok(())
 }
 
@@ -158,42 +272,10 @@ pub(super) fn page(
     limit: usize,
 ) -> R<Value> {
     verify_session(db, p, session)?;
-    if after < 0 || before.is_some_and(|s| s <= 0) || !(1..=256).contains(&limit) {
-        return fail("Invalid conversation bus cursor or limit");
-    }
-    let order = if before.is_some() { "DESC" } else { "ASC" };
-    let sql=format!("SELECT seq,type,member,task,attempt,payload,at FROM collab_session_bus WHERE project=?1 AND session=?2 AND seq>?3 AND (?4 IS NULL OR seq<?4) ORDER BY seq {order} LIMIT ?5");
-    let mut stmt = db.prepare(&sql)?;
-    let mut rows = stmt.query(params![p, session, after, before, limit as i64])?;
-    let mut events = Vec::new();
-    while let Some(r) = rows.next()? {
-        let mut e: Value = serde_json::from_str(&r.get::<_, String>(5)?)?;
-        e["sequence"] = json!(r.get::<_, i64>(0)?);
-        e["type"] = json!(r.get::<_, String>(1)?);
-        e["createdAt"] = json!(r.get::<_, String>(6)?);
-        for (key, i) in [("memberId", 2), ("taskId", 3), ("attemptId", 4)] {
-            if let Some(v) = r.get::<_, Option<String>>(i)? {
-                e[key] = json!(v);
-            }
-        }
-        events.push(e);
-    }
-    if before.is_some() {
-        events.reverse();
-    }
-    let last = events
-        .last()
-        .and_then(|e| e["sequence"].as_i64())
-        .unwrap_or(after);
-    let first = events
-        .first()
-        .and_then(|e| e["sequence"].as_i64())
-        .or(before)
-        .unwrap_or(after);
-    let earlier: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collab_session_bus WHERE project=? AND session=? AND seq<?)",
-        params![p, session, first],
-        |r| r.get(0),
-    )?;
-    Ok(json!({"events":events,"throughSequence":last,"hasEarlierEvents":earlier}))
+    bus_reader::query(
+        db,
+        p,
+        session,
+        &json!({"afterSequence":after,"beforeSequence":before,"limit":limit}),
+    )
 }

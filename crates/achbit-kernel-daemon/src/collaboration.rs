@@ -6,38 +6,58 @@ use std::{fmt, sync::OnceLock};
 use tokio::sync::watch;
 
 pub(crate) mod activity;
+mod appointment;
+mod attempt_mail;
+pub(crate) mod checkpoint_context;
 mod entities;
 mod external_inbox;
+mod retirement;
 pub(crate) use external_inbox::{offer_external_mail, resolve_external_mail, ExternalMailReceipt};
+mod failure_reviewer_config;
+mod file_approval;
 mod gate;
 pub(crate) mod journal_wake;
 mod mail;
+mod member_requests;
 mod model_config;
 mod native;
 pub(crate) mod network;
 mod opinion;
 mod pairing;
+mod reader_snapshot;
 mod recovery;
 mod registry_removal;
 mod review;
 pub(crate) use pairing::paired_command;
 mod session_delete;
 pub(crate) use session_delete::check_session_delete;
+mod bus_correlation;
+mod bus_migration;
+mod bus_reader;
+mod bus_recovery;
+mod consult;
+mod routing;
+pub(crate) mod scope_domain;
 mod scoped_view;
 mod source;
 mod supervision;
+mod task_materials;
 mod team;
 mod team_bus;
 mod team_delete;
 mod templates;
+mod terminal;
 pub(crate) mod tool_parts;
 pub(crate) use native::create_session;
 pub(crate) use team_delete::purge as purge_owned_team;
+pub(crate) mod vendor_routes;
 mod work;
 pub(crate) use mail::external_message;
 pub(crate) use source::next_duty_delay;
+#[cfg(test)]
+pub(crate) use work::finish_external;
 pub(crate) use work::{
-    claimed_external, external_cancelled, finish_external, record_external_commands,
+    claimed_external, external_cancelled, finish_external_with_release, record_external_commands,
     recover_external, ExternalJob,
 };
 
@@ -181,10 +201,12 @@ fn append(
     payload: &Value,
 ) -> R<i64> {
     let next = seq(db, p)? + 1;
+    let stored = bus_reader::audit_payload(kind, payload);
     db.execute(
         "INSERT INTO collab_events VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-        params![p, next, kind, member, task, attempt, payload.to_string()],
+        params![p, next, kind, member, task, attempt, stored.to_string()],
     )?;
+    bus_reader::store_message(db, p, next, kind, payload)?;
     team_bus::record(db, p, next, kind, member, task, attempt, payload)?;
     Ok(next)
 }
@@ -207,6 +229,57 @@ fn member(db: &Connection, p: &str, m: &str) -> R<Value> {
     .ok_or_else(|| Failure("Unknown project member".into()))?;
     team::with_root(db, p, value)
 }
+pub(crate) fn verify_member_account(
+    catalog: &std::path::Path,
+    registration_value: &Value,
+    v: &Value,
+) -> Result<(), String> {
+    verify_member_account_in_catalog(catalog, registration_value, v).map_err(|e| e.to_string())
+}
+
+fn verify_member_account_in_catalog(
+    catalog: &std::path::Path,
+    registration_value: &Value,
+    v: &Value,
+) -> R<()> {
+    let db = Connection::open_with_flags(catalog, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = db.unchecked_transaction()?;
+    let scope = id(v, "scopeSessionId")?;
+    let project = id(v, "projectId")?;
+    let member_id = id(v, "memberId")?;
+    if scope_domain::placement(&tx, scope)?
+        .as_deref()
+        .unwrap_or(scope)
+        != project
+    {
+        return fail("external_account_outside_conversation");
+    }
+    let domain = scope_domain::runtime_domain(&tx, scope, None)?
+        .ok_or_else(|| Failure("external_account_outside_conversation".into()))?;
+    if team::owner_session(&tx, &domain, member_id)?.as_deref() != Some(scope) {
+        return fail("external_account_outside_conversation");
+    }
+    let m = member(&tx, &domain, member_id)?;
+    let reg = registration(&tx, id(v, "id")?)?;
+    if m["registrationId"] != reg["id"]
+        || m["enabled"] != true
+        || m["lifecycle"].as_str().is_some_and(|x| x != "active")
+        || reg["enabled"] != true
+        || reg != *registration_value
+        || id(v, "instanceId")? != reg["instanceId"].as_str().unwrap_or("legacy")
+    {
+        return fail("external_account_registration_mismatch");
+    }
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_family_cleanup WHERE session_id=?)",
+        [scope],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return fail("external_account_scope_deleting");
+    }
+    Ok(())
+}
+
 fn registration(db: &Connection, key: &str) -> R<Value> {
     let entry = read_json(db, "SELECT data FROM collab_registry WHERE id=?", [key])?
         .ok_or_else(|| Failure("Unknown registration".into()))?;
@@ -227,7 +300,7 @@ fn enabled_member(db: &Connection, p: &str, m: &str) -> R<Value> {
 }
 fn verify_session(db: &Connection, p: &str, s: &str) -> R<()> {
     if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_catalog WHERE project_id=? AND session_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM collab_session_identity WHERE project_id=? AND session_id=?)",
         params![p, s],
         |r| r.get::<_, bool>(0),
     )? {
@@ -247,13 +320,7 @@ fn actor(db: &Connection, p: &str, s: &str) -> R<Value> {
         .ok_or_else(|| Failure("Session has no project mandate".into()))?;
     enabled_member(db, p, &x)
 }
-fn connection(c: &FsPath, s: &FsPath) -> R<Connection> {
-    let conn = Connection::open(c)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
-    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-    conn.execute_batch(include_str!(
-        "../../../contracts/agent-runtime/collaboration.sql"
-    ))?;
+fn attach_journal(conn: &Connection, s: &FsPath) -> R<()> {
     // Session Service owns this database. Do not create an empty journal during startup.
     if s.is_file() {
         let mut uri = reqwest::Url::from_file_path(s)
@@ -261,7 +328,24 @@ fn connection(c: &FsPath, s: &FsPath) -> R<Connection> {
         uri.set_query(Some("mode=ro"));
         conn.execute("ATTACH DATABASE ?1 AS journal", [uri.as_str()])?;
     }
+    Ok(())
+}
+fn connection(c: &FsPath, s: &FsPath) -> R<Connection> {
+    let conn = Connection::open(c)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    conn.execute_batch(vendor_routes::SCHEMA)?;
+    conn.execute_batch(scope_domain::SCHEMA)?;
+    conn.execute_batch(include_str!(
+        "../../../contracts/agent-runtime/collaboration.sql"
+    ))?;
+    attach_journal(&conn, s)?;
     entities::seed(&conn)?;
+    bus_migration::upgrade(&conn)?;
+    bus_recovery::upgrade(&conn)?;
+    bus_correlation::upgrade(&conn)?;
+    bus_correlation::upgrade_file_receipts(&conn)?;
+    scope_domain::backfill(&conn)?;
     Ok(conn)
 }
 fn transaction<T>(c: &FsPath, s: &FsPath, f: impl FnOnce(&Transaction<'_>) -> R<T>) -> R<T> {
@@ -319,6 +403,28 @@ pub(crate) async fn session_command(
     }
     transport(state, v, true).await
 }
+// Resolve an existing native or paired actor to the owning conversation before
+// its attempt freezes the workspace. This read does not grant dispatch authority.
+fn prepare_routed_workdir(
+    gui: &mut crate::GuiState,
+    sql: &str,
+    bindings: impl rusqlite::Params,
+) -> Result<(), String> {
+    let db = Connection::open_with_flags(
+        &gui.paths.catalog_store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    let owner = db
+        .query_row(sql, bindings, |r| r.get::<_, Option<String>>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    if let Some(s) = owner {
+        crate::conversation_api::prepare_dispatch_default(gui, &s, None).map_err(|e| e.message)?;
+    }
+    Ok(())
+}
 async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiResponse> {
     let (paths, settings_path, data_dir) = match state.gui.lock() {
         Ok(gui) => (
@@ -332,6 +438,35 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
         Err(_) => return ApiResponse::error("collaboration_store", "Host catalog lock failed"),
     };
     let action = opt(&v, "action").unwrap_or("").to_owned();
+    if matches!(
+        action.as_str(),
+        "task.create" | "task.retry" | "team.activate" | "coordinator.bind"
+    ) {
+        let mut gui = match state.gui.lock() {
+            Ok(guard) => guard,
+            Err(_) => return ApiResponse::error("collaboration_store", "Host catalog lock failed"),
+        };
+        let prepared = if !internal {
+            match (opt(&v, "scopeSessionId"), opt(&v, "projectId")) {
+                (Some(s), Some(p)) => {
+                    crate::conversation_api::prepare_dispatch_default(&mut gui, s, Some(p))
+                        .map_err(|e| e.message)
+                }
+                _ => Ok(()),
+            }
+        } else if action == "coordinator.bind" {
+            match opt(&v, "sessionId") {
+                Some(s) => crate::conversation_api::prepare_dispatch_default(&mut gui, s, None)
+                    .map_err(|e| e.message),
+                None => Ok(()),
+            }
+        } else {
+            prepare_routed_workdir(&mut gui,"SELECT coalesce((SELECT t.data->>'$.ownerSessionId' FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task WHERE a.session=?1 AND a.run=?2 AND a.status='running'),(SELECT session FROM collab_scope_domains WHERE session=?1))",params![opt(&v,"sessionId"),opt(&v,"runId")])
+        };
+        if let Err(message) = prepared {
+            return ApiResponse::error("collaboration_workdir", message);
+        }
+    }
     let _registration_operation = if !internal
         && (matches!(action.as_str(), "registry.remove" | "registry.probe")
             || action.starts_with("registry.account."))
@@ -362,6 +497,13 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
     };
     let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
     let mut wake = subscribe_changes();
+    let mut attempt_history_poll = (wait_ms > 0
+        && !internal
+        && action == "attempt.read"
+        && v.get("beforeCommunicationSequence").is_none()
+        && opt(&v, "scopeSessionId").is_some()
+        && opt(&v, "afterActivityCursor").is_some())
+    .then(|| crate::external_agent::history::AttemptHistoryPoll::new(deadline));
     loop {
         let ((c, s), mut cmd) = (paths.clone(), v.clone());
         if internal && action == "native.next" {
@@ -379,7 +521,9 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
             };
             cmd["maxConcurrent"] = json!(limit);
         }
-        let model_options = if internal && action == "member.configureModel" {
+        let model_options = if internal
+            && matches!(action.as_str(), "member.configureModel" | "project.context")
+        {
             let gui = match state.gui.lock() {
                 Ok(gui) => gui,
                 Err(_) => {
@@ -395,6 +539,9 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
             (!internal && action.starts_with("registry.")).then(|| data_dir.clone());
         let check_network = action.starts_with("evidence.") || action == "project.snapshot";
         match tokio::task::spawn_blocking(move || {
+            if let Some(query) = reader_snapshot::Query::user(req(&cmd, "action")?, internal) {
+                return query.snapshot(&c, &s, &cmd);
+            }
             transaction(&c, &s, |db| {
                 if let Some(data) = &registry_data {
                     entities::retire_external_seeds(db, data)?;
@@ -402,10 +549,17 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                 if check_network && network::global_denies(&settings)? {
                     network::deny_pending(db)?;
                 }
-                if let Some(options) = &model_options {
+                if let Some(options) = model_options.as_ref().filter(|_| cmd["action"] == "member.configureModel") {
                     return configure_model(db, &cmd, options.as_deref().map_err(String::as_str));
                 }
-                let result = dispatch(db, &cmd, internal)?;
+                let mut result = dispatch(db, &cmd, internal)?;
+                if cmd["action"] == "project.context" && result["availableExecutors"].is_array() {
+                    if let Some(Ok(profiles)) = &model_options {
+                        result["availableNativeProfiles"] = json!(profiles.iter().map(|m| json!({
+                            "profileId":m["profileId"],"name":m["name"],"model":m["model"],"reasoningEfforts":m["reasoningEfforts"]
+                        })).collect::<Vec<_>>());
+                    }
+                }
                 if let Some(data) = &registry_data {
                     if cmd["action"] == "registry.remove" && result["status"] == "pending" {
                         registry_removal::check_directories(db, data, &cmd)?;
@@ -417,6 +571,15 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
         .await
         {
             Ok(Ok(mut result)) => {
+                // Retirement is durable and rejects future private logins. Drain any already
+                // pending login before acknowledging even a retirement that waits for a task.
+                if action == "member.retire" {
+                    if let (Some(scope),Some(member)) = (opt(&v,"scopeSessionId"),opt(&result,"memberId")) {
+                        if let Err(message)=crate::external_agent::release_retiring_member_account(&paths.0,scope,member).await {
+                            return ApiResponse::error("external_agent_account",message);
+                        }
+                    }
+                }
                 if action == "registry.remove" && result["status"] == "pending" {
                     let (Some(storage_key), Some(kind)) =
                         (result["storageKey"].as_str(), result["kind"].as_str())
@@ -473,8 +636,10 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                     }
                 }
                 if let Some(op) = action.strip_prefix("registry.account.") {
-                    return match crate::external_agent::account_command(&data_dir, &result, op, &v)
-                        .await
+                    return match crate::external_agent::account_command(
+                        &paths.0, &data_dir, &result, op, &v,
+                    )
+                    .await
                     {
                         Ok(account) => ApiResponse::ok(account),
                         Err(message) => ApiResponse::error("external_agent_account", message),
@@ -482,6 +647,18 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                 }
                 if action == "registry.probe" {
                     return probe_and_save(&state, &paths, result).await;
+                }
+                if !internal
+                    && v.get("scopeSessionId").is_some()
+                    && matches!(action.as_str(), "attempt.read" | "attempt.tool.read")
+                {
+                    if let Err(message) =
+                        crate::external_agent::history::enrich(
+                            &paths.0, &v, &mut result, attempt_history_poll.as_mut(),
+                        ).await
+                    {
+                        return ApiResponse::error("external_agent_history", message);
+                    }
                 }
                 let empty = match action.as_str() {
                     "attempt.read" if !internal => opt(&v, "afterActivityCursor")
@@ -494,13 +671,18 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                     "message.wait" => result["deliveries"].as_array().is_some_and(Vec::is_empty),
                     _ => false,
                 };
-                if wait_ms == 0
-                    || !empty
-                    || tokio::time::timeout_at(deadline, wake.changed())
-                        .await
-                        .is_err()
-                {
+                let now = tokio::time::Instant::now();
+                if wait_ms == 0 || !empty || now >= deadline {
                     return ApiResponse::ok(result);
+                }
+                let refresh_at = attempt_history_poll
+                    .as_ref()
+                    .and_then(|poll| poll.refresh_at())
+                    .map_or(deadline, |refresh| refresh.min(deadline));
+                match tokio::time::timeout_at(refresh_at, wake.changed()).await {
+                    Ok(Ok(())) => {}
+                    Err(_) if refresh_at < deadline => {}
+                    _ => return ApiResponse::ok(result),
                 }
             }
             Ok(Err(e)) => {
@@ -525,6 +707,18 @@ fn repeat(
     } else {
         who
     };
+    // Preserve the scoped command envelope for cleanup. Its digest compares the
+    // exact authored input on retries without storing a second copy of the letter.
+    let encoded = v.to_string();
+    let mut stored = v.clone();
+    if v["action"] == "message.send" && v.get("text").is_some() {
+        use sha2::{Digest, Sha256};
+        stored.as_object_mut().unwrap().insert(
+            "text".into(),
+            json!({"sha256":format!("{:x}",Sha256::digest(encoded.as_bytes()))}),
+        );
+    }
+    let compact = stored.to_string();
     if let Some((body, resp)) = db
         .query_row(
             "SELECT body,response FROM collab_receipts WHERE project=? AND actor=? AND request=?",
@@ -533,15 +727,17 @@ fn repeat(
         )
         .optional()?
     {
-        if body != v.to_string() {
+        if body != encoded && body != compact {
             return fail("Request ID was already used for different input");
         }
         return Ok(serde_json::from_str(&resp)?);
     }
+    let before = seq(db, p)?;
     let result = f()?;
+    bus_correlation::command(db, p, request, before, seq(db, p)?)?;
     db.execute(
         "INSERT INTO collab_receipts VALUES(?,?,?,?,?)",
-        params![p, who, request, v.to_string(), result.to_string()],
+        params![p, who, request, compact, result.to_string()],
     )?;
     Ok(result)
 }
@@ -554,13 +750,22 @@ fn configure_model(db: &Connection, v: &Value, models: Result<&[Value], &str>) -
 }
 
 fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
+    scope_domain::command(db, v, internal, |cmd| dispatch_storage(db, cmd, internal))
+}
+fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
     let action = req(v, "action")?;
-    if matches!(action, "template.list" | "template.save") {
+    if matches!(
+        action,
+        "template.list" | "template.save" | "template.delete"
+    ) {
         if internal {
             return fail("Template management requires Host user authorization");
         }
         if action == "template.list" {
             return Ok(json!({"templates":templates::list(db)?}));
+        }
+        if action == "template.delete" {
+            return templates::delete(db, v);
         }
         return templates::save(db, v);
     }
@@ -571,7 +776,21 @@ fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         return entities::registry_action(db, action, v);
     }
     match action {
-        "evidence.nextReview" if internal => return network::next_review(db),
+        "evidence.nextReview" if internal => {
+            let next = network::next_review(db)?;
+            if !next["request"].is_null() {
+                return Ok(next);
+            }
+            return file_approval::next_review(db);
+        }
+        "evidence.reviewed" if internal && id(v, "approvalId")?.starts_with("file-") => {
+            return file_approval::decide(db, v, true)
+        }
+        "file.decide" if !internal => {
+            return repeat(db, id(v, "projectId")?, "@user", v, || {
+                file_approval::decide(db, v, false)
+            })
+        }
         "evidence.reviewed" if internal => return network::decide(db, v, true),
         "evidence.decide" if !internal => return network::decide(db, v, false),
         _ => {}
@@ -587,6 +806,9 @@ fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
     }
     if action == "project.context" && internal {
         return entities::context(db, id(v, "sessionId")?, opt(v, "runId"));
+    }
+    if let Some(query) = reader_snapshot::Query::user(action, internal) {
+        return query.read(db, v);
     }
     let p = id(v, "projectId")?;
     project_exists(db, p)?;
@@ -667,12 +889,24 @@ fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
             )?;
             Ok(json!({"sequence":team_bus::delivery_seq(db,p,sequence)?}))
         }),
+        "team.setFailureReviewer" => repeat(db, p, who.unwrap_or("@user"), v, || {
+            failure_reviewer_config::configure(db, p, v, from.as_ref())
+        }),
+        "team.setCustomizationPolicy" if !internal => {
+            repeat(db, p, "@user", v, || appointment::policy(db, p, v))
+        }
+        "member.createForSession" if internal => {
+            let owner = from.as_ref().unwrap();
+            repeat(db, p, member_id(owner)?, v, || {
+                appointment::create(db, p, v, owner)
+            })
+        }
+        "member.retire" if !internal => repeat(db, p, "@user", v, || retirement::command(db, p, v)),
         "reviewRoute.save" if !internal => gate::save(db, p, v),
         "project.snapshot" if !internal && v.get("scopeSessionId").is_some() => {
             scoped_view::snapshot(db, p, id(v, "scopeSessionId")?)
         }
         "project.snapshot" if !internal => entities::snapshot(db, p),
-        "member.history" if !internal => work::member_history(db, p, v),
         "events.read" if !internal && v.get("scopeSessionId").is_some() => team_bus::page(
             db,
             p,
@@ -717,7 +951,7 @@ fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
                 } else {
                     None
                 };
-                review::link_request(db, p, task, origin)
+                opinion::configure_delivery(db, p, v, review::link_request(db, p, task, origin)?)
             })
         }
         "task.claim" | "task.settle" | "task.bind" if internal => {
@@ -740,6 +974,13 @@ async fn probe_and_save(
 ) -> Json<ApiResponse> {
     let result = if entry["kind"] == "native" {
         state.execution.admit(false).map(|_|json!({"kind":"native","executable":"","available":true,"protocol":"session","details":{}})).map_err(|error|error.message)
+    } else if entry["transport"] == "antigravity-headless" {
+        crate::external_agent::probe_oneshot(entry["executable"].as_str().unwrap_or("")).map(
+            |mut v| {
+                v["protocol"] = json!("antigravity-headless");
+                v
+            },
+        )
     } else {
         crate::external_agent::probe(
             entry["kind"].as_str().unwrap_or(""),

@@ -15,7 +15,40 @@ pub(super) fn session_request(
     Ok(request_text(db, project, &origin)?.map(|_| origin))
 }
 
+// A bus wake can acquire a new human request while the resident coordinator is running.
+// Only the latest agent composition describes what its next tool call could have seen.
+fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
+    let sql = format!("{} , current_request AS (
+        SELECT e.sequence,e.payload_json FROM journal.session_events e
+        JOIN collab_members owner ON owner.session=e.session_id AND owner.project=?3
+          AND owner.data->>'$.plannerMandate'=1 AND owner.data->>'$.ownerSessionId'=owner.session
+          AND owner.data->>'$.teamRootId'=owner.id
+        JOIN collab_session_identity binding ON binding.session_id=owner.session AND binding.project_id=owner.project
+        WHERE e.session_id=?1 AND e.run_id=?2 AND e.event_type='context.composed' AND e.payload_json->>'$.purpose'='agent'
+        ORDER BY e.sequence DESC LIMIT 1
+    )
+    SELECT json_object('sessionId',?1,'runId',?2,'messageId',h.message)
+    FROM current_request c, json_each(c.payload_json,'$.messages') m
+    JOIN human h ON h.run=?2 AND h.kind='message.committed' AND h.seq<c.sequence
+      AND m.value->>'$.contributionId'='message:'||h.message
+      AND m.value->>'$.role'='user' AND m.value->>'$.contributionKind'='journalMessages'
+    JOIN journal.session_events start ON start.session_id=?1 AND start.run_id=?2 AND start.event_type='run.started'
+      AND start.payload_json->>'$.runtimeSnapshot.collaborationRole'='planner'
+      AND start.payload_json->>'$.inputMessageId' IS NOT h.message AND start.sequence<h.seq
+    WHERE EXISTS(SELECT 1 FROM journal.session_events accepted WHERE accepted.session_id=?1
+      AND accepted.event_type='input.accepted' AND (accepted.run_id IS NULL OR accepted.run_id=?2)
+      AND accepted.payload_json->>'$.messageId'=h.message AND accepted.sequence>start.sequence AND accepted.sequence<h.seq)
+    ORDER BY h.seq DESC LIMIT 1", network::HUMAN_INPUTS);
+    read_json(db, &sql, params![session, run, project])
+}
+
 fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
+    let has_journal = source::has_journal(db)?;
+    if has_journal {
+        if let Some(origin) = composed_steering(db, project, session, run)? {
+            return Ok(Some(origin));
+        }
+    }
     if let Some(origin) = read_json(db, "SELECT json_extract(t.data,'$.userRequest') FROM collab_attempts a
         JOIN collab_tasks t ON t.project=a.project AND t.id=a.task WHERE a.project=? AND a.session=? AND a.run=?
         AND json_type(t.data,'$.userRequest')='object'",params![project,session,run])? {
@@ -35,11 +68,11 @@ fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) ->
         AND count(DISTINCT json_extract(data,'$.userRequest'))=1", params![project,session,run])? {
         return Ok(Some(origin));
     }
-    if !source::has_journal(db)? {
+    if !has_journal {
         return Ok(None);
     }
     read_json(db, "SELECT json_object('sessionId',s.session_id,'runId',s.run_id,'messageId',json_extract(i.payload_json,'$.messageId'))
-        FROM journal.session_events s JOIN session_catalog c ON c.session_id=s.session_id AND c.project_id=?
+        FROM journal.session_events s JOIN collab_session_identity c ON c.session_id=s.session_id AND c.project_id=?
         JOIN journal.session_events i ON i.session_id=s.session_id AND i.event_type='message.committed'
           AND json_extract(i.payload_json,'$.messageId')=json_extract(s.payload_json,'$.inputMessageId')
           AND json_extract(i.payload_json,'$.role')='user'
@@ -75,7 +108,7 @@ pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option
     if let (Some(session), Some(message)) = (opt(origin, "sessionId"), opt(origin, "messageId")) {
         if source::has_journal(db)? {
             return Ok(db.query_row("SELECT json_extract(i.payload_json,'$.content') FROM journal.session_events i
-                JOIN session_catalog c ON c.session_id=i.session_id AND c.project_id=?
+                JOIN collab_session_identity c ON c.session_id=i.session_id AND c.project_id=?
                 WHERE i.session_id=? AND i.event_type='message.committed' AND json_extract(i.payload_json,'$.role')='user'
                 AND json_extract(i.payload_json,'$.messageId')=? AND NOT EXISTS (
                     SELECT 1 FROM journal.session_events owner WHERE owner.session_id=i.session_id
@@ -95,7 +128,23 @@ pub(super) fn owner(db: &Connection, p: &str, task: &Value) -> R<Option<Value>> 
     {
         return Ok(None);
     }
-    supervision::owner(db, p, task, &[id(task, "memberId")?.to_owned()])
+    let worker = id(task, "memberId")?;
+    if let Some(owner) = supervision::owner(db, p, task, &[worker.to_owned()])? {
+        return Ok(Some(owner));
+    }
+    let Some(recipient) = opt(task, "requestedBy") else {
+        return Ok(None);
+    };
+    let frozen:Option<String>=db.query_row("SELECT id FROM collab_attempts WHERE project=? AND task=? AND data->>'$.review.ownerId'=? AND data->>'$.review.status'='pending' AND rowid=(SELECT max(rowid) FROM collab_attempts WHERE project=? AND task=?)",params![p,id(task,"id")?,recipient,p,id(task,"id")?],|r|r.get(0)).optional()?;
+    if let Some(a) = frozen {
+        if terminal::retired_return(db, p, &a, worker, recipient)? {
+            let owner = enabled_member(db, p, recipient)?;
+            if supervision::planner_mandate(db, &owner)? {
+                return Ok(Some(owner));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn responsible(
@@ -151,6 +200,11 @@ pub(super) fn recover_wakes(db: &Connection) -> R<()> {
         JOIN collab_attempts wa ON wa.rowid=(SELECT max(x.rowid) FROM collab_attempts x WHERE x.project=w.project AND x.task=w.id)
         WHERE a.status='succeeded' AND json_extract(a.data,'$.review.status')='pending' AND json_extract(w.data,'$.reviewWake')=1
         AND json_type(a.data,'$.review.recovery') IS NULL AND w.status='failed' AND wa.status='failed'
+        AND NOT (coalesce(wa.data->>'$.supervision.ownerRole','') IN ('specialist','coordinator')
+            AND coalesce(wa.data->>'$.supervision.status','')='assigned'
+            AND (wa.data->>'$.supervision.triageTaskId' IS NULL OR EXISTS(
+                SELECT 1 FROM collab_tasks triage WHERE triage.project=wa.project AND triage.id=wa.data->>'$.supervision.triageTaskId'
+                AND triage.status IN ('queued','running','waiting'))))
         AND a.rowid=(SELECT max(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)
         ORDER BY a.project,a.rowid",[])?;
     let mut projects = std::collections::BTreeSet::new();
@@ -183,10 +237,11 @@ pub(super) fn recover_wakes(db: &Connection) -> R<()> {
 /// Coalesce pending deliveries before waking an idle coordinator. A running coordinator
 /// receives the ordinary task.result through its mailbox and needs no parallel run.
 pub(super) fn wake_idle(db: &Connection, p: &str) -> R<()> {
+    opinion::reconcile_configured(db, p)?;
     let rows = json_rows(db, "SELECT json_object('task',a.task,'attempt',a.id,'owner',json_extract(a.data,'$.review.ownerId'))
         FROM collab_attempts a WHERE a.project=? AND a.status='succeeded'
         AND json_extract(a.data,'$.review.status')='pending' AND json_type(a.data,'$.review.ownerId')='text'
-        AND json_type(a.data,'$.review.wakeTaskId') IS NULL
+        AND coalesce(a.data->>'$.review.opinionStatus','ready')='ready' AND json_type(a.data,'$.review.wakeTaskId') IS NULL
         AND a.rowid=(SELECT MAX(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)
         ORDER BY a.rowid",[p])?;
     for item in rows {
@@ -200,17 +255,33 @@ pub(super) fn wake_idle(db: &Connection, p: &str) -> R<()> {
             continue;
         };
         let registration = registration(db, id(&actor, "registrationId")?)?;
-        if registration["launchMode"] == "manual" || supervision::busy(db, p, &actor, tid)? {
+        if registration["launchMode"] == "manual" {
             continue;
         }
-        let queued: Option<String> = db
-            .query_row(
+        // A reviewer may return A1, then wait for A2 inside the same coordinator
+        // duty. After restart the parked duty must own A2 before native.next
+        // can admit it. Reuse its exact reply key instead of allocating a second Loop.
+        let parked:Option<String>=db.query_row("SELECT w.id FROM collab_tasks w JOIN collab_attempts a
+            ON a.project=w.project AND a.task=w.id WHERE w.project=?1 AND w.member=?2 AND w.data->>'$.reviewWake'=1
+            AND a.rowid=(SELECT max(x.rowid) FROM collab_attempts x WHERE x.project=w.project AND x.task=w.id)
+            AND ((a.status IN ('waiting','queued') AND a.data->>'$.recoverySessionId'=?5 AND a.data->>'$.replyTo' IN (?3,?4))
+             OR (a.status='running' AND EXISTS(SELECT 1 FROM collab_waits wait WHERE wait.project=a.project AND wait.session=a.session
+                 AND wait.run=a.run AND wait.reply_to IN (?3,?4)))) ORDER BY w.rowid LIMIT 1",
+            params![p,who,tid,aid,opt(&actor, "sessionId")],|row|row.get(0)).optional()?;
+        if parked.is_none() && supervision::busy(db, p, &actor, tid)? {
+            continue;
+        }
+        let queued: Option<String> = if parked.is_some() {
+            parked
+        } else {
+            db.query_row(
                 "SELECT id FROM collab_tasks WHERE project=? AND member=? AND status='queued'
             AND json_extract(data,'$.reviewWake') IS 1 ORDER BY rowid LIMIT 1",
                 params![p, who],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()?
+        };
         let wake = match queued {
             Some(id) => id,
             None => {

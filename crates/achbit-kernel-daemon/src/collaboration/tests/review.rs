@@ -313,6 +313,183 @@ fn review_wake_only_inherits_a_shared_original_request_for_plan_opinions() {
 }
 
 #[test]
+fn resident_coordinator_inherits_midrun_human_input_only_from_its_current_agent_context() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.save("worker", "native", Some("coordinator-a"), Some("b"));
+
+    st.fact(
+        "a",
+        2,
+        "message.committed",
+        "",
+        json!({"messageId":"original","role":"user","content":"Review the first delivery"}),
+    );
+    st.fact(
+        "a",
+        3,
+        "run.started",
+        "first",
+        json!({"inputMessageId":"original","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let dispatch = |run: &str, request: &str| {
+        st.run_command(json!({"action":"task.create","sessionId":"a","runId":run,"projectId":"p","memberId":"worker","requestId":request,"title":"Review"}),true)
+    };
+    let first = dispatch("first", "first-job");
+    st.fact(
+        "a",
+        4,
+        "run.settled",
+        "first",
+        json!({"outcome":"completed"}),
+    );
+    finish(&st, &first);
+    let wake = st.run_command(json!({"action":"native.next"}), true)["job"].clone();
+    let run = wake["runId"].as_str().unwrap();
+    st.run_command(json!({"action":"native.bind","projectId":"p","sessionId":"a","runId":run,"taskId":wake["taskId"],"attemptId":wake["attemptId"]}),true);
+    st.fact(
+        "a",
+        5,
+        "message.committed",
+        run,
+        json!({"role":"user","messageId":"wake","content":"Project review"}),
+    );
+    let started = json!({"inputMessageId":"wake","runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true}});
+    st.fact("a", 6, "run.started", run, started.clone());
+    let composition = |purpose: &str, message: &str| {
+        json!({"purpose":purpose,"messages":[{
+            "contributionId":format!("message:{message}"),"contributionKind":"journalMessages","role":"user"
+        }]})
+    };
+    let origin = |session: &str, run: &str| {
+        transaction(&st.c, &st.s, |db| {
+            review::session_request(db, "p", session, run)
+        })
+        .unwrap()
+    };
+    let original = Some(first["userRequest"].clone());
+    st.fact(
+        "a",
+        7,
+        "context.composed",
+        run,
+        composition("agent", "wake"),
+    );
+    st.fact(
+        "a",
+        8,
+        "input.queued",
+        run,
+        json!({"commandId":"cmd","messageId":"update","text":"Use the updated sample"}),
+    );
+    assert_eq!(origin("a", run), original);
+    // The Session records input.accepted without a run_id; message.committed carries the receiving run.
+    Connection::open(&st.s).unwrap().execute("INSERT INTO session_events VALUES('a',9,'accepted','input.accepted',NULL,NULL,?1,'2026-12-05T00:00:00Z')",
+        [json!({"commandId":"cmd","messageId":"update","text":"Use the updated sample"}).to_string()]).unwrap();
+    st.fact(
+        "a",
+        10,
+        "message.committed",
+        run,
+        json!({"role":"user","messageId":"update","content":"Use the updated sample"}),
+    );
+    st.fact(
+        "a",
+        11,
+        "context.composed",
+        "elsewhere",
+        composition("agent", "update"),
+    );
+    st.fact(
+        "a",
+        12,
+        "context.composed",
+        run,
+        composition("approvalReview", "update"),
+    );
+    assert_eq!(origin("a", run), original);
+    st.fact(
+        "a",
+        13,
+        "context.composed",
+        run,
+        composition("agent", "update"),
+    );
+    let delegated = dispatch(run, "updated-job");
+    assert_eq!(
+        delegated["userRequest"],
+        json!({"sessionId":"a","runId":run,"messageId":"update"})
+    );
+    transaction(&st.c, &st.s, |db| {
+        assert_eq!(
+            review::request_text(db, "p", &delegated["userRequest"])?.as_deref(),
+            Some("Use the updated sample")
+        );
+        Ok(())
+    })
+    .unwrap();
+    st.fact(
+        "a",
+        14,
+        "context.composed",
+        run,
+        composition("agent", "wake"),
+    );
+    assert_eq!(origin("a", run), original);
+    st.fact(
+        "a",
+        15,
+        "context.composed",
+        run,
+        composition("agent", "update"),
+    );
+
+    // A delegated member with an identically shaped journal cannot replace its inherited assignment.
+    st.fact("b", 1, "run.started", "worker-run", started);
+    st.fact(
+        "b",
+        2,
+        "input.accepted",
+        "worker-run",
+        json!({"commandId":"x","messageId":"other","text":"not the owner"}),
+    );
+    st.fact(
+        "b",
+        3,
+        "message.committed",
+        "worker-run",
+        json!({"role":"user","messageId":"other","content":"not the owner"}),
+    );
+    st.fact(
+        "b",
+        4,
+        "context.composed",
+        "worker-run",
+        composition("agent", "other"),
+    );
+    assert!(origin("b", "worker-run").is_none());
+    // A child Session with an inconsistent legacy team owner row is still excluded by human provenance.
+    st.fact(
+        "a",
+        16,
+        "session.created",
+        "",
+        json!({"agentContext":{"parentSessionId":"parent"}}),
+    );
+    assert_eq!(origin("a", run), original);
+}
+
+#[test]
 fn cold_recovery_rearms_failed_review_once_and_keeps_second_failure_with_supervision() {
     let st = Store::new();
     st.save("manager", "native", None, Some("a"));
@@ -391,4 +568,89 @@ fn cold_recovery_rearms_failed_review_once_and_keeps_second_failure_with_supervi
             .count(),
         1
     );
+}
+
+#[test]
+fn configured_reviewer_precedes_coordinator_and_each_revision_has_one_successor() {
+    let st = Store::new();
+    st.save("manager", "native", None, Some("a"));
+    st.save("worker", "native", Some("manager"), Some("b"));
+    st.save("reviewer", "native", Some("manager"), None);
+    st.fact(
+        "a",
+        1,
+        "message.committed",
+        "",
+        json!({"messageId":"human","role":"user","content":"Review raw CSV"}),
+    );
+    st.fact(
+        "a",
+        2,
+        "run.started",
+        "lead",
+        json!({"inputMessageId":"human","runtimeSnapshot":{}}),
+    );
+    let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"lead","requestId":"assign",
+        "title":"Examine CSV","memberId":"worker","reviewerId":"reviewer"}),true);
+    assert_eq!(task["deliveryReviewerId"], "reviewer");
+    finish(&st, &task);
+    let inspect = json!({"action":"attempt.read","projectId":"p","taskId":task["id"],"attemptId":task["attempts"][0]["id"],"sessionId":"a","runId":"lead"});
+    let review = st.run_command(inspect.clone(), true)["attempt"]["review"].clone();
+    assert_eq!(review["opinionStatus"], "waiting");
+    assert!(review["wakeTaskId"].is_null());
+    let decide = json!({"action":"task.review","projectId":"p","sessionId":"a","runId":"lead","taskId":task["id"],"attemptId":task["attempts"][0]["id"],
+        "decisionId":review["decisionId"],"requestId":"return","decision":"revise","note":"Recheck units"});
+    assert!(st.cmd(decide.clone(), true).is_err());
+    let job = st.run_command(json!({"action":"native.next"}), true)["job"].clone();
+    assert_eq!(job["taskId"], review["opinionTaskId"]);
+    assert_eq!(job["dutyReadOnly"], true);
+    assert!(job["title"].as_str().unwrap().contains("worker evidence"));
+    transaction(&st.c, &st.s, |db| {
+        let task = work::task(db, "p", id(&job, "taskId")?)?;
+        work::settle(
+            db,
+            "p",
+            &task,
+            work::current_attempt(&task)?.clone(),
+            "succeeded",
+            "Units mismatch",
+        )
+    })
+    .unwrap();
+    transaction(&st.c,&st.s,|db|{
+        let lead=member(db,"p",id(&task,"requestedBy")?)?;
+        let wait=mail::matching_reply(db,"p",&lead,id(&task,"id")?,None)?;
+        assert_eq!(wait.unwrap()["resultRef"]["attemptId"],task["attempts"][0]["id"]);
+        // Replaying the ready state emits one original-work result per recipient.
+        db.execute("UPDATE collab_attempts SET data=json_remove(data,'$.review.outcomePublished') WHERE project='p' AND id=?",[id(&task["attempts"][0],"id")?])?;
+        opinion::reconcile_configured(db,"p")?;
+        let count:i64=db.query_row("SELECT count(*) FROM collab_events WHERE project='p' AND task=? AND attempt=? AND type='message.sent' AND payload->>'$.type'='task.result'",params![id(&task,"id")?,id(&task["attempts"][0],"id")?],|r|r.get(0))?;
+        assert_eq!(count,1);
+        Ok(())
+    }).unwrap();
+    let finished = st.run_command(decide.clone(), true);
+    assert_eq!(finished["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(finished["attempts"][1]["revisionNote"], "Recheck units");
+    assert_eq!(
+        finished["attempts"][1]["revisionOf"],
+        task["attempts"][0]["id"]
+    );
+    assert_eq!(st.run_command(decide, true), finished);
+    // Restore the persisted boundary after A1's decision: the duty that reviewed
+    // it already parked on this job, and A2 now has a different ready decision.
+    transaction(&st.c,&st.s,|db| {
+        let original=id(&task,"id")?;
+        let a2=id(&finished["attempts"][1],"id")?;
+        let wake=work::create(db,"p","manager","Resume review",None,&[])?;
+        let wid=id(&wake,"id")?;
+        db.execute("UPDATE collab_tasks SET status='waiting',data=json_set(data,'$.status','waiting','$.reviewWake',json('true')) WHERE project='p' AND id=?",[wid])?;
+        db.execute("UPDATE collab_attempts SET status='waiting',data=json_set(data,'$.status','waiting','$.recoverySessionId','a','$.replyTo',?) WHERE project='p' AND task=?",params![original,wid])?;
+        db.execute("UPDATE collab_attempts SET status='succeeded',data=json_set(data,'$.status','succeeded','$.review',json(?)) WHERE project='p' AND id=?",
+            params![json!({"ownerId":"manager","status":"pending","decisionId":"review-A2","opinionStatus":"ready"}).to_string(),a2])?;
+        review::wake_idle(db,"p")?;
+        let restored=work::task(db,"p",original)?;
+        assert_eq!(work::current_attempt(&restored)?["review"]["wakeTaskId"],wid);
+        assert!(review::admitted(db,"p",&work::task(db,"p",wid)?)?);
+        Ok(())
+    }).unwrap();
 }

@@ -289,3 +289,302 @@ fn a_text_only_supervisor_without_an_inspection_channel_hands_failure_to_a_human
     assert_eq!(inspect(&st, &job)["supervision"]["status"], "human");
     assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
 }
+
+fn scoped_failure_team() -> Store {
+    let st = Store::new();
+    external(&st);
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    for m in ["worker", "investigator", "other"] {
+        st.save(m, "pi", Some("coordinator-a"), None);
+    }
+    st
+}
+fn scoped_assignment(st: &Store, request: &str) -> ExternalJob {
+    st.run_command(
+        json!({"action":"task.create","projectId":"p","scopeSessionId":"a","requestId":request,
+        "memberId":"worker","failureReviewerId":"investigator","title":"Scoped source"}),
+        false,
+    );
+    claimed_external(&st.c, &st.s).unwrap().unwrap()
+}
+
+#[test]
+fn specialist_inspects_only_its_attempt_and_success_stays_in_its_own_history() {
+    let st = scoped_failure_team();
+    let first = scoped_assignment(&st, "first");
+    finish_external(&st.c, &st.s, &first, "failed", "first source error").unwrap();
+    let reviewer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(reviewer.member_id, "investigator");
+    let case = inspect(&st, &first)["supervision"].clone();
+    assert_eq!(case["ownerRole"], "specialist");
+    assert_eq!(case["coordinatorId"], "coordinator-a");
+    assert_eq!(case["triageTaskId"], reviewer.task_id);
+    let read = cmd(
+        &st,
+        &reviewer,
+        json!({"action":"attempt.read","taskId":first.task_id,"attemptId":first.attempt_id}),
+    )
+    .unwrap();
+    assert_eq!(
+        read["attempt"]["supervision"]["inspectedBy"],
+        "investigator"
+    );
+    let normal=st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"worker","title":"unrelated","requestId":"unrelated"}),false);
+    assert!(cmd(&st,&reviewer,json!({"action":"attempt.read","taskId":normal["id"],"attemptId":normal["attempts"][0]["id"]})).is_err());
+    st.run_command(json!({"action":"task.cancel","projectId":"p","scopeSessionId":"a","taskId":normal["id"],"attemptId":normal["attempts"][0]["id"],"requestId":"cancel-unrelated"}),false);
+    finish_external(
+        &st.c,
+        &st.s,
+        &reviewer,
+        "succeeded",
+        "private resolution: read the exact fixture",
+    )
+    .unwrap();
+    assert!(inspect(&st, &reviewer)["review"].is_null());
+    let db = Connection::open(&st.c).unwrap();
+    let sent:i64=db.query_row("SELECT count(*) FROM collab_deliveries WHERE project='p' AND recipient='coordinator-a'",[],|r|r.get(0)).unwrap();
+    assert_eq!(sent, 0);
+    let second = scoped_assignment(&st, "second");
+    finish_external(&st.c, &st.s, &second, "failed", "new evidence").unwrap();
+    let next = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(next.member_id, "investigator");
+    assert!(next
+        .prompt
+        .contains("private resolution: read the exact fixture"));
+    assert_ne!(next.attempt_id, reviewer.attempt_id);
+    // An external continuation sees the prior conclusion, not a shared vendor thread.
+    assert!(inspect(&st, &next)["historySource"]["sessionId"].is_null());
+}
+
+#[test]
+fn only_the_bound_specialist_can_escalate_once_across_restricted_message_types() {
+    let st = scoped_failure_team();
+    let db = Connection::open(&st.c).unwrap();
+    db.execute("UPDATE collab_members SET data=json_set(data,'$.sendTypes',json('[\"answer\"]')) WHERE project='p' AND id='investigator'",[]).unwrap();
+    db.execute("UPDATE collab_members SET data=json_set(data,'$.receiveTypes',json('[\"answer\"]')) WHERE project='p' AND id='coordinator-a'",[]).unwrap();
+    let failed = scoped_assignment(&st, "fail");
+    assert!(cmd(&st,&failed,json!({"action":"message.send","to":["coordinator-a"],"type":"failure.escalated","text":"spoof","requestId":"wrong"})).is_err());
+    finish_external(&st.c, &st.s, &failed, "failed", "fixture error").unwrap();
+    let reviewer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let read = cmd(
+        &st,
+        &reviewer,
+        json!({"action":"attempt.read","taskId":failed.task_id,"attemptId":failed.attempt_id}),
+    )
+    .unwrap();
+    assert_eq!(read["attempt"]["result"], "fixture error");
+    let message = json!({"action":"message.send","requestId":"up","to":["coordinator-a"],"type":"failure.escalated","text":"Known cause, impact and a decision; see the assigned attempt"});
+    let mut wrong = message.clone();
+    wrong["to"] = json!(["other"]);
+    assert!(cmd(&st, &reviewer, wrong).is_err());
+    let mut ordinary = message.clone();
+    ordinary["type"] = json!("question");
+    assert!(cmd(&st, &reviewer, ordinary).is_err());
+    let receipt = cmd(&st, &reviewer, message.clone()).unwrap();
+    let mut replay = message;
+    replay["requestId"] = json!("another-key");
+    assert_eq!(
+        cmd(&st, &reviewer, replay).unwrap()["messageId"],
+        receipt["messageId"]
+    );
+    let case = inspect(&st, &failed)["supervision"].clone();
+    assert_eq!(case["reason"], "specialist_escalated");
+    assert_eq!(case["escalationMessageId"], receipt["messageId"]);
+    st.fact(
+        "a",
+        2,
+        "run.started",
+        "center-read",
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let inbox = st.run_command(
+        json!({"action":"message.recv","projectId":"p","sessionId":"a","runId":"center-read"}),
+        true,
+    );
+    assert!(inbox["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["messageId"] == receipt["messageId"]));
+    finish_external(
+        &st.c,
+        &st.s,
+        &reviewer,
+        "failed",
+        "provider failed after sending that escalation",
+    )
+    .unwrap();
+    let sent:i64=db.query_row("SELECT count(*) FROM collab_deliveries WHERE project='p' AND recipient='coordinator-a'",[],|r|r.get(0)).unwrap();
+    assert_eq!(sent, 1);
+}
+#[test]
+fn scoped_center_inspects_its_own_business_failure_but_its_failed_triage_stops() {
+    let st = scoped_failure_team();
+    transaction(&st.c, &st.s, |db| {
+        let original = work::create(db, "p", "coordinator-a", "center business", None, &[])?;
+        let run = work::set_status(
+            db,
+            "p",
+            &original,
+            work::current_attempt(&original)?.clone(),
+            "running",
+            &json!({}),
+        )?;
+        let completed = work::settle(
+            db,
+            "p",
+            &run,
+            work::current_attempt(&run)?.clone(),
+            "failed",
+            "provider error",
+        )?;
+        let task = work::task(db, "p", id(&completed, "id")?)?;
+        let a = work::current_attempt(&task)?;
+        let case = &a["supervision"];
+        assert_eq!(case["ownerId"], "coordinator-a");
+        assert_eq!(case["ownerRole"], "coordinator");
+        let triage = work::task(db, "p", id(case, "triageTaskId")?)?;
+        assert_eq!(triage["supervises"]["taskId"], task["id"]);
+        let run = work::set_status(
+            db,
+            "p",
+            &triage,
+            work::current_attempt(&triage)?.clone(),
+            "running",
+            &json!({}),
+        )?;
+        work::settle(
+            db,
+            "p",
+            &run,
+            work::current_attempt(&run)?.clone(),
+            "failed",
+            "investigation provider error",
+        )?;
+        let failed = work::task(db, "p", id(&run, "id")?)?;
+        let handoff = &work::current_attempt(&failed)?["supervision"];
+        assert_eq!(handoff["status"], "human");
+        assert_eq!(handoff["reason"], "coordinator_investigation_failed");
+        supervision::dispatch_idle(db)?;
+        assert_eq!(work::tasks(db, "p")?.len(), 2);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn users_nested_reviewer_precedes_per_task_choice_and_its_case_reply_has_no_general_route() {
+    let st = scoped_failure_team();
+    st.save("deep", "pi", Some("other"), None);
+    st.save("unscoped", "pi", None, None);
+    transaction(&st.c,&st.s,|db|{
+        let root=member(db,"p","coordinator-a")?;
+        assert!(supervision::validate_reviewer(db,"p",&root,"deep").is_ok());
+        assert!(supervision::validate_reviewer(db,"p",&root,"unscoped").is_err());
+        assert!(!entities::may_delegate(&root,&member(db,"p","deep")?));
+        db.execute("UPDATE collab_members SET data=json_set(data,'$.failureReviewerId','deep','$.failureReviewerSource','user') WHERE project='p' AND id='coordinator-a'",[])?;
+        Ok(())
+    }).unwrap();
+    let failed = scoped_assignment(&st, "nested");
+    finish_external(&st.c, &st.s, &failed, "failed", "nested source").unwrap();
+    let specialist = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(specialist.member_id, "deep");
+    cmd(
+        &st,
+        &specialist,
+        json!({"action":"attempt.read","taskId":failed.task_id,"attemptId":failed.attempt_id}),
+    )
+    .unwrap();
+    let receipt=cmd(&st,&specialist,json!({"action":"message.send","type":"failure.escalated","to":["coordinator-a"],"text":"Need the user's choice","requestId":"exact-event"})).unwrap();
+    st.fact(
+        "a",
+        2,
+        "run.started",
+        "planner-answer",
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let mut answer = json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"planner-answer","to":["deep"],"text":"Choice A","type":"answer","requestId":"ordinary"});
+    assert!(st.cmd(answer.clone(), true).is_err());
+    answer["replyTo"] = receipt["messageId"].clone();
+    answer["requestId"] = json!("case-answer");
+    let reply = st.cmd(answer, true).unwrap();
+    let inbox = cmd(&st, &specialist, json!({"action":"message.recv"})).unwrap();
+    assert!(inbox["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["messageId"] == reply["messageId"]));
+    finish_external(&st.c, &st.s, &specialist, "succeeded", "reported").unwrap();
+    let db = Connection::open(&st.c).unwrap();
+    db.execute("UPDATE collab_members SET data=json_set(data,'$.failureReviewerSource','coordinator') WHERE project='p' AND id='coordinator-a'",[]).unwrap();
+    let next = scoped_assignment(&st, "next-choice");
+    finish_external(&st.c, &st.s, &next, "failed", "followup").unwrap();
+    assert_eq!(
+        inspect(&st, &next)["supervision"]["ownerId"],
+        "investigator"
+    );
+}
+
+#[test]
+fn busy_specialist_escalates_via_inspected_notice_without_allocating_another_loop() {
+    let st = scoped_failure_team();
+    st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"investigator","requestId":"already-working","title":"Work in progress"}),false);
+    let busy = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let failed = scoped_assignment(&st, "while-busy");
+    finish_external(&st.c, &st.s, &failed, "failed", "active fault").unwrap();
+    let before = inspect(&st, &failed)["supervision"].clone();
+    assert!(before["triageTaskId"].is_null());
+    let mut msg = json!({"action":"message.send","type":"failure.escalated","to":["coordinator-a"],"requestId":"report","text":"Decision required","replyTo":before["messageId"]});
+    assert!(cmd(&st, &busy, msg.clone()).is_err());
+    cmd(
+        &st,
+        &busy,
+        json!({"action":"attempt.read","taskId":failed.task_id,"attemptId":failed.attempt_id}),
+    )
+    .unwrap();
+    msg["requestId"] = json!("inspected-report");
+    let escalation = cmd(&st, &busy, msg).unwrap();
+    let after = inspect(&st, &failed)["supervision"].clone();
+    assert_eq!(after["escalationMessageId"], escalation["messageId"]);
+    assert!(after["triageTaskId"].is_null());
+    let db = Connection::open(&st.c).unwrap();
+    let transitions: i64=db.query_row("SELECT COUNT(*) FROM collab_events WHERE project='p' AND task=? AND type='attempt.supervision' AND payload->>'$.fromStatus'='assigned'",[&failed.task_id],|r|r.get(0)).unwrap();
+    assert_eq!(transitions, 2);
+    assert!(after.get("fromStatus").is_none());
+}
+
+#[test]
+fn recovering_a_scoped_review_wake_reuses_its_active_investigation() {
+    let st = scoped_failure_team();
+    let source = scoped_assignment(&st, "review-wakeup");
+    finish_external(&st.c, &st.s, &source, "succeeded", "task delivered").unwrap();
+    let wake = st.run_command(json!({"action":"native.next"}), true)["job"].clone();
+    assert!(wake["taskId"].is_string());
+    st.run_command(json!({"action":"native.fail","projectId":"p","taskId":wake["taskId"],"attemptId":wake["attemptId"],"result":"review provider failed"}),true);
+    let count = || {
+        let db = Connection::open(&st.c).unwrap();
+        db.query_row(
+            "SELECT count(*) FROM collab_tasks WHERE project='p' AND data->>'$.reviewWake'=1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count(), 1);
+    st.run_command(json!({"action":"native.recover"}), true);
+    assert_eq!(count(), 1);
+    let next = st.run_command(json!({"action":"native.next"}), true)["job"].clone();
+    assert_ne!(wake["taskId"], next["taskId"]);
+    let triage=st.run_command(json!({"action":"attempt.read","projectId":"p","taskId":next["taskId"],"attemptId":next["attemptId"]}),false)["task"].clone();
+    assert_eq!(triage["supervises"]["attemptId"], wake["attemptId"]);
+}

@@ -98,7 +98,7 @@ fn track_planner(
         "SELECT m.project,m.id,coalesce((SELECT substr(json_extract(input.payload_json,'$.text'),1,256)
             FROM journal.session_events input WHERE input.session_id=?1 AND input.event_type='input.accepted'
             AND json_extract(input.payload_json,'$.messageId')=json_extract(started.payload_json,'$.inputMessageId')), c.title)
-         FROM collab_members m JOIN session_catalog c ON c.session_id=m.session AND c.project_id=m.project
+         FROM collab_members m JOIN collab_session_identity c ON c.session_id=m.session AND c.project_id=m.project
          JOIN journal.session_events started ON started.session_id=m.session AND started.run_id=?2 AND started.event_type='run.started'
          WHERE m.session=?1 AND json_extract(m.data,'$.plannerMandate') IS 1
             AND json_extract(started.payload_json,'$.runtimeSnapshot.collaborationRole')='planner'
@@ -278,7 +278,7 @@ pub(super) fn continuation(
 /// Until this input is durable, the original delivery is still owned by the project mailbox.
 pub(super) fn accept_delivery(db: &Connection, p: &str, session: &str, run: &str) -> R<()> {
     let matched=db.query_row(
-        "SELECT t.member,d.id FROM collab_attempts a
+        "SELECT t.member,d.id,d.sender FROM collab_attempts a
          JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
          JOIN collab_deliveries d ON d.project=a.project AND d.recipient=t.member AND d.ack=0
               AND d.id=json_extract(a.data,'$.recoveryDeliveryId')
@@ -286,9 +286,9 @@ pub(super) fn accept_delivery(db: &Connection, p: &str, session: &str, run: &str
          WHERE a.project=? AND a.session=? AND a.run=? AND json_extract(c.command_json,'$.type')='message.submit'
            AND json_extract(c.reply_json,'$.status')='accepted'
            AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id)",
-        params![p,session,run],|row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))
+        params![p,session,run],|row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?))
     ).optional()?;
-    if let Some((recipient, delivery)) = matched {
+    if let Some((recipient, delivery, sender)) = matched {
         db.execute(
             "UPDATE collab_deliveries SET ack=1 WHERE project=? AND id=?",
             params![p, delivery],
@@ -300,7 +300,7 @@ pub(super) fn accept_delivery(db: &Connection, p: &str, session: &str, run: &str
             Some(&recipient),
             None,
             None,
-            &json!({"deliveryId":delivery,"runId":run,"source":"recovery_input"}),
+            &json!({"deliveryId":delivery,"runId":run,"source":"recovery_input","from":sender}),
         )?;
     }
     Ok(())

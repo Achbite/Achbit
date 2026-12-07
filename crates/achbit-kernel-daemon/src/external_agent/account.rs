@@ -43,6 +43,7 @@ impl Drop for AccountProcess {
 }
 
 pub(crate) async fn command(
+    catalog: &Path,
     data: &Path,
     registration: &Value,
     action: &str,
@@ -64,18 +65,121 @@ pub(crate) async fn command(
             .as_str()
             .ok_or("external_account_program_missing")?,
     )?;
-    let home = registration_home(data, &super::registration_storage_key(registration)?)?;
+    // Hold the owned scope while the CLI starts or reads, so concurrent deletion
+    // can drain this member process before removing the vendor profile.
+    let _scope_lock = if input["accountTarget"] == "member" {
+        let scope = input["scopeSessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("external_account_target_invalid")?;
+        Some(super::member_account_lock(catalog, scope).await?)
+    } else {
+        None
+    };
+    let (home, profile, member) = match input.get("accountTarget") {
+        Some(Value::String(target)) if target == "member" => (
+            super::resolve_member_account_home(catalog, data, registration, input)?,
+            "managed",
+            true,
+        ),
+        None if input.get("memberId").is_none() && input.get("scopeSessionId").is_none() => (
+            registration_home(data, &super::registration_storage_key(registration)?)?,
+            registration["accountProfile"].as_str().unwrap_or("managed"),
+            false,
+        ),
+        _ => return Err("external_account_target_invalid".into()),
+    };
+    #[cfg(unix)]
+    if kind == Kind::Dsh
+        && !member
+        && profile == "official"
+        && super::dsh_install::Install::for_member(&program, catalog).is_none()
+    {
+        return Err("dsh_official_account_installation_unverified".into());
+    }
     let mut value = match kind {
         Kind::Codex => {
-            let profile = registration["accountProfile"].as_str().unwrap_or("managed");
-            let mut value = account_codex::command(&program, &home, profile, action, input).await?;
-            value["accountProfile"] = Value::from(profile);
-            value
+            account_codex::command(
+                &program,
+                &home,
+                if member
+                    && registration["providerProfile"]
+                        .as_str()
+                        .is_none_or(|p| p == "openai")
+                    && registration["expectedEndpoint"].is_null()
+                {
+                    "member-auto"
+                } else if member {
+                    "member"
+                } else {
+                    profile
+                },
+                action,
+                input,
+            )
+            .await?
         }
-        Kind::Dsh => account_dsh::command(&program, &home, action, input).await?,
+        #[cfg(unix)]
+        Kind::Dsh
+            if member
+                && super::dsh_install::Install::for_member(&program, catalog).is_some()
+                && registration["expectedEndpoint"].is_null()
+                && registration["providerProfile"]
+                    .as_str()
+                    .is_none_or(|p| p == "deepseek-account") =>
+        {
+            let key = super::registration_storage_key(registration)?;
+            let registration_home = registration_home(data, &key)?;
+            let source_profile = registration["accountProfile"].as_str().unwrap_or("managed");
+            let file = match super::dsh_identity::credential_path(
+                &program,
+                catalog,
+                &registration_home,
+                &home,
+                &key,
+                source_profile,
+            )
+            .await?
+            {
+                Some(path) => path,
+                None if source_profile == "official" => super::dsh_identity::personal_login_path()?,
+                None => super::session_home::directory(&registration_home, ".dsh".as_ref())
+                    .map_err(|e| e.to_string())?
+                    .join(".credentials.yaml"),
+            };
+            let mut receipt =
+                account_dsh::shared_command(&program, &registration_home, &file, action, input)
+                    .await?;
+            receipt["accountProfile"] =
+                if Some(&file) == super::dsh_identity::personal_store().as_ref() {
+                    "official"
+                } else {
+                    "managed"
+                }
+                .into();
+            receipt
+        }
+        Kind::Dsh => account_dsh::command(&program, &home, profile, action, input).await?,
         _ => unreachable!(),
     };
-    value["executionBinding"] = Value::from("unavailable");
+    if member
+        && kind == Kind::Dsh
+        && value["sharedLogin"] != true
+        && (value["state"] == "signedIn" || (action == "login" && value["state"] == "pending"))
+    {
+        super::member_account::select_dsh_account(&home)?;
+    }
+    if value["accountProfile"].is_null() {
+        value["accountProfile"] = Value::from(profile);
+    }
+    if member {
+        value["accountScope"] = "member".into();
+        value["memberId"] = input["memberId"].clone();
+        value["scopeSessionId"] = input["scopeSessionId"].clone();
+        value["executionBinding"] = "member".into();
+    } else {
+        value["executionBinding"] = "unavailable".into();
+    }
     value["registrationId"] = Value::from(id);
     value["provider"] = Value::from(provider);
     Ok(value)

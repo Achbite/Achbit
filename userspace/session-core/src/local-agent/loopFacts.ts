@@ -74,6 +74,7 @@ export function providerTurnSettledEvent(
     payload: {
       providerRequestId: completion.providerRequestId,
       purpose: completion.purpose,
+      ...(completion.outputAudience ? {outputAudience:completion.outputAudience} : {}),
       providerRuntimeRef: completion.providerRuntimeRef,
       outcome: 'completed',
       orderedCallIds: [...completion.orderedCallIds],

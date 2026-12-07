@@ -3,7 +3,7 @@ import type { AgentHostPort, AgentOperation, JsonObject, SessionEvent } from '@a
 
 type Rpc = NonNullable<AgentHostPort['collaboration']>;
 type Mail = Extract<SessionEvent, { type: 'agent.message.received' }>['payload'];
-export type ProjectOperation = Extract<AgentOperation, { action: 'projectMembers'|'projectAssign'|'projectSend'|'projectWait'|'projectInspect'|'projectRetry'|'projectReview'|'projectRequestOpinion'|'projectConfigureModel' }>;
+export type ProjectOperation = Extract<AgentOperation, { action: 'projectCreateMember'|'projectMembers'|'projectAssign'|'projectSend'|'projectWait'|'projectInspect'|'projectRetry'|'projectReview'|'projectRequestOpinion'|'projectConfigureModel'|'projectSetFailureReviewer' }>;
 
 export async function projectContext(rpc: Rpc, sessionId: string, runId: string, planner: boolean, signal: AbortSignal) {
   const read = () => rpc('project.context', { sessionId, runId }, signal);
@@ -21,6 +21,23 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
   const address = { sessionId, runId, projectId: context.projectId, requestId };
   switch (operation.action) {
     case 'projectMembers': return context;
+    case 'projectSetFailureReviewer': {
+      const {action:_, ...settings}=operation;
+      const result=await rpc('team.setFailureReviewer',{...address,...settings},signal);
+      if (result.scopeSessionId!==(context.scopeSessionId ?? sessionId) || typeof result.reviewerId!=='string' || !result.reviewerId ||
+          result.source!=='user' && result.source!=='coordinator' ||
+          'reviewerId' in settings && result.source==='coordinator' && result.reviewerId!==settings.reviewerId)
+        throw new Error('project_failure_reviewer_receipt_invalid');
+      return result;
+    }
+    case 'projectCreateMember': {
+      if (context.allowCustomMembers !== true) throw new Error('project_custom_members_not_allowed');
+      const {action:_, ...fields}=operation;
+      const member=await rpc('member.createForSession', {...address,...fields}, signal);
+      if (typeof member.id!=='string' || !member.id || member.name!==operation.name || (typeof member.registrationId!=='string' || !member.registrationId || operation.registrationId!==undefined && member.registrationId!==operation.registrationId))
+        throw new Error('project_member_receipt_invalid');
+      return member;
+    }
     case 'projectInspect':
       return rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
     case 'projectConfigureModel': {
@@ -50,12 +67,16 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
     case 'projectReview': {
       const { action: _, ...review } = operation;
       const result = await rpc('task.review', { ...address, ...review }, signal);
-      const attempt = Array.isArray(result.attempts) ? result.attempts.at(-1) : null;
+      const attempts=Array.isArray(result.attempts) ? result.attempts : [];
+      const index=attempts.findIndex(item=>item && typeof item==='object' && !Array.isArray(item) && item.id===operation.attemptId);
+      const attempt=attempts[index];
       if (result.id !== operation.taskId || !attempt || typeof attempt !== 'object' || Array.isArray(attempt) || attempt.id !== operation.attemptId ||
           !attempt.review || typeof attempt.review !== 'object' || Array.isArray(attempt.review) || attempt.review.decisionId !== operation.decisionId ||
           attempt.review.status !== (operation.decision === 'accept' ? 'accepted' : 'revisionRequested'))
         throw new Error('project_review_receipt_invalid');
-      return { taskId: result.id, attemptId: attempt.id, review: attempt.review };
+      const next=attempts[index+1];
+      const nextAttemptId=operation.decision==='revise' && next && typeof next==='object' && !Array.isArray(next) && next.revisionOf===attempt.id && typeof next.id==='string' ? next.id : undefined;
+      return { taskId: result.id, attemptId: attempt.id, review: attempt.review, ...(nextAttemptId ? {nextAttemptId,replyTo:nextAttemptId} : {}) };
     }
     case 'projectRetry': {
       const task = await rpc('task.retry', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
@@ -65,7 +86,10 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
     }
     case 'projectAssign': {
       const recipient = operation.member !== undefined ? { member: operation.member } : { memberId: operation.memberId };
-      const task = await rpc('task.create', { ...address, ...recipient, title: operation.task }, signal);
+      const task = await rpc('task.create', { ...address, ...recipient, title: operation.task,
+        ...(operation.referenceIds?.length ? {referenceIds:operation.referenceIds} : {}),
+        ...(operation.reviewerId ? {reviewerId:operation.reviewerId} : {}),
+        ...(operation.failureReviewerId ? {failureReviewerId:operation.failureReviewerId} : {}), ...(operation.consult ? {consult:operation.consult} : {}), ...(operation.model ? {model:operation.model} : {}), ...(operation.effort ? {effort:operation.effort} : {}) }, signal);
       if (typeof task.id !== 'string' || !Array.isArray(task.attempts)) throw new Error('project_dispatch_receipt_invalid');
       const attempt = task.attempts.at(-1);
       if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt) || typeof attempt.id !== 'string') throw new Error('project_attempt_receipt_invalid');

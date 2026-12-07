@@ -11,8 +11,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStderr, ChildStdin, ChildStdout},
     sync::{oneshot, watch, Mutex as AsyncMutex},
     time::{timeout, Instant},
 };
@@ -21,6 +21,64 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(18);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const RECENT: Duration = Duration::from_secs(90);
 
+// The CLI may report startup failures on stderr before it can send any RPC reply.
+// Keep recognized diagnostics only. Paths, identities, login URLs and raw frames stay in the CLI.
+fn account_diagnostic(message: &str) -> Option<&'static str> {
+    let text = message.to_ascii_lowercase();
+    if text.contains("unable to open database file") || text.contains("cannot open database") {
+        Some("codex_account_sqlite_open")
+    } else if text.contains("readonly database") || text.contains("read-only database") {
+        Some("codex_account_sqlite_readonly")
+    } else if text.contains("database is locked") || text.contains("database is busy") {
+        Some("codex_account_sqlite_busy")
+    } else if text.contains("failed to initialize sqlite") {
+        Some("codex_account_sqlite_initialization")
+    } else if (text.contains("not logged in")
+        || text.contains("authentication required")
+        || text.contains("requires chatgpt authentication"))
+        && !text.contains("warning:")
+    {
+        Some("codex_account_auth_required")
+    } else if !text.contains("warning:")
+        && !text.contains("path aliases")
+        && (text.contains("operation not permitted") || text.contains("permission denied"))
+    {
+        Some("codex_account_access_denied")
+    } else {
+        None
+    }
+}
+
+async fn read_diagnostics(
+    input: impl AsyncRead + Unpin,
+    output: watch::Sender<Option<&'static str>>,
+) {
+    let mut input = BufReader::new(input);
+    let mut line = Vec::with_capacity(4096);
+    loop {
+        line.clear();
+        match (&mut input).take(4096).read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if let Some(code) = account_diagnostic(&String::from_utf8_lossy(&line)) {
+                    // A specific SQLite reason takes precedence over a general startup notice.
+                    output.send_if_modified(|last| {
+                        if last.is_none()
+                            || code != "codex_account_sqlite_initialization"
+                                && code != "codex_account_access_denied"
+                        {
+                            *last = Some(code);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
 struct Server {
     owner: Arc<Mutex<AccountProcess>>,
     input: ChildStdin,
@@ -28,7 +86,12 @@ struct Server {
     sequence: u64,
 }
 impl Server {
-    async fn open(program: &Path, home: &Path, profile: Option<&Path>) -> Result<Self, String> {
+    async fn open(
+        program: &Path,
+        home: &Path,
+        profile: Option<&Path>,
+        member_profile: bool,
+    ) -> Result<Self, String> {
         let mut command = super::account::cli_command(super::protocol::Kind::Codex, program)?;
         command
             .env_clear()
@@ -36,7 +99,7 @@ impl Server {
             .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         for name in [
             "HOME",
             "USER",
@@ -59,7 +122,14 @@ impl Server {
         match profile {
             Some(path) => {
                 command
-                    .args(["-c", "cli_auth_credentials_store=\"keyring\""])
+                    .args([
+                        "-c",
+                        if member_profile {
+                            "cli_auth_credentials_store=\"file\""
+                        } else {
+                            "cli_auth_credentials_store=\"keyring\""
+                        },
+                    ])
                     .env("CODEX_HOME", path);
             }
             None => {
@@ -91,13 +161,30 @@ impl Server {
             )
             .map_err(|_| "codex_account_stdout_unavailable")?,
         );
+        let stderr = owner
+            .0
+            .child
+            .stderr
+            .take()
+            .ok_or("codex_account_stderr_unavailable")?;
+        let stderr =
+            ChildStderr::from_std(stderr).map_err(|_| "codex_account_stderr_unavailable")?;
+        let (diagnostics, mut startup) = watch::channel(None);
+        tokio::spawn(read_diagnostics(stderr, diagnostics));
         let mut server = Self {
             owner: Arc::new(Mutex::new(owner)),
             input,
             output,
             sequence: 0,
         };
-        server.rpc("initialize",json!({"clientInfo":{"name":"achbit","title":"Achbit","version":env!("CARGO_PKG_VERSION")}})).await?;
+        if let Err(error) = server.rpc("initialize",json!({"clientInfo":{"name":"achbit","title":"Achbit","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await {
+            if matches!(error.as_str(), "codex_account_disconnected" | "codex_account_rpc_timeout") {
+                // stdout EOF and the final stderr diagnostic can arrive in either order.
+                let _ = timeout(Duration::from_millis(150), startup.wait_for(Option::is_some)).await;
+                if let Some(code) = *startup.borrow() { return Err(code.to_owned()); }
+            }
+            return Err(error);
+        }
         server.write(json!({"method":"initialized"})).await?;
         Ok(server)
     }
@@ -136,10 +223,13 @@ impl Server {
                 if reply["id"].as_u64() != Some(id) || reply.get("method").is_some() {
                     continue;
                 }
-                return reply
-                    .get("result")
-                    .cloned()
-                    .ok_or_else(|| format!("codex_account_rpc_failed: {method}"));
+                return reply.get("result").cloned().ok_or_else(|| {
+                    reply["error"]["message"]
+                        .as_str()
+                        .and_then(account_diagnostic)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("codex_account_rpc_failed: {method}"))
+                });
             }
         })
         .await
@@ -166,16 +256,38 @@ enum Outcome {
     SignedIn,
     Cancelled,
     Expired,
-    Failed,
+    Failed(&'static str),
 }
 impl Outcome {
+    fn completed(params: &Value) -> Self {
+        if params["success"] == true {
+            return Self::SignedIn;
+        }
+        let message = params["error"].as_str().unwrap_or("").to_ascii_lowercase();
+        if message == "login timed out" || message.contains("timed out waiting for browser") {
+            Self::Expired
+        } else if matches!(
+            message.as_str(),
+            "login cancelled"
+                | "login canceled"
+                | "login cancelled by user"
+                | "login canceled by user"
+        ) {
+            Self::Cancelled
+        } else if message.starts_with("login server error:") {
+            Self::Failed("codex_account_login_callback_failed")
+        } else {
+            Self::Failed("codex_account_login_failed")
+        }
+    }
+
     fn state(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::SignedIn => "signedIn",
             Self::Cancelled => "cancelled",
             Self::Expired => "expired",
-            Self::Failed => "failed",
+            Self::Failed(_) => "failed",
         }
     }
 }
@@ -210,6 +322,8 @@ impl Login {
         let outcome = *self.result.borrow();
         if outcome == Outcome::Pending {
             json!({"state":"pending","login":{"attemptId":self.attempt,"url":self.url}})
+        } else if let Outcome::Failed(error) = outcome {
+            json!({"state":"failed","error":error})
         } else {
             json!({"state":outcome.state()})
         }
@@ -295,16 +409,12 @@ async fn monitor(
             let message = server.message().await?;
             let params = &message["params"];
             if message["method"] == "account/login/completed" && params["loginId"] == attempt {
-                return Ok::<_, String>(if params["success"] == true {
-                    Outcome::SignedIn
-                } else {
-                    Outcome::Failed
-                });
+                return Ok::<_, String>(Outcome::completed(params));
             }
         }
     };
     let outcome = tokio::select! { biased;
-        result = timeout(LOGIN_TIMEOUT, read) => match result { Ok(Ok(o)) => return o, Ok(Err(_)) => return Outcome::Failed, Err(_) => Outcome::Expired },
+        result = timeout(LOGIN_TIMEOUT, read) => match result { Ok(Ok(o)) => return o, Ok(Err(_)) => return Outcome::Failed("codex_account_login_transport_failed"), Err(_) => Outcome::Expired },
         _ = &mut cancel => Outcome::Cancelled,
     };
     // A callback can win the race with cancellation. Read the account when the
@@ -349,6 +459,51 @@ fn windows(reply: &Value) -> Result<Value, String> {
     }
     Ok(json!({"kind":"rateLimits","windows":all,"credits":credits}))
 }
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Identity(String, Option<String>);
+#[cfg(target_os = "macos")]
+impl Identity {
+    pub(super) fn from_reply(value: &Value) -> Result<Self, String> {
+        if value["account"]["type"] != "chatgpt" {
+            return Err("codex_official_account_unavailable".into());
+        }
+        let user = value["userId"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .ok_or("codex_official_identity_unavailable")?;
+        Ok(Self(
+            user.into(),
+            value["workspaceRouting"]["chatgptAccountId"]
+                .as_str()
+                .map(str::to_owned),
+        ))
+    }
+}
+#[cfg(target_os = "macos")]
+pub(super) async fn official_identity(
+    program: &Path,
+    work: &Path,
+) -> Result<Option<Identity>, String> {
+    let mut server = Server::open(program, work, None, false).await?;
+    let reply = server
+        .rpc("account/read", json!({"refreshToken":false}))
+        .await?;
+    if reply["account"].is_null() || reply["account"]["type"] != "chatgpt" {
+        return Ok(None);
+    }
+    Identity::from_reply(&reply).map(Some)
+}
+#[cfg(target_os = "macos")]
+pub(super) async fn member_signed_in(
+    program: &Path,
+    work: &Path,
+    profile: &Path,
+) -> Result<bool, String> {
+    let mut server = Server::open(program, work, Some(profile), true).await?;
+    Ok(server.state().await?["state"] == "signedIn")
+}
+
 pub(super) async fn command(
     program: &Path,
     home: &Path,
@@ -356,8 +511,45 @@ pub(super) async fn command(
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    if source == "member-auto" {
+        if let Some((profile, current)) = super::codex_controller::source(program, home).await? {
+            if action == "logout" || action == "cancel" {
+                return Err("codex_shared_account_logout_unavailable".into());
+            }
+            if !matches!(action, "status" | "usage" | "login") {
+                return Err("external_account_action_unsupported".into());
+            }
+            let trusted = tempfile::tempdir().map_err(|_| "codex_account_profile_unavailable")?;
+            let mut file = Server::open(program, trusted.path(), Some(&profile), true).await?;
+            let observed = file
+                .rpc("account/read", json!({"refreshToken":false}))
+                .await?;
+            if current != Identity::from_reply(&observed)? {
+                return Err("codex_official_identity_mismatch".into());
+            }
+            let mut result = json!({"state":"signedIn","sharedLogin":true,"canSignOut":false,
+                "accountProfile":"official","account":{"type":"chatgpt","label":observed["account"]["email"],"plan":observed["account"]["planType"]}});
+            if action == "usage" {
+                match file
+                    .rpc("account/rateLimits/read", json!({}))
+                    .await
+                    .and_then(|r| windows(&r))
+                {
+                    Ok(r) => result["usage"] = r,
+                    Err(e) => result["error"] = Value::from(e),
+                }
+            }
+            return Ok(result);
+        }
+    }
+    let source = if source == "member-auto" {
+        "member"
+    } else {
+        source
+    };
     let managed = match source {
-        "managed" => Some(
+        "managed" | "member" => Some(
             session_home::directory(home, ".codex".as_ref())
                 .map_err(|_| "codex_account_profile_invalid")?,
         ),
@@ -394,7 +586,7 @@ pub(super) async fn command(
         if action == "status"
             && matches!(
                 *login.result.borrow(),
-                Outcome::Expired | Outcome::Failed | Outcome::Cancelled
+                Outcome::Expired | Outcome::Failed(_) | Outcome::Cancelled
             )
         {
             let outcome = login.snapshot();
@@ -407,13 +599,29 @@ pub(super) async fn command(
     } else if action == "cancel" {
         return Err("codex_account_stale_attempt".into());
     }
-    let mut server = Server::open(program, home, managed.as_deref()).await?;
+    let mut server = match Server::open(program, home, managed.as_deref(), source == "member").await
+    {
+        Ok(server) => server,
+        Err(error) if matches!(action, "status" | "usage") => {
+            return Ok(json!({"state":"unknown","error":error}))
+        }
+        Err(error) => return Err(error),
+    };
     match action {
-        "status" => server.state().await,
-        "usage" => {
-            let mut state = server.state().await?;
-            if state["state"] == "signedIn" {
-                state["usage"] = windows(&server.rpc("account/rateLimits/read", json!({})).await?)?;
+        "status" | "usage" => {
+            let mut state = match server.state().await {
+                Ok(state) => state,
+                Err(error) => return Ok(json!({"state":"unknown","error":error})),
+            };
+            if action == "usage" && state["state"] == "signedIn" {
+                match server
+                    .rpc("account/rateLimits/read", json!({}))
+                    .await
+                    .and_then(|raw| windows(&raw))
+                {
+                    Ok(usage) => state["usage"] = usage,
+                    Err(error) => state["error"] = json!(error),
+                }
             }
             Ok(state)
         }
@@ -445,7 +653,11 @@ pub(super) async fn command(
                 // Publish completion after reaping the process tree. The handle stays
                 // with the registration so removal can retry failed process cleanup.
                 let stopped = cleanup.lock().is_ok_and(|mut p| p.stop().is_ok());
-                write.send_replace(if stopped { outcome } else { Outcome::Failed });
+                write.send_replace(if stopped {
+                    outcome
+                } else {
+                    Outcome::Failed("external_account_process_cleanup_failed")
+                });
             });
             let pending = Login {
                 process,
@@ -471,6 +683,84 @@ pub(super) async fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_login_timeout_and_callback_failure_keep_distinct_receipts() {
+        assert!(matches!(
+            Outcome::completed(&json!({"success":false,"error":"Login timed out"})),
+            Outcome::Expired
+        ));
+        assert!(matches!(
+            Outcome::completed(
+                &json!({"success":false,"error":"Login server error: private callback detail"})
+            ),
+            Outcome::Failed("codex_account_login_callback_failed")
+        ));
+        assert!(matches!(
+            Outcome::completed(&json!({"success":false})),
+            Outcome::Failed("codex_account_login_failed")
+        ));
+        assert!(matches!(
+            Outcome::completed(&json!({"success":true})),
+            Outcome::SignedIn
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn account_receipts_preserve_identity_and_only_safe_official_diagnostics() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = tmp.path().join("fixture-cli");
+        let private = "private-fixture-data";
+        let write_cli = |text| {
+            std::fs::write(&cli, text).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        write_cli(
+            r#"#!/bin/sh
+read -r init
+echo 'WARNING: unable to create PATH aliases: Operation not permitted' >&2
+echo 'Error: failed to initialize sqlite state runtime: unable to open database file private-fixture-data' >&2
+exit 1
+"#,
+        );
+        let startup = command(&cli, tmp.path(), "managed", "status", &Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(
+            startup,
+            json!({"state":"unknown","error":"codex_account_sqlite_open"})
+        );
+
+        write_cli(
+            r#"#!/bin/sh
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r account
+echo '{"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"}}}'
+read -r usage
+echo '{"id":3,"error":{"code":-32000,"message":"attempt to write a readonly database private-fixture-data"}}'
+"#,
+        );
+        let partial = command(&cli, tmp.path(), "managed", "usage", &Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(partial["state"], "signedIn");
+        assert_eq!(partial["account"]["type"], "chatgpt");
+        assert_eq!(partial["error"], "codex_account_sqlite_readonly");
+        assert!(partial.get("usage").is_none() && !partial.to_string().contains(private));
+        assert_eq!(
+            account_diagnostic("database is locked"),
+            Some("codex_account_sqlite_busy")
+        );
+        assert_eq!(
+            account_diagnostic("Error: Operation not permitted"),
+            Some("codex_account_access_denied")
+        );
+        assert_eq!(account_diagnostic("WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted"),None);
+    }
 
     #[cfg(unix)]
     #[tokio::test]

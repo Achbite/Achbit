@@ -577,6 +577,7 @@ impl LocalAgentKernel {
                 root: owner.workspace.to_string_lossy().into(),
                 access: WorkspaceAccess::Project,
             }],
+            Vec::new(),
             self.debug_operation_directory(&op.id),
             Vec::new(),
         )?;

@@ -7,11 +7,17 @@ pub(super) fn task(db: &Connection, p: &str, t: &str) -> R<Value> {
         params![p, t],
     )?
     .ok_or_else(|| Failure("Unknown project task".into()))?;
-    data["attempts"] = json!(json_rows(
+    let mut attempts = json_rows(
         db,
         "SELECT data FROM collab_attempts WHERE project=? AND task=? ORDER BY rowid",
-        params![p, t]
-    )?);
+        params![p, t],
+    )?;
+    if let (Some(scope), Some(member)) = (opt(&data, "ownerSessionId"), opt(&data, "memberId")) {
+        for attempt in &mut attempts {
+            vendor_routes::check_checkpoint_history(db, p, t, scope, member, attempt)?;
+        }
+    }
+    data["attempts"] = Value::Array(attempts);
     Ok(data)
 }
 pub(super) fn tasks(db: &Connection, p: &str) -> R<Vec<Value>> {
@@ -29,19 +35,191 @@ pub(super) fn scoped_task_ids(
     let rows = st.query_map(params![p, session], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
+/// Join input provenance and timing only for the authorized reader. Neither is
+/// passed back through assignment() or CLI prompt assembly.
+fn member_history_facts(db: &Connection, p: &str, tasks: &mut [Value]) -> R<()> {
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let mut task_positions = std::collections::HashMap::new();
+    let mut attempt_positions = std::collections::HashMap::new();
+    for (i, task) in tasks.iter().enumerate() {
+        task_positions.insert(id(task, "id")?.to_owned(), i);
+        for (j, attempt) in task["attempts"].as_array().unwrap().iter().enumerate() {
+            attempt_positions.insert(id(attempt, "id")?.to_owned(), (i, j));
+        }
+    }
+    let ids = serde_json::to_string(&task_positions.keys().collect::<Vec<_>>())?;
+    let mut stmt = db.prepare(
+        "SELECT task,attempt,type,at,payload->>'$.senderId',payload->>'$.dispatch' FROM collab_events
+         WHERE project=?1 AND task IN (SELECT value FROM json_each(?2))
+         AND type IN ('task.created','attempt.queued','attempt.running','attempt.waiting','attempt.succeeded','attempt.failed','attempt.cancelled')
+         ORDER BY seq",
+    )?;
+    let mut rows = stmt.query(params![p, ids])?;
+    while let Some(row) = rows.next()? {
+        let task_id: String = row.get(0)?;
+        let i = task_positions[&task_id];
+        let event: String = row.get(2)?;
+        if event == "task.created" {
+            if tasks[i].get("createdAt").is_none() {
+                let at: String = row.get(3)?;
+                if !at.is_empty() {
+                    tasks[i]["createdAt"] = json!(at);
+                }
+            }
+            if let Some(origin) = reader_input_origin(row.get::<_, Option<String>>(4)?.as_deref()) {
+                tasks[i]["inputOrigin"] = json!(origin);
+            }
+            continue;
+        }
+        let attempt_id: Option<String> = row.get(1)?;
+        let Some(&(owner, j)) = attempt_id.as_ref().and_then(|id| attempt_positions.get(id)) else {
+            continue;
+        };
+        if owner != i {
+            continue;
+        }
+        let attempt = &mut tasks[i]["attempts"][j];
+        if event == "attempt.queued" {
+            if let Some(dispatch @ ("retry" | "revision")) =
+                row.get::<_, Option<String>>(5)?.as_deref()
+            {
+                attempt["readerDispatch"] = json!(dispatch);
+                if let Some(origin) =
+                    reader_input_origin(row.get::<_, Option<String>>(4)?.as_deref())
+                {
+                    attempt["readerDispatchOrigin"] = json!(origin);
+                }
+            }
+            continue;
+        }
+        let field = if event == "attempt.running" {
+            "startedAt"
+        } else if event.strip_prefix("attempt.") == opt(attempt, "status") {
+            "completedAt"
+        } else {
+            continue;
+        };
+        if attempt.get(field).is_none() {
+            let at: String = row.get(3)?;
+            if !at.is_empty() {
+                attempt[field] = json!(at);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reader_input_origin(sender: Option<&str>) -> Option<&'static str> {
+    match sender {
+        Some("@user") => Some("user"),
+        Some("@host") => Some("system"),
+        Some(id) if !id.is_empty() && !id.starts_with('@') => Some("agent"),
+        _ => None,
+    }
+}
+
 pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
     let session = id(v, "scopeSessionId")?;
     let member_id = id(v, "memberId")?;
     let owned = scoped_task_ids(db, p, session)?;
-    let mut st =
-        db.prepare("SELECT id FROM collab_tasks WHERE project=? AND member=? ORDER BY rowid")?;
-    let ids = st.query_map(params![p, member_id], |r| r.get::<_, String>(0))?;
-    let mut tasks = Vec::new();
-    for id in ids {
-        let id = id?;
-        if owned.contains(&id) {
-            tasks.push(task(db, p, &id)?);
+    let page_size = match v.get("limit") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|n| (1..=80).contains(n))
+                .ok_or_else(|| Failure("Invalid member history limit".into()))?,
+        ),
+    };
+    let before = v
+        .get("before")
+        .map(|cursor| {
+            let seq = cursor["createdSequence"]
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| Failure("Invalid member history cursor".into()))?;
+            Ok::<_, Failure>((seq, id(cursor, "taskId")?))
+        })
+        .transpose()?;
+    let focus = v
+        .get("focusTaskId")
+        .map(|_| id(v, "focusTaskId"))
+        .transpose()?;
+    let known = v
+        .get("ifRevision")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| Failure("Invalid member history revision".into()))
+        })
+        .transpose()?;
+    if page_size.is_none() && (before.is_some() || focus.is_some() || known.is_some())
+        || before.is_some() && known.is_some()
+    {
+        return fail("Invalid member history paging combination");
+    }
+    let owned_ids = serde_json::to_string(&owned)?;
+    let mut task_keys = Vec::new();
+    let mut revision_sources = Vec::new();
+    let newest;
+    let mut focus_is_owned = false;
+    if let Some(limit) = page_size {
+        let (seq, key) = before.unwrap_or((i64::MAX, ""));
+        let mut stmt = db.prepare(
+            "
+            SELECT id,birth FROM (
+                SELECT t.id,ifnull((SELECT min(e.seq) FROM collab_events e
+                    WHERE e.project=t.project AND e.task=t.id AND e.type='task.created'),0) AS birth
+                FROM collab_tasks t WHERE project=?1 AND member=?2
+                    AND id IN (SELECT value FROM json_each(?3))
+            ) WHERE (birth,id)<(?4,?5) ORDER BY birth DESC,id DESC LIMIT ?6",
+        )?;
+        task_keys = stmt
+            .query_map(
+                params![p, member_id, owned_ids, seq, key, limit + 1],
+                |row| Ok((row.get::<_, i64>(1)?, row.get::<_, String>(0)?)),
+            )?
+            .collect::<Result<_, _>>()?;
+        if let Some(task) = focus.filter(|id| owned.contains(*id)) {
+            focus_is_owned=db.query_row("SELECT EXISTS(SELECT 1 FROM collab_tasks WHERE project=?1 AND id=?2 AND member=?3)",
+                params![p,task,member_id],|row|row.get(0))?;
         }
+        let ids = serde_json::to_string(
+            &task_keys
+                .iter()
+                .take(limit as usize)
+                .map(|(_, id)| id.as_str())
+                .chain(focus.filter(|_| focus_is_owned))
+                .collect::<Vec<_>>(),
+        )?;
+        let mut stmt=db.prepare("SELECT data FROM collab_tasks WHERE project=?1 AND id IN (SELECT value FROM json_each(?2))
+            UNION ALL SELECT data FROM collab_attempts WHERE project=?1 AND task IN (SELECT value FROM json_each(?2))")?;
+        revision_sources = stmt
+            .query_map(params![p, ids], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        revision_sources.sort_unstable();
+        newest = db
+            .query_row(
+                "SELECT id FROM collab_tasks WHERE project=?1 AND member=?2
+            AND id IN (SELECT value FROM json_each(?3)) ORDER BY rowid DESC LIMIT 1",
+                params![p, member_id, owned_ids],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+    } else {
+        let mut st =
+            db.prepare("SELECT id FROM collab_tasks WHERE project=? AND member=? ORDER BY rowid")?;
+        let ids = st.query_map(params![p, member_id], |r| r.get::<_, String>(0))?;
+        for key in ids {
+            let key = key?;
+            if owned.contains(&key) {
+                task_keys.push((0, key));
+            }
+        }
+        newest = task_keys.last().map(|(_, id)| id.clone());
     }
     let root = team::root_for_member(db, p, member_id)?;
     let in_team = if let Some(root) = root {
@@ -55,10 +233,11 @@ pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
     };
     let profile = if in_team {
         member(db, p, member_id)?
-    } else if let Some(task) = tasks.last() {
-        // A legacy member may have been reassigned. Its current model and contact
-        // list belong to the new conversation, so use the frozen assignment here.
-        let attempt = current_attempt(task)?;
+    } else if let Some(key) = newest.or_else(|| focus.filter(|_| focus_is_owned).map(str::to_owned))
+    {
+        // A legacy member may have been reassigned; do not reveal its new profile.
+        let snapshot = task(db, p, &key)?;
+        let attempt = current_attempt(&snapshot)?;
         json!({"id":member_id,"name":member_id,"historical":true,"registrationId":attempt["registration"]["id"],
             "registrationDefaults":attempt["registration"],"roleDescription":attempt["roleDescription"]})
     } else {
@@ -69,11 +248,59 @@ pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
         params![p, session],
         |row| row.get(0),
     )?;
-    Ok(
-        json!({"projectId":p,"sessionId":session,"member":profile,"tasks":tasks,"throughSequence":through}),
-    )
+    let mut reply = json!({"projectId":p,"sessionId":session,"member":profile,"tasks":[],"throughSequence":through});
+    if let Some(limit) = page_size {
+        use sha2::{Digest, Sha256};
+        let audit: i64 = db.query_row(
+            "SELECT ifnull(max(e.seq),0) FROM collab_events e
+            JOIN collab_tasks t ON t.project=e.project AND t.id=e.task
+            WHERE e.project=?1 AND t.member=?2 AND e.task IN (SELECT value FROM json_each(?3))",
+            params![p, member_id, owned_ids],
+            |r| r.get(0),
+        )?;
+        let source = serde_json::to_vec(&(
+            p,
+            session,
+            member_id,
+            &profile,
+            audit,
+            &task_keys,
+            &revision_sources,
+            focus,
+        ))?;
+        let revision = format!("{:x}", Sha256::digest(source));
+        let unchanged = known == Some(revision.as_str());
+        reply["revision"] = json!(revision);
+        reply["unchanged"] = json!(unchanged);
+        reply["nextBefore"] = Value::Null;
+        if unchanged {
+            return Ok(reply);
+        }
+        let has_earlier = task_keys.len() > limit as usize;
+        task_keys.truncate(limit as usize);
+        if let Some((seq, id)) = task_keys.last().filter(|_| has_earlier) {
+            reply["nextBefore"] = json!({"createdSequence":seq,"taskId":id});
+        }
+        task_keys.reverse();
+    }
+    let mut tasks = task_keys
+        .iter()
+        .map(|(_, key)| task(db, p, key))
+        .collect::<R<Vec<_>>>()?;
+    if let Some(focus) = focus.filter(|_| focus_is_owned) {
+        if !task_keys.iter().any(|(_, key)| key == focus) {
+            let mut focused = task(db, p, focus)?;
+            member_history_facts(db, p, std::slice::from_mut(&mut focused))?;
+            reply["focusedTask"] = focused;
+        }
+    }
+    member_history_facts(db, p, &mut tasks)?;
+    reply["tasks"] = json!(tasks);
+    Ok(reply)
 }
 pub(super) fn new_attempt(db: &Connection, p: &str, t: &str, member: &Value) -> R<Value> {
+    retirement::admit(member)?;
+    let options = read_json(db,"SELECT coalesce(json_extract(data,'$.assignmentOptions'),'{}') FROM collab_tasks WHERE project=? AND id=?",params![p,t])?.unwrap_or_else(||json!({}));
     let current = registration(db, id(member, "registrationId")?)?;
     let mut reg = member
         .get("registrationDefaults")
@@ -89,7 +316,13 @@ pub(super) fn new_attempt(db: &Connection, p: &str, t: &str, member: &Value) -> 
         }
     }
     for (field, template) in [("model", "templateModel"), ("effort", "templateEffort")] {
-        if let Some(value) = opt(member, field) {
+        if let Some(value) = opt(&options, field) {
+            if !appointment::accepts(&reg, field) {
+                return fail("Current executor does not accept this assignment option");
+            }
+            reg[field] = json!(value);
+            sources[field] = json!("attempt");
+        } else if let Some(value) = opt(member, field) {
             reg[field] = json!(value);
             sources[field] = json!("member");
         } else if let Some(value) = opt(member, template) {
@@ -103,13 +336,27 @@ pub(super) fn new_attempt(db: &Connection, p: &str, t: &str, member: &Value) -> 
             });
         }
     }
+    if reg["kind"] == "custom" {
+        reg["args"] = json!(appointment::custom_args(&reg)?);
+    }
     let aid = random_id(db)?;
     let duty_read_only: bool = db.query_row(
         "SELECT json_type(data,'$.ruleId') IS NOT NULL OR json_type(data,'$.opinionFor') IS NOT NULL FROM collab_tasks WHERE project=? AND id=?",
         params![p, t],
         |r| r.get(0),
     )?;
+    let task_owner: Option<String> = db.query_row(
+        "SELECT data->>'$.ownerSessionId' FROM collab_tasks WHERE project=? AND id=?",
+        params![p, t],
+        |r| r.get(0),
+    )?;
+    let owner = match task_owner {
+        Some(s) => Some(s),
+        None => team::owner_session(db, p, member_id(member)?)?,
+    };
+    let workspace = scope_domain::workspace(db, p, owner.as_deref())?;
     let frozen = json!({
+        "workspaceSnapshot":workspace,
         "dutyReadOnly":duty_read_only,
         "id":aid,"status":"queued","registration":reg,"registrationRevision":reg["revision"],
         "memberRevision":member["revision"],"sources":sources,"roleDescription":member["roleDescription"].as_str().unwrap_or("")
@@ -128,7 +375,16 @@ pub(super) fn create(
     from: Option<&str>,
     deps: &[String],
 ) -> R<Value> {
-    create_from(db, p, m, title, from, deps, from.unwrap_or("@host"))
+    create_from(
+        db,
+        p,
+        m,
+        title,
+        from,
+        deps,
+        from.unwrap_or("@host"),
+        &Value::Null,
+    )
 }
 fn create_from(
     db: &Connection,
@@ -138,8 +394,15 @@ fn create_from(
     from: Option<&str>,
     deps: &[String],
     sender: &str,
+    command: &Value,
 ) -> R<Value> {
     let member = enabled_member(db, p, m)?;
+    retirement::admit(&member)?;
+    routing::assignable(db, p, m)?;
+    let options = appointment::assignment_options(
+        &registration(db, id(&member, "registrationId")?)?,
+        command,
+    )?;
     for dep in deps {
         let other = task(db, p, dep)?;
         if team::root_for_member(db, p, id(&other, "memberId")?)?
@@ -150,8 +413,23 @@ fn create_from(
     }
     let t = random_id(db)?;
     let mut data = json!({"id":t,"title":title,"memberId":m,"status":"queued","dependsOn":deps});
+    let references = task_materials::select(db, p, from, command)?;
+    if !references.is_empty() {
+        data["filesystemReferences"] = json!(references);
+    }
+    let guide = appointment::guide(db, p, &member, command, from)?;
+    if guide.as_object().is_some_and(|o| !o.is_empty()) {
+        data["contactGuide"] = guide;
+    }
+    if options.as_object().is_some_and(|o| !o.is_empty()) {
+        data["assignmentOptions"] = options;
+    }
     if let Some(owner) = team::owner_session(db, p, m)? {
         data["ownerSessionId"] = json!(owner);
+    }
+    if let Some(reviewer) = opt(command, "failureReviewerId") {
+        supervision::configure_task(db, p, &data, reviewer, from)?;
+        data["failureReviewerId"] = json!(reviewer);
     }
     if let Some(who) = from {
         data["requestedBy"] = json!(who);
@@ -161,6 +439,7 @@ fn create_from(
         params![p, t, m, data.to_string()],
     )?;
     let attempt = new_attempt(db, p, &t, &member)?;
+    let delivery_id = assign_receipt(db, p, id(&attempt, "id")?, sender, m)?;
     append(
         db,
         p,
@@ -168,10 +447,22 @@ fn create_from(
         Some(m),
         Some(&t),
         opt(&attempt, "id"),
-        &json!({"requestedBy":from,"senderId":sender,"dependsOn":deps}),
+        &json!({"requestedBy":from,"senderId":sender,"dependsOn":deps,"deliveryId":delivery_id,"tags":["assignment"],"title":bus_reader::short(title)}),
     )?;
     task(db, p, &t)
 }
+fn assign_receipt(
+    db: &Connection,
+    p: &str,
+    attempt: &str,
+    sender: &str,
+    recipient: &str,
+) -> R<String> {
+    let receipt = random_id(db)?;
+    db.execute("INSERT INTO collab_assignments(project,delivery,attempt,sender,recipient,state) VALUES(?,?,?,?,?,'pending')",params![p,receipt,attempt,sender,recipient])?;
+    Ok(receipt)
+}
+
 pub(super) fn current_attempt(t: &Value) -> R<&Value> {
     t["attempts"]
         .as_array()
@@ -252,12 +543,19 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
             return fail("Attempt is outside this session's member history");
         }
     }
+    let aid = id(v, "attemptId")?;
+    let mut original_return_only = false;
     if let Some(a) = actor {
-        if !authorized(&t, a, &member(db, p, id(&t, "memberId")?)?) {
-            return fail("Task outside current mandate");
+        let sender = id(&t, "memberId")?;
+        if !authorized(&t, a, &member(db, p, sender)?) {
+            if !supervision::may_inspect(db, p, &t, aid, a)?
+                && !terminal::retired_return(db, p, aid, sender, member_id(a)?)?
+            {
+                return fail("Task outside current mandate");
+            }
+            original_return_only = true;
         }
     }
-    let aid = id(v, "attemptId")?;
     let a = t["attempts"]
         .as_array()
         .and_then(|list| list.iter().find(|a| a["id"] == aid))
@@ -277,7 +575,17 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
         } else {
             json!({"task":t,"attempt":a})
         };
-        if review::responsible(db, p, &t, a, who)? {
+        if original_return_only {
+            receipt["task"]["attempts"] = json!([receipt["attempt"].clone()]);
+        }
+        let responsible = review::responsible(db, p, &t, a, who)?;
+        if responsible {
+            let receipts = mail::review_receipts(db, p, &t, aid)?;
+            if !receipts.is_empty() {
+                receipt["consultationReceipts"] = json!(receipts);
+            }
+        }
+        if responsible || supervision::may_inspect(db, p, &t, aid, who)? {
             if let Some(text) = review::request_text(db, p, &t["userRequest"])? {
                 receipt["userRequest"] = json!({"source":t["userRequest"],"text":text});
             }
@@ -291,6 +599,38 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
             .filter(|s| *s > 0 && v.get("afterActivityCursor").is_none())
             .ok_or_else(|| Failure("Invalid earlier activity boundary".into()))?,
     };
+    let mail_before = match v.get("beforeCommunicationSequence") {
+        None => i64::MAX,
+        Some(boundary) => boundary
+            .as_i64()
+            .filter(|n| {
+                *n > 0
+                    && v.get("scopeSessionId").is_some()
+                    && v.get("afterActivityCursor").is_none()
+                    && v.get("beforeActivitySequence").is_none()
+            })
+            .ok_or_else(|| Failure("Invalid earlier communication boundary".into()))?,
+    };
+    let mail = if let Some(scope) = opt(v, "scopeSessionId").filter(|_| before == i64::MAX) {
+        Some(attempt_mail::read(
+            db,
+            p,
+            scope,
+            id(&t, "memberId")?,
+            id(&t, "id")?,
+            a,
+            mail_before,
+        )?)
+    } else {
+        None
+    };
+    if v.get("beforeCommunicationSequence").is_some() {
+        let (rows, next) =
+            mail.ok_or_else(|| Failure("Member mail requires a scoped reader".into()))?;
+        return Ok(
+            json!({"task":t,"attempt":a,"communications":rows,"nextBeforeCommunicationSequence":next}),
+        );
+    }
     let (mut activity, more) = activity::read(db, p, a, before)?;
     if v.get("scopeSessionId").is_some() {
         tool_parts::command_previews(db, p, a, &mut activity)?;
@@ -302,14 +642,23 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
         .last()
         .and_then(|r| r["sequence"].as_i64())
         .unwrap_or(0);
+    let approvals = if v.get("scopeSessionId").is_some() {
+        file_approval::history(db, p, aid)?
+    } else {
+        Vec::new()
+    };
     let cursor = format!(
         "{:x}:{}",
-        Sha256::digest(serde_json::to_vec(&(&t, &activity))?),
+        Sha256::digest(serde_json::to_vec(&(&t, &activity, &approvals, &mail))?),
         latest
     );
-    Ok(
-        json!({"task":t,"attempt":a,"activity":activity,"activityCursor":cursor,"nextBeforeActivitySequence":more}),
-    )
+    let mut receipt = json!({"task":t,"attempt":a,"activity":activity,"fileApprovals":approvals,
+        "activityCursor":cursor,"nextBeforeActivitySequence":more});
+    if let Some((rows, next)) = mail {
+        receipt["communications"] = json!(rows);
+        receipt["nextBeforeCommunicationSequence"] = json!(next);
+    }
+    Ok(receipt)
 }
 pub(super) fn task_action(
     db: &Connection,
@@ -332,7 +681,9 @@ pub(super) fn task_action(
                     "memberId"
                 },
             )?;
-            entities::resolve_recipient(db, p, address, |m| entities::may_delegate(actor, m))?
+            routing::address(db, p, actor, address, None, |m| {
+                entities::may_delegate(actor, m)
+            })?
         } else {
             let member_id = id(v, "memberId")?;
             if v.get("scopeSessionId").is_some() {
@@ -355,13 +706,17 @@ pub(super) fn task_action(
             who.and_then(|a| opt(a, "id")),
             &dependencies,
             who.and_then(|a| opt(a, "id")).unwrap_or("@user"),
+            v,
         );
     }
     let t = task(db, p, id(v, "taskId")?)?;
     let m = id(&t, "memberId")?;
     let target = member(db, p, m)?;
     if let Some(a) = who {
-        if !authorized(&t, a, &target) {
+        if !authorized(&t, a, &target)
+            && !(action == "task.retry"
+                && supervision::may_inspect(db, p, &t, id(v, "attemptId")?, a)?)
+        {
             return fail("Task outside current mandate");
         }
     }
@@ -397,6 +752,24 @@ pub(super) fn task_action(
     if action == "task.retry" {
         if t.get("opinionFor").is_some() {
             return fail("Request a new independent opinion on the current evidence");
+        }
+        // Older clients dispatch the revision after recording its decision. A
+        // current successor is the successful acknowledgement of that same request.
+        if let Some(source) =
+            opt(v, "attemptId").filter(|source| opt(&attempt, "revisionOf") == Some(*source))
+        {
+            let prior = t["attempts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| opt(a, "id") == Some(source))
+                .unwrap();
+            if let Some(actor) = who {
+                if !review::responsible(db, p, &t, prior, actor)? {
+                    return fail("Only the responsible coordinator may dispatch this revision");
+                }
+            }
+            return Ok(t);
         }
         let returned = status == "succeeded" && attempt["review"]["status"] == "revisionRequested";
         if let Some(actor) = who.filter(|_| returned) {
@@ -454,14 +827,14 @@ pub(super) fn task_action(
                 new["revisionNote"] = json!(note);
             }
         }
-        return set_status(
-            db,
-            p,
-            &t,
-            new,
-            "queued",
-            &json!({"previousAttemptId":attempt["id"]}),
-        );
+        let sender = who.and_then(|actor| opt(actor, "id")).unwrap_or("@user");
+        let receipt = assign_receipt(db, p, id(&new, "id")?, sender, m)?;
+        let mut dispatch = json!({"previousAttemptId":attempt["id"],"senderId":sender,"deliveryId":receipt,
+            "dispatch":if returned{"revision"}else{"retry"},"tags":["assignment"]});
+        if returned {
+            dispatch["decisionId"] = attempt["review"]["decisionId"].clone();
+        }
+        return set_status(db, p, &t, new, "queued", &dispatch);
     }
     if opt(v, "attemptId") != opt(&attempt, "id") {
         return fail("Attempt is no longer current");
@@ -555,6 +928,13 @@ pub(super) fn review(
         _ => return fail("Invalid review decision"),
     };
     let mut receipt = attempt["review"].clone();
+    if let Some(gate) = opt(&receipt, "opinionStatus") {
+        if gate != "ready"
+            && (actor.is_some() || (gate == "waiting" && command["takeOver"] != true))
+        {
+            return fail("Independent opinion pending; inspect the review or explicitly take over");
+        }
+    }
     if let Some(actor) = actor {
         if !review::responsible(db, project, &task_data, attempt, actor)? {
             return fail("Only the responsible coordinator may review this attempt");
@@ -582,9 +962,62 @@ pub(super) fn review(
         Some(attempt_id),
         &receipt,
     )?;
+    if status == "revisionRequested" {
+        return task_action(
+            db,
+            project,
+            "task.retry",
+            &json!({"taskId":task_id,"attemptId":attempt_id}),
+            actor,
+        );
+    }
     task(db, project, task_id)
 }
 
+/// Direct and review-gated outcomes use the same result reference and the same exact wait keys.
+pub(super) fn publish_result(db: &Connection, p: &str, task: &Value) -> R<()> {
+    let current = current_attempt(task)?;
+    let aid = id(current, "id")?;
+    let tid = id(task, "id")?;
+    let member = id(task, "memberId")?;
+    let original = opt(task, "requestedBy");
+    let retry_by = opt(current, "supervisedRetryBy").filter(|m| Some(*m) != original);
+    let reviewer =
+        opt(&current["review"], "ownerId").filter(|m| Some(*m) != original && Some(*m) != retry_by);
+    for recipient in [original, retry_by, reviewer].into_iter().flatten() {
+        let published:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+            WHERE d.project=? AND d.recipient=? AND e.task=? AND e.attempt=? AND e.type='message.sent' AND e.payload->>'$.type'='task.result')",params![p,recipient,tid,aid],|r|r.get(0))?;
+        if published {
+            continue;
+        }
+        let authorized = if Some(recipient) == original
+            && terminal::retired_return(db, p, aid, member, recipient)?
+        {
+            true
+        } else if let (Ok(sender), Ok(target)) = (
+            enabled_member(db, p, member),
+            enabled_member(db, p, recipient),
+        ) {
+            entities::related(&sender, &target)
+                && (Some(recipient) == original || supervision::is_owner(db, p, task, recipient)?)
+        } else {
+            false
+        };
+        if authorized {
+            supervision::deliver_result(
+                db,
+                p,
+                task,
+                aid,
+                recipient,
+                req(current, "status")?,
+                current["result"].as_str().unwrap_or(""),
+                false,
+            )?;
+        }
+    }
+    Ok(())
+}
 pub(super) fn settle(
     db: &Connection,
     p: &str,
@@ -605,6 +1038,7 @@ pub(super) fn settle(
         return fail("Attempt is not running");
     }
     if outcome == "succeeded"
+        && t.get("supervises").is_none()
         && t.get("reviewWake").is_none()
         && t.get("opinionFor").is_none()
         && t.get("inboxWake").is_none()
@@ -617,27 +1051,21 @@ pub(super) fn settle(
     a["result"] = json!(result);
     let attempt_id = id(&a, "id")?.to_owned();
     let finished = set_status(db, p, t, a, outcome, &json!({"result":result}))?;
+    terminal::freeze(db, p, &finished, &attempt_id)?;
+    let hold =
+        if outcome == "succeeded" && current_attempt(&finished)?["review"]["status"] == "pending" {
+            opinion::start_configured(db, p, &finished)?
+        } else {
+            false
+        };
+    let stale_opinion = opinion::complete_configured(db, p, t, outcome)?;
     if outcome == "failed" && t.get("opinionFor").is_none() {
         supervision::assign(db, p, t, &attempt_id, result)?;
-    } else {
-        let original = opt(t, "requestedBy");
-        let retry_by =
-            opt(current_attempt(t)?, "supervisedRetryBy").filter(|m| Some(*m) != original);
-        let review_owner = opt(&current_attempt(&finished)?["review"], "ownerId")
-            .filter(|who| Some(*who) != original && Some(*who) != retry_by);
-        for recipient in [original, retry_by, review_owner].into_iter().flatten() {
-            let sender = enabled_member(db, p, id(t, "memberId")?);
-            let target = enabled_member(db, p, recipient);
-            if let (Ok(sender), Ok(target)) = (sender, target) {
-                if entities::related(&sender, &target)
-                    && (Some(recipient) == original || supervision::is_owner(db, p, t, recipient)?)
-                {
-                    supervision::deliver_result(db, p, t, &attempt_id, recipient, outcome, result)?;
-                }
-            }
-        }
+    } else if !hold && !stale_opinion {
+        publish_result(db, p, &finished)?;
     }
     gate::settled(db, p, t, &attempt_id, outcome, result)?;
+    file_approval::end_attempt(db, p, &attempt_id)?;
     external_inbox::end_attempt(db, p, &attempt_id)?;
     if t["inboxWake"] == true && outcome != "failed" {
         // A fast terminal frame can win the race with the next batch. Release only
@@ -648,7 +1076,8 @@ pub(super) fn settle(
             params![p, id(t, "id")?, attempt_id],
         )?;
     }
-    if outcome == "failed" {
+    retirement::advance(db, p, id(t, "memberId")?)?;
+    if outcome == "failed" || hold {
         task(db, p, id(t, "id")?)
     } else {
         Ok(finished)
@@ -705,7 +1134,11 @@ pub(crate) struct ExternalJob {
     pub(crate) attempt_id: String,
     pub(crate) registration_id: String,
     pub(crate) storage_key: String,
+    pub(crate) account_profile: String,
     pub(crate) kind: String,
+    pub(crate) provider_profile: Option<String>,
+    pub(crate) expected_endpoint: Option<String>,
+    pub(crate) official_subagents: Option<bool>,
     pub(crate) transport: String,
     pub(crate) args: Vec<String>,
     pub(crate) timeout_ms: u64,
@@ -714,11 +1147,13 @@ pub(crate) struct ExternalJob {
     pub(crate) effort: String,
     pub(crate) prompt: String,
     pub(crate) workspace: PathBuf,
+    pub(crate) reference_paths: Vec<PathBuf>,
     pub(crate) network_access: bool,
     pub(crate) revision: i64,
 }
 pub(super) fn assignment(task: &Value, attempt: &Value) -> R<String> {
     let mut prompt = req(task, "title")?.to_owned();
+    appointment::append_guide(&mut prompt, task);
     if let Some(previous) = opt(attempt, "revisionOf") {
         prompt.push_str(&format!(
             "\n\nRevise the previous delivery (attempt {previous})."
@@ -736,7 +1171,6 @@ pub(crate) fn claimed_external(c: &FsPath, s: &FsPath) -> Result<Option<External
 
 fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
     source::all_projects(db)?;
-    mail::wake_waiters(db)?;
     supervision::dispatch_idle(db)?;
     let mut st = db.prepare(
         "SELECT t.project,t.id FROM collab_tasks t JOIN collab_attempts a ON a.project=t.project
@@ -753,7 +1187,45 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             continue;
         };
         let a = current_attempt(&t)?.clone();
-        if !external_inbox::admitted(db, &p, &t, &mem)? {
+        // A resumed inbox task has already acknowledged its original input.
+        // Revalidate the reply to its checkpoint before admitting the continuation.
+        let accepted = if let Some(delivery) = opt(&a, "acceptedReplyDeliveryId") {
+            let found = mail::accepted_answer(db, &p, &t, id(&a, "replyTo")?, Some(delivery))?;
+            if found.is_none() {
+                set_status(
+                    db,
+                    &p,
+                    &t,
+                    a.clone(),
+                    "waiting",
+                    &json!({"reason":"Previous answer no longer available"}),
+                )?;
+                continue;
+            }
+            found
+        } else {
+            None
+        };
+        if a["checkpoint"].is_string() && accepted.is_none() {
+            let replies = mail::checkpoint_deliveries(db, &p, &mem, &a["replyTo"])?;
+            if !external_inbox::reserve_checkpoint(db, &p, &tid, id(&a, "id")?, &replies)? {
+                set_status(
+                    db,
+                    &p,
+                    &t,
+                    a.clone(),
+                    "waiting",
+                    &json!({"reason":"Matching delivery no longer visible"}),
+                )?;
+                continue;
+            }
+        }
+        let admitted = if accepted.is_some() {
+            t["inboxWake"] != true || supervision::planner_mandate(db, &mem)?
+        } else {
+            external_inbox::admitted(db, &p, &t, &mem)?
+        };
+        if !admitted {
             settle(
                 db,
                 &p,
@@ -779,8 +1251,11 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
         if active {
             continue;
         }
-        let root:Option<String>=db.query_row("SELECT w.canonical_root FROM project_workspace_bindings b JOIN workspaces w USING(workspace_id)
-                WHERE b.project_id=? ORDER BY b.position LIMIT 1",[&p],|r|r.get(0)).optional()?;
+        let workspace = match a.get("workspaceSnapshot") {
+            Some(snapshot) => snapshot.clone(),
+            None => scope_domain::workspace(db, &p, opt(&t, "ownerSessionId"))?,
+        };
+        let root = opt(&workspace, "cwd").map(String::from);
         let base = id(reg, "id")?;
         let mut prompt = String::new();
         if let Some(role) = opt(&a, "roleDescription") {
@@ -788,26 +1263,41 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             prompt.push_str("\n\n");
         }
         prompt.push_str(&assignment(&t, &a)?);
-        if let Some(checkpoint) = opt(&a, "checkpoint") {
-            if mail::checkpoint_deliveries(db, &p, &mem, &a["replyTo"])?.is_empty() {
-                set_status(
-                    db,
-                    &p,
-                    &t,
-                    a.clone(),
-                    "waiting",
-                    &json!({"reason":"Matching delivery no longer visible"}),
-                )?;
+        prompt.push_str(&supervision::external_experience(db, &p, &t)?);
+        let materials = task_materials::external_paths(db, &p, &t);
+        let materials = match materials {
+            Ok(items) => items,
+            Err(error) => {
+                settle(db, &p, &t, a.clone(), "failed", &error.to_string())?;
                 continue;
             }
+        };
+        if !materials.is_empty() {
+            let manifest: Vec<Value> = materials.iter().map(|(item,path)| json!({
+                "referenceId":item["referenceId"],"kind":item["kind"],"name":item["displayName"],"path":path
+            })).collect();
+            prompt.push_str("\n\nRead the resources selected for this assignment: ");
+            prompt.push_str(&json!(manifest).to_string());
+        }
+        if let Some(checkpoint) = opt(&a, "checkpoint") {
             prompt.push_str("\n\nResume this task from its saved checkpoint:\n");
             prompt.push_str(checkpoint);
+            if let Some(answer) = accepted {
+                prompt.push_str(
+                    "\nPreviously acknowledged answer to this checkpoint in this task:\n",
+                );
+                prompt.push_str(&answer.to_string());
+            }
+        }
+        let mut running = a.clone();
+        if root.is_some() {
+            running["externalProcessRelease"] = json!("pending");
         }
         set_status(
             db,
             &p,
             &t,
-            a.clone(),
+            running,
             "running",
             &json!({"registrationRevision":reg["revision"]}),
         )?;
@@ -836,7 +1326,11 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             attempt_id: id(&a, "id")?.into(),
             registration_id: base.into(),
             storage_key: crate::external_agent::registration_storage_key(reg).map_err(Failure)?,
+            account_profile: opt(reg, "accountProfile").unwrap_or("managed").into(),
             kind: req(reg, "kind")?.into(),
+            provider_profile: opt(reg, "providerProfile").map(str::to_owned),
+            expected_endpoint: opt(reg, "expectedEndpoint").map(str::to_owned),
+            official_subagents: opt(reg, "officialSubagents").map(|s| s == "allowed"),
             transport: opt(reg, "transport").unwrap_or("native-protocol").into(),
             args: reg["args"]
                 .as_array()
@@ -851,6 +1345,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             effort: reg["effort"].as_str().unwrap_or("").into(),
             prompt,
             workspace: PathBuf::from(root),
+            reference_paths: materials.into_iter().map(|(_, path)| path).collect(),
             network_access: reg["networkAccess"] == true,
             revision: reg["revision"].as_i64().unwrap_or(1),
         }));
@@ -888,6 +1383,7 @@ pub(crate) fn record_external_commands(
     .map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 pub(crate) fn finish_external(
     c: &FsPath,
     s: &FsPath,
@@ -895,7 +1391,30 @@ pub(crate) fn finish_external(
     outcome: &str,
     result: &str,
 ) -> Result<(), String> {
+    finish_external_with_release(c, s, j, outcome, result, true)
+}
+
+pub(crate) fn finish_external_with_release(
+    c: &FsPath,
+    s: &FsPath,
+    j: &ExternalJob,
+    outcome: &str,
+    result: &str,
+    released: bool,
+) -> Result<(), String> {
     transaction(c, s, |db| {
+        // A parked or superseded attempt keeps its logical status. Its worker
+        // still owns process teardown and settles that receipt on this attempt.
+        db.execute(
+            "UPDATE collab_attempts SET data=json_set(data,'$.externalProcessRelease',?1)
+            WHERE project=?2 AND task=?3 AND id=?4 AND data->>'$.externalProcessRelease'='pending'",
+            params![
+                if released { "released" } else { "unconfirmed" },
+                j.project_id,
+                j.task_id,
+                j.attempt_id
+            ],
+        )?;
         let t = task(db, &j.project_id, &j.task_id)?;
         let a = current_attempt(&t)?;
         if t["status"] == "waiting" {

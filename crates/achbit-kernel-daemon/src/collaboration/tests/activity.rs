@@ -536,3 +536,550 @@ fn native_tool_detail_respects_session_run_call_and_conversation_revisions() {
     assert!(read("output").is_err());
     assert!(history()["activity"][0].get("commandPreview").is_none());
 }
+
+#[test]
+fn vendor_routes_record_only_owned_spawned_descendants_and_survive_reopen() {
+    let st = Store::new();
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"code","kind":"codex","name":"Codex","enabled":true,"executable":"codex"}}),false);
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"entity":{"id":"worker","name":"Worker","registrationId":"code","managerId":"coordinator-a","enabled":true}}),false);
+    st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"worker","requestId":"assign","title":"lifecycle"}),false);
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(job.owner_session.as_deref(), Some("a"));
+    for _ in 0..2 {
+        crate::collaboration::activity::bind_history(
+            &st.c,
+            &st.s,
+            &job,
+            &json!({"kind":"official","driver":"codex","sessionId":"top"}),
+        )
+        .unwrap();
+    }
+    for (parent, child) in [
+        ("unowned", "foreign"),
+        ("top", "child"),
+        ("child", "grandchild"),
+        ("child", "grandchild"),
+    ] {
+        vendor_routes::spawn(&st.c, &st.s, &job, parent, &[child.to_owned()]).unwrap();
+    }
+    let db = Connection::open(&st.c).unwrap();
+    vendor_routes::backfill(&db, "a").unwrap();
+    let rows: Vec<(String, Option<String>)> = db
+        .prepare("SELECT session,parent FROM collab_vendor_routes WHERE scope='a' ORDER BY session")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("child".into(), Some("top".into())),
+            ("grandchild".into(), Some("child".into())),
+            ("top".into(), None)
+        ]
+    );
+}
+
+#[test]
+fn member_history_projects_recorded_times_for_each_attempt_and_keeps_legacy_gaps() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.save("worker", "native", Some("coordinator-a"), Some("b"));
+    let create = |key: &str| {
+        st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"worker","requestId":key,"title":key}),false)
+    };
+    let first = create("first");
+    let second = create("second");
+    transaction(&st.c,&st.s,|db|{
+        let t=id(&first,"id")?;
+        let a=work::current_attempt(&first)?.clone();
+        let aid=id(&a,"id")?.to_owned();
+        let running=work::set_status(db,"p",&first,a,"running",&json!({}))?;
+        let a=work::current_attempt(&running)?.clone();
+        work::set_status(db,"p",&running,a,"failed",&json!({}))?;
+        db.execute("UPDATE collab_events SET at=CASE type WHEN 'task.created' THEN '2026-12-05T12:10:00.100Z' WHEN 'attempt.running' THEN '2026-12-05T12:10:00.100Z' ELSE '2026-12-05T12:12:01Z' END WHERE project='p' AND task=?", [t])?;
+        let retry=work::task_action(db,"p","task.retry",&json!({"taskId":t,"attemptId":aid}),None)?;
+        let next=work::current_attempt(&retry)?.clone();
+        let second_aid=id(&next,"id")?.to_owned();
+        work::set_status(db,"p",&retry,next,"running",&json!({}))?;
+        db.execute("UPDATE collab_events SET at='2026-12-05T12:14:00Z' WHERE project='p' AND task=? AND attempt=? AND type='attempt.running'",params![t,second_aid])?;
+        // A retained legacy event can lack its creation record; a different task's clock
+        // must never be relabelled as that event.
+        db.execute("UPDATE collab_events SET type='legacy.unmapped' WHERE project='p' AND task=? AND type='task.created'",[id(&second,"id")?])?;
+        let after=work::member_history(db,"p",&json!({"scopeSessionId":"a","memberId":"worker"}))?;
+        let items=after["tasks"].as_array().unwrap();
+        assert_eq!(items[0]["id"],first["id"]);
+        assert_eq!(items[1]["id"],second["id"]);
+        assert_eq!(items[0]["createdAt"],"2026-12-05T12:10:00.100Z");
+        assert_eq!(items[0]["inputOrigin"],"user");
+        assert_eq!(items[0]["attempts"][1]["readerDispatch"],"retry");
+        assert_eq!(items[0]["attempts"][1]["readerDispatchOrigin"],"user");
+        assert!(items[1].get("inputOrigin").is_none());
+        let raw=work::task(db,"p",t)?;
+        assert!(raw.get("inputOrigin").is_none());
+        assert!(raw["attempts"][1].get("readerDispatchOrigin").is_none());
+        assert_eq!(work::assignment(&raw,&raw["attempts"][1])?, work::assignment(&items[0],&items[0]["attempts"][1])?);
+        assert_eq!(items[0]["attempts"][0]["id"],aid);
+        assert_eq!(items[0]["attempts"][0]["startedAt"],"2026-12-05T12:10:00.100Z");
+        assert_eq!(items[0]["attempts"][0]["completedAt"],"2026-12-05T12:12:01Z");
+        assert_eq!(items[0]["attempts"][1]["id"],second_aid);
+        assert_eq!(items[0]["attempts"][1]["startedAt"],"2026-12-05T12:14:00Z");
+        assert!(items[0]["attempts"][1].get("completedAt").is_none());
+        assert!(items[1].get("createdAt").is_none());
+        assert!(items[1]["attempts"][0].get("startedAt").is_none());
+        assert!(items[1]["attempts"][0].get("completedAt").is_none());
+        assert!(work::task(db,"p",t)?.get("createdAt").is_none());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn native_activity_displays_only_operator_input_committed_to_the_selected_run() {
+    let st = Store::new();
+    st.save("worker", "native", None, Some("b"));
+    let runtime = Connection::open(&st.s).unwrap();
+    let command = |key: &str, mut body: Value| {
+        body["commandId"] = json!(key);
+        body["sessionId"] = json!("b");
+        runtime
+            .execute(
+                "INSERT INTO session_commands VALUES('b',?,?,?,0,'1')",
+                params![
+                    key,
+                    body.to_string(),
+                    json!({"status":"accepted"}).to_string()
+                ],
+            )
+            .unwrap();
+    };
+    let prepare = |seq, key: &str, item: &str, text: &str| {
+        runtime
+            .execute(
+                "INSERT INTO session_events VALUES ('b',?1,?2,'input.accepted',NULL,NULL,?3,'1')",
+                params![
+                    seq,
+                    format!("input-{seq}"),
+                    json!({"commandId":key,"messageId":item,"text":text}).to_string()
+                ],
+            )
+            .unwrap();
+    };
+    let commit = |seq, run: &str, item: &str, text: &str| {
+        st.fact(
+            "b",
+            seq,
+            "message.committed",
+            run,
+            json!({"messageId":item,"content":text,"role":"user"}),
+        );
+    };
+    command("attempt", json!({"type":"message.submit"}));
+    prepare(1, "attempt", "assignment", "system task");
+    commit(2, "r", "assignment", "system task");
+    st.fact(
+        "b",
+        3,
+        "run.started",
+        "r",
+        json!({"inputMessageId":"assignment","runtimeSnapshot":{"projectAssignment":true}}),
+    );
+    command(
+        "reply",
+        json!({"type":"interaction.respond","runId":"r","interactionId":"q"}),
+    );
+    prepare(4, "reply", "operator", "短格式");
+    st.fact(
+        "b",
+        5,
+        "interaction.resolved",
+        "r",
+        json!({"commandId":"reply","interactionId":"q","response":"短格式"}),
+    );
+    commit(6, "r", "operator", "短格式");
+    prepare(7, "automatic", "fake", "not a submitted command");
+    commit(8, "r", "fake", "not a submitted command");
+    command(
+        "unbound",
+        json!({"type":"interaction.respond","runId":"r","interactionId":"wrong"}),
+    );
+    prepare(9, "unbound", "unbound-msg", "not a resolved question");
+    commit(10, "r", "unbound-msg", "not a resolved question");
+    command(
+        "other",
+        json!({"type":"message.submit","runId":"elsewhere"}),
+    );
+    prepare(11, "other", "other-run", "private");
+    commit(12, "elsewhere", "other-run", "private");
+    command("steer", json!({"type":"message.submit","runId":"r"}));
+    let long = "中".repeat(650);
+    prepare(13, "steer", "steer-msg", &long);
+    commit(14, "r", "steer-msg", &long);
+    prepare(15, "attempt", "internal-replay", "internal");
+    commit(16, "r", "internal-replay", "internal");
+    let attempt =
+        json!({"id":"attempt","registration":{"kind":"native"},"sessionId":"b","runId":"r"});
+    let read_page = |project: &str, before: i64| {
+        transaction(&st.c, &st.s, |db| read(db, project, &attempt, before))
+            .unwrap()
+            .0
+    };
+    let page = read_page("p", i64::MAX);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0]["itemId"], "operator");
+    assert_eq!(page[0]["role"], "user");
+    assert_eq!(page[0]["source"], "achbit.userInput");
+    assert_eq!(page[1]["text"], long);
+    assert_eq!(page[1]["itemId"], "steer-msg");
+    assert_eq!(read_page("p", 14), page[..1]);
+    assert!(read_page("other", i64::MAX).is_empty());
+}
+
+#[test]
+fn scoped_attempt_mail_projects_authored_and_accepted_letters_with_independent_pages() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.save("worker", "native", Some("coordinator-a"), Some("b"));
+    let create = |key: &str| {
+        st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"worker","requestId":key,"title":key}),false)
+    };
+    let task = create("selected");
+    let other = create("other");
+    let query = json!({"action":"attempt.read","projectId":"p","scopeSessionId":"a","memberId":"worker","taskId":task["id"],"attemptId":task["attempts"][0]["id"]});
+    let direct = |key: &str, text: &str, from: &str, to: &str, job: Option<&Value>| {
+        transaction(&st.c, &st.s, |db| {
+            mail::publish(
+                db,
+                "p",
+                &json!({"messageId":key,"type":"question","text":text,"from":from,"to":[to]}),
+                job.and_then(|t| opt(t, "id")),
+                job.and_then(|t| opt(&t["attempts"][0], "id")),
+            )
+        })
+        .unwrap()
+    };
+    let full = "中".repeat(20_000);
+    let incoming = direct("in", &full, "coordinator-a", "worker", None);
+    let another = direct("other-in", "another run", "coordinator-a", "worker", None);
+    let unconsumed = direct(
+        "offered",
+        "not yet received",
+        "coordinator-a",
+        "worker",
+        None,
+    );
+    direct(
+        "other-out",
+        "different task",
+        "worker",
+        "coordinator-a",
+        Some(&other),
+    );
+    direct("out", &full, "worker", "coordinator-a", Some(&task));
+    let ask = id(&task["attempts"][0], "id").unwrap();
+    transaction(&st.c,&st.s,|db| {
+        db.execute("UPDATE collab_attempts SET session='b',run='r',data=json_set(data,'$.sessionId','b','$.runId','r') WHERE project='p' AND id=?",[ask])?;
+        db.execute("INSERT INTO collab_external_inputs(project,delivery,attempt,state) VALUES('p',?,?,'offered')",params![id(&unconsumed["deliveries"][0],"deliveryId")?,ask])?;
+        Ok(())
+    }).unwrap();
+    st.fact(
+        "b",
+        1,
+        "agent.message.received",
+        "r",
+        json!({"messageId":"in","deliveryId":incoming["deliveries"][0]["deliveryId"]}),
+    );
+    st.fact(
+        "b",
+        2,
+        "agent.message.received",
+        "another-run",
+        json!({"messageId":"other-in","deliveryId":another["deliveries"][0]["deliveryId"]}),
+    );
+    let first = st.run_command(query.clone(), false);
+    let items = first["communications"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["messageId"], "out");
+    assert_eq!(items[0]["text"], full);
+    assert_eq!(items[0]["sender"]["name"], "worker");
+    let mut more = query.clone();
+    more["beforeCommunicationSequence"] = first["nextBeforeCommunicationSequence"].clone();
+    let second = st.run_command(more, false);
+    let old = second["communications"].as_array().unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0]["messageId"], "in");
+    assert_eq!(old[0]["direction"], "received");
+    assert_eq!(
+        old[0]["recipients"],
+        json!([{"name":"worker","id":"worker"}])
+    );
+    assert!(second["nextBeforeCommunicationSequence"].is_null());
+    let mut wrong = query.clone();
+    wrong["memberId"] = json!("coordinator-a");
+    assert!(st.cmd(wrong, false).is_err());
+    let mut unscoped = query;
+    unscoped.as_object_mut().unwrap().remove("memberId");
+    unscoped.as_object_mut().unwrap().remove("scopeSessionId");
+    assert!(st
+        .run_command(unscoped, false)
+        .get("communications")
+        .is_none());
+}
+
+#[test]
+fn external_attempt_mail_requires_a_confirmed_delivery_for_the_selected_execution() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        2,
+        "run.started",
+        "plan",
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.run_command(
+        json!({"action":"registry.save","expectedRevision":0,"entity":{
+        "id":"pi","kind":"pi","name":"Pi","enabled":true,"executable":"pi"}}),
+        false,
+    );
+    st.save("worker", "pi", Some("coordinator-a"), None);
+    let task = st.run_command(
+        json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
+        "memberId":"worker","requestId":"dispatch","title":"Read customer input"}),
+        false,
+    );
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(job.task_id, task["id"]);
+    let read = json!({"action":"attempt.read","projectId":"p","scopeSessionId":"a","memberId":"worker",
+        "taskId":job.task_id,"attemptId":job.attempt_id});
+    let send = |key: &str| {
+        st.run_command(json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"plan","requestId":key,
+        "to":["worker"],"type":"question","text":key}),true)
+    };
+    let one = send("acknowledge this");
+    let two = send("uncertain belongs outside the page");
+    let direct = send("direct ack without an offer");
+    let delivery = |m: &Value| {
+        m["deliveries"][0]["deliveryId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    transaction(&st.c,&st.s,|db|{
+        for m in [&one,&two] {
+            db.execute("INSERT INTO collab_external_inputs(project,delivery,attempt,state)
+                VALUES('p',?,?,'offered') ON CONFLICT(project,delivery) DO UPDATE SET attempt=excluded.attempt,state='offered'",
+                params![delivery(m),job.attempt_id])?;
+        }
+        let offered=append(db,"p","message.external.offered",Some("worker"),Some(&job.task_id),
+            Some(&job.attempt_id),&json!({"deliveryId":delivery(&one)}))?;
+        db.execute("UPDATE collab_events SET at='2026-12-01T09:00:00Z' WHERE project='p' AND seq=?", [offered])?;
+        let reply=mail::external_command(db,"p","worker",&job.attempt_id,&json!({"action":"message.send",
+            "requestId":"actual-reply","type":"answer","to":["coordinator-a"],"replyTo":one["messageId"],"text":"reply now"}))?;
+        db.execute("UPDATE collab_session_bus SET at='2026-12-01T09:00:02Z' WHERE project='p' AND session='a' AND seq=?",
+            [reply["sequence"].as_i64().unwrap()])?;
+        for m in [&one,&direct] {
+            mail::external_command(db,"p","worker",&job.attempt_id,&json!({"action":"message.ack","deliveryId":delivery(m)}))?;
+            db.execute("UPDATE collab_events SET at='2026-12-01T09:00:04Z' WHERE project='p' AND type='message.acknowledged' AND payload->>'$.deliveryId'=?",[delivery(m)])?;
+        }
+        Ok(())
+    }).unwrap();
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &job,
+        &[delivery(&two)],
+        ExternalMailReceipt::Uncertain,
+    )
+    .unwrap();
+    let page = st.run_command(read, false);
+    let letters = page["communications"].as_array().unwrap();
+    assert_eq!(letters.len(), 3);
+    assert_eq!(letters[0]["receivedAt"], "2026-12-01T09:00:00Z");
+    assert_eq!(letters[1]["messageId"], direct["messageId"]);
+    assert_eq!(letters[1]["receivedAt"], "2026-12-01T09:00:04Z");
+    assert_eq!(letters[2]["replyTo"], one["messageId"]);
+    assert_eq!(letters[2]["createdAt"], "2026-12-01T09:00:02Z");
+    assert_eq!(letters[0]["messageId"], one["messageId"]);
+    assert_eq!(letters[0]["sender"]["id"], "coordinator-a");
+    assert_eq!(letters[0]["direction"], "received");
+}
+
+#[test]
+#[ignore = "manual scale benchmark; wall times are machine-dependent"]
+fn benchmark_scoped_member_history_scale() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.save("worker", "native", Some("coordinator-a"), Some("b"));
+    let template = st.run_command(
+        json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
+        "memberId":"worker","requestId":"seed","title":"Seed assignment"}),
+        false,
+    );
+    let base_attempt = work::current_attempt(&template).unwrap();
+    let mut previous = 1;
+    for n in [60, 1200, 3000] {
+        transaction(&st.c,&st.s,|db| {
+            let mut task_stmt=db.prepare("INSERT INTO collab_tasks VALUES('p',?,'worker','succeeded',?)")?;
+            let mut attempt_stmt=db.prepare("INSERT INTO collab_attempts(project,task,id,status,data) VALUES('p',?,?,'succeeded',?)")?;
+            for k in previous..n {
+                let task_id=format!("scale-task-{k}");
+                let attempt_id=format!("scale-attempt-{k}");
+                let mut task=template.clone();
+                task.as_object_mut().unwrap().remove("attempts");
+                task["id"]=json!(task_id);
+                task["status"]=json!("succeeded");
+                let mut attempt=base_attempt.clone();
+                attempt["id"]=json!(attempt_id);
+                attempt["status"]=json!("succeeded");
+                attempt["result"]=json!(format!("result for {k}: {}", "representative record ".repeat(12)));
+                task_stmt.execute(params![task_id,task.to_string()])?;
+                attempt_stmt.execute(params![task_id,attempt_id,attempt.to_string()])?;
+            }
+            Ok(())
+        }).unwrap();
+        previous = n;
+        let mut ms = Vec::new();
+        let mut warm_ms = Vec::new();
+        let base = json!({"action":"member.history","projectId":"p","scopeSessionId":"a","memberId":"worker","limit":20});
+        let mut bytes = 0;
+        let mut warm_bytes = 0;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let result = st.run_command(base.clone(), false);
+            let wire = serde_json::to_vec(&result).unwrap();
+            ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(result["tasks"].as_array().unwrap().len(), 20);
+            assert!(result["nextBefore"].is_object());
+            bytes = wire.len();
+            let mut resume = base.clone();
+            resume["ifRevision"] = result["revision"].clone();
+            let start = std::time::Instant::now();
+            let warm = st.run_command(resume, false);
+            warm_bytes = serde_json::to_vec(&warm).unwrap().len();
+            warm_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(warm["tasks"], json!([]));
+            assert_eq!(warm["unchanged"], true);
+        }
+        ms.sort_by(f64::total_cmp);
+        warm_ms.sort_by(f64::total_cmp);
+        println!("MEMBER_HISTORY_PAGE {n} cold_bytes={bytes} median_ms={:.2} warm_bytes={warm_bytes} warm_median_ms={:.2}",ms[2],warm_ms[2]);
+    }
+}
+
+#[test]
+fn member_history_cursor_remains_stable_and_focus_remains_scoped() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.fact(
+        "b",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    for scope in ["a", "b"] {
+        st.run_command(
+            json!({"action":"team.activate","projectId":"p","scopeSessionId":scope}),
+            false,
+        );
+    }
+    st.save("worker", "native", Some("coordinator-a"), None);
+    st.save("peer", "native", Some("coordinator-b"), None);
+    let create = |key, scope, member| {
+        st.run_command(
+            json!({"action":"task.create","projectId":"p",
+        "scopeSessionId":scope,"memberId":member,"requestId":key,"title":key}),
+            false,
+        )
+    };
+    let old = create("old", "a", "worker");
+    let second = create("second", "a", "worker");
+    let third = create("third", "a", "worker");
+    let page = json!({"action":"member.history","projectId":"p","scopeSessionId":"a","memberId":"worker","limit":1,"focusTaskId":old["id"]});
+    let latest = st.run_command(page.clone(), false);
+    assert_eq!(latest["tasks"][0]["id"], third["id"]);
+    assert_eq!(latest["focusedTask"]["id"], old["id"]);
+
+    let mut warm = page.clone();
+    warm["ifRevision"] = latest["revision"].clone();
+    let mut history = page.clone();
+    history["before"] = latest["nextBefore"].clone();
+    let unrelated = create("unrelated", "b", "peer");
+    let mut wrong = page.clone();
+    wrong["focusTaskId"] = unrelated["id"].clone();
+    assert!(st.run_command(wrong, false).get("focusedTask").is_none());
+    let repeat = st.run_command(warm.clone(), false);
+    assert_eq!(repeat["unchanged"], true);
+    assert_eq!(repeat["tasks"], json!([]));
+
+    let new = create("new while reading", "a", "worker");
+    let refreshed = st.run_command(warm, false);
+    assert_eq!(refreshed["unchanged"], false);
+    assert_eq!(refreshed["tasks"][0]["id"], new["id"]);
+    let older = st.run_command(history.clone(), false);
+    assert_eq!(older["tasks"][0]["id"], second["id"]);
+    history["before"] = older["nextBefore"].clone();
+    let last = st.run_command(history.clone(), false);
+    assert_eq!(last["tasks"][0]["id"], old["id"]);
+    assert!(last["nextBefore"].is_null());
+    history["before"]["createdSequence"] = json!(-1);
+    assert!(st.cmd(history, false).is_err());
+}

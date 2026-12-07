@@ -34,7 +34,7 @@ pub(super) fn members_for_root(db: &Connection, p: &str, root: &str) -> R<Vec<Va
         SELECT id,data FROM collab_members WHERE project=?1 AND (id=?2 OR json_extract(data,'$.teamRootId')=?2)
         UNION SELECT m.id,m.data FROM collab_members m JOIN team t ON m.project=?1 AND json_extract(m.data,'$.managerId')=t.id
             WHERE json_extract(m.data,'$.teamRootId') IS NULL AND coalesce(json_extract(m.data,'$.plannerMandate'),0)=0
-         ) SELECT json_set(data,'$.teamRootId',?2) FROM team ORDER BY id",params![p,root])
+         ) SELECT json_set(data,'$.teamRootId',?2) FROM team WHERE coalesce(json_extract(data,'$.lifecycle'),'active')!='retired' ORDER BY id",params![p,root])
 }
 
 // Resolve legacy managers without changing their stable runtime IDs. Write the
@@ -118,7 +118,10 @@ fn fields(value: &Value, names: &[&str]) -> Value {
     copy
 }
 fn configuration(db: &Connection, p: &str, root: &str) -> R<Value> {
-    let members = members_for_root(db, p, root)?;
+    let members: Vec<_> = members_for_root(db, p, root)?
+        .into_iter()
+        .filter(|m| !m["registrationDefaults"]["scopeSessionId"].is_string())
+        .collect();
     let mut keys = HashMap::new();
     for (i, m) in members.iter().enumerate() {
         let id = member_id(m)?;
@@ -164,6 +167,11 @@ fn configuration(db: &Connection, p: &str, root: &str) -> R<Value> {
             .iter()
             .filter_map(|k| keys.get(k.as_str()))
             .collect::<Vec<_>>());
+        if let Some(reviewer) = opt(m, "failureReviewerId").and_then(|k| keys.get(k)) {
+            if m["failureReviewerSource"] != "coordinator" {
+                role["failureReviewerRole"] = json!(reviewer);
+            }
+        }
         roles.push(role);
     }
     let mut rules = Vec::new();
@@ -203,7 +211,13 @@ pub(super) fn remember(db: &Connection, p: &str, target: &str) -> R<()> {
         return Ok(());
     };
     let config = configuration(db, p, &root)?;
-    db.execute("INSERT INTO collab_team_defaults(project,data) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET data=excluded.data",params![p,config.to_string()])?;
+    let Some(owner) = owner_session(db, p, target)? else {
+        return Ok(());
+    };
+    let Some(default_project) = scope_domain::placement(db, &owner)? else {
+        return Ok(());
+    };
+    db.execute("INSERT INTO collab_team_defaults(project,data) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET data=excluded.data",params![default_project,config.to_string()])?;
     Ok(())
 }
 
@@ -215,10 +229,11 @@ pub(super) fn initialize(db: &Connection, p: &str, owner: Value, fresh: bool) ->
         return Ok(owner);
     }
     let root = member_id(&owner)?.to_owned();
+    let default_project = scope_domain::placement(db, id(&owner, "sessionId")?)?;
     let config = read_json(
         db,
         "SELECT data FROM collab_team_defaults WHERE project=?",
-        [p],
+        [&default_project],
     )?;
     db.execute("UPDATE collab_members SET data=json_set(data,'$.teamRootId',?,'$.teamInitialized',json('true'),'$.ownerSessionId',session) WHERE project=? AND id=?",params![root,p,root])?;
     let Some(config) = config else {
@@ -264,6 +279,11 @@ pub(super) fn initialize(db: &Connection, p: &str, owner: Value, fresh: bool) ->
             .map(|k| resolve(k))
             .collect::<R<Vec<_>>>()?);
         if key == "root" {
+            if let Some(key) = opt(role, "failureReviewerRole") {
+                m["failureReviewerId"] = json!(resolve(key)?);
+                m["failureReviewerSource"] = json!("user");
+                m.as_object_mut().unwrap().remove("failureReviewerRole");
+            }
             m["teamInitialized"] = json!(true);
             m["sessionId"] = owner["sessionId"].clone();
             m["ownerSessionId"] = owner["sessionId"].clone();
@@ -298,6 +318,6 @@ pub(super) fn initialize(db: &Connection, p: &str, owner: Value, fresh: bool) ->
         gate::store_route(db, p, &json!({"entity":route,"expectedRevision":0}))?;
     }
     // Rule/route editors also save defaults. Restore the complete original configuration.
-    db.execute("INSERT INTO collab_team_defaults VALUES(?,?) ON CONFLICT(project) DO UPDATE SET data=excluded.data",params![p,config.to_string()])?;
+    db.execute("INSERT INTO collab_team_defaults VALUES(?,?) ON CONFLICT(project) DO UPDATE SET data=excluded.data",params![default_project,config.to_string()])?;
     member(db, p, &root)
 }

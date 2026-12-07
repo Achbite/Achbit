@@ -236,10 +236,15 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
             .local_agent
             .publish_runtime_settings(&immediate_patch, || {
                 let persist = || atomic_write_json(&settings_path, &next_settings);
-                if patch_object.get("agent.permissions.networkRead") == Some(&json!("deny")) {
+                let denied = |key: &str| patch_object.get(key) == Some(&json!("deny"));
+                let network = denied("agent.permissions.networkRead");
+                let external = denied("agent.permissions.external");
+                if network || external {
                     crate::collaboration::network::publish_global_deny(
                         &gui.paths.catalog_store_path,
                         &gui.paths.session_store_path,
+                        network,
+                        external,
                         persist,
                     )
                 } else {

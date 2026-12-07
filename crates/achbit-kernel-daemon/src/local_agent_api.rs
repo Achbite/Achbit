@@ -3279,6 +3279,7 @@ mod tests {
             thinking: None,
             provider_runtime_ref: "provider-runtime:test".to_string(),
             profile_id: "profile:test".to_string(),
+            model: "test-model".to_string(),
             context_window_tokens: 4_096,
             max_output_tokens: 512,
             api_surface,

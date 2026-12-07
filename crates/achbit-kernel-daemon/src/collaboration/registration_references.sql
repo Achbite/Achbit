@@ -3,7 +3,7 @@
 SELECT json_object('kind','member','projectId',p.project_id,'projectName',p.title,
                    'id',m.id,'name',m.data->>'$.name')
 FROM collab_members m JOIN projects p ON p.project_id=m.project
-WHERE m.data->>'$.registrationId'=?1
+WHERE m.data->>'$.registrationId'=?1 AND coalesce(m.data->>'$.lifecycle','active')!='retired'
 UNION ALL
 SELECT json_object('kind','team','projectId',p.project_id,'projectName',p.title,
                    'id',m.value->>'$.key','name',m.value->>'$.name')

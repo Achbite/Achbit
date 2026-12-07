@@ -56,9 +56,14 @@ pub(super) fn revision(v: &Value, old: Option<&Value>) -> R<i64> {
     Ok(current + 1)
 }
 pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
+    if let Some(key) = opt(v, "id").or_else(|| opt(&v["entity"], "id")) {
+        if db.query_row("SELECT EXISTS(SELECT 1 FROM collab_registry WHERE id=? AND data->>'$.scopeSessionId' IS NOT NULL)",[key],|r|r.get::<_,bool>(0))? {
+            return fail("Manage this private executor through its owning conversation");
+        }
+    }
     match a {
         "registry.list" => Ok(
-            json!({"registrations":json_rows(db,"SELECT data FROM collab_registry ORDER BY id",[])?, "templates":super::templates::list(db)?}),
+            json!({"registrations":json_rows(db,"SELECT data FROM collab_registry WHERE data->>'$.scopeSessionId' IS NULL ORDER BY id",[])?, "templates":super::templates::list(db)?}),
         ),
         "registry.resolve"
         | "registry.probe"
@@ -97,7 +102,7 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                 return fail("Unsupported launch mode for this driver");
             }
             let transport = opt(e, "transport").unwrap_or("native-protocol");
-            if (kind == "custom" && transport != "oneshot-stdio")
+            if (kind == "custom" && !matches!(transport, "oneshot-stdio" | "antigravity-headless"))
                 || (kind != "custom" && transport != "native-protocol")
             {
                 return fail("Unsupported driver transport");
@@ -110,18 +115,51 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                     data["instanceId"] = json!(random_id(db)?);
                 }
             }
-            if kind == "codex" {
+            if let Some(profile) = opt(e, "providerProfile") {
+                if !matches!(kind, "dsh" | "pi" | "codex")
+                    || profile.len() > 128
+                    || profile.chars().any(char::is_control)
+                {
+                    return fail("Unsupported registered provider profile");
+                }
+                data["providerProfile"] = json!(profile);
+            }
+            if let Some(endpoint) = opt(e, "expectedEndpoint") {
+                let u = reqwest::Url::parse(endpoint)
+                    .map_err(|_| Failure("Invalid provider endpoint URL".into()))?;
+                if !matches!(kind, "pi" | "codex")
+                    || data["providerProfile"].is_null()
+                    || !matches!(u.scheme(), "https" | "http")
+                    || u.host_str().is_none()
+                    || !u.username().is_empty()
+                    || u.password().is_some()
+                    || u.fragment().is_some()
+                    || u.query().is_some()
+                {
+                    return fail(
+                        "Choose a configured provider and a credential-free HTTP(S) base URL",
+                    );
+                }
+                data["expectedEndpoint"] = json!(u.as_str());
+            }
+            if let Some(policy) = opt(e, "officialSubagents") {
+                if !matches!(kind, "dsh" | "codex") || !matches!(policy, "allowed" | "disabled") {
+                    return fail("This driver has no verified official subagent control");
+                }
+                data["officialSubagents"] = json!(policy);
+            }
+            if matches!(kind, "dsh" | "codex") {
                 let profile = match e.get("accountProfile") {
                     Some(v) => v
                         .as_str()
-                        .ok_or_else(|| Failure("Invalid Codex account profile".into()))?,
+                        .ok_or_else(|| Failure("Invalid CLI account profile".into()))?,
                     None => old
                         .as_ref()
                         .and_then(|x| x["accountProfile"].as_str())
                         .unwrap_or("managed"),
                 };
                 if !matches!(profile, "managed" | "official") {
-                    return fail("Invalid Codex account profile");
+                    return fail("Invalid CLI account profile");
                 }
                 data["accountProfile"] = json!(profile);
             }
@@ -129,7 +167,10 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                 if !FsPath::new(exe).is_absolute() {
                     return fail("A one-shot executable must be an absolute path");
                 }
-                if opt(e, "model").is_some() || opt(e, "effort").is_some() {
+                if ["model", "effort"]
+                    .iter()
+                    .any(|field| opt(e, field).is_some() && !appointment::accepts(e, field))
+                {
                     return fail("One-shot stdio cannot negotiate models or reasoning effort");
                 }
                 let timeout = match e.get("timeoutMs") {
@@ -183,6 +224,7 @@ pub(super) fn add_member(db: &Connection, p: &str, data: &Value) -> R<Value> {
     if let Some(prev) = old.as_ref() {
         let reappointed = prev["registrationId"] != data["registrationId"]
             || (opt(prev, "sessionId").is_some() && prev["sessionId"] != data["sessionId"]);
+        terminal::appointment_changed(db, p, key, reappointed, prev, data)?;
         if reappointed
             || [
                 "enabled",
@@ -213,7 +255,12 @@ pub(super) fn add_member(db: &Connection, p: &str, data: &Value) -> R<Value> {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for (id, sender, to, kind) in pending {
-            if reappointed || !may_send(&member(db, p, &sender)?, &member(db, p, &to)?, &kind) {
+            let retire_return =
+                kind == "task.result" && terminal::retired_delivery(db, p, &id, &sender, &to)?;
+            if !retire_return
+                && (reappointed
+                    || !mail::visible(db, p, &sender, &member(db, p, &to)?, &kind, &id)?)
+            {
                 db.execute(
                     "INSERT OR IGNORE INTO collab_withdrawals VALUES(?,?,'member_mandate_changed')",
                     params![p, id],
@@ -256,6 +303,7 @@ pub(super) fn add_member(db: &Connection, p: &str, data: &Value) -> R<Value> {
 }
 pub(super) fn coordinator(db: &Connection, p: &str, s: &str, run: Option<&str>) -> R<Value> {
     verify_session(db, p, s)?;
+    scope_domain::attach(db, p, s)?;
     if let Ok(existing) = actor(db, p, s) {
         return team::initialize(db, p, existing, false);
     }
@@ -313,6 +361,9 @@ pub(super) fn related(a: &Value, b: &Value) -> bool {
                     .is_some_and(|l| l.contains(&a["id"]))))
 }
 pub(super) fn may_send(sender: &Value, recipient: &Value, kind: &str) -> bool {
+    related(sender, recipient) && types_allow(sender, recipient, kind)
+}
+pub(super) fn types_allow(sender: &Value, recipient: &Value, kind: &str) -> bool {
     fn allows(member: &Value, key: &str, kind: &str) -> bool {
         member.get(key).is_none_or(|allowed| {
             allowed
@@ -320,9 +371,8 @@ pub(super) fn may_send(sender: &Value, recipient: &Value, kind: &str) -> bool {
                 .is_some_and(|list| list.iter().any(|v| v == kind || v == "*"))
         })
     }
-    related(sender, recipient)
-        && (kind == "task.result"
-            || (allows(sender, "sendTypes", kind) && allows(recipient, "receiveTypes", kind)))
+    kind == "task.result"
+        || (allows(sender, "sendTypes", kind) && allows(recipient, "receiveTypes", kind))
 }
 pub(super) fn may_delegate(a: &Value, b: &Value) -> bool {
     a["canDelegate"] == true && related(a, b)
@@ -352,7 +402,7 @@ pub(super) fn resolve_recipient(
         JOIN collab_registry r ON r.id=json_extract(m.data,'$.registrationId')
         WHERE m.project=?1 AND json_extract(m.data,'$.name')=?2
         AND json_extract(m.data,'$.enabled') IS 1 AND json_extract(r.data,'$.enabled') IS 1
-        AND (m.session IS NULL OR EXISTS(SELECT 1 FROM session_catalog c WHERE c.session_id=m.session AND c.project_id=m.project))",
+        AND (m.session IS NULL OR EXISTS(SELECT 1 FROM collab_session_identity c WHERE c.session_id=m.session AND c.project_id=m.project))",
         params![p,address])?;
     let scoped = matches
         .into_iter()
@@ -401,6 +451,7 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         )?
         .ok_or_else(|| Failure("Unknown project rule".into()))?;
         let target = id(&r, "targetId")?;
+        team::require_target(db, p, v, target)?;
         let ok = enabled_member(db, p, target).is_ok();
         return Ok(
             json!({"eligible":ok,"targetId":target,"reason":if ok{"Eligible target"}else{"Member or registration unavailable"},"enabled":r["enabled"]}),
@@ -418,14 +469,30 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         &format!("SELECT data FROM {table} WHERE project=? AND id=?"),
         params![p, key],
     )?;
+    if a == "member.save"
+        && old.as_ref().is_some_and(|m| {
+            matches!(
+                opt(m, "lifecycle"),
+                Some("draining" | "stopping" | "retired")
+            )
+        })
+    {
+        return fail("Appointment is closing or retired");
+    }
     let rev = revision(v, old.as_ref())?;
     let name = req(e, "name")?;
     let enabled = bool_field(e, "enabled", true)?;
     if a == "member.save" {
         let reg = registration(db, id(e, "registrationId")?)?;
+        if opt(&reg, "scopeSessionId").is_some_and(|s| Some(s) != opt(v, "scopeSessionId")) {
+            return fail("Private executor belongs to another collaboration conversation");
+        }
         let mut data = json!({"id":key,"name":name,"registrationId":reg["id"],"enabled":enabled,"revision":rev,
           "contacts":strings(e,"contacts")?,"subscriptions":strings(e,"subscriptions")?,"canDelegate":bool_field(e,"canDelegate",false)?,"canBroadcast":bool_field(e,"canBroadcast",false)?});
-        if reg["kind"] == "custom" && (opt(e, "model").is_some() || opt(e, "effort").is_some()) {
+        if ["model", "effort"]
+            .iter()
+            .any(|field| opt(e, field).is_some() && !appointment::accepts(&reg, field))
+        {
             return fail("One-shot stdio cannot negotiate models or reasoning effort");
         }
         if key.starts_with('@') {
@@ -466,6 +533,14 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         }
         if old.as_ref().is_some_and(|v| v["plannerMandate"] == true) {
             data["plannerMandate"] = json!(true);
+            for field in ["failureReviewerId", "failureReviewerSource"] {
+                if let Some(value) = old.as_ref().and_then(|m| m.get(field)) {
+                    data[field] = value.clone();
+                }
+            }
+            if let Some(policy) = old.as_ref().and_then(|m| m.get("allowCustomMembers")) {
+                data["allowCustomMembers"] = policy.clone();
+            }
             if let Some(owner) = old.as_ref().and_then(|m| opt(m, "ownerSessionId")) {
                 data["ownerSessionId"] = json!(owner);
             }
@@ -510,7 +585,9 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         }
         team::bind_edges(db, p, v, old.as_ref(), &mut data)?;
         let saved = add_member(db, p, &data)?;
-        team::remember(db, p, key)?;
+        if bool_field(v, "rememberAsDefault", true)? {
+            team::remember(db, p, key)?;
+        }
         return Ok(saved);
     }
     let target = id(e, "targetId")?;
@@ -575,16 +652,9 @@ pub(super) fn members(db: &Connection, p: &str) -> R<Vec<Value>> {
     .collect()
 }
 pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
-    let p: Option<String> = db
-        .query_row(
-            "SELECT project_id FROM session_catalog WHERE session_id=?",
-            [s],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let mut out =
-        json!({"projectId":p,"memberId":null,"members":[],"tasks":[],"throughSequence":0});
+    let p = scope_domain::runtime_domain(db, s, run)?;
+    let routing_address = p.as_deref().unwrap_or(s);
+    let mut out = json!({"projectId":routing_address,"memberId":null,"members":[],"tasks":[],"throughSequence":0});
     let Some(p) = p else { return Ok(out) };
     source::catchup(db, &p)?;
     // An ordinary classified chat does not acquire member read access.
@@ -608,25 +678,60 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
                     && enabled_member(db, &p, m["id"].as_str().unwrap_or("")).is_ok())
         })
         .collect();
-    let tasks: Vec<_> = work::tasks(db, &p)?
-        .into_iter()
-        .filter(|t| {
-            t["memberId"] == me["id"]
-                || visible.iter().any(|owner| {
-                    owner["id"] == t["memberId"]
-                        && may_delegate(&me, owner)
-                        && (t["requestedBy"] == me["id"]
-                            || opt(owner, "managerId") == opt(&me, "id"))
-                })
-        })
-        .collect();
+    let actor_id = member_id(&me)?;
+    let delegated: Vec<_> = visible
+        .iter()
+        .filter(|m| may_delegate(&me, m))
+        .map(member_id)
+        .collect::<R<_>>()?;
+    let managed: Vec<_> = visible
+        .iter()
+        .filter(|m| may_delegate(&me, m) && opt(m, "managerId") == Some(actor_id))
+        .map(member_id)
+        .collect::<R<_>>()?;
+    let mut query=db.prepare("SELECT id FROM collab_tasks WHERE project=?1 AND (member=?2 OR member IN (SELECT value FROM json_each(?3)) OR
+        (data->>'$.requestedBy'=?2 AND member IN (SELECT value FROM json_each(?4)))) ORDER BY rowid")?;
+    let rows = query.query_map(
+        params![
+            p,
+            actor_id,
+            json!(managed).to_string(),
+            json!(delegated).to_string()
+        ],
+        |row| row.get::<_, String>(0),
+    )?;
+    let tasks = rows
+        .map(|row| scoped_view::task_summary(db, &p, &row?))
+        .collect::<R<Vec<_>>>()?;
     let reviewers: Vec<_> = visible
         .iter()
         .filter(|m| opinion::reviewer_allowed(db, &me, m).is_ok())
         .map(|m| &m["id"])
         .collect();
+    appointment::capabilities(db, &me, &mut out)?;
     out["opinionReviewerIds"] = json!(reviewers);
-    out["members"] = json!(visible);
+    out["members"] = json!(visible
+        .into_iter()
+        .map(|mut member| {
+            // projectMembers returns routing and configuration choices. The CLI archive and launch specification have their own readers.
+            if let Some(reg) = member["registrationDefaults"].as_object_mut() {
+                reg.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "id" | "kind"
+                            | "name"
+                            | "model"
+                            | "effort"
+                            | "transport"
+                            | "revision"
+                            | "officialSubagents"
+                            | "scopeSessionId"
+                    )
+                });
+            }
+            member
+        })
+        .collect::<Vec<_>>());
     out["memberId"] = me["id"].clone();
     out["tasks"] = json!(tasks);
     out["throughSequence"] = json!(team_bus::head_for_member(db, &p, &me)?);

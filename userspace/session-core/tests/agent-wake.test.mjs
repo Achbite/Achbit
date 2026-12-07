@@ -4,7 +4,7 @@ import { createSessionCapabilities, SessionService } from '../dist/index.js';
 import { runAgentLoop } from '../dist/local-agent/loop.js';
 import { SessionCapabilityManager } from '../dist/local-agent/sessionCapabilities.js';
 import { messagesFromJournal } from '../dist/local-agent/contextComposer.js';
-import { projectSessionHistory } from '../dist/local-agent/reducer.js';
+import { projectSessionHistory, projectTranscriptFacts } from '../dist/local-agent/reducer.js';
 import { journalModelViews } from '../dist/local-agent/modelView.js';
 import { sessionReadScope } from '../dist/local-agent/sessionReading.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
@@ -472,7 +472,14 @@ test('a child question interrupts synchronous delivery while an independent remi
   assert.equal(projection.agentTasks[0].status, 'completed');
   const events = await readEvents(fixture.journal, ownerId);
   const received = events.find(event => event.type === 'agent.message.received');
-  const updates = projection.activities.filter(activity => activity.agent?.phase === 'updated');
+  const receipt = events.find(event => event.type === 'agent.control.completed' && event.payload.operation.action === 'send');
+  assert.equal(receipt.payload.result.delivered, true);
+  assert.equal(receipt.payload.result.agentId, childId);
+  const sent = projection.activities.find(activity => activity.activityId === `agent:sent:${receipt.sequence}`);
+  assert.equal(sent.agent.agentSessionId, childId);
+  assert.equal(sent.callId, receipt.callId);
+  assert.ok(projection.timeline.some(row => row.activityIds?.includes(sent.activityId)));
+  const updates = projection.activities.filter(activity => activity.agent?.phase === 'updated' && !activity.callId);
   assert.equal(updates.length, 1);
   assert.equal(updates[0].sequence, received.sequence);
   assert.ok(projection.timeline.some(item => item.kind === 'toolGroup' && item.sequence === received.sequence
@@ -856,15 +863,26 @@ test('control conflicts preserve each input, identify the source and only hold b
 
 test('a retained child continues across parent runs with its original Session, model and conversation', async t => {
   const ownerId = 'session:retained-member';
+  const attached = [
+    { referenceId: 'ref:note', workspaceId: 'resource:note', logicalPath: 'note.txt', displayName: 'note.txt', kind: 'file', mediaType:'text/plain', byteLength:7, source:'pastedText' },
+    { referenceId: 'ref:data', workspaceId: 'resource:data', logicalPath: '.', displayName: 'external-data', kind: 'directory' },
+    { referenceId: 'ref:private', workspaceId: 'resource:private', logicalPath: 'other.txt', displayName: 'other.txt', kind: 'file', mediaType:'text/plain', byteLength:4 },
+  ];
   const rootTurns = new Map();
   let childId, parentRuns = 0;
   const fixture = await serviceFixture(t, ownerId, async function* ({ sessionId, request, turn }) {
     if (sessionId !== ownerId) {
       childId = sessionId;
-      if (turn === 1) yield answer(request, 'First frontend observation.');
+      assert.doesNotMatch(textOf(request), /ref:private/u);
+      if (turn === 1) {
+        assert.match(textOf(request), /ref:note/u);
+        assert.doesNotMatch(textOf(request), /ref:data/u);
+        yield answer(request, 'First frontend observation.');
+      }
       else {
         assert.match(textOf(request), /First frontend observation\./u);
         assert.match(textOf(request), /Continue the frontend review\./u);
+        assert.match(textOf(request), /ref:data/u);
         yield answer(request, 'Second frontend observation.');
       }
     } else {
@@ -872,21 +890,21 @@ test('a retained child continues across parent runs with its original Session, m
       const runTurn = rootTurns.get(request.runId) + 1;
       rootTurns.set(request.runId, runTurn);
       if (parentRuns === 1 && runTurn === 1) yield call(request, 'retained:spawn', 'agent', {
-        action: 'spawn', preset: 'collaboration', name: 'Frontend', task: 'Inspect the frontend.',
+        action: 'spawn', preset: 'collaboration', name: 'Frontend', task: 'Inspect the frontend.', referenceIds: ['ref:note'],
         profileId: 'profile:chosen', reasoningEffort: 'high', delivery: 'wait',
       });
       else if (parentRuns === 2 && runTurn === 1) yield call(request, 'retained:models', 'agent', { action: 'models' });
       else if (parentRuns === 2 && runTurn === 2) {
         const result = JSON.parse(request.messages.findLast(message => message.role === 'tool').content);
         assert.deepEqual(result.agents, [{ agentId: childId, name: 'Frontend', status: 'completed', acceptsMessages: false, acceptsTasks: true }]);
-        yield call(request, 'retained:send', 'agent', { action: 'assign', agentId: childId, task: 'Continue the frontend review.' });
+        yield call(request, 'retained:send', 'agent', { action: 'assign', agentId: childId, task: 'Continue the frontend review.', referenceIds: ['ref:data'] });
       } else if (parentRuns === 2 && !textOf(request).includes('Second frontend observation.')) {
         yield call(request, `retained:wait:${runTurn}`, 'agent', { action: 'wait' });
       } else yield answer(request, `Parent round ${parentRuns} is complete.`);
     }
     yield done(request);
   }, { settings: { allowFullConfiguration: true } });
-  await fixture.service.submit(messageCommand(ownerId, 'command:retained:first', 'Review the frontend.'));
+  await fixture.service.submit({ ...messageCommand(ownerId, 'command:retained:first', 'Review the frontend.'), filesystemReferences: attached });
   const first = await completed(fixture.service, ownerId);
   const firstChild = await fixture.service.snapshot(childId);
   const firstRunId = first.run.runId;
@@ -912,6 +930,10 @@ test('a retained child continues across parent runs with its original Session, m
   assert.deepEqual(history.agentContext, firstChild.agentContext);
   assert.ok(history.messages.some(message => message.content === 'First frontend observation.'));
   assert.ok(history.messages.some(message => message.content === 'Second frontend observation.'));
+  const assignments = childEvents.filter(e => e.type === 'message.committed' && e.payload.assignmentTaskId);
+  assert.deepEqual(assignments.map(e => e.payload.filesystemReferences), [[attached[0]], [attached[1]]]);
+  assert.ok(childRuns.every(e => e.payload.workspaceBindings.every(b => !b.workspaceId.startsWith('resource:'))));
+  assert.equal(childEvents.some(e => e.type === 'session.directory-index.attached' && e.payload.workspaceBinding.workspaceId === 'resource:data'), false);
 });
 
 test('reopening the service restores child activity and closed-child history without opening Actors', async t => {
@@ -2361,6 +2383,7 @@ for (const mode of ['minimal', 'full']) test(`ordinary ${mode} Loop runs with th
   const sessionId = 'session:ordinary-'+mode;
   const busCalls = [];
   const live = await serviceFixture(t, sessionId, async function* ({ request, turn }) {
+    assert.ok(!request.messages.some(m=>m.role==='system' && m.content?.includes?.('projectPublish')));
     if (mode === 'full' && turn === 1) {
       yield call(request, 'ordinary-models', 'agent', { action: 'models' });
     } else if (mode === 'full' && turn === 2) {
@@ -2544,4 +2567,81 @@ test('a project wake runs without creating an editable human turn, including rep
   const rejected = await fixture.service.submit({ schemaVersion: 'achbit.command.v3', type: 'message.edit',
     sessionId, commandId: 'edit-wake', messageId: wake, expectedRevision: facts.at(-1).sequence, text: 'replacement' });
   assert.equal(rejected.error?.code, 'message_edit_target_invalid');
+});
+
+
+test('coordinator background text stays private live and after replay, then an explicit public report survives', {timeout:10000}, async t=>{
+  const sessionId='session:coordinator-audience';
+  const privateDelta=Promise.withResolvers(), release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  const rpc=async(action,_address,signal)=>{
+    if(action==='project.context')return {projectId:'p',memberId:'C'};
+    if(action==='message.wait')await new Promise(resolve=>signal.aborted?resolve():signal.addEventListener('abort', resolve,{once:true}));
+    return {throughSequence:0,deliveries:[]};
+  };
+  let publish=false, requestedPublication=false;
+  const fixture=await serviceFixture(t,sessionId,async function*({request}){
+    if(!publish){
+      yield answer(request,'internal-review');
+      privateDelta.resolve();
+      await release.promise;
+    } else if (!requestedPublication) {
+      requestedPublication=true;
+      yield call(request,'publish-one','agent',{action:'projectPublish'});
+    } else yield answer(request,'public-report');
+    yield done(request);
+  },{collaboration:rpc});
+  await fixture.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'role:p',role:'planner'});
+  await fixture.service.submitProject(messageCommand(sessionId,'m1','Review A1'),'r1',false,true);
+  await privateDelta.promise;
+  const running=await fixture.service.snapshot(sessionId);
+  assert.ok(!JSON.stringify(running.assistantDraft).includes('internal-review'));
+  release.resolve();
+  const first=await completed(fixture.service,sessionId);
+  assert.ok(!first.messages.some(m=>m.content==='internal-review'));
+  const saved=await readEvents(fixture.journal,sessionId);
+  assert.ok(saved.some(e=>e.type==='message.committed' && e.payload.content==='internal-review'));
+  assert.ok(saved.some(e=>e.type==='provider.turn.settled' && e.payload.outputAudience==='internal'));
+  assert.ok(saved.some(e=>e.type==='context.composed' && e.payload.outputAudience==='internal'));
+  const privateRead=projectTranscriptFacts(sessionId,await fixture.journal.readTranscriptFacts(sessionId));
+  assert.ok(!JSON.stringify(privateRead).includes('internal-review'));
+  assert.ok(!projectSessionHistory(sessionId,saved).messages.some(m=>m.content==='internal-review'));
+  publish=true;
+  await fixture.service.submitProject(messageCommand(sessionId,'m2','A2 is ready'),'r2',false,true);
+  const second=await completed(fixture.service,sessionId);
+  const replay=projectSessionHistory(sessionId,await readEvents(fixture.journal,sessionId));
+  for(const snapshot of [second,replay]) assert.deepEqual(snapshot.messages.filter(m=>m.role==='assistant').map(m=>m.content),['public-report']);
+  assert.ok(JSON.stringify(projectTranscriptFacts(sessionId,await fixture.journal.readTranscriptFacts(sessionId))).includes('public-report'));
+});
+
+test('a human progress question wakes a parked background coordinator and receives its public answer', { timeout:10000 }, async t=>{
+  const sessionId='session:human-project-wait';
+  let awaitCount=0;
+  const rpc=async(action,params,signal)=>{
+    if(action==='project.context') return {projectId:'p',memberId:'C'};
+    if(action==='message.await') {
+      awaitCount++;
+      return {replyTo:params.replyTo,ready:false};
+    }
+    if(action==='message.wait') await new Promise(resolve=>signal.aborted?resolve():signal.addEventListener('abort',resolve,{once:true}));
+    return {throughSequence:0,deliveries:[]};
+  };
+  const fixture=await serviceFixture(t,sessionId,async function*({request,turn}){
+    if(turn===1) yield call(request,'await-a','agent',{action:'projectWait',replyTo:'A1'});
+    else {
+      assert.equal(turn,2);
+      assert.equal(request.messages.filter(m=>m.role==='user' && m.content==='How far along is A?').length,1);
+      yield answer(request,'A is working on the first attempt.');
+    }
+    yield done(request);
+  },{collaboration:rpc});
+  await fixture.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'role',role:'planner'});
+  await fixture.service.submitProject(messageCommand(sessionId,'bg','Coordinate A'),'R',false,true);
+  await waitUntil(async()=>(await readEvents(fixture.journal,sessionId)).some(e=>e.type==='agent.control.completed' && e.payload.operation.action==='projectWait'),'park on the task attempt');
+  const runId=(await fixture.service.snapshot(sessionId)).run.runId;
+  assert.equal(fixture.requests.get(sessionId).length,1);
+  await fixture.service.submit({...messageCommand(sessionId,'user-progress','How far along is A?'),runId});
+  const finished=await completed(fixture.service,sessionId);
+  assert.deepEqual(finished.messages.filter(m=>m.role==='assistant').map(m=>m.content),['A is working on the first attempt.']);
+  assert.equal(awaitCount,1);
 });

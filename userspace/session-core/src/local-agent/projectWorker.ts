@@ -1,6 +1,7 @@
+import type { WorkspaceBindingDisplay } from '@achbit/protocol';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CONVERSATION_COMMAND_VERSION, isLlmReasoningEffort } from '@achbit/protocol';
-import type { ConversationCommand, JsonObject, CommandReply } from '@achbit/protocol';
+import type { ConversationCommand, FilesystemReference, JsonObject, CommandReply } from '@achbit/protocol';
 import type { HttpAgentHostPort } from './httpPorts.js';
 
 function continuationText(recovery: JsonObject): string {
@@ -16,7 +17,7 @@ function continuationText(recovery: JsonObject): string {
   ].join('\n');
 }
 
-type Submit = (command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner: boolean, projectOpinion: boolean) => Promise<CommandReply>;
+type Submit = (command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner: boolean, projectOpinion: boolean, workspaceBindings?: readonly WorkspaceBindingDisplay[]) => Promise<CommandReply>;
 
 /** One dispatcher per Session service. A lease covers admission only. Independent runs overlap. */
 export async function runProjectWorker(host: HttpAgentHostPort, submit: Submit, cancel: (cmd: ConversationCommand) => Promise<CommandReply>, recover: (sessionId: string, runId: string) => Promise<void>, signal: AbortSignal) {
@@ -63,11 +64,18 @@ export async function runProjectWorker(host: HttpAgentHostPort, submit: Submit, 
       const recovery = (job as JsonObject).recovery;
       const checkpoint = recovery && typeof recovery === 'object' && !Array.isArray(recovery) ? recovery as JsonObject : undefined;
       const text = checkpoint ? continuationText(checkpoint) : title;
+      const references = (job as JsonObject).filesystemReferences as FilesystemReference[] | undefined;
+      const rawBindings = (job as JsonObject).workspaceBindings;
+      if (rawBindings !== undefined && (!Array.isArray(rawBindings) || rawBindings.some(binding =>
+        !binding || typeof binding !== 'object' || Array.isArray(binding) ||
+        typeof binding.workspaceId !== 'string' || typeof binding.displayName !== 'string'))) {
+        throw new Error('invalid_attempt_workspace_bindings');
+      }
       const reply = await submit({
         schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'message.submit', commandId: attemptId, sessionId, text,
-        ...(typeof profileId === 'string' ? { profileId } : {}),
+        ...(references?.length ? {filesystemReferences:references} : {}),        ...(typeof profileId === 'string' ? { profileId } : {}),
         ...(isLlmReasoningEffort(effort) ? { reasoningEffortOverride: effort } : {}),
-      }, runId, (job as JsonObject).dutyReadOnly === true, checkpoint?.planner === true || (job as JsonObject).requiresPlanner === true, (job as JsonObject).projectOpinion === true);
+      }, runId, (job as JsonObject).dutyReadOnly === true, checkpoint?.planner === true || (job as JsonObject).requiresPlanner === true, (job as JsonObject).projectOpinion === true, rawBindings as WorkspaceBindingDisplay[] | undefined);
       if (reply.error || reply.status === 'rejected') {
         await host.collaboration('native.fail', { ...address, result: reply.error?.message ?? 'Project task rejected.' }, signal);
       }

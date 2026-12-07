@@ -4,7 +4,7 @@ use super::*;
 fn human_instruction(db: &Connection, p: &str, session: &str, run: &str) -> R<(Value, String)> {
     source::require_planner(db, session, run)?;
     let origin=read_json(db,"SELECT json_object('sessionId',s.session_id,'runId',s.run_id,'messageId',json_extract(i.payload_json,'$.messageId'))
-        FROM journal.session_events s JOIN session_catalog c ON c.session_id=s.session_id AND c.project_id=?
+        FROM journal.session_events s JOIN collab_session_identity c ON c.session_id=s.session_id AND c.project_id=?
         JOIN journal.session_events i ON i.session_id=s.session_id AND i.event_type='message.committed' AND json_extract(i.payload_json,'$.role')='user'
         AND (i.run_id=s.run_id AND i.sequence>s.sequence OR json_type(s.payload_json,'$.continuation') IS NULL AND json_extract(i.payload_json,'$.messageId')=json_extract(s.payload_json,'$.inputMessageId'))
         WHERE s.session_id=? AND s.run_id=? AND s.event_type='run.started' AND coalesce(json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment'),0)=0

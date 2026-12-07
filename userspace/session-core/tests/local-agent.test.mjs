@@ -1136,6 +1136,14 @@ test('delegation evidence is delivered once, keeps call pairs intact and reuses 
   const replayed = messagesFromJournal(events, runId, []);
   assert.deepEqual(replayed.slice(0, contributions.length), contributions);
   assert.equal(replayed.length, contributions.length + 1);
+  add('agent.message.received', { sourceMemberId: 'worker-id', sourceMemberName: 'Worker', messageId: 'current-question',
+    deliveryId: 'delivery', messageType: 'question', replyTo: 'previous-message', text: 'What did the user decide?' });
+  const question = JSON.parse(messagesFromJournal(events, runId, []).at(-1).message.content);
+  assert.deepEqual(question.replyWith, { action: 'projectSend', to: ['worker-id'], type: 'answer', replyTo: 'current-question' });
+  assert.match(question.replyInstruction, /add your answer in text/u);
+  add('agent.message.received', { sourceMemberId: 'worker-id', messageId: 'answer', deliveryId: 'other',
+    messageType: 'answer', replyTo: 'current-question', text: 'Ready.' });
+  assert.equal(JSON.parse(messagesFromJournal(events, runId, []).at(-1).message.content).replyWith, undefined);
 });
 
 test('local Provider streams resume after silence, cancel immediately and close their connection', async (t) => {
@@ -4863,6 +4871,36 @@ test('Provider cache fields are absent together or exactly partition one call in
     assert.equal(events.some((event) => event.type === 'context.updated'), false);
     await actor.dispose();
   }
+});
+
+test('a cancelled unanswered question replays one real terminal receipt before the next user input', () => {
+  const runId = 'run:question', callId = 'call:question', providerCallId = 'provider:question';
+  const event = (sequence, type, payload, extra = {}) => ({ type, sequence, runId, payload, ...extra });
+  const journal = [
+    event(1, 'interaction.requested', { interactionId: 'interaction:q', kind: 'question', mode: 'wait',
+      prompt: 'Choose a file.', providerCallId, allowFreeform: true }, { callId }),
+    event(2, 'provider.turn.settled', { providerRequestId: 'request:q', purpose: 'agent', outcome: 'completed',
+      orderedCallIds: [callId], orderedOutputBlocks: [{ kind: 'toolCall', callId, providerCallId,
+        toolName: 'interaction_request', item: { type: 'function_call', call_id: providerCallId, name: 'interaction_request', arguments: '{}' } }] }),
+    event(3, 'run.settled', { outcome: 'cancelled' }),
+    event(4, 'message.committed', { messageId: 'message:new', role: 'user', content: 'New request' }, { runId: 'run:new' }),
+  ];
+  const history = messagesFromJournal(journal, 'run:new', []);
+  const expected = { interactionId: 'interaction:q', status: 'cancelled' };
+  const check = items => {
+    const i = items.findIndex(x => x.message.providerOutputBlocks?.some(b => b.callId === callId));
+    assert.ok(i >= 0);
+    assert.equal(items[i + 1].message.providerCallId, providerCallId);
+    assert.deepEqual(JSON.parse(items[i + 1].message.content), expected);
+    assert.equal(items[i + 2].message.content, 'New request');
+    assert.equal(items.filter(x => x.message.toolCallId === callId).length, 1);
+  };
+  check(history);
+  for (const items of [history, history.filter(x => x.message.role !== 'tool')]) {
+    const fixed = { throughSequence: 4, contributions: new Map(items.map(x => [x.contributionId, x])) };
+    check(messagesFromJournal(journal, 'run:new', [], journal, false, undefined, new Map(), fixed));
+  }
+  assert.ok(messagesFromJournal(journal.slice(0, 2), runId, []).every(x => x.message.role !== 'tool'));
 });
 
 test('internal Todo progress remains observable without inserting a user message between an interaction and its result', async () => {

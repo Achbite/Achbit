@@ -21,15 +21,31 @@ fn job(db: &Connection, p: &str, t: &Value, a: &Value) -> R<Value> {
             .join("\n\n")
     };
     let mut j = json!({"projectId":p,"memberId":member["id"],"taskId":t["id"],"attemptId":a["id"],"title":title,"proposedSessionId":a["proposedSessionId"],"runId":a["proposedRunId"]});
+    let workspace = match a.get("workspaceSnapshot") {
+        Some(snapshot) => snapshot.clone(),
+        None => scope_domain::workspace(db, p, opt(t, "ownerSessionId"))?,
+    };
+    j["workspaceBindings"] = workspace["bindings"].clone();
+    j["placementProjectId"] = if let Some(root) = opt(t, "ownerSessionId") {
+        json!(scope_domain::placement(db, root)?)
+    } else {
+        json!(p)
+    };
     if a.get("recoverySessionId").is_some() {
         j["recovery"] = recovery::continuation(db, p, a, &member)?
             .ok_or_else(|| Failure("Recovery reply is no longer accessible".into()))?;
+    }
+    let references = task_materials::references(db, p, t)?;
+    if !references.is_empty() {
+        j["filesystemReferences"] = json!(references);
     }
     if independent {
         j["projectOpinion"] = json!(true);
     }
     j["dutyReadOnly"] = json!(independent || t["ruleId"].is_string());
-    if (t["reviewWake"] == true || t["inboxWake"] == true) && member["plannerMandate"] == true {
+    if (t["reviewWake"] == true || t["inboxWake"] == true || t["supervises"].is_object())
+        && member["plannerMandate"] == true
+    {
         j["requiresPlanner"] = json!(true);
     }
     if let Some(id) = opt(&member, "sessionId").filter(|_| !independent) {
@@ -40,6 +56,9 @@ fn job(db: &Connection, p: &str, t: &Value, a: &Value) -> R<Value> {
     }
     if let Some(effort) = opt(&a["registration"], "effort") {
         j["effort"] = json!(effort);
+    }
+    if let Some(s) = opt(&j, "sessionId").or_else(|| opt(&j, "proposedSessionId")) {
+        j["sessionMatchesDomain"] = json!(verify_session(db, p, s).is_ok());
     }
     Ok(j)
 }
@@ -280,7 +299,9 @@ pub(crate) async fn create_session(
         .unwrap_or("");
     if let Ok(gui) = ready.0.gui.lock() {
         if let Some(existing) = gui.conversation_catalog.session(session) {
-            return if existing.project_id.as_deref() == opt(&job, "projectId") {
+            return if existing.project_id.as_deref() == opt(&job, "placementProjectId")
+                || job["sessionMatchesDomain"] == true
+            {
                 ApiResponse::ok(json!({"sessionId":session}))
             } else {
                 ApiResponse::error(
@@ -290,8 +311,7 @@ pub(crate) async fn create_session(
             };
         }
     }
-    let body =
-        json!({"sessionId":session,"projectId":job["projectId"],"profileId":job["profileId"]});
+    let body = json!({"sessionId":session,"projectId":job["placementProjectId"],"profileId":job["profileId"]});
     let request = match serde_json::from_value(body) {
         Ok(body) => body,
         Err(e) => return ApiResponse::error("collaboration_native_creation", e.to_string()),

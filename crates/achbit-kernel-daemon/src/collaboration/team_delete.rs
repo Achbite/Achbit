@@ -69,7 +69,7 @@ pub(super) fn check(db: &Connection, ids: &str, journal: &FsPath) -> R<Vec<Strin
                 .into_iter()
                 .map(|reference| format!("成员会话 {session} ← {reference}")),
         );
-        if let Some(tag) = catalog_project.filter(|tag| tag.as_deref() != Some(p)) {
+        if let Some(tag) = catalog_project.filter(|_| verify_session(db, p, session).is_err()) {
             conflicts.push(format!(
                 "成员会话 {session} 位于项目 {}，归属项目为 {p}",
                 tag.as_deref().unwrap_or("（未分组）")
@@ -162,6 +162,8 @@ fn purge_team(db: &Connection, sessions: &[String]) -> R<()> {
       DELETE FROM collab_tasks WHERE (project,id) IN delete_team_tasks;
       UPDATE collab_events SET type='session.cleanup',member=NULL,task=NULL,attempt=NULL,payload='{}'
         WHERE (project,member) IN (SELECT project,id FROM delete_team_members) OR (project,task) IN delete_team_tasks;
+      DELETE FROM collab_registry WHERE data->>'$.scopeSessionId' IN
+        (SELECT m.session FROM delete_team_members d JOIN collab_members m USING(project,id) WHERE m.data->>'$.plannerMandate'=1);
       DELETE FROM collab_members WHERE (project,id) IN (SELECT project,id FROM delete_team_members);
       DROP TABLE temp.delete_team_members;
       DROP TABLE temp.delete_team_tasks;")?;

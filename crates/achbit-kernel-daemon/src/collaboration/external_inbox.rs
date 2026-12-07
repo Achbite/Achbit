@@ -10,8 +10,8 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
         WHERE d.ack=0 AND d.sender!=d.recipient AND json_extract(e.payload,'$.type')!='task.result'
         AND json_extract(r.data,'$.kind') IN ('native','pi','dsh','codex') AND json_extract(r.data,'$.enabled')=1
         AND coalesce(json_extract(m.data,'$.registrationDefaults.launchMode'),json_extract(r.data,'$.launchMode'),'managed')='managed'
-        AND json_extract(m.data,'$.enabled')=1
-        AND (m.session IS NULL OR EXISTS(SELECT 1 FROM session_catalog s WHERE s.project_id=d.project AND s.session_id=m.session))
+        AND json_extract(m.data,'$.enabled')=1 AND coalesce(m.data->>'$.lifecycle','active')='active'
+        AND (m.session IS NULL OR EXISTS(SELECT 1 FROM collab_session_identity s WHERE s.project_id=d.project AND s.session_id=m.session))
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals w WHERE w.project=d.project AND w.delivery=d.id)
         AND NOT EXISTS(SELECT 1 FROM collab_external_inputs i WHERE i.project=d.project AND i.delivery=d.id
             AND (i.state!='scheduled' OR i.wake_task IS NOT NULL))
@@ -27,7 +27,14 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
         {
             continue;
         }
-        if !mail::visible(db, p, id(&row, "sender")?, &member, req(&row, "kind")?)? {
+        if !mail::visible(
+            db,
+            p,
+            id(&row, "sender")?,
+            &member,
+            req(&row, "kind")?,
+            id(&row, "delivery")?,
+        )? {
             continue;
         }
         let existing: Option<String> = db
@@ -62,7 +69,7 @@ pub(super) fn admitted(db: &Connection, p: &str, task: &Value, member: &Value) -
     if !supervision::planner_mandate(db, member)? {
         return Ok(false);
     }
-    let mut select=db.prepare("SELECT d.sender,json_extract(e.payload,'$.type') FROM collab_external_inputs i
+    let mut select=db.prepare("SELECT d.sender,json_extract(e.payload,'$.type'),d.id FROM collab_external_inputs i
         JOIN collab_deliveries d ON d.project=i.project AND d.id=i.delivery
         JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
         WHERE i.project=? AND i.wake_task=? AND i.state='scheduled' AND d.ack=0 AND d.recipient=?
@@ -75,6 +82,7 @@ pub(super) fn admitted(db: &Connection, p: &str, task: &Value, member: &Value) -
             &row.get::<_, String>(0)?,
             member,
             &row.get::<_, String>(1)?,
+            &row.get::<_, String>(2)?,
         )? {
             return Ok(true);
         }
@@ -91,6 +99,31 @@ pub(crate) fn offer_external_mail(
         .ok_or_else(|| "External checkpoint is waiting for a visible reply".to_owned())
 }
 
+/// A checkpoint owns its reply as soon as the scheduler queues its continuation.
+/// Rechecking at startup also handles already-queued jobs written by older versions.
+pub(super) fn reserve_checkpoint(
+    db: &Connection,
+    p: &str,
+    task: &str,
+    attempt: &str,
+    messages: &[Value],
+) -> R<bool> {
+    let mut reserved = false;
+    for message in messages {
+        let rows = db.execute(
+            "INSERT INTO collab_external_inputs(project,delivery,wake_task,attempt,state)
+             VALUES(?1,?2,?3,?4,'scheduled')
+             ON CONFLICT(project,delivery) DO UPDATE SET wake_task=?3,attempt=?4
+             WHERE state='scheduled' AND (wake_task=?3 OR NOT EXISTS(
+                 SELECT 1 FROM collab_attempts a WHERE a.project=?1 AND a.id=collab_external_inputs.attempt
+                 AND a.task=collab_external_inputs.wake_task AND a.status IN ('queued','running','waiting')
+                 AND json_type(a.data,'$.checkpoint')='text'))",
+            params![p, id(message,"deliveryId")?,task,attempt],
+        )?;
+        reserved |= rows != 0;
+    }
+    Ok(reserved)
+}
 fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
     let (p, m, aid) = (&job.project_id, &job.member_id, &job.attempt_id);
     let active:bool = db.query_row("SELECT EXISTS(SELECT 1 FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
@@ -108,12 +141,24 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
     if attempt["id"] != job.attempt_id {
         return fail("external_agent_cancelled");
     }
-    if attempt.get("checkpoint").is_some() {
+    if let Some(delivery) = opt(attempt, "acceptedReplyDeliveryId") {
+        if mail::accepted_answer(db, p, &task, id(attempt, "replyTo")?, Some(delivery))?.is_none() {
+            work::set_status(
+                db,
+                p,
+                &task,
+                attempt.clone(),
+                "waiting",
+                &json!({"reason":"Previous answer withdrawn before dispatch"}),
+            )?;
+            return Ok(None);
+        }
+    } else if attempt.get("checkpoint").is_some() {
         let resumed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM collab_external_inputs WHERE project=? AND wake_task=? AND attempt=? AND state!='scheduled')",
             params![p,job.task_id,aid],|r|r.get(0))?;
         if !resumed {
             let matched = mail::checkpoint_deliveries(db, p, &member, &attempt["replyTo"])?;
-            if matched.is_empty() {
+            if !reserve_checkpoint(db, p, &job.task_id, aid, &matched)? {
                 work::set_status(
                     db,
                     p,
@@ -124,38 +169,45 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
                 )?;
                 return Ok(None);
             }
-            // Bind the current dependency here, at the vendor's first prompt, after its startup handshake.
-            for message in matched {
-                db.execute("INSERT INTO collab_external_inputs(project,delivery,wake_task,attempt,state) VALUES(?,?,?,?,'scheduled')
-                    ON CONFLICT(project,delivery) DO UPDATE SET wake_task=excluded.wake_task,attempt=excluded.attempt
-                    WHERE collab_external_inputs.state='scheduled'",params![p,id(&message,"deliveryId")?,job.task_id,aid])?;
-            }
         }
     }
     let mut select = db.prepare("WITH checkpoint(delivery) AS (
             SELECT i.delivery FROM collab_external_inputs i JOIN collab_attempts a ON a.project=i.project AND a.id=i.attempt
             WHERE i.project=?1 AND i.attempt=?3 AND i.wake_task=a.task AND json_type(a.data,'$.checkpoint')='text')
         SELECT json_set(e.payload,'$.deliveryId',d.id,'$.sequence',d.seq,'$.to',d.recipient,
-            '$.fromName',json_extract(sender.data,'$.name')),d.id IN checkpoint
+            '$.fromName',json_extract(sender.data,'$.name')),d.id IN checkpoint,d.seq
         FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
         JOIN collab_members sender ON sender.project=d.project AND sender.id=d.sender
         LEFT JOIN collab_external_inputs i ON i.project=d.project AND i.delivery=d.id
         WHERE d.project=?1 AND d.recipient=?2 AND d.ack=0 AND d.sender!=d.recipient
-        AND (json_extract(e.payload,'$.type')!='task.result' OR d.id IN checkpoint)
+        AND (json_extract(e.payload,'$.type')!='task.result' OR e.payload->>'$.supervisionNotice'=1 OR d.id IN checkpoint)
         AND (i.state IS NULL OR (i.state='scheduled' AND (d.id IN checkpoint OR (i.attempt IS NOT ?3
             AND NOT EXISTS(SELECT 1 FROM collab_tasks prev WHERE prev.project=i.project AND prev.id=i.wake_task
-                AND coalesce(json_extract(prev.data,'$.inboxWake'),0)=0)))))
+                AND coalesce(json_extract(prev.data,'$.inboxWake'),0)=0)
+            AND NOT EXISTS(SELECT 1 FROM collab_attempts owner WHERE owner.project=i.project
+                AND owner.id=i.attempt AND owner.task=i.wake_task AND owner.status IN ('queued','running','waiting')
+                AND json_type(owner.data,'$.checkpoint')='text')))))
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals w WHERE w.project=d.project AND w.delivery=d.id)
         ORDER BY d.id IN checkpoint DESC,d.seq")?;
     let mut records = select.query(params![p, m, aid])?;
     let mut batch = Vec::new();
     let mut size = 0;
     while let Some(row) = records.next()? {
-        let data: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let mut data: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        bus_reader::hydrate_message(db, p, &mut data)?;
+        data["sequence"] = json!(team_bus::delivery_seq(db, p, row.get(2)?)?);
         let checkpoint: bool = row.get(1)?;
-        if !mail::visible(db, p, id(&data, "from")?, &member, req(&data, "type")?)? {
+        if !mail::visible(
+            db,
+            p,
+            id(&data, "from")?,
+            &member,
+            req(&data, "type")?,
+            id(&data, "deliveryId")?,
+        )? {
             continue;
         }
+        mail::add_reply_address(&mut data);
         size += data.to_string().len();
         if !checkpoint && !batch.is_empty() && (size > 192 * 1024 || batch.len() >= 16) {
             break;
@@ -163,6 +215,16 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
         db.execute("INSERT INTO collab_external_inputs(project,delivery,attempt,state) VALUES(?,?,?,'offered')
             ON CONFLICT(project,delivery) DO UPDATE SET attempt=excluded.attempt,state='offered' WHERE collab_external_inputs.state='scheduled'",
             params![p,id(&data,"deliveryId")?,aid])?;
+        append(
+            db,
+            p,
+            "message.external.offered",
+            Some(m),
+            Some(&job.task_id),
+            Some(aid),
+            &json!({"deliveryId":data["deliveryId"],"runner":job.kind}),
+        )?;
+        data.as_object_mut().unwrap().remove("consultAttempts");
         batch.push(data);
     }
     Ok(Some(batch))
@@ -201,16 +263,18 @@ pub(crate) fn resolve_external_mail(
 }
 
 pub(super) fn end_attempt(db: &Connection, p: &str, aid: &str) -> R<()> {
-    let ids=json_rows(db,"SELECT json_object('deliveryId',delivery) FROM collab_external_inputs WHERE project=? AND attempt=? AND state='offered'",params![p,aid])?;
+    let ids=json_rows(db,"SELECT json_object('deliveryId',i.delivery,'recipient',d.recipient,'task',a.task) FROM collab_external_inputs i
+        JOIN collab_deliveries d ON d.project=i.project AND d.id=i.delivery JOIN collab_attempts a ON a.project=i.project AND a.id=i.attempt
+        WHERE i.project=? AND i.attempt=? AND i.state='offered'",params![p,aid])?;
     for entry in ids {
         append(
             db,
             p,
             "message.external.uncertain",
-            None,
-            None,
+            opt(&entry, "recipient"),
+            opt(&entry, "task"),
             Some(aid),
-            &entry,
+            &json!({"deliveryId":entry["deliveryId"]}),
         )?;
     }
     db.execute("UPDATE collab_external_inputs SET state='uncertain' WHERE project=? AND attempt=? AND state='offered'",params![p,aid])?;

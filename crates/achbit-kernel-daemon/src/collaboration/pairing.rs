@@ -223,12 +223,22 @@ pub(crate) async fn paired_command(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .map(str::to_owned);
-    let (c, s) = match state.gui.lock() {
-        Ok(gui) => (
+    let (c, s) = {
+        let mut gui = match state.gui.lock() {
+            Ok(guard) => guard,
+            Err(_) => return ApiResponse::error("collaboration_store", "Host catalog unavailable"),
+        };
+        if v["action"] == "task.create" {
+            if let Some(bearer) = token.as_deref() {
+                if let Err(error)=super::prepare_routed_workdir(&mut gui,"SELECT t.data->>'$.ownerSessionId' FROM collab_pairings p JOIN collab_tasks t ON t.project=p.project AND t.id=p.task WHERE p.token_hash=? AND p.revoked=0 AND p.token_expires>unixepoch()",[hash(bearer)]) {
+                    return ApiResponse::error("collaboration_workdir",error);
+                }
+            }
+        }
+        (
             gui.paths.catalog_store_path.clone(),
             gui.paths.session_store_path.clone(),
-        ),
-        Err(_) => return ApiResponse::error("collaboration_store", "Host catalog unavailable"),
+        )
     };
     match tokio::task::spawn_blocking(move || {
         transaction(&c, &s, |db| command(db, &v, token.as_deref()))

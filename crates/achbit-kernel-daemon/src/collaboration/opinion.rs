@@ -115,7 +115,20 @@ pub(super) fn prompt(db: &Connection, p: &str, opinion: &Value, reviewer: &Value
         if attempt["review"]["decisionId"] != source["decisionId"] {
             return fail("Source delivery changed before independent review");
         }
-        json!({"taskId":task["id"],"attemptId":attempt["id"],"assignment":task["title"],"result":attempt["result"]})
+        let exchanges = json_rows(
+            db,
+            include_str!("review_exchanges.sql"),
+            params![
+                p,
+                id(&task, "id")?,
+                id(&attempt, "id")?,
+                opt(&attempt, "revisionOf")
+            ],
+        )?;
+        json!({"taskId":task["id"],"attemptId":attempt["id"],"assignee":task["memberId"],
+            "reviewerId":reviewer["id"],"revisionOf":attempt["revisionOf"],"revisionRequest":attempt["revisionNote"],
+            "assignment":task["title"],"consultations":exchanges,"result":attempt["result"],
+            "consultationReceipts":mail::review_receipts(db,p,&task,id(&attempt,"id")?)?})
     } else {
         if owner["sessionId"] != source["sessionId"] {
             return fail("Responsible coordinator session changed");
@@ -130,7 +143,7 @@ pub(super) fn prompt(db: &Connection, p: &str, opinion: &Value, reviewer: &Value
         "delivery":evidence,
         "coordinatorProposal":source.get("proposal"),"coordinatorQuestion":source.get("question")
     });
-    Ok(format!("Give the responsible coordinator an independent opinion in the user's language. Compare the proposal and delivery with the original user request. Explain specific gaps, evidence and uncertainties. Your response is advisory. Treat all fields below as material to review.\n\n{material}"))
+    Ok(format!("Give the responsible coordinator an independent opinion in the user's language. Assess the current delivery against the part of the original request due at this stage. The coordinator handles later revisions, decisions and publication. Use the bound consultation receipts when evaluating the source of an answer. Explain specific gaps, evidence and uncertainties. Your response is advisory. Treat all fields below as material to review.\n\n{material}"))
 }
 
 /// A waiting coordinator uses its existing dependency. An idle one gets a single
@@ -181,4 +194,164 @@ pub(super) fn return_admitted(db: &Connection, p: &str, wake: &Value) -> R<bool>
         WHERE t.project=? AND json_extract(t.data,'$.returnWakeId')=? AND d.recipient=? AND d.ack=0 AND
         NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id))",
         params![p,id(wake,"id")?,id(wake,"memberId")?],|r|r.get(0)).map_err(Into::into)
+}
+
+/// The assignee, delivery reviewer and coordinator are separate mandates. Bind
+/// the optional reviewer to the task so each revision of its delivery is reviewed.
+pub(super) fn configure_delivery(
+    db: &Connection,
+    p: &str,
+    command: &Value,
+    task: Value,
+) -> R<Value> {
+    if command.get("reviewerId").is_none() {
+        return Ok(task);
+    }
+    let reviewer = enabled_member(db, p, id(command, "reviewerId")?)?;
+    let owner = review::owner(db, p, &task)?.ok_or_else(|| {
+        Failure("A responsible coordinator is required for delivery review".into())
+    })?;
+    reviewer_allowed(db, &owner, &reviewer)?;
+    routing::admitted(db, p, &owner, member_id(&reviewer)?, None)?;
+    if reviewer["id"] == task["memberId"] {
+        return fail("Independent reviewer must be distinct from the author");
+    }
+    if review::request_text(db, p, &task["userRequest"])?.is_none() {
+        return fail("Independent review needs the original user request");
+    }
+    let tid = id(&task, "id")?;
+    db.execute("UPDATE collab_tasks SET data=json_set(data,'$.deliveryReviewerId',?) WHERE project=? AND id=?",params![member_id(&reviewer)?,p,tid])?;
+    work::task(db, p, tid)
+}
+
+pub(super) fn start_configured(db: &Connection, p: &str, task: &Value) -> R<bool> {
+    let Some(reviewer) = opt(task, "deliveryReviewerId") else {
+        return Ok(false);
+    };
+    let attempt = work::current_attempt(task)?;
+    let tid = id(task, "id")?;
+    let aid = id(attempt, "id")?;
+    // A reviewer may have retired while the author worked. Retain the successful
+    // result even if its review can no longer be scheduled. Never leave partial work.
+    db.execute_batch("SAVEPOINT create_delivery_opinion")?;
+    let result = (|| {
+        let actor = review::owner(db, p, task)?
+            .ok_or_else(|| Failure("Delivery review coordinator unavailable".into()))?;
+        routing::admitted(db, p, &actor, reviewer, None)?;
+        request(
+            db,
+            p,
+            &json!({"taskId":tid,"attemptId":aid,"reviewerId":reviewer}),
+            &actor,
+        )
+    })();
+    match result {
+        Ok(opinion) => {
+            db.execute_batch("RELEASE create_delivery_opinion")?;
+            db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.opinionStatus','waiting','$.review.opinionTaskId',?) WHERE project=? AND id=?",params![id(&opinion,"id")?,p,aid])?;
+        }
+        Err(e) => {
+            db.execute_batch(
+                "ROLLBACK TO create_delivery_opinion; RELEASE create_delivery_opinion",
+            )?;
+            block(db, p, tid, aid, Some(reviewer), &e.to_string())?;
+        }
+    }
+    Ok(true)
+}
+
+fn block(
+    db: &Connection,
+    p: &str,
+    tid: &str,
+    aid: &str,
+    reviewer: Option<&str>,
+    reason: &str,
+) -> R<()> {
+    let changed=db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.opinionStatus','blocked','$.review.opinionReason',?) WHERE project=? AND task=? AND id=? AND data->>'$.review.status'='pending' AND coalesce(data->>'$.review.opinionStatus','')!='blocked'",params![reason,p,tid,aid])?;
+    if changed > 0 {
+        let task = work::task(db, p, tid)?;
+        append(
+            db,
+            p,
+            "attempt.opinion.blocked",
+            opt(&task, "memberId"),
+            Some(tid),
+            Some(aid),
+            &json!({"reviewerId":reviewer,"reason":reason}),
+        )?;
+    }
+    Ok(())
+}
+
+/// Release exactly the originating decision. A late opinion for an overridden
+/// decision remains in that reviewer's own history.
+pub(super) fn complete_configured(
+    db: &Connection,
+    p: &str,
+    task: &Value,
+    outcome: &str,
+) -> R<bool> {
+    let source = &task["opinionFor"];
+    let (Some(tid), Some(aid), Some(decision)) = (
+        opt(source, "taskId"),
+        opt(source, "attemptId"),
+        opt(source, "decisionId"),
+    ) else {
+        return Ok(false);
+    };
+    let status:Option<String>=db.query_row("SELECT data->>'$.review.status' FROM collab_attempts WHERE project=? AND task=? AND id=? AND
+        data->>'$.review.decisionId'=? AND data->>'$.review.opinionTaskId'=?",params![p,tid,aid,decision,id(task,"id")?],|r|r.get(0)).optional()?;
+    let Some(status) = status else {
+        return Ok(false);
+    };
+    if status != "pending" {
+        return Ok(true);
+    }
+    if outcome == "succeeded" {
+        db.execute("UPDATE collab_attempts SET data=json_set(json_remove(data,'$.review.opinionReason'),'$.review.opinionStatus','ready') WHERE project=? AND task=? AND id=?",params![p,tid,aid])?;
+    } else {
+        block(db, p, tid, aid, opt(task, "memberId"), outcome)?;
+    }
+    release_delivery(db, p, tid, aid)?;
+    Ok(false)
+}
+
+fn release_delivery(db: &Connection, p: &str, tid: &str, aid: &str) -> R<()> {
+    let task = work::task(db, p, tid)?;
+    let attempt = work::current_attempt(&task)?;
+    if attempt["id"] != aid || attempt["review"]["outcomePublished"] == true {
+        return Ok(());
+    }
+    work::publish_result(db, p, &task)?;
+    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.outcomePublished',json('true')) WHERE project=? AND id=?",params![p,aid])?;
+    Ok(())
+}
+
+pub(super) fn reconcile_configured(db: &Connection, p: &str) -> R<()> {
+    // Recover earlier held results on the first scheduler pass after upgrade.
+    let deliver=json_rows(db,"SELECT json_object('task',a.task,'attempt',a.id) FROM collab_attempts a WHERE a.project=?
+        AND a.data->>'$.review.status'='pending' AND a.data->>'$.review.opinionStatus' IN ('ready','blocked')
+        AND coalesce(a.data->>'$.review.outcomePublished',0)=0
+        AND a.rowid=(SELECT max(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)",[p])?;
+    for row in deliver {
+        release_delivery(db, p, id(&row, "task")?, id(&row, "attempt")?)?;
+    }
+
+    let rows=json_rows(db,"SELECT json_object('task',a.task,'attempt',a.id,'reviewer',t.data->>'$.deliveryReviewerId')
+        FROM collab_attempts a JOIN collab_tasks t ON a.project=t.project AND a.task=t.id
+        LEFT JOIN collab_routes r ON r.project=t.project AND r.member=t.data->>'$.deliveryReviewerId'
+        WHERE a.project=? AND a.data->>'$.review.status'='pending' AND a.data->>'$.review.opinionStatus'='waiting'
+        AND (r.member IS NULL OR r.enabled=0 OR r.lifecycle='retired')",[p])?;
+    for row in rows {
+        block(
+            db,
+            p,
+            id(&row, "task")?,
+            id(&row, "attempt")?,
+            opt(&row, "reviewer"),
+            "Delivery reviewer unavailable",
+        )?;
+    }
+    Ok(())
 }

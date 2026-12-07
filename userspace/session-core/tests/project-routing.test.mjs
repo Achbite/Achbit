@@ -25,11 +25,19 @@ test('project tools accept member names without choosing queue or request identi
     assert.equal(args.type,'evidence'); assert.deepEqual(args.tags,['csv']); assert.equal(args.requestId,'tool-call');
     return {messageId:'m'};
   });
+  const reply = decodeAgentOperation({action:'projectSend',to:['specialist'],text:'Use the approved scope',type:'answer',replyTo:'escalation-1'});
+  await run(reply,async(action,args)=>{
+    assert.equal(action,'message.send');
+    assert.equal(args.type,'answer');assert.equal(args.replyTo,'escalation-1');assert.deepEqual(args.to,['specialist']);
+    return {messageId:'answer-1'};
+  });
   const decision = {decisionId:'d',status:'revisionRequested',decidedBy:'lead'};
   assert.deepEqual(await run(review,async (action,args) => {
     assert.equal(action,'task.review'); assert.equal(args.note,'需要原始 CSV'); assert.equal(args.requestId,'tool-call');
     return {id:'t',attempts:[{id:'a',review:decision}]};
   }),{taskId:'t',attemptId:'a',review:decision});
+  assert.deepEqual(await run(review,async()=>({id:'t',attempts:[{id:'a',review:decision},{id:'a2',revisionOf:'a'}]})),
+    {taskId:'t',attemptId:'a',review:decision,nextAttemptId:'a2',replyTo:'a2'});
   await assert.rejects(run(review,async () => ({id:'other',attempts:[{id:'a',review:decision}]})),/receipt_invalid/);
 });
 
@@ -80,4 +88,68 @@ test('planner model defaults accept only member overrides and verify the Host re
   assert.deepEqual(await run(receipt),{memberId:'pi',name:input.member,source,before,after});
   for (const override of [{source:{...source,runId:'old'}},{name:'Different'},{after:{...after,revision:3}}])
     await assert.rejects(run({...receipt,...override}),/receipt_invalid/);
+});
+
+
+test('discovery scopes custom members to the authorized coordinator while per-assignment options remain independent',async()=>{
+  const cap={messaging:true,delegation:true,continuation:false};
+  const names=opts=>agentOperationDefinitions(cap,opts).map(op=>op.action);
+  assert.ok(!names({project:false,projectCoordinator:true,allowCustomMembers:true}).includes('projectPublish'));
+  assert.ok(!names({project:true,projectCoordinator:false,allowCustomMembers:true}).includes('projectCreateMember'));
+  assert.ok(!names({project:true,projectCoordinator:true,allowCustomMembers:false}).includes('projectCreateMember'));
+  assert.ok(names({project:true,projectCoordinator:true,allowCustomMembers:true}).includes('projectCreateMember'));
+  const raw={action:'projectAssign',member:'A',task:'verify',model:'m',effort:'vendor-mode',referenceIds:['attachment-x'],reviewerId:'B',consult:[{member:'X',topic:'data shape'}]};
+  const actual=decodeAgentOperation(raw);
+  let address;
+  await projectOperation(async(method,p)=>{address=p;assert.equal(method,'task.create');return {id:'T',status:'queued',attempts:[{id:'A1'}]};},
+    {projectId:'P',memberId:'C'},'S','R','M',actual,new AbortController().signal);
+  for(const key of ['model','effort','reviewerId','consult','referenceIds']) assert.deepEqual(address[key],raw[key]);
+  assert.throws(()=>decodeAgentOperation({...raw,consult:[{member:'A'}]}));
+  assert.throws(()=>decodeAgentOperation({...raw,consult:Array(9).fill(raw.consult[0])}));
+  const options={name:'Lab',registrationId:'cli',model:'choice',effort:'vendor-high',roleDescription:'Review evidence',canDelegate:false,canBroadcast:false,
+    contacts:['B'],subscriptions:['review'],sendTypes:['question'],receiveTypes:['answer']};
+  const create=decodeAgentOperation({action:'projectCreateMember',...options});
+  const context={projectId:'P',memberId:'C',allowCustomMembers:true};
+  const created=await projectOperation(async(method,p)=>{
+    assert.equal(method,'member.createForSession');
+    assert.deepEqual(p,{sessionId:'S',runId:'R',projectId:'P',requestId:'M',...options});
+    return {id:'A',...options};
+  }, context,'S','R','M',create,new AbortController().signal);
+  assert.equal(created.id,'A');
+  const executor={kind:'custom',name:'Private CLI',executable:'my-agent',transport:'oneshot-stdio',args:['--model','{model}'],timeoutMs:45000};
+  const alternative=decodeAgentOperation({action:'projectCreateMember',name:'A',executor});
+  assert.deepEqual(alternative.executor,executor);
+  assert.throws(()=>decodeAgentOperation({...alternative,registrationId:'also'}));
+  assert.throws(()=>decodeAgentOperation({...alternative,executor:{...executor,transport:'other'}}));
+  assert.equal((await projectOperation(async(method,p)=>{assert.deepEqual(p.executor,executor);return {id:'A',name:'A',registrationId:'private-ref'};},
+    context,'S','R','M2',alternative,new AbortController().signal)).registrationId,'private-ref');
+  assert.throws(()=>decodeAgentOperation({...create,canDelegate:'yes'}));
+  assert.throws(()=>decodeAgentOperation({...create,subscriptions:[1]}));
+  await assert.rejects(projectOperation(async()=>({id:'wrong',name:'someone else'}),context,'S','R','M',create,new AbortController().signal),/receipt_invalid/);
+  await assert.rejects(projectOperation(()=>{throw Error('unexpected transport');},{projectId:'P',memberId:'C'},'S','R','M',create,new AbortController().signal),/not_allowed/);
+});
+
+test('failure reviewer configuration belongs to the coordinator and returns the applicable assignment',async()=>{
+  const caps={messaging:true,delegation:true,continuation:false};
+  const tool=options=>agentOperationDefinitions(caps,options).find(op=>op.action==='projectSetFailureReviewer');
+  assert.equal(tool({project:false}),undefined);
+  assert.equal(tool({project:true,projectCoordinator:false}),undefined);
+  const validate=new Ajv2020({strict:false}).compile(tool({project:true,projectCoordinator:true}).inputSchema);
+  const name={action:'projectSetFailureReviewer'}, template={...name,templateId:'my-team',roleId:'review'};
+  for(const candidate of [{...name,reviewerId:'R'},template]){
+    assert.equal(validate(candidate),true);
+    assert.deepEqual(decodeAgentOperation(candidate),candidate);
+  }
+  for(const candidate of [name,{...template,reviewerId:'R'},{...name,reviewerId:'R',roleId:'review'}]){
+    assert.equal(validate(candidate),false);
+    assert.throws(()=>decodeAgentOperation(candidate));
+  }
+  const select=receipt=>projectOperation(async (op,data)=>{
+    assert.equal(op,'team.setFailureReviewer');
+    assert.deepEqual(data,{sessionId:'S',runId:'R',projectId:'P',requestId:'M',templateId:'my-team',roleId:'review'});
+    return receipt;
+  },{projectId:'P',memberId:'center'},'S','R','M',template,new AbortController().signal);
+  const chosen={scopeSessionId:'S',source:'user',reviewerId:'pinned'};
+  assert.deepEqual(await select(chosen),chosen);
+  await assert.rejects(select({...chosen,scopeSessionId:'other'}),/receipt_invalid/);
 });

@@ -78,6 +78,43 @@ fn overlaps_project(path: &Path, roots: &[PathBuf]) -> bool {
         .any(|root| path.starts_with(root) || root.starts_with(path))
 }
 
+/// The native worker binds its Session/Run before it submits its first message.
+/// The owning conversation and immutable workspace snapshot belong to that attempt.
+pub(super) fn reads_assignment_workdir(
+    db: &rusqlite::Connection,
+    session: &str,
+    run: &str,
+    workspace: &str,
+    owner: &str,
+) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS(
+        SELECT 1 FROM collab_scope_domains d
+        JOIN collab_attempts a ON a.project=d.domain AND a.session=?1 AND a.run=?2
+        JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+        JOIN workspaces w ON w.workspace_id=?3 AND w.owner_session_id=d.session
+        JOIN session_workdirs wd ON wd.workspace_id=w.workspace_id
+        WHERE d.session=?4 AND t.data->>'$.ownerSessionId'=d.session
+        AND t.status='running' AND a.status='running' AND coalesce(t.data->>'$.cancelRequested',0)=0
+        AND a.data->>'$.registration.kind'='native'
+        AND a.id=(SELECT id FROM collab_attempts WHERE project=a.project AND task=a.task ORDER BY rowid DESC LIMIT 1)
+        AND EXISTS(SELECT 1 FROM json_each(a.data,'$.workspaceSnapshot.bindings') b
+            WHERE b.value->>'$.workspaceId'=w.workspace_id))",
+        rusqlite::params![session,run,workspace,owner], |r| r.get(0))
+}
+
+impl PreparedEffect {
+    pub(super) fn assignment_workdir_root(&self, session: &str) -> Option<&Path> {
+        match self.workspace_access.as_ref() {
+            Some(WorkspaceAccess::SessionWorkdir(owner))
+                if owner != session && self.operation == "fs.read" =>
+            {
+                self.workspace_root.as_deref().map(Path::new)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl LocalAgentKernel {
     pub(super) fn prepare_file_permissions(
         &self,
@@ -87,9 +124,10 @@ impl LocalAgentKernel {
         if prepared.workspace_root.is_none() {
             return Ok(());
         }
-        let working_directories = self
-            .journal
-            .run_workspace_binding_ids(&request.session_id, &request.run_id)?;
+        let (working_directories, formal) =
+            self.journal
+                .run_workspace_scopes(&request.session_id, &request.run_id, i64::MAX)?;
+        let mut selected_reads = Vec::new();
         let mut bindings = Vec::new();
         for id in &request.workspace_bindings {
             let binding = self.resolver.resolve(id)?;
@@ -101,9 +139,39 @@ impl LocalAgentKernel {
             {
                 continue;
             }
-            bindings.push(binding);
+            if matches!(binding.access, WorkspaceAccess::Project) && !formal.contains(id) {
+                // Attaching a directory makes it readable. Formal project roots supply project write policy.
+                selected_reads.push(resolve_path(Path::new(&binding.root)).map_err(file_error)?);
+            } else {
+                bindings.push(binding);
+            }
+        }
+        if let Some(root) = prepared.assignment_workdir_root(&request.session_id) {
+            // A dispatched read gets no workdir write scope or redirected HOME.
+            selected_reads.push(root.to_owned());
         }
         if prepared.operation == "fs.read" {
+            if let (Some(workspace), Some(root)) = (
+                prepared.workspace_id.as_deref(),
+                prepared.workspace_root.as_deref(),
+            ) {
+                if !bindings.iter().any(|binding| binding.root == root) {
+                    let owner = prepared
+                        .workspace_access
+                        .as_ref()
+                        .and_then(WorkspaceAccess::owner_session_id);
+                    for relative in
+                        self.journal
+                            .attached_read_paths(&request.session_id, workspace, owner)?
+                    {
+                        let selected =
+                            resolve_path(&Path::new(root).join(relative)).map_err(file_error)?;
+                        if selected.starts_with(root) {
+                            selected_reads.push(selected);
+                        }
+                    }
+                }
+            }
             if let Some(directory) = prepared
                 .private_resolved_targets
                 .first()
@@ -113,6 +181,7 @@ impl LocalAgentKernel {
                 if !bindings
                     .iter()
                     .any(|binding| directory.starts_with(&binding.root))
+                    && !selected_reads.iter().any(|root| covers(root, directory))
                 {
                     return Err(LocalAgentKernelError::input(
                         "$.path",
@@ -126,6 +195,7 @@ impl LocalAgentKernel {
         prepare_file_access(
             prepared,
             bindings,
+            selected_reads,
             self.session_output_directory(&request.session_id),
             self.journal.file_authorizations(
                 &request.session_id,
@@ -139,6 +209,7 @@ impl LocalAgentKernel {
 pub(super) fn prepare_file_access(
     prepared: &mut PreparedEffect,
     bindings: Vec<ResolvedWorkspace>,
+    selected_reads: Vec<PathBuf>,
     output_directory: PathBuf,
     authorizations: Vec<Value>,
 ) -> Result<(), LocalAgentKernelError> {
@@ -147,6 +218,7 @@ pub(super) fn prepare_file_access(
     };
     let root = Path::new(workspace_root);
     let mut files = FileAccessScope::default();
+    files.read.extend(selected_reads);
     let mut project_roots = Vec::new();
     for binding in bindings {
         let path = resolve_path(Path::new(&binding.root)).map_err(file_error)?;
@@ -482,12 +554,16 @@ mod tests {
             let path = match id {
                 "workspace:test" => "project",
                 "resource:subdir" => "project/src",
-                "resource:outside" => "outside",
+                "resource:private" | "resource:outside" => "outside",
                 _ => return Err(LocalAgentKernelError::new("workspace_not_found", id)),
             };
             Ok(ResolvedWorkspace {
                 root: self.0.join(path).to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
+                access: if id == "resource:private" {
+                    WorkspaceAccess::SessionInput("session:source".into())
+                } else {
+                    WorkspaceAccess::Project
+                },
             })
         }
     }
@@ -504,6 +580,115 @@ mod tests {
             std::fs::write(root.join(path).join("target.txt"), "original").unwrap();
         }
         Arc::new(Resources(root))
+    }
+
+    #[test]
+    fn native_assignment_reads_only_its_current_frozen_owner_workdir() {
+        use crate::local_agent_kernel::attempt_control_tests::kernel_with_workspaces;
+
+        struct Member {
+            dirs: Arc<Resources>,
+            db: Mutex<rusqlite::Connection>,
+        }
+        impl WorkspaceResolverPort for Member {
+            fn resolve(&self, id: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
+                if id == "workspace:dispatch" {
+                    Ok(ResolvedWorkspace {
+                        root: self.dirs.0.join("outside").to_string_lossy().into(),
+                        access: WorkspaceAccess::SessionWorkdir("session:owner".into()),
+                    })
+                } else {
+                    self.dirs.resolve(id)
+                }
+            }
+            fn reads_assignment_workdir(
+                &self,
+                session: &str,
+                run: &str,
+                workspace: &str,
+                owner: &str,
+            ) -> Result<bool, LocalAgentKernelError> {
+                Ok(reads_assignment_workdir(
+                    &self.db.lock().unwrap(),
+                    session,
+                    run,
+                    workspace,
+                    owner,
+                )
+                .unwrap())
+            }
+        }
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(r#"
+            CREATE TABLE collab_scope_domains(session TEXT,domain TEXT);
+            CREATE TABLE collab_attempts(project TEXT,id TEXT,task TEXT,status TEXT,session TEXT,run TEXT,data TEXT);
+            CREATE TABLE collab_tasks(project TEXT,id TEXT,status TEXT,data TEXT);
+            CREATE TABLE workspaces(workspace_id TEXT,owner_session_id TEXT);
+            CREATE TABLE session_workdirs(workspace_id TEXT);
+            INSERT INTO collab_scope_domains VALUES('session:owner','scope:team');
+            INSERT INTO workspaces VALUES('workspace:dispatch','session:owner');
+            INSERT INTO session_workdirs VALUES('workspace:dispatch');
+            INSERT INTO collab_tasks VALUES('scope:team','task','running','{"ownerSessionId":"session:owner"}');
+            INSERT INTO collab_attempts VALUES('scope:team','one','task','running',NULL,NULL,
+                '{"registration":{"kind":"native"},"workspaceSnapshot":{"bindings":[{"workspaceId":"workspace:dispatch"}]}}');
+        "#).unwrap();
+        let member = Arc::new(Member {
+            dirs: resources(),
+            db: Mutex::new(db),
+        });
+        let bindings = json!([{"workspaceId":"workspace:test","displayName":"Project"},
+            {"workspaceId":"workspace:dispatch","displayName":"Dispatch"}]);
+        let setup = |name: &str, args: Value| {
+            kernel_with_workspaces(
+                member.clone(),
+                name,
+                args,
+                crate::local_agent_product_tools::test_product_tools(),
+                KernelExecutorConfig::default(),
+                bindings.clone(),
+            )
+        };
+        let (kernel, mut read, _) = setup(
+            "fs.read",
+            json!({"workspaceId":"workspace:dispatch","path":"target.txt"}),
+        );
+        assert!(kernel.prepare_tool(&read).is_err());
+        let change = |sql: &str| member.db.lock().unwrap().execute_batch(sql).unwrap();
+        change("UPDATE collab_attempts SET session='session:reject',run='run:reject'");
+        for path in ["target.txt", "."] {
+            read.input["path"] = json!(path);
+            let effect = kernel.prepare_tool(&read).unwrap();
+            assert!(!effect.file_authority_required && effect.workspace_policy.is_none());
+            assert!(matches!(
+                kernel.admit(&read, &effect).unwrap(),
+                Admission::Allowed(_)
+            ));
+            assert!(effect.execution_file_access().write.is_empty());
+            assert!(effect.execution_file_access().home.is_none());
+        }
+        read.input["path"] = json!(member.dirs.0.join("project/src/target.txt"));
+        assert!(kernel.prepare_tool(&read).is_err());
+        let (writer, write, _) = setup(
+            "fs.write",
+            json!({"workspaceId":"workspace:dispatch","path":"target.txt","content":"changed"}),
+        );
+        assert!(writer.prepare_tool(&write).is_err());
+        read.input["path"] = json!("target.txt");
+        for sql in [
+            "UPDATE collab_attempts SET run='other'",
+            "UPDATE collab_attempts SET session='other'",
+            "UPDATE collab_attempts SET status='succeeded'",
+            "UPDATE collab_attempts SET data=json_set(data,'$.workspaceSnapshot.bindings',json('[]'))",
+            "UPDATE collab_attempts SET data=json_set(data,'$.registration.kind','codex')",
+            "UPDATE collab_tasks SET data=json_set(data,'$.cancelRequested',1)",
+            "UPDATE collab_tasks SET data=json_set(data,'$.ownerSessionId','other')",
+            "INSERT INTO collab_attempts VALUES('scope:team','two','task','queued',NULL,NULL,'{}')",
+        ] {
+            change("SAVEPOINT isolate");
+            change(sql);
+            assert!(kernel.prepare_tool(&read).is_err(),"{sql}");
+            change("ROLLBACK TO isolate; RELEASE isolate");
+        }
     }
 
     #[test]
@@ -555,6 +740,76 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_private_input_and_external_directory_have_precise_read_access() {
+        let resources = resources();
+        let (kernel, mut read, catalog) = kernel_with_request(
+            resources.clone(),
+            "fs.read",
+            json!({"workspaceId":"resource:private","path":"target.txt"}),
+        );
+        kernel
+            .journal
+            .create_session("session:source", "Attachment owner", &json!([]), None, None)
+            .unwrap();
+        let file = json!({"referenceId":"ref:private","workspaceId":"resource:private","logicalPath":"target.txt",
+            "displayName":"target.txt","kind":"file","mediaType":"text/plain","byteLength":8,"source":"pastedText"});
+        let directory = json!({"referenceId":"ref:dir","workspaceId":"resource:outside","logicalPath":".","displayName":"outside","kind":"directory"});
+        read.workspace_bindings.push("resource:private".into());
+        assert!(kernel.prepare_tool(&read).is_err());
+        kernel.journal.append(&json!({"type":"message.committed","sessionId":"session:source",
+            "payload":{"messageId":"msg:source","role":"user","content":"private","filesystemReferences":[file]}})).unwrap();
+        assert!(kernel.prepare_tool(&read).is_err());
+        kernel.journal.append(&json!({"type":"message.committed","sessionId":read.session_id,
+            "payload":{"messageId":"msg:delegated","assignmentTaskId":"task:assigned","role":"user","content":"check","filesystemReferences":[file,directory]}})).unwrap();
+        assert!(!kernel.prepare_tool(&read).unwrap().file_authority_required);
+        read.input["path"] = json!("other.txt");
+        assert!(kernel.prepare_tool(&read).is_err());
+        read.input = json!({"workspaceId":"resource:outside","path":"."});
+        read.workspace_bindings.push("resource:outside".into());
+        assert!(!kernel.prepare_tool(&read).unwrap().file_authority_required);
+        read.tool_name = "fs.write".into();
+        read.tool_binding_ref = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "fs.write")
+            .unwrap()["toolBindingRef"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        read.input =
+            json!({"workspaceId":"resource:outside","path":"target.txt","content":"unapproved"});
+        let write = kernel.prepare_tool(&read).unwrap();
+        assert!(write.file_authority_required && write.workspace_policy.is_none());
+        read.input["workspaceId"] = json!("resource:private");
+        assert!(kernel.prepare_tool(&read).is_err());
+    }
+
+    #[test]
+    fn attaching_an_external_directory_keeps_writes_on_the_file_authority_path() {
+        let resources = resources();
+        let (kernel, mut write, _) = kernel_with_request(
+            resources.clone(),
+            "fs.write",
+            json!({"workspaceId":"resource:outside","path":"target.txt","content":"changed"}),
+        );
+        kernel.journal.append(&json!({"type":"session.directory-index.attached","sessionId":write.session_id,
+            "payload":{"commandId":"attach","workspaceBinding":{"workspaceId":"resource:outside","displayName":"external inputs"}}})).unwrap();
+        write.workspace_bindings.push("resource:outside".into());
+        let effect = kernel.prepare_tool(&write).unwrap();
+        assert!(effect.workspace_policy.is_none());
+        assert!(effect.file_authority_required);
+        assert_eq!(
+            effect.file_requests.write,
+            vec![resources.0.join("outside/target.txt")]
+        );
+        assert!(matches!(
+            kernel.admit(&write, &effect).unwrap(),
+            Admission::ApprovalRequired
+        ));
+    }
+
+    #[test]
     fn resource_addresses_do_not_grant_external_reads_or_writes() {
         let resources = resources();
         for tool in ["fs.read", "fs.write", "bash"] {
@@ -589,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn delegated_reads_reuse_only_the_reviewed_run_scope_and_keep_other_gates() {
+    fn selected_reads_reuse_only_the_reviewed_run_scope_and_keep_other_gates() {
         let resources = resources();
         let outside = resources.0.join("outside");
         let target = outside.join("target.txt");

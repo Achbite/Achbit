@@ -41,7 +41,7 @@ export function stageForRequest(capabilities: SessionCapabilities, runtime: RunR
     return { tools: (stage?.tools ?? runtime.tools).filter(tool => tool.name === 'fs.read'),
       webSearch: { owner: 'unavailable' }, controls: [], instruction: 'Read the provided original request and evidence, then return your independent advice to the coordinator.' };
   }
-  const coordinator = runtime.collaborationRole === 'planner';
+  const coordinator = runtime.mode !== 'minimal' && runtime.collaborationRole === 'planner';
   if (runtime.dutyReadOnly || (coordinator && runtime.projectAssignment)) {
     const readers = ['fs.read', 'session.read', 'skill.read'];
     const controls = runtime.dutyReadOnly ? ['interaction.request', 'todo.update', 'artifact.present'] : ['interaction.request', 'agent', 'plan.publish', 'todo.update', 'artifact.present', 'session'];

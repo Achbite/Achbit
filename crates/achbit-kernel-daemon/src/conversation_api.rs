@@ -172,12 +172,39 @@ async fn visible_session_ids(
     })?
 }
 
+// Only the Host's provisioning receipt makes a native collaboration Session private to
+// its team. Reusing an existing user Session in an attempt keeps its sidebar entry.
+fn sidebar_member_sessions(catalog: &StdPath) -> Result<HashSet<String>, String> {
+    let db = crate::conversation_catalog::catalog_connection(catalog)?;
+    let initialized: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='collab_attempts' AND type='table')",
+        [], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if !initialized {
+        return Ok(HashSet::new());
+    }
+    let mut query = db
+        .prepare(
+            "SELECT DISTINCT a.data->>'$.provisionedSessionId' FROM collab_attempts a
+         JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+         WHERE json_type(a.data,'$.provisionedSessionId')='text'
+           AND json_type(t.data,'$.ownerSessionId')='text'
+           AND a.data->>'$.provisionedSessionId' != t.data->>'$.ownerSessionId'",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map([], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())
+}
+
 async fn visible_catalog_response(
     gui: &Mutex<crate::GuiState>,
     reader: &crate::local_agent_store::SessionCatalogReader,
     management: bool,
 ) -> Json<ApiResponse> {
-    let (mut value, ids, cleanup_roots) = {
+    let (mut value, ids, catalog_path) = {
         let gui = gui.lock().expect("gui state lock");
         if let Some(error) = gui.conversation_catalog_error.as_deref() {
             return ApiResponse::error("conversation_catalog_unavailable", error);
@@ -188,27 +215,44 @@ async fn visible_catalog_response(
         } else {
             catalog.public_value()
         };
-        let pending = match crate::session_deletion::pending_members(&gui.paths.catalog_store_path)
-        {
-            Ok(pending) => pending,
-            Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
-        };
         (
             value,
             catalog
                 .sessions
                 .iter()
-                .filter(|session| !pending.contains_key(&session.id))
                 .map(|session| session.id.clone())
-                .collect(),
-            pending.into_values().collect::<HashSet<String>>(),
+                .collect::<Vec<_>>(),
+            gui.paths.catalog_store_path.clone(),
         )
     };
-    let mut visible = match visible_session_ids(reader.clone(), ids).await {
-        Ok(ids) => ids.into_iter().collect::<HashSet<_>>(),
-        Err(error) => return ApiResponse::error(error.code, error.message),
+    let reader = reader.clone();
+    let visible =
+        tokio::task::spawn_blocking(move || -> Result<HashSet<String>, (&'static str, String)> {
+            let pending = crate::session_deletion::pending_members(&catalog_path)
+                .map_err(|error| ("conversation_delete_cleanup_failed", error))?;
+            let private = sidebar_member_sessions(&catalog_path)
+                .map_err(|error| ("conversation_catalog_unavailable", error))?;
+            let candidates: Vec<_> = ids
+                .iter()
+                .filter(|id| !private.contains(*id) && !pending.contains_key(*id))
+                .map(String::as_str)
+                .collect();
+            let mut visible: HashSet<_> = reader
+                .visible_sessions(&candidates)
+                .map_err(|error| (error.code, error.message))?
+                .into_iter()
+                .collect();
+            visible.extend(pending.into_values().filter(|id| !private.contains(id)));
+            Ok(visible)
+        })
+        .await;
+    let visible = match visible {
+        Ok(Ok(ids)) => ids,
+        Ok(Err((code, message))) => return ApiResponse::error(code, message),
+        Err(error) => {
+            return ApiResponse::error("conversation_catalog_unavailable", error.to_string())
+        }
     };
-    visible.extend(cleanup_roots);
     value["sessions"]
         .as_array_mut()
         .expect("catalog sessions")
@@ -1191,25 +1235,29 @@ async fn sync_project_workspaces(
     project_id: &str,
     only_session: Option<&str>,
 ) -> Result<(), SessionServiceError> {
-    let (bindings, sessions) = {
+    let sessions = {
         let gui = state.gui.lock().expect("gui state lock");
-        let bindings = gui
-            .conversation_catalog
-            .project_binding_snapshot(project_id)
-            .map_err(|code| SessionServiceError::new(code, "项目不存在。"))?;
-        let sessions = gui
-            .conversation_catalog
+        let db = crate::conversation_catalog::catalog_connection(&gui.paths.catalog_store_path)
+            .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?;
+        gui.conversation_catalog
             .sessions
             .iter()
             .filter(|session| {
                 session.project_id.as_deref() == Some(project_id)
                     && only_session.is_none_or(|id| session.id == id)
             })
-            .map(|session| session.id.clone())
-            .collect::<Vec<_>>();
-        (bindings, sessions)
+            .map(|session| {
+                crate::collaboration::scope_domain::base_bindings(
+                    &db,
+                    &session.id,
+                    Some(project_id),
+                )
+                .map(|bindings| (session.id.clone(), bindings))
+                .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))
+            })
+            .collect::<Result<Vec<_>, _>>()?
     };
-    for session_id in sessions {
+    for (session_id, bindings) in sessions {
         let reply = request_service(state.session_service.clone(), "submit", json!({"command":{
             "schemaVersion":"achbit.command.v3", "type":"session.workspaces.set",
             "sessionId":session_id, "commandId":random_id("workspace-sync")?, "workspaceBindings":bindings,
@@ -1843,6 +1891,19 @@ async fn delete_conversation_session(
         Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
     };
     let family: HashSet<&str> = members.iter().map(|member| member.id.as_str()).collect();
+    // A native CLI must still see its own private history to acknowledge release.
+    for member in &members {
+        if let Err(error) =
+            crate::external_agent::release_member_accounts_in_scope(&catalog_path, &member.id).await
+        {
+            return ApiResponse::error("conversation_delete_cleanup_failed", error);
+        }
+        if let Err(error) =
+            crate::session_deletion::release_vendor_threads(&catalog_path, &member.id).await
+        {
+            return ApiResponse::error("conversation_delete_cleanup_failed", error);
+        }
+    }
     // An interrupted deletion may have committed only a prefix of the archives.
     // Re-enter Session ownership checks for every archive that still exists.
     for member in &members {
@@ -2769,6 +2830,67 @@ pub(crate) async fn shutdown_conversation_titles(state: &AppState) {
     }
 }
 
+fn register_workdir(
+    gui: &mut crate::GuiState,
+    session_id: &str,
+) -> Result<WorkspaceBindingDisplayRecord, SessionServiceError> {
+    if let Some(error) = &gui.conversation_catalog_error {
+        return Err(SessionServiceError::new(
+            "conversation_catalog_unavailable",
+            error,
+        ));
+    }
+    check_session_write(gui, session_id)?;
+    let (binding, workspace) = prepare_session_workdir(
+        &gui.conversation_catalog,
+        &gui.paths.session_workdir_root,
+        session_id,
+    )?;
+    if let Some(workspace) = workspace {
+        let new_directory = workspace.canonical_root.clone();
+        if let Err(mut error) = persist_catalog_rows(gui, vec![workspace], None, None) {
+            // Only this call created the directory; it has not been bound to a run.
+            if let Err(cleanup) = fs::remove_dir(&new_directory) {
+                error.push_str(&format!(" [workdir cleanup: {cleanup}]"));
+            }
+            return Err(SessionServiceError::new(
+                "conversation_catalog_write_failed",
+                error,
+            ));
+        }
+    }
+    Ok(binding)
+}
+
+// GUI task creation can precede the first model turn. Provision the same
+// catalog-owned directory that message admission would provision, without
+// changing bindings on a running Session.
+pub(crate) fn prepare_dispatch_default(
+    gui: &mut crate::GuiState,
+    session_id: &str,
+    project_id: Option<&str>,
+) -> Result<(), SessionServiceError> {
+    let catalog = &gui.conversation_catalog;
+    let Some(s) = catalog.session(session_id) else {
+        return Ok(());
+    };
+    if project_id
+        .is_some_and(|requested| s.project_id.as_deref().unwrap_or(session_id) != requested)
+    {
+        return Ok(());
+    }
+    let has_default = match s.project_id.as_deref() {
+        Some(p) => catalog
+            .project(p)
+            .is_some_and(|project| !project.workspace_ids.is_empty()),
+        None => !s.workspace_bindings.is_empty(),
+    };
+    if !has_default && catalog.session_workdir(session_id).is_none() {
+        register_workdir(gui, session_id)?;
+    }
+    Ok(())
+}
+
 /// Register and bind the Host-owned working directory before the next run freezes
 /// its workspace list. A directory-index event leaves any active run unchanged.
 async fn ensure_session_workdir(
@@ -2777,55 +2899,52 @@ async fn ensure_session_workdir(
 ) -> Result<(), SessionServiceError> {
     let binding = {
         let mut gui = state.gui.lock().expect("gui state lock");
-        if let Some(error) = &gui.conversation_catalog_error {
-            return Err(SessionServiceError::new(
-                "conversation_catalog_unavailable",
-                error,
-            ));
-        }
-        check_session_write(&gui, session_id)?;
-        let (binding, workspace) = prepare_session_workdir(
-            &gui.conversation_catalog,
-            &gui.paths.session_workdir_root,
-            session_id,
-        )?;
-        if let Some(workspace) = workspace {
-            let new_directory = workspace.canonical_root.clone();
-            if let Err(mut error) = persist_catalog_rows(&mut gui, vec![workspace], None, None) {
-                // Only this call created the directory; it has not been bound to a run.
-                if let Err(cleanup) = fs::remove_dir(&new_directory) {
-                    error.push_str(&format!(" [workdir cleanup: {cleanup}]"));
-                }
-                return Err(SessionServiceError::new(
-                    "conversation_catalog_write_failed",
-                    error,
-                ));
-            }
-        }
-        binding
+        register_workdir(&mut gui, session_id)?
     };
     let mut snapshot = session_workspace_snapshot(state, session_id).await?;
-    let project_to_sync = {
+    let (expected, project, stale) = {
         let gui = state.gui.lock().expect("gui state lock");
-        let catalog = &gui.conversation_catalog;
-        let session = catalog.session(session_id).ok_or_else(|| {
-            SessionServiceError::new("conversation_session_not_found", "对话不存在。")
-        })?;
-        if let Some(project_id) = &session.project_id {
-            let bindings = catalog
-                .project_binding_snapshot(project_id)
-                .map_err(|code| SessionServiceError::new(code, "项目不存在。"))?;
-            (session.workspace_bindings != bindings
-                || snapshot["baseWorkspaceBindings"] != json!(bindings))
-            .then(|| project_id.clone())
+        let session = gui
+            .conversation_catalog
+            .session(session_id)
+            .ok_or_else(|| {
+                SessionServiceError::new("conversation_session_not_found", "对话不存在。")
+            })?;
+        let expected = if let Some(p) = session.project_id.as_deref() {
+            let db = crate::conversation_catalog::catalog_connection(&gui.paths.catalog_store_path)
+                .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?;
+            crate::collaboration::scope_domain::base_bindings(&db, session_id, Some(p))
+                .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?
         } else {
-            None
-        }
+            session.workspace_bindings.clone()
+        };
+        let stale = session.workspace_bindings != expected;
+        (expected, session.project_id.clone(), stale)
     };
-    if let Some(project_id) = project_to_sync {
-        sync_project_workspaces(state, &project_id, Some(session_id)).await?;
-        // A changed project may add or remove a binding for the managed directory.
-        snapshot = session_workspace_snapshot(state, session_id).await?;
+    if stale || snapshot["baseWorkspaceBindings"] != json!(expected) {
+        // A move updates defaults for a future admission. A live run and its
+        // pending plan still own the bindings in their run.started receipt.
+        let view = request_service(
+            state.session_service.clone(),
+            "snapshot",
+            json!({"sessionId":session_id}),
+        )
+        .await?;
+        if !matches!(
+            view["run"]["status"].as_str(),
+            Some("running" | "waiting" | "finishing")
+        ) {
+            if let Some(p) = project {
+                sync_project_workspaces(state, &p, Some(session_id)).await?;
+            } else {
+                let reply=request_service(state.session_service.clone(),"submit",json!({"command":{
+                    "schemaVersion":"achbit.command.v3","type":"session.workspaces.set","sessionId":session_id,
+                    "commandId":random_id("workspace-sync")?,"workspaceBindings":expected
+                }})).await?;
+                require_workspace_command(&reply)?;
+            }
+            snapshot = session_workspace_snapshot(state, session_id).await?;
+        }
     }
     let bindings = snapshot["workspaceBindings"].as_array().ok_or_else(|| {
         SessionServiceError::new(
@@ -3773,6 +3892,72 @@ mod tests {
         assert!(gui.try_lock().is_ok());
         lock.execute_batch("COMMIT").unwrap();
         assert!(response.await.0.ok);
+    }
+
+    #[tokio::test]
+    async fn sidebar_catalog_hides_provisioned_workers_and_reviewers_before_bind() {
+        let tree = TemporaryTree::new("sidebar-owned-members");
+        let mut gui = crate::GuiState::open_at(&tree.0).unwrap();
+        let path = gui.paths.catalog_store_path.clone();
+        assert!(sidebar_member_sessions(&path).unwrap().is_empty());
+        let db = crate::conversation_catalog::catalog_connection(&path).unwrap();
+        db.execute_batch(include_str!(
+            "../../../contracts/agent-runtime/collaboration.sql"
+        ))
+        .unwrap();
+        db.execute(
+            "INSERT INTO projects VALUES ('p','Project','now','now')",
+            [],
+        )
+        .unwrap();
+        let journal_path = tree.0.join("journal.sqlite3");
+        let journal = crate::local_agent_store::LocalAgentJournal::open(&journal_path).unwrap();
+        for id in ["center", "worker", "reviewer", "manual", "ordinary"] {
+            journal
+                .create_session(id, "New chat", &json!([]), None, None)
+                .unwrap();
+            db.execute(
+                "INSERT INTO session_catalog VALUES (?1,'New chat','p','[]',NULL,'now','now')",
+                [id],
+            )
+            .unwrap();
+        }
+        for (task, session, owner, provisioned) in [
+            ("work", "worker", Some("center"), Some("worker")),
+            ("review", "reviewer", Some("center"), Some("reviewer")),
+            ("reuse", "manual", Some("center"), None),
+            ("legacy", "ordinary", None, Some("ordinary")),
+        ] {
+            db.execute("INSERT INTO collab_tasks VALUES ('p',?1,'member','running',json_object('ownerSessionId',?2))",rusqlite::params![task,owner]).unwrap();
+            // The worker has a lease but has not yet bound its run. The reviewer has a recorded Session.
+            db.execute("INSERT INTO collab_attempts VALUES ('p',?1,?1,?2,NULL,'running',json_object('provisionedSessionId',?3))",
+                rusqlite::params![task,(task != "work").then_some(session),provisioned]).unwrap();
+        }
+        gui.conversation_catalog = ConversationCatalog::load(&path).unwrap();
+        assert!(gui.conversation_catalog.session("worker").is_some());
+        let gui = Mutex::new(gui);
+        let reader = crate::local_agent_store::SessionCatalogReader::open(&journal_path).unwrap();
+        for management in [false, true] {
+            let value = visible_catalog_response(&gui, &reader, management)
+                .await
+                .0
+                .data
+                .unwrap();
+            let ids: HashSet<_> = value["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, HashSet::from(["center", "manual", "ordinary"]));
+        }
+        // The member plan/approval readers still subscribe to the real source Session by ID.
+        assert_eq!(
+            visible_session_ids(reader, vec!["worker".into()])
+                .await
+                .unwrap(),
+            vec!["worker"]
+        );
     }
 
     #[test]

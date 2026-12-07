@@ -20,7 +20,7 @@ import { LoopFailure, ProviderReportedFailure, ProviderCompletedFailure } from '
 import { waitForRetryAt } from './providerAttempts.js';
 import { modelContextEvents } from './modelContext.js';
 import { stageForRequest } from './sessionCapabilities.js';
-import { usesProjectInbox } from './sessionMode.js';
+import { coordinatorAudience, usesProjectInbox } from './sessionMode.js';
 import { consumeProvider } from './loopProvider.js';
 import { capacityTicket, CapacityStartUnknown } from './agentCapacity.js';
 import { TruncatedToolOutput } from './truncatedOutput.js';
@@ -195,6 +195,7 @@ export async function runAgentLoop(
         }
         deps.activity?.checkpoint(snapshot);
         const agentEvidenceRevision = capabilities.controls ? latestAgentEvidenceSequence(snapshot.events, runId) : 0;
+        const audience=coordinatorAudience(runtime, snapshot.events, runId);
         const preparedProviderRequest = await capabilities.context.prepare({
           sessionId: snapshot.state.sessionId,
           runId,
@@ -223,24 +224,26 @@ export async function runAgentLoop(
           directoriesChanged = run?.runId === runId && (run.workspaceBindings.length !== requestDirectoryIds.length
             || run.workspaceBindings.some((binding, i) => binding.workspaceId !== requestDirectoryIds[i]));
           return directoriesChanged ? [] : [{ type: 'context.composed', sessionId: current.state.sessionId,
-            runId, payload: preparedProviderRequest.receipt }];
+            runId, payload: {...preparedProviderRequest.receipt, ...(audience ? {outputAudience:audience} : {})} }];
         });
         if (directoriesChanged) continue;
         let turn;
         try {
           turn = await consumeProvider(preparedProviderRequest.request, preparedProviderRequest.toolCodec,
-            runId, deps, signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
+            runId, audience==='internal' ? {...deps, updateAssistantDraft:()=>{}, updateReasoning:()=>{}, recordVisibleResponse:undefined} : deps,
+            signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
             usesProjectInbox(runtime) && !runtime.dutyReadOnly);
         } catch (error) {
           if (!(error instanceof TruncatedToolOutput) || signal.aborted) throw error;
           await commit({ type: 'provider.turn.settled', sessionId: snapshot.state.sessionId, runId,
             payload: { providerRequestId: preparedProviderRequest.request.requestId, purpose: 'agent',
-              providerRuntimeRef: runtime.provider.providerRuntimeRef, outcome: 'failed',
+              providerRuntimeRef: runtime.provider.providerRuntimeRef, outcome: 'failed', ...(audience ? {outputAudience:audience} : {}),
               error: error.failure, toolCallInputs: error.calls } });
           continue;
         }
         // A composed request or a failed transport is not acknowledgement. Only after the
         // matching main response completes, attribute the carriers selected for that request.
+        if (audience) turn.completion.outputAudience=audience;
         turn.completion.processResults = deliveredByRequest(snapshot.events, runId, preparedProviderRequest.receipt.messages);
         const result = await settleProviderTurn(snapshot, turn, preparedProviderRequest.receipt, runtime,
           capabilities, lease, agentEvidenceRevision, runId, requestDirectoryIds, deps, signal);

@@ -52,7 +52,7 @@ pub(super) fn entry() -> Result<(), String> {
         println!("{result}");
         return Ok(());
     }
-    if mode != "mcp" {
+    if mode != "mcp" && mode != "mcp-files" {
         return Err("unknown member mode".into());
     }
     let mut input = stdin.lock();
@@ -60,7 +60,7 @@ pub(super) fn entry() -> Result<(), String> {
     while let Some(line) = super::read_sync_frame(&mut input)? {
         let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         let Some(id) = raw.get("id") else { continue };
-        let result = member_mcp::control(&raw, false)
+        let result = member_mcp::control_with_files(&raw, false, mode == "mcp-files")
             .unwrap_or_else(|| call(&dir, &ids.arguments(&raw)).map(member_mcp::tool_result));
         let response = member_mcp::reply(id, result);
         writeln!(std::io::stdout().lock(), "{response}").map_err(|e| e.to_string())?;

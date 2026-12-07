@@ -160,6 +160,7 @@ pub(crate) fn stage(
             .parent()
             .expect("catalog directory");
         let external_home = crate::external_agent::session_home_path(runtime, id);
+        crate::collaboration::vendor_routes::backfill(&tx, id).map_err(db_error)?;
         roots.push(external_home.clone());
         for path in std::iter::once(&m.output)
             .chain(std::iter::once(&m.attachment))
@@ -176,6 +177,49 @@ pub(crate) fn stage(
         .map_err(|e| LocalAgentStoreError::new("conversation_delete_directory_in_use", e))?;
     tx.commit().map_err(db_error)?;
     Ok(Vec::new())
+}
+
+/// Release vendor-owned resources while their member homes and the durable
+/// deletion fence still exist. Each confirmed root can be skipped after restart.
+pub(crate) async fn release_vendor_threads(catalog: &Path, scope: &str) -> Result<(), String> {
+    let routes = {
+        let db = catalog_connection(catalog)?;
+        let mut q=db.prepare("SELECT member,storage,driver,session,executable FROM collab_vendor_routes WHERE scope=? AND parent IS NULL AND state='owned' AND driver='codex' ORDER BY member,session").map_err(|e|e.to_string())?;
+        let rows = q
+            .query_map([scope], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        rows
+    };
+    for (member, storage, driver, thread, program) in routes {
+        #[cfg(unix)]
+        crate::external_agent::history::delete_codex(
+            catalog, scope, &member, &storage, &program, &thread,
+        )
+        .await
+        .map_err(|e| format!("成员 {member} 的 {driver} 会话 {thread} 删除待重试：{e}"))?;
+        #[cfg(not(unix))]
+        {
+            let _ = program;
+            return Err(format!(
+                "成员 {member} 的 {driver} 会话 {thread} 需要支持该厂商的执行平台。"
+            ));
+        }
+        let db = catalog_connection(catalog)?;
+        db.execute("WITH RECURSIVE tree(session) AS (SELECT ?5 UNION SELECT r.session FROM collab_vendor_routes r JOIN tree t ON r.parent=t.session WHERE r.scope=?1 AND r.member=?2 AND r.storage=?3 AND r.driver=?4)
+          UPDATE collab_vendor_routes SET state='released' WHERE scope=?1 AND member=?2 AND storage=?3 AND driver=?4 AND session IN tree",
+          params![scope,member,storage,driver,thread]).map_err(|e|e.to_string())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_roots(catalog: &Path, member: &Member) -> Result<(), String> {

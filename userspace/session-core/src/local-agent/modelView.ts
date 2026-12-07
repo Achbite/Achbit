@@ -9,8 +9,8 @@ import { modelContextEvents } from './modelContext.js';
 export const projectInputLabel = '项目协作输入';
 
 // Mail carries task data at user-message priority. Only the Host assigns its origin.
-export function projectInputForModel(text: string): ContextModelViewContribution['message'] {
-  return { role: 'user', content: JSON.stringify({ source: 'projectMailbox', text }) };
+export function projectInputForModel(text: string, resources: readonly unknown[] = []): ContextModelViewContribution['message'] {
+  return { role: 'user', content: JSON.stringify({ source: 'projectMailbox', text, ...(resources.length ? {resources} : {}) }) };
 }
 
 /** Read derived views from the same journal; execution facts remain authoritative. */

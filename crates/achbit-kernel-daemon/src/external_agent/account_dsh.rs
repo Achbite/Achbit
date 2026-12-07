@@ -25,13 +25,14 @@ const IDLE: Duration = Duration::from_secs(20);
 const LOGIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const INVALID: &str = "dsh_account_invalid_response";
 
-struct Host {
+pub(super) struct Host {
     process: AccountProcess,
     program: PathBuf,
     origin: Url,
     http: Client,
     peer: header::HeaderValue,
     sequence: u64,
+    _private_profile: Option<tempfile::TempDir>,
 }
 
 fn connect_url(entry: &str) -> Result<Url, String> {
@@ -71,24 +72,25 @@ fn authorize_url(value: &Value) -> Result<&str, String> {
 }
 
 impl Host {
-    async fn open(program: &Path, home: &Path) -> Result<Self, String> {
-        let dsh = session_home::directory(home, ".dsh".as_ref())
-            .map_err(|_| "dsh_account_home_invalid")?;
+    async fn open(program: &Path, home: &Path, profile: &Profile) -> Result<Self, String> {
+        #[cfg(unix)]
+        let mut cmd = match (super::dsh_install::Install::resolve(program), profile) {
+            (_, Profile::Managed(_)) => super::dsh_install::private_command(program, home)?,
+            (Some(installation), _) => installation.command(),
+            (None, _) => return Err("dsh_official_account_installation_unverified".into()),
+        };
+        #[cfg(not(unix))]
         let mut cmd = super::account::cli_command(super::protocol::Kind::Dsh, program)?;
+        // A vendor account query may refer to a legacy file. Never load plugins or
+        // project settings from the writable member home that used to contain it.
+        let private_profile = match profile {
+            Profile::Credential(_) => Some(tempfile::tempdir().map_err(|e| e.to_string())?),
+            _ => None,
+        };
+        let home = private_profile.as_ref().map_or(home, |dir| dir.path());
         cmd.env_clear()
             .current_dir(home)
-            .args([
-                "--profile",
-                "web",
-                "--no-open",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "0",
-            ])
-            .env("HOME", home)
-            .env("USERPROFILE", home)
-            .env("DSH_HOME", dsh)
+            .args(["--profile", "web"])
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -108,16 +110,15 @@ impl Host {
                 cmd.env(key, v);
             }
         }
-        #[cfg(windows)]
-        {
-            let app_data = session_home::directory(home, "AppData".as_ref())
-                .map_err(|_| "dsh_account_home_invalid")?;
-            for (variable, folder) in [("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")] {
-                let path = session_home::directory(&app_data, folder.as_ref())
-                    .map_err(|_| "dsh_account_home_invalid")?;
-                cmd.env(variable, path);
-            }
+        profile.environment(&mut cmd, home)?;
+        if let Profile::Credential(path) = profile {
+            let patch = home.join("account.yml");
+            let patch_body = serde_json::json!([{"id":"credentials","config":{"path":path}}]);
+            std::fs::write(&patch, patch_body.to_string()).map_err(|e| e.to_string())?;
+            cmd.arg("--patch").arg(patch);
         }
+        // The first web flag ends global option parsing in the vendor launcher.
+        cmd.args(["--no-open", "--host", "127.0.0.1", "--port", "0"]);
         let resolved = achbit_kernel_runtime::shell_environment::resolved_agent_shell_path()
             .map_err(|_| "dsh_account_invalid_path")?;
         let mut path: Vec<PathBuf> = std::env::split_paths(&resolved).collect();
@@ -128,6 +129,14 @@ impl Host {
             "PATH",
             std::env::join_paths(path).map_err(|_| "dsh_account_invalid_path")?,
         );
+        let mut host = Self::attach(cmd, program).await?;
+        host._private_profile = private_profile;
+        Ok(host)
+    }
+    pub(super) async fn attach(
+        mut cmd: std::process::Command,
+        program: &Path,
+    ) -> Result<Self, String> {
         let mut owner = AccountProcess::new(
             spawn_owned_host_process(&mut cmd).map_err(|_| "dsh_account_start_failed")?,
         );
@@ -189,13 +198,23 @@ impl Host {
             http,
             peer,
             sequence: 0,
+            _private_profile: None,
         })
     }
 
     async fn call(&mut self, method: &str, args: Value) -> Result<Value, String> {
+        self.endpoint("account", method, args, 256 * 1024).await
+    }
+    pub(super) async fn endpoint(
+        &mut self,
+        namespace: &str,
+        method: &str,
+        args: Value,
+        limit: usize,
+    ) -> Result<Value, String> {
         self.sequence += 1;
         let id = self.sequence.to_string();
-        let endpoint = format!("account/{method}");
+        let endpoint = format!("{namespace}/{method}");
         let url = self
             .origin
             .join(&format!("api/{endpoint}"))
@@ -208,7 +227,7 @@ impl Host {
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|_| INVALID)? {
-            if bytes.len() + chunk.len() > 256 * 1024 {
+            if bytes.len() + chunk.len() > limit {
                 return Err(INVALID.into());
             }
             bytes.extend(chunk);
@@ -218,6 +237,13 @@ impl Host {
             return Err(INVALID.into());
         }
         if msg["result"]["ok"] != true {
+            if namespace == "session" {
+                let code = msg
+                    .pointer("/result/error/code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unavailable");
+                return Err(format!("dsh_session_read_failed: {code}"));
+            }
             return Err(format!("dsh_account_remote_failed_{method}"));
         }
         msg["result"]
@@ -380,7 +406,48 @@ fn wallets(details: &Value) -> Result<Value, String> {
     Ok(json!({"kind":"balance","balances":balances}))
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum Profile {
+    Managed(PathBuf),
+    Credential(PathBuf),
+    Official,
+}
+
+impl Profile {
+    fn environment(&self, cmd: &mut std::process::Command, home: &Path) -> Result<(), String> {
+        match self {
+            Self::Official => {
+                // Let the installed CLI resolve its own profile and credential storage.
+                for name in ["HOME", "USERPROFILE", "DSH_HOME", "APPDATA", "LOCALAPPDATA"] {
+                    if let Some(value) = std::env::var_os(name) {
+                        cmd.env(name, value);
+                    }
+                }
+            }
+            Self::Managed(_) | Self::Credential(_) => {
+                let dsh = session_home::directory(home, ".dsh".as_ref())
+                    .map_err(|_| "dsh_account_home_invalid")?;
+                cmd.env("HOME", home)
+                    .env("USERPROFILE", home)
+                    .env("DSH_HOME", dsh);
+                #[cfg(windows)]
+                {
+                    let app_data = session_home::directory(home, "AppData".as_ref())
+                        .map_err(|_| "dsh_account_home_invalid")?;
+                    for (variable, folder) in [("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")] {
+                        let path = session_home::directory(&app_data, folder.as_ref())
+                            .map_err(|_| "dsh_account_home_invalid")?;
+                        cmd.env(variable, path);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Request {
+    owner: PathBuf,
     program: PathBuf,
     action: String,
     client: Value,
@@ -389,21 +456,75 @@ struct Request {
 }
 enum HostRequest {
     Account(Request),
-    Release(oneshot::Sender<Result<(), String>>),
+    Release(PathBuf, oneshot::Sender<Result<(), String>>),
 }
-type Hosts = HashMap<PathBuf, mpsc::Sender<HostRequest>>;
+type Hosts = HashMap<Profile, mpsc::Sender<HostRequest>>;
 static HOSTS: LazyLock<Mutex<Hosts>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) async fn command(
     program: &Path,
     home: &Path,
+    source: &str,
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
     if !matches!(action, "status" | "usage" | "login" | "cancel" | "logout") {
         return Err("external_account_action_unsupported".into());
     }
-    let key = home.to_owned();
+    let private = Profile::Managed(home.to_owned());
+    let (key, other) = match source {
+        "official" => (Profile::Official, private),
+        "managed" => (private, Profile::Official),
+        _ => return Err("dsh_account_profile_invalid".into()),
+    };
+    release_profile(&other, home).await?;
+
+    enqueue(program, home, key, action, input).await
+}
+
+#[cfg(unix)]
+pub(super) async fn credential_stored(program: &Path, path: &Path) -> Result<bool, String> {
+    let profile = Profile::Credential(path.into());
+    let mut host = Host::open(program, path, &profile).await?;
+    let state = host.read().await?;
+    match state["status"].as_str() {
+        Some("credential-stored") => Ok(true),
+        Some("signed-out") => Ok(false),
+        _ => Err(INVALID.into()),
+    }
+}
+
+#[cfg(unix)]
+pub(super) async fn shared_command(
+    program: &Path,
+    registration: &Path,
+    path: &Path,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    if action == "logout" {
+        return Err("external_account_logout_at_source".into());
+    }
+    let mut view = enqueue(
+        program,
+        registration,
+        Profile::Credential(path.to_owned()),
+        action,
+        input,
+    )
+    .await?;
+    view["sharedLogin"] = true.into();
+    view["canSignOut"] = false.into();
+    Ok(view)
+}
+
+async fn enqueue(
+    program: &Path,
+    home: &Path,
+    key: Profile,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
     // Insert and enqueue under the same lock as idle removal. A request arriving
     // as a host becomes idle starts a fresh one or keeps its current owner alive.
     let language = input["locale"].as_str().filter(|s| {
@@ -424,6 +545,7 @@ pub(super) async fn command(
         });
         sender
             .try_send(HostRequest::Account(Request {
+                owner: home.into(),
                 program: program.into(),
                 action: action.to_owned(),
                 client,
@@ -436,14 +558,29 @@ pub(super) async fn command(
 }
 
 pub(super) async fn release(home: &Path) -> Result<(), String> {
+    let credentials: Vec<_> = HOSTS
+        .lock()
+        .map_err(|_| "dsh_account_busy")?
+        .keys()
+        .filter(|p| matches!(p, Profile::Credential(_)))
+        .cloned()
+        .collect();
+    for profile in credentials {
+        release_profile(&profile, home).await?;
+    }
+    release_profile(&Profile::Managed(home.into()), home).await?;
+    release_profile(&Profile::Official, home).await
+}
+
+async fn release_profile(profile: &Profile, home: &Path) -> Result<(), String> {
     let (reply, result) = oneshot::channel();
     {
         let hosts = HOSTS.lock().map_err(|_| "dsh_account_busy")?;
-        let Some(sender) = hosts.get(home) else {
+        let Some(sender) = hosts.get(profile) else {
             return Ok(());
         };
         sender
-            .try_send(HostRequest::Release(reply))
+            .try_send(HostRequest::Release(home.into(), reply))
             .map_err(|_| "dsh_account_busy")?;
     }
     result.await.map_err(|_| "dsh_account_host_closed")?
@@ -459,8 +596,9 @@ fn stop_host(host: &mut Option<Host>) -> Result<(), String> {
     Ok(())
 }
 
-async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
+async fn serve(profile: Profile, mut rx: mpsc::Receiver<HostRequest>) {
     let mut host = None;
+    let mut owner: Option<PathBuf> = None;
     let mut lifetime = IDLE;
     loop {
         let req = match timeout(lifetime, rx.recv()).await {
@@ -474,7 +612,7 @@ async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
                 match rx.try_recv() {
                     Ok(r) => r,
                     Err(_) => {
-                        hosts.remove(&home);
+                        hosts.remove(&profile);
                         break;
                     }
                 }
@@ -482,7 +620,11 @@ async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
         };
         let req = match req {
             HostRequest::Account(req) => req,
-            HostRequest::Release(reply) => {
+            HostRequest::Release(releasing, reply) => {
+                if owner.as_ref() != Some(&releasing) {
+                    let _ = reply.send(Ok(()));
+                    continue;
+                }
                 // Allow the vendor to finish a credential commit already in progress
                 // before stopping our web host. This operation never signs out the account.
                 if lifetime == LOGIN_LIFETIME {
@@ -495,9 +637,9 @@ async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
                 }
                 match stop_host(&mut host) {
                     Ok(()) => {
-                        HOSTS.lock().expect("account host registry").remove(&home);
+                        owner = None;
+                        lifetime = IDLE;
                         let _ = reply.send(Ok(()));
-                        return;
                     }
                     Err(error) => {
                         let _ = reply.send(Err(error));
@@ -509,7 +651,33 @@ async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
         if req.reply.is_closed() {
             continue;
         }
-        if let Some(previous) = host.as_mut().filter(|h| h.program != req.program) {
+        if owner.as_ref().is_some_and(|current| current != &req.owner) && lifetime == LOGIN_LIFETIME
+        {
+            // The other registration can observe a live login, but cannot acquire its URL,
+            // cancel it, or replace the official process until the vendor has settled it.
+            if let Some(running) = &mut host {
+                match running.read().await.and_then(|v| project_state(&v)) {
+                    Ok(view) if view["state"] == "pending" => {
+                        let shared = if matches!(req.action.as_str(), "status" | "usage") {
+                            Ok(json!({"state":"pending"}))
+                        } else {
+                            Err("dsh_account_login_in_other_registration".into())
+                        };
+                        let _ = req.reply.send(shared);
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = req.reply.send(Err(error));
+                        continue;
+                    }
+                    Ok(_) => lifetime = IDLE,
+                }
+            }
+        }
+        if let Some(previous) = host
+            .as_mut()
+            .filter(|h| h.program != req.program || owner.as_ref() != Some(&req.owner))
+        {
             if lifetime == LOGIN_LIFETIME {
                 // DSH waits for a credential commit already in progress. Do not
                 // interrupt that write merely because the registration was edited.
@@ -527,8 +695,11 @@ async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
             lifetime = IDLE;
         }
         if host.is_none() {
-            match Host::open(&req.program, &home).await {
-                Ok(opened) => host = Some(opened),
+            match Host::open(&req.program, &req.owner, &profile).await {
+                Ok(opened) => {
+                    owner = Some(req.owner.clone());
+                    host = Some(opened);
+                }
                 Err(err) => {
                     let _ = req.reply.send(Err(err));
                     continue;
@@ -565,6 +736,35 @@ async fn serve(home: PathBuf, mut rx: mpsc::Receiver<HostRequest>) {
 mod tests {
     use super::*;
     #[test]
+    fn official_account_uses_vendor_environment_while_managed_keeps_its_private_home() {
+        let home = tempfile::tempdir().unwrap();
+        let env = |profile: Profile| {
+            let mut cmd = std::process::Command::new("dsh");
+            cmd.env_clear();
+            profile.environment(&mut cmd, home.path()).unwrap();
+            cmd.get_envs()
+                .map(|(k, v)| (k.to_owned(), v.unwrap().to_owned()))
+                .collect::<HashMap<_, _>>()
+        };
+        let official = env(Profile::Official);
+        let managed = env(Profile::Managed(home.path().into()));
+        for name in ["HOME", "DSH_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            assert_eq!(
+                official.get(std::ffi::OsStr::new(name)),
+                std::env::var_os(name).as_ref()
+            );
+        }
+        assert_eq!(
+            Path::new(&managed[std::ffi::OsStr::new("DSH_HOME")]),
+            home.path().join(".dsh")
+        );
+        assert_eq!(
+            Path::new(&managed[std::ffi::OsStr::new("HOME")]),
+            home.path()
+        );
+    }
+
+    #[test]
     fn unavailable_vendor_details_allow_sign_out_only_when_grant_may_remain() {
         assert!(account_details("status", &json!({"status":"failed","error":"secret"})).is_none());
         assert!(account_details(
@@ -586,7 +786,10 @@ mod tests {
     async fn a_changed_registration_program_enters_the_existing_home_queue() {
         let home = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::channel(2);
-        HOSTS.lock().unwrap().insert(home.path().into(), tx);
+        HOSTS
+            .lock()
+            .unwrap()
+            .insert(Profile::Managed(home.path().into()), tx);
         let consume = async {
             for program in ["first", "replacement"] {
                 let HostRequest::Account(req) = rx.recv().await.unwrap() else {
@@ -598,9 +801,15 @@ mod tests {
         };
         let calls = async {
             for program in ["first", "replacement"] {
-                command(Path::new(program), home.path(), "status", &Value::Null)
-                    .await
-                    .unwrap();
+                command(
+                    Path::new(program),
+                    home.path(),
+                    "managed",
+                    "status",
+                    &Value::Null,
+                )
+                .await
+                .unwrap();
             }
         };
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -608,19 +817,26 @@ mod tests {
         })
         .await
         .unwrap();
-        HOSTS.lock().unwrap().remove(home.path());
+        HOSTS
+            .lock()
+            .unwrap()
+            .remove(&Profile::Managed(home.path().into()));
     }
 
     #[tokio::test]
     async fn release_waits_for_the_owned_queue_receipt() {
         let home = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::channel(2);
-        HOSTS.lock().unwrap().insert(home.path().into(), tx);
+        HOSTS
+            .lock()
+            .unwrap()
+            .insert(Profile::Managed(home.path().into()), tx);
         let path = home.path().to_owned();
         let release = tokio::spawn(async move { release(&path).await });
-        let HostRequest::Release(reply) = rx.recv().await.unwrap() else {
+        let HostRequest::Release(releasing, reply) = rx.recv().await.unwrap() else {
             panic!("expected release");
         };
+        assert_eq!(releasing, home.path());
         assert!(!release.is_finished());
         reply
             .send(Err("fixture tree still running".into()))
@@ -629,7 +845,10 @@ mod tests {
             release.await.unwrap().unwrap_err(),
             "fixture tree still running"
         );
-        HOSTS.lock().unwrap().remove(home.path());
+        HOSTS
+            .lock()
+            .unwrap()
+            .remove(&Profile::Managed(home.path().into()));
         super::release(home.path()).await.unwrap();
     }
 

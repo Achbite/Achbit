@@ -3097,3 +3097,76 @@ pub fn workspace_agent_command(
         .env_clear();
     Ok(command)
 }
+
+/// Launch a trusted vendor controller which atomically replaces one explicitly
+/// selected file. Its random temporary files are immediate children of that
+/// file's directory; adjacent files and nested directories stay outside the grant.
+#[cfg(target_os = "macos")]
+pub fn workspace_atomic_writer_command(
+    program: &Path,
+    args: &[String],
+    workspace: &Path,
+    scratch: &Path,
+    scope: &str,
+    files: &crate::file_access::FileAccessScope,
+    target: &Path,
+    prefix: &str,
+) -> KernelResult<std::process::Command> {
+    use std::fmt::Write as _;
+    if prefix.is_empty()
+        || !prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        || !files.write.iter().any(|w| !w.directory && w.path == target)
+    {
+        return Err(KernelError::InvalidCommand(
+            "invalid atomic file write grant".into(),
+        ));
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| KernelError::InvalidCommand("missing atomic file parent".into()))?;
+    let path = parent.join(prefix);
+    let text = path
+        .to_str()
+        .ok_or_else(|| KernelError::InvalidCommand("invalid atomic file path".into()))?;
+    // Escape the literal POSIX path for the regex and then for the SBPL string.
+    let mut regex = String::from("^");
+    for c in text.chars() {
+        if c.is_control() {
+            return Err(KernelError::InvalidCommand(
+                "invalid atomic file path".into(),
+            ));
+        }
+        if r"\.^$|?*+()[]{}".contains(c) {
+            regex.push('\\');
+        }
+        regex.push(c);
+    }
+    regex.push_str("[A-Za-z0-9]+$");
+    // SBPL regex literals preserve backslashes, unlike ordinary strings.
+    let quoted = regex.replace('"', "\\\"");
+    let mut policy = macos_workspace_profile(
+        workspace,
+        scratch,
+        scope,
+        "read",
+        None,
+        files,
+        Some(&macos_user_temporary_directory()?),
+    )?;
+    write!(
+        &mut policy,
+        "\n(allow file-read* file-write* (regex #\"{quoted}\"))"
+    )
+    .expect("string writes cannot fail");
+    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    command
+        .arg("-p")
+        .arg(policy)
+        .arg(program)
+        .args(args)
+        .current_dir(workspace)
+        .env_clear();
+    Ok(command)
+}

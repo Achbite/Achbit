@@ -134,6 +134,13 @@ impl ConversationCatalog {
         connection
             .execute_batch(crate::session_deletion::SCHEMA)
             .map_err(|error| format!("初始化 Session 删除清单失败：{error}"))?;
+        connection
+            .execute_batch(crate::collaboration::scope_domain::SCHEMA)
+            .map_err(|e| e.to_string())?;
+        connection
+            .execute_batch(crate::collaboration::vendor_routes::SCHEMA)
+            .map_err(|e| e.to_string())?;
+        crate::collaboration::scope_domain::bootstrap(&connection)?;
         Self::read_all(&connection)
     }
 
@@ -207,7 +214,20 @@ impl ConversationCatalog {
                 }
             }
         }
-        if let Some(session) = &session {
+        let mut session = session;
+        if let Some(session) = &mut session {
+            if self
+                .session(&session.id)
+                .is_some_and(|old| old.project_id != session.project_id)
+            {
+                crate::collaboration::scope_domain::freeze_before_move(&transaction, &session.id)?;
+                crate::collaboration::scope_domain::retain_explicit(&transaction, &session.id)?;
+                session.workspace_bindings = crate::collaboration::scope_domain::base_bindings(
+                    &transaction,
+                    &session.id,
+                    session.project_id.as_deref(),
+                )?;
+            }
             let bindings = serde_json::to_string(&session.workspace_bindings)
                 .map_err(|error| error.to_string())?;
             transaction.execute(
@@ -283,16 +303,38 @@ impl ConversationCatalog {
         let transaction = connection
             .transaction()
             .map_err(|error| error.to_string())?;
+        let mut detached = Vec::new();
+        for session in self
+            .sessions
+            .iter()
+            .filter(|s| s.project_id.as_deref() == Some(id))
+        {
+            crate::collaboration::scope_domain::freeze_before_move(&transaction, &session.id)?;
+            crate::collaboration::scope_domain::retain_explicit(&transaction, &session.id)?;
+            let bindings =
+                crate::collaboration::scope_domain::base_bindings(&transaction, &session.id, None)?;
+            let encoded = serde_json::to_string(&bindings).map_err(|e| e.to_string())?;
+            transaction
+                .execute(
+                    "UPDATE session_catalog SET workspace_bindings_json=? WHERE session_id=?",
+                    params![encoded, session.id],
+                )
+                .map_err(|e| e.to_string())?;
+            detached.push((session.id.clone(), bindings));
+        }
+        crate::collaboration::scope_domain::remove_directory_project(&transaction, id)?;
         transaction
             .execute(
                 "UPDATE session_catalog SET project_id=NULL, updated_at=?2 WHERE project_id=?1",
                 params![id, now],
             )
             .map_err(|error| error.to_string())?;
-        transaction
-            .execute("DELETE FROM projects WHERE project_id=?1", [id])
-            .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
+        for (sid, bindings) in detached {
+            if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+                s.workspace_bindings = bindings;
+            }
+        }
         if self.delete_project(id, now) {
             self.changes.send_replace(());
             crate::collaboration::journal_wake::catalog_mandate_changed(path, None);
@@ -317,6 +359,9 @@ impl ConversationCatalog {
             .map_err(|e| e.to_string())?;
         crate::collaboration::purge_owned_team(&transaction, ids)?;
         for id in ids {
+            transaction
+                .execute("DELETE FROM collab_vendor_routes WHERE scope=?", [id])
+                .map_err(|e| e.to_string())?;
             transaction
                 .execute("DELETE FROM session_catalog WHERE session_id=?1", [id])
                 .map_err(|e| e.to_string())?;
@@ -517,7 +562,7 @@ impl ConversationCatalog {
         }
         {
             let mut statement = connection
-                .prepare("SELECT project_id, title, created_at, updated_at FROM projects")
+                .prepare("SELECT project_id, title, created_at, updated_at FROM projects WHERE NOT EXISTS(SELECT 1 FROM collab_hidden_domains WHERE domain=project_id)")
                 .map_err(|error| format!("读取 project catalog 失败：{error}"))?;
             let rows = statement
                 .query_map([], |row| {

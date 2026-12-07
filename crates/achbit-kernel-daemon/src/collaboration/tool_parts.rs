@@ -137,7 +137,39 @@ pub(super) fn write(db: &Connection, project: &str, attempt: &str, parts: &[Tool
     Ok(())
 }
 
-/// Only the scoped member reader requests commands. Full arguments and results stay paged.
+// Only these operation-specific argument fields belong in a collapsed member tool row.
+pub(crate) fn preview_fields(label: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let label = label
+        .strip_prefix("mcp__achbit-member__")
+        .or_else(|| label.strip_prefix("mcp__achbit_member__"))
+        .unwrap_or(label);
+    match label {
+        "commandExecution" | "bash" | "powershell" | "execute" | "exec_command"
+        | "process.start" => Some(("commandPreview", &["command", "cmd"])),
+        "read" | "fs.read" | "read_file" | "write" | "fs.write" | "write_file" | "edit"
+        | "fs.edit" | "edit_file" | "fileChange" | "imageView" | "ls" | "list" | "fs.list"
+        | "list_directory" => Some(("inputPreview", &["path", "file_path", "filePath"])),
+        "glob" => Some(("inputPreview", &["pattern"])),
+        "grep" | "find" | "search" | "fs.search" | "webSearch" | "web_search" => {
+            Some(("inputPreview", &["query", "pattern"]))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn short_preview(value: &str) -> Option<String> {
+    let safe = safe_text(value);
+    let text = safe.trim();
+    let first = text.lines().next()?;
+    let mut chars = first.chars();
+    let mut preview: String = chars.by_ref().take(180).collect();
+    if chars.next().is_some() || text.len() > first.len() {
+        preview.push('…');
+    }
+    Some(preview)
+}
+
+/// Only the scoped member reader requests previews. Full arguments and results stay paged.
 pub(super) fn command_previews(
     db: &Connection,
     project: &str,
@@ -147,12 +179,12 @@ pub(super) fn command_previews(
     let native = attempt["registration"]["kind"] == "native";
     let mut calls = activity
         .iter_mut()
-        .filter(|row| {
-            row["kind"] == "tool"
-                && matches!(
-                    opt(row, "label"),
-                    Some("bash" | "powershell" | "commandExecution" | "execute")
-                )
+        .filter_map(|row| {
+            if row["kind"] != "tool" {
+                return None;
+            }
+            let fields = preview_fields(opt(row, "label")?)?;
+            Some((row, fields))
         })
         .peekable();
     if calls.peek().is_none() {
@@ -165,48 +197,42 @@ pub(super) fn command_previews(
         if !source::has_journal(db)? {
             return Ok(());
         }
-        ("SELECT coalesce(json_extract(payload_json,'$.input.command'),json_extract(payload_json,'$.record.input.command')) AS cmd
-          FROM journal.session_events e WHERE session_id=?2 AND run_id=?4 AND call_id=?3
-          AND event_type IN ('tool.requested','tool.completed') AND typeof(cmd)='text'
-          AND EXISTS(SELECT 1 FROM session_catalog WHERE project_id=?1 AND session_id=?2)
+        ("SELECT j.value FROM journal.session_events e, json_each(e.payload_json,
+              CASE WHEN e.event_type='tool.requested' THEN '$.input' ELSE '$.record.input' END) j
+          WHERE e.session_id=?2 AND e.run_id=?4 AND e.call_id=?3 AND e.event_type IN ('tool.requested','tool.completed')
+          AND j.type='text' AND j.key IN (?5,?6,?7)
+          AND EXISTS(SELECT 1 FROM collab_session_identity WHERE project_id=?1 AND session_id=?2)
           AND NOT EXISTS(SELECT 1 FROM journal.session_events edit WHERE edit.session_id=?2 AND edit.sequence>e.sequence
              AND edit.event_type='conversation.revised' AND e.sequence BETWEEN json_extract(edit.payload_json,'$.fromSequence') AND json_extract(edit.payload_json,'$.throughSequence'))
-          ORDER BY sequence DESC LIMIT 1", session, Some(run))
+          ORDER BY e.sequence DESC, CASE j.key WHEN ?5 THEN 1 WHEN ?6 THEN 2 ELSE 3 END LIMIT 1", session, Some(run))
     } else {
-        ("SELECT CASE WHEN json_valid(body) THEN CASE WHEN json_type(body,'$.command')='text'
-          THEN substr(json_extract(body,'$.command'),1,181) END END
-          FROM collab_execution_tool_parts WHERE project=?1 AND attempt=?2 AND item=?3 AND part='input' AND start=0",
-          id(attempt, "id")?, None)
+        ("SELECT j.value FROM collab_execution_tool_parts t, json_each(CASE WHEN json_valid(body) THEN body ELSE '{}' END) j
+          WHERE t.project=?1 AND t.attempt=?2 AND t.item=?3 AND t.part='input' AND t.start=0
+          AND j.type='text' AND j.key IN (?5,?6,?7)
+          ORDER BY CASE j.key WHEN ?5 THEN 1 WHEN ?6 THEN 2 ELSE 3 END LIMIT 1", id(attempt, "id")?, None)
     };
     let mut stmt = db.prepare(sql)?;
-    for row in calls {
+    for (row, (key, fields)) in calls {
         let Some(item) = opt(row, "itemId") else {
             continue;
         };
-        let command: Option<String> = match run {
-            Some(run) => stmt
-                .query_row(params![project, owner, item, run], |r| r.get(0))
-                .optional()?
-                .flatten(),
-            None => stmt
-                .query_row(params![project, owner, item], |r| r.get(0))
-                .optional()?
-                .flatten(),
-        };
-        if let Some(command) = command {
-            // External tool parts were scrubbed at ingestion. Scrub native text before shortening it.
-            let command = if native { safe_text(&command) } else { command };
-            let first = command.lines().next().unwrap_or_default();
-            let mut chars = first.chars();
-            let mut preview: String = chars.by_ref().take(180).collect();
-            if !preview.trim().is_empty() {
-                if chars.next().is_some()
-                    || first.len() < command.trim_end_matches(['\r', '\n']).len()
-                {
-                    preview.push('…');
-                }
-                row["commandPreview"] = json!(preview);
-            }
+        let value: Option<String> = stmt
+            .query_row(
+                params![
+                    project,
+                    owner,
+                    item,
+                    run,
+                    fields[0],
+                    fields.get(1),
+                    fields.get(2)
+                ],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(preview) = value.as_deref().and_then(short_preview) {
+            row[key] = json!(preview);
         }
     }
     Ok(())
@@ -273,7 +299,7 @@ fn native(
     }
     let mut stmt=db.prepare("SELECT event_type,payload_json FROM journal.session_events e WHERE session_id=?1 AND run_id=?2 AND call_id=?3
         AND event_type IN ('tool.requested','tool.started','tool.completed','tool.input-rejected','tool.interrupted','tool.not-executed')
-        AND EXISTS(SELECT 1 FROM session_catalog WHERE project_id=?4 AND session_id=?1)
+        AND EXISTS(SELECT 1 FROM collab_session_identity WHERE project_id=?4 AND session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM journal.session_events edit WHERE edit.session_id=?1 AND edit.sequence>e.sequence AND edit.event_type='conversation.revised'
         AND e.sequence BETWEEN json_extract(edit.payload_json,'$.fromSequence') AND json_extract(edit.payload_json,'$.throughSequence'))
         ORDER BY sequence DESC")?;
@@ -346,9 +372,19 @@ pub(super) fn read(db: &Connection, p: &str, v: &Value) -> R<Value> {
     if !work::scoped_task_ids(db, p, scope)?.contains(task) {
         return fail("Tool call is outside this session's member history");
     }
-    let a=read_json(db,"SELECT a.data FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+    let mut a=read_json(db,"SELECT a.data FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
         WHERE a.project=? AND a.task=? AND a.id=? AND t.member=?",params![p,task,attempt,member])?
         .ok_or_else(||Failure("Unknown attempt for this member task".into()))?;
+    vendor_routes::check_checkpoint_history(db, p, task, scope, member, &mut a)?;
+    if (a["historySource"]["kind"] == "official"
+        || a["historySource"]["driver"] == "antigravity"
+            && a["historySource"]["reason"] == "liveOnly")
+        && !item.starts_with("evidence:")
+    {
+        return Ok(
+            json!({"projectId":p,"scopeSessionId":scope,"memberId":member,"taskId":task,"attemptId":attempt,"itemId":item,"part":part,"available":false,"text":"","nextOffset":null,"_historyAttempt":a}),
+        );
+    }
     let (page, next) = if a["registration"]["kind"] == "native" {
         native(db, p, &a, item, part, offset)?
     } else {
@@ -358,4 +394,11 @@ pub(super) fn read(db: &Connection, p: &str, v: &Value) -> R<Value> {
         json!({"projectId":p,"scopeSessionId":scope,"memberId":member,"taskId":task,"attemptId":attempt,"itemId":item,"part":part,
         "available":page.is_some(),"text":page.unwrap_or_default(),"nextOffset":next}),
     )
+}
+
+pub(crate) fn source_page(
+    body: Option<String>,
+    offset: i64,
+) -> Result<(Option<String>, Option<i64>), String> {
+    text_page(body, offset).map_err(|e| e.to_string())
 }

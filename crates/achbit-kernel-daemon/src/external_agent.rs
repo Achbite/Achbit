@@ -3,10 +3,29 @@ mod account_cleanup;
 mod account_codex;
 mod account_dsh;
 mod activity;
+#[cfg(unix)]
+mod antigravity;
+#[cfg(target_os = "macos")]
+mod codex_controller;
+#[cfg(unix)]
+mod codex_package;
+#[cfg(unix)]
+mod dsh_identity;
+#[cfg(unix)]
+mod dsh_inference;
+#[cfg(unix)]
+mod dsh_install;
+mod dsh_mcp;
 #[cfg(target_os = "macos")]
 pub(crate) mod guardian;
+pub(crate) mod history;
 mod inbox;
 mod member;
+mod member_account;
+use member_account::{member_account_lock, resolve_member_account_home};
+pub(crate) use member_account::{
+    release_member_accounts_in_scope, release_retiring_member_account,
+};
 #[cfg(unix)]
 mod oneshot;
 mod protocol;
@@ -14,6 +33,8 @@ mod protocol;
 #[path = "external_agent/protocol_inbox_tests.rs"]
 mod protocol_inbox_tests;
 mod session_home;
+#[cfg(unix)]
+mod subagents;
 mod tool_content;
 #[cfg(any(windows, test))]
 mod windows_cli;
@@ -78,6 +99,12 @@ fn read_sync_frame(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> 
     Ok(Some(frame))
 }
 async fn next_frame(input: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>>, String> {
+    limited_frame(input, MAX_LINE).await
+}
+async fn limited_frame(
+    input: &mut (impl AsyncBufRead + Unpin),
+    limit: usize,
+) -> Result<Option<Vec<u8>>, String> {
     let mut frame = Vec::new();
     loop {
         let part = input.fill_buf().await.map_err(|e| e.to_string())?;
@@ -90,7 +117,7 @@ async fn next_frame(input: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Ve
         }
         let newline = part.iter().position(|b| *b == b'\n');
         let length = newline.unwrap_or(part.len());
-        if frame.len() + length > MAX_LINE {
+        if frame.len() + length > limit {
             return Err("external_agent_frame_too_large".into());
         }
         frame.extend_from_slice(&part[..length]);
@@ -192,14 +219,77 @@ pub(crate) async fn probe(kind: &str, installation: &str) -> Result<Value, Strin
     }
     let program = executable(kind, installation)?;
     let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let result = launch(kind, &program, workspace.path(), None).await?;
+    let result = launch(kind, &program, workspace.path(), None, &mut true).await?;
     Ok(
         json!({"kind":match kind {Kind::Pi=>"pi",Kind::Dsh=>"dsh",Kind::Codex=>"codex",Kind::Custom=>"custom"},"executable":program,"protocol":kind.protocol(),"available":true,"details":result}),
     )
 }
 
+#[cfg(unix)]
+fn owned_dispatch_workdir(catalog: &Path, owner: &str, canonical: &Path) -> Result<bool, String> {
+    use rusqlite::OptionalExtension;
+    let store = catalog
+        .parent()
+        .ok_or("external_workspace_catalog_invalid")?
+        .join("session-workdirs");
+    if store.canonicalize().ok().as_deref() != canonical.parent() {
+        return Ok(false);
+    }
+    let db =
+        rusqlite::Connection::open_with_flags(catalog, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+    let workspace=db.query_row("SELECT w.workspace_id,w.display_name,w.canonical_root,w.created_at FROM workspaces w JOIN session_workdirs d USING(workspace_id) WHERE w.owner_session_id=? AND w.canonical_root=?",rusqlite::params![owner,canonical.to_str()],|r|Ok(crate::conversation_catalog::ConversationWorkspaceRecord{workspace_id:r.get(0)?,display_name:r.get(1)?,canonical_root:r.get(2)?,owner_session_id:Some(owner.into()),session_workdir:true,created_at:r.get(3)?})).optional().map_err(|e|e.to_string())?;
+    Ok(workspace.is_some_and(|w| {
+        crate::conversation_api::registered_workdir_root(&store, &w)
+            .is_ok_and(|path| path == canonical)
+    }))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_the_registered_workspace_of_the_dispatch_owner_can_open_host_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().canonicalize().unwrap();
+    let store = runtime.join("session-workdirs");
+    let own = store.join("workspace-one");
+    let other = store.join("workspace-two");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let catalog = runtime.join("catalog.sqlite3");
+    let db = rusqlite::Connection::open(&catalog).unwrap();
+    db.execute_batch(include_str!("../../../contracts/agent-runtime/catalog.sql"))
+        .unwrap();
+    db.execute_batch(include_str!(
+        "../../../contracts/agent-runtime/session-workdirs.sql"
+    ))
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspaces VALUES('one','one',?,'root','now')",
+        [own.to_str()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspaces VALUES('two','two',?,'peer','now')",
+        [other.to_str()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO session_workdirs VALUES('one'),('two')", [])
+        .unwrap();
+    assert!(owned_dispatch_workdir(&catalog, "root", &own).unwrap());
+    assert!(!owned_dispatch_workdir(&catalog, "peer", &own).unwrap());
+    assert!(!owned_dispatch_workdir(&catalog, "root", &other).unwrap());
+    assert!(!owned_dispatch_workdir(&catalog, "root", &store).unwrap());
+    assert!(!owned_dispatch_workdir(&catalog, "root", &runtime).unwrap());
+}
+
 #[cfg(not(unix))]
-async fn launch(_: Kind, _: &Path, _: &Path, _: Option<Run<'_>>) -> Result<Value, String> {
+async fn launch(
+    _: Kind,
+    _: &Path,
+    _: &Path,
+    _: Option<Run<'_>>,
+    _: &mut bool,
+) -> Result<Value, String> {
     Err("external_agent_interactive_sandbox_unavailable: platform backend cannot own interactive pipes".into())
 }
 
@@ -209,6 +299,7 @@ async fn launch(
     program: &Path,
     workspace: &Path,
     mut run: Option<Run<'_>>,
+    released: &mut bool,
 ) -> Result<Value, String> {
     use achbit_kernel_runtime::{
         executors::{workspace_agent_command, WorkspaceWriteTarget},
@@ -235,10 +326,23 @@ async fn launch(
         .and_then(|p| p.canonicalize())
         .map_err(|e| e.to_string())?;
     let host = achbit_host_connection::UserDirectories::resolve().map_err(|e| e.to_string())?;
-    for path in [&host.config_dir, &host.data_dir] {
+    for (is_data, path) in [(false, &host.config_dir), (true, &host.data_dir)] {
         if let Ok(path) = path.canonicalize() {
             if root.starts_with(&path) || path.starts_with(&root) {
-                return Err("external_workspace_overlaps_host_state".into());
+                let owned = if is_data && root.starts_with(&path) {
+                    match run
+                        .as_ref()
+                        .and_then(|r| r.job.owner_session.as_deref().map(|s| (r.catalog, s)))
+                    {
+                        Some((catalog, scope)) => owned_dispatch_workdir(catalog, scope, &root)?,
+                        None => false,
+                    }
+                } else {
+                    false
+                };
+                if !owned {
+                    return Err("external_workspace_overlaps_host_state".into());
+                }
             }
         }
     }
@@ -250,6 +354,9 @@ async fn launch(
             .collect(),
         ..Default::default()
     };
+    if let Some(r) = &run {
+        files.read.extend(r.job.reference_paths.iter().cloned());
+    }
     let node = program
         .parent()
         .map(|dir| dir.join("node"))
@@ -264,6 +371,9 @@ async fn launch(
             .extend(unix_runtime_read_roots(binary).map_err(|e| e.to_string())?);
     }
     let resolved = program.canonicalize().map_err(|e| e.to_string())?;
+    if kind == Kind::Codex {
+        files.read.extend(codex_package::runtime_files(&resolved));
+    }
     // Node's published dependency tree includes sibling packages (DSH uses
     // multiple scoped packages; the Codex launcher delegates to a platform binary).
     if let Some(modules) = resolved
@@ -304,7 +414,6 @@ async fn launch(
         Kind::Pi => [
             "--mode",
             "rpc",
-            "--no-session",
             "--no-extensions",
             "--no-skills",
             "--no-prompt-templates",
@@ -316,12 +425,96 @@ async fn launch(
         Kind::Dsh => vec!["--profile".into(), "acp".into()],
         Kind::Codex => vec!["app-server".into()],
     };
+    if let Some(r) = run
+        .as_ref()
+        .filter(|r| r.job.transport == "antigravity-headless")
+    {
+        args.extend([
+            "--output-format".into(),
+            "stream-json".into(),
+            "--input-format".into(),
+            "stream-json".into(),
+        ]);
+        for (flag, value) in [("--model", &r.job.model), ("--effort", &r.job.effort)] {
+            if !value.is_empty() {
+                args.extend([flag.into(), value.clone()]);
+            }
+        }
+    }
+    let subagent_policy = run.as_ref().and_then(|r| r.job.official_subagents);
+    let mut dsh_provider = if let Some(r) = run.as_ref().filter(|_| kind == Kind::Dsh) {
+        dsh_inference::prepare(r, program, temp, &files.read, &mut args).await?
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    if dsh_provider.is_some() {
+        args.extend(["--patch".into(), subagents::dsh_host_shell_patch(temp)?]);
+    }
+    if let Some(allow) = subagent_policy {
+        match kind {
+            Kind::Codex => {
+                args = vec![
+                    "-c".into(),
+                    format!("features.multi_agent={allow}"),
+                    "-c".into(),
+                    format!("features.multi_agent_v2={allow}"),
+                    "app-server".into(),
+                ]
+            }
+            Kind::Dsh => args.extend(["--patch".into(), subagents::dsh_patch(temp, allow)?]),
+            _ => return Err("external_agent_official_subagents_unsupported".into()),
+        }
+    }
+    let owner = run.as_ref().filter(|r| r.job.owner_session.is_some());
+    if kind == Kind::Codex && owner.is_some() {
+        args.splice(
+            0..0,
+            [
+                "-c".to_owned(),
+                r#"cli_auth_credentials_store="file""#.to_owned(),
+            ],
+        );
+    }
+    let cwd = if run.as_ref().is_some_and(|r| r.job.owner_session.is_some()) {
+        session_home::workdir(home).map_err(|e| e.to_string())?
+    } else {
+        root.clone()
+    };
+    let dsh_scoped_mcp = kind == Kind::Dsh
+        && owner.is_some()
+        && dsh_mcp::append_args(&mut args, program, &helper, &cwd, temp)?;
+    let births = if dsh_scoped_mcp {
+        Some(
+            tokio::net::UnixListener::bind(temp.join("birth.sock"))
+                .map_err(|e| format!("dsh_lifecycle_socket: {e}"))?,
+        )
+    } else {
+        None
+    };
+    let mut pi_session_dir = None;
+    if kind == Kind::Pi {
+        if let Some(r) = owner {
+            let base =
+                session_home::directory(home, "pi-sessions".as_ref()).map_err(|e| e.to_string())?;
+            let dir =
+                session_home::directory(&base, session_home::digest(&r.job.attempt_id).as_ref())
+                    .map_err(|e| e.to_string())?;
+            args.extend(["--session-dir".into(), dir.to_string_lossy().into_owned()]);
+            pi_session_dir = Some(dir);
+        } else {
+            args.push("--no-session".into());
+        }
+    }
     if let Some(r) = run.as_ref() {
         if kind == Kind::Pi {
             let file = temp.join("achbit-member.js");
             std::fs::write(&file, member::pi_extension(&helper, temp))
                 .map_err(|e| e.to_string())?;
             args.extend(["--extension".into(), file.to_string_lossy().into_owned()]);
+            if let Some(profile) = &r.job.provider_profile {
+                args.extend(["--provider".into(), profile.clone()]);
+            }
             if !r.job.model.is_empty() {
                 args.extend(["--model".into(), r.job.model.clone()]);
             }
@@ -332,11 +525,6 @@ async fn launch(
         .filter(|_| kind != Kind::Custom)
         .map(|_| member::Channel::create(temp))
         .transpose()?;
-    let cwd = if run.as_ref().is_some_and(|r| r.job.owner_session.is_some()) {
-        session_home::workdir(home).map_err(|e| e.to_string())?
-    } else {
-        root.clone()
-    };
     let scope = achbit_kernel_runtime::executors::new_process_scope_id();
     let mut command = workspace_agent_command(program, &args, &cwd, temp, &scope, &files)
         .map_err(|e| e.to_string())?;
@@ -367,8 +555,45 @@ async fn launch(
             r.job.revision.to_string(),
         );
     }
+    if let Some(allow) = subagent_policy.filter(|_| kind == Kind::Dsh) {
+        let mut check_args = args.clone();
+        check_args.push("--dump-config".into());
+        let mut check = workspace_agent_command(program, &check_args, &cwd, temp, &scope, &files)
+            .map_err(|e| e.to_string())?;
+        check.envs(
+            command
+                .get_envs()
+                .filter_map(|(k, v)| v.map(|value| (k, value))),
+        );
+        subagents::verify_dsh(check, allow).await?;
+    }
     #[cfg(target_os = "macos")]
-    let mut owner = guardian::spawn(&command, &scope, temp)
+    let controller = if kind == Kind::Codex
+        && owner.is_some_and(|r| {
+            r.job
+                .provider_profile
+                .as_deref()
+                .is_none_or(|p| p == "openai")
+                && r.job.expected_endpoint.is_none()
+        }) {
+        if let Some((source, identity)) = codex_controller::source(program, home).await? {
+            let (controller, cmd) = codex_controller::Controller::prepare(
+                program, &source, identity, home, &root, &cwd, temp, &files, &args, &scope,
+                released,
+            )
+            .await?;
+            command = cmd;
+            Some(controller)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    let guard_temp = controller.as_ref().map_or(temp.as_path(), |c| c.temp());
+    #[cfg(target_os = "macos")]
+    let mut owner = guardian::spawn(&command, &scope, guard_temp)
         .map_err(|e| format!("external_agent_launch_failed: {e}"))?;
     #[cfg(not(target_os = "macos"))]
     let mut owner = Process {
@@ -377,6 +602,7 @@ async fn launch(
                 .map_err(|e| format!("external_agent_launch_failed: {e}"))?,
         ),
     };
+    *released = false;
     let child = &mut owner.owned.as_mut().unwrap().child;
     let input = tokio::process::ChildStdout::from_std(child.stdout.take().unwrap())
         .map_err(|e| e.to_string())?;
@@ -396,10 +622,33 @@ async fn launch(
             .await
             .map_err(|e| e.to_string())?;
         drain.abort();
+        *released = cleanup.is_ok();
         cleanup?;
         return outcome.map(Value::String);
     }
     let mut wire = Wire::new(kind, BufReader::new(input), output);
+    #[cfg(target_os = "macos")]
+    if let Some(c) = &controller {
+        wire.codex_controller = Some((c.cwd.clone(), c.identity.clone()));
+    }
+    if let Some(r) = run.as_ref() {
+        wire.dsh_scoped_mcp = dsh_scoped_mcp;
+        wire.provider_profile = r.job.provider_profile.clone();
+        if kind == Kind::Dsh
+            && r.job.owner_session.is_some()
+            && (wire.provider_profile.is_none()
+                || (dsh_provider.is_some()
+                    && wire.provider_profile.as_deref() == Some("deepseek-account")))
+            && (dsh_provider.is_some() || member_account::dsh_account_selected(&r.home)?)
+        {
+            wire.member_account_route = true;
+            wire.provider_profile = Some("deepseek-account".into());
+        }
+        wire.expected_endpoint = r.job.expected_endpoint.clone();
+    }
+    wire.dsh_model_binding = dsh_provider.as_mut().and_then(|p| p.binding.take());
+    wire.official_subagents = subagent_policy;
+    wire.pi_session_dir = pi_session_dir;
     wire.inbox = run.as_ref().map(|r| inbox::Inbox::new(r));
     let mut cancel = run.as_ref().map(|r| r.cancel.clone());
     let operation = async {
@@ -413,6 +662,7 @@ async fn launch(
         tokio::select! {
             result=wire.execute(&cwd,&helper,temp,&r.job.prompt,&r.job.model,&r.job.effort)=>result.map(Value::String),
             result=member_mailbox(bound, r)=>result,
+            result=dsh_mcp::births(births,r)=>result,
         }
     };
     let protocol = tokio::select! {
@@ -428,10 +678,25 @@ async fn launch(
     }
     let evidence = std::mem::take(&mut wire.command_evidence);
     drop(wire);
-    let cleanup = tokio::task::spawn_blocking(move || owner.close()).await;
+    let cleanup = tokio::task::spawn_blocking(move || {
+        let control = owner.close();
+        #[cfg(target_os = "macos")]
+        if let Some(executor) = controller {
+            if let Err(execution) = executor.close() {
+                return Err(match control {
+                    Ok(()) => execution,
+                    Err(cause) => format!("{cause}; {execution}"),
+                });
+            }
+        }
+        control
+    })
+    .await;
     drain.abort();
     let mut result = protocol;
-    if let Err(error) = cleanup.map_err(|e| e.to_string()).and_then(|r| r) {
+    let cleanup = cleanup.map_err(|e| e.to_string()).and_then(|r| r);
+    *released = cleanup.is_ok();
+    if let Err(error) = cleanup {
         result = Err(match result {
             Err(original) => format!("{original}; {error}"),
             Ok(_) => error,
@@ -478,8 +743,11 @@ async fn member_mailbox(channel: member::Channel, run: &Run<'_>) -> Result<Value
         let Some(command) = frame.get("command").cloned() else {
             continue;
         };
-        let result = if command["action"] == "evidence.read" {
-            member_public_read(run, &command).await
+        let result = if matches!(
+            command["action"].as_str(),
+            Some("evidence.read" | "file.write")
+        ) {
+            member_effect(run, &command).await
         } else {
             let catalog = run.catalog.to_owned();
             let session = run.session.to_owned();
@@ -514,16 +782,25 @@ async fn member_mailbox(channel: member::Channel, run: &Run<'_>) -> Result<Value
 }
 
 #[cfg(unix)]
-async fn member_public_read(run: &Run<'_>, command: &Value) -> Result<Value, String> {
+async fn member_effect(run: &Run<'_>, command: &Value) -> Result<Value, String> {
     use crate::collaboration::network;
     let job = run.job;
-    network::EvidenceStore {
+    let store = network::EvidenceStore {
         catalog: run.catalog.to_owned(),
         session: run.session.to_owned(),
         settings: run.settings.to_owned(),
+    };
+    if command["action"] == "file.write" {
+        if job.owner_session.is_none() || !matches!(job.kind.as_str(), "dsh" | "codex") {
+            return Err("external_file_write_unsupported_for_attempt".into());
+        }
+        return store
+            .write_file(&job.project_id, &job.member_id, &job.attempt_id, command)
+            .await;
     }
-    .read(&job.project_id, &job.member_id, &job.attempt_id, command)
-    .await
+    store
+        .read(&job.project_id, &job.member_id, &job.attempt_id, command)
+        .await
 }
 
 // The opt-in network test drives the installed member subcommand over real stdio and per-attempt FIFOs.
@@ -608,7 +885,9 @@ printf '%s\n' '{"type":"response","command":"get_state","id":"1","success":true,
 read -r more
 "#).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let result = launch(Kind::Pi, &program, &workspace, None).await.unwrap();
+        let result = launch(Kind::Pi, &program, &workspace, None, &mut true)
+            .await
+            .unwrap();
         assert_eq!(result["model"], "offline-probe");
         assert!(!workspace.join("workspace-write").exists());
     }
@@ -622,18 +901,23 @@ read -r more
             owner_session: None,
             workspace: root.path().into(),
             kind: "custom".into(),
+            provider_profile: None,
+            expected_endpoint: None,
+            official_subagents: None,
             executable: "/bin/sh".into(),
             network_access: false,
             timeout_ms,
             transport: "oneshot-stdio".into(),
             args: vec!["-c".into(), script.into()],
             prompt: "A\nB\n".into(),
+            reference_paths: Vec::new(),
             project_id: "p".into(),
             member_id: "m".into(),
             task_id: "t".into(),
             attempt_id: "a".into(),
             registration_id: "r".into(),
             storage_key: "r".into(),
+            account_profile: "managed".into(),
             revision: 1,
             model: String::new(),
             effort: String::new(),
@@ -654,7 +938,14 @@ read -r more
                 settings: &root.path().join("settings.json"),
                 cancel,
             };
-            let result = launch(Kind::Custom, Path::new("/bin/sh"), root.path(), Some(run)).await;
+            let result = launch(
+                Kind::Custom,
+                Path::new("/bin/sh"),
+                root.path(),
+                Some(run),
+                &mut true,
+            )
+            .await;
             if ok {
                 assert_eq!(result.unwrap(), expect);
             } else {

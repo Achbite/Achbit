@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn digest(id: &str) -> String {
+pub(super) fn digest(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
 }
 
@@ -49,8 +49,57 @@ pub(super) fn private_home(
     directory(&member, digest(registration).as_ref())
 }
 
+/// Resolve an existing member profile without creating directories during a history read.
+pub(super) fn existing(
+    runtime: &Path,
+    session: &str,
+    member: &str,
+    registration: &str,
+) -> io::Result<PathBuf> {
+    let home = session_home_path(&runtime.canonicalize()?, session)
+        .join(digest(member))
+        .join(digest(registration));
+    if home.canonicalize()? != home || !home.is_dir() {
+        return Err(io::Error::other("external_agent_private_directory_invalid"));
+    }
+    Ok(home)
+}
+
 pub(super) fn workdir(home: &Path) -> io::Result<PathBuf> {
     directory(home, "work".as_ref())
+}
+
+/// A previous version copied a registration credential into this directory.
+/// Complete that migration once before starting either the official login or its worker.
+fn prepare_codex_identity(dir: &Path) -> io::Result<()> {
+    static PREPARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PREPARE
+        .lock()
+        .map_err(|_| io::Error::other("external_agent_profile_lock"))?;
+    let receipt = dir.join(".achbit-member-identity-v1");
+    match fs::symlink_metadata(&receipt) {
+        Ok(meta) if meta.is_file() => return Ok(()),
+        Ok(_) => return Err(io::Error::other("external_agent_member_profile_invalid")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    match fs::remove_file(dir.join("auth.json")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(receipt)?;
+    Ok(())
+}
+
+pub(super) fn prepare_login(kind: Kind, home: &Path) -> io::Result<()> {
+    if kind == Kind::Codex {
+        prepare_codex_identity(&directory(home, ".codex".as_ref())?)?;
+    }
+    Ok(())
 }
 
 pub(super) fn provision(kind: Kind, account: &Path, home: &Path) -> io::Result<()> {
@@ -79,13 +128,7 @@ pub(super) fn provision(kind: Kind, account: &Path, home: &Path) -> io::Result<(
         }
     }
     if kind == Kind::Codex {
-        // Earlier releases staged a registered auth.json here. Remove only this
-        // member-owned directory entry, including a stale symlink without following it.
-        match fs::remove_file(dest.join("auth.json")) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        prepare_codex_identity(&dest)?;
     }
     for name in files {
         let source = src.join(name);
@@ -178,6 +221,17 @@ mod tests {
         fs::remove_file(account.join(".codex/config.toml")).unwrap();
         provision(Kind::Codex, &account, &a).unwrap();
         assert!(!a.join(".codex/config.toml").exists());
+        prepare_login(Kind::Codex, &a).unwrap();
+        fs::write(
+            a.join(".codex/auth.json"),
+            "official private sign-in fixture",
+        )
+        .unwrap();
+        provision(Kind::Codex, &account, &a).unwrap();
+        assert_eq!(
+            fs::read_to_string(a.join(".codex/auth.json")).unwrap(),
+            "official private sign-in fixture"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;

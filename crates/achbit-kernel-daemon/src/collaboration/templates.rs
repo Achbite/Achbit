@@ -6,7 +6,7 @@ pub(super) fn seed(db: &Connection) -> R<()> {
         "id":"executor","name":"执行员","registrationId":"native","roleDescription":"处理项目经理分配的执行任务。"
     }]});
     db.execute(
-        "INSERT OR IGNORE INTO collab_templates VALUES(?,?)",
+        "INSERT OR IGNORE INTO collab_templates SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM collab_template_removals WHERE id=?1)",
         params!["native-executor", template.to_string()],
     )?;
     Ok(())
@@ -18,6 +18,15 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
     let entity = &command["entity"];
     let key = id(entity, "id")?;
     let old = read_json(db, "SELECT data FROM collab_templates WHERE id=?", [key])?;
+    if old.is_none()
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM collab_template_removals WHERE id=?)",
+            [key],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return fail("Use a new identity for a new template");
+    }
     let revision = entities::revision(command, old.as_ref())?;
     let raw = entity["members"]
         .as_array()
@@ -31,11 +40,15 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
             return fail("Duplicate template member key");
         }
         let reg = registration(db, id(input, "registrationId")?)?;
+        if reg["scopeSessionId"].is_string() {
+            return fail("A reusable template requires a shared executor");
+        }
         let mut value = json!({"id":member,"name":req(input,"name")?,"registrationId":reg["id"],
             "contacts":strings(input,"contacts")?,"subscriptions":strings(input,"subscriptions")?,
             "canDelegate":bool_field(input,"canDelegate",false)?,"canBroadcast":bool_field(input,"canBroadcast",false)?});
-        if reg["kind"] == "custom"
-            && (opt(input, "model").is_some() || opt(input, "effort").is_some())
+        if ["model", "effort"]
+            .iter()
+            .any(|field| opt(input, field).is_some() && !appointment::accepts(&reg, field))
         {
             return fail("One-shot stdio cannot negotiate models or reasoning effort");
         }
@@ -71,14 +84,63 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
             next = opt(target, "managerId");
         }
     }
-    let template =
+    let mut template =
         json!({"id":key,"name":req(entity,"name")?,"revision":revision,"members":definitions});
+    if let Some(role) = opt(entity, "failureReviewerRoleId") {
+        let definition = definitions
+            .iter()
+            .find(|d| d["id"] == role)
+            .ok_or_else(|| Failure("Unknown failure reviewer role".into()))?;
+        let reg = registration(db, id(definition, "registrationId")?)?;
+        if !matches!(opt(&reg, "kind"), Some("native" | "pi" | "dsh" | "codex"))
+            || reg["launchMode"] == "manual"
+            || reg["enabled"] != true
+            || reg["pendingRemoval"] == true
+        {
+            return fail(
+                "Failure reviewer requires an enabled automatic executor with attempt inspection",
+            );
+        }
+        template["failureReviewerRoleId"] = json!(role);
+    }
     db.execute(
         "INSERT INTO collab_templates VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
         params![key, template.to_string()],
     )?;
     Ok(template)
 }
+pub(super) fn delete(db: &Connection, v: &Value) -> R<Value> {
+    let key = id(v, "templateId")?;
+    let request = id(v, "requestId")?;
+    let revision = v["expectedRevision"]
+        .as_i64()
+        .ok_or_else(|| Failure("Template revision required".into()))?;
+    let done = json!({"templateId":key,"revision":revision,"state":"deleted"});
+    if let Some((old_request, old_rev)) = db
+        .query_row(
+            "SELECT request,revision FROM collab_template_removals WHERE id=?",
+            [key],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?
+    {
+        if old_request == request && revision == old_rev {
+            return Ok(done);
+        }
+        return fail("Template already removed");
+    }
+    let current = read_json(db, "SELECT data FROM collab_templates WHERE id=?", [key])?
+        .ok_or_else(|| Failure("Unknown template".into()))?;
+    entities::revision(v, Some(&current))?;
+    db.execute("DELETE FROM collab_installations WHERE template=?", [key])?;
+    db.execute("DELETE FROM collab_templates WHERE id=?", [key])?;
+    db.execute(
+        "INSERT INTO collab_template_removals VALUES(?,?,?)",
+        params![key, request, revision],
+    )?;
+    Ok(done)
+}
+
 pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value> {
     let key = id(command, "templateId")?;
     let template = read_json(db, "SELECT data FROM collab_templates WHERE id=?", [key])?
@@ -218,6 +280,15 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
         applied.push(saved);
     }
     if let Some(root) = root {
+        if let Some(role) = opt(&template, "failureReviewerRoleId") {
+            let center = member(db, project, &root)?;
+            // An explicit selection already made in this conversation takes precedence.
+            if center["failureReviewerId"].is_null()
+                || center["failureReviewerSource"] == "coordinator"
+            {
+                failure_reviewer_config::set(db, project, &center, Some(&ids[role]), "user")?;
+            }
+        }
         team::remember(db, project, &root)?;
     }
     append(

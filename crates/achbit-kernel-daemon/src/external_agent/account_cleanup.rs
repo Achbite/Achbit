@@ -75,41 +75,7 @@ fn clear_private_profile<'a>(
 }
 
 #[cfg(target_os = "macos")]
-fn remove_entry(service: &str, account: &str) -> Result<(), String> {
-    use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
-    // keyring 3.6's macOS delete reads the item data and ignores the delete status.
-    // Address the same user-domain default keychain with a data-free SecItemDelete.
-    let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User).map_err(|e| {
-        format!(
-            "Open current user keychain for Codex cleanup ({}): {e}",
-            e.code()
-        )
-    })?;
-    remove_from_keychain(&keychain, service, account)
-}
-
-#[cfg(target_os = "macos")]
-fn remove_from_keychain(
-    keychain: &security_framework::os::macos::keychain::SecKeychain,
-    service: &str,
-    account: &str,
-) -> Result<(), String> {
-    use security_framework::item::{ItemClass, ItemSearchOptions};
-    match ItemSearchOptions::new()
-        .keychains(std::slice::from_ref(keychain))
-        .class(ItemClass::generic_password())
-        .service(service)
-        .account(account)
-        .delete()
-    {
-        Ok(()) => Ok(()),
-        Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
-        Err(e) => Err(format!(
-            "Remove private Codex keychain entry ({}): {e}",
-            e.code()
-        )),
-    }
-}
+use crate::utils::remove_macos_keychain_entry as remove_entry;
 
 #[cfg(not(target_os = "macos"))]
 fn remove_entry(service: &str, account: &str) -> Result<(), String> {

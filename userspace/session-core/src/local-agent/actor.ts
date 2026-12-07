@@ -2,7 +2,7 @@ import { RunTiming } from './runTiming.js';
 import { skillScopeInputs } from './skillDiscovery.js';
 import { recipeForMode, usesProjectInbox } from './sessionMode.js';
 import { capturedPresentation } from './codingPrompt.js';
-import type { SessionMode } from '@achbit/protocol';
+import type { SessionMode, WorkspaceBindingDisplay } from '@achbit/protocol';
 import { providerNeedsContinuation, type ProviderContinuation } from '@achbit/protocol';
 import { sameModelContext } from './modelContext.js';
 import type { SessionObservationInput, SessionObservationSink } from './observation.js';
@@ -26,7 +26,7 @@ import { interruptedActivation, linkedReaderUris, preparedToolView } from './plu
 import { savedSessionEnvironment } from './sessionEnvironment.js';
 import { capacityTicket, terminalCapacityEvents, type CapacityReservation } from './agentCapacity.js';
 import { reviewInputs } from './reviewInputs.js';
-import { appendResourceBindings, directoryBindingEvents, validLogicalPath } from './workspaceBindings.js';
+import { appendResourceBindings, directoryBindingEvents, inputReferenceMessages, validLogicalPath } from './workspaceBindings.js';
 import type {
   AssistantDraftProjection,
   AgentTaskResult,
@@ -211,7 +211,7 @@ export class SessionActor {
     });
   }
 
-  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false): Promise<CommandReply> {
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[]): Promise<CommandReply> {
     return this.enqueue(async () => {
       this.assertOperational();
       const stored = await this.#journal.readCommand(this.sessionId, command.commandId);
@@ -230,7 +230,7 @@ export class SessionActor {
       if (requiresPlanner && state.collaborationRole !== 'planner') {
         return this.recordRejection(command, 'project_planner_mandate_changed', 'The resumed planning session no longer has its planner mandate.');
       }
-      return this.handleRunInput(command, command.text, null, undefined, undefined, undefined, runId, dutyReadOnly, projectOpinion);
+      return this.handleRunInput(command, command.text, null, undefined, undefined, undefined, runId, dutyReadOnly, projectOpinion, projectWorkspaceBindings);
     });
   }
 
@@ -320,10 +320,30 @@ export class SessionActor {
     return humanApprovalRoutes(await this.loadSnapshot(), runId);
   }
 
+  async resolveAgentReferences(referenceIds: readonly string[]) {
+    const requested = new Set(referenceIds);
+    const matches = new Map<string, import('@achbit/protocol').FilesystemReference>();
+    for (const event of inputReferenceMessages((await this.loadSnapshot()).events)) {
+      for (const ref of event.payload.filesystemReferences ?? []) {
+        if (!requested.has(ref.referenceId)) continue;
+        const previous = matches.get(ref.referenceId);
+        if (previous && (previous.workspaceId !== ref.workspaceId || previous.logicalPath !== ref.logicalPath || previous.kind !== ref.kind)) {
+          throw new LoopFailure('agent_reference_ambiguous', 'An attachment referenceId identifies different objects in this conversation.');
+        }
+        matches.set(ref.referenceId, ref);
+      }
+    }
+    return referenceIds.map(id => {
+      const ref = matches.get(id);
+      if (!ref) throw new LoopFailure('agent_reference_unknown', `The attachment referenceId ${id} is unavailable in this conversation.`);
+      return { ...ref };
+    });
+  }
+
   /** Coordination reads never construct transcript, activity or file-change projections. */
-  async agentSnapshot(): Promise<Pick<SessionProjection, 'sessionId' | 'recipe' | 'subagentSettings' | 'agentContext' | 'agentTasks' | 'agentChildren' | 'run'> & { environment?: import('@achbit/protocol').JsonObject; permissions: import('@achbit/protocol').UserSettings }> {
+  async agentSnapshot(): Promise<Pick<SessionProjection, 'sessionId' | 'recipe' | 'subagentSettings' | 'agentContext' | 'agentTasks' | 'agentChildren' | 'run' | 'workspaceBindings'> & { environment?: import('@achbit/protocol').JsonObject; permissions: import('@achbit/protocol').UserSettings }> {
     const state = (await this.loadSnapshot()).state;
-    return structuredClone({ sessionId: state.sessionId, recipe: state.recipe,
+    return structuredClone({ sessionId: state.sessionId, recipe: state.recipe, workspaceBindings: state.creationWorkspaceBindings,
       subagentSettings: state.run ? state.runRuntimeSnapshots[state.run.runId]?.subagentSettings : undefined, agentContext: state.agentContext,
       agentTasks: state.agentTasks, agentChildren: state.agentChildren, run: state.run,
       permissions: state.publishedPermissions ?? { ...(state.run ? state.runRuntimeSnapshots[state.run.runId]?.permissions : {}), ...state.permissionOverrides },
@@ -1050,6 +1070,7 @@ export class SessionActor {
     projectRunId?: string,
     dutyReadOnly = false,
     projectOpinion = false,
+    projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[],
   ): Promise<CommandReply> {
     const journalCommand = continuation?.command ?? edit?.command ?? command;
     const manualPlan = command.type === 'message.submit' && command.planMode === 'manual';
@@ -1159,8 +1180,9 @@ export class SessionActor {
       ? command.reasoningEffortOverride
       : before.state.modelSettings && profileId === before.state.modelSettings.profileId
         ? before.state.modelSettings.reasoningEffortOverride : null;
-    const directoryReferences = command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
-    const runWorkspaceBindings = appendResourceBindings(before.state.workspaceBindings, directoryReferences);
+    // A delegated resource is a readable address, not a new working directory.
+    const directoryReferences = assignment || projectRunId ? [] : command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
+    const runWorkspaceBindings = appendResourceBindings(projectWorkspaceBindings ?? before.state.workspaceBindings, directoryReferences);
     const previousRun = before.state.run?.runId;
     const previousView = previousRun ? before.state.runToolViews[previousRun] ?? before.state.runRuntimeSnapshots[previousRun] : undefined;
     const pluginRun = before.events.findLast(event => event.type === 'run.started'
@@ -1174,7 +1196,7 @@ export class SessionActor {
       sessionId: this.sessionId,
       runId,
       workspaceBindingIds: runWorkspaceBindings.map(binding => binding.workspaceId),
-      projectInstructionBindingIds: before.state.creationWorkspaceBindings.map(binding => binding.workspaceId),
+      projectInstructionBindingIds: (projectWorkspaceBindings ?? before.state.creationWorkspaceBindings).map(binding => binding.workspaceId),
       ...skillScopeInputs(before.events, before.state.creationWorkspaceBindings),
       previousProviderToolAliases: previousView?.providerToolAliases,
       ...(readerSelections.length ? {
@@ -1198,7 +1220,7 @@ export class SessionActor {
     // Older continuations did not copy project restrictions. Recover them from
     // the Host-recorded owner of the same input when resuming across versions.
     const earlierProjectAssignment = continuation && before.events.find(event => event.type === 'run.started'
-      && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot.projectAssignment);
+      && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot?.projectAssignment);
     const continuedAssignment = earlierProjectAssignment?.type === 'run.started' ? earlierProjectAssignment.payload.runtimeSnapshot : undefined;
     const runtimeSnapshot = { ...prepared.runtimeSnapshot, mode: before.state.mode,
       collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,

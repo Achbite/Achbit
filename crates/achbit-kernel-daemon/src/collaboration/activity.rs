@@ -1,6 +1,33 @@
 //! Public execution history belongs to a bound attempt or native Session run.
 use super::*;
 
+pub(crate) fn bind_history(
+    catalog: &FsPath,
+    journal: &FsPath,
+    job: &ExternalJob,
+    source: &Value,
+) -> Result<(), String> {
+    transaction(catalog, journal, |db| {
+        let changed = db.execute(
+            "UPDATE collab_attempts SET data=json_set(data,'$.historySource',json(?1))
+             WHERE project=?2 AND task=?3 AND id=?4 AND status='running'
+               AND EXISTS(SELECT 1 FROM collab_tasks t WHERE t.project=?2 AND t.id=?3 AND t.member=?5)
+               AND (json_type(data,'$.historySource') IS NULL OR
+                 (json_extract(data,'$.historySource.driver')=json_extract(?1,'$.driver') AND
+                   (json_extract(data,'$.historySource.reason')='pending' OR
+                    (json_extract(data,'$.historySource.sessionId') IS json_extract(?1,'$.sessionId') AND
+                     (json_type(data,'$.historySource.turnId') IS NULL OR
+                      json_extract(data,'$.historySource.turnId') IS json_extract(?1,'$.turnId'))))))",
+            params![source.to_string(), job.project_id, job.task_id, job.attempt_id, job.member_id],
+        )?;
+        if changed != 1 {
+            return fail("External history binding is inactive or belongs to another session");
+        }
+        vendor_routes::bind(db,job,source)?;
+        Ok(())
+    }).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 pub(crate) fn record_external(
     catalog: &FsPath,
@@ -100,12 +127,18 @@ pub(super) fn read(
         return Ok((Vec::new(), None));
     }
     let mut statement = db.prepare(include_str!("native_activity.sql"))?;
-    let mut rows = statement.query(params![project, session, run, before])?;
+    let mut rows = statement.query(params![project, session, run, before, id(attempt, "id")?])?;
     let mut activity = Vec::new();
     while let Some(r) = rows.next()? {
         let mut record = json!({"sequence":r.get::<_,i64>(0)?,"createdAt":r.get::<_,String>(1)?,
             "kind":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
-        for (index, key) in [(4, "itemId"), (5, "label"), (6, "text")] {
+        for (index, key) in [
+            (4, "itemId"),
+            (5, "label"),
+            (6, "text"),
+            (7, "role"),
+            (8, "source"),
+        ] {
             if let Some(value) = r.get::<_, Option<String>>(index)? {
                 record[key] = json!(value);
             }

@@ -1327,6 +1327,17 @@ impl LocalAgentJournal {
         run_id: &str,
         through_sequence: i64,
     ) -> Result<Vec<String>, LocalAgentStoreError> {
+        Ok(self
+            .run_workspace_scopes(session_id, run_id, through_sequence)?
+            .0)
+    }
+
+    pub(crate) fn run_workspace_scopes(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        through_sequence: i64,
+    ) -> Result<(Vec<String>, Vec<String>), LocalAgentStoreError> {
         let (started, mut bindings) = self.run_workspace_start(session_id, run_id)?;
         let connection = self.lock()?;
         let base: String = connection.query_row(
@@ -1396,7 +1407,39 @@ impl LocalAgentJournal {
                 }
             }
         }
-        Ok(bindings)
+        Ok((bindings, base_ids))
+    }
+
+    /// File effects use only references selected for a user or delegated input. A private
+    /// snapshot must also match the immutable reference recorded by its owner.
+    pub(crate) fn attached_read_paths(
+        &self,
+        session: &str,
+        workspace: &str,
+        private_owner: Option<&str>,
+    ) -> Result<Vec<String>, LocalAgentStoreError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT r.value->>'$.logicalPath' FROM session_events e, json_each(e.payload_json,'$.filesystemReferences') r
+             WHERE e.session_id=?1 AND e.event_type='message.committed' AND r.value->>'$.workspaceId'=?2
+             AND ((e.payload_json->>'$.role'='user' AND (?3 IS NULL OR e.payload_json->>'$.assignmentTaskId' IS NOT NULL))
+               OR (e.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events run
+                 WHERE run.session_id=e.session_id AND run.event_type='run.started'
+                 AND run.payload_json->>'$.inputMessageId'=e.payload_json->>'$.messageId'
+                 AND run.payload_json->>'$.runtimeSnapshot.projectAssignment'=1)))
+             AND NOT EXISTS (SELECT 1 FROM session_events revision WHERE revision.session_id=e.session_id
+                 AND revision.event_type='conversation.revised' AND e.sequence BETWEEN revision.payload_json->>'$.fromSequence' AND revision.payload_json->>'$.throughSequence')
+             AND (?3 IS NULL OR (r.value->>'$.kind'='file' AND EXISTS (SELECT 1 FROM session_events owner,
+                 json_each(owner.payload_json,'$.filesystemReferences') original WHERE owner.session_id=?3
+                 AND owner.event_type='message.committed' AND owner.payload_json->>'$.role'='user'
+                 AND original.value->>'$.referenceId'=r.value->>'$.referenceId' AND original.value->>'$.workspaceId'=?2
+                 AND original.value->>'$.logicalPath'=r.value->>'$.logicalPath' AND original.value->>'$.kind'='file')))"
+        ).map_err(sql_error("delegated_reference_read_failed"))?;
+        let rows = statement
+            .query_map(params![session, workspace, private_owner], |row| row.get(0))
+            .map_err(sql_error("delegated_reference_read_failed"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error("delegated_reference_read_failed"))
     }
 
     /// Validate the exact address view at the original Provider request boundary.
@@ -1432,7 +1475,11 @@ impl LocalAgentJournal {
                 "SELECT input.event_type, input.payload_json FROM session_events input
              WHERE input.session_id=?1 AND input.sequence<?2 AND (
                (input.event_type IN ('session.directory-index.attached','session.workspaces.updated') AND input.sequence>?3)
-               OR (input.event_type='message.committed' AND json_extract(input.payload_json, '$.role')='user'
+               OR (input.event_type='message.committed' AND (input.payload_json->>'$.role'='user'
+                 OR (input.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events assignment
+                   WHERE assignment.session_id=input.session_id AND assignment.event_type='run.started' AND assignment.sequence<?2
+                   AND assignment.payload_json->>'$.inputMessageId'=input.payload_json->>'$.messageId'
+                   AND assignment.payload_json->>'$.runtimeSnapshot.projectAssignment'=1)))
                  AND NOT EXISTS (SELECT 1 FROM session_events revision
                    WHERE revision.session_id=input.session_id AND revision.event_type='conversation.revised'
                    AND revision.sequence<?2
@@ -3499,6 +3546,7 @@ fn validate_new_event(
         }
         "context.composed" => {
             let payload = event.get("payload").expect("validated payload");
+            validate_output_audience(payload)?;
             exact_object(
                 payload,
                 &[
@@ -3511,7 +3559,12 @@ fn validate_new_event(
                     "tools",
                     "partitions",
                 ],
-                &["kernelCatalogSnapshotRef", "modelView", "reviewInput"],
+                &[
+                    "kernelCatalogSnapshotRef",
+                    "modelView",
+                    "reviewInput",
+                    "outputAudience",
+                ],
             )?;
             validate_id(
                 "providerRequestId",
@@ -3564,6 +3617,7 @@ fn validate_new_event(
         }
         "provider.turn.settled" => {
             let payload = event.get("payload").expect("validated payload");
+            validate_output_audience(payload)?;
             validate_runtime_identity(
                 "providerRequestId",
                 required_string(payload, "providerRequestId")?,
@@ -3600,6 +3654,7 @@ fn validate_new_event(
                             "orderedOutputBlocks",
                             "toolCallInputs",
                             "processResults",
+                            "outputAudience",
                         ],
                     )?;
                     if let Some(results) = payload.get("processResults") {
@@ -3880,7 +3935,7 @@ fn validate_new_event(
                             "providerRuntimeRef",
                             "outcome",
                         ],
-                        &[],
+                        &["outputAudience"],
                     )?;
                 }
                 "failed" | "indeterminate" => {
@@ -3893,7 +3948,7 @@ fn validate_new_event(
                             "outcome",
                             "error",
                         ],
-                        &["toolCallInputs"],
+                        &["toolCallInputs", "outputAudience"],
                     )?;
                     validate_local_agent_error(payload.get("error").expect("validated error"))?;
                     if payload.get("toolCallInputs").is_some() {
@@ -4956,6 +5011,19 @@ fn validate_todo_items(value: &Value) -> Result<(), LocalAgentStoreError> {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
                 "Todo text 或 status 无效。",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_output_audience(payload: &Value) -> Result<(), LocalAgentStoreError> {
+    if let Some(audience) = payload.get("outputAudience") {
+        if payload["purpose"] != "agent" || !matches!(audience.as_str(), Some("user" | "internal"))
+        {
+            return Err(LocalAgentStoreError::new(
+                "session_event_invalid",
+                "A coordinator output requires a user or internal audience.",
             ));
         }
     }
@@ -6607,10 +6675,14 @@ fn validate_provider_runtime_snapshot(
             "reasoningEffortOverride",
             "thinking",
             "fileInputMediaTypes",
+            "model",
             "inputTokenCalibrationKey",
             "continuationKey",
         ],
     )?;
+    if provider.get("model").is_some() {
+        required_string(provider, "model")?;
+    }
     for field in ["inputTokenCalibrationKey", "continuationKey"] {
         if provider.get(field).is_some() {
             let key = required_string(provider, field)?;
@@ -7624,6 +7696,18 @@ mod tests {
             validate_new_event(&event, false).unwrap_err().code,
             "tool_not_executed_invalid"
         );
+    }
+
+    #[test]
+    fn coordinator_output_audience_survives_journal_validation() {
+        let mut event = json!({"type":"provider.turn.settled","sessionId":"session:main","runId":"run:background",
+            "payload":{"providerRequestId":"request:one","purpose":"agent","providerRuntimeRef":"runtime:one",
+                "outcome":"completed","orderedCallIds":[],"outputAudience":"internal"}});
+        validate_new_event(&event, false).unwrap();
+        event["payload"]["outputAudience"] = json!("user");
+        validate_new_event(&event, false).unwrap();
+        event["payload"]["outputAudience"] = json!("unknown");
+        assert!(validate_new_event(&event, false).is_err());
     }
 
     #[test]

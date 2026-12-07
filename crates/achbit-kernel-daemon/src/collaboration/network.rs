@@ -21,10 +21,17 @@ pub(super) fn global_denies(path: &Path) -> R<bool> {
 pub(crate) fn publish_global_deny(
     catalog: &Path,
     session: &Path,
+    network: bool,
+    external_write: bool,
     persist: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     transaction(catalog, session, |db| {
-        deny_pending(db)?;
+        if network {
+            deny_pending(db)?;
+        }
+        if external_write {
+            file_approval::deny_pending(db)?;
+        }
         persist().map_err(Failure)
     })
     .map_err(|e| e.to_string())
@@ -48,7 +55,7 @@ pub(crate) struct ReadPermit {
     pub(crate) cached: Option<Result<Value, String>>,
 }
 
-fn active(db: &Connection, p: &str, member_id: &str, attempt: &str) -> R<Value> {
+pub(super) fn active(db: &Connection, p: &str, member_id: &str, attempt: &str) -> R<Value> {
     let member = enabled_member(db, p, member_id)?;
     read_json(db,"SELECT t.data FROM collab_attempts a JOIN collab_tasks t
         ON t.project=a.project AND t.id=a.task WHERE a.project=?1 AND a.id=?2 AND t.member=?3
@@ -60,6 +67,12 @@ fn active(db: &Connection, p: &str, member_id: &str, attempt: &str) -> R<Value> 
 
 // Read the same frozen network permission used by the initiating run, with later Session overrides.
 fn policy(db: &Connection, p: &str, origin: &Value) -> R<(String, Value)> {
+    approval_policy(db, p, origin, false)
+}
+pub(super) fn file_policy(db: &Connection, p: &str, origin: &Value) -> R<(String, Value)> {
+    approval_policy(db, p, origin, true)
+}
+fn approval_policy(db: &Connection, p: &str, origin: &Value, file: bool) -> R<(String, Value)> {
     let manual = || ("human".to_string(), Value::Null);
     let (Some(s), Some(r)) = (opt(origin, "sessionId"), opt(origin, "runId")) else {
         return Ok(manual());
@@ -82,9 +95,14 @@ fn policy(db: &Connection, p: &str, origin: &Value) -> R<(String, Value)> {
             }
         }
     }
-    let mode = &permissions["agent.permissions.networkRead"];
+    let mode = &permissions[if file {
+        "agent.permissions.external"
+    } else {
+        "agent.permissions.networkRead"
+    }];
     let delegated = mode == "review"
-        || (mode == "allow"
+        || (!file
+            && mode == "allow"
             && permissions["agent.permissions.shell"] == "review"
             && permissions["agent.permissions.external"] == "review"
             && permissions["agent.permissions.shellAccess"] == "workspace");
@@ -194,8 +212,8 @@ fn stop(db: &Connection, key: &str, status: &str, note: &str) -> R<()> {
 
 // A synthetic assignment/continuation also commits a user-role message. Resolve provenance against
 // run.started, as for planner model configuration. Queued human steering invalidates an outstanding lease immediately.
-const HUMAN_INPUTS:&str="WITH human AS (
- SELECT i.sequence seq, i.event_type kind,json_extract(i.payload_json,'$.messageId') message,
+pub(super) const HUMAN_INPUTS:&str="WITH human AS (
+ SELECT i.sequence seq, i.run_id run, i.event_type kind,json_extract(i.payload_json,'$.messageId') message,
         coalesce(json_extract(i.payload_json,'$.content'),json_extract(i.payload_json,'$.text')) text FROM journal.session_events i
  WHERE i.session_id=?1 AND (i.event_type='input.queued' OR (i.event_type='message.committed' AND json_extract(i.payload_json,'$.role')='user'))
  AND NOT EXISTS(SELECT 1 FROM journal.session_events child WHERE child.session_id=i.session_id AND child.event_type='session.created'
@@ -212,7 +230,7 @@ const HUMAN_INPUTS:&str="WITH human AS (
      AND json_extract(f.payload_json,'$.inputMessageId')=json_extract(i.payload_json,'$.messageId'))
 )";
 
-fn input_sequence(db: &Connection, origin: &Value) -> R<i64> {
+pub(super) fn input_sequence(db: &Connection, origin: &Value) -> R<i64> {
     let Some(session) = opt(origin, "sessionId") else {
         return Ok(0);
     };
@@ -225,14 +243,17 @@ fn input_sequence(db: &Connection, origin: &Value) -> R<i64> {
         ('agent.permissions.networkRead','agent.permissions.shell','agent.permissions.external','agent.permissions.shellAccess')))");
     Ok(db.query_row(&sql, [session], |r| r.get(0))?)
 }
-fn review_context(db: &Connection, origin: &Value) -> R<Option<(String, Vec<Value>)>> {
+pub(super) fn review_context(db: &Connection, origin: &Value) -> R<Option<(String, Vec<Value>)>> {
     let (Some(session), Some(message)) = (opt(origin, "sessionId"), opt(origin, "messageId"))
     else {
         return Ok(None);
     };
     let sql=format!("{HUMAN_INPUTS} SELECT text FROM human WHERE message=?2 AND kind='message.committed'
         AND NOT EXISTS(SELECT 1 FROM human q WHERE q.kind='input.queued' AND NOT EXISTS(SELECT 1 FROM human c
-        WHERE c.kind='message.committed' AND c.message=q.message))");
+        WHERE c.kind='message.committed' AND c.message=q.message)
+        AND NOT EXISTS(SELECT 1 FROM journal.session_events settled WHERE settled.session_id=?1
+          AND settled.run_id=q.run AND settled.event_type='run.settled' AND settled.payload_json->>'$.outcome'='cancelled'
+          AND settled.sequence>q.seq AND settled.sequence<(SELECT seq FROM human WHERE message=?2 AND kind='message.committed')))");
     let Some(text) = db
         .query_row(&sql, params![session, message], |r| r.get(0))
         .optional()?
@@ -387,18 +408,28 @@ pub(super) fn provider_request(db: &Connection, v: &Value, denied: bool) -> R<Op
     }
     let evidence = json!({"humanRequest":instruction,"additionalHumanInputs":later,"method":ticket["method"],"url":ticket["url"],
         "reason":ticket["reason"],"project":project,"member":ticket["memberId"],"task":ticket["taskId"],"attempt":ticket["attemptId"]});
+    emit(db, key, "evidence.review.started")?;
+    review_body(key, &profile, origin, REVIEW_INSTRUCTIONS, &evidence).map(Some)
+}
+
+pub(super) fn review_body(
+    key: &str,
+    profile: &Value,
+    origin: &Value,
+    instructions: &str,
+    evidence: &Value,
+) -> R<Value> {
     let input = evidence.to_string();
     if input.len() > 256 * 1024 {
         return fail("evidence_review_context_too_large");
     }
-    emit(db, key, "evidence.review.started")?;
-    Ok(Some(
+    Ok(
         json!({"protocolVersion":"achbit.local-agent","requestId":format!("evidence-review-{key}"),"sessionId":origin["sessionId"],"runId":origin["runId"],
       "providerRuntimeRef":profile["providerRuntimeRef"],"profileId":profile["profileId"],"purpose":"approvalReview","maxOutputTokens":profile["maxOutputTokens"],
       "workspaceBindings":[],"tools":[],"hostedTools":[],"responseConstraint":"answerOnly","responseFormat":{"name":"evidence_decision",
       "schema":{"type":"object","additionalProperties":false,"required":["decision","reason"],"properties":{"decision":{"type":"string","enum":["allow","deny","ask"]},"reason":{"type":"string"}}}},
-      "messages":[{"role":"system","content":REVIEW_INSTRUCTIONS},{"role":"user","content":input}]}),
-    ))
+      "messages":[{"role":"system","content":instructions},{"role":"user","content":input}]}),
+    )
 }
 
 pub(crate) struct ModelReview {
@@ -410,6 +441,7 @@ impl ModelReview {
     pub(crate) async fn active(&self) -> Result<bool, String> {
         let proof = self.ticket.clone();
         self.store.checked(move|db,denied|{
+            if id(&proof,"approvalId")?.starts_with("file-") {return file_approval::review_active(db,&proof,true)}
             let ticket=row(db,id(&proof,"approvalId")?)?;
             if denied || ticket["projectId"]!=proof["projectId"] || ticket["status"]!="reviewing" || !valid(db,&ticket)? {return Ok(false)}
             Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM collab_evidence_reads WHERE id=? AND review_token=?)",
@@ -441,7 +473,12 @@ pub(crate) async fn begin_review(
     };
     let args = ticket.clone();
     let body = store
-        .checked(move |db, denied| provider_request(db, &args, denied))
+        .checked(move |db, denied| {
+            if id(&args, "approvalId")?.starts_with("file-") {
+                return file_approval::review_request(db, &args);
+            }
+            provider_request(db, &args, denied)
+        })
         .await?
         .ok_or("evidence_review_not_current")?;
     Ok((ModelReview { store, ticket }, body))

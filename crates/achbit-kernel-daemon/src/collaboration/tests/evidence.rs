@@ -434,3 +434,264 @@ async fn evidence_excludes_assignments_and_invalidates_queued_human_withdrawal()
     assert_eq!(decide(&st, &item, "deny").unwrap()["status"], "denied");
     assert!(child.await.unwrap().is_err());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() {
+    let st = Store::new();
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","kind":"pi","name":"Pi","executable":"pi","enabled":true}}),false);
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"entity":{"id":"pi","name":"Pi","registrationId":"pi","managerId":"coordinator-a","enabled":true}}),false);
+    st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"pi","requestId":"dispatch","title":"Review one external write"}),false);
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let store = EvidenceStore {
+        catalog: st.c.clone(),
+        session: st.s.clone(),
+        settings: st._root.path().join("settings.json"),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("outside.txt");
+    std::fs::write(&target, "original").unwrap();
+    for (request, decision, expected) in [
+        ("no", "deny", "original"),
+        ("yes", "allow", "approved text"),
+    ] {
+        let command = json!({"action":"file.write","requestId":request,"path":target,"content":"approved text","reason":"Apply the requested change"});
+        let writer = store.clone();
+        let attempt = job.attempt_id.clone();
+        let outgoing = command.clone();
+        let handle =
+            tokio::spawn(async move { writer.write_file("p", "pi", &attempt, &outgoing).await });
+        let item = tokio::time::timeout(Duration::from_secs(8), async {
+            let mut wake = subscribe_changes();
+            loop {
+                let rows =
+                    transaction(&st.c, &st.s, |db| file_approval::pending(db, "p", "a")).unwrap();
+                if let Some(row) = rows.into_iter().find(|r| r["requestId"] == request) {
+                    break row;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(150), wake.changed()).await;
+            }
+        })
+        .await
+        .expect("pending scoped proposal");
+        assert_eq!(item["preview"], Value::Null);
+        let view=st.cmd(json!({"action":"attempt.read","projectId":"p","memberId":"pi","scopeSessionId":"a","taskId":job.task_id,"attemptId":job.attempt_id}),false).unwrap();
+        assert!(view["fileApprovals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["approvalId"] == item["approvalId"] && v["preview"] == "approved text"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+        let mut cmd = json!({"action":"file.decide","requestId":request,"scopeSessionId":"a","projectId":"p","attemptId":job.attempt_id,"memberId":"alice","taskId":job.task_id,"approvalId":item["approvalId"],"decision":decision});
+        assert!(st.cmd(cmd.clone(), false).is_err());
+        cmd["memberId"] = json!("pi");
+        let command_id = format!("user-decision-{request}");
+        cmd["requestId"] = json!(command_id);
+        let first = st.cmd(cmd.clone(), false).unwrap();
+        assert_eq!(st.cmd(cmd, false).unwrap(), first);
+        let matches = st.cmd(json!({"action":"bus.query","projectId":"p","scopeSessionId":"a","objectId":command_id,"tag":"file.write"}),false).unwrap();
+        let decision_event = matches["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "file.write.decided")
+            .unwrap();
+        assert_eq!(decision_event["payload"]["decisionId"], command_id);
+        assert_eq!(decision_event["payload"]["requestId"], request);
+        let receipt = handle.await.unwrap();
+        if decision == "deny" {
+            let receipt = receipt.unwrap();
+            assert_eq!(receipt["status"], "denied");
+            assert_eq!(receipt["error"], "file_write_denied");
+            assert_eq!(receipt["approvalId"], item["approvalId"]);
+        } else {
+            let receipt = receipt.unwrap();
+            assert_eq!(receipt["authority"], "user");
+            assert_eq!(receipt["approvalId"], item["approvalId"]);
+            assert_eq!(
+                store
+                    .write_file("p", "pi", &job.attempt_id, &command)
+                    .await
+                    .unwrap(),
+                receipt
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), expected);
+        let db = Connection::open(&st.c).unwrap();
+        let payloads:String=db.query_row("SELECT group_concat(payload) FROM collab_events WHERE attempt=? AND type LIKE 'file.write.%'",[&job.attempt_id],|r|r.get(0)).unwrap();
+        assert!(!payloads.contains("approved text"));
+        assert_eq!(
+            db.query_row(
+                "SELECT content IS NULL FROM collab_file_approvals WHERE id=?",
+                [item["approvalId"].as_str().unwrap()],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+            true
+        );
+    }
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn file_review_fences_steering_and_intervening_file_changes() {
+    let (st, job, store) = setup("review");
+    st.fact(
+        "a",
+        3,
+        "session.permissions.updated",
+        "r",
+        json!({"patches":{"agent.permissions.external":"review"}}),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new-file");
+    let command = json!({"requestId":"w","path":path,"content":"one","reason":"requested"});
+    let writer = store.clone();
+    let attempt = job.attempt_id.clone();
+    let joined =
+        tokio::spawn(async move { writer.write_file("p", "pi", &attempt, &command).await });
+    let request = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let r = st
+                .cmd(json!({"action":"evidence.nextReview"}), true)
+                .unwrap();
+            if !r["request"].is_null() {
+                break r["request"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("reviewer received a scoped request");
+    let proof = json!({"approvalId":request["id"],"token":request["token"],"projectId":"p"});
+    let payload = transaction(&st.c, &st.s, |db| file_approval::review_request(db, &proof))
+        .unwrap()
+        .unwrap();
+    assert!(payload["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("new-file"));
+    assert!(
+        transaction(&st.c, &st.s, |db| file_approval::review_request(db, &proof))
+            .unwrap()
+            .is_none()
+    );
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "r",
+        json!({"role":"user","messageId":"reconsider","content":"Please wait"}),
+    );
+    assert!(
+        !transaction(&st.c, &st.s, |db| file_approval::review_active(
+            db, &proof, true
+        ))
+        .unwrap()
+    );
+    std::fs::write(&path, "somebody else's change").unwrap();
+    st.cmd(json!({"action":"file.decide","requestId":"user","scopeSessionId":"a","projectId":"p","attemptId":job.attempt_id,"memberId":"pi","taskId":job.task_id,"approvalId":request["id"],"decision":"allow"}),false).unwrap();
+    let receipt = joined.await.unwrap().unwrap();
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["reason"], "file_write_target_changed");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "somebody else's change"
+    );
+}
+
+#[test]
+fn only_a_new_human_request_after_a_cancelled_run_supersedes_its_uncommitted_queue() {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "message.committed",
+        "first",
+        json!({"messageId":"first","role":"user","content":"Inspect one file"}),
+    );
+    st.fact(
+        "a",
+        2,
+        "run.started",
+        "first",
+        json!({"inputMessageId":"first"}),
+    );
+    st.fact(
+        "a",
+        3,
+        "input.queued",
+        "first",
+        json!({"messageId":"later","text":"Wait for me."}),
+    );
+    let ctx = |key: &str| {
+        transaction(&st.c, &st.s, |db| {
+            network::review_context(db, &json!({"sessionId":"a","messageId":key}))
+        })
+        .unwrap()
+    };
+    assert!(ctx("first").is_none());
+    st.fact(
+        "a",
+        4,
+        "run.settled",
+        "first",
+        json!({"outcome":"cancelled"}),
+    );
+    assert!(ctx("first").is_none());
+    st.fact(
+        "a",
+        5,
+        "message.committed",
+        "second",
+        json!({"messageId":"second","role":"user","content":"Write the approved file."}),
+    );
+    st.fact(
+        "a",
+        6,
+        "run.started",
+        "second",
+        json!({"inputMessageId":"second"}),
+    );
+    assert_eq!(ctx("second").unwrap().0, "Write the approved file.");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_review_cannot_propose_an_external_mutation() {
+    let (st, job, store) = setup("ask");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("reviewer.txt");
+    let db = Connection::open(&st.c).unwrap();
+    db.execute(
+        "UPDATE collab_attempts SET data=json_set(data,'$.dutyReadOnly',json('true')) WHERE id=?",
+        [&job.attempt_id],
+    )
+    .unwrap();
+    let result = store
+        .write_file(
+            "p",
+            "pi",
+            &job.attempt_id,
+            &json!({"requestId":"read-only","path":file,"content":"text","reason":"test"}),
+        )
+        .await;
+    assert!(result.unwrap_err().contains("read_only_duty"));
+    assert!(!file.exists());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM collab_file_approvals", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

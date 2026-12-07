@@ -18,15 +18,17 @@ WITH RECURSIVE tasks(id,data) AS (
         AND json_extract(r.body,'$.action') IN ('task.create','task.opinion')
         AND NOT EXISTS (SELECT 1 FROM collab_attempts a WHERE a.project=r.project AND a.session=m.session
             AND a.run=json_extract(r.body,'$.runId'))
-), origins(task,session) AS (
+), origins(task,session) AS MATERIALIZED (
     SELECT t.id,coalesce(json_extract(t.data,'$.ownerSessionId'),json_extract(t.data,'$.userRequest.sessionId'),
                         json_extract(t.data,'$.opinionFor.sessionId'),r.session)
         FROM tasks t LEFT JOIN receipts r ON r.task=t.id
 ), roots(task,session) AS (
     SELECT task,session FROM origins o WHERE session IS NOT NULL OR NOT EXISTS (SELECT 1 FROM edges WHERE child=o.task)
     UNION SELECT child,NULL FROM edges e WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id=e.parent)
-    UNION SELECT e.child,r.session FROM roots r JOIN edges e ON e.parent=r.task
-        JOIN origins o ON o.task=e.child AND o.session IS NULL
+    UNION -- Follow from one root at a time, probing the parent and child keys.
+    -- Starting with all project tasks makes this recursive step quadratic.
+    SELECT e.child,r.session FROM roots r CROSS JOIN edges e ON e.parent=r.task
+        CROSS JOIN origins o ON o.task=e.child AND o.session IS NULL
 )
 -- An unowned contributor, or two conversations coalesced into one review wake,
 -- prevents the body's disclosure in either conversation.

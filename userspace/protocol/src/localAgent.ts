@@ -182,19 +182,29 @@ export function decodeAgentSettings(value: unknown): AgentSettings {
   return structuredClone(item) as unknown as AgentSettings;
 }
 
+export interface ProjectCustomExecutor {
+  name:string; kind:'custom'; executable:string; transport:'oneshot-stdio';
+  args?:string[]; model?:string; effort?:string; timeoutMs?:number;
+}
 export type AgentOperation =
   | { action: 'models' }
   | { action: 'projectMembers' }
-  | ({ action: 'projectAssign'; task: string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
+  | { action: 'projectPublish' }
+  | ({ action: 'projectCreateMember'; name:string; model?:string; effort?:string;
+      roleDescription?:string; canDelegate?:boolean; canBroadcast?:boolean; contacts?:string[];
+      subscriptions?:string[]; sendTypes?:string[]; receiveTypes?:string[] }
+      & ({registrationId:string; executor?:never} | {executor:ProjectCustomExecutor; registrationId?:never}))
+  | ({ action: 'projectAssign'; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
   | { action: 'projectSend'; to: string[]; text: string; replyTo?: string; type?: string; tags?: string[]; subscribers?: boolean; broadcast?: boolean }
   | { action: 'projectInspect' | 'projectRetry'; taskId: string; attemptId: string }
+  | ({action:'projectSetFailureReviewer'} & ({reviewerId:string}|{templateId:string;roleId:string}))
   | { action: 'projectConfigureModel'; member: string; model?: string; effort?: LlmReasoningEffort | 'inherit' }
   | ({ action: 'projectRequestOpinion'; reviewerId: string; question?: string } & ({ taskId: string; attemptId: string; proposal?: string } | { taskId?: never; attemptId?: never; proposal: string }))
   | { action: 'projectReview'; taskId: string; attemptId: string; decisionId: string; decision: 'accept' | 'revise'; note: string }
   | { action: 'projectWait'; replyTo: string }
   | { action: 'spawn'; preset?: string | null; peerGroup?: string; helpers?: AgentHelperSpec[];
       fileScope?: AgentRecipe['fileScope']; capabilities?: Partial<AgentCapabilities>;
-      task: string; name: string; delivery: 'wait' | 'async'; requestCapacity?: string;
+      task: string; name: string; delivery: 'wait' | 'async'; requestCapacity?: string; referenceIds?: string[];
       profileId?: string; reasoningEffort?: LlmReasoningEffort;
       loop?: Partial<Pick<AgentConfiguration, 'controls' | 'compaction'>>;
       runner?: AgentContributionSelection;
@@ -205,7 +215,7 @@ export type AgentOperation =
       context?: AgentContributionSelection; permissions?: UserSettings }
   | { action: 'send'; agentId: string; text: string }
   | { action: 'compact'; agentId: string; focus?: string }
-  | { action: 'assign'; agentId: string; task: string; requestCapacity?: string }
+  | { action: 'assign'; agentId: string; task: string; requestCapacity?: string; referenceIds?: string[] }
   | { action: 'wait'; taskIds?: string[] }
   | { action: 'cancel'; taskId: string }
   | { action: 'close'; agentId: string };
@@ -751,6 +761,7 @@ export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay
 export type ProcessDeliveryRef = Pick<ManagedProcessSnapshot, 'sessionId' | 'runId' | 'callId' | 'attemptId' | 'jobId' | 'revision'>;
 
 export type ProviderTurnSettlement = {
+  outputAudience?: 'user'|'internal';
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
   providerRuntimeRef: string;
@@ -930,6 +941,7 @@ export interface ContextModelViewContribution {
 }
 
 export interface ContextCompositionMetadata {
+  outputAudience?: 'user'|'internal';
   kernelCatalogSnapshotRef?: string;
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
@@ -2100,6 +2112,8 @@ export interface ProviderToolDefinition {
 }
 
 export interface ProviderRuntimeSnapshot {
+  /** Frozen vendor model, when recorded by the run producer. */
+  model?: string;
   providerRuntimeRef: string;
   /** Stable, credential-free identity for reusing input-token estimates; never a runtime binding. */
   inputTokenCalibrationKey?: string;

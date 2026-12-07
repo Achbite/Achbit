@@ -8,7 +8,16 @@ pub(super) fn event_page(db: &Connection, p: &str, after: i64) -> R<Value> {
     let mut rows = stmt.query(params![p, after])?;
     let mut page = Vec::new();
     while let Some(r) = rows.next()? {
-        let body: Value = serde_json::from_str(&r.get::<_, String>(5)?)?;
+        let mut body: Value = serde_json::from_str(&r.get::<_, String>(5)?)?;
+        // The older, project-wide audit API returns explicitly authored messages.
+        // Automatic outcomes stay references even for this compatibility reader.
+        match r.get::<_, String>(1)?.as_str() {
+            "message.sent" if body["type"] != "task.result" => {
+                bus_reader::hydrate_message(db, p, &mut body)?
+            }
+            "message.review.submitted" => bus_reader::hydrate_message(db, p, &mut body["message"])?,
+            _ => {}
+        }
         let mut event = json!({"sequence":r.get::<_,i64>(0)?,"type":r.get::<_,String>(1)?,"payload":body,"createdAt":r.get::<_,String>(6)?});
         for (k, i) in [("memberId", 2), ("taskId", 3), ("attemptId", 4)] {
             if let Some(s) = r.get::<_, Option<String>>(i)? {
@@ -67,7 +76,31 @@ pub(super) fn all_projects(db: &Connection) -> R<()> {
     for p in ids {
         catchup(db, &p)?;
     }
+    mail::wake_waiters(db)?;
     external_inbox::schedule_idle(db)
+}
+pub(super) fn plan_wait(
+    db: &Connection,
+    session: &str,
+    run: &str,
+    sequence: i64,
+    event: &mut Value,
+) -> R<()> {
+    if !has_journal(db)? {
+        return Ok(());
+    }
+    if let Some(plan)=read_json(db,"SELECT json_object('planId',payload_json->>'$.planId','revision',payload_json->>'$.revision') FROM journal.session_events WHERE session_id=? AND run_id=? AND event_type='plan.published' AND sequence<=? ORDER BY sequence DESC LIMIT 1",params![session,run,sequence])?{
+        for key in ["planId","revision"]{event[key]=plan[key].clone();}
+    }
+    Ok(())
+}
+pub(super) fn run_binding(
+    db: &Connection,
+    p: &str,
+    session: &str,
+    run: &str,
+) -> R<Option<(String, String)>> {
+    Ok(db.query_row("SELECT task,id FROM collab_attempts WHERE project=? AND session=? AND run=? ORDER BY rowid DESC LIMIT 1",params![p,session,run],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
 }
 pub(super) fn catchup(db: &Connection, p: &str) -> R<()> {
     if has_journal(db)? {
@@ -75,7 +108,7 @@ pub(super) fn catchup(db: &Connection, p: &str) -> R<()> {
             SELECT id,session FROM collab_members WHERE project=?1 AND session IS NOT NULL
             UNION SELECT t.member,a.session FROM collab_attempts a JOIN collab_tasks t ON t.id=a.task AND t.project=a.project
               WHERE a.project=?1 AND a.session IS NOT NULL AND a.status='running' AND json_type(t.data,'$.opinionFor')='object')
-            SELECT m.id,m.session,coalesce(x.through,0) FROM sources m JOIN session_catalog c
+            SELECT m.id,m.session,coalesce(x.through,0) FROM sources m JOIN collab_session_identity c
             ON c.session_id=m.session AND c.project_id=?1 LEFT JOIN collab_sources x
             ON x.project=?1 AND x.session=m.session")?;
         let sources = stmt
@@ -98,7 +131,7 @@ pub(super) fn catchup(db: &Connection, p: &str) -> R<()> {
             }
             let mut facts=db.prepare("SELECT sequence,event_id,event_type,run_id,payload_json,occurred_at FROM journal.session_events
                 WHERE session_id=? AND sequence>? AND sequence<=?
-                AND event_type IN ('session.collaboration.updated','agent.task.created','agent.task.started','agent.task.completed','agent.closed','agent.message.received','run.started','run.waiting','run.finishing','run.runtime.released','run.runtime.release_failed','run.settled')
+                AND event_type IN ('session.collaboration.updated','agent.task.created','agent.task.started','agent.task.completed','agent.closed','agent.message.received','run.started','run.waiting','plan.confirmed','plan.revision.requested','plan.cancelled','plan.invalidated','plan.review.requested','run.finishing','run.runtime.released','run.runtime.release_failed','run.settled')
                 ORDER BY sequence")?;
             let mut rows = facts.query(params![s, through, max])?;
             while let Some(r) = rows.next()? {
@@ -130,7 +163,35 @@ pub(super) fn catchup(db: &Connection, p: &str) -> R<()> {
                 if let Some(e) = payload["error"].get("code") {
                     event["errorCode"] = e.clone();
                 }
-                append(db, p, &kind, Some(&m), None, None, &event)?;
+                let mut binding = None;
+                if let Some(run) = run.as_deref() {
+                    if kind == "run.waiting" && event["reason"] == "plan"
+                        || kind.starts_with("plan.")
+                    {
+                        if kind.starts_with("plan.") {
+                            let waiting:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM collab_session_bus WHERE project=? AND type='run.waiting' AND payload->>'$.payload.sourceSessionId'=? AND payload->>'$.payload.runId'=? AND payload->>'$.payload.planId'=? AND payload->>'$.payload.revision'=?)",params![p,s,run,opt(&payload,"planId"),payload["revision"].as_i64()],|r|r.get(0))?;
+                            if !waiting {
+                                continue;
+                            }
+                            event["closesHumanWait"] = json!(true);
+                            for key in ["planId", "revision"] {
+                                event[key] = payload[key].clone();
+                            }
+                        } else {
+                            plan_wait(db, &s, run, r.get(0)?, &mut event)?;
+                        }
+                        binding = run_binding(db, p, &s, run)?;
+                    }
+                }
+                append(
+                    db,
+                    p,
+                    &kind,
+                    Some(&m),
+                    binding.as_ref().map(|pair| pair.0.as_str()),
+                    binding.as_ref().map(|pair| pair.1.as_str()),
+                    &event,
+                )?;
                 if kind == "run.started" {
                     if let Some(run) = run.as_deref() {
                         recovery::accept_delivery(db, p, &s, run)?;
@@ -163,7 +224,7 @@ fn fire(db: &Connection, p: &str, rule: &mut Value, key: &str, source: &Value) -
         return Ok(());
     }
     let target = id(rule, "targetId")?.to_string();
-    let attempt = if enabled_member(db, p, &target).is_ok() {
+    let attempt = if enabled_member(db, p, &target).is_ok_and(|m| retirement::admit(&m).is_ok()) {
         let mut title = req(rule, "name")?.to_owned();
         if rule["eventType"] == "source.received" {
             if let Some(text) = opt(source, "text") {

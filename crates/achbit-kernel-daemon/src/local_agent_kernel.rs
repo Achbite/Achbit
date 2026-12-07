@@ -101,6 +101,15 @@ pub(crate) struct ResolvedWorkspace {
 
 pub(crate) trait WorkspaceResolverPort: Send + Sync {
     fn resolve(&self, workspace_id: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError>;
+    fn reads_assignment_workdir(
+        &self,
+        _session: &str,
+        _run: &str,
+        _workspace: &str,
+        _owner: &str,
+    ) -> Result<bool, LocalAgentKernelError> {
+        Ok(false)
+    }
 }
 
 #[derive(Clone)]
@@ -115,6 +124,32 @@ impl HostWorkspaceResolver {
 }
 
 impl WorkspaceResolverPort for HostWorkspaceResolver {
+    fn reads_assignment_workdir(
+        &self,
+        session: &str,
+        run: &str,
+        workspace: &str,
+        owner: &str,
+    ) -> Result<bool, LocalAgentKernelError> {
+        let catalog = self
+            .gui
+            .lock()
+            .map_err(|_| {
+                LocalAgentKernelError::new(
+                    "workspace_catalog_lock_failed",
+                    "Workspace Catalog 锁已损坏。",
+                )
+            })?
+            .paths
+            .catalog_store_path
+            .clone();
+        rusqlite::Connection::open_with_flags(catalog, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| {
+                file_permissions::reads_assignment_workdir(&db, session, run, workspace, owner)
+            })
+            .map_err(|e| LocalAgentKernelError::new("workspace_catalog_unavailable", e.to_string()))
+    }
+
     fn resolve(&self, workspace_id: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
         validate_id("workspaceId", workspace_id)?;
         let gui = self.gui.lock().map_err(|_| {
@@ -1628,9 +1663,23 @@ impl LocalAgentKernel {
             generation,
             binding,
             permissions,
-            |id| self.resolve_owned_workspace(&request.session_id, id),
+            |id| self.resolve_tool_workspace(request, id),
             |root| self.workspace_policy(request, root),
         )?;
+        if let Some(root) = prepared.assignment_workdir_root(&request.session_id) {
+            if prepared
+                .private_resolved_targets
+                .iter()
+                .any(|target| !Path::new(target).starts_with(root))
+            {
+                return Err(LocalAgentKernelError::input(
+                    "$.path",
+                    "assignmentWorkdir",
+                    "请选择此次派单工作目录内的读取目标。",
+                    None,
+                ));
+            }
+        }
         if !include_permissions {
             return Ok(prepared);
         }
@@ -1694,12 +1743,54 @@ impl LocalAgentKernel {
         Ok(roots)
     }
 
+    fn resolve_tool_workspace(
+        &self,
+        request: &LocalToolExecutionRequest,
+        workspace: &str,
+    ) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
+        let resolved = self.resolver.resolve(workspace)?;
+        if let WorkspaceAccess::SessionInput(owner) = &resolved.access {
+            if owner != &request.session_id && request.tool_name == "fs.read" {
+                if let Some(path) = request.input["path"].as_str() {
+                    if self
+                        .journal
+                        .attached_read_paths(&request.session_id, workspace, Some(owner))?
+                        .iter()
+                        .any(|reference| reference == path)
+                    {
+                        return Ok(resolved);
+                    }
+                }
+            }
+        }
+        if let WorkspaceAccess::SessionWorkdir(owner) = &resolved.access {
+            if owner != &request.session_id
+                && request.tool_name == "fs.read"
+                && self.resolver.reads_assignment_workdir(
+                    &request.session_id,
+                    &request.run_id,
+                    workspace,
+                    owner,
+                )?
+            {
+                return Ok(resolved);
+            }
+        }
+        Self::check_workspace_owner(resolved, &request.session_id)
+    }
+
     fn resolve_owned_workspace(
         &self,
         session_id: &str,
         workspace_id: &str,
     ) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-        let resolved = self.resolver.resolve(workspace_id)?;
+        Self::check_workspace_owner(self.resolver.resolve(workspace_id)?, session_id)
+    }
+
+    fn check_workspace_owner(
+        resolved: ResolvedWorkspace,
+        session_id: &str,
+    ) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
         if resolved
             .access
             .owner_session_id()
@@ -1724,15 +1815,21 @@ impl LocalAgentKernel {
         selected_root: &Path,
     ) -> Result<Option<WorkspacePolicy>, LocalAgentKernelError> {
         let mut policy: Option<WorkspacePolicy> = None;
-        for id in self
-            .journal
-            .run_workspace_binding_ids(&request.session_id, &request.run_id)?
-        {
+        let (addresses, formal) =
+            self.journal
+                .run_workspace_scopes(&request.session_id, &request.run_id, i64::MAX)?;
+        for id in addresses {
             if !request.workspace_bindings.contains(&id) {
                 continue;
             }
             let binding = self.resolver.resolve(&id)?;
-            if binding.access.read_only() {
+            if binding.access.read_only()
+                || binding
+                    .access
+                    .owner_session_id()
+                    .is_some_and(|owner| owner != request.session_id)
+                || matches!(binding.access, WorkspaceAccess::Project) && !formal.contains(&id)
+            {
                 continue;
             }
             let root = std::fs::canonicalize(&binding.root).map_err(|error| {

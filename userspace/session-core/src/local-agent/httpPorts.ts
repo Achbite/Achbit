@@ -838,7 +838,8 @@ function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
       'maxOutputTokens',
       'apiSurface',
       'hostedWebSearch',
-    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey'])
+    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey', 'model'])
+    || value.model !== undefined && !isNonEmptyText(value.model)
     || !isNonEmptyText(value.providerRuntimeRef)
     || value.inputTokenCalibrationKey !== undefined && (typeof value.inputTokenCalibrationKey !== 'string'
       || value.inputTokenCalibrationKey.length < 1 || value.inputTokenCalibrationKey.length > 128
@@ -863,6 +864,7 @@ function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
   ) throw new Error('provider_runtime_snapshot_invalid');
   return Object.freeze({
     providerRuntimeRef: value.providerRuntimeRef,
+    ...(typeof value.model === 'string' ? {model:value.model} : {}),
     ...(value.inputTokenCalibrationKey !== undefined ? { inputTokenCalibrationKey: value.inputTokenCalibrationKey as string } : {}),
     ...(value.continuationKey !== undefined ? { continuationKey: value.continuationKey as string } : {}),
     profileId: value.profileId,

@@ -138,69 +138,88 @@ async fn run_job(
 ) {
     let (cancel, rx) = watch::channel(false);
     let mut changes = store::subscribe_changes();
-    let execute = async {
-        let kind = Kind::parse(&job.kind)?;
-        if kind == Kind::Custom && job.transport != "oneshot-stdio" {
-            return Err("external_agent_transport_invalid".into());
-        }
-        let program = executable(kind, &job.executable)?;
-        let account = registration_home(&data, &job.storage_key)?;
-        // Standalone legacy members have no owner Session. Their vendor state
-        // is attempt-local and disappears when the process is reaped.
-        let ephemeral;
-        let home = if let Some(owner) = &job.owner_session {
-            let runtime = catalog
-                .parent()
-                .ok_or("external_agent_runtime_directory_invalid")?;
-            super::session_home::private_home(runtime, owner, &job.member_id, &job.storage_key)
-                .map_err(|e| e.to_string())?
-        } else {
-            ephemeral = tempfile::Builder::new()
-                .prefix("achbit-external-")
-                .tempdir()
-                .map_err(|e| e.to_string())?;
-            ephemeral.path().to_owned()
+    let mut released = true;
+    let (stop_reason, result) = {
+        let execute = async {
+            let kind = Kind::parse(&job.kind)?;
+            if kind == Kind::Custom
+                && !matches!(
+                    job.transport.as_str(),
+                    "oneshot-stdio" | "antigravity-headless"
+                )
+            {
+                return Err("external_agent_transport_invalid".into());
+            }
+            if job.owner_session.is_some() {
+                let (c, s, j) = (catalog.clone(), session.clone(), job.clone());
+                tokio::task::spawn_blocking(move || {
+                    let agy=j.transport=="antigravity-headless";
+                    let driver=if agy {"antigravity"} else {&j.kind};
+                    let source=serde_json::json!({"kind":"unavailable","driver":driver,"reason":if j.kind=="custom" && !agy {"unsupported"}else{"pending"}});
+                    store::activity::bind_history(&c,&s,&j,&source)
+                }).await.map_err(|e|e.to_string())??;
+            }
+            let program = executable(kind, &job.executable)?;
+            let account = registration_home(&data, &job.storage_key)?;
+            // Standalone legacy members have no owner Session. Their vendor state
+            // is attempt-local and disappears when the process is reaped.
+            let ephemeral;
+            let home = if let Some(owner) = &job.owner_session {
+                let runtime = catalog
+                    .parent()
+                    .ok_or("external_agent_runtime_directory_invalid")?;
+                super::session_home::private_home(runtime, owner, &job.member_id, &job.storage_key)
+                    .map_err(|e| e.to_string())?
+            } else {
+                ephemeral = tempfile::Builder::new()
+                    .prefix("achbit-external-")
+                    .tempdir()
+                    .map_err(|e| e.to_string())?;
+                ephemeral.path().to_owned()
+            };
+            super::session_home::provision(kind, &account, &home).map_err(|e| e.to_string())?;
+            launch(
+                kind,
+                &program,
+                &job.workspace,
+                Some(Run {
+                    job: &job,
+                    home,
+                    catalog: &catalog,
+                    session: &session,
+                    settings: &settings,
+                    cancel: rx,
+                }),
+                &mut released,
+            )
+            .await?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "external_agent_missing_result".into())
         };
-        super::session_home::provision(kind, &account, &home).map_err(|e| e.to_string())?;
-        launch(
-            kind,
-            &program,
-            &job.workspace,
-            Some(Run {
-                job: &job,
-                home,
-                catalog: &catalog,
-                session: &session,
-                settings: &settings,
-                cancel: rx,
-            }),
-        )
-        .await?
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "external_agent_missing_result".into())
-    };
-    tokio::pin!(execute);
-    let is_cancelled = || {
-        let c = catalog.clone();
-        let j = job.clone();
-        tokio::task::spawn_blocking(move || store::external_cancelled(&c, &j))
-    };
-    let mut stop_reason = None;
-    let result = loop {
-        let state = is_cancelled().await;
-        if *shutdown.borrow() || matches!(state, Ok(Ok(true))) {
-            stop_reason = Some("cancelled");
-            cancel.send_replace(true);
-        } else if !matches!(state, Ok(Ok(false))) {
-            stop_reason = Some("failed");
-            cancel.send_replace(true);
-        }
-        tokio::select! {
-            result=&mut execute=>break result,
-            _=shutdown.changed(),if stop_reason.is_none()=>{},
-            _=changes.changed(),if stop_reason.is_none()=>{},
-        }
+        tokio::pin!(execute);
+        let is_cancelled = || {
+            let c = catalog.clone();
+            let j = job.clone();
+            tokio::task::spawn_blocking(move || store::external_cancelled(&c, &j))
+        };
+        let mut stop_reason = None;
+        let result = loop {
+            let state = is_cancelled().await;
+            if *shutdown.borrow() || matches!(state, Ok(Ok(true))) {
+                stop_reason = Some("cancelled");
+                cancel.send_replace(true);
+            } else if !matches!(state, Ok(Ok(false))) {
+                stop_reason = Some("failed");
+                cancel.send_replace(true);
+            }
+            tokio::select! {
+                result=&mut execute=>break result,
+                _=shutdown.changed(),if stop_reason.is_none()=>{},
+                _=changes.changed(),if stop_reason.is_none()=>{},
+            }
+        };
+        (stop_reason, result)
     };
     let (status, text) = match (stop_reason, result) {
         (Some(reason), Err(message)) => (reason, message),
@@ -215,8 +234,10 @@ async fn run_job(
         let s = session.clone();
         let j = job.clone();
         let t = text.clone();
-        match tokio::task::spawn_blocking(move || store::finish_external(&c, &s, &j, status, &t))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            store::finish_external_with_release(&c, &s, &j, status, &t, released)
+        })
+        .await
         {
             Ok(Ok(())) => return,
             e => eprintln!("external_agent_settlement_failed: {e:?}"),

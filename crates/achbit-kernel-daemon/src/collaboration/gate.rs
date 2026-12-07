@@ -199,7 +199,14 @@ fn valid_people(db: &Connection, p: &str, record: &Value, envelope: &Value) -> R
     let tags = strings(&envelope["message"], "tags")?;
     for to in strings(record, "recipientIds")? {
         let recipient = enabled_member(db, p, &to)?;
-        if !entities::may_send(&author, &recipient, kind) {
+        let introduced = match envelope["message"]["consultAttempts"]
+            .get(&to)
+            .and_then(Value::as_str)
+        {
+            Some(origin) => consult::current(db, p, origin, &author, &recipient, kind)?,
+            None => false,
+        };
+        if !entities::may_send(&author, &recipient, kind) && !introduced {
             return fail("Original message recipients are no longer authorized");
         }
         if !broadcast
@@ -255,7 +262,7 @@ pub(super) fn hold(
     let routing = json!({"direct":direct,"broadcast":command["broadcast"]==true,"subscribers":command["subscribers"]==true});
     let envelope = json!({"message":payload,"routing":routing,"sourceTaskId":task,"sourceAttemptId":attempt,"userRequest":origin});
     db.execute("INSERT INTO collab_message_reviews(project,id,kind,status,data,envelope,deadline) VALUES(?,?,?,'pending',?,?,?)",
-        params![p,message,key,row.to_string(),envelope.to_string(),deadline])?;
+        params![p,message,key,row.to_string(),bus_reader::audit_payload("message.review.submitted",&envelope).to_string(),deadline])?;
     let sequence = append(
         db,
         p,
@@ -296,12 +303,14 @@ pub(super) fn hold(
 }
 
 fn envelope(db: &Connection, p: &str, m: &str) -> R<Value> {
-    read_json(
+    let mut value = read_json(
         db,
         "SELECT envelope FROM collab_message_reviews WHERE project=? AND id=?",
         params![p, m],
     )?
-    .ok_or_else(|| Failure("Review submission missing".into()))
+    .ok_or_else(|| Failure("Review submission missing".into()))?;
+    bus_reader::hydrate_message(db, p, &mut value["message"])?;
+    Ok(value)
 }
 
 fn current(db: &Connection, p: &str, row: &Value) -> R<()> {

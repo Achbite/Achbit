@@ -233,7 +233,7 @@ export interface PlanScopeExtension {
 
 const agentTurnPolicies = {
   models: 'tools',
-  projectMembers: 'tools', projectSend: 'tools', projectAssign: 'agents', projectInspect: 'tools', projectRetry: 'agents', projectReview: 'agents', projectRequestOpinion: 'agents', projectConfigureModel: 'exclusive', projectWait: 'tools',
+  projectCreateMember: 'exclusive', projectPublish: 'exclusive', projectMembers: 'tools', projectSend: 'tools', projectAssign: 'agents', projectInspect: 'tools', projectRetry: 'agents', projectReview: 'agents', projectRequestOpinion: 'agents', projectConfigureModel: 'exclusive', projectSetFailureReviewer: 'exclusive', projectWait: 'tools',
   spawn: 'agents',
   assign: 'agents',
   send: 'tools',
@@ -249,9 +249,20 @@ export function agentTurnPolicy(input: Record<string, unknown>): 'tools' | 'agen
   return agentTurnPolicies[input.action as AgentOperation['action']];
 }
 
+const delegatedReferenceIdsSchema = { type: 'array', maxItems: 8, uniqueItems: true, items: { type: 'string', minLength: 1 },
+  description: 'Select attached file or directory referenceIds from your input to share with this assignee for reading.' };
+
+function selectedReferenceIds(input: Record<string, unknown>): { referenceIds?: string[] } {
+  if (input.referenceIds === undefined) return {};
+  if (!Array.isArray(input.referenceIds) || input.referenceIds.length > 8 || new Set(input.referenceIds).size !== input.referenceIds.length) {
+    throw new SessionControlError('agent_reference_ids_invalid', 'Select up to eight distinct attachment referenceIds.', '$.referenceIds');
+  }
+  return { referenceIds: input.referenceIds.map(id => requiredIdentifier(id, 'referenceIds')) };
+}
+
 /** Detailed contracts are returned by discovery, leaving the provider tool prefix stable. */
 export function agentOperationDefinitions({ messaging, delegation, continuation }: AgentCapabilities,
-  options: { fullConfiguration?: boolean; helperMenu?: boolean; presetIds?: string[]; profileIds?: string[]; productComponentIds?: string[]; canSpawn?: boolean; project?: boolean; projectPlanner?: boolean; opinionReviewerIds?: string[]; allowChildDelegation?: boolean; coordinator?: boolean } = {}): JsonObject[] {
+  options: { fullConfiguration?: boolean; helperMenu?: boolean; presetIds?: string[]; profileIds?: string[]; productComponentIds?: string[]; canSpawn?: boolean; project?: boolean; projectPlanner?: boolean; projectCoordinator?: boolean; allowCustomMembers?: boolean; opinionReviewerIds?: string[]; allowChildDelegation?: boolean; coordinator?: boolean } = {}): JsonObject[] {
   const operation = (action: string, description: string, properties: JsonObject = {}, required: string[] = [], constraints?: JsonObject): JsonObject => ({
     action, description, turn: action === 'spawn' ? { async: 'agentCalls', wait: 'singleCall' }
       : agentTurnPolicies[action as AgentOperation['action']] === 'tools' ? 'independentTools'
@@ -259,10 +270,25 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
       required: ['action', ...required], properties: { action: { type: 'string', const: action }, ...properties }, ...constraints },
   });
   const id = { type: 'string', minLength: 1 };
+  const selection = {model:id, effort:{...id, description:'A reasoning effort supported by the selected executor.'}};
+  const routes = {type:'array', maxItems:512, items:id};
+  const customExecutor = {type:'object',additionalProperties:false,required:['name','kind','executable','transport'],properties:{
+    name:id,kind:{const:'custom'},executable:id,transport:{const:'oneshot-stdio'},
+    args:{type:'array',items:{type:'string'},description:'Executable arguments, including optional {model} and {effort} placeholders.'},
+    ...selection,timeoutMs:{type:'integer',minimum:1},
+  }};
   const requestCapacity = { ...id, maxLength: 1024, description: 'If this dispatch exceeds subagent capacity, explain why waiting or reusing a member will not suffice. Approval covers this dispatch only.' };
   return [
     operation('models', 'Discover available operations and model profiles.'),
     ...(options.project ? [
+      ...(options.projectCoordinator ? [operation('projectPublish', 'Address your next answer to the user. Use for a public milestone or final report from background collaboration.')] : []),
+      ...(delegation && options.projectCoordinator ? [operation('projectSetFailureReviewer',
+        'Choose the specialist for failures in this conversation. Check projectMembers for the user’s team and fixed assignment first. Reuse an existing member by ID, or use one available template role when creating members is enabled. The specialist retains the investigation context. An explicit user assignment takes precedence.',
+        {reviewerId:id, templateId:id, roleId:id}, [], {oneOf:[{required:['reviewerId'],not:{anyOf:[{required:['templateId']},{required:['roleId']}]}},{required:['templateId','roleId'],not:{required:['reviewerId']}}]})] : []),
+      ...(delegation && options.projectCoordinator && options.allowCustomMembers ? [operation('projectCreateMember',
+        'Create a member in this conversation using a registered executor or supply a conversation-private CLI. Templates and defaults are optional.',
+        {name:id,registrationId:id,executor:customExecutor,...selection, roleDescription:id, canDelegate:{type:'boolean'},
+          canBroadcast:{type:'boolean'}, contacts:routes, subscriptions:routes, sendTypes:routes, receiveTypes:routes}, ['name'], {oneOf:[{required:['registrationId']},{required:['executor']}]})] : []),
       operation('projectMembers', 'Read your authorized project contacts and current tasks.'),
       operation('projectInspect', 'Read the original evidence and error for an authorized task attempt before deciding a response.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']),
       ...(delegation && options.projectPlanner ? [operation('projectConfigureModel',
@@ -277,14 +303,16 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
       ...(delegation ? [operation('projectReview', 'As responsible coordinator, inspect the current successful attempt with projectInspect. Compare its evidence with the user request, explain your decision, and accept or return it for revision. Ask the user through the interaction control if a material decision belongs to them.',
         { taskId: id, attemptId: id, decisionId: id, decision: { type: 'string', enum: ['accept', 'revise'] }, note: id },
         ['taskId', 'attemptId', 'decisionId', 'decision', 'note'])] : []),
-      ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id }, ['member', 'task'])] : []),
+      ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id, ...selection, referenceIds:delegatedReferenceIdsSchema, reviewerId:{...id,description:'Optional registered native reviewer for this delivery.'}, failureReviewerId:{...id,description:'Optional specialist for failures on this task. The user’s team assignment takes precedence.'}, consult:{type:'array',maxItems:8,
+          items:{type:'object',additionalProperties:false,required:['member','topic'],properties:{member:id,topic:id}},
+          description:'Optional authorized contacts and the specific question each can answer.'} }, ['member', 'task'])] : []),
       ...(messaging ? [
-        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. To answer a specific message use its replyTo reference.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
+        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. For a reply, set replyTo to the original message ID. To return a decision across a failure.escalated route, send type "answer" to its reporting member.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
         operation('projectWait', 'Wait for one replyTo returned by send, assignment or retry. Independent tool calls in the same turn run before the wait.', { replyTo: id }, ['replyTo']),
       ] : []),
     ] : []),
     ...(delegation && options.canSpawn !== false ? [operation('spawn', 'Create a child agent. Async overlaps work; wait pauses for a result or message. A final answer ends the child task and releases execution; continuation retains history, not an active wait. Permissions and configuration inherit from the parent. Select a template using the returned fields. model-services.md in productDocsPath has examples.', {
-      requestCapacity, task: { ...id, description: 'Give the child necessary context, a bounded goal, scope and expected evidence. It receives this task, not the parent conversation.' }, name: id, delivery: { type: 'string', enum: ['wait', 'async'], description: 'Use async to overlap independent work; wait when the next step depends on the result.' },
+      requestCapacity, referenceIds: delegatedReferenceIdsSchema, task: { ...id, description: 'Give the child necessary context, a bounded goal, scope and expected evidence. It receives this task, not the parent conversation.' }, name: id, delivery: { type: 'string', enum: ['wait', 'async'], description: 'Use async to overlap independent work; wait when the next step depends on the result.' },
       preset: { type: options.fullConfiguration ? ['string','null'] : 'string', enum: [...(options.presetIds ?? ['analysis', 'collaboration']), ...(options.fullConfiguration ? [null] : [])], description: 'Select an available template. In full configuration, null creates a fresh instance from inherited components, without a template.' },
       ...(options.fullConfiguration && options.coordinator !== false ? {
         peerGroup: {type:'string',pattern:teamKeyPattern,description:'Optional direct-peer group for sibling workers created in this root run. Both peers must have team messaging and the same group. Does not include their assistants.'},
@@ -322,7 +350,7 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
     ...(messaging || delegation ? [operation('send', 'Send a message to an active permitted contact. Independent sends and ordinary tools may share a turn. Delivery records the message, not agreement. Does not start tasks; ask the coordinator to assign an idle member.', { agentId: id, text: id }, ['agentId', 'text'])] : []),
     ...(delegation && options.coordinator !== false && options.canSpawn !== false ? [
       operation('assign', 'Coordinator only: asynchronously assign a new task to an idle retained agent, preserving its Session, model and configuration. Use send for an active task.',
-        { agentId: id, requestCapacity, task: { ...id, description: 'Necessary context, scope and expected evidence for the new task.' } }, ['agentId', 'task']),
+        { agentId: id, requestCapacity, referenceIds: delegatedReferenceIdsSchema, task: { ...id, description: 'Necessary context, scope and expected evidence for the new task.' } }, ['agentId', 'task']),
     ] : []),
     ...(delegation ? [
       operation('compact', 'Request child context compaction at its next safe model boundary, or before its next task if idle. Does not start work or interrupt tools.',
@@ -501,6 +529,28 @@ export function decodeSessionControlCall(
   };
 }
 
+function decodeProjectExecutor(value: JsonObject[string]) {
+  if (!isRecord(value)) throw new SessionControlError('project_executor_invalid','Supply the private CLI definition.');
+  const optional=['args','model','effort','timeoutMs'];
+  assertExactKeys(value,['name','kind','executable','transport',...optional],optional);
+  if (value.kind!=='custom' || value.transport!=='oneshot-stdio') throw new SessionControlError('project_executor_invalid','Use the custom oneshot-stdio transport.');
+  const executor:Extract<AgentOperation,{action:'projectCreateMember';executor:unknown}>['executor']={
+    name:requiredText(value.name,'name'), kind:value.kind, executable:requiredText(value.executable,'executable'), transport:value.transport,
+  };
+  if(value.args!==undefined) {
+    if(!Array.isArray(value.args) || !value.args.every((arg):arg is string=>typeof arg==='string')) throw new SessionControlError('project_executor_invalid','CLI args must be strings.');
+    executor.args=value.args;
+  }
+  if(value.timeoutMs!==undefined) {
+    if(typeof value.timeoutMs!=='number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs<1)
+      throw new SessionControlError('project_executor_invalid','Specify a positive timeoutMs.');
+    executor.timeoutMs=value.timeoutMs;
+  }
+  if(value.model!==undefined) executor.model=requiredText(value.model,'model');
+  if(value.effort!==undefined) executor.effort=requiredText(value.effort,'effort');
+  return executor;
+}
+
 function capacityReason(input: JsonObject): {requestCapacity?: string} {
   if (input.requestCapacity === undefined) return {};
   const reason = requiredText(input.requestCapacity, 'requestCapacity');
@@ -513,16 +563,54 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
     case 'models':
       assertExactKeys(input, ['action']);
       return { action: 'models' };
+    case 'projectPublish':
     case 'projectMembers':
       assertExactKeys(input, ['action']);
       return { action: input.action };
-    case 'projectAssign':
-      if (input.member !== undefined) {
-        assertExactKeys(input, ['action','member','task']);
-        return { action: input.action, member: requiredText(input.member, 'member'), task: requiredText(input.task, 'task') };
+    case 'projectCreateMember':
+    case 'projectAssign': {
+      const optional=['model','effort'];
+      const selected={
+        ...(input.model===undefined ? {} : {model:requiredText(input.model,'model')}),
+        ...(input.effort===undefined ? {} : {effort:requiredText(input.effort,'effort')}),
+      };
+      if (input.action==='projectCreateMember') {
+        const lists=['contacts','subscriptions','sendTypes','receiveTypes'] as const;
+        const flags=['canDelegate','canBroadcast'] as const;
+        const config=[...optional,'roleDescription',...flags,...lists];
+        const privateCli=input.executor!==undefined;
+        assertExactKeys(input,['action','name',privateCli?'executor':'registrationId',...config],config);
+        const member:Extract<AgentOperation,{action:'projectCreateMember'}>={
+          action:input.action, name:requiredText(input.name,'name'), ...selected,
+          ...(privateCli ? {executor:decodeProjectExecutor(input.executor!)} : {registrationId:requiredIdentifier(input.registrationId,'registrationId')}),
+        };
+        if(input.roleDescription!==undefined) member.roleDescription=requiredText(input.roleDescription,'roleDescription');
+        for(const key of flags) {
+          if(input[key]===undefined) continue;
+          if(typeof input[key]!=='boolean') throw new SessionControlError('project_member_flag_invalid',key+' must be boolean.');
+          member[key]=input[key];
+        }
+        for(const key of lists) {
+          const list=input[key];
+          if(list===undefined) continue;
+          if(!Array.isArray(list) || list.length>512) throw new SessionControlError('project_member_routes_invalid',key+' must be a list of at most 512 entries.');
+          member[key]=list.map(value=>requiredText(value,key));
+        }
+        return member;
       }
-      assertExactKeys(input, ['action','memberId','task']);
-      return { action: input.action, memberId: requiredIdentifier(input.memberId, 'memberId'), task: requiredText(input.task, 'task') };
+      const address=input.member===undefined?'memberId':'member';
+      assertExactKeys(input,['action',address,'task','consult','reviewerId','failureReviewerId','referenceIds',...optional],['consult','reviewerId','failureReviewerId','referenceIds',...optional]);
+      const consult=input.consult;
+      if (consult!==undefined && (!Array.isArray(consult) || consult.length>8))
+        throw new SessionControlError('project_consult_invalid','Supply up to eight contacts.');
+      const contacts=Array.isArray(consult) ? consult.map(item=>{
+        if (!item || typeof item!=='object' || Array.isArray(item)) throw new SessionControlError('project_consult_invalid','Specify the member and question.');
+        assertExactKeys(item,['member','topic']);
+        return {member:requiredText(item.member,'member'), topic:requiredText(item.topic,'topic')};
+      }) : undefined;
+      return {action:input.action,task:requiredText(input.task,'task'),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
+        ...(address==='member'?{member:requiredText(input.member,'member')}:{memberId:requiredIdentifier(input.memberId,'memberId')})};
+    }
     case 'projectSend': {
       const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast'];
       assertExactKeys(input, ['action', 'to', 'text', ...optional], optional);
@@ -549,6 +637,14 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
     case 'projectWait':
       assertExactKeys(input, ['action','replyTo']);
       return { action: input.action, replyTo: requiredIdentifier(input.replyTo,'replyTo') };
+    case 'projectSetFailureReviewer': {
+      if (input.reviewerId !== undefined) {
+        assertExactKeys(input,['action','reviewerId']);
+        return {action:input.action,reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')};
+      }
+      assertExactKeys(input,['action','templateId','roleId']);
+      return {action:input.action,templateId:requiredIdentifier(input.templateId,'templateId'),roleId:requiredIdentifier(input.roleId,'roleId')};
+    }
     case 'projectConfigureModel': {
       assertExactKeys(input, ['action','member','model','effort'], ['model','effort']);
       if (input.model === undefined && input.effort === undefined)
@@ -574,8 +670,8 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       return { action: input.action, taskId: requiredIdentifier(input.taskId, 'taskId'), attemptId: requiredIdentifier(input.attemptId, 'attemptId'),
         decisionId: requiredIdentifier(input.decisionId, 'decisionId'), decision: input.decision, note: requiredText(input.note, 'note') };
     case 'spawn': {
-      assertExactKeys(input, ['action', 'task', 'name', 'delivery', 'requestCapacity', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope'],
-        ['requestCapacity', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope']);
+      assertExactKeys(input, ['action', 'task', 'name', 'delivery', 'requestCapacity', 'referenceIds', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope'],
+        ['requestCapacity', 'referenceIds', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope']);
       if (input.preset !== undefined && input.preset !== null) requiredText(input.preset, 'preset');
       if (input.capabilities !== undefined && ((!input.capabilities || typeof input.capabilities !== 'object' || Array.isArray(input.capabilities))
         || Object.entries(input.capabilities).some(([key, value]) => !['messaging', 'continuation', 'delegation'].includes(key)
@@ -599,7 +695,7 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       const components = decodeAgentRecipe(Object.fromEntries(['runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'fileScope']
         .filter(key => input[key] !== undefined).map(key => [key, input[key]])));
       return { action: input.action, task: requiredText(input.task, 'task'), name: requiredText(input.name, 'name'), delivery: input.delivery,
-        ...components, ...capacityReason(input),
+        ...components, ...capacityReason(input), ...selectedReferenceIds(input),
         ...(input.preset !== undefined ? { preset: input.preset as string | null } : {}),
         ...(input.peerGroup !== undefined ? {peerGroup:teamKey(input.peerGroup)} : {}),
         ...(input.helpers !== undefined ? {helpers:decodeAgentHelpers(input.helpers)} : {}),
@@ -618,8 +714,8 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       return { action: 'compact', agentId: requiredIdentifier(input.agentId, 'agentId'),
         ...(input.focus !== undefined ? { focus: requiredText(input.focus, 'focus') } : {}) };
     case 'assign':
-      assertExactKeys(input, ['action', 'agentId', 'task', 'requestCapacity'], ['requestCapacity']);
-      return { action: 'assign', agentId: requiredIdentifier(input.agentId, 'agentId'), task: requiredText(input.task, 'task'), ...capacityReason(input) };
+      assertExactKeys(input, ['action', 'agentId', 'task', 'requestCapacity', 'referenceIds'], ['requestCapacity', 'referenceIds']);
+      return { action: 'assign', agentId: requiredIdentifier(input.agentId, 'agentId'), task: requiredText(input.task, 'task'), ...capacityReason(input), ...selectedReferenceIds(input) };
     case 'wait': {
       assertExactKeys(input, ['action', 'taskIds'], ['taskIds']);
       if (input.taskIds === undefined) return { action: 'wait' };

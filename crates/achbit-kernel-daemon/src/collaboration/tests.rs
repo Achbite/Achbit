@@ -53,8 +53,11 @@ impl Store {
             .unwrap();
     }
 }
+mod member_requests;
 mod registry;
 mod registry_removal_tests;
+mod scope_domain;
+mod task_materials_tests;
 
 #[test]
 fn mail_receipt_survives_reopen_without_polling_and_revocation_rechecks_visibility() {
@@ -1206,28 +1209,169 @@ mod team;
 #[test]
 fn codex_account_source_is_explicit_and_only_available_to_user_management() {
     let st = Store::new();
-    let mut entry = json!({"id":"codex-test","kind":"codex","name":"Codex","executable":"codex"});
-    let save = |entry: &Value, revision: u64| {
-        st.cmd(
-            json!({
-                "action":"registry.save","entity":entry,"expectedRevision":revision
-            }),
+    for provider in ["codex", "dsh"] {
+        let key = format!("{provider}-test");
+        let mut entry = json!({"id":key,"kind":provider,"name":provider,"executable":provider});
+        let save = |entry: &Value, revision: u64| {
+            st.cmd(
+                json!({
+                    "action":"registry.save","entity":entry,"expectedRevision":revision
+                }),
+                false,
+            )
+        };
+        assert_eq!(save(&entry, 0).unwrap()["accountProfile"], "managed");
+        entry["accountProfile"] = json!("official");
+        assert_eq!(save(&entry, 1).unwrap()["accountProfile"], "official");
+        entry.as_object_mut().unwrap().remove("accountProfile");
+        assert_eq!(save(&entry, 2).unwrap()["accountProfile"], "official");
+        entry["accountProfile"] = json!("/untrusted/location");
+        assert!(save(&entry, 3).is_err());
+        for action in ["status", "login", "cancel", "usage", "logout"] {
+            let request = json!({"action": format!("registry.account.{action}"), "id":key});
+            assert!(st.cmd(request.clone(), true).is_err());
+            assert_eq!(
+                st.cmd(request, false).unwrap()["accountProfile"],
+                "official"
+            );
+        }
+    }
+}
+
+#[test]
+fn assignment_guidance_model_and_retirement_follow_one_scoped_appointment() {
+    let store = Store::new();
+    store.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    store.fact(
+        "a",
+        2,
+        "run.started",
+        "plan",
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let scoped = json!({"projectId":"p","scopeSessionId":"a"});
+    let mut cmd = scoped.clone();
+    cmd["action"] = json!("team.activate");
+    let coordinator = store.cmd(cmd, false).unwrap();
+    for (name, contact) in [("design", ""), ("worker", "design")] {
+        let m = json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
+            "entity":{"id":name,"name":name,"registrationId":"native","model":"complex","managerId":coordinator["id"],"contacts":if contact.is_empty(){vec![]}else{vec![contact]}}});
+        store.cmd(m, false).unwrap();
+    }
+    let m=store.cmd(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":1,"rememberAsDefault":false,
+        "entity":{"id":"design","name":"design","registrationId":"native","managerId":coordinator["id"],"contacts":["worker"]}}),false).unwrap();
+    assert_eq!(m["revision"], 2);
+    let mut create = json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":"worker","title":"check","requestId":"first","model":"flash",
+        "consult":[{"member":"design","topic":"wire format"}]});
+    let first = store.cmd(create.clone(), false).unwrap();
+    let attempt = &first["attempts"][0];
+    assert_eq!(attempt["registration"]["model"], "flash");
+    assert_eq!(attempt["sources"]["model"], "attempt");
+    assert_eq!(first["contactGuide"]["contacts"][0]["memberId"], "design");
+    assert_eq!(
+        first["contactGuide"]["escalateTo"]["memberId"],
+        coordinator["id"]
+    );
+    assert!(work::assignment(&first, attempt)
+        .unwrap()
+        .contains("wire format"));
+    assert_eq!(store.cmd(create.clone(), false).unwrap()["id"], first["id"]);
+    create["requestId"] = json!("second");
+    create.as_object_mut().unwrap().remove("model");
+    let second = store.cmd(create.clone(), false).unwrap();
+    assert_eq!(second["attempts"][0]["registration"]["model"], "complex");
+    let mut retire = json!({"action":"member.retire","projectId":"p","scopeSessionId":"a","memberId":"worker","expectedRevision":1,"requestId":"retire1","policy":"whenIdle"});
+    let blocked = store.cmd(retire.clone(), false).unwrap();
+    assert_eq!(blocked["state"], "blocked");
+    assert_eq!(blocked["affectedAttempts"].as_array().unwrap().len(), 2);
+    retire["requestId"] = json!("retire2");
+    retire["policy"] = json!("afterCurrent");
+    let draining = store.cmd(retire.clone(), false).unwrap();
+    assert_eq!(draining["state"], "draining");
+    create["requestId"] = json!("closed");
+    assert!(store.cmd(create, false).is_err());
+    retire["requestId"] = json!("retire3");
+    retire["policy"] = json!("stop");
+    retire["expectedRevision"] = draining["revision"].clone();
+    let done = store.cmd(retire.clone(), false).unwrap();
+    assert_eq!(done["state"], "retired");
+    assert_eq!(store.cmd(retire, false).unwrap(), done);
+    let history=store.cmd(json!({"action":"member.history","projectId":"p","scopeSessionId":"a","memberId":"worker"}),false).unwrap();
+    assert_eq!(history["tasks"].as_array().unwrap().len(), 2);
+    let view = store
+        .cmd(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
             false,
         )
-    };
-    assert_eq!(save(&entry, 0).unwrap()["accountProfile"], "managed");
-    entry["accountProfile"] = json!("official");
-    assert_eq!(save(&entry, 1).unwrap()["accountProfile"], "official");
-    entry.as_object_mut().unwrap().remove("accountProfile");
-    assert_eq!(save(&entry, 2).unwrap()["accountProfile"], "official");
-    entry["accountProfile"] = json!("/untrusted/location");
-    assert!(save(&entry, 3).is_err());
-    for action in ["status", "login", "cancel", "usage", "logout"] {
-        let request = json!({"action": format!("registry.account.{action}"),"id":"codex-test"});
-        assert!(st.cmd(request.clone(), true).is_err());
-        assert_eq!(
-            st.cmd(request, false).unwrap()["accountProfile"],
-            "official"
-        );
-    }
+        .unwrap();
+    assert_eq!(view["retiredMembers"][0]["id"], "worker");
+    assert!(!view["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == "worker"));
+}
+
+#[test]
+fn custom_executor_declares_argv_slots_and_coordinator_uses_explicit_authority() {
+    let store = Store::new();
+    store.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    store.fact(
+        "a",
+        2,
+        "run.started",
+        "plan",
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    store
+        .cmd(
+            json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+            false,
+        )
+        .unwrap();
+    let create = json!({"action":"member.createForSession","projectId":"p","sessionId":"a","runId":"plan","name":"reader","registrationId":"native","requestId":"new"});
+    assert!(store.cmd(create.clone(), true).is_err());
+    store.cmd(json!({"action":"team.setCustomizationPolicy","projectId":"p","scopeSessionId":"a","requestId":"enable","enabled":true}),false).unwrap();
+    let m = store.cmd(create.clone(), true).unwrap();
+    assert_eq!(store.cmd(create, true).unwrap()["id"], m["id"]);
+    let executor = json!({"name":"Local reader","kind":"custom","transport":"oneshot-stdio","executable":"/bin/cat","args":[]});
+    let custom=store.cmd(json!({"action":"member.createForSession","projectId":"p","sessionId":"a","runId":"plan","name":"private","requestId":"private","executor":executor}),true).unwrap();
+    let key = id(&custom, "registrationId").unwrap();
+    let registry = store.cmd(json!({"action":"registry.list"}), false).unwrap();
+    assert!(!registry["registrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == key));
+    assert!(store.cmd(json!({"action":"template.save","expectedRevision":0,"entity":{"id":"cannot-export","name":"private","members":[{"id":"role","name":"reader","registrationId":key}]}}),false).is_err());
+    let saved=store.cmd(json!({"action":"template.save","expectedRevision":0,"entity":{"id":"demo","name":"sample","members":[{"id":"role","name":"reader","registrationId":"native"}]}}),false).unwrap();
+    let delete = json!({"action":"template.delete","templateId":"demo","expectedRevision":saved["revision"],"requestId":"del"});
+    assert_eq!(
+        store.cmd(delete.clone(), false).unwrap(),
+        store.cmd(delete, false).unwrap()
+    );
+    transaction(&store.c, &store.s, |db| {
+        team_delete::purge(db, &["a".to_owned()]).map_err(Failure)?;
+        assert!(registration(db, key).is_err());
+        Ok(())
+    })
+    .unwrap();
+    let manifest = json!({"kind":"custom","args":["--model={model}","--flag"],"model":"x y"});
+    assert_eq!(
+        appointment::custom_args(&manifest).unwrap(),
+        vec!["--model=x y", "--flag"]
+    );
+    assert!(!appointment::accepts(&manifest, "effort"));
 }

@@ -80,6 +80,12 @@ const productToolGuidance: ToolGuidanceContributor = input => {
 };
 
 /** Installed by the Achbit product. The standalone Session registry has no product defaults. */
+// This instruction is selected by the coordinator's frozen run mandate and active agent control.
+export const projectCoordinatorInstruction = {
+  id:'achbit.project-coordinator',
+  text:'Answer human input directly. For a public milestone during background coordination, select agent action projectPublish, then give the user your report. Other background answers stay with the coordination run. When assigning work, provide relevant background and optional contacts with their specific questions. Members consult the named contact first, then return unresolved issues or questions of user intent to the coordinator. When a member needs a user decision, use the user interaction tool in the user’s language. Explain the task and decision, and offer supported options with their consequences. For a failure.escalated message, first inspect the cited attempt and include the investigation findings, uncertainty and impact. Once the user responds, return their choice or free-text reply to the member who asked using projectSend, type "answer", and replyTo set to that incoming message’s ID. Use projectMembers for current tasks and projectInspect for a specific attempt. A delivery or human input can wake your next turn.',
+};
+
 export const achbitProductComponents: readonly SessionProductComponent[] = [
   { id: 'achbit.collaboration', enabledByDefault: true, text: `For work that needs investigation or action, briefly tell the user what you will establish, then proceed. Update them at meaningful discoveries, changes of approach, blockers or substantial waits. One update can cover related operations; avoid narrating every tool call.
 

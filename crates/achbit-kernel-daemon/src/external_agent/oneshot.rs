@@ -17,16 +17,33 @@ pub(super) async fn execute(
         .child;
     let mut exited = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())
         .map_err(|e| e.to_string())?;
+    let agy = r.job.transport == "antigravity-headless";
+    let inbox = (agy && r.job.owner_session.is_some()).then(|| super::inbox::Inbox::new(r));
+    let key = (
+        r.job.owner_session.clone().unwrap_or_default(),
+        r.job.attempt_id.clone(),
+    );
     let operation = async {
         let write = async {
+            let payload = if agy {
+                format!(
+                    "{}\n",
+                    serde_json::json!({"event":"user","message":{"content":r.job.prompt}})
+                )
+            } else {
+                r.job.prompt.clone()
+            };
             input
-                .write_all(r.job.prompt.as_bytes())
+                .write_all(payload.as_bytes())
                 .await
                 .map_err(|e| format!("oneshot_stdin: {e}"))?;
             drop(input);
             Ok::<_, String>(())
         };
         let collect = async {
+            if agy {
+                return super::antigravity::read(output, key, inbox).await;
+            }
             let mut bytes = Vec::new();
             output
                 .take((MAX_LINE + 1) as u64)
