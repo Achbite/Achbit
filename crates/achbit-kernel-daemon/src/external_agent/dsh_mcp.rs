@@ -38,6 +38,10 @@ pub(super) fn append_args(
 }
 
 /// Private protocol notifications are separate from the member's model tools.
+/// The interactive member transport only exists on POSIX today, so the listener
+/// and its lifecycle loop are gated with it instead of naming a Unix type on
+/// every other target.
+#[cfg(unix)]
 pub(super) async fn births(
     listener: Option<tokio::net::UnixListener>,
     run: &super::Run<'_>,
