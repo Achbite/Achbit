@@ -54,7 +54,7 @@ Open **Settings → Agent management**, select a registered Codex or DeepSeek Ha
 | Registered CLI | Account source | Information from the CLI |
 | --- | --- | --- |
 | Codex | Select the local official CLI profile to reuse an existing sign-in, or select a dedicated registration profile. Older registrations default to their dedicated profile. | The official app server reports account type, any supplied plan, usage windows and reset times, and available credit fields. Signing out of the local profile also signs out its other CLI users. |
-| DeepSeek Harness | A dedicated vendor profile for this registration. Its official Web Host owns browser authorization and credential storage. | The Host checks the profile and returns recharge and bonus wallet balances by currency. Each amount is displayed as returned. |
+| DeepSeek Harness | The registration uses a dedicated profile by default. Select the local official profile to use the CLI’s existing sign-in. Its Web Host owns browser authorization and credential storage. Signing out of that shared profile also signs out its other CLI users. | The Host checks the profile and returns recharge and bonus wallet balances by currency. Each amount is displayed as returned. |
 
 Member task execution has a separate permission boundary. A successful account check applies to the registered CLI profile. The member session keeps its own execution history and sandbox.
 
