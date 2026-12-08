@@ -63,6 +63,10 @@ class State(fixture.ProviderState):
         receipt = receipts[-1]['payload']
         names = {tool['canonicalName']: tool['wireName'] for tool in receipt['tools']}
         require(set(names.values()) == {tool['function']['name'] for tool in body['tools']}, 'Wire directory differs from receipt')
+        if lane in ('MEMBER_INITIAL', 'MEMBER_FOLLOWUP'):
+            require('plan.publish' in names, 'The explicitly Plan-enabled collaborator lacks plan.publish')
+        if lane in ('MAIN_CANCEL', 'CHILD_CANCEL'):
+            require('plan.publish' not in names, 'Default collaboration should not advertise an unused Plan tool')
         require(body.get('stream') is True, 'Provider request is not streaming')
         require(body['model'] == ('mock-main' if lane.startswith('MAIN_') else 'mock-agent'), 'Independent model binding lost')
         if not lane.startswith('MAIN_'):
@@ -251,7 +255,7 @@ class Provider(fixture.MockProviderHandler):
             elif lane == 'MAIN_CANCEL':
                 if ordinal == 1:
                     agent('cancel-child', action='spawn', preset='collaboration', capabilities=ANALYSIS_CAPABILITIES,
-                          tools=dict(kernel=[], controls=['interaction.request'], plugins=False),
+                          tools=dict(kernel=[], controls=['interaction.request', 'plan.publish'], plugins=False),
                           task='CHILD_CANCEL', name='Waiting child', delivery='async')
                 else:
                     require(ordinal == 2, 'Parent resumed unexpectedly before cancellation')
@@ -266,8 +270,10 @@ class Provider(fixture.MockProviderHandler):
             self.close_connection = True
 
 
-def configure(daemon, server):
+def configure(daemon, server, mode):
     fixture.write_configuration(daemon.config_root, f'http://127.0.0.1:{server.server_port}/v1', {
+        # Only the file-plan scenario opts into Plan; cancellation retains the product default.
+        **({'agent.permissions.workspaceMutation': 'plan'} if mode == 'basic' else {}),
         'agent.subagents.enabled': True, 'agent.subagents.allowFullConfiguration': True, 'agent.subagents.profileId': 'e2e-agent',
         'agent.subagents.reasoningEffort': 'xhigh', 'agent.subagents.maxCallsPerRun': 3,
         # The family retains both the collaborator and its nested reader until explicit close.
@@ -487,7 +493,7 @@ def check_mode(mode):
         report = {'scenario': mode, 'status': 'failed'}
         thread.start()
         try:
-            configure(daemon, server)
+            configure(daemon, server, mode)
             daemon.start()
             state.session = fixture.create_session(daemon, workspace)['sessionId']
             report.update(sessionId=state.session, hostPid=daemon.process.pid, hostPort=daemon.port, providerPort=server.server_port)

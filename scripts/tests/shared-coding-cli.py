@@ -47,7 +47,15 @@ class Provider(h.MockProviderHandler):
                     'a default Full prose component leaked into the shared prefix')
             if state.baseline is None:
                 state.baseline = defs[:4]
-            require(defs[:4] == state.baseline, 'the same bindings must not change definitions after mode/activation')
+            expected = state.baseline
+            if state.lane == 'default' and state.product_docs:
+                # The default product component advertises the installed guide on the read tool.
+                # Compare all four schemas and every other description byte for byte.
+                guide = str(Path(state.product_docs) / 'external-agent-setup.md')
+                require(Path(guide).is_file(), 'Declared product setup guide does not exist')
+                hint = 'To set up an external Agent CLI, read the installed guide at ' + json.dumps(guide, ensure_ascii=False) + '.'
+                expected = [{**expected[0], 'description': expected[0]['description'] + '\n' + hint}, *expected[1:]]
+            require(defs[:4] == expected, 'core tool definitions changed beyond the selected installed-guide hint')
             if state.turn == 1 and state.capture:
                 (state.capture / (state.lane + '-first.json')).write_text(json.dumps(body, ensure_ascii=False, indent=2) + '\n')
             results = {m['tool_call_id']: h.tool_content(m['content']) for m in body['messages'] if m['role'] == 'tool'}
@@ -124,6 +132,8 @@ def main():
                     'agent.permissions.shellAccess':'workspace', 'agent.permissions.networkRead':'deny',
                     'agent.permissions.external':'deny','agent.subagents.enabled':False})
                 daemon.start()
+                settings = h.api_json(daemon.base_url, '/api/user-settings', token=daemon.token)
+                state.product_docs = settings['environment'].get('productDocsPath')
                 for lane in ('minimal', 'bare', 'default', 'selected'):
                     state.lane, state.turn = lane, 0
                     recipe = {'permissionPolicy':{'id':'workspace-only'}}
