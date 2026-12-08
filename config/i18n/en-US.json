@@ -1433,6 +1433,8 @@
     "collaboration.memberReading.excerpt": "Collapse original",
     "collaboration.memberReading.input": "Task input",
     "collaboration.memberReading.execution": "Execution",
+    "collaboration.memberReading.windowsLpac": "Achbit Windows LPAC · Project read-only",
+    "collaboration.memberReading.interruptedOutput": "Output received before execution was interrupted",
     "collaboration.memberReading.delivery": "Delivery",
     "collaboration.memberReading.earlierRounds": "Show {n} earlier rounds",
     "collaboration.memberReading.round": "Round {n}",

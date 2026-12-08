@@ -160,7 +160,7 @@ export interface CollaborationAttemptCommunication {
 export interface CollaborationAttemptActivity {
   vendorChildren?: {sessionId:string; state?:string}[];
   /** Only a verified human input received through the native Achbit Session. */
-  source?: 'achbit.userInput';
+  source?: 'achbit.userInput' | 'achbit.incompleteAcpOutput';
   role?: 'assistant' | 'user';
   /** Bound vendor history sequence; distinct from the Achbit task or attempt ID. */
   vendorTurn?: number;
@@ -207,6 +207,8 @@ export interface CollaborationAttempt {
   /** Bounded public outcome for a failed assignment or terminal investigation in a scoped summary. */
   outcomePreview?: string;
   historySource?: {kind: 'official' | 'unavailable'; driver: string; sessionId?: string; model?: string; reason?: string};
+  /** Effective backend reported only after the managed runner verifies its process. */
+  executionBackend?: {kind: 'achbit-windows-lpac'; transport: 'oneshot-stdio' | 'native-protocol'; workspaceAccess: 'readOnly'; networkAccess: boolean};
   deliveryItemId?: string;
   commandEvidence?: Array<{ itemId: string; status: 'failed' | 'declined' | 'completed'; exitCode?: number; reportedDiagnostic?: string }>;
   supervision?: CollaborationSupervision;

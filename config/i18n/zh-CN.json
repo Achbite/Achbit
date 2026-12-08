@@ -1433,6 +1433,8 @@
     "collaboration.memberReading.excerpt": "收起原文",
     "collaboration.memberReading.input": "任务输入",
     "collaboration.memberReading.execution": "执行过程",
+    "collaboration.memberReading.windowsLpac": "Achbit Windows LPAC · 项目只读",
+    "collaboration.memberReading.interruptedOutput": "执行中断前收到的内容",
     "collaboration.memberReading.delivery": "交付结果",
     "collaboration.memberReading.earlierRounds": "查看更早的 {n} 轮",
     "collaboration.memberReading.round": "第 {n} 轮",

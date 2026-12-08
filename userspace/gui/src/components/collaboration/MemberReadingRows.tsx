@@ -54,7 +54,10 @@ export function AttemptMessage({row,language,active}:{row:Extract<ReadingRow,{ki
     }).catch(cause=>{if(!controller.signal.aborted)setError(String(cause));});
     return ()=>controller.abort();
   },[active,open,expandable,full,attempt.sessionId,attempt.runId,fact.itemId,fact.sequence,retry]);
-  return <div data-task-id={row.task.id}><ReadingMessage author={human?'human':'assistant'} name={human?t(language,'agent.history.user'):undefined}
+  const incomplete=fact.source==='achbit.incompleteAcpOutput';
+  return <div data-task-id={row.task.id}>{incomplete && <p className="member-flow-meta" role="status">
+    {tr('memberReading.interruptedOutput')}
+  </p>}<ReadingMessage author={human?'human':'assistant'} name={human?t(language,'agent.history.user'):undefined}
     text={open && full!==undefined ? full : fact.text!} itemId={fact.itemId} source={human?'user':undefined}/>
     {expandable && <Button size="compact" aria-expanded={open} onClick={()=>setOpen(value=>!value)}>
       {tr(open?'memberReading.excerpt':'memberReading.original')}</Button>}

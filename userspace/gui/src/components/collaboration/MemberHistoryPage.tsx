@@ -3,7 +3,7 @@ import { AgentReaderBody } from '../local-agent/AgentReaderBody';
 import { ReaderProcessRows } from '../local-agent/ConversationProcess';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CollaborationAttempt, CollaborationAttemptActivity, CollaborationAttemptCommunication, CollaborationMemberHistory, CollaborationTask, SessionProjection } from '@achbit/protocol';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { Button, IconButton, UiIcon } from '../../ui-components';
 import { activeTaskAttempt, isAttemptActive, projectAttemptReader, readProjectAttempt, type MemberHistoryTarget } from '../../services/collaboration';
 import { MemberFileApproval } from './MemberFileApproval';
@@ -208,7 +208,7 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
   }, [projectId, scopeSessionId, memberId, taskId, attempt.id, visible, follow, publish, retry]);
   // The attempt reader owns live following. A session-wide bus sequence cannot
   // tell us that this attempt changed, and sealed attempts don't follow that clock.
-  const revision = JSON.stringify([attempt.review, attempt.supervision, attempt.commandEvidence, attempt.historySource, attempt.replyTo]);
+  const revision = JSON.stringify([attempt.review, attempt.supervision, attempt.commandEvidence, attempt.historySource, attempt.executionBackend, attempt.replyTo]);
   useEffect(() => { void refresh.current?.(); }, [projectId, scopeSessionId, memberId, taskId, attempt.id, visible, follow, attempt.status, attempt.result, revision, retry]);
   const current = detail?.attempt ?? attempt;
   const retryRead=()=>{setError('');setRetrying(true);setRetry(n=>n+1);};
@@ -261,6 +261,9 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
       <MemberRequests target={{projectId,scopeSessionId,memberId,taskId,attemptId:current.id}}
         run={current.runId} session={current.sessionId} status={current.status} language={language}/>}
     {expanded && <small className="member-flow-meta">{tr('attemptNumber',{n:task.attempts.findIndex(a=>a.id===attempt.id)+1})} · {tr(current.status)}</small>}
+    {expanded && current.executionBackend?.kind==='achbit-windows-lpac' && <small className="member-flow-meta" data-execution-backend="achbit-windows-lpac">
+      {tr('memberReading.windowsLpac')} · {t(language, current.executionBackend.networkAccess ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
+    </small>}
     {expanded && renderAttemptControls?.(task,current)}
   </div>;
 }
