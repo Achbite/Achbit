@@ -1,0 +1,12 @@
+# Windows member compatibility sources for #148
+
+The Agent Collaboration checkpoint preserves two independent Windows experiments. The version and source identities below refer to the specific candidates used during investigation. The Achbit build does not install these patches or select either runtime.
+
+| Member | Source and patches | Verification at the checkpoint |
+| --- | --- | --- |
+| Codex app-server | OpenAI Codex tag `rust-v0.171.0-alpha.13.2`, commit `ad9d659a8491fc5169a00dcf7b7e6ca8a87adf69`. Apply `codex-app-server-source.patch` and `codex-app-server-lock.patch` from the upstream repository root. The lock snapshot records the crate versions used by the compatibility build. | The full stripped Win64 app-server built with these patches had SHA-256 `9d921332ea863a096e0c70bc7a1bcedf9b898e6636d31098c9a23236b96f39f4`. In the native LPAC run the child could open its own home. The ancestor walk returned Win32 error 5 before initialization reached the hostname change. The approved Host-side directory binding is pending. |
+| DeepSeek Harness | The registered npm package was `@deepseek-ai/dsh@0.2.2-rc.5`, requiring Node `>=24.9.0`. The experimental runtime uses the Node `v24.23.0` source archive, SHA-256 `5b45260afda3f73fa69f312ad0dc832884b8ee19b4c2197a84f495db785ad71e`. Apply `dsh-node-libuv.patch` from the Node source root. It carries the production pipe change from libuv commit `2cadaa40167050baf7c6905ac897e6fb57afb2c6`. | The official Node binary reached ACP initialize and timed out during session creation with the real mailbox helper. The stored patch applies to the official source and reproduces the prepared C source apart from line endings. The compatibility runtime has yet to be built or exercised with the real helper. |
+
+The original Codex source archive and Node source archive both accepted their respective patches with `git apply --check`. The earlier 64-of-64 SQLite migration receipts came from a separate native Codex build. Use the issue for the Windows acceptance status, the distinction between vendor and Achbit isolation, and the restart point for each member.
+
+Upstream sources and issue history are available at the [Codex tag](https://github.com/openai/codex/tree/ad9d659a8491fc5169a00dcf7b7e6ca8a87adf69), [Node release](https://nodejs.org/dist/v24.23.0/), [libuv change](https://github.com/libuv/libuv/commit/2cadaa40167050baf7c6905ac897e6fb57afb2c6) and [Achbit #148](https://github.com/Achbite/Achbit/issues/148).
