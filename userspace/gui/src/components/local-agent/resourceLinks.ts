@@ -1,5 +1,10 @@
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 
+// Artifact identifiers are opaque and case-sensitive after the URI scheme, never hostnames or filesystem paths.
+export function artifactLinkId(href: string): string | null {
+  return /^artifact:\/\/(.+)$/iu.exec(href)?.[1] ?? null;
+}
+
 export interface SourcePosition { line?: number; column?: number; fragment?: string }
 export interface LocalTarget extends SourcePosition { path: string; absolute: boolean }
 

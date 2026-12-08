@@ -1,3 +1,4 @@
+import { MarkdownContent } from '../../src/components/local-agent/BufferedMarkdown';
 import readme from '../../../../README.md?raw';
 import development from '../../../../docs/development.md?raw';
 import React from 'react';
@@ -204,5 +205,6 @@ createRoot(document.getElementById('root')!).render(toolsFixture
   ? <InteractionPreview><PageToolsFixture viewport={toolsFixture === 'fixed' ? { mode:'fixed',width:1440,height:900 } : { mode:'adaptive' }} /></InteractionPreview>
   : <InputPolicy><UiPluginsProvider><ConversationDisplayProvider>
     <AchbitWorkbenchLayout apiStatus="checking" />
+    {artifactCase === 'scope-zip' && <div data-unscoped-artifact hidden><MarkdownContent>{'[无来源](artifact://artifact:Neighbour)'}</MarkdownContent></div>}
   </ConversationDisplayProvider></UiPluginsProvider></InputPolicy>,
 );

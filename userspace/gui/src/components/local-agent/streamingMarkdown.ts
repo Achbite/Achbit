@@ -3,7 +3,7 @@ import { markdownGrammar as parser, displayMathFences } from './markdownGrammar'
 import remarkRehype from 'remark-rehype';
 import rehypeKatex from 'rehype-katex';
 import { defaultUrlTransform } from 'react-markdown';
-import { parseLocalTarget } from './resourceLinks';
+import { artifactLinkId, parseLocalTarget } from './resourceLinks';
 import type { Root as MarkdownRoot } from 'mdast';
 import type { Element, Root, RootContent } from 'hast';
 
@@ -79,7 +79,9 @@ function renderTree(root: MarkdownRoot, liveSource?: string) {
     if (node.type === 'element') {
       for (const name of ['href', 'src']) {
         const value = node.properties[name];
-        if (typeof value !== 'string' || /^(?:workspace:\/\/[^/]+\/.+|artifact:\/\/.+)/.test(value)) continue;
+        if (typeof value !== 'string' || /^workspace:\/\/[^/]+\/.+/.test(value)) continue;
+        const artifactId = artifactLinkId(value);
+        if (artifactId !== null) { node.properties[name] = 'artifact://' + artifactId; continue; }
         const url = defaultUrlTransform(value);
         const target = !url && node.tagName === 'a' && name === 'href' ? parseLocalTarget(value) : null;
         // A relative filename followed by a line number looks like a URL scheme.

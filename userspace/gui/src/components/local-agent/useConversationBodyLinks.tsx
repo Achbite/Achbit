@@ -5,7 +5,7 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { openDirectory, openFixedArtifact, openPreferredFile } from './fileOpening';
 import { useConversationHost, type ConversationHost } from './ConversationHost';
 import { documentFormat, imageMediaType, workspaceResourceLink } from './documentResources';
-import { bindLocalTarget, parseLocalTarget, relativeToDocument, resolveLinkRoots, resolveLocalTargets, type ResolvedLocalTarget, type SourcePosition } from './resourceLinks';
+import { artifactLinkId, bindLocalTarget, parseLocalTarget, relativeToDocument, resolveLinkRoots, resolveLocalTargets, type ResolvedLocalTarget, type SourcePosition } from './resourceLinks';
 import { requestReader, type ReaderTarget } from './readerState';
 import type { ResourceReference } from '../../services/conversationResources';
 import { getLocalAgentProjection } from '../../services/localAgentApi';
@@ -50,13 +50,14 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
   };
   const open = (event: MouseEvent<HTMLElement>) => {
     if (!source || event.defaultPrevented || (event.button !== 0 && event.button !== 1)) return;
-    const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+    const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href], a[data-artifact-link]') : null;
     if (!anchor || !event.currentTarget.contains(anchor)) return;
-    const href = anchor.getAttribute('href') ?? '';
+    const href = anchor.getAttribute('data-artifact-link') ?? anchor.getAttribute('href') ?? '';
+    const artifactId = artifactLinkId(href);
     if (!href.trim()) { event.preventDefault(); return; }
     const local = parseLocalTarget(href, true, !!document);
     const resource = workspaceResourceLink(href);
-    if (!local && !resource && !href.startsWith('artifact://') && !/^https?:\/\//i.test(href)) return;
+    if (!local && !resource && !artifactId && !/^https?:\/\//i.test(href)) return;
     event.preventDefault();
     const id = ++requestId.current;
     const { sessionId } = source;
@@ -65,7 +66,7 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
     const displayed = useLocalAgentStore.getState().projection;
     const navigate = async () => {
       const owner = projection ?? (displayed?.sessionId === sessionId ? displayed :
-        'resolveProjection' in source && source.resolveProjection && (local || href.startsWith('artifact://')) ? await source.resolveProjection() : null);
+        'resolveProjection' in source && source.resolveProjection && (local || artifactId) ? await source.resolveProjection() : null);
       if (id !== requestId.current) return;
       if (local) {
         if (!local.absolute && 'absoluteOnly' in source && source.absoluteOnly) {
@@ -102,15 +103,17 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
         else await openResolvedResource(host, targets[0], target => requestReader(sessionId, target));
       } else if (resource) {
         await openBound(sessionId, resource.workspaceId, resource.logicalPath, id, resource);
-      } else if (href.startsWith('artifact://')) {
-        const artifacts = owner?.artifacts ?? (await getLocalAgentProjection(sessionId)).artifacts;
+      } else if (artifactId) {
+        const exact = (items: SessionProjection['artifacts']) =>
+          items.find(item => item.sessionId === sessionId && item.artifactId === artifactId);
+        const artifact = exact(owner?.artifacts ?? []) ?? exact((await getLocalAgentProjection(sessionId)).artifacts);
         if (id !== requestId.current) return;
-        const artifact = artifacts.find(item => item.artifactId === href.slice('artifact://'.length));
         if (!artifact) throw new Error(t(language, 'reader.artifactMissing'));
         if (artifact.contentMode === 'fixed') await openFixedArtifact(host, sessionId, artifact, document ? 'document' : 'delivery',
           target => requestReader(sessionId, target), () => id === requestId.current);
         else if (artifact.uri && /^https?:\/\//i.test(artifact.uri)) await host.openExternalLink(artifact.uri);
         else if (artifact.workspaceId && artifact.logicalPath) await openBound(sessionId, artifact.workspaceId, artifact.logicalPath, id);
+        else throw new Error(t(language, 'reader.artifactMissing'));
       } else await host.openExternalLink(href);
     };
     return navigate().catch(error => failure(id, error, local?.path));
