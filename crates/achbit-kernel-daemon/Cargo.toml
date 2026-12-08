@@ -11,6 +11,7 @@ description = "Achbit Kernel daemon that owns runtime, provider transport, and l
 debug-control = ["achbit-host-connection/debug-control", "achbit-kernel-runtime/debug-git-verifier"]
 
 [dependencies]
+parking_lot = "0.12"
 tempfile = "3"
 axum.workspace = true
 achbit-kernel-abi.workspace = true

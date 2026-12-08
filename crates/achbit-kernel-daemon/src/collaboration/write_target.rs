@@ -1,8 +1,8 @@
 //! File writes proposed by a sandboxed CLI are published by the Host only after a decision.
-use super::{fail, Failure, R};
+use super::{Failure, R, fail};
 #[cfg(unix)]
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{ffi::OsStr, fs::File, io::Write};
@@ -106,11 +106,25 @@ pub(super) fn publish(path: &Path, expected: &Value, content: &str, id: &str) ->
     let _ = fs::unlinkat(&parent, temporary.as_str(), AtFlags::empty());
     result
 }
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(all(windows, feature = "debug-control"))))]
 pub(super) fn snapshot(_: &Path) -> R<Value> {
     fail("external_file_write_platform_unavailable")
 }
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(all(windows, feature = "debug-control"))))]
 pub(super) fn publish(_: &Path, _: &Value, _: &str, _: &str) -> R<()> {
     fail("external_file_write_platform_unavailable")
+}
+
+// Only Debug distributions expose the Host-side create candidate. This does not
+// admit official member tool calls or change the release fallback.
+#[cfg(all(windows, feature = "debug-control"))]
+#[path = "write_target_windows.rs"]
+mod windows;
+#[cfg(all(windows, feature = "debug-control"))]
+pub(super) fn snapshot(path: &Path) -> R<Value> {
+    windows::snapshot(path)
+}
+#[cfg(all(windows, feature = "debug-control"))]
+pub(super) fn publish(path: &Path, expected: &Value, content: &str, id: &str) -> R<()> {
+    windows::publish(path, expected, content, id)
 }

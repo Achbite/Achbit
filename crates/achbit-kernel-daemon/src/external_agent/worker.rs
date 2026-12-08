@@ -1,7 +1,7 @@
 //! Capacity is consumed only by claimed jobs. The worker listens for committed
 //! changes and child exits; no periodic scan is needed while idle.
-use super::{executable, launch, Kind, Run};
-use crate::{collaboration as store, HostState};
+use super::{Kind, Run, executable, launch};
+use crate::{HostState, collaboration as store};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -159,6 +159,11 @@ async fn run_job(
                     store::activity::bind_history(&c,&s,&j,&source)
                 }).await.map_err(|e|e.to_string())??;
             }
+            // Reject unsupported native transports before preparing or copying
+            // anything from an account. History and the failed receipt still
+            // belong to the selected attempt, without creating vendor work.
+            #[cfg(windows)]
+            super::windows_launch::require_dispatch_support(kind, &job.transport)?;
             let program = executable(kind, &job.executable)?;
             let account = registration_home(&data, &job.storage_key)?;
             // Standalone legacy members have no owner Session. Their vendor state

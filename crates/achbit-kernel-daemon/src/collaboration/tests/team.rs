@@ -1453,6 +1453,13 @@ fn concurrent_bus_roundtrip(n: usize) {
         thread,
         time::Instant,
     };
+    // Exercise the actual Host read route. The generic Store helper intentionally
+    // uses an immediate write transaction and would model a different workload.
+    fn bus_read(st: &Store, command: Value) -> R<Value> {
+        reader_snapshot::Query::user(req(&command, "action")?, false)
+            .expect("user-visible bus query")
+            .snapshot(&st.c, &st.s, &command)
+    }
     let st = Arc::new(Store::new());
     planner(&st, "a");
     let owner = activate(&st, "a");
@@ -1479,8 +1486,7 @@ fn concurrent_bus_roundtrip(n: usize) {
         );
     }
     let fetch = |st: &Store, scope: &str, after: i64, limit: i64| {
-        st.run_command(
-        json!({"action":"bus.query","projectId":"p","scopeSessionId":scope,"afterSequence":after,"limit":limit}),false)
+        bus_read(st, json!({"action":"bus.query","projectId":"p","scopeSessionId":scope,"afterSequence":after,"limit":limit})).unwrap()
     };
     for (key, value) in [
         ("limit", json!(0)),
@@ -1490,7 +1496,7 @@ fn concurrent_bus_roundtrip(n: usize) {
     ] {
         let mut cmd = json!({"action":"bus.query","projectId":"p","scopeSessionId":"a"});
         cmd[key] = value;
-        assert!(st.cmd(cmd, false).is_err());
+        assert!(bus_read(&st, cmd).is_err());
     }
     let first = fetch(&st, "a", 0, 256)["throughSequence"].as_i64().unwrap();
     let other = fetch(&st, "b", 0, 256);
@@ -1520,14 +1526,14 @@ fn concurrent_bus_roundtrip(n: usize) {
                                    "sessionId":format!("worker-session-{worker}"),"deliveryId":id});
                     st.run_command(ack.clone(),true);
                     st.run_command(ack,true);
-                    let detail=st.run_command(json!({"action":"bus.detail","projectId":"p","scopeSessionId":"a","messageId":one["messageId"]}),false);
+                    let detail=bus_read(&st, json!({"action":"bus.detail","projectId":"p","scopeSessionId":"a","messageId":one["messageId"]})).unwrap();
                     assert_eq!(detail["deliveries"][0]["state"],"accepted");
                 }
                 if i%50==0 {
                     assert_eq!(st.run_command(cmd.clone(),true),one);
                     let mut changed=cmd; changed["text"]=json!("conflicting retry");
                     assert!(st.cmd(changed,true).is_err());
-                    let detail=st.run_command(json!({"action":"bus.detail","projectId":"p","scopeSessionId":"a","messageId":one["messageId"]}),false);
+                    let detail=bus_read(&st, json!({"action":"bus.detail","projectId":"p","scopeSessionId":"a","messageId":one["messageId"]})).unwrap();
                     assert_eq!(detail["payload"]["text"],text);
                 }
                 sent.push((one["messageId"].as_str().unwrap().to_owned(),who));
@@ -1599,7 +1605,7 @@ fn concurrent_bus_roundtrip(n: usize) {
     let mut before = last + 1;
     let mut seen = HashSet::new();
     while before > first + 1 {
-        let page=st.run_command(json!({"action":"bus.query","projectId":"p","scopeSessionId":"a","beforeSequence":before,"afterSequence":first,"limit":256}),false);
+        let page=bus_read(&st, json!({"action":"bus.query","projectId":"p","scopeSessionId":"a","beforeSequence":before,"afterSequence":first,"limit":256})).unwrap();
         let events = page["events"].as_array().unwrap();
         assert!(!events.is_empty());
         for e in events {
@@ -1621,6 +1627,11 @@ fn concurrent_bus_roundtrip(n: usize) {
     );
     write_times.sort();
     reads.sort();
-    let p95 = |a: &[u128]| a[(a.len() - 1) * 95 / 100];
-    println!("AUDIT written={} bus_rows={} receipts={} elapsed_ms={} write_p95_us={} read_p95_us={} pages={}",sent.len(), last-first,acks,live.as_millis(),p95(&write_times),p95(&reads),reads.len());
+    let pct = |a: &[u128], p: usize| a[(a.len() - 1) * p / 100];
+    println!(
+        "AUDIT written={} bus_rows={} receipts={} elapsed_ms={} pages={} write_us[p50/p95/p99/max]={}/{}/{}/{} read_us[p50/p95/p99/max]={}/{}/{}/{}",
+        sent.len(), last-first, acks, live.as_millis(), reads.len(),
+        pct(&write_times,50), pct(&write_times,95), pct(&write_times,99), write_times.last().unwrap(),
+        pct(&reads,50), pct(&reads,95), pct(&reads,99), reads.last().unwrap(),
+    );
 }

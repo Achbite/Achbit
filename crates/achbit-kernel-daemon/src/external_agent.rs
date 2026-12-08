@@ -33,7 +33,7 @@ mod protocol;
 #[path = "external_agent/protocol_inbox_tests.rs"]
 mod protocol_inbox_tests;
 mod session_home;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod subagents;
 mod tool_content;
 #[cfg(any(windows, test))]
@@ -50,7 +50,7 @@ use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_until,
 };
 use protocol::{Kind, Wire};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -78,6 +78,89 @@ pub(crate) fn registration_storage_key(registration: &Value) -> Result<String, S
             Ok(format!("{id}\0{instance}"))
         }
     }
+}
+
+#[cfg(all(windows, feature = "debug-control"))]
+pub(crate) async fn windows_vendor_workspace_probe(
+    stream: achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::ProbeStream,
+    workspace: PathBuf,
+    instructions: PathBuf,
+    acp: bool,
+) -> Result<(), String> {
+    let visible = achbit_kernel_runtime::file_access::process_visible_path;
+    let (read, write) = tokio::io::split(stream);
+    let mut wire = Wire::new(
+        if acp { Kind::Dsh } else { Kind::Codex },
+        BufReader::new(read),
+        write,
+    );
+    wire.initialize()
+        .await
+        .map_err(|error| format!("external_agent_windows_initialize: {error}"))?;
+    let method = if acp { "session/new" } else { "thread/start" };
+    let params = if acp {
+        json!({"cwd":visible(&workspace),"mcpServers":[]})
+    } else {
+        json!({"cwd":visible(&workspace),"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"})
+    };
+    let receipt = wire
+        .request(method, params, false)
+        .await
+        .map_err(|error| format!("external_agent_windows_workspace_receipt: {error}"))?;
+    if acp {
+        if !receipt["sessionId"].as_str().is_some_and(|s| !s.is_empty()) {
+            return Err("DSH ACP session identity missing".into());
+        }
+        eprintln!("DSH ACP initialize and session/new: verified session ID");
+        return Ok(());
+    }
+    if !receipt
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err("Codex thread/start did not return a thread ID".into());
+    }
+    let cwd = receipt["cwd"]
+        .as_str()
+        .ok_or("missing thread cwd receipt")?;
+    if visible(Path::new(cwd)) != visible(&workspace) {
+        return Err("Codex thread/start cwd receipt does not match the admitted project".into());
+    }
+    let observed = receipt["instructionSources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|p| visible(Path::new(p)) == visible(&instructions));
+    if !observed {
+        return Err("Codex thread/start did not report the workspace instruction source".into());
+    }
+    eprintln!("Codex ephemeral thread/start: verified thread ID, cwd and instruction source");
+    Ok(())
+}
+
+#[cfg(windows)]
+mod windows_mailbox;
+
+#[cfg(all(windows, feature = "debug-control"))]
+pub(crate) fn inspect_windows_mailbox_frame(
+    scratch: &Path,
+    id: &str,
+    expected_attempt: Option<&str>,
+) -> Result<Value, String> {
+    let scope = windows_mailbox::Scope::open(scratch).map_err(|e| e.to_string())?;
+    let request = scope.request(id).map_err(|e| e.to_string())?;
+    if let Some(attempt) = expected_attempt {
+        // Synthetic check only. A product dispatcher will take identity from Run.
+        if request["attempt"] != attempt {
+            return Err("fixture mailbox attempt mismatch".into());
+        }
+        scope
+            .reply(id, json!({"reply":format!("{attempt} adopted {id}")}))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(request)
 }
 
 pub(crate) fn member_entry() -> Result<(), String> {
@@ -218,6 +301,16 @@ pub(crate) async fn probe(kind: &str, installation: &str) -> Result<Value, Strin
         return probe_oneshot(installation);
     }
     let program = executable(kind, installation)?;
+    #[cfg(all(windows, feature = "debug-control"))]
+    if kind == Kind::Codex {
+        return windows_launch::probe_registered_codex(&program).await;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if kind == Kind::Dsh {
+        // The readiness probe uses the same reaping owner as Codex. It remains
+        // fail-closed: a verified handshake does not enable dispatch.
+        return windows_launch::probe_registered_dsh(&program).await;
+    }
     let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
     let result = launch(kind, &program, workspace.path(), None, &mut true).await?;
     Ok(
@@ -225,7 +318,7 @@ pub(crate) async fn probe(kind: &str, installation: &str) -> Result<Value, Strin
     )
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn owned_dispatch_workdir(catalog: &Path, owner: &str, canonical: &Path) -> Result<bool, String> {
     use rusqlite::OptionalExtension;
     let store = catalog
@@ -282,7 +375,47 @@ fn only_the_registered_workspace_of_the_dispatch_owner_can_open_host_data() {
     assert!(!owned_dispatch_workdir(&catalog, "root", &runtime).unwrap());
 }
 
-#[cfg(not(unix))]
+#[cfg(any(unix, windows))]
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+#[cfg(any(unix, windows))]
+fn checked_workspace(workspace: &Path, run: Option<&Run<'_>>) -> Result<PathBuf, String> {
+    let root = workspace
+        .canonicalize()
+        .map_err(|e| format!("external_workspace_unavailable: {e}"))?;
+    if !root.is_dir() {
+        return Err("external_workspace_not_directory".into());
+    }
+    let host = achbit_host_connection::UserDirectories::resolve().map_err(|e| e.to_string())?;
+    for (is_data, path) in [(false, &host.config_dir), (true, &host.data_dir)] {
+        if let Ok(path) = path.canonicalize() {
+            if paths_overlap(&root, &path) {
+                let owned = if is_data && root.starts_with(&path) {
+                    match run.and_then(|r| r.job.owner_session.as_deref().map(|s| (r.catalog, s))) {
+                        Some((catalog, scope)) => owned_dispatch_workdir(catalog, scope, &root)?,
+                        None => false,
+                    }
+                } else {
+                    false
+                };
+                if !owned {
+                    return Err("external_workspace_overlaps_host_state".into());
+                }
+            }
+        }
+    }
+    Ok(root)
+}
+
+#[cfg(windows)]
+#[path = "external_agent/windows_launch.rs"]
+mod windows_launch;
+#[cfg(windows)]
+use windows_launch::launch;
+
+#[cfg(not(any(unix, windows)))]
 async fn launch(
     _: Kind,
     _: &Path,
@@ -302,7 +435,7 @@ async fn launch(
     released: &mut bool,
 ) -> Result<Value, String> {
     use achbit_kernel_runtime::{
-        executors::{workspace_agent_command, WorkspaceWriteTarget},
+        executors::{WorkspaceWriteTarget, workspace_agent_command},
         file_access::FileAccessScope,
         shell_environment::{find_command, unix_runtime_read_roots},
     };
@@ -316,36 +449,10 @@ async fn launch(
         .map_err(|e| e.to_string())
         .map(|root| (scratch, root))?;
     let temp = &scratch.1;
-    let root = workspace
-        .canonicalize()
-        .map_err(|e| format!("external_workspace_unavailable: {e}"))?;
-    if !root.is_dir() {
-        return Err("external_workspace_not_directory".into());
-    }
+    let root = checked_workspace(workspace, run.as_ref())?;
     let helper = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_err(|e| e.to_string())?;
-    let host = achbit_host_connection::UserDirectories::resolve().map_err(|e| e.to_string())?;
-    for (is_data, path) in [(false, &host.config_dir), (true, &host.data_dir)] {
-        if let Ok(path) = path.canonicalize() {
-            if root.starts_with(&path) || path.starts_with(&root) {
-                let owned = if is_data && root.starts_with(&path) {
-                    match run
-                        .as_ref()
-                        .and_then(|r| r.job.owner_session.as_deref().map(|s| (r.catalog, s)))
-                    {
-                        Some((catalog, scope)) => owned_dispatch_workdir(catalog, scope, &root)?,
-                        None => false,
-                    }
-                } else {
-                    false
-                };
-                if !owned {
-                    return Err("external_workspace_overlaps_host_state".into());
-                }
-            }
-        }
-    }
     // External tools receive the project and required runtime files. A .git
     // pointer in project content cannot extend that grant to an arbitrary host path.
     let mut files = FileAccessScope {
@@ -675,6 +782,9 @@ async fn launch(
     };
     if protocol.is_err() {
         let _ = tokio::time::timeout(Duration::from_millis(300), wire.cancel()).await;
+        if let Err(error) = wire.preserve_incomplete_output().await {
+            eprintln!("external_agent_partial_activity_unavailable: {error}");
+        }
     }
     let evidence = std::mem::take(&mut wire.command_evidence);
     drop(wire);
@@ -702,6 +812,15 @@ async fn launch(
             Ok(_) => error,
         });
     }
+    settle_command_evidence(run.as_ref(), evidence, result).await
+}
+
+#[cfg(any(unix, windows))]
+async fn settle_command_evidence(
+    run: Option<&Run<'_>>,
+    evidence: Vec<Value>,
+    result: Result<Value, String>,
+) -> Result<Value, String> {
     if let Some(run) = run.filter(|_| !evidence.is_empty()) {
         let (catalog, session, job) = (
             run.catalog.to_owned(),
@@ -731,57 +850,41 @@ async fn member_mailbox(channel: member::Channel, run: &Run<'_>) -> Result<Value
         let bytes = next_frame(&mut reader)
             .await?
             .ok_or("member_channel_closed")?;
-        let Ok(frame) = serde_json::from_slice::<Value>(&bytes) else {
+        let Some((id, command)) = member::decode_request(&bytes) else {
             continue;
         };
-        let Some(id) = frame["id"]
-            .as_str()
-            .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        else {
-            continue;
-        };
-        let Some(command) = frame.get("command").cloned() else {
-            continue;
-        };
-        let result = if matches!(
-            command["action"].as_str(),
-            Some("evidence.read" | "file.write")
-        ) {
-            member_effect(run, &command).await
-        } else {
-            let catalog = run.catalog.to_owned();
-            let session = run.session.to_owned();
-            let job = run.job.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::collaboration::external_message(
-                    &catalog,
-                    &session,
-                    &job.project_id,
-                    &job.member_id,
-                    &job.attempt_id,
-                    command,
-                )
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        };
-        let response = match result {
-            Ok(value) => value,
-            Err(error) => json!({"error":error}),
-        };
-        let mut data =
-            serde_json::to_vec(&json!({"id":id,"result":response})).map_err(|e| e.to_string())?;
-        if data.len() > MAX_LINE {
-            data = json!({"id":id,"result":{"error":"member_response_too_large"}})
-                .to_string()
-                .into_bytes();
-        }
-        data.push(b'\n');
+        let result = dispatch_member_command(run, command).await;
+        let data = member::encode_response(&id, result)?;
         writer.write_all(&data).await.map_err(|e| e.to_string())?;
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
+async fn dispatch_member_command(run: &Run<'_>, command: Value) -> Result<Value, String> {
+    if matches!(
+        command["action"].as_str(),
+        Some("evidence.read" | "file.write")
+    ) {
+        return member_effect(run, &command).await;
+    }
+    let catalog = run.catalog.to_owned();
+    let session = run.session.to_owned();
+    let job = run.job.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::collaboration::external_message(
+            &catalog,
+            &session,
+            &job.project_id,
+            &job.member_id,
+            &job.attempt_id,
+            command,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(any(unix, windows))]
 async fn member_effect(run: &Run<'_>, command: &Value) -> Result<Value, String> {
     use crate::collaboration::network;
     let job = run.job;
@@ -978,3 +1081,6 @@ read -r more
         assert_eq!(request.await.unwrap().unwrap(), json!({"deliveries":[]}));
     }
 }
+
+#[cfg(all(windows, test, feature = "debug-control"))]
+mod windows_pi_fixture;

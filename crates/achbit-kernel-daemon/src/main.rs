@@ -70,6 +70,8 @@ mod settings_api;
 mod state;
 mod tool_images;
 mod utils;
+#[cfg(windows)]
+mod windows_publish;
 mod workspace_api;
 
 use crate::prelude::*;
@@ -140,6 +142,26 @@ async fn run() {
         }
         return;
     }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-windows-member-frame") {
+        let mut args = std::env::args_os().skip(2);
+        let (Some(scratch), Some(id)) = (args.next(), args.next()) else {
+            std::process::exit(2)
+        };
+        let expected = args.next().and_then(|s| s.into_string().ok());
+        match external_agent::inspect_windows_mailbox_frame(
+            std::path::Path::new(&scratch),
+            &id.to_string_lossy(),
+            expected.as_deref(),
+        ) {
+            Ok(frame) => println!("{frame}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let user_directories =
         achbit_host_connection::UserDirectories::resolve().expect("解析 Achbit 用户目录");
     achbit_host_connection::startup::timing("kernel.directories");
@@ -175,6 +197,91 @@ async fn run() {
         println!(
             "{}",
             serde_json::to_string(&user_directories).expect("user directories")
+        );
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-windows-codex-lpac") {
+        let mut args = std::env::args_os().skip(2);
+        let Some(program) = args.next().map(std::path::PathBuf::from) else {
+            std::process::exit(2)
+        };
+        let Some(scratch) = args.next().map(std::path::PathBuf::from) else {
+            std::process::exit(2)
+        };
+        let script = args.next().map(std::path::PathBuf::from);
+        let handle = tokio::runtime::Handle::current();
+        let result = tokio::task::spawn_blocking(move || {
+            achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run(
+                &program,
+                &scratch,
+                handle,
+                script.as_deref(),
+                |stream, workspace, instructions| {
+                    external_agent::windows_vendor_workspace_probe(
+                        stream,
+                        workspace,
+                        instructions,
+                        script.is_some(),
+                    )
+                },
+            )
+        })
+        .await;
+        if let Err(error) = result.map_err(|e| e.to_string()).and_then(|r| r) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-windows-dsh-entry") {
+        let mut args = std::env::args_os().skip(2);
+        let (Some(node), Some(scratch), Some(carrier), Some(entry)) = (
+            args.next().map(std::path::PathBuf::from),
+            args.next().map(std::path::PathBuf::from),
+            args.next().map(std::path::PathBuf::from),
+            args.next().map(std::path::PathBuf::from),
+        ) else {
+            std::process::exit(2)
+        };
+        let handle = tokio::runtime::Handle::current();
+        let result = tokio::task::spawn_blocking(move || {
+            achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run_dsh_entry(
+                &node,
+                &scratch,
+                handle,
+                &carrier,
+                &entry,
+                |stream, workspace, instructions| {
+                    external_agent::windows_vendor_workspace_probe(
+                        stream,
+                        workspace,
+                        instructions,
+                        true,
+                    )
+                },
+            )
+        })
+        .await;
+        if let Err(error) = result.map_err(|e| e.to_string()).and_then(|r| r) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-workspace-stdio-probe") {
+        let result = tokio::task::spawn_blocking(
+            achbit_kernel_runtime::workspace_sandbox::windows::request_stdio_probe,
+        )
+        .await;
+        if let Err(error) = result.map_err(|e| e.to_string()).and_then(|r| r) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!(
+            "LPAC stdio: split frames, stderr backpressure, EOF, and blocked-read/write cancellation"
         );
         return;
     }

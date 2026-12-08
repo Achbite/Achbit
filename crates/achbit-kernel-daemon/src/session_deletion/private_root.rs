@@ -205,6 +205,53 @@ mod platform {
     }
 }
 
+/// Pin every directory from the Host's runtime through the profile before asking
+/// a vendor to remove anything. The scope must be the *same directory* that
+/// was captured at admission, not a new profile created at the old path.
+#[cfg(all(windows, feature = "debug-control"))]
+pub(crate) fn pin_cleanup_profile(
+    catalog: &Path,
+    scope: &str,
+    profile: &Path,
+) -> Result<Vec<File>, String> {
+    use crate::{conversation_catalog::catalog_connection, external_agent::session_home_path};
+    let runtime = catalog.parent().ok_or("missing_catalog_directory")?;
+    let captured = session_home_path(runtime, scope);
+    let root = runtime.canonicalize().map_err(|e| e.to_string())?;
+    let owned = session_home_path(&root, scope);
+    if !profile.starts_with(&owned) {
+        return Err("external_cleanup_profile_outside_scope".into());
+    }
+    let mut path = root.clone();
+    let mut pins = vec![crate::windows_publish::pin_directory(&root).map_err(|e| e.to_string())?];
+    for part in profile
+        .strip_prefix(&root)
+        .map_err(|e| e.to_string())?
+        .components()
+    {
+        let std::path::Component::Normal(name) = part else {
+            return Err("external_cleanup_profile_invalid".into());
+        };
+        path.push(name);
+        pins.push(crate::windows_publish::pin_directory(&path).map_err(|e| e.to_string())?);
+    }
+    let db = catalog_connection(catalog)?;
+    let key: Option<String> = db
+        .query_row(
+            "SELECT file_key FROM session_cleanup_directory_identity
+        WHERE session_id=?1 AND path=?2",
+            rusqlite::params![scope, captured.to_string_lossy()],
+            |r| r.get(0),
+        )
+        .map_err(|_| "external_cleanup_owner_receipt_missing".to_owned())?;
+    if key.is_none()
+        || access(runtime, &captured, Action::Identify).map_err(|e| e.to_string())? != key
+    {
+        return Err("external_cleanup_owner_changed".into());
+    }
+    Ok(pins)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

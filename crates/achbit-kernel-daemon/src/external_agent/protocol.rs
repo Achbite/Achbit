@@ -3,9 +3,9 @@
 #[path = "codex_children.rs"]
 mod codex_children;
 
-use super::{inbox, limited_frame, MAX_LINE};
+use super::{MAX_LINE, inbox, limited_frame};
 use crate::collaboration::ExternalMailReceipt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -47,6 +47,7 @@ pub(super) struct Wire<R, W> {
     pending: Vec<Value>,
     pending_bytes: usize,
     dsh_close: bool,
+    dsh_public_partial: String,
     dsh_child_tool: bool,
     codex_spawn_observed: bool,
     pub command_evidence: Vec<Value>,
@@ -61,6 +62,8 @@ pub(super) struct Wire<R, W> {
     confirmed_profile: bool,
     pub read_limit: usize,
     pub experimental_api: bool,
+    #[cfg(windows)]
+    pub windows_lpac_network: Option<bool>,
     pub expected_endpoint: Option<String>,
     pub official_subagents: Option<bool>,
     pub pi_session_dir: Option<std::path::PathBuf>,
@@ -78,6 +81,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             pending: Vec::new(),
             pending_bytes: 0,
             dsh_close: false,
+            dsh_public_partial: String::new(),
             dsh_child_tool: false,
             codex_spawn_observed: false,
             command_evidence: Vec::new(),
@@ -91,6 +95,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             dsh_scoped_mcp: false,
             read_limit: MAX_LINE,
             experimental_api: false,
+            #[cfg(windows)]
+            windows_lpac_network: None,
             confirmed_profile: false,
             expected_endpoint: None,
             official_subagents: None,
@@ -127,6 +133,35 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             .await
             .map_err(|e| e.to_string())?;
         self.output.flush().await.map_err(|e| e.to_string())
+    }
+    /// A broken ACP stream can lose its vendor tail before the vendor commits
+    /// it. Preserve just public assistant text from the exact selected session,
+    /// without declaring a final reply or changing authoritative mail receipts.
+    pub(super) async fn preserve_incomplete_output(&mut self) -> Result<(), String> {
+        let partial = std::mem::take(&mut self.dsh_public_partial);
+        let Some(inbox) = self.inbox.as_ref().filter(|inbox| inbox.owned()) else {
+            return Ok(());
+        };
+        if partial.trim().is_empty() {
+            return Ok(());
+        }
+        const MAX_PARTIAL: usize = 16 * 1024;
+        let text = if partial.len() > MAX_PARTIAL {
+            let mut boundary = MAX_PARTIAL;
+            while !partial.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            format!("{}…", &partial[..boundary])
+        } else {
+            partial
+        };
+        inbox
+            .activity(
+                vec![json!({"kind":"message","role":"assistant","state":"failed",
+            "itemId":"achbit-incomplete-acp","source":"achbit.incompleteAcpOutput","text":text})],
+                Vec::new(),
+            )
+            .await
     }
     async fn publish_activity(
         &self,
@@ -257,6 +292,40 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 }
                 self.pending.push(frame);
             }
+        }
+    }
+    /// A matching not-found is evidence for this ID only, not its recorded children.
+    pub(super) async fn delete_thread(
+        &mut self,
+        thread: &str,
+    ) -> Result<super::history::CodexDelete, String> {
+        use super::history::CodexDelete;
+        self.initialize()
+            .await
+            .map_err(|e| format!("codex_delete_initialize: {e}"))?;
+        let id = self
+            .begin("thread/delete", json!({"threadId":thread}))
+            .await?;
+        loop {
+            let frame = self.read().await?;
+            if frame.get("id") != Some(&id) {
+                continue;
+            }
+            let err = &frame["error"];
+            if frame.get("result").is_none()
+                && err["code"].as_i64() == Some(-32600)
+                && err["message"].as_str().is_some_and(|message| {
+                    ["thread not found: ", "no rollout found for thread id "]
+                        .iter()
+                        .any(|prefix| message.strip_prefix(prefix) == Some(thread))
+                })
+            {
+                return Ok(CodexDelete::AlreadyAbsent);
+            }
+            return match self.response(&frame, &id, "thread/delete")? {
+                Some(value) if value.is_object() => Ok(CodexDelete::DeletedTree),
+                _ => Err("codex_delete_invalid_receipt".into()),
+            };
         }
     }
     fn verify_endpoint(&self, actual: Option<&str>) -> Result<(), String> {
@@ -426,8 +495,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         model: &str,
         effort: &str,
     ) -> Result<String, String> {
-        let managed_files =
-            cfg!(unix) && self.owned() && matches!(self.kind, Kind::Dsh | Kind::Codex);
+        let managed_files = cfg!(any(unix, windows))
+            && self.owned() && matches!(self.kind, Kind::Dsh | Kind::Codex);
         let mode = if managed_files { "mcp-files" } else { "mcp" };
         let member_args = json!(["--collaboration-member", mode, scratch]);
         match self.kind {
@@ -545,7 +614,6 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                         json!({"sessionId":self.session,"prompt":[{"type":"text","text":inbox::prompt(prompt,&batch)}]}),
                     )
                     .await?;
-                let mut text = String::new();
                 let mut assignment = None;
                 loop {
                     let raw = self.read().await?;
@@ -557,8 +625,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                         }
                         self.confirm_mail(&batch, ExternalMailReceipt::Accepted)
                             .await?;
+                        let completed_text = std::mem::take(&mut self.dsh_public_partial);
                         if assignment.is_none() {
-                            assignment = Some(delivery(std::mem::take(&mut text))?);
+                            assignment = Some(delivery(completed_text)?);
                         }
                         batch = self.offer_mail().await?;
                         if batch.is_empty() {
@@ -582,7 +651,6 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                             }
                             return Ok(assignment.expect("completed assignment"));
                         }
-                        text.clear();
                         id=self.begin("session/prompt",json!({"sessionId":self.session,"prompt":[{"type":"text","text":inbox::prompt("",&batch)}]})).await?;
                         continue;
                     }
@@ -605,7 +673,10 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                         && update["sessionUpdate"] == "agent_message_chunk"
                         && update["content"]["type"] == "text"
                     {
-                        append(&mut text, update["content"]["text"].as_str().unwrap_or(""))?;
+                        append(
+                            &mut self.dsh_public_partial,
+                            update["content"]["text"].as_str().unwrap_or(""),
+                        )?;
                     }
                 }
             }
@@ -645,12 +716,35 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 if self.owned() {
                     params["historyMode"] = json!("legacy");
                 }
+                #[cfg(windows)]
+                if self.windows_lpac_network.is_some() {
+                    // The Host started the entire process in the admitted LPAC.
+                    // thread/start has no ExternalSandbox mode. The structured
+                    // external policy is supplied to turn/start below.
+                    params["sandbox"] = json!("danger-full-access");
+                }
                 if let Some(profile) = &self.provider_profile {
                     params["modelProvider"] = json!(profile);
                 }
                 let result = self.request("thread/start", params, false).await?;
                 self.session = id_at(&result, "/thread/id")?;
                 self.bind(json!({"driver":"codex"})).await?;
+                #[cfg(windows)]
+                if self.windows_lpac_network.is_some() {
+                    let reported = |field: &Value| field.as_str().is_some_and(|s| {
+                        achbit_kernel_runtime::file_access::process_visible_path(Path::new(s)) == workspace
+                    });
+                    if !reported(&result["cwd"]) || !reported(&result["thread"]["cwd"])
+                        || result["sandbox"]["type"] != "dangerFullAccess" {
+                        return Err("codex_member_workspace_or_backend_mismatch".into());
+                    }
+                    let guide = workspace.join("AGENTS.md");
+                    if guide.is_file() && !result["instructionSources"].as_array().into_iter()
+                        .flatten().filter_map(Value::as_str).any(|s|
+                            achbit_kernel_runtime::file_access::process_visible_path(Path::new(s)) == guide) {
+                        return Err("codex_member_workspace_instructions_unconfirmed".into());
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 if self.codex_controller.is_some() {
                     // environment/status observes without starting a lazy executor.
@@ -676,6 +770,10 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 self.confirmed_profile = self.provider_profile.is_some();
                 let batch = self.offer_mail().await?;
                 let mut turn = json!({"threadId":self.session,"input":[{"type":"text","text":inbox::prompt(prompt,&batch)}]});
+                #[cfg(windows)]
+                if let Some(network) = self.windows_lpac_network {
+                    turn["sandboxPolicy"] = json!({"type":"externalSandbox","networkAccess":if network {"enabled"} else {"restricted"}});
+                }
                 if !effort.is_empty() {
                     turn["effort"] = json!(effort);
                 }
@@ -1090,10 +1188,12 @@ mod tests {
             json!({"type":"agent_settled","aborted":false}),
         ];
         assert_eq!(drive(Kind::Pi, &events).await.unwrap(), "done");
-        assert!(drive(Kind::Pi, &events[..3])
-            .await
-            .unwrap_err()
-            .contains("eof"));
+        assert!(
+            drive(Kind::Pi, &events[..3])
+                .await
+                .unwrap_err()
+                .contains("eof")
+        );
     }
     #[tokio::test]
     async fn acp_rejects_nonterminal_and_foreign_session_updates() {
@@ -1104,10 +1204,12 @@ mod tests {
         frames.push(json!({"id":2,"result":{"stopReason":"end_turn"}}));
         assert_eq!(drive(Kind::Dsh, &frames).await.unwrap(), "answer");
         frames[3]["result"]["stopReason"] = json!("cancelled");
-        assert!(drive(Kind::Dsh, &frames)
-            .await
-            .unwrap_err()
-            .contains("cancelled"));
+        assert!(
+            drive(Kind::Dsh, &frames)
+                .await
+                .unwrap_err()
+                .contains("cancelled")
+        );
     }
     #[tokio::test]
     async fn codex_matches_attempt_thread_turn_and_actual_completed_status() {
@@ -1120,10 +1222,12 @@ mod tests {
         ];
         assert_eq!(drive(Kind::Codex, &frames).await.unwrap(), "answer");
         frames[4]["params"]["turn"]["status"] = json!("failed");
-        assert!(drive(Kind::Codex, &frames)
-            .await
-            .unwrap_err()
-            .contains("failed"));
+        assert!(
+            drive(Kind::Codex, &frames)
+                .await
+                .unwrap_err()
+                .contains("failed")
+        );
     }
     #[tokio::test]
     async fn codex_refusals_and_command_receipts_are_independent_of_the_final_answer() {

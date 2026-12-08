@@ -6,6 +6,7 @@ use std::{fmt, sync::OnceLock};
 use tokio::sync::watch;
 
 pub(crate) mod activity;
+mod catalog_writer;
 mod appointment;
 mod attempt_mail;
 pub(crate) mod checkpoint_context;
@@ -349,6 +350,10 @@ fn connection(c: &FsPath, s: &FsPath) -> R<Connection> {
     Ok(conn)
 }
 fn transaction<T>(c: &FsPath, s: &FsPath, f: impl FnOnce(&Transaction<'_>) -> R<T>) -> R<T> {
+    // Coordinate only this Host's competing writers, before bootstrap can reserve SQLite.
+    // Read-only snapshots and other catalogs do not acquire this guard.
+    let lane = catalog_writer::lane(c)?;
+    let turn = lane.lock();
     let mut conn = connection(c, s)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let before = conn_changes(&tx);
@@ -363,6 +368,7 @@ fn transaction<T>(c: &FsPath, s: &FsPath, f: impl FnOnce(&Transaction<'_>) -> R<
         None
     };
     tx.commit()?;
+    drop(turn);
     let added = subscriptions.is_some_and(|update| update.publish(c, s));
     if changed || added {
         notify_changes();

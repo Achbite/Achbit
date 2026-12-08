@@ -1,6 +1,17 @@
 use super::*;
 
 pub(super) fn seed(db: &Connection) -> R<()> {
+    // An INSERT OR IGNORE still needs a writer even when the built-ins already exist.
+    // A removed default template is also fully initialized and must stay removed.
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collab_registry WHERE id='native')
+         AND (EXISTS(SELECT 1 FROM collab_templates WHERE id='native-executor')
+           OR EXISTS(SELECT 1 FROM collab_template_removals WHERE id='native-executor'))",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
     let native = json!({"id":"native","name":"Achbit","kind":"native","enabled":true,"executable":"",
         "model":"","effort":"","networkAccess":false,"revision":1});
     db.execute(

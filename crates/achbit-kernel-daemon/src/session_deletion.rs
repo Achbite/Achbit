@@ -1,11 +1,15 @@
 mod private_root;
+mod vendor;
 use crate::conversation_api::{registered_workdir_root, session_attachment_root};
 use crate::conversation_catalog::catalog_connection;
 use crate::local_agent_store::LocalAgentStoreError;
 use crate::{AppState, GuiState};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+#[cfg(all(windows, feature = "debug-control"))]
+pub(crate) use private_root::pin_cleanup_profile;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+pub(crate) use vendor::release_vendor_threads;
 
 pub(crate) const SCHEMA: &str =
     include_str!("../../../contracts/agent-runtime/session-family-cleanup.sql");
@@ -179,53 +183,6 @@ pub(crate) fn stage(
     Ok(Vec::new())
 }
 
-/// Release vendor-owned resources while their member homes and the durable
-/// deletion fence still exist. Each confirmed root can be skipped after restart.
-pub(crate) async fn release_vendor_threads(catalog: &Path, scope: &str) -> Result<(), String> {
-    let routes = {
-        let db = catalog_connection(catalog)?;
-        let mut q=db.prepare("SELECT member,storage,driver,session,executable FROM collab_vendor_routes WHERE scope=? AND parent IS NULL AND state='owned' AND driver='codex' ORDER BY member,session").map_err(|e|e.to_string())?;
-        let rows = q
-            .query_map([scope], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        rows
-    };
-    for (member, storage, driver, thread, program) in routes {
-        #[cfg(unix)]
-        {
-            crate::external_agent::history::delete_codex(
-                catalog, scope, &member, &storage, &program, &thread,
-            )
-            .await
-            .map_err(|e| format!("成员 {member} 的 {driver} 会话 {thread} 删除待重试：{e}"))?;
-            let db = catalog_connection(catalog)?;
-            db.execute("WITH RECURSIVE tree(session) AS (SELECT ?5 UNION SELECT r.session FROM collab_vendor_routes r JOIN tree t ON r.parent=t.session WHERE r.scope=?1 AND r.member=?2 AND r.storage=?3 AND r.driver=?4)
-          UPDATE collab_vendor_routes SET state='released' WHERE scope=?1 AND member=?2 AND storage=?3 AND driver=?4 AND session IN tree",
-          params![scope,member,storage,driver,thread]).map_err(|e|e.to_string())?;
-        }
-        #[cfg(not(unix))]
-        {
-            // No vendor execution backend can own these threads on this platform yet.
-            // Report the bound route instead of marking it released without deleting it.
-            let _ = (storage, program);
-            return Err(format!(
-                "成员 {member} 的 {driver} 会话 {thread} 需要支持该厂商的执行平台。"
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn remove_roots(catalog: &Path, member: &Member) -> Result<(), String> {
     let runtime = catalog.parent().ok_or("Catalog directory missing")?;
     let db = catalog_connection(catalog)?;
@@ -289,4 +246,19 @@ mod tests {
         drop(first);
         assert!(ActiveDeletion::claim(catalog, requested).is_some());
     }
+}
+
+#[cfg(all(windows, test, feature = "debug-control"))]
+pub(crate) fn record_test_owner(db: &Connection, runtime: &Path, member: &Member) {
+    db.execute("INSERT INTO session_family_cleanup(session_id,root_session_id,ordinal,attachment_root,output_root) VALUES(?1,?1,0,?2,?3)",
+        params![member.id,member.attachment.to_string_lossy(),member.output.to_string_lossy()]).unwrap();
+    let root = crate::external_agent::session_home_path(runtime, &member.id);
+    let key = private_root::access(runtime, &root, private_root::Action::Identify)
+        .unwrap()
+        .unwrap();
+    db.execute(
+        "INSERT INTO session_cleanup_directory_identity VALUES(?,?,?)",
+        params![member.id, root.to_string_lossy(), key],
+    )
+    .unwrap();
 }

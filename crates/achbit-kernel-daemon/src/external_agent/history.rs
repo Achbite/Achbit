@@ -2,12 +2,26 @@
 //! Only the immutable source binding lives in the Host catalog.
 use super::{activity::item_id, protocol::Kind};
 use crate::collaboration::tool_parts::{self, ToolPart};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 use tokio::time::Instant;
 #[cfg(unix)]
 mod reader;
+#[cfg(all(windows, test, feature = "debug-control"))]
+mod windows_cleanup;
+#[cfg(all(windows, test, feature = "debug-control"))]
+pub(crate) use windows_cleanup::delete_codex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodexDelete {
+    DeletedTree,
+    AlreadyAbsent,
+}
+#[cfg(all(windows, feature = "debug-control"))]
+mod windows_bound;
+#[cfg(all(windows, feature = "debug-control"))]
+mod windows_dsh;
 #[cfg(unix)]
 pub(crate) use reader::{delete_codex, dsh_children};
 
@@ -324,21 +338,25 @@ impl Page {
                         row["sequence"] = json!(seq);
                         row["createdAt"] = at.clone();
                         if i["type"] == "collabAgentToolCall" {
-                            row["vendorChildren"] = json!(i["receiverThreadIds"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|v| {
-                                    let id = v
-                                        .as_str()
-                                        .filter(|id| !id.is_empty() && id.len() <= 256)?;
-                                    let mut child = json!({"sessionId":id});
-                                    if let Some(status) = i["agentsStates"][id]["status"].as_str() {
-                                        child["state"] = json!(status);
-                                    }
-                                    Some(child)
-                                })
-                                .collect::<Vec<_>>());
+                            row["vendorChildren"] = json!(
+                                i["receiverThreadIds"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|v| {
+                                        let id = v
+                                            .as_str()
+                                            .filter(|id| !id.is_empty() && id.len() <= 256)?;
+                                        let mut child = json!({"sessionId":id});
+                                        if let Some(status) =
+                                            i["agentsStates"][id]["status"].as_str()
+                                        {
+                                            child["state"] = json!(status);
+                                        }
+                                        Some(child)
+                                    })
+                                    .collect::<Vec<_>>()
+                            );
                         }
                         self.rows.push(row);
                     }
@@ -560,10 +578,63 @@ fn prepare_page(page: &mut Page, command: &Value, tool: bool) {
     page.dsh_settlements = Default::default();
 }
 
+/// Both transports feed the same DSH cursor and public event projection.
+#[cfg(any(unix, all(windows, feature = "debug-control")))]
+async fn dsh_pages(
+    cmd: &Value,
+    session: &str,
+    mut read: impl AsyncFnMut(Value) -> Result<Value, String>,
+) -> Result<Page, String> {
+    let mut page = Page::default();
+    let tool = cmd["action"] == "attempt.tool.read";
+    let mut before = cmd["beforeActivitySequence"].as_i64().map(|s| s - 1);
+    let mut cut = None;
+    loop {
+        let mut args =
+            json!({"address":{"kind":"session","sessionId":session},"maxMessages":25});
+        if let Some(seq) = before {
+            args["beforeSeq"] = json!(seq);
+        }
+        if let Some(seq) = cut {
+            args["throughSeq"] = json!(seq);
+        }
+        let result = read(args).await?;
+        let records = result["records"]
+            .as_array()
+            .ok_or("history_invalid_records")?;
+        cut = result["cursor"].as_i64();
+        let mut min = None;
+        for r in records.iter().filter(|r| r["type"] == "event") {
+            if let Some(seq) = page.dsh(&r["event"]) {
+                min = Some(min.map_or(seq, |old: i64| old.min(seq)));
+            }
+        }
+        let more = result["hasMore"].as_bool().ok_or("history_invalid_page")?;
+        let found = page
+            .parts
+            .iter()
+            .any(|p| cmd["itemId"] == p.item && cmd["part"] == p.part);
+        if !more || (!tool && !page.rows.is_empty()) || (tool && found) {
+            page.before = if more { min } else { None };
+            page.dsh_phases();
+            return Ok(page);
+        }
+        let next = min.ok_or("history_invalid_cursor")? - 1;
+        if before.is_some_and(|b| next >= b) {
+            return Err("history_invalid_cursor".into());
+        }
+        before = Some(next);
+        page.rows.clear();
+        page.parts.clear();
+    }
+}
+
 async fn read_official(catalog: &Path, command: &Value, attempt: &Value) -> Result<Page, String> {
     #[cfg(unix)]
     return reader::read(catalog, command, attempt).await;
-    #[cfg(not(unix))]
+    #[cfg(all(windows, feature = "debug-control"))]
+    return windows_bound::read(catalog, command, attempt).await;
+    #[cfg(all(not(unix), not(all(windows, feature = "debug-control"))))]
     {
         let _ = (catalog, command, attempt);
         Err("history_platform_unsupported".into())
@@ -690,6 +761,21 @@ pub(crate) async fn enrich(
         return Ok(());
     }
     let mut rows = page.rows.clone();
+    if source["driver"] == "dsh"
+        && rows.is_empty()
+        && matches!(attempt["status"].as_str(), Some("failed" | "cancelled"))
+        && command.get("beforeActivitySequence").is_none()
+    {
+        // This fallback is one bounded terminal row, not a vendor cursor.
+        rows.extend(
+            response["activity"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["source"] == "achbit.incompleteAcpOutput")
+                .cloned(),
+        );
+    }
     if source["driver"] == "codex" {
         fill_observed_times(&mut rows, &response["activity"]);
     }
@@ -802,15 +888,16 @@ mod tests {
         let attempt = json!({"id":"a","status":"running","registration":{"kind":"codex"},
           "historySource":{"kind":"official","driver":"codex","sessionId":"vendor","turnId":"turn"}});
         let row = json!({"sequence":1,"kind":"tool","itemId":"vendor:item"});
-        assert!(poll
-            .page(&cmd, &attempt, async {
+        assert!(
+            poll.page(&cmd, &attempt, async {
                 Ok(Page {
                     rows: vec![row.clone()],
                     ..Page::default()
                 })
             })
             .await
-            .is_ok());
+            .is_ok()
+        );
         let receipt = |letter: &str| json!({"attempt":attempt,"task":{"id":"t"},"activity":[],"communications":[letter]});
         let mut before = receipt("first");
         enrich(Path::new("/unused"), &cmd, &mut before, Some(&mut poll))
@@ -966,3 +1053,90 @@ mod tests {
         assert_eq!(p.parts[3].text, "yes");
     }
 }
+
+#[cfg(all(windows, feature = "debug-control"))]
+#[test]
+#[ignore = "requires an installed pinned official Pi and two vendor-seeded Windows fixtures"]
+fn windows_official_pi_cold_projection() {
+    use achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run_pi_history;
+    use std::path::PathBuf;
+    use tokio::io::{BufReader, split};
+    let fixture = PathBuf::from(std::env::var_os("ACHBIT_TEST_PI_HISTORY_MANIFEST").unwrap());
+    let entry = PathBuf::from(std::env::var_os("ACHBIT_TEST_PI_HISTORY_ENTRY").unwrap());
+    let node = PathBuf::from(std::env::var_os("ACHBIT_TEST_PI_HISTORY_NODE").unwrap());
+    let files: Vec<Value> = serde_json::from_slice(&std::fs::read(&fixture).unwrap()).unwrap();
+    assert_eq!(files.len(), 2);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let workspace = fixture.parent().unwrap().join("project");
+    let area = tempfile::tempdir().unwrap();
+    let command =
+        json!({"action":"attempt.read","projectId":"p","scopeSessionId":"a","memberId":"pi"});
+    for (i, source) in files.iter().enumerate() {
+        let case = area.path().join(format!("case-{i}"));
+        let scratch = case.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let file = PathBuf::from(source["file"].as_str().unwrap());
+        assert!(file.starts_with(fixture.parent().unwrap()));
+        let expected = source["id"].as_str().unwrap();
+        let own = source["key"].as_str().unwrap();
+        let neighbor = files[1 - i]["key"].as_str().unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let command = &command;
+        run_pi_history(
+            &node,
+            &entry,
+            &original,
+            &workspace,
+            &scratch,
+            runtime.handle().clone(),
+            |stream| async move {
+                let (input, output) = split(stream);
+                let mut wire = super::protocol::Wire::new(Kind::Pi, BufReader::new(input), output);
+                wire.read_limit = 16 * 1024 * 1024;
+                wire.initialize().await?;
+                let expected_state = wire.request("get_state", json!({}), false).await?;
+                if expected_state["sessionId"] != expected {
+                    return Err("history_session_mismatch".into());
+                }
+                let response = wire.request("get_messages", json!({}), false).await?;
+                let mut page = Page::default();
+                page.pi(&response["messages"])?;
+                assert_eq!(page.rows.len() as u64, source["count"].as_u64().unwrap());
+                assert!(
+                    page.rows
+                        .iter()
+                        .all(|r| r["text"].as_str().unwrap().contains(own))
+                );
+                assert!(
+                    page.rows
+                        .iter()
+                        .all(|r| !r["text"].as_str().unwrap().contains(neighbor))
+                );
+                if i == 0 {
+                    let mut older = Page::default();
+                    older.pi(&response["messages"])?;
+                    prepare_page(&mut page, command, false);
+                    assert_eq!(page.rows.len(), 100);
+                    assert_eq!(page.before, Some(25));
+                    let mut earlier = command.clone();
+                    earlier["beforeActivitySequence"] = json!(page.before);
+                    prepare_page(&mut older, &earlier, false);
+                    assert_eq!(older.rows.len(), 24);
+                    assert!(
+                        older.rows.last().unwrap()["sequence"].as_i64().unwrap()
+                            < page.before.unwrap()
+                    );
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+}
+
+#[cfg(test)]
+mod delete_tests;

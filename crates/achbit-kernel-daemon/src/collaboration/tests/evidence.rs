@@ -72,16 +72,20 @@ fn read_status(st: &Store, key: &Value) -> String {
 #[tokio::test]
 async fn evidence_rejects_unowned_expanded_and_denied_reads() {
     let (st, job, store) = setup("ask");
-    assert!(store
-        .read("p", "alice", &job.attempt_id, &command("spoof"))
-        .await
-        .is_err());
+    assert!(
+        store
+            .read("p", "alice", &job.attempt_id, &command("spoof"))
+            .await
+            .is_err()
+    );
     let mut extra = command("extra");
     extra["headers"] = json!({"User-Agent":"custom"});
-    assert!(store
-        .read("p", "pi", &job.attempt_id, &extra)
-        .await
-        .is_err());
+    assert!(
+        store
+            .read("p", "pi", &job.attempt_id, &extra)
+            .await
+            .is_err()
+    );
     let handle = read_job(&store, &job, command("deny"));
     let item = ticket(&st).await;
     assert_eq!(item["taskId"], job.task_id);
@@ -89,10 +93,12 @@ async fn evidence_rejects_unowned_expanded_and_denied_reads() {
     assert_eq!(item["origin"]["messageId"], "source");
     let mut changed = command("deny");
     changed["method"] = json!("HEAD");
-    assert!(store
-        .read("p", "pi", &job.attempt_id, &changed)
-        .await
-        .is_err());
+    assert!(
+        store
+            .read("p", "pi", &job.attempt_id, &changed)
+            .await
+            .is_err()
+    );
     assert!(st.cmd(json!({"action":"evidence.decide","projectId":"other","approvalId":item["id"],"decision":"allow"}),false).is_err());
     assert!(st.cmd(json!({"action":"evidence.decide","projectId":"p","approvalId":item["id"],"decision":"allow"}),true).is_err());
     assert_eq!(decide(&st, &item, "deny").unwrap()["status"], "denied");
@@ -224,10 +230,12 @@ async fn evidence_real_public_read_returns_only_to_bound_attempt_and_replays_rec
     let receipt = handle.await.unwrap().unwrap();
     assert_eq!(receipt["statusCode"], 200);
     assert_eq!(receipt["readSucceeded"], true);
-    assert!(receipt["content"]
-        .as_str()
-        .unwrap()
-        .contains("Reserved Top Level DNS Names"));
+    assert!(
+        receipt["content"]
+            .as_str()
+            .unwrap()
+            .contains("Reserved Top Level DNS Names")
+    );
     assert_eq!(
         store
             .read("p", "pi", &job.attempt_id, &request)
@@ -235,14 +243,18 @@ async fn evidence_real_public_read_returns_only_to_bound_attempt_and_replays_rec
             .unwrap(),
         receipt
     );
-    assert!(store
-        .read("other", "pi", &job.attempt_id, &request)
-        .await
-        .is_err());
-    assert!(store
-        .read("p", "pi", "unrelated-attempt", &request)
-        .await
-        .is_err());
+    assert!(
+        store
+            .read("other", "pi", &job.attempt_id, &request)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .read("p", "pi", "unrelated-attempt", &request)
+            .await
+            .is_err()
+    );
     let db = Connection::open(&st.c).unwrap();
     let (entries,origin,body):(i64,String,String)=db.query_row("SELECT
       (SELECT count(*) FROM collab_execution_activity e WHERE e.project=r.project AND e.attempt=r.attempt AND json_extract(e.data,'$.itemId')='evidence:'||r.id AND json_extract(e.data,'$.state')='running'),
@@ -251,7 +263,17 @@ async fn evidence_real_public_read_returns_only_to_bound_attempt_and_replays_rec
     assert_eq!(entries, 1);
     assert_eq!(origin, "source");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), receipt);
-    eprintln!("Verified SQLite evidence {}: {} {} HTTP {}; task={} attempt={} starts={} receipt_time_ms={}",item["id"],receipt["method"],receipt["url"],receipt["statusCode"],job.task_id,job.attempt_id,entries,receipt["retrievedAtMs"]);
+    eprintln!(
+        "Verified SQLite evidence {}: {} {} HTTP {}; task={} attempt={} starts={} receipt_time_ms={}",
+        item["id"],
+        receipt["method"],
+        receipt["url"],
+        receipt["statusCode"],
+        job.task_id,
+        job.attempt_id,
+        entries,
+        receipt["retrievedAtMs"]
+    );
 }
 
 #[tokio::test]
@@ -274,18 +296,22 @@ async fn evidence_model_grant_is_single_use_and_revocation_discards_an_in_flight
     let proof = json!({"projectId":"p","approvalId":item["id"],"token":reviewed["token"]});
     let mut expanded = proof.clone();
     expanded["messages"] = json!([]);
-    assert!(transaction(&st.c, &st.s, |db| network::provider_request(
-        db, &expanded, false
-    ))
-    .unwrap()
-    .is_none());
+    assert!(
+        transaction(&st.c, &st.s, |db| network::provider_request(
+            db, &expanded, false
+        ))
+        .unwrap()
+        .is_none()
+    );
     let mut wrong = proof.clone();
     wrong["token"] = json!("wrong");
-    assert!(transaction(&st.c, &st.s, |db| network::provider_request(
-        db, &wrong, false
-    ))
-    .unwrap()
-    .is_none());
+    assert!(
+        transaction(&st.c, &st.s, |db| network::provider_request(
+            db, &wrong, false
+        ))
+        .unwrap()
+        .is_none()
+    );
     let req = transaction(&st.c, &st.s, |db| {
         network::provider_request(db, &proof, false)
     })
@@ -300,11 +326,13 @@ async fn evidence_model_grant_is_single_use_and_revocation_discards_an_in_flight
         serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(context["url"], URL);
     assert_eq!(context["attempt"], job.attempt_id);
-    assert!(transaction(&st.c, &st.s, |db| network::provider_request(
-        db, &proof, false
-    ))
-    .unwrap()
-    .is_none());
+    assert!(
+        transaction(&st.c, &st.s, |db| network::provider_request(
+            db, &proof, false
+        ))
+        .unwrap()
+        .is_none()
+    );
     let mut reply = json!({"action":"evidence.reviewed","projectId":"p","approvalId":item["id"],"token":"stale","decision":"allow","note":"Read one page."});
     assert!(st.cmd(reply.clone(), true).is_err());
     reply["token"] = reviewed["token"].clone();
@@ -313,17 +341,21 @@ async fn evidence_model_grant_is_single_use_and_revocation_discards_an_in_flight
     assert!(permit.cached.is_none());
     assert_eq!(read_status(&st, &item["id"]), "executing");
     assert_eq!(decide(&st, &item, "deny").unwrap()["status"], "denied");
-    assert!(store
-        .finish(
-            &permit,
-            &Ok(json!({"readSucceeded":true,"content":"unreleased"}))
-        )
-        .await
-        .is_err());
-    assert!(store
-        .read("p", "pi", &job.attempt_id, &command("single"))
-        .await
-        .is_err());
+    assert!(
+        store
+            .finish(
+                &permit,
+                &Ok(json!({"readSucceeded":true,"content":"unreleased"}))
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .read("p", "pi", &job.attempt_id, &command("single"))
+            .await
+            .is_err()
+    );
     let result: Option<String> = Connection::open(&st.c)
         .unwrap()
         .query_row(
@@ -382,11 +414,13 @@ async fn evidence_excludes_assignments_and_invalidates_queued_human_withdrawal()
         json!({"messageId":"withdrawal","text":"Do not fetch the page."}),
     );
     let proof = json!({"projectId":"p","approvalId":item["id"],"token":claim["token"]});
-    assert!(transaction(&st.c, &st.s, |db| network::provider_request(
-        db, &proof, false
-    ))
-    .unwrap()
-    .is_none());
+    assert!(
+        transaction(&st.c, &st.s, |db| network::provider_request(
+            db, &proof, false
+        ))
+        .unwrap()
+        .is_none()
+    );
     assert_eq!(read_status(&st, &item["id"]), "human");
     assert_eq!(decide(&st, &item, "deny").unwrap()["status"], "denied");
     assert!(handle.await.unwrap().is_err());
@@ -427,15 +461,16 @@ async fn evidence_excludes_assignments_and_invalidates_queued_human_withdrawal()
     );
     let child = read_job(&store, &job, command("child"));
     let item = ticket(&st).await;
-    assert!(st
-        .cmd(json!({"action":"evidence.nextReview"}), true)
-        .unwrap()["request"]
-        .is_null());
+    assert!(
+        st.cmd(json!({"action":"evidence.nextReview"}), true)
+            .unwrap()["request"]
+            .is_null()
+    );
     assert_eq!(decide(&st, &item, "deny").unwrap()["status"], "denied");
     assert!(child.await.unwrap().is_err());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "debug-control")))]
 #[tokio::test]
 async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() {
     let st = Store::new();
@@ -461,10 +496,12 @@ async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() 
     };
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("outside.txt");
+    #[cfg(unix)]
     std::fs::write(&target, "original").unwrap();
+    let before = if cfg!(unix) { Some("original") } else { None };
     for (request, decision, expected) in [
-        ("no", "deny", "original"),
-        ("yes", "allow", "approved text"),
+        ("no", "deny", before),
+        ("yes", "allow", Some("approved text")),
     ] {
         let command = json!({"action":"file.write","requestId":request,"path":target,"content":"approved text","reason":"Apply the requested change"});
         let writer = store.clone();
@@ -487,12 +524,14 @@ async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() 
         .expect("pending scoped proposal");
         assert_eq!(item["preview"], Value::Null);
         let view=st.cmd(json!({"action":"attempt.read","projectId":"p","memberId":"pi","scopeSessionId":"a","taskId":job.task_id,"attemptId":job.attempt_id}),false).unwrap();
-        assert!(view["fileApprovals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["approvalId"] == item["approvalId"] && v["preview"] == "approved text"));
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+        assert!(
+            view["fileApprovals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["approvalId"] == item["approvalId"] && v["preview"] == "approved text")
+        );
+        assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), before);
         let mut cmd = json!({"action":"file.decide","requestId":request,"scopeSessionId":"a","projectId":"p","attemptId":job.attempt_id,"memberId":"alice","taskId":job.task_id,"approvalId":item["approvalId"],"decision":decision});
         assert!(st.cmd(cmd.clone(), false).is_err());
         cmd["memberId"] = json!("pi");
@@ -527,7 +566,7 @@ async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() 
                 receipt
             );
         }
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), expected);
         let db = Connection::open(&st.c).unwrap();
         let payloads:String=db.query_row("SELECT group_concat(payload) FROM collab_events WHERE attempt=? AND type LIKE 'file.write.%'",[&job.attempt_id],|r|r.get(0)).unwrap();
         assert!(!payloads.contains("approved text"));
@@ -542,7 +581,7 @@ async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() 
         );
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "debug-control")))]
 #[tokio::test]
 async fn file_review_fences_steering_and_intervening_file_changes() {
     let (st, job, store) = setup("review");
@@ -577,10 +616,12 @@ async fn file_review_fences_steering_and_intervening_file_changes() {
     let payload = transaction(&st.c, &st.s, |db| file_approval::review_request(db, &proof))
         .unwrap()
         .unwrap();
-    assert!(payload["messages"][1]["content"]
-        .as_str()
-        .unwrap()
-        .contains("new-file"));
+    assert!(
+        payload["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("new-file")
+    );
     assert!(
         transaction(&st.c, &st.s, |db| file_approval::review_request(db, &proof))
             .unwrap()
@@ -694,4 +735,60 @@ async fn readonly_review_cannot_propose_an_external_mutation() {
             .unwrap(),
         0
     );
+}
+
+#[cfg(any(unix, all(windows, feature = "debug-control")))]
+#[tokio::test]
+async fn file_approval_restart_marks_executing_unconfirmed_without_replaying() {
+    let (st, job, store) = setup("ask");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("restart-target.txt");
+    let command = json!({"action":"file.write","requestId":"restart-file","path":path,
+                        "content":"new proposal","reason":"Check recovery"});
+    let writer = store.clone();
+    let attempt = job.attempt_id.clone();
+    let outgoing = command.clone();
+    let waiting =
+        tokio::spawn(async move { writer.write_file("p", "pi", &attempt, &outgoing).await });
+    let id = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            // Persist the already-claimed stage without invoking the publisher:
+            // this is the on-disk state a new Host can encounter after stopping.
+            let id = transaction(&st.c, &st.s, |db| {
+                let rows = file_approval::pending(db, "p", "a")?;
+                if let Some(row) = rows.first() {
+                    db.execute(
+                        "UPDATE collab_file_approvals SET state='executing' WHERE id=?",
+                        [row["approvalId"].as_str().unwrap()],
+                    )?;
+                    return Ok(row["approvalId"].as_str().map(str::to_owned));
+                }
+                Ok(None)
+            })
+            .unwrap();
+            if let Some(id) = id {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("approval persisted");
+    assert!(!path.exists());
+    recover_external(&st.c, &st.s).unwrap();
+    let receipt = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt["approvalId"], id);
+    assert_eq!(receipt["status"], "cancelled");
+    assert_eq!(receipt["reason"], "write_result_unconfirmed");
+    assert!(
+        store
+            .write_file("p", "pi", &job.attempt_id, &command)
+            .await
+            .is_err()
+    );
+    assert!(!path.exists());
 }

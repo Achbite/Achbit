@@ -28,6 +28,32 @@ pub(crate) fn bind_history(
     }).map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+pub(crate) fn record_windows_member_backend(
+    catalog: &FsPath,
+    journal: &FsPath,
+    job: &ExternalJob,
+) -> Result<(), String> {
+    let receipt = json!({
+        "kind":"achbit-windows-lpac","transport":job.transport,
+        "workspaceAccess":"readOnly","networkAccess":job.network_access
+    });
+    transaction(catalog, journal, |db| {
+        let changed = db.execute(
+            "UPDATE collab_attempts SET data=json_set(data,'$.executionBackend',json(?1))
+             WHERE project=?2 AND task=?3 AND id=?4 AND status='running'
+               AND EXISTS(SELECT 1 FROM collab_tasks t WHERE t.project=?2 AND t.id=?3 AND t.member=?5)
+               AND (json_type(data,'$.executionBackend') IS NULL
+                    OR json_extract(data,'$.executionBackend')=json(?1))",
+            params![receipt.to_string(),job.project_id,job.task_id,job.attempt_id,job.member_id],
+        )?;
+        if changed != 1 {
+            return fail("External backend receipt belongs to a different or inactive attempt");
+        }
+        Ok(())
+    }).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 pub(crate) fn record_external(
     catalog: &FsPath,

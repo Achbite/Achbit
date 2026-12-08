@@ -1,7 +1,7 @@
 use super::*;
 use crate::collaboration::{self, tests::Store};
-use rusqlite::{params, Connection};
-use tokio::io::{duplex, split, AsyncRead, AsyncWrite};
+use rusqlite::{Connection, params};
+use tokio::io::{AsyncRead, AsyncWrite, duplex, split};
 
 fn setup(kind: &str) -> Store {
     let st = Store::new();
@@ -79,9 +79,11 @@ async fn vendor_exchange(kind: Kind, name: &str) {
     let job = collaboration::claimed_external(&st.c, &st.s)
         .unwrap()
         .unwrap();
-    assert!(collaboration::claimed_external(&st.c, &st.s)
-        .unwrap()
-        .is_none());
+    assert!(
+        collaboration::claimed_external(&st.c, &st.s)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(state(&st, &first), ("scheduled".into(), false));
     let (driver, vendor) = duplex(65536);
     let (read, write) = split(driver);
@@ -134,9 +136,11 @@ async fn vendor_exchange(kind: Kind, name: &str) {
         .unwrap();
         assert!(manual["deliveries"].as_array().unwrap().is_empty());
         let late = mail(&st, "while working");
-        assert!(collaboration::claimed_external(&st.c, &st.s)
-            .unwrap()
-            .is_none());
+        assert!(
+            collaboration::claimed_external(&st.c, &st.s)
+                .unwrap()
+                .is_none()
+        );
         if kind == Kind::Dsh {
             finish(kind, &mut out, &start["id"], "original delivery").await;
         } else if kind == Kind::Pi {
@@ -193,9 +197,11 @@ async fn vendor_exchange(kind: Kind, name: &str) {
     assert_eq!(result.unwrap(), "original delivery");
     assert_eq!(state(&st, &late), ("accepted".into(), true));
     collaboration::finish_external(&st.c, &st.s, &job, "succeeded", "original delivery").unwrap();
-    assert!(collaboration::claimed_external(&st.c, &st.s)
-        .unwrap()
-        .is_none());
+    assert!(
+        collaboration::claimed_external(&st.c, &st.s)
+            .unwrap()
+            .is_none()
+    );
     let db = Connection::open(&st.c).unwrap();
     let stats:(i64,i64)=db.query_row("SELECT (SELECT COUNT(*) FROM collab_tasks),(SELECT COUNT(*) FROM collab_events WHERE type='message.external.accepted' AND attempt=?)",params![job.attempt_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(stats, (1, 3));
@@ -308,11 +314,118 @@ async fn activity_is_replayable_before_provider_returns_and_is_scoped_to_its_att
             json!({"action":"events.read","projectId":"p","afterSequence":0}),
             false,
         );
-        assert!(!bus["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["type"] == "attempt.activity" && e["attemptId"] == job.attempt_id));
+        assert!(
+            !bus["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["type"] == "attempt.activity" && e["attemptId"] == job.attempt_id)
+        );
         assert!(!bus["events"].to_string().contains("message-104"));
     }
+}
+
+#[tokio::test]
+async fn interrupted_owned_acp_keeps_public_output_without_confirming_delivery() {
+    let st = Store::new();
+    st.run_command(
+        json!({"action":"registry.save","expectedRevision":0,"entity":{
+            "id":"dsh","kind":"dsh","name":"DSH","enabled":true,"executable":"dsh"}}),
+        false,
+    );
+    st.fact(
+        "a",
+        1,
+        "run.started",
+        "active",
+        json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.run_command(
+        json!({"action":"coordinator.bind","projectId":"p","sessionId":"a","runId":"active"}),
+        true,
+    );
+    st.save("worker", "dsh", Some("coordinator-a"), None);
+    let delivery = st.run_command(
+        json!({"action":"message.send","projectId":"p","sessionId":"a",
+            "runId":"active","requestId":"incomplete-1","to":["worker"],"text":"fixture"}),
+        true,
+    )["deliveries"][0]["deliveryId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let job = collaboration::claimed_external(&st.c, &st.s)
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.owner_session.as_deref(), Some("a"));
+    let unconfirmed = "# Visible partial\n\n".to_owned() + &"table data ".repeat(85);
+    let (driver, vendor) = duplex(65536);
+    let (read, write) = split(driver);
+    let (vread, mut out) = split(vendor);
+    let mut req = BufReader::new(vread);
+    let mut wire = Wire::new(Kind::Dsh, BufReader::new(read), write);
+    let tmp = st.c.parent().unwrap();
+    wire.inbox = Some(inbox::Inbox::new(&Run {
+        job: &job,
+        home: tmp.to_owned(),
+        catalog: &st.c,
+        session: &st.s,
+        settings: tmp,
+        cancel: watch::channel(false).1,
+    }));
+    let fixture = async {
+        let first = next(&mut req).await;
+        assert_eq!(first["method"], "session/new");
+        send(
+            &mut out,
+            json!({"id":first["id"],"result":{"sessionId":"thread"}}),
+        )
+        .await;
+        let second = next(&mut req).await;
+        assert_eq!(second["method"], "session/prompt");
+        for (owner, kind, text) in [
+            ("another", "agent_message_chunk", "foreign content"),
+            ("thread", "agent_thought_chunk", "private reasoning"),
+            ("thread", "agent_message_chunk", unconfirmed.as_str()),
+        ] {
+            send(
+                &mut out,
+                json!({"method":"session/update","params":{"sessionId":owner,"update":{
+                "sessionUpdate":kind,"content":{"type":"text","text":text}}}}),
+            )
+            .await;
+        }
+        out.shutdown().await.unwrap();
+    };
+    let (result, _) = tokio::join!(wire.execute(tmp, tmp, tmp, "", "", ""), fixture);
+    assert_eq!(result.unwrap_err(), "external_agent_unexpected_eof");
+    assert_eq!(state(&st, &delivery), ("offered".into(), false));
+    wire.preserve_incomplete_output().await.unwrap();
+    wire.preserve_incomplete_output().await.unwrap();
+    collaboration::finish_external(
+        &st.c,
+        &st.s,
+        &job,
+        "failed",
+        "external_agent_unexpected_eof",
+    )
+    .unwrap();
+    assert_eq!(state(&st, &delivery), ("uncertain".into(), false));
+    let view = st.run_command(
+        json!({"action":"attempt.read","projectId":"p","scopeSessionId":"a",
+        "memberId":"worker","taskId":job.task_id,"attemptId":job.attempt_id}),
+        false,
+    );
+    let activity = view["activity"].as_array().unwrap();
+    let partial = activity
+        .iter()
+        .filter(|row| row["source"] == "achbit.incompleteAcpOutput")
+        .collect::<Vec<_>>();
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0]["text"], unconfirmed);
+    assert_eq!(partial[0]["state"], "failed");
+    assert!(partial[0].get("phase").is_none());
+    assert!(
+        !view.to_string().contains("foreign content")
+            && !view.to_string().contains("private reasoning")
+    );
 }

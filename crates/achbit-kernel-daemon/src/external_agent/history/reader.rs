@@ -8,10 +8,10 @@ use crate::external_agent::{
 use achbit_host_connection::process::spawn_owned_host_process;
 use achbit_kernel_runtime::{
     executors::{new_process_scope_id, workspace_agent_command},
-    file_access::{system_read_paths, FileAccessScope},
+    file_access::{FileAccessScope, system_read_paths},
     shell_environment::{find_command, unix_runtime_read_roots},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -153,54 +153,9 @@ async fn load(catalog: &Path, cmd: &Value, attempt: &Value) -> Result<Page, Stri
     let args = match kind {
         Kind::Dsh => {
             let mut host = dsh_reader(&program, &source, &temp).await?;
-            let tool = cmd["action"] == "attempt.tool.read";
-            let mut before = cmd["beforeActivitySequence"].as_i64().map(|s| s - 1);
-            let mut cut = None;
-            loop {
-                let mut args =
-                    json!({"address":{"kind":"session","sessionId":session},"maxMessages":25});
-                if let Some(seq) = before {
-                    args["beforeSeq"] = json!(seq);
-                }
-                if let Some(seq) = cut {
-                    args["throughSeq"] = json!(seq);
-                }
-                let result = host
-                    .endpoint(
-                        "session",
-                        "events",
-                        json!({"request":args}),
-                        16 * 1024 * 1024,
-                    )
-                    .await?;
-                let records = result["records"]
-                    .as_array()
-                    .ok_or("history_invalid_records")?;
-                cut = result["cursor"].as_i64();
-                let mut min = None;
-                for r in records.iter().filter(|r| r["type"] == "event") {
-                    if let Some(seq) = page.dsh(&r["event"]) {
-                        min = Some(min.map_or(seq, |old: i64| old.min(seq)));
-                    }
-                }
-                let more = result["hasMore"].as_bool().ok_or("history_invalid_page")?;
-                let found = page
-                    .parts
-                    .iter()
-                    .any(|p| cmd["itemId"] == p.item && cmd["part"] == p.part);
-                if !more || (!tool && !page.rows.is_empty()) || (tool && found) {
-                    page.before = if more { min } else { None };
-                    page.dsh_phases();
-                    return Ok(page);
-                }
-                let next = min.ok_or("history_invalid_cursor")? - 1;
-                if before.is_some_and(|b| next >= b) {
-                    return Err("history_invalid_cursor".into());
-                }
-                before = Some(next);
-                page.rows.clear();
-                page.parts.clear();
-            }
+            return super::dsh_pages(cmd, session, async |args| {
+                host.endpoint("session", "events", json!({"request":args}), 16 * 1024 * 1024).await
+            }).await;
         }
         Kind::Codex => {
             std::fs::create_dir(temp.join(".codex")).map_err(|e| e.to_string())?;
@@ -355,9 +310,11 @@ mod tests {
         running.stop().unwrap();
         let cmd = json!({"memberId":"member","scopeSessionId":"owner","action":"attempt.read"});
         let mut attempt = json!({"id":"a","registration":{"id":"registration","kind":"dsh","executable":program},"historySource":{"kind":"official","driver":"dsh","sessionId":session}});
-        assert!(read(&catalog, &cmd, &attempt)
-            .await
-            .is_ok_and(|page| page.rows.is_empty()));
+        assert!(
+            read(&catalog, &cmd, &attempt)
+                .await
+                .is_ok_and(|page| page.rows.is_empty())
+        );
         attempt["historySource"]["sessionId"] = json!("071b29a7-f113-4418-a075-86e5a41498db");
         assert!(read(&catalog, &cmd, &attempt).await.is_err());
     }
@@ -430,10 +387,11 @@ mod tests {
         let cmd = json!({"memberId":"member","scopeSessionId":"owner","action":"attempt.read"});
         let attempt = json!({"id":"a","registration":{"id":"reg","kind":"codex","executable":program},"historySource":{"kind":"official","driver":"codex","sessionId":session,"turnId":turn}});
         let page = read(&catalog, &cmd, &attempt).await.unwrap();
-        assert!(page
-            .rows
-            .iter()
-            .any(|r| r["role"] == "user" && r["text"] == "bound offline item"));
+        assert!(
+            page.rows
+                .iter()
+                .any(|r| r["role"] == "user" && r["text"] == "bound offline item")
+        );
     }
 }
 
@@ -446,7 +404,7 @@ pub(crate) async fn delete_codex(
     storage: &str,
     program: &str,
     thread: &str,
-) -> Result<(), String> {
+) -> Result<super::CodexDelete, String> {
     let home = session_home::existing(
         catalog.parent().ok_or("missing_catalog_directory")?,
         scope,
@@ -486,20 +444,9 @@ pub(crate) async fn delete_codex(
     )
     .map_err(|e| e.to_string())?;
     let mut wire = Wire::new(Kind::Codex, BufReader::new(output), input);
-    tokio::time::timeout(Duration::from_secs(45), async {
-        wire.initialize().await?;
-        match wire
-            .request("thread/delete", json!({"threadId":thread}), false)
-            .await
-        {
-            Ok(value) if value.is_object() => Ok(()),
-            Ok(_) => Err("codex_delete_invalid_receipt".into()),
-            Err(err) if err == format!("thread/delete: thread not found: {thread}") => Ok(()),
-            Err(err) => Err(err),
-        }
-    })
-    .await
-    .map_err(|_| "codex_delete_timeout".to_owned())?
+    tokio::time::timeout(Duration::from_secs(45), wire.delete_thread(thread))
+        .await
+        .map_err(|_| "codex_delete_timeout".to_owned())?
 }
 
 async fn dsh_reader(

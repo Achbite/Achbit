@@ -4,8 +4,9 @@
 //! scoped ACEs grant nothing to a Shell that was not admitted to that path.
 //! No dedicated account, elevation, password or firewall change is required.
 use super::{
+    SandboxStatus,
     diagnostics::{Phase, Trace},
-    unavailable, windows_policy, SandboxStatus,
+    unavailable, windows_policy,
 };
 use crate::executors::WorkspaceWriteTarget;
 use crate::file_access::FileAccessScope;
@@ -14,8 +15,15 @@ use std::path::Path;
 
 mod acl;
 #[cfg(feature = "debug-git-verifier")]
+pub mod codex_probe;
+#[cfg(feature = "debug-git-verifier")]
 pub mod debug_git;
+mod member_bridge;
+#[cfg(feature = "debug-git-verifier")]
+pub mod member_release;
+pub mod member_stdio;
 mod os;
+pub mod private_temp;
 mod profile;
 mod runner;
 mod state;
@@ -104,6 +112,18 @@ impl Sandbox {
         terminal: bool,
         trace: &mut Trace<'_>,
     ) -> Result<Child, String> {
+        self.spawn_and_record(command, terminal, trace, || Ok(()))
+    }
+
+    /// Record actual sandbox policy after token/Job/ACL verification while the
+    /// child is still suspended. No vendor instruction or task input can race it.
+    pub(crate) fn spawn_and_record(
+        &mut self,
+        command: &std::process::Command,
+        terminal: bool,
+        trace: &mut Trace<'_>,
+        record_ready: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Child, String> {
         trace.at(Phase::Launch, "ledger");
         let state = state::state()?;
         let (tag, grants): (Vec<_>, Vec<_>) = self
@@ -129,7 +149,7 @@ impl Sandbox {
                     }
                     _ => return Err("Tag binding and admitted directory differ".into()),
                 }
-                Ok(())
+                record_ready()
             },
         )
     }
@@ -167,6 +187,22 @@ pub fn request_setup() -> Result<(), String> {
             .collect::<Vec<_>>(),
     )?;
     runner::probe(&profile, &capabilities)
+}
+
+/// Debug-only verification of the Windows subprocess pipe lifecycle.
+#[cfg(feature = "debug-git-verifier")]
+pub fn request_stdio_probe() -> Result<(), String> {
+    let state = state::state()?;
+    let name = state.profile_name(false);
+    state.record_profile(&name)?;
+    let profile = profile::Profile::open(&name)?;
+    let capabilities = profile::Capabilities::derive(
+        &windows_policy::capabilities(false)
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>(),
+    )?;
+    runner::probe_stdio(&profile, &capabilities)
 }
 
 /// Remove every recorded grant and this data root's profiles. Shells started

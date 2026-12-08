@@ -1,14 +1,18 @@
 //! Verify explicit policy using the CLI's composed configuration before a prompt.
+#[cfg(unix)]
 use super::account::AccountProcess;
+#[cfg(unix)]
 use achbit_host_connection::process::spawn_owned_host_process;
+#[cfg(unix)]
 use std::{
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
+#[cfg(unix)]
 use tokio::io::AsyncReadExt;
 
-const DSH_ROWS: [&str; 8] = [
+pub(super) const DSH_ROWS: [&str; 8] = [
     "subagent",
     "agent-team",
     "tool-agent-team",
@@ -18,6 +22,7 @@ const DSH_ROWS: [&str; 8] = [
     "tool-subagent",
     "tool-subagent-fork",
 ];
+#[cfg(unix)]
 pub(super) fn dsh_patch(temp: &Path, allow: bool) -> Result<String, String> {
     let body = DSH_ROWS
         .iter()
@@ -36,25 +41,29 @@ pub(super) fn dsh_host_shell_patch(temp: &Path) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn effective(config: &str, allow: bool) -> bool {
+pub(super) fn effective(config: &str, allow: bool) -> bool {
     // The official --dump-config has a flat, composed row per extension.
     // Verify the exact plugin identity and a literal activation value.
     DSH_ROWS.iter().all(|id| {
-        let marker = format!("- id: {id}");
         let package = if *id == "tool-subagent-fork" {
             "tool-subagent"
         } else {
             id
         };
-        let name = format!("@deepseek-ai/dsh-{package}");
-        let mut lines = config
+        plugin_enabled(config, id, &format!("@deepseek-ai/dsh-{package}"), allow)
+    })
+}
+
+pub(super) fn plugin_enabled(config: &str, id: &str, name: &str, enabled: bool) -> bool {
+        let marker = format!("- id: {id}");
+        let lines = config
             .lines()
             .skip_while(|line| *line != marker)
             .skip(1)
             .take_while(|line| !line.starts_with("- id:"));
         let mut owned = false;
         let mut disabled = Some(false);
-        for line in &mut lines {
+        for line in lines {
             if let Some(raw) = line.strip_prefix("  name: ") {
                 owned = raw.trim_matches(['\'', '"']) == name;
             }
@@ -62,9 +71,9 @@ fn effective(config: &str, allow: bool) -> bool {
                 disabled = raw.parse::<bool>().ok();
             }
         }
-        owned && disabled == Some(!allow)
-    })
+        owned && disabled == Some(!enabled)
 }
+#[cfg(unix)]
 pub(super) async fn verify_dsh(mut command: Command, allow: bool) -> Result<(), String> {
     command
         .stdin(Stdio::null())

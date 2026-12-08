@@ -43,7 +43,11 @@ impl Store {
     ) -> Value {
         self.cmd(json!({"action":"member.save","projectId":"p","expectedRevision":0,"entity":{"id":id,"name":id,"registrationId":reg,"managerId":manager,"sessionId":s,"canDelegate":true,"canBroadcast":true,"subscriptions":["help"],"enabled":true}}),false).unwrap()
     }
-    fn fact(&self, s: &str, n: i64, kind: &str, run: &str, p: Value) {
+    #[cfg(all(windows, feature = "debug-control"))]
+    pub(crate) fn command_is_rejected(&self, value: Value) -> bool {
+        self.cmd(value, false).is_err()
+    }
+    pub(crate) fn fact(&self, s: &str, n: i64, kind: &str, run: &str, p: Value) {
         Connection::open(&self.s)
             .unwrap()
             .execute(

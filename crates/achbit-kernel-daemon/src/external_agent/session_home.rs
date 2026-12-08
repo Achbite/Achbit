@@ -108,6 +108,11 @@ pub(super) fn provision(kind: Kind, account: &Path, home: &Path) -> io::Result<(
             &[".pi", "agent"],
             &["models.json", "auth.json", "settings.json"],
         ),
+        // Windows members manage their vendor login in the private DSH_HOME.
+        // A registration dotenv can contain a shared account's credentials.
+        #[cfg(windows)]
+        Kind::Dsh => (&[".dsh"], &["settings.json", "config.json"]),
+        #[cfg(not(windows))]
         Kind::Dsh => (&[".dsh"], &[".env", "settings.json", "config.json"]),
         Kind::Codex => (&[".codex"], &["config.toml"]),
         Kind::Custom => return Ok(()),
@@ -180,10 +185,31 @@ pub(super) fn provision(kind: Kind, account: &Path, home: &Path) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn dsh_provision_preserves_each_members_own_vendor_login() {
+        let area = tempfile::tempdir().unwrap();
+        let account = directory(area.path(), "registration".as_ref()).unwrap();
+        let shared = directory(&account, ".dsh".as_ref()).unwrap();
+        fs::write(shared.join(".env"), "synthetic registration").unwrap();
+        fs::write(shared.join("settings.json"), "{}").unwrap();
+        for id in ["member-a", "member-b"] {
+            let home = private_home(area.path(), "conversation", id, "dsh").unwrap();
+            provision(Kind::Dsh, &account, &home).unwrap();
+            let dotenv = home.join(".dsh/.env");
+            assert!(!dotenv.exists());
+            fs::write(&dotenv, id).unwrap();
+            provision(Kind::Dsh, &account, &home).unwrap();
+            assert_eq!(fs::read_to_string(dotenv).unwrap(), id);
+            assert_eq!(fs::read_to_string(home.join(".dsh/settings.json")).unwrap(), "{}");
+        }
+    }
+
     #[test]
     fn two_sessions_keep_vendor_histories_and_workdirs_private_while_loading_the_same_registration()
     {
         let tmp = tempfile::tempdir().unwrap();
+        let runtime_root = tmp.path().canonicalize().unwrap();
         let account = tmp.path().join("account");
         fs::create_dir_all(account.join(".codex/sessions")).unwrap();
         fs::write(account.join(".codex/config.toml"), "model = 'test'").unwrap();
@@ -203,7 +229,7 @@ mod tests {
             fs::write(home.join(".codex/auth.json"), "legacy scoped fixture").unwrap();
             provision(Kind::Codex, &account, &home).unwrap();
             assert!(!home.join(".codex/auth.json").exists());
-            assert!(home.starts_with(session_home_path(tmp.path(), s)));
+            assert!(home.starts_with(session_home_path(&runtime_root, s)));
             assert_eq!(
                 fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
                 "model = 'test'"

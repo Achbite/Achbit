@@ -1,10 +1,38 @@
-//! A per-attempt pair of FIFOs is the authority. No Host token, address, caller
+//! The per-attempt channel is the authority. No Host token, address, caller
 //! identity or target project is placed in the child's environment.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use achbit_host_connection::member_mcp::{self, schema, DESCRIPTION};
+use achbit_host_connection::member_mcp::{self, DESCRIPTION, schema};
+// The mailbox is scoped by its transport, never by fields selected by the caller.
+#[cfg(any(unix, windows, test))]
+pub(super) fn decode_request(bytes: &[u8]) -> Option<(String, Value)> {
+    let mut frame: Value = serde_json::from_slice(bytes).ok()?;
+    let id = frame["id"].as_str()?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let id = id.to_owned();
+    let command = frame.as_object_mut()?.remove("command")?;
+    command.is_object().then_some((id, command))
+}
+
+#[cfg(any(unix, windows, test))]
+pub(super) fn encode_response(id: &str, result: Result<Value, String>) -> Result<Vec<u8>, String> {
+    let result = result.unwrap_or_else(|error| json!({"error":error}));
+    let mut bytes =
+        serde_json::to_vec(&json!({"id":id,"result":result})).map_err(|e| e.to_string())?;
+    // The delimiter counts toward the same frame limit used by the client.
+    if bytes.len() >= super::MAX_LINE {
+        bytes = json!({"id":id,"result":{"error":"member_response_too_large"}})
+            .to_string()
+            .into_bytes();
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 #[cfg(unix)]
 pub(super) struct Channel {
     pub reader: tokio::net::unix::pipe::Receiver,
@@ -113,7 +141,10 @@ pub(super) fn call(dir: &Path, command: &Value) -> Result<Value, String> {
         }
     })
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+use super::windows_mailbox::call;
+
+#[cfg(not(any(unix, windows)))]
 fn call(_: &Path, _: &Value) -> Result<Value, String> {
     Err("member transport unavailable".into())
 }
@@ -146,4 +177,43 @@ export default function(pi) {{
         helper = json!(helper),
         dir = json!(dir)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn mailbox_requires_a_correlatable_request_object() {
+        let bytes = |id: &str, command: Value| json!({"id":id,"command":command}).to_string();
+        let cmd = json!({"action":"message.send","text":"归鹤"});
+        assert_eq!(
+            decode_request(bytes(ID, cmd.clone()).as_bytes()),
+            Some((ID.into(), cmd))
+        );
+        assert!(decode_request(bytes("other", json!({})).as_bytes()).is_none());
+        assert!(decode_request(bytes(ID, Value::Null).as_bytes()).is_none());
+        assert!(decode_request(b"{partial").is_none());
+    }
+
+    #[test]
+    fn mailbox_response_counts_delimiter_against_limit() {
+        let base = encode_response(ID, Ok(json!(""))).unwrap().len();
+        let max_payload = super::super::MAX_LINE - base;
+        let exact = encode_response(ID, Ok(json!("x".repeat(max_payload)))).unwrap();
+        assert_eq!(exact.len(), super::super::MAX_LINE);
+        let mut reader = std::io::Cursor::new(exact);
+        assert!(
+            super::super::read_sync_frame(&mut reader)
+                .unwrap()
+                .is_some()
+        );
+
+        let rejected = encode_response(ID, Ok(json!("x".repeat(max_payload + 1)))).unwrap();
+        let notice: Value = serde_json::from_slice(&rejected).unwrap();
+        assert_eq!(notice["id"], ID);
+        assert_eq!(notice["result"]["error"], "member_response_too_large");
+    }
 }

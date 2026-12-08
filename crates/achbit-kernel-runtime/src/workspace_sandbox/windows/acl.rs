@@ -176,25 +176,26 @@ pub(super) fn revoke_all(entries: &mut [Entry]) -> Vec<(Entry, String)> {
         .collect()
 }
 
+fn open_acl_handle(path: &Path, access: u32) -> std::io::Result<Handle> {
+    use std::os::windows::{fs::OpenOptionsExt, io::IntoRawHandle};
+
+    // The standard library opens absolute long paths in Win32 verbatim form.
+    // Keep the same share flags and directory semantics as the ACL edit path.
+    std::fs::OpenOptions::new()
+        .access_mode(access)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map(|file| Handle(file.into_raw_handle()))
+}
+
 fn open_for_dacl(path: &Path) -> Result<Handle, String> {
-    let handle = unsafe {
-        CreateFileW(
-            wide(path).as_ptr(),
-            READ_CONTROL | WRITE_DAC,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(error(&format!(
-            "Open sandbox ACL {} (the current user must be able to grant this resource)",
+    open_acl_handle(path, READ_CONTROL | WRITE_DAC).map_err(|error| {
+        format!(
+            "Open sandbox ACL {} (the current user must be able to grant this resource): {error}",
             path.display()
-        )));
-    }
-    Ok(Handle(handle))
+        )
+    })
 }
 
 fn trustee(sid: PSID) -> TRUSTEE_W {
@@ -370,10 +371,12 @@ impl RuntimeAccess {
     }
 
     fn check(&self, path: &Path, mask: u32) -> Result<bool, String> {
+        let handle = open_acl_handle(path, READ_CONTROL)
+            .map_err(|e| format!("Open runtime path DACL: {e}"))?;
         let (mut descriptor, mut acl) = (null_mut(), null_mut());
         code("Read runtime path DACL", unsafe {
-            GetNamedSecurityInfoW(
-                wide(path).as_ptr(),
+            GetSecurityInfo(
+                handle.0,
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 null_mut(),
