@@ -61,6 +61,12 @@ Start with the owner of the change. Source paths in this table are relative to `
 | Display extensions | [slot catalog](../../../../config/ui/plugin-slots.json), [React region mount](../ui-plugins/UiRegion.tsx), [runtime](../ui-plugins/runtime.ts) | The catalog drives Host admission and discovery, GUI types, built-in regions and settings contribution selection. Installation and rendering use the same public IDs. |
 | Diagnostics | [useUiOwner](../ui-ownership/useUiOwner.ts), [Debug collector](../debug/registry.ts) | A mounted owner declares stable action/part identities. It supplies observations from the actual instance and unregisters on disposal. |
 
+### Compose and register components
+
+Features can compose shared controls, patterns and layouts directly. Give a reusable layout typed children or named content slots and pass domain actions in from the feature. For example, `PanelHeader` arranges its children while the caller decides whether closing dismisses a reader, cancels an operation or needs a decision about edits. Choose a menu for commands and a select for values. The user's action, keyboard behavior and state owner determine the contract.
+
+The public component entry point shares code. The catalog and manual fixture help authors discover and compare its states. `plugins template ui` distributes starter files that the recipient maintains. Installed display modules resolve published slot IDs at runtime and own resources for the lifetime of their module or view. Diagnostic action IDs identify mounted interactions. Review changes at the corresponding entry point and at a real consumer.
+
 ### Component and surface names
 
 | Responsibility | Naming and example |
@@ -138,6 +144,8 @@ Transient, non-modal surfaces use `components/shared/useDismissibleLayer.ts`. Th
 For a new transient surface, check outside clicks (including stopped propagation), internal/portal clicks, Tab leaving, Escape priority, keyboard return, pointer cleanup, disabled/removed anchors and unmount cleanup. Visibility and `aria-expanded` must derive from the same state, never independently from `:focus-within`. Do not add per-feature document dismissal listeners or a blanket global blur to solve these cases.
 
 ## Validation
+
+When promoting a pattern, record the task, caller, inputs, events, content slots and state owner. Exercise the interaction that led to the shared implementation, including the relevant keyboard, failure and narrow-pane paths. Use the existing fixture or feature tests when they can express the behavior. Check how callers receive subsequent changes and identify any needed migration.
 
 `tests/ui-components.test.mjs` verifies registration identity, composition, native attributes, accessible labels, owner callbacks and region selection. It also rejects feature imports and re-exports that bypass the catalog for registered shared controls or icons. The same import rule covers first-party manual fixtures. Run the existing GUI tests and typechecks in the development container; migrated controls retain their feature-level behavior tests. `tests/manual/ui-components.html` is a backend-free catalog fixture using the registered production components for desktop/narrow layout, button states, form submission, modal dismissal and focus return.
 

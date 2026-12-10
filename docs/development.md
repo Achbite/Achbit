@@ -353,6 +353,10 @@ The native GUI has a separate Cargo workspace at `shells/achbit-gui/src-tauri/Ca
 
 ### Plugin checks
 
+For a plugin change, start with the kind and public identity in the active checkout's `docs/plugins/README.md`. For CLI tools and MCP, follow discovery, conversation selection, the binding prepared for a model request and the actual tool call. For a Skill, follow selection and the guidance available to that request. For a hosted service, follow registration to the supervised process and its reported startup or failure. For a display plugin, follow Host registration to the window that applied the module and the view that used it.
+
+If a registration change can affect active consumers, trace one existing consumer and one new operation against their respective identities. Check which request or view still owns work, which subsequent binding sees the change, and who releases the old resource. Where behavior depends on stable identity, exercise the addition or removal of an unrelated plugin. Where a change spans persistence and a live process, inspect both after failure. A permission decision belongs to the execution boundary. Report what the saved settings, runtime and consumer each observed before proposing a change to a public contract.
+
 Build the plugin entry with its own dependencies, then import its directory or manifest into an isolated Debug instance using the [plugin interfaces](plugins/README.md). Exercise discovery, the affected invocation or service handshake, and owned-resource cleanup. For service lifecycle changes, check port release and the intended persistent state across restart. Use [Debug control](debug-control.md) for direct tool/UI operations; a plugin using an existing protocol does not require unrelated platform checks.
 
 ### Windows desktop checks
