@@ -1805,6 +1805,7 @@ fn validate_ref(field: &str, value: &str) -> Result<(), ToolCatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_agent_mcp::{quoted_path_arg, FIXTURE_PYTHON};
     use achbit_kernel_runtime::executors::EmptySecretProvider;
 
     #[test]
@@ -1902,10 +1903,8 @@ mod tests {
 
     #[test]
     fn process_start_declares_only_installed_execution_targets() {
-        for names in [
-            vec!["process".into()],
-            vec!["process".into(), "bash".into()],
-        ] {
+        let shell = if cfg!(windows) { "powershell" } else { "bash" };
+        for names in [vec!["process".into()], vec!["process".into(), shell.into()]] {
             let selection = ToolSelection {
                 kernel: Some(names.clone()),
                 plugins: false,
@@ -1937,7 +1936,7 @@ mod tests {
                 assert!(properties.get("tool").is_none());
                 assert!(!process["description"].as_str().unwrap().contains("start"));
             } else {
-                assert_eq!(properties["tool"]["enum"], json!(["bash"]));
+                assert_eq!(properties["tool"]["enum"], json!([shell]));
             }
             catalog.dispose().unwrap();
         }
@@ -1958,8 +1957,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':out}),flush=True)
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
-            "id":"background", "name":"Background", "transport":"stdio", "command":"python3",
-            "args":script, "enabled":true
+            "id":"background", "name":"Background", "transport":"stdio", "command":FIXTURE_PYTHON,
+            "args":quoted_path_arg(&script), "enabled":true
         }])).unwrap()});
         let runtime = McpRuntime::from_selected_sources(
             &crate::local_agent_mcp::available_server_sources(&settings).unwrap(),
@@ -2079,8 +2078,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
-            "id":"cancel", "name":"Cancel", "transport":"stdio", "command":"python3",
-            "args":format!("{} {}", script.display(), ready.port()), "enabled":true
+            "id":"cancel", "name":"Cancel", "transport":"stdio", "command":FIXTURE_PYTHON,
+            "args":format!("{} {}", quoted_path_arg(&script), ready.port()), "enabled":true
         }])).unwrap()});
         let runtime = McpRuntime::from_selected_sources(
             &crate::local_agent_mcp::available_server_sources(&settings).unwrap(),

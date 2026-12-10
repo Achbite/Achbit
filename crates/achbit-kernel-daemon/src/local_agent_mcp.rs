@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
+#[cfg(all(test, unix))]
+use std::sync::mpsc::Receiver;
 #[cfg(test)]
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -777,14 +779,7 @@ fn chrome_devtools_source_at(
     )
     .map_err(|e| McpRuntimeError::new("plugin_config_invalid", e.to_string()))?;
     let uri = "plugin://chrome-devtools@builtin";
-    // split_args parses quotes without invoking a shell.
-    let quoted_entry = format!(
-        "\"{}\"",
-        entry
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    );
+    let quoted_entry = quoted_path_arg(&entry);
     let mut source = external_server_source(McpServerSetting {
         id: "achbit-chrome".into(), name: "Chrome".into(),
         description: "Control existing Chrome browser pages and tabs by pageId: inspect, click, fill, navigate and capture screenshots. 浏览器 Chrome 页面和标签页控制。".into(),
@@ -1927,6 +1922,17 @@ fn normalized_name(value: &str) -> String {
         .collect()
 }
 
+/// Encode one literal path for split_args; no shell is involved.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn quoted_path_arg(path: &Path) -> String {
+    format!(
+        "\"{}\"",
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    )
+}
+
 fn split_args(value: &str) -> Result<Vec<String>, McpRuntimeError> {
     let mut args = Vec::new();
     let mut current = String::new();
@@ -1992,6 +1998,9 @@ fn default_transport() -> String {
 const fn enabled_by_default() -> bool {
     true
 }
+
+#[cfg(test)]
+pub(crate) const FIXTURE_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 #[cfg(test)]
 mod tests {
@@ -2094,7 +2103,7 @@ mod tests {
     impl TestDirectory {
         fn new() -> Self {
             let id = crate::utils::new_runtime_ref("mcp-io-test").unwrap();
-            let path = std::env::temp_dir().join(id.replace(':', "-"));
+            let path = std::env::temp_dir().join(format!("MCP fixtures {}", id.replace(':', "-")));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -2104,7 +2113,7 @@ mod tests {
             std::fs::write(&script, format!("import json,os,sys,time,subprocess\nfrom pathlib import Path\nfor line in sys.stdin:\n    request=json.loads(line)\n    if request['method']=='initialize':\n        print(json.dumps({{'jsonrpc':'2.0','id':request['id'],'result':{{}}}}),flush=True)\n    else:\n{behavior}\n")).unwrap();
             McpClient::start(&serde_json::from_value(json!({
                 "id":"io-test", "name":"I/O test", "transport":"stdio",
-                "command":"python3", "args":format!("{} {}", script.display(), self.0.display()),
+                "command":FIXTURE_PYTHON, "args":format!("{} {}", quoted_path_arg(&script), quoted_path_arg(&self.0)),
                 "enabled":true
             })).unwrap(), None).unwrap()
         }
@@ -2191,7 +2200,7 @@ for line in sys.stdin:
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
             "id":"chrome-workspace", "name":"Chrome workspace", "transport":"stdio",
-            "command":"python3", "args":script, "enabled":true
+            "command":FIXTURE_PYTHON, "args":quoted_path_arg(&script), "enabled":true
         }])).unwrap()});
         let mut sources = available_server_sources(&settings).unwrap();
         let source = sources
@@ -2257,7 +2266,8 @@ for line in sys.stdin:
             (&two, &second_root),
         ] {
             let root = root.canonicalize().unwrap();
-            assert_eq!(receipt["cwd"], json!(root));
+            let cwd = Path::new(receipt["cwd"].as_str().unwrap());
+            assert_eq!(cwd.canonicalize().unwrap(), root);
             assert_eq!(receipt["args"], json!(["--workspace", root]));
         }
         assert_eq!(
@@ -2297,7 +2307,7 @@ for line in sys.stdin:
         std::fs::write(&script, "import sys\nsys.stderr.write('Required config is missing: settings.json\\n')\nsys.exit(7)\n").unwrap();
         let error = McpClient::start(
             &serde_json::from_value(json!({
-                "id":"missing-config", "command":"python3", "args":script.to_string_lossy(),
+                "id":"missing-config", "command":FIXTURE_PYTHON, "args":quoted_path_arg(&script),
                 "enabled":true
             }))
             .unwrap(),
@@ -2316,7 +2326,11 @@ for line in sys.stdin:
             error.message
         );
         assert!(
-            error.message.contains("exit status: 7"),
+            error.message.contains(if cfg!(windows) {
+                "exit code: 7"
+            } else {
+                "exit status: 7"
+            }),
             "{}",
             error.message
         );
@@ -2664,10 +2678,10 @@ for line in sys.stdin:
         result={'content':[{'type':'text','text':str(os.getpid())+':'+request['params']['name']}],'isError':False}
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
-        let args = format!("\"{}\"", script.to_string_lossy().replace('\\', "\\\\"));
+        let args = quoted_path_arg(&script);
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
             "id":"changing", "name":"Changing", "transport":"stdio",
-            "command":"python3", "args":args, "enabled":true,
+            "command":FIXTURE_PYTHON, "args":args, "enabled":true,
         }])).unwrap()});
         let sources = available_server_sources(&settings).unwrap();
         let selected = BTreeMap::from([(mcp_plugin_uri("changing"), "instance:changing".into())]);
@@ -2810,7 +2824,7 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
-            "id":"views", "name":"Views", "transport":"stdio", "command":"python3", "args":script, "enabled":true
+            "id":"views", "name":"Views", "transport":"stdio", "command":FIXTURE_PYTHON, "args":quoted_path_arg(&script), "enabled":true
         }])).unwrap()});
         let sources = available_server_sources(&settings).unwrap();
         let selected = BTreeMap::from([(mcp_plugin_uri("views"), "instance:views".into())]);
@@ -2883,7 +2897,7 @@ for line in sys.stdin:
             "back\\slash",
             ""
         ]);
-        std::fs::write(root.0.join("achbit-tool.json"),serde_json::to_vec(&json!({"id":"sample","name":"Sample","description":"Report implementation","command":"python3","entry":"main.py","args":args,"tools":[{"name":"version","description":"Read implementation","inputSchema":{"type":"object"}}]})).unwrap()).unwrap();
+        std::fs::write(root.0.join("achbit-tool.json"),serde_json::to_vec(&json!({"id":"sample","name":"Sample","description":"Report implementation","command":FIXTURE_PYTHON,"entry":"main.py","args":args,"tools":[{"name":"version","description":"Read implementation","inputSchema":{"type":"object"}}]})).unwrap()).unwrap();
         let write = |version: &str| {
             std::fs::write(root.0.join("main.py"),format!("import json,sys\njson.load(sys.stdin)\njson.dump({{\"version\":\"{version}\",\"args\":sys.argv[1:]}},sys.stdout)\n")).unwrap()
         };
@@ -2972,18 +2986,21 @@ for line in sys.stdin:
 
     #[test]
     fn cancelled_tool_call_stops_and_reclaims_the_stdio_server() {
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/skill-mcp-smoke/mcp/mcp-text-tools/server.py")
-            .canonicalize()
-            .expect("fixture server");
+        let directory = TestDirectory::new();
+        let script = directory.0.join("server.py");
+        std::fs::write(
+            &script,
+            include_str!("../../../fixtures/skill-mcp-smoke/mcp/mcp-text-tools/server.py"),
+        )
+        .unwrap();
         let settings = json!({
             "mcp.autoLoad": true,
             "mcp.servers": serde_json::to_string(&json!([{
                 "id": "fixture.mcp.cancelled",
                 "name": "Fixture MCP Cancellation",
                 "transport": "stdio",
-                "command": "python3",
-                "args": script.to_string_lossy(),
+                "command": FIXTURE_PYTHON,
+                "args": quoted_path_arg(&script),
                 "enabled": true,
             }])).expect("settings"),
         });
