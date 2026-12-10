@@ -243,7 +243,7 @@ fn manual_and_one_shot_do_not_activate_and_uncertain_input_remains_reconcilable(
         false,
     )
     .unwrap();
-    let one = json!({"id":"one","kind":"custom","name":"Echo","transport":"oneshot-stdio","executable":"/bin/cat","enabled":true});
+    let one = json!({"id":"one","kind":"custom","name":"Echo","transport":"oneshot-stdio","executable":std::env::current_exe().unwrap(),"enabled":true});
     st.cmd(
         json!({"action":"registry.save","expectedRevision":0,"entity":one}),
         false,

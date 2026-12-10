@@ -280,7 +280,7 @@ fn retry_waiters_follow_the_new_result_across_both_members_parking() {
 fn a_text_only_supervisor_without_an_inspection_channel_hands_failure_to_a_human() {
     let st = Store::new();
     external(&st);
-    st.cmd(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"text","kind":"custom","name":"Text","transport":"oneshot-stdio","args":[],"executable":"/bin/cat","enabled":true}}),false).unwrap();
+    st.cmd(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"text","kind":"custom","name":"Text","transport":"oneshot-stdio","args":[],"executable":std::env::current_exe().unwrap(),"enabled":true}}),false).unwrap();
     st.save("text", "text", None, None);
     st.save("worker", "pi", Some("text"), None);
     st.cmd(json!({"action":"task.create","projectId":"p","requestId":"original","memberId":"worker","title":"check"}),false).unwrap();

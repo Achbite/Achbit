@@ -735,7 +735,7 @@ fn manual_pairing_is_local_one_use_scoped_and_revocable() {
 #[test]
 fn custom_stdio_requires_an_explicit_protocol_and_preserves_literal_argv() {
     let st = Store::new();
-    let mut entry = json!({"id":"once","kind":"custom","name":"Formatter","executable":"/bin/cat","enabled":true,"args":["-x","", "-x","space here"],"timeoutMs":4300});
+    let mut entry = json!({"id":"once","kind":"custom","name":"Formatter","executable":std::env::current_exe().unwrap(),"enabled":true,"args":["-x","", "-x","space here"],"timeoutMs":4300});
     assert!(st
         .cmd(
             json!({"action":"registry.save","entity":entry,"expectedRevision":0}),
@@ -1461,7 +1461,7 @@ fn custom_executor_declares_argv_slots_and_coordinator_uses_explicit_authority()
     store.cmd(json!({"action":"team.setCustomizationPolicy","projectId":"p","scopeSessionId":"a","requestId":"enable","enabled":true}),false).unwrap();
     let m = store.cmd(create.clone(), true).unwrap();
     assert_eq!(store.cmd(create, true).unwrap()["id"], m["id"]);
-    let executor = json!({"name":"Local reader","kind":"custom","transport":"oneshot-stdio","executable":"/bin/cat","args":[]});
+    let executor = json!({"name":"Local reader","kind":"custom","transport":"oneshot-stdio","executable":std::env::current_exe().unwrap(),"args":[]});
     let custom=store.cmd(json!({"action":"member.createForSession","projectId":"p","sessionId":"a","runId":"plan","name":"private","requestId":"private","executor":executor}),true).unwrap();
     assert!(custom["registrationDefaults"].get("executable").is_none());
     assert_eq!(custom["registrationDefaults"]["kind"], "custom");
