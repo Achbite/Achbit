@@ -54,6 +54,17 @@ fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) ->
         AND json_type(t.data,'$.userRequest')='object'",params![project,session,run])? {
         return Ok(Some(origin));
     }
+    if let Some(origin) = read_json(db,"SELECT min(coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))
+        FROM collab_attempts a JOIN collab_tasks w ON w.project=a.project AND w.id=a.task AND w.data->>'$.inboxWake'=1
+        JOIN collab_external_inputs i ON i.project=w.project AND i.wake_task=w.id
+        JOIN collab_deliveries d ON d.project=i.project AND d.id=i.delivery
+        JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+        LEFT JOIN collab_tasks src ON src.project=e.project AND src.id=e.task
+        WHERE a.project=? AND a.session=? AND a.run=?
+        HAVING count(*)=count(coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))
+        AND count(DISTINCT coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))=1",params![project,session,run])? {
+        return Ok(Some(origin));
+    }
     // A coalesced wake can cover several deliveries and returned opinions. Only inherit
     // an origin when every item points to the same initiating user request.
     if let Some(origin) = read_json(db, "WITH wake AS (
@@ -88,11 +99,93 @@ pub(super) fn link_request(
     origin: Option<Value>,
 ) -> R<Value> {
     if let Some(origin) = origin {
+        if task["requiredForAcceptance"] != false && acceptance_record(db, p, &origin)?.is_some() {
+            return fail("This request has already been accepted");
+        }
         db.execute("UPDATE collab_tasks SET data=json_set(data,'$.userRequest',json(?)) WHERE project=? AND id=?",
             params![origin.to_string(),p,id(&task,"id")?])?;
         task["userRequest"] = origin;
     }
     Ok(task)
+}
+
+fn acceptance_record(db: &Connection, p: &str, origin: &Value) -> R<Option<Value>> {
+    let record: Option<(i64, i64)> = db.query_row(
+        "SELECT seq,payload->>'$.requiredCount' FROM collab_events WHERE project=?1 AND type='project.accepted'
+         AND payload->>'$.userRequest.sessionId' IS ?2 AND payload->>'$.userRequest.messageId' IS ?3
+         AND payload->>'$.userRequest.taskId' IS ?4 ORDER BY seq LIMIT 1",
+        params![p,opt(origin,"sessionId"),opt(origin,"messageId"),opt(origin,"taskId")],
+        |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional()?;
+    record
+        .map(|(seq, count)| {
+            Ok(json!({"accepted":true,"requiredCount":count,
+        "acceptanceSequence":team_bus::delivery_seq(db,p,seq)?}))
+        })
+        .transpose()
+}
+
+// The same storage transaction admits assignments, review decisions and closure.
+// Only the latest successful, signed attempt can discharge its formal obligation.
+pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &Value) -> R<Value> {
+    let session = id(command, "sessionId")?;
+    if owner["plannerMandate"] != true
+        || owner["ownerSessionId"] != session
+        || owner["teamRootId"] != owner["id"]
+    {
+        return fail("Only the conversation coordinator can accept its order");
+    }
+    let origin = session_request(db, p, session, id(command, "runId")?)?
+        .filter(|request| request["sessionId"] == session)
+        .ok_or_else(|| Failure("No single originating order for this coordinator turn".into()))?;
+    if let Some(receipt) = acceptance_record(db, p, &origin)? {
+        return Ok(receipt);
+    }
+    let mut query = db.prepare(
+        "SELECT t.id,a.status,a.data->>'$.review.status' FROM collab_tasks t
+         LEFT JOIN collab_attempts a ON a.rowid=(SELECT max(last.rowid) FROM collab_attempts last
+             WHERE last.project=t.project AND last.task=t.id)
+         WHERE t.project=?1 AND t.data->>'$.ownerSessionId'=?2 AND t.data->>'$.userRequest.sessionId'=?2
+         AND t.data->>'$.userRequest.messageId' IS ?3 AND t.data->>'$.userRequest.taskId' IS ?4
+         AND COALESCE(t.data->>'$.requiredForAcceptance',1)=1
+         AND (t.data->>'$.requestedBy' IS NOT NULL OR t.id=?4)
+         ORDER BY t.rowid")?;
+    let mut rows = query.query(params![
+        p,
+        session,
+        opt(&origin, "messageId"),
+        opt(&origin, "taskId")
+    ])?;
+    let mut count = 0;
+    let mut pending = Vec::new();
+    while let Some(row) = rows.next()? {
+        count += 1;
+        let status: Option<String> = row.get(1)?;
+        let review: Option<String> = row.get(2)?;
+        if status.as_deref() != Some("succeeded") || review.as_deref() != Some("accepted") {
+            pending.push(json!({"taskId":row.get::<_,String>(0)?,"status":status,"review":review}));
+        }
+    }
+    if count == 0 {
+        return Ok(
+            json!({"accepted":false,"requiredCount":0,"pending":[],"reason":"no_required_deliveries"}),
+        );
+    }
+    if !pending.is_empty() {
+        return Ok(json!({"accepted":false,"requiredCount":count,"pending":pending}));
+    }
+    let seq = append(
+        db,
+        p,
+        "project.accepted",
+        Some(member_id(owner)?),
+        None,
+        None,
+        &json!({"scopeSessionId":session,"userRequest":origin,"requiredCount":count}),
+    )?;
+    Ok(
+        json!({"accepted":true,"requiredCount":count,"acceptanceSequence":team_bus::delivery_seq(db,p,seq)?}),
+    )
 }
 
 pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option<String>> {

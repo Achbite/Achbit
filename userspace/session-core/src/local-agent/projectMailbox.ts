@@ -3,7 +3,24 @@ import type { AgentHostPort, AgentOperation, JsonObject, SessionEvent } from '@a
 
 type Rpc = NonNullable<AgentHostPort['collaboration']>;
 type Mail = Extract<SessionEvent, { type: 'agent.message.received' }>['payload'];
-export type ProjectOperation = Extract<AgentOperation, { action: 'projectCreateMember'|'projectMembers'|'projectAssign'|'projectSend'|'projectWait'|'projectInspect'|'projectRetry'|'projectReview'|'projectRequestOpinion'|'projectConfigureModel'|'projectSetFailureReviewer' }>;
+export type ProjectOperation = Extract<AgentOperation, { action: 'projectPublish'|'projectCreateMember'|'projectConnectMembers'|'projectMembers'|'projectAssign'|'projectSend'|'projectWait'|'projectInspect'|'projectRetry'|'projectReview'|'projectRequestOpinion'|'projectConfigureModel'|'projectSetFailureReviewer' }>;
+
+/** Directed business inputs the coordinator can act on while a different delivery is outstanding. */
+export function actionableProjectMessage(kind: unknown, senderAwaitingReply = false): boolean {
+  return typeof kind === 'string' && kind !== 'ready' && (senderAwaitingReply || !['answer', 'task.result', 'note', 'update'].includes(kind));
+}
+
+/** A task ticket follows fresh results. A message or attempt ticket names one reply. */
+export function matchesProjectReply(message: Mail, replyTo: string, fresh: boolean): boolean {
+  if (message.resultRef?.taskId === replyTo) return fresh;
+  return message.replyTo === replyTo || message.resultRef?.attemptId === replyTo;
+}
+
+export function senderAwaitsProjectReply(delivery: JsonObject): boolean {
+  const address = delivery.replyWith;
+  return delivery.type !== 'question' && typeof delivery.messageId === 'string' && !!address
+    && typeof address === 'object' && 'replyTo' in address && address.replyTo === delivery.messageId;
+}
 
 export async function projectContext(rpc: Rpc, sessionId: string, runId: string, planner: boolean, signal: AbortSignal) {
   const read = () => rpc('project.context', { sessionId, runId }, signal);
@@ -20,6 +37,17 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
   if (typeof context.projectId !== 'string' || !context.memberId) throw new Error('project_membership_required');
   const address = { sessionId, runId, projectId: context.projectId, requestId };
   switch (operation.action) {
+    case 'projectPublish': {
+      if (operation.kind !== 'acceptance') return {audience:'user',kind:'progress'};
+      const receipt=await rpc('project.accept',address,signal);
+      if (typeof receipt.requiredCount !== 'number' || !Number.isSafeInteger(receipt.requiredCount) || receipt.requiredCount < 0)
+        throw new Error('project_acceptance_receipt_invalid');
+      if (receipt.accepted === false && Array.isArray(receipt.pending)
+          && (receipt.pending.length > 0 || receipt.requiredCount===0 && receipt.reason==='no_required_deliveries')) return receipt;
+      if (receipt.accepted !== true || typeof receipt.acceptanceSequence !== 'number' || !Number.isSafeInteger(receipt.acceptanceSequence) || receipt.acceptanceSequence < 1)
+        throw new Error('project_acceptance_receipt_invalid');
+      return {...receipt,kind:'acceptance',audience:'user'};
+    }
     case 'projectMembers': return context;
     case 'projectSetFailureReviewer': {
       const {action:_, ...settings}=operation;
@@ -28,6 +56,13 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
           result.source!=='user' && result.source!=='coordinator' ||
           'reviewerId' in settings && result.source==='coordinator' && result.reviewerId!==settings.reviewerId)
         throw new Error('project_failure_reviewer_receipt_invalid');
+      return result;
+    }
+    case 'projectConnectMembers': {
+      if (context.allowCustomMembers !== true) throw new Error('project_custom_members_not_allowed');
+      const result = await rpc('member.connectForSession', {...address, member:operation.member, peer:operation.peer}, signal);
+      if (typeof result.memberId !== 'string' || !result.memberId || typeof result.peerId !== 'string' || !result.peerId || result.memberId === result.peerId)
+        throw new Error('project_contact_receipt_invalid');
       return result;
     }
     case 'projectCreateMember': {
@@ -87,6 +122,7 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
     case 'projectAssign': {
       const recipient = operation.member !== undefined ? { member: operation.member } : { memberId: operation.memberId };
       const task = await rpc('task.create', { ...address, ...recipient, title: operation.task,
+        ...(operation.requiredForAcceptance === undefined ? {} : {requiredForAcceptance:operation.requiredForAcceptance}),
         ...(operation.referenceIds?.length ? {referenceIds:operation.referenceIds} : {}),
         ...(operation.reviewerId ? {reviewerId:operation.reviewerId} : {}),
         ...(operation.failureReviewerId ? {failureReviewerId:operation.failureReviewerId} : {}), ...(operation.consult ? {consult:operation.consult} : {}), ...(operation.model ? {model:operation.model} : {}), ...(operation.effort ? {effort:operation.effort} : {}) }, signal);
@@ -142,6 +178,7 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
         || typeof ref.taskId !== 'string' || typeof ref.attemptId !== 'string')) throw new Error('project_result_reference_invalid');
       signal.throwIfAborted();
       await receive({ sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
+        ...(senderAwaitsProjectReply(item) ? { senderAwaitingReply: true } : {}),
         ...(typeof item.fromName === 'string' && item.fromName ? { sourceMemberName: item.fromName } : {}),
         text: item.text, ...(typeof item.type === 'string' ? { messageType: item.type } : {}),
         ...(ref ? { resultRef: { taskId: ref.taskId as string, attemptId: ref.attemptId as string } } : {}),

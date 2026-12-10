@@ -3,13 +3,31 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CONVERSATION_COMMAND_VERSION, isLlmReasoningEffort } from '@achbit/protocol';
 import type { ConversationCommand, FilesystemReference, JsonObject, CommandReply } from '@achbit/protocol';
 import type { HttpAgentHostPort } from './httpPorts.js';
+import { actionableProjectMessage, senderAwaitsProjectReply } from './projectMailbox.js';
 
 function continuationText(recovery: JsonObject): string {
   const delivery = recovery.delivery as JsonObject | undefined;
   const ref = delivery?.resultRef as JsonObject | undefined;
   if (!delivery || typeof delivery.text !== 'string' || typeof recovery.replyTo !== 'string'
-    || typeof recovery.previousRunId !== 'string' || typeof recovery.checkpoint !== 'string'
-    || (delivery.replyTo !== recovery.replyTo && ref?.taskId !== recovery.replyTo && ref?.attemptId !== recovery.replyTo)) throw new Error('invalid_project_continuation');
+    || typeof recovery.previousRunId !== 'string' || typeof recovery.checkpoint !== 'string') throw new Error('invalid_project_continuation');
+  if (recovery.pendingInputs !== undefined) {
+    const inputs = recovery.pendingInputs;
+    if (!Array.isArray(inputs) || !inputs.length || !inputs.every(input => input && typeof input === 'object' && !Array.isArray(input)
+      && actionableProjectMessage(input.type, senderAwaitsProjectReply(input)) && typeof input.messageId === 'string' && typeof input.text === 'string')
+      || typeof delivery.deliveryId !== 'string' || !delivery.deliveryId || !inputs.some(input => (input as JsonObject).deliveryId === delivery.deliveryId && (input as JsonObject).messageId === delivery.messageId))
+      throw new Error('invalid_project_continuation');
+    return [
+      'Continue coordinating the existing task after the Host restart. These member messages arrived while the result was outstanding. Handle them and keep the original dependency pending until its answer arrives.',
+      JSON.stringify({checkpoint:recovery.checkpoint, replyTo:recovery.replyTo, messages:inputs.map(input => {
+        const delivery = input as JsonObject;
+        const {type, text, messageId} = delivery;
+        return {type, text, messageId, ...(type === 'question' ? {replyWith:{action:'projectSend',to:[],type:'answer',replyTo:messageId}}
+          : senderAwaitsProjectReply(delivery) ? {replyWith:{replyTo:messageId}} : {})};
+      })}),
+    ].join('\n');
+  }
+  if (delivery.replyTo !== recovery.replyTo && ref?.taskId !== recovery.replyTo && ref?.attemptId !== recovery.replyTo)
+    throw new Error('invalid_project_continuation');
   return [
     'The Host restarted while you were waiting for a specific reply. Continue the same project task from its preserved conversation.',
     'Use the reply below as evidence. The earlier dispatch and question were delivered. Do not send them again.',

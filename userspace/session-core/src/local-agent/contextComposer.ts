@@ -54,6 +54,7 @@ import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionCont
 import { applyToolGuidance, hostedToolGuidance, type ToolGuidanceContributor } from './toolPromptContributions.js';
 import { visualContextMessages } from './visualContext.js';
 import { controlWait, type WaitingControl } from './sessionWake.js';
+import { matchesProjectReply } from './projectMailbox.js';
 import { settledCapacityCall, type CapacitySettlement } from './agentCapacity.js';
 
 
@@ -754,13 +755,18 @@ export function messagesFromJournal(
     } else if (event.type === 'agent.message.received') {
       pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
         sourceSequence: event.sequence,
-        message: { role: 'user', content: JSON.stringify({ type: 'agent.message', agentId: event.payload.sourceMemberId ?? event.payload.sourceSessionId, fromName: event.payload.sourceMemberName, messageId: event.payload.messageId, replyTo: event.payload.replyTo,
-          ...(event.payload.messageType === 'question' && event.payload.sourceMemberId && event.payload.messageId ? {
+        message: { role: 'user', content: JSON.stringify(event.payload.sourceMemberId ? {
+          messageType: event.payload.messageType, text: event.payload.text, replyTo: event.payload.replyTo,
+          resultRef: event.payload.resultRef, outcome: event.payload.outcome, replyMessageId: event.payload.replyMessageId,
+          ...(event.payload.messageType === 'question' && event.payload.messageId ? {
             replyInstruction: 'To answer this question, call agent with replyWith and add your answer in text.',
-            replyWith: { action: 'projectSend', to: [event.payload.sourceMemberId], type: 'answer', replyTo: event.payload.messageId },
+            replyWith: { action: 'projectSend', to: [], type: 'answer', replyTo: event.payload.messageId },
+          } : event.payload.senderAwaitingReply && event.payload.messageId ? {
+            replyWith: { replyTo: event.payload.messageId },
           } : {}),
-          messageType: event.payload.messageType, resultRef: event.payload.resultRef, outcome: event.payload.outcome,
-          replyMessageId: event.payload.replyMessageId, tags: event.payload.tags, text: event.payload.text }) } });
+        } : { type: 'agent.message', agentId: event.payload.sourceSessionId, fromName: event.payload.sourceMemberName, messageId: event.payload.messageId,
+          replyTo: event.payload.replyTo, messageType: event.payload.messageType, resultRef:event.payload.resultRef, outcome:event.payload.outcome,
+          replyMessageId:event.payload.replyMessageId, tags:event.payload.tags, text: event.payload.text }) } });
     } else if (event.type === 'session.control.rejected') {
       if (!orderedProviderCallIds.has(event.callId)) {
         attachToolCall(messages, {
@@ -1020,7 +1026,8 @@ export function messagesFromJournal(
 
 /** Form one normal result at its first request boundary, then journal modelView freezes it. */
 function controlResultForModel(event: WaitingControl, events: readonly SessionEvent[]): { result: JsonObject; sourceSequence: number } {
-  if (!controlWait(event.payload.result)) return { result: event.payload.result, sourceSequence: event.sequence };
+  const wait = controlWait(event.payload.result);
+  if (!wait) return { result: event.payload.result, sourceSequence: event.sequence };
   const { wait: _wait, ...result } = event.payload.result;
   if (event.type === 'agent.control.completed') {
     if (event.payload.operation.action === 'spawn') {
@@ -1028,6 +1035,14 @@ function controlResultForModel(event: WaitingControl, events: readonly SessionEv
         && item.payload.taskId === result.taskId);
       if (completed?.type === 'agent.task.completed') return {
         result: { ...result, ...completed.payload.result }, sourceSequence: Math.max(event.sequence, completed.sequence),
+      };
+    } else if (event.payload.operation.action === 'projectWait' && typeof result.replyTo === 'string') {
+      const ticket = result.replyTo;
+      const delivery = events.findLast(item => item.type === 'agent.message.received' && item.runId === event.runId
+        && matchesProjectReply(item.payload, ticket, item.sequence > wait.afterSequence));
+      if (delivery?.type === 'agent.message.received') return {
+        result: { ...result, ready: true, messageId: delivery.payload.messageId },
+        sourceSequence: Math.max(event.sequence, delivery.sequence),
       };
     } else if (event.payload.operation.action === 'wait') {
       const taskIds = event.payload.operation.taskIds as string[] | undefined;

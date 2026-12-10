@@ -2,7 +2,7 @@
 use super::{CodexDelete, Kind};
 use crate::external_agent::{protocol::Wire, session_home};
 use std::path::{Path, PathBuf};
-use tokio::io::{BufReader, split};
+use tokio::io::{split, BufReader};
 
 pub(crate) async fn delete_codex(
     catalog: &Path,

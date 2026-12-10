@@ -1,3 +1,5 @@
+import type { InteractionProjection } from './localAgent.js';
+
 /** Durable project collaboration on the authenticated conversation Host. */
 export type MemberRetirementPolicy = 'whenIdle' | 'afterCurrent' | 'stop';
 export interface MemberRetirementReceipt {
@@ -22,6 +24,8 @@ export interface CollaborationRegistration {
   providerProfile?: string;
   expectedEndpoint?: string;
   officialSubagents?: 'allowed' | 'disabled';
+  executionMode?: 'managed' | 'vendor';
+  vendorExecutionAvailable?: boolean;
   launchMode?: 'managed' | 'manual';
   args?: string[];
   timeoutMs?: number;
@@ -89,6 +93,7 @@ export interface CollaborationTemplateMember {
   name: string;
   registrationId: string;
   roleDescription?: string;
+  firstWork?: 'assignment'|'inbox';
   model?: string;
   effort?: string;
   managerId?: string;
@@ -125,6 +130,7 @@ export interface CollaborationMember {
   sessionId?: string;
   managerId?: string;
   roleDescription?: string;
+  firstWork?: 'assignment'|'inbox';
   model?: string;
   effort?: string;
   contacts: string[];
@@ -208,7 +214,7 @@ export interface CollaborationAttempt {
   outcomePreview?: string;
   historySource?: {kind: 'official' | 'unavailable'; driver: string; sessionId?: string; model?: string; reason?: string};
   /** Effective backend reported only after the managed runner verifies its process. */
-  executionBackend?: {kind: 'achbit-windows-lpac'; transport: 'oneshot-stdio' | 'native-protocol'; workspaceAccess: 'readOnly'; networkAccess: boolean};
+  executionBackend?: {kind: 'achbit-windows-lpac'; transport: 'oneshot-stdio' | 'native-protocol'; workspaceAccess: 'readOnly'; networkAccess: boolean} | {kind:'vendor-cli'; transport:'native-protocol'; permissions:'vendor'};
   deliveryItemId?: string;
   commandEvidence?: Array<{ itemId: string; status: 'failed' | 'declined' | 'completed'; exitCode?: number; reportedDiagnostic?: string }>;
   supervision?: CollaborationSupervision;
@@ -384,7 +390,18 @@ export interface CollaborationFileApproval extends CollaborationFileApprovalSumm
   preview?: string | null;
   note?: string | null;
 }
+export interface CollaborationVendorInput extends InteractionProjection {
+  scopeSessionId: string;
+  memberId: string;
+  taskId: string;
+  attemptId: string;
+  vendorSessionId: string;
+  vendorTurnId: string;
+  vendorRequestId: string | number;
+}
+
 export interface CollaborationSnapshot {
+  pendingVendorInputs?: CollaborationVendorInput[];
   busEventCount?: number;
   failureReviewerCandidates?: string[];
   pendingFileApprovals?: CollaborationFileApprovalSummary[];
@@ -448,7 +465,7 @@ export type CollaborationUserCommand =
   | ({action: 'bus.query'; scopeSessionId: string; afterSequence?: number; beforeSequence?: number; limit?: number} & CollaborationBusFilter & Project)
   | ({action: 'bus.detail'; scopeSessionId: string} & ({sequence: number; messageId?: never; eventRef?:never} | {messageId: string; sequence?: never; eventRef?:never} | {eventRef:string; sequence?:never; messageId?:never}) & Project)
   | ({action: 'team.setFailureReviewer'; reviewerId:string|null; scopeSessionId:string; requestId:string} & Project)
-  | ({action: 'team.setCustomizationPolicy'; scopeSessionId: string; enabled: boolean} & Project)
+  | ({action: 'team.setCustomizationPolicy'; scopeSessionId: string; enabled: boolean; requestId: string} & Project)
   | ({action: 'team.activate'; scopeSessionId: string} & Project)
   | ({action: 'member.history'; scopeSessionId: string; memberId: string; limit?: number; before?: CollaborationMemberHistoryCursor; focusTaskId?: string; ifRevision?: string} & Project)
   | ({action: 'evidence.decide'; approvalId: string; decision: 'allow' | 'deny'} & Project)
@@ -457,8 +474,9 @@ export type CollaborationUserCommand =
   | ({action: 'member.save'; adoptRegistration?: boolean; rememberAsDefault?: boolean} & Project & Save<CollaborationMember>)
   | ({action: 'rule.save'} & Project & Save<CollaborationRule>)
   | ({action: 'rule.preview'; ruleId: string} & Project)
-  | ({action: 'task.create'; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
+  | ({action: 'task.create'; requiredForAcceptance?: boolean; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
   | ({action: 'task.retry' | 'task.cancel'; requestId: string; attemptId?: string} & Task)
+  | ({action: 'vendor.input.respond'; scopeSessionId: string; memberId: string; interactionId: string; vendorSessionId: string; vendorTurnId: string; vendorRequestId: string | number; response: string; requestId: string} & Attempt)
   | ({action: 'file.decide'; scopeSessionId: string; memberId: string; approvalId: string; decision: 'allow' | 'deny'; requestId: string} & Attempt)
   | ({action: 'task.review'; decisionId: string; decision: 'accept' | 'revise'; note?: string; requestId: string} & Attempt)
   | ({action:'attempt.requests.list';scopeSessionId:string;memberId:string;beforeSequence?:number} & Attempt)
@@ -472,7 +490,8 @@ export type CollaborationUserCommand =
 
 /** Session transport binds the acting member to its actual session and run. */
 export type CollaborationSessionCommand =
-  | ({action: 'task.create'; member: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]} & Session)
+  | ({action:'project.accept'; requestId:string} & Session)
+  | ({action: 'task.create'; requiredForAcceptance?: boolean; member: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]} & Session)
   | {action: 'project.context'; sessionId: string; runId: string}
   | ({action: 'coordinator.bind'} & Session)
   | ({action: 'member.bind'; memberId: string; sessionId: string} & Project)

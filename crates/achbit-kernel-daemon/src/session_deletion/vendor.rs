@@ -1,7 +1,7 @@
 //! Delete only vendor routes frozen by the Host, before removing their private homes.
 use crate::conversation_catalog::catalog_connection;
 use crate::external_agent::history::CodexDelete;
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use std::path::Path;
 
 #[derive(Clone)]
@@ -10,6 +10,8 @@ struct Route {
     storage: String,
     thread: String,
     program: String,
+    #[cfg(unix)]
+    profile: Option<std::path::PathBuf>,
 }
 
 // A vendor root deletion covers its official descendants; an exact not-found
@@ -32,13 +34,23 @@ async fn drain<F: std::future::Future<Output = Result<CodexDelete, String>>>(
         if !fenced {
             return Err("external_cleanup_fence_missing".into());
         }
-        let mut q = db
-            .prepare(
-                "SELECT member,storage,session,executable FROM collab_vendor_routes
-             WHERE scope=?1 AND driver='codex' AND state='owned'
-             ORDER BY parent IS NOT NULL,member,storage,session",
+        let has_attempts: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='collab_attempts')",
+                [],
+                |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
+        let query = if has_attempts {
+            "SELECT r.member,r.storage,r.session,r.executable,a.data->>'$.executionBackend.profilePath'
+             FROM collab_vendor_routes r LEFT JOIN collab_attempts a ON a.project=r.project AND a.id=r.attempt
+             WHERE r.scope=?1 AND r.driver='codex' AND r.state='owned'
+             ORDER BY r.parent IS NOT NULL,r.member,r.storage,r.session"
+        } else {
+            "SELECT member,storage,session,executable,NULL FROM collab_vendor_routes
+             WHERE scope=?1 AND driver='codex' AND state='owned' ORDER BY parent IS NOT NULL,member,storage,session"
+        };
+        let mut q = db.prepare(query).map_err(|e| e.to_string())?;
         let rows = q
             .query_map([scope], |r| {
                 Ok(Route {
@@ -46,6 +58,8 @@ async fn drain<F: std::future::Future<Output = Result<CodexDelete, String>>>(
                     storage: r.get(1)?,
                     thread: r.get(2)?,
                     program: r.get(3)?,
+                    #[cfg(unix)]
+                    profile: r.get::<_, Option<String>>(4)?.map(Into::into),
                 })
             })
             .map_err(|e| e.to_string())?
@@ -100,6 +114,8 @@ pub(crate) async fn release_vendor_threads(catalog: &Path, scope: &str) -> Resul
                     &route.storage,
                     &route.program,
                     &route.thread,
+                    #[cfg(unix)]
+                    route.profile.as_deref(),
                 )
                 .await
             }

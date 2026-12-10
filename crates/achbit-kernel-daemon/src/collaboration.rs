@@ -6,9 +6,9 @@ use std::{fmt, sync::OnceLock};
 use tokio::sync::watch;
 
 pub(crate) mod activity;
-mod catalog_writer;
 mod appointment;
 mod attempt_mail;
+mod catalog_writer;
 pub(crate) mod checkpoint_context;
 mod entities;
 mod external_inbox;
@@ -19,8 +19,11 @@ mod file_approval;
 mod gate;
 pub(crate) mod journal_wake;
 mod mail;
+pub(crate) mod vendor_inputs;
+pub(crate) use mail::{model_delivery, model_message};
 mod member_requests;
 mod model_config;
+mod model_view;
 mod native;
 pub(crate) mod network;
 mod opinion;
@@ -625,6 +628,8 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                 }
                 if matches!(action.as_str(), "registry.list" | "registry.resolve") {
                     let expose = |entry: &mut Value| {
+                        entry["vendorExecutionAvailable"] = json!(cfg!(target_os="macos") && matches!(entry["kind"].as_str(),Some("pi"|"dsh"|"codex")));
+                        if entry["executionMode"] == "vendor" { return; }
                         if entry["kind"] != "native" {
                             if let Ok(key) = crate::external_agent::registration_storage_key(entry)
                             {
@@ -642,6 +647,9 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                     }
                 }
                 if let Some(op) = action.strip_prefix("registry.account.") {
+                    if result["executionMode"] == "vendor" {
+                        return ApiResponse::error("vendor_managed_account","Use this CLI’s own account settings");
+                    }
                     return match crate::external_agent::account_command(
                         &paths.0, &data_dir, &result, op, &v,
                     )
@@ -792,6 +800,11 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         "evidence.reviewed" if internal && id(v, "approvalId")?.starts_with("file-") => {
             return file_approval::decide(db, v, true)
         }
+        "vendor.input.respond" if !internal => {
+            return repeat(db, id(v, "projectId")?, "@user", v, || {
+                vendor_inputs::respond(db, v)
+            })
+        }
         "file.decide" if !internal => {
             return repeat(db, id(v, "projectId")?, "@user", v, || {
                 file_approval::decide(db, v, false)
@@ -901,11 +914,18 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         "team.setCustomizationPolicy" if !internal => {
             repeat(db, p, "@user", v, || appointment::policy(db, p, v))
         }
+        "member.connectForSession" if internal => {
+            let owner = from.as_ref().unwrap();
+            repeat(db, p, member_id(owner)?, v, || {
+                appointment::connect(db, p, v, owner)
+            })
+        }
         "member.createForSession" if internal => {
             let owner = from.as_ref().unwrap();
             repeat(db, p, member_id(owner)?, v, || {
                 appointment::create(db, p, v, owner)
             })
+            .map(model_view::member)
         }
         "member.retire" if !internal => repeat(db, p, "@user", v, || retirement::command(db, p, v)),
         "reviewRoute.save" if !internal => gate::save(db, p, v),
@@ -933,6 +953,12 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
                 .ok_or_else(|| Failure("Opinion requester is not a project member".into()))?;
             repeat(db, p, member_id(owner)?, v, || {
                 opinion::request(db, p, v, owner)
+            })
+        }
+        "project.accept" if internal => {
+            let owner = from.as_ref().unwrap();
+            repeat(db, p, member_id(owner)?, v, || {
+                review::accept_request(db, p, v, owner)
             })
         }
         "task.review" => repeat(db, p, who.unwrap_or("@user"), v, || {
@@ -991,6 +1017,7 @@ async fn probe_and_save(
         crate::external_agent::probe(
             entry["kind"].as_str().unwrap_or(""),
             entry["executable"].as_str().unwrap_or(""),
+            entry["executionMode"] == "vendor",
         )
         .await
     };

@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS collab_attempts (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS collab_attempts_task ON collab_attempts(project,task);
 CREATE INDEX IF NOT EXISTS collab_attempt_run ON collab_attempts(project,session,run);
+-- A blocking request belongs to a single live vendor turn in its owning attempt.
+CREATE TABLE IF NOT EXISTS collab_vendor_inputs (
+    project TEXT NOT NULL, attempt TEXT NOT NULL, id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','answered','returned','closed')),
+    data TEXT NOT NULL CHECK(json_valid(data)), PRIMARY KEY(project,id),
+    FOREIGN KEY(project,attempt) REFERENCES collab_attempts(project,id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS collab_vendor_inputs_attempt ON collab_vendor_inputs(project,attempt,state);
 CREATE TABLE IF NOT EXISTS collab_events (
     project TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
     seq INTEGER NOT NULL, type TEXT NOT NULL, member TEXT, task TEXT, attempt TEXT,

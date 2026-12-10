@@ -94,7 +94,7 @@ pub(super) fn snapshot(db: &Connection, project: &str, session: &str) -> R<Value
         })
         .unwrap_or_default();
     let mut view = json!({"projectId":project,"scopeSessionId":session,"failureReviewerCandidates":candidates,"members":members,"retiredMembers":retired,"allowCustomMembers":customization,"tasks":tasks,
-        "pendingFileApprovals":file_approval::pending(db,project,session)?,"evidenceRequests":evidence,"messageReviews":reviews,"reviewRoutes":routes,"rules":rules,"waiting":waiting,
+        "pendingVendorInputs":vendor_inputs::pending(db,project,session)?,"pendingFileApprovals":file_approval::pending(db,project,session)?,"evidenceRequests":evidence,"messageReviews":reviews,"reviewRoutes":routes,"rules":rules,"waiting":waiting,
         "events":page["events"],"busEventCount":bus_event_count,"throughSequence":page["throughSequence"],"hasEarlierEvents":page["hasEarlierEvents"]});
     view["snapshotRevision"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&view)?)));
     Ok(view)

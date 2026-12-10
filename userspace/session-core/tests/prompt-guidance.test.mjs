@@ -323,6 +323,7 @@ test('product Shell paths require a successful read of the installed operations 
   assert.deepEqual(registry.productToolGuidance({productComponents:[]}), []);
   assert.deepEqual(byDefault({...readerInput,runtime:{...runtime,instructions:productDocumentation(runtime.environment)}}), []);
   assert.deepEqual(byDefault({...readerInput,tools:[{...reader,origin:'extension'}]}), []);
+  assert.deepEqual(byDefault({...readerInput,runtime:{...runtime,collaborationRole:'planner'}}), []);
   const winRoot = 'C:\\Achbit App\\docs\\product';
   const windowsReader = byDefault({...readerInput,runtime:{...runtime,environment:{...runtime.environment,os:'windows',productDocsPath:winRoot}}});
   assert.ok(windowsReader[0].text.includes(JSON.stringify(winRoot + '\\external-agent-setup.md')));

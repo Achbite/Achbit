@@ -28,6 +28,26 @@ pub(crate) fn bind_history(
     }).map_err(|e| e.to_string())
 }
 
+pub(crate) fn followup_turn(
+    catalog: &FsPath,
+    journal: &FsPath,
+    job: &ExternalJob,
+    session: &str,
+    previous: &str,
+    next: &str,
+) -> Result<(), String> {
+    transaction(catalog, journal, |db| {
+        let changed = db.execute("UPDATE collab_attempts SET data=json_insert(
+            json_insert(data,'$.historySource.followupTurnIds',json('[]')),'$.historySource.followupTurnIds[#]',?1)
+            WHERE project=?2 AND task=?3 AND id=?4 AND status='running' AND data->>'$.historySource.driver'='codex'
+            AND data->>'$.historySource.sessionId'=?5 AND coalesce(data->>'$.historySource.followupTurnIds[#-1]', data->>'$.historySource.turnId')=?6
+            AND data->>'$.historySource.turnId'!=?1 AND NOT EXISTS(SELECT 1 FROM json_each(data,'$.historySource.followupTurnIds') WHERE value=?1)",
+            params![next,job.project_id,job.task_id,job.attempt_id,session,previous])?;
+        if changed!=1 { return fail("Codex follow-up does not belong to the active member turn"); }
+        Ok(())
+    }).map_err(|e|e.to_string())
+}
+
 #[cfg(windows)]
 pub(crate) fn record_windows_member_backend(
     catalog: &FsPath,
@@ -38,6 +58,14 @@ pub(crate) fn record_windows_member_backend(
         "kind":"achbit-windows-lpac","transport":job.transport,
         "workspaceAccess":"readOnly","networkAccess":job.network_access
     });
+    record_backend(catalog, journal, job, &receipt)
+}
+pub(crate) fn record_backend(
+    catalog: &FsPath,
+    journal: &FsPath,
+    job: &ExternalJob,
+    receipt: &Value,
+) -> Result<(), String> {
     transaction(catalog, journal, |db| {
         let changed = db.execute(
             "UPDATE collab_attempts SET data=json_set(data,'$.executionBackend',json(?1))

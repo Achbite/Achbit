@@ -31,6 +31,9 @@ impl Store {
     pub(crate) fn run_command(&self, v: Value, internal: bool) -> Value {
         self.cmd(v, internal).unwrap()
     }
+    pub(crate) fn rejected(&self, value: Value) -> bool {
+        self.cmd(value, false).is_err()
+    }
     fn cmd(&self, v: Value, internal: bool) -> R<Value> {
         transaction(&self.c, &self.s, |db| dispatch(db, &v, internal))
     }
@@ -327,7 +330,29 @@ fn external_wait_releases_slot_and_only_matching_mail_resumes_with_frozen_checkp
     assert_eq!(call(json!({"action":"message.wait","replyTo":sent["messageId"],"checkpoint":"checked cover pages"})).unwrap()["waiting"],true);
     assert!(external_cancelled(&st.c, &first).unwrap());
     finish_external(&st.c, &st.s, &first, "cancelled", "released").unwrap();
-    st.cmd(json!({"action":"message.send","projectId":"p","sessionId":"b","requestId":"busy","to":["pi"],"text":"busy"}),true).unwrap();
+    let letter = st.run_command(
+        json!({"action":"message.send","projectId":"p","sessionId":"b",
+        "requestId":"handoff","to":["pi"],"type":"handoff","text":"Proofread a separate label"}),
+        true,
+    );
+    let separate = claimed_external(&st.c, &st.s)
+        .unwrap()
+        .expect("a released member can receive a new handoff");
+    assert_ne!(separate.task_id, first.task_id);
+    assert!(!separate.prompt.contains("checked cover pages"));
+    let batch = offer_external_mail(&st.c, &st.s, &separate).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["messageId"], letter["messageId"]);
+    assert!(batch[0]["replyTo"].is_null());
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &separate,
+        &[batch[0]["deliveryId"].as_str().unwrap().to_owned()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    finish_external(&st.c, &st.s, &separate, "succeeded", "Proofread").unwrap();
     assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
     let original=st.cmd(json!({"action":"message.send","projectId":"p","sessionId":"b","requestId":"reply","to":["pi"],"replyTo":sent["messageId"],"text":"matching report"}),true).unwrap();
     let resumed = claimed_external(&st.c, &st.s).unwrap().unwrap();
@@ -371,10 +396,13 @@ fn external_wait_releases_slot_and_only_matching_mail_resumes_with_frozen_checkp
     assert_eq!(pending["cancelRequested"], true);
     assert!(external_cancelled(&st.c, &resumed).unwrap());
     finish_external(&st.c, &st.s, &resumed, "cancelled", "terminated").unwrap();
-    let t = st
-        .cmd(json!({"action":"project.snapshot","projectId":"p"}), false)
-        .unwrap()["tasks"][0]
-        .clone();
+    let tasks = st.run_command(json!({"action":"project.snapshot","projectId":"p"}), false);
+    let t = tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == first.task_id)
+        .unwrap();
     assert_eq!(t["status"], "cancelled");
     assert_eq!(t["attempts"][0]["commandEvidence"][0]["itemId"], "last");
     assert!(t["attempts"][1].get("commandEvidence").is_none());
@@ -778,6 +806,89 @@ fn native_recovery_reattaches_only_unsettled_actors_and_waiters_release_capacity
         st.cmd(recover, true).unwrap()["runs"],
         json!([{"sessionId":"b","runId":second["runId"]}])
     );
+}
+
+#[test]
+fn recovery_preserves_unread_model_questions_without_turning_them_into_answers() {
+    let st = Store::new();
+    st.save("alice", "native", None, Some("a"));
+    st.save("bob", "native", Some("alice"), Some("b"));
+    let send = |text: &str, kind: &str| {
+        st.run_command(
+            json!({"action":"message.send","projectId":"p","sessionId":"a","requestId":text,
+            "to":["bob"],"type":kind,"text":text}),
+            true,
+        )
+    };
+    let receive = |n, message: &Value, sender_awaiting_reply: bool| {
+        let delivery = &message["deliveries"][0]["deliveryId"];
+        st.run_command(
+            json!({"action":"message.ack","projectId":"p","sessionId":"b","deliveryId":delivery}),
+            true,
+        );
+        st.fact(
+            "b",
+            n,
+            "agent.message.received",
+            "old",
+            if sender_awaiting_reply {
+                json!({"deliveryId":delivery,"messageId":message["messageId"],"senderAwaitingReply":true})
+            } else {
+                json!({"deliveryId":delivery,"messageId":message["messageId"]})
+            },
+        );
+    };
+    receive(1, &send("Already handled", "question"), false);
+    st.fact(
+        "b",
+        2,
+        "context.composed",
+        "old",
+        json!({"purpose":"agent","modelView":{"throughSequence":1}}),
+    );
+    st.fact(
+        "b",
+        3,
+        "agent.control.completed",
+        "old",
+        json!({"operation":{"action":"projectWait","replyTo":"result-A"},
+        "result":{"ready":false,"wait":{"afterSequence":1}}}),
+    );
+    receive(4, &send("An ordinary update", "update"), false);
+    let first = send("Can we connect the editors?", "question");
+    receive(5, &first, false);
+    receive(6, &send("Peer-reviewed final copy", "终稿交付"), false);
+    let pending = || {
+        transaction(&st.c,&st.s,|db| {
+        let actor = member(db,"p","bob")?;
+        let attempt = json!({"recoverySessionId":"b","previousRunId":"old","previousAttemptId":"old-attempt","replyTo":"result-A","checkpoint":"awaiting result"});
+        recovery::continuation(db,"p",&attempt,&actor)
+    }).unwrap()
+    };
+    let awaited = send("Ready for your handoff", "update");
+    receive(7, &awaited, true);
+    let recovered = pending().unwrap();
+    assert_eq!(recovered["replyTo"], "result-A");
+    assert_eq!(recovered["delivery"]["messageId"], first["messageId"]);
+    assert_eq!(recovered["pendingInputs"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        recovered["pendingInputs"][1]["text"],
+        "Peer-reviewed final copy"
+    );
+    assert_eq!(recovered["pendingInputs"][1]["type"], "终稿交付");
+    assert!(recovered["pendingInputs"][1].get("replyWith").is_none());
+    assert_eq!(
+        recovered["pendingInputs"][2]["replyWith"],
+        json!({"replyTo":awaited["messageId"]})
+    );
+    st.fact(
+        "b",
+        8,
+        "context.composed",
+        "old",
+        json!({"purpose":"agent","modelView":{"throughSequence":7}}),
+    );
+    assert!(pending().is_none());
 }
 
 #[test]
@@ -1352,7 +1463,102 @@ fn custom_executor_declares_argv_slots_and_coordinator_uses_explicit_authority()
     assert_eq!(store.cmd(create, true).unwrap()["id"], m["id"]);
     let executor = json!({"name":"Local reader","kind":"custom","transport":"oneshot-stdio","executable":"/bin/cat","args":[]});
     let custom=store.cmd(json!({"action":"member.createForSession","projectId":"p","sessionId":"a","runId":"plan","name":"private","requestId":"private","executor":executor}),true).unwrap();
+    assert!(custom["registrationDefaults"].get("executable").is_none());
+    assert_eq!(custom["registrationDefaults"]["kind"], "custom");
     let key = id(&custom, "registrationId").unwrap();
+    let writer = store.cmd(json!({"action":"member.createForSession","projectId":"p","sessionId":"a","runId":"plan",
+        "name":"writer","registrationId":"native","requestId":"writer","contacts":["reader",m["id"]]}),true).unwrap();
+    let inspect = || {
+        store
+            .cmd(
+                json!({"action":"project.context","sessionId":"a","runId":"plan"}),
+                true,
+            )
+            .unwrap()
+    };
+    let find = |context: &Value, name: &str| {
+        context["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let team = inspect();
+    let executors = team["availableExecutors"].as_array().unwrap();
+    let limited = executors
+        .iter()
+        .find(|r| r["registrationId"] == key)
+        .unwrap();
+    assert_eq!(limited["adapter"]["protocol"], "oneshot-stdio");
+    assert_eq!(
+        limited["adapter"]["capabilities"]["inTurnRequests"],
+        json!([])
+    );
+    assert_eq!(limited["adapter"]["capabilities"]["steer"], false);
+    assert!(executors
+        .iter()
+        .find(|r| r["kind"] == "native")
+        .unwrap()
+        .get("adapter")
+        .is_none());
+    assert_eq!(writer["contacts"], json!([m["id"]]));
+    assert!(entities::may_send(
+        &find(&team, "reader"),
+        &writer,
+        "handoff"
+    ));
+    assert!(!entities::may_send(
+        &find(&team, "private"),
+        &writer,
+        "handoff"
+    ));
+    let connect = json!({"action":"member.connectForSession","projectId":"p","sessionId":"a","runId":"plan",
+        "requestId":"join","member":"writer","peer":custom["id"]});
+    let receipt = store.cmd(connect.clone(), true).unwrap();
+    assert_eq!(
+        receipt,
+        json!({"memberId":writer["id"],"peerId":custom["id"]})
+    );
+    assert_eq!(store.cmd(connect.clone(), true).unwrap(), receipt);
+    let team = inspect();
+    assert!(entities::may_send(
+        &find(&team, "private"),
+        &find(&team, "writer"),
+        "handoff"
+    ));
+    assert!(entities::may_send(
+        &find(&team, "writer"),
+        &find(&team, "private"),
+        "handoff"
+    ));
+    let owner = id(&team, "memberId").unwrap();
+    store
+        .cmd(
+            json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,
+        "entity":{"id":"fixed","name":"fixed","registrationId":"native","managerId":owner}}),
+            false,
+        )
+        .unwrap();
+    let mut invalid = connect.clone();
+    invalid["requestId"] = json!("fixed-link");
+    invalid["peer"] = json!("fixed");
+    assert!(store.cmd(invalid, true).is_err());
+    assert!(find(&inspect(), "fixed")["contacts"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    store
+        .cmd(
+            json!({"action":"team.setCustomizationPolicy","projectId":"p","scopeSessionId":"a",
+        "requestId":"disable","enabled":false}),
+            false,
+        )
+        .unwrap();
+    let mut revoked = connect;
+    revoked["requestId"] = json!("revoked");
+    assert!(store.cmd(revoked, true).is_err());
     let registry = store.cmd(json!({"action":"registry.list"}), false).unwrap();
     assert!(!registry["registrations"]
         .as_array()

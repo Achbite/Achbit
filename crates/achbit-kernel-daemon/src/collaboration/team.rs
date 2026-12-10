@@ -142,6 +142,7 @@ fn configuration(db: &Connection, p: &str, root: &str) -> R<Value> {
                 "name",
                 "enabled",
                 "roleDescription",
+                "firstWork",
                 "registrationId",
                 "registrationRevision",
                 "registrationDefaults",

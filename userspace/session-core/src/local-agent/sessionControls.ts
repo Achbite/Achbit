@@ -233,7 +233,7 @@ export interface PlanScopeExtension {
 
 const agentTurnPolicies = {
   models: 'tools',
-  projectCreateMember: 'exclusive', projectPublish: 'exclusive', projectMembers: 'tools', projectSend: 'tools', projectAssign: 'agents', projectInspect: 'tools', projectRetry: 'agents', projectReview: 'agents', projectRequestOpinion: 'agents', projectConfigureModel: 'exclusive', projectSetFailureReviewer: 'exclusive', projectWait: 'tools',
+  projectCreateMember: 'exclusive', projectConnectMembers: 'exclusive', projectPublish: 'exclusive', projectMembers: 'tools', projectSend: 'tools', projectAssign: 'agents', projectInspect: 'tools', projectRetry: 'agents', projectReview: 'agents', projectRequestOpinion: 'agents', projectConfigureModel: 'exclusive', projectSetFailureReviewer: 'exclusive', projectWait: 'tools',
   spawn: 'agents',
   assign: 'agents',
   send: 'tools',
@@ -277,20 +277,24 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
     args:{type:'array',items:{type:'string'},description:'Executable arguments, including optional {model} and {effort} placeholders.'},
     ...selection,timeoutMs:{type:'integer',minimum:1},
   }};
+  const vendorExecutor = {type:'object', additionalProperties:false, required:['name','kind','executable','transport'],
+    properties:{name:id,kind:{enum:['pi','codex','dsh']},executable:{...id,description:'The installed CLI name matching kind. Use registrationId for a custom installation path.'},transport:{const:'native-protocol'},...selection}};
   const requestCapacity = { ...id, maxLength: 1024, description: 'If this dispatch exceeds subagent capacity, explain why waiting or reusing a member will not suffice. Approval covers this dispatch only.' };
   return [
     operation('models', 'Discover available operations and model profiles.'),
     ...(options.project ? [
-      ...(options.projectCoordinator ? [operation('projectPublish', 'Address your next answer to the user. Use for a public milestone or final report from background collaboration.')] : []),
+      ...(options.projectCoordinator ? [operation('projectPublish', 'Publish a progress report at any point. For final acceptance select acceptance after inspecting and signing all required deliveries. The Host returns the remaining obligations or an acceptance receipt.', {kind:{type:'string',enum:['progress','acceptance']}})] : []),
       ...(delegation && options.projectCoordinator ? [operation('projectSetFailureReviewer',
         'Choose the specialist for failures in this conversation. Check projectMembers for the user’s team and fixed assignment first. Reuse an existing member by ID, or use one available template role when creating members is enabled. The specialist retains the investigation context. An explicit user assignment takes precedence.',
         {reviewerId:id, templateId:id, roleId:id}, [], {oneOf:[{required:['reviewerId'],not:{anyOf:[{required:['templateId']},{required:['roleId']}]}},{required:['templateId','roleId'],not:{required:['reviewerId']}}]})] : []),
       ...(delegation && options.projectCoordinator && options.allowCustomMembers ? [operation('projectCreateMember',
         'Create a member in this conversation using a registered executor or supply a conversation-private CLI. Templates and defaults are optional.',
-        {name:id,registrationId:id,executor:customExecutor,...selection, roleDescription:id, canDelegate:{type:'boolean'},
-          canBroadcast:{type:'boolean'}, contacts:routes, subscriptions:routes, sendTypes:routes, receiveTypes:routes}, ['name'], {oneOf:[{required:['registrationId']},{required:['executor']}]})] : []),
-      operation('projectMembers', 'Read your authorized project contacts and current tasks.'),
-      operation('projectInspect', 'Read the original evidence and error for an authorized task attempt before deciding a response.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']),
+        {name:id,registrationId:id,executor:{oneOf:[customExecutor,vendorExecutor]},...selection, firstWork:{type:'string',enum:['assignment','inbox'],description:'Omit for everyone who will receive a formal task, including someone whose dispatch must follow a readiness letter. Choose inbox only for a standing mailbox contact with no formal assignment planned.'}, roleDescription:id, canDelegate:{type:'boolean'},
+          canBroadcast:{type:'boolean'}, contacts:{...routes,description:'Existing contacts by display name or ID. Listed teammates you appointed receive a reciprocal link for direct messages.'}, subscriptions:routes, sendTypes:routes, receiveTypes:routes}, ['name'], {oneOf:[{required:['registrationId']},{required:['executor']}]}),
+        operation('projectConnectMembers', 'Enable direct mailbox delivery between two existing teammates you appointed in this conversation. Connect the pairs needed for handoffs before dispatch. Use their display names or member IDs.',
+          {member:id, peer:id}, ['member','peer'])] : []),
+      operation('projectMembers', 'Read your authorized project contacts and current tasks. For coordinators, availableExecutors includes the managed CLI adapters, their protocols and supported inTurnRequests.'),
+      operation('projectInspect', 'Read the original evidence and error for an authorized task attempt. For an interactive CLI, vendorInputStatus counts pending questions, answers awaiting return, answers already returned, and closed requests. recentReturnedVendorInputs identifies up to 16 recent returned cards by their original vendor session, turn, request ID and conversation bus request sequence. Use projectWait for an outstanding execution result. Await a later business handoff with session action=wait.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']),
       ...(delegation && options.projectPlanner ? [operation('projectConfigureModel',
         'Apply a direct user instruction in this planner run to change one member’s model or reasoning effort for future assignments. Use the member name and the requested model ID or profile name. Set a field to inherit to restore its default. Example: 把 Pi 复核员的模型切换为 deepseek-v4-pro. The Host checks the actual user input.',
         { member: id, model: id, effort: { type: 'string', enum: ['low','medium','high','xhigh','max','inherit'] } }, ['member'])] : []),
@@ -303,12 +307,12 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
       ...(delegation ? [operation('projectReview', 'As responsible coordinator, inspect the current successful attempt with projectInspect. Compare its evidence with the user request, explain your decision, and accept or return it for revision. Ask the user through the interaction control if a material decision belongs to them.',
         { taskId: id, attemptId: id, decisionId: id, decision: { type: 'string', enum: ['accept', 'revise'] }, note: id },
         ['taskId', 'attemptId', 'decisionId', 'decision', 'note'])] : []),
-      ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id, ...selection, referenceIds:delegatedReferenceIdsSchema, reviewerId:{...id,description:'Optional registered native reviewer for this delivery.'}, failureReviewerId:{...id,description:'Optional specialist for failures on this task. The user’s team assignment takes precedence.'}, consult:{type:'array',maxItems:8,
+      ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id, ...selection, requiredForAcceptance:{type:'boolean',description:'Defaults to true. Use false only for optional work whose result is outside the acceptance criteria.'}, referenceIds:delegatedReferenceIdsSchema, reviewerId:{...id,description:'Optional registered native reviewer for this delivery.'}, failureReviewerId:{...id,description:'Optional specialist for failures on this task. The user’s team assignment takes precedence.'}, consult:{type:'array',maxItems:8,
           items:{type:'object',additionalProperties:false,required:['member','topic'],properties:{member:id,topic:id}},
           description:'Optional authorized contacts and the specific question each can answer.'} }, ['member', 'task'])] : []),
       ...(messaging ? [
-        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. For a reply, set replyTo to the original message ID. To return a decision across a failure.escalated route, send type "answer" to its reporting member.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
-        operation('projectWait', 'Wait for one replyTo returned by send, assignment or retry. Independent tool calls in the same turn run before the wait.', { replyTo: id }, ['replyTo']),
+        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. For a reply, set replyTo to the original message ID. To return a decision across a failure.escalated route, send type "answer" to its reporting member.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] to reply to a delivered question by replyTo, or for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
+        operation('projectWait', 'Wait for one replyTo returned by send, assignment or retry. After the ticket resolves, use session action=wait for later independent mail. Independent tool calls in the same turn run before the wait.', { replyTo: id }, ['replyTo']),
       ] : []),
     ] : []),
     ...(delegation && options.canSpawn !== false ? [operation('spawn', 'Create a child agent. Async overlaps work; wait pauses for a result or message. A final answer ends the child task and releases execution; continuation retains history, not an active wait. Permissions and configuration inherit from the parent. Select a template using the returned fields. model-services.md in productDocsPath has examples.', {
@@ -373,7 +377,9 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
   const definitions: ProviderToolDefinition[] = [
     {
       name: SESSION_CONTROL_SESSION,
-      description: 'Schedule a follow-up or wait in this task; action=describe lists operations. A statement about later work does not schedule it.',
+      description: projectCoordinator
+        ? 'Use action=wait without a timeout to await the next project delivery or user input. The bus wakes this run. Use action=describe for other operations.'
+        : 'Schedule a follow-up or wait in this task; action=describe lists operations. A statement about later work does not schedule it.',
       inputSchema: { type: 'object', additionalProperties: true, required: ['action'], properties: {
         action: { type: 'string', minLength: 1 },
       } },
@@ -416,7 +422,7 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
     },
     {
       name: SESSION_CONTROL_PLAN_PUBLISH,
-      description: 'Plan the goal, phases, verification and write scope. Execute after approval. A full revision replaces the plan and manifest. Plan confirmation, execution permission and engineering decisions remain separate.',
+      description: 'Publish a plan for the user to approve when requested, or request new workspace write scope before making file or directory changes. Include phases and verification. Execute the proposed scope after approval. A full revision replaces the plan and manifest. Plan confirmation, execution permission and engineering decisions remain separate.',
       inputSchema: structuredClone(PLAN_SCHEMA) as JsonObject,
     },
     {
@@ -529,8 +535,15 @@ export function decodeSessionControlCall(
   };
 }
 
-function decodeProjectExecutor(value: JsonObject[string]) {
+function decodeProjectExecutor(value: JsonObject[string]): NonNullable<Extract<AgentOperation,{action:'projectCreateMember'}>['executor']> {
   if (!isRecord(value)) throw new SessionControlError('project_executor_invalid','Supply the private CLI definition.');
+  if (value.transport==='native-protocol') {
+    assertExactKeys(value,['name','kind','executable','transport','model','effort'],['model','effort']);
+    if ((value.kind!=='pi' && value.kind!=='codex' && value.kind!=='dsh') || value.executable!==value.kind)
+      throw new SessionControlError('project_executor_invalid','Choose pi, codex or dsh by its installed name, or use a registration for another path.');
+    return {kind:value.kind,executable:value.kind,name:requiredText(value.name,'name'),transport:value.transport as 'native-protocol',
+      ...(value.model!==undefined && {model:requiredText(value.model,'model')}),...(value.effort!==undefined && {effort:requiredText(value.effort,'effort')})};
+  }
   const optional=['args','model','effort','timeoutMs'];
   assertExactKeys(value,['name','kind','executable','transport',...optional],optional);
   if (value.kind!=='custom' || value.transport!=='oneshot-stdio') throw new SessionControlError('project_executor_invalid','Use the custom oneshot-stdio transport.');
@@ -564,9 +577,16 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       assertExactKeys(input, ['action']);
       return { action: 'models' };
     case 'projectPublish':
+      assertExactKeys(input,['action','kind'],['kind']);
+      if (input.kind === undefined) return {action:'projectPublish'};
+      if (input.kind !== 'progress' && input.kind !== 'acceptance') throw new SessionControlError('project_publication_invalid','Choose progress or acceptance.');
+      return {action:'projectPublish',kind:input.kind};
     case 'projectMembers':
       assertExactKeys(input, ['action']);
       return { action: input.action };
+    case 'projectConnectMembers':
+      assertExactKeys(input, ['action','member','peer']);
+      return {action:input.action, member:requiredText(input.member,'member'), peer:requiredText(input.peer,'peer')};
     case 'projectCreateMember':
     case 'projectAssign': {
       const optional=['model','effort'];
@@ -577,13 +597,17 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       if (input.action==='projectCreateMember') {
         const lists=['contacts','subscriptions','sendTypes','receiveTypes'] as const;
         const flags=['canDelegate','canBroadcast'] as const;
-        const config=[...optional,'roleDescription',...flags,...lists];
+        const config=[...optional,'firstWork','roleDescription',...flags,...lists];
         const privateCli=input.executor!==undefined;
         assertExactKeys(input,['action','name',privateCli?'executor':'registrationId',...config],config);
         const member:Extract<AgentOperation,{action:'projectCreateMember'}>={
           action:input.action, name:requiredText(input.name,'name'), ...selected,
           ...(privateCli ? {executor:decodeProjectExecutor(input.executor!)} : {registrationId:requiredIdentifier(input.registrationId,'registrationId')}),
         };
+        if (input.firstWork !== undefined) {
+          if (input.firstWork !== 'assignment' && input.firstWork !== 'inbox') throw new SessionControlError('project_first_work_invalid','Choose assignment or inbox.');
+          member.firstWork = input.firstWork;
+        }
         if(input.roleDescription!==undefined) member.roleDescription=requiredText(input.roleDescription,'roleDescription');
         for(const key of flags) {
           if(input[key]===undefined) continue;
@@ -599,7 +623,9 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         return member;
       }
       const address=input.member===undefined?'memberId':'member';
-      assertExactKeys(input,['action',address,'task','consult','reviewerId','failureReviewerId','referenceIds',...optional],['consult','reviewerId','failureReviewerId','referenceIds',...optional]);
+      assertExactKeys(input,['action',address,'task','requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional],['requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional]);
+      if (input.requiredForAcceptance !== undefined && typeof input.requiredForAcceptance !== 'boolean')
+        throw new SessionControlError('project_acceptance_requirement_invalid','requiredForAcceptance must be boolean.');
       const consult=input.consult;
       if (consult!==undefined && (!Array.isArray(consult) || consult.length>8))
         throw new SessionControlError('project_consult_invalid','Supply up to eight contacts.');
@@ -608,13 +634,13 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         assertExactKeys(item,['member','topic']);
         return {member:requiredText(item.member,'member'), topic:requiredText(item.topic,'topic')};
       }) : undefined;
-      return {action:input.action,task:requiredText(input.task,'task'),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
+      return {action:input.action,task:requiredText(input.task,'task'),...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
         ...(address==='member'?{member:requiredText(input.member,'member')}:{memberId:requiredIdentifier(input.memberId,'memberId')})};
     }
     case 'projectSend': {
       const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast'];
       assertExactKeys(input, ['action', 'to', 'text', ...optional], optional);
-      if (!Array.isArray(input.to) || input.to.length > 32 || !(input.to.length || input.subscribers === true || input.broadcast === true)) {
+      if (!Array.isArray(input.to) || input.to.length > 32 || !(input.to.length || input.subscribers === true || input.broadcast === true || (input.type === 'answer' && typeof input.replyTo === 'string'))) {
         throw new SessionControlError('agent_contacts_invalid', 'Choose authorized recipients, a subscription or a broadcast route.');
       }
       if (input.tags !== undefined && (!Array.isArray(input.tags) || input.tags.length > 32)) {

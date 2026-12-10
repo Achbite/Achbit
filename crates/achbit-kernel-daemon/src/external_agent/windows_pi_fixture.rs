@@ -1,16 +1,16 @@
 //! Native Windows vendor-loop evidence. No network, user credentials or vendor production flag.
 use super::{
-    Run,
     inbox::Inbox,
     protocol::{Kind, Wire},
+    Run,
 };
 use crate::collaboration::{self, tests::Store};
 use achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run_pi_offline_fixture;
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use tokio::{
-    io::{BufReader, split},
+    io::{split, BufReader},
     sync::watch,
 };
 

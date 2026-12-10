@@ -170,9 +170,11 @@ pub(super) fn command(
         domain.ok_or_else(|| Failure("Conversation team has not been activated".into()))?;
     if !internal && scope.is_some() {
         let task = match action {
-            "task.cancel" | "task.retry" | "task.review" | "pairing.issue" => {
-                Some(id(v, "taskId")?.to_owned())
-            }
+            "task.cancel"
+            | "task.retry"
+            | "task.review"
+            | "pairing.issue"
+            | "vendor.input.respond" => Some(id(v, "taskId")?.to_owned()),
             "pairing.revoke" => Some(db.query_row(
                 "SELECT task FROM collab_pairings WHERE project=? AND id=?",
                 params![domain, id(v, "pairingId")?],

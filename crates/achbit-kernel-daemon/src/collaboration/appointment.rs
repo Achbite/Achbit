@@ -116,21 +116,101 @@ pub(super) fn capabilities(db: &Connection, owner: &Value, out: &mut Value) -> R
              ORDER BY t.id,r.key", params![out["projectId"].as_str(),member_id(owner)?])?);
     }
     let entries = json_rows(db,"SELECT data FROM collab_registry WHERE json_extract(data,'$.enabled')=1 AND coalesce(json_extract(data,'$.pendingRemoval'),0)=0 AND (data->>'$.scopeSessionId' IS NULL OR data->>'$.scopeSessionId'=?) ORDER BY id",[opt(owner,"ownerSessionId")])?;
-    out["availableExecutors"] = json!(entries.iter().map(|r| json!({"registrationId":r["id"],"name":r["name"],"kind":r["kind"],"model":r["model"],"effort":r["effort"],"supportsModel":accepts(r,"model"),"supportsEffort":accepts(r,"effort"),"officialSubagentControl":match r["kind"].as_str() {Some("codex"|"dsh")=>"negotiated",Some("pi")=>"unsupported",_=>"unknown"},"officialSubagents":r["officialSubagents"]})).collect::<Vec<_>>());
+    out["availableExecutors"] = json!(entries.iter().map(|r| {
+        let mut executor = json!({
+            "registrationId":r["id"], "name":r["name"], "kind":r["kind"], "model":r["model"],
+            "effort":r["effort"], "supportsModel":accepts(r,"model"), "supportsEffort":accepts(r,"effort"),
+            "officialSubagentControl":match r["kind"].as_str() {
+                Some("codex"|"dsh")=>"negotiated",Some("pi")=>"unsupported",_=>"unknown"
+            }, "officialSubagents":r["officialSubagents"]
+        });
+        if let Some(adapter) = crate::external_agent::registered_adapter(r) {
+            executor["adapter"] = adapter;
+        }
+        executor
+    }).collect::<Vec<_>>());
     Ok(())
 }
 
-pub(super) fn create(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Value> {
+fn require_customization(owner: &Value) -> R<()> {
     if owner["plannerMandate"] != true || owner["allowCustomMembers"] != true {
         return fail("Enable custom members for this collaboration conversation");
     }
+    Ok(())
+}
+
+fn appointed_by(db: &Connection, p: &str, owner: &Value, target: &Value) -> R<bool> {
+    if target["managerId"] != owner["id"] || target["teamRootId"] != owner["id"] {
+        return Ok(false);
+    }
+    // Existing appointments already retain the author and the issued member ID.
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collab_receipts WHERE project=? AND actor=?
+         AND body->>'$.action'='member.createForSession' AND response->>'$.id'=?)",
+        params![p, member_id(owner)?, member_id(target)?],
+        |row| row.get(0),
+    )?)
+}
+
+fn add_contact(db: &Connection, p: &str, mut member: Value, peer: &str) -> R<()> {
+    let mut contacts = strings(&member, "contacts")?;
+    if contacts.iter().any(|id| id == peer) {
+        return Ok(());
+    }
+    if contacts.len() >= 512 {
+        return fail("Too many contacts");
+    }
+    contacts.push(peer.to_owned());
+    member["contacts"] = json!(contacts);
+    member["revision"] = json!(member["revision"].as_i64().unwrap_or(0) + 1);
+    entities::add_member(db, p, &member)?;
+    Ok(())
+}
+
+pub(super) fn connect(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Value> {
+    require_customization(owner)?;
+    let resolve = |field| -> R<Value> {
+        let peer = routing::address(db, p, owner, req(v, field)?, None, |m| {
+            m["managerId"] == owner["id"]
+        })?;
+        if !appointed_by(db, p, owner, &peer)? {
+            return fail("Select members appointed by this coordinator in this conversation");
+        }
+        Ok(peer)
+    };
+    let left = resolve("member")?;
+    let right = resolve("peer")?;
+    if left["id"] == right["id"] {
+        return fail("Choose two different members");
+    }
+    let receipt = json!({"memberId":left["id"],"peerId":right["id"]});
+    add_contact(db, p, left, member_id(&right)?)?;
+    add_contact(db, p, right, id(&receipt, "memberId")?)?;
+    Ok(receipt)
+}
+
+pub(super) fn create(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Value> {
+    require_customization(owner)?;
     let scope = id(owner, "ownerSessionId")?;
     let registry = match (v.get("registrationId"), v.get("executor")) {
         (Some(_), None) => registration(db, id(v, "registrationId")?)?,
         (None, Some(spec)) => {
             let mut spec = spec.clone();
-            if spec["kind"] != "custom" || spec["transport"] != "oneshot-stdio" {
-                return fail("A private command executor uses custom / oneshot-stdio; use a registered driver for native protocols");
+            let oneshot = spec["kind"] == "custom" && spec["transport"] == "oneshot-stdio";
+            let vendor = cfg!(target_os = "macos")
+                && matches!(opt(&spec, "kind"), Some("pi" | "dsh" | "codex"))
+                && spec["transport"] == "native-protocol"
+                && spec["executable"] == spec["kind"]
+                && spec.as_object().is_some_and(|fields| {
+                    fields.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "name" | "kind" | "transport" | "executable" | "model" | "effort"
+                        )
+                    })
+                });
+            if !oneshot && !vendor {
+                return fail("Use a private one-shot command, a supported installed macOS CLI name, or an existing registration");
             }
             let key = random_id(db)?;
             spec["id"] = json!(key);
@@ -162,7 +242,6 @@ pub(super) fn create(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Va
         "roleDescription",
         "canDelegate",
         "canBroadcast",
-        "contacts",
         "subscriptions",
         "sendTypes",
         "receiveTypes",
@@ -171,12 +250,30 @@ pub(super) fn create(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Va
             entity[key] = value.clone();
         }
     }
-    entities::project_action(
+    entity["firstWork"] = v.get("firstWork").cloned().unwrap_or(json!("assignment"));
+    let mut contact_ids = Vec::new();
+    let mut appointees = Vec::new();
+    for address in strings(v, "contacts")? {
+        let peer = routing::address(db, p, owner, &address, None, |_| true)?;
+        let peer_id = member_id(&peer)?.to_owned();
+        if !contact_ids.contains(&peer_id) {
+            contact_ids.push(peer_id);
+            if appointed_by(db, p, owner, &peer)? {
+                appointees.push(peer);
+            }
+        }
+    }
+    entity["contacts"] = json!(contact_ids);
+    let saved = entities::project_action(
         db,
         p,
         "member.save",
         &json!({"scopeSessionId":owner["ownerSessionId"],"rememberAsDefault":false,"expectedRevision":0,"entity":entity}),
-    )
+    )?;
+    for peer in appointees {
+        add_contact(db, p, peer, member_id(&saved)?)?;
+    }
+    Ok(saved)
 }
 
 pub(super) fn guide(

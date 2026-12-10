@@ -2,7 +2,7 @@
 //! offline vendor history; deletion itself uses the real Host route and LPAC.
 use super::*;
 use crate::{external_agent::protocol::Wire, session_deletion};
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use serde_json::json;
 use std::{fs, process::Stdio, time::Duration};
 use tokio::{
@@ -233,15 +233,14 @@ async fn official(expect_success: bool) {
         .await
         .unwrap();
     let (c, mut rpc) = control(&program, &temp_ws, &owner).await;
-    assert!(
-        rpc.request(
+    assert!(rpc
+        .request(
             "thread/read",
             json!({"threadId":id,"includeTurns":false}),
             false
         )
         .await
-        .is_err()
-    );
+        .is_err());
     stop(c, rpc).await;
     session_deletion::remove_roots(&catalog, &member).unwrap();
     assert!(!owner.exists());

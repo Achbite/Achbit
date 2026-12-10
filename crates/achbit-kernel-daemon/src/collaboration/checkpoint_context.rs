@@ -86,7 +86,7 @@ fn pending_questions(
         }
         let mut message = json!({"from":from,"messageId":original,"type":"question",
             "text":bus_reader::short(&row.get::<_,String>(3)?)});
-        mail::add_reply_address(&mut message);
+        mail::add_reply_address(db, p, &mut message)?;
         questions.push(message);
         if questions.len() == 8 {
             break;

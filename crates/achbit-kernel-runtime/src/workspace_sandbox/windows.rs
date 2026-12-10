@@ -4,9 +4,8 @@
 //! scoped ACEs grant nothing to a Shell that was not admitted to that path.
 //! No dedicated account, elevation, password or firewall change is required.
 use super::{
-    SandboxStatus,
     diagnostics::{Phase, Trace},
-    unavailable, windows_policy,
+    unavailable, windows_policy, SandboxStatus,
 };
 use crate::executors::WorkspaceWriteTarget;
 use crate::file_access::FileAccessScope;

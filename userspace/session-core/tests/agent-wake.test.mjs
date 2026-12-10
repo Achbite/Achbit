@@ -2416,6 +2416,99 @@ for (const mode of ['minimal', 'full']) test(`ordinary ${mode} Loop runs with th
   assert.equal((await readEvents(live.journal, sessionId)).some(event => event.type === 'agent.message.received'), false);
 });
 
+test('a parked coordinator receives fresh questions and peer results independently of its awaited task', async t => {
+  const sessionId = 'session:parked-coordinator-question';
+  const returnedInput = {interactionId:'card', requestSequence:7, vendorSessionId:'vendor', vendorTurnId:'turn', vendorRequestId:12};
+  const pending = [], acknowledged = new Set();
+  let wake, waits = 0;
+  const rpc = async (action, input, signal) => {
+    if (action === 'project.context') return {projectId:'exhibit',memberId:'planner'};
+    if (action === 'attempt.read') {
+      assert.equal(input.sessionId, sessionId);
+      assert.equal(input.projectId, 'exhibit');
+      assert.equal(input.taskId, 'editor-task');
+      assert.equal(input.attemptId, 'editor-attempt');
+      return { task: {id: input.taskId}, attempt: {id: input.attemptId},
+        vendorInputStatus: {pending: 0, answered: 0, returned: 1, closed: 0}, recentReturnedVendorInputs:[returnedInput] };
+    }
+    if (action === 'message.await') {
+      assert.equal(input.replyTo,'task-1');
+      waits++;
+      return {replyTo:'task-1',ready:false};
+    }
+    if (action === 'message.ack') { acknowledged.add(input.deliveryId); return {acknowledged:true}; }
+    const deliveries = () => pending.filter(m => !acknowledged.has(m.deliveryId));
+    if (action === 'message.wait' && !deliveries().length)
+      await new Promise(resolve => { wake=resolve; if (signal.aborted) resolve(); else signal.addEventListener('abort',resolve,{once:true}); });
+    return {throughSequence:pending.length,deliveries:deliveries()};
+  };
+  const live = await serviceFixture(t,sessionId,async function*({request,turn}) {
+    if (turn <= 3) {
+      if (turn === 1) {
+        const mandate = request.messages.find(m => m.role === 'system' && m.content?.includes('projectPublish'));
+        assert.match(mandate.content, /perform authorized team and mailbox operations directly/i);
+        assert.match(mandate.content, /start with projectMembers/i);
+        assert.match(mandate.content, /carry the same text-only scope into member assignments/i);
+        assert.match(mandate.content, /use files or shell only when the requested work needs them/i);
+      }
+      if (turn === 3) {
+        const entry = request.messages.find(m => m.role === 'user' && m.content?.includes('Editor-reviewed exhibit copy'));
+        const delivery = JSON.parse(entry.content);
+        assert.equal(delivery.messageType, '终稿交付');
+        assert.deepEqual(delivery.replyWith, {replyTo:'editor-copy'});
+        assert.equal('sourceMemberId' in delivery, false);
+      }
+      if (turn === 2) {
+        assert.match(textOf(request),/Need the editor contact/);
+        assert.doesNotMatch(textOf(request),/Final delivery/);
+      }
+      yield call(request,'wait-'+turn,'agent',{action:'projectWait',replyTo:'task-1'});
+    } else if (turn === 4) {
+      assert.match(textOf(request),/Final delivery/);
+      const result = JSON.parse(request.messages.find(m => m.providerCallId === 'wait-3' && m.role === 'tool').content);
+      assert.equal(result.ready, true, 'a task result that woke the wait is visible as delivered');
+      yield call(request, 'editor-receipt', 'agent', {
+        action: 'projectInspect', taskId: 'editor-task', attemptId: 'editor-attempt',
+      });
+    } else {
+      if (turn === 6) {
+        assert.match(textOf(request), /Signed exhibit handoff/);
+        yield answer(request, 'Accepted the signed exhibit handoff.');
+        yield done(request);
+        return;
+      }
+      assert.equal(turn, 5);
+      const output = request.messages.find(m => m.role === 'tool' && m.providerCallId === 'editor-receipt');
+      const receipt = JSON.parse(output.content);
+      assert.equal(receipt.attempt.id, 'editor-attempt');
+      assert.deepEqual(receipt.recentReturnedVendorInputs, [returnedInput]);
+      assert.deepEqual(receipt.vendorInputStatus, {pending: 0, answered: 0, returned: 1, closed: 0});
+      yield call(request, 'await-handoff', 'session', {action:'wait'});
+    }
+    yield done(request);
+  },{collaboration:rpc});
+  await live.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'role',role:'planner'});
+  await live.service.submit(messageCommand(sessionId,'user','Coordinate the exhibit.'));
+  await waitUntil(()=>waits===1,'coordinator waiting for the task result');
+  pending.push({sequence:1,deliveryId:'d1',messageId:'q',from:'writer',type:'question',text:'Need the editor contact'});
+  wake?.();
+  await waitUntil(()=>waits===2,'member question admitted at the wait boundary');
+  assert.equal(live.requests.get(sessionId).length,2);
+  pending.push({sequence:2,deliveryId:'d2',messageId:'editor-copy',from:'editor',type:'终稿交付',text:'Editor-reviewed exhibit copy',replyWith:{replyTo:'editor-copy'}});
+  wake?.();
+  await waitUntil(()=>waits===3,'direct business result admitted while original task remains pending');
+  pending.push({sequence:3,deliveryId:'d3',messageId:'result',from:'writer',type:'task.result',replyTo:'task-1',text:'Final delivery'});
+  wake?.();
+  await waitUntil(async () => (await readEvents(live.journal,sessionId)).some(e =>
+    e.type === 'session.control.completed' && e.payload.providerCallId === 'await-handoff'), 'waiting for an independent handoff after the assignment returned');
+  assert.equal(live.requests.get(sessionId).length,5);
+  pending.push({sequence:4,deliveryId:'d4',messageId:'handoff',from:'editor',type:'handoff',text:'Signed exhibit handoff'});
+  wake?.();
+  await completed(live.service,sessionId);
+  assert.deepEqual([...acknowledged],['d1','d2','d3','d4']);
+  assert.equal(waits,3);
+});
+
 for (const timing of ['before', 'after', 'with-read']) test(`project reply arriving ${timing} the dependency wait is delivered once without another model poll`, async t => {
   const sessionId = 'session:project-'+timing;
   let readCount = 0, registrations = 0;
@@ -2509,7 +2602,7 @@ test('the first project turn includes every addressed message already in the inb
   const live = await serviceFixture(t, sessionId, async function* ({ request }) {
     const text = textOf(request);
     assert.deepEqual([...acked], ['d0','d1','d2']);
-    assert.ok(text.includes('项目统筹'));
+    assert.ok(!text.includes('项目统筹') && !text.includes('sourceMemberId'));
     const offsets = input.map(body => text.indexOf(body));
     assert.ok(offsets[0] >= 0 && offsets[0] < offsets[1] && offsets[1] < offsets[2], text);
     yield answer(request, 'Received the batch in order.');
@@ -2612,6 +2705,8 @@ test('coordinator background text stays private live and after replay, then an e
   const replay=projectSessionHistory(sessionId,await readEvents(fixture.journal,sessionId));
   for(const snapshot of [second,replay]) assert.deepEqual(snapshot.messages.filter(m=>m.role==='assistant').map(m=>m.content),['public-report']);
   assert.ok(JSON.stringify(projectTranscriptFacts(sessionId,await fixture.journal.readTranscriptFacts(sessionId))).includes('public-report'));
+  for (const view of [second,replay]) assert.equal(view.messages.find(m=>m.content==='public-report').publicationKind,'progress');
+
 });
 
 test('a human progress question wakes a parked background coordinator and receives its public answer', { timeout:10000 }, async t=>{
@@ -2644,4 +2739,64 @@ test('a human progress question wakes a parked background coordinator and receiv
   const finished=await completed(fixture.service,sessionId);
   assert.deepEqual(finished.messages.filter(m=>m.role==='assistant').map(m=>m.content),['A is working on the first attempt.']);
   assert.equal(awaitCount,1);
+});
+
+test('an acceptance refusal stays private and a signed acceptance is visible in the transcript and replay', {timeout:10000}, async t=>{
+  const sessionId='session:cluster-acceptance';
+  let signed=false, publish=true;
+  const rpc=async(action,_params,signal)=>{
+    if (action==='project.context') return {projectId:'p',memberId:'C'};
+    if (action==='project.accept') return signed ? {accepted:true,requiredCount:2,acceptanceSequence:27}
+      : {accepted:false,requiredCount:2,pending:[{taskId:'slow',status:'running'}]};
+    if (action==='message.wait') await new Promise(resolve=>signal.aborted ? resolve() : signal.addEventListener('abort',resolve,{once:true}));
+    return {throughSequence:0,deliveries:[]};
+  };
+  const fixture=await serviceFixture(t,sessionId,async function*({request}){
+    if (publish) {
+      publish=false;
+      yield call(request,signed?'signed':'pending','agent',{action:'projectPublish',kind:'acceptance'});
+    } else yield answer(request,signed?'All signed':'Premature approval');
+    yield done(request);
+  },{collaboration:rpc});
+  await fixture.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'planner',role:'planner'});
+  await fixture.service.submitProject(messageCommand(sessionId,'partial','First return'),'r1',false,true);
+  const interim=await completed(fixture.service,sessionId);
+  assert.ok(!interim.messages.some(m=>m.content==='Premature approval'));
+  signed=true; publish=true;
+  await fixture.service.submitProject(messageCommand(sessionId,'signed','Last signed return'),'r2',false,true);
+  const final=await completed(fixture.service,sessionId);
+  const replay=projectSessionHistory(sessionId,await readEvents(fixture.journal,sessionId));
+  for (const view of [final,replay]) {
+    assert.deepEqual(view.messages.filter(m=>m.role==='assistant').map(m=>[m.content,m.publicationKind]),[['All signed','acceptance']]);
+  }
+});
+
+test('an assignment-needed bus notification wakes the planner while the sending task is still parked', async t=>{
+  const sessionId='session:assignment-gate-wake';
+  const notice={deliveryId:'notice',messageId:'host-letter',sequence:1,from:'@host',type:'assignment.required',text:'The editor has a queued handoff and needs its formal assignment.'};
+  let visible=false,acked=false,wake,waits=0,assignments=0;
+  const rpc=async(action,args,signal)=>{
+    if (action==='project.context') return {projectId:'exhibit',memberId:'center'};
+    if (action==='message.await') {waits++;return {ready:false,replyTo:args.replyTo};}
+    if (action==='task.create') {assignments++;assert.equal(args.member,'Editor');return {id:'edit',attempts:[{id:'edit-1'}],status:'queued'};}
+    if (action==='message.ack') {acked=true;return {acknowledged:true};}
+    if (action==='message.wait' && (!visible || acked))
+      await new Promise(resolve=>{wake=resolve;if (signal.aborted) resolve();else signal.addEventListener('abort',resolve,{once:true});});
+    return {throughSequence:visible ? 1 : 0,deliveries:visible && !acked ? [notice] : []};
+  };
+  const live=await serviceFixture(t,sessionId,async function*({request,turn}){
+    if(turn===1) yield call(request,'await-writer','agent',{action:'projectWait',replyTo:'writer'});
+    else if(turn===2) {
+      assert.match(textOf(request),/queued handoff/);
+      yield call(request,'dispatch','agent',{action:'projectAssign',member:'Editor',task:'Edit the exhibit'});
+    } else {assert.equal(turn,3);yield answer(request,'Editing started');}
+    yield done(request);
+  },{collaboration:rpc});
+  await live.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'role',role:'planner'});
+  await live.service.submit(messageCommand(sessionId,'human','Prepare the exhibit.'));
+  await waitUntil(()=>waits===1,'planner parked on the unfinished writer');
+  visible=true;wake?.();
+  const finished=await completed(live.service,sessionId);
+  assert.equal(assignments,1);assert.equal(waits,1);assert.equal(acked,true);
+  assert.equal(finished.messages.find(m=>m.content==='Editing started').publicationKind,'progress');
 });

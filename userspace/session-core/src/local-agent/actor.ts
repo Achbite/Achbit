@@ -1,4 +1,5 @@
 import { RunTiming } from './runTiming.js';
+import { actionableProjectMessage, matchesProjectReply } from './projectMailbox.js';
 import { skillScopeInputs } from './skillDiscovery.js';
 import { recipeForMode, usesProjectInbox } from './sessionMode.js';
 import { capturedPresentation } from './codingPrompt.js';
@@ -404,14 +405,15 @@ export class SessionActor {
           if (snapshot.state.run?.runId !== runId || isTerminal(snapshot.state.run.status)) return {};
           // A request can observe queued facts during tool-view preparation without
           // consuming their input. The journal watermark is not a consumption cursor.
-          const hasReply = replyTo ? snapshot.events.some(event => {
+          const hasInput = replyTo ? snapshot.events.some(event => {
             if (event.type !== 'agent.message.received' || event.runId !== runId) return false;
+            // Compose new business input once, even while this operation's dependency is pending.
+            if (event.sequence > boundary && actionableProjectMessage(event.payload.messageType, event.payload.senderAwaitingReply)) return true;
             // A task may have several results. Only a new one can satisfy a fresh task-level wait.
-            if (event.payload.resultRef?.taskId === replyTo) return event.sequence > boundary;
-            return event.payload.replyTo === replyTo || event.payload.resultRef?.attemptId === replyTo;
+            return matchesProjectReply(event.payload, replyTo, event.sequence > boundary);
           }) : inputAfter(snapshot.events, runId, boundary);
           if (snapshot.state.queuedInputs.some(input => input.runId === runId && input.status === 'queued')
-            || hasReply || done?.(snapshot)) return {};
+            || hasInput || done?.(snapshot)) return {};
           if (now >= deadline) return { timedOut: true };
           if (Number.isFinite(deadline)) timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
           await changed;

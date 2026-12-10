@@ -8,10 +8,10 @@ use crate::external_agent::{
 use achbit_host_connection::process::spawn_owned_host_process;
 use achbit_kernel_runtime::{
     executors::{new_process_scope_id, workspace_agent_command},
-    file_access::{FileAccessScope, system_read_paths},
+    file_access::{system_read_paths, FileAccessScope},
     shell_environment::{find_command, unix_runtime_read_roots},
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -131,7 +131,13 @@ async fn load(catalog: &Path, cmd: &Value, attempt: &Value) -> Result<Page, Stri
     let temp = scratch.path().canonicalize().map_err(|e| e.to_string())?;
     let mut page = Page::default();
     let source = match kind {
-        Kind::Codex => existing(home.join(".codex/sessions"))?,
+        Kind::Codex => existing(
+            attempt["executionBackend"]["profilePath"]
+                .as_str()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"))
+                .join("sessions"),
+        )?,
         Kind::Dsh => existing(home.join(".dsh/sessions"))?,
         Kind::Pi => {
             let file = src["file"].as_str().ok_or("history_file_missing")?;
@@ -153,9 +159,21 @@ async fn load(catalog: &Path, cmd: &Value, attempt: &Value) -> Result<Page, Stri
     let args = match kind {
         Kind::Dsh => {
             let mut host = dsh_reader(&program, &source, &temp).await?;
-            return super::dsh_pages(cmd, session, async |args| {
-                host.endpoint("session", "events", json!({"request":args}), 16 * 1024 * 1024).await
-            }).await;
+            let mut pages = super::DshPages::new(cmd);
+            loop {
+                let args = pages.request(session);
+                let result = host
+                    .endpoint(
+                        "session",
+                        "events",
+                        json!({"request":args}),
+                        16 * 1024 * 1024,
+                    )
+                    .await?;
+                if pages.accept(cmd, result)? {
+                    return Ok(pages.page);
+                }
+            }
         }
         Kind::Codex => {
             std::fs::create_dir(temp.join(".codex")).map_err(|e| e.to_string())?;
@@ -213,6 +231,15 @@ async fn load(catalog: &Path, cmd: &Value, attempt: &Value) -> Result<Page, Stri
             )
             .await?;
         page.codex(&result["thread"], session, turn)?;
+        let delivery = page.delivery.clone();
+        for id in src["followupTurnIds"].as_array().into_iter().flatten() {
+            page.codex(
+                &result["thread"],
+                session,
+                id.as_str().ok_or("history_invalid_turn")?,
+            )?;
+        }
+        page.delivery = delivery;
     }
     Ok(page)
 }
@@ -310,11 +337,9 @@ mod tests {
         running.stop().unwrap();
         let cmd = json!({"memberId":"member","scopeSessionId":"owner","action":"attempt.read"});
         let mut attempt = json!({"id":"a","registration":{"id":"registration","kind":"dsh","executable":program},"historySource":{"kind":"official","driver":"dsh","sessionId":session}});
-        assert!(
-            read(&catalog, &cmd, &attempt)
-                .await
-                .is_ok_and(|page| page.rows.is_empty())
-        );
+        assert!(read(&catalog, &cmd, &attempt)
+            .await
+            .is_ok_and(|page| page.rows.is_empty()));
         attempt["historySource"]["sessionId"] = json!("071b29a7-f113-4418-a075-86e5a41498db");
         assert!(read(&catalog, &cmd, &attempt).await.is_err());
     }
@@ -387,11 +412,10 @@ mod tests {
         let cmd = json!({"memberId":"member","scopeSessionId":"owner","action":"attempt.read"});
         let attempt = json!({"id":"a","registration":{"id":"reg","kind":"codex","executable":program},"historySource":{"kind":"official","driver":"codex","sessionId":session,"turnId":turn}});
         let page = read(&catalog, &cmd, &attempt).await.unwrap();
-        assert!(
-            page.rows
-                .iter()
-                .any(|r| r["role"] == "user" && r["text"] == "bound offline item")
-        );
+        assert!(page
+            .rows
+            .iter()
+            .any(|r| r["role"] == "user" && r["text"] == "bound offline item"));
     }
 }
 
@@ -404,6 +428,7 @@ pub(crate) async fn delete_codex(
     storage: &str,
     program: &str,
     thread: &str,
+    vendor_profile: Option<&Path>,
 ) -> Result<super::CodexDelete, String> {
     let home = session_home::existing(
         catalog.parent().ok_or("missing_catalog_directory")?,
@@ -412,7 +437,11 @@ pub(crate) async fn delete_codex(
         storage,
     )
     .map_err(|e| e.to_string())?;
-    let profile = existing(home.join(".codex"))?;
+    let profile = existing(
+        vendor_profile
+            .map(Path::to_owned)
+            .unwrap_or_else(|| home.join(".codex")),
+    )?;
     let program = executable(Kind::Codex, program)?;
     let scratch = tempfile::Builder::new()
         .prefix("achbit-release-")

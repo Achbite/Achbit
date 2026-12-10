@@ -3,9 +3,9 @@
 //! Windows name-based replacement cannot bind the rename to an expected
 //! destination object. An existing file needs a new, explicit Save As
 //! approval to another name; never select a sibling or overwrite implicitly.
-use super::{R, fail, io};
+use super::{fail, io, R};
 use crate::windows_publish::{delete_owned, pin_directory, rename_new};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     ffi::OsStr,
     fs::File,
@@ -22,10 +22,10 @@ use std::{
 use windows_sys::{
     Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as nt},
     Win32::{
-        Foundation::{GENERIC_WRITE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING},
+        Foundation::{RtlNtStatusToDosError, GENERIC_WRITE, OBJ_CASE_INSENSITIVE, UNICODE_STRING},
         Storage::FileSystem::{
-            DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx, SYNCHRONIZE,
+            FileIdInfo, GetFileInformationByHandleEx, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ID_INFO,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
     },

@@ -50,7 +50,7 @@ use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_until,
 };
 use protocol::{Kind, Wire};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -291,11 +291,65 @@ pub(crate) fn probe_oneshot(installation: &str) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"kind":"custom","protocol":"oneshot-stdio","executable":path,"available":true,"details":{"verified":"installation-only"}}),
+        json!({"kind":"custom","protocol":"oneshot-stdio","executable":path,"available":true,"capabilities":Kind::Custom.capabilities(false),"details":{"verified":"installation-only"}}),
     )
 }
 
-pub(crate) async fn probe(kind: &str, installation: &str) -> Result<Value, String> {
+fn installed_package_version(kind: Kind, program: &Path) -> Option<String> {
+    let names: &[&str] = match kind {
+        Kind::Pi => &[
+            "@earendil-works/pi-coding-agent",
+            "@mariozechner/pi-coding-agent",
+        ],
+        Kind::Dsh => &["@deepseek-ai/dsh"],
+        _ => return None,
+    };
+    let resolved = program.canonicalize().ok()?;
+    for dir in resolved
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.file_name().is_some_and(|n| n != "node_modules"))
+    {
+        let path = dir.join("package.json");
+        if !path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 65536)
+        {
+            continue;
+        }
+        let Some(package) = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        if package["name"]
+            .as_str()
+            .is_some_and(|name| names.contains(&name))
+        {
+            return package["version"]
+                .as_str()
+                .filter(|v| v.len() <= 128 && !v.chars().any(char::is_control))
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
+/// The coordinator can discover the adapter contract before a process is started.
+pub(crate) fn registered_adapter(registration: &Value) -> Option<Value> {
+    if registration["launchMode"] == "manual" {
+        return None;
+    }
+    let kind = Kind::parse(registration["kind"].as_str()?).ok()?;
+    if kind == Kind::Custom && registration["transport"] != "oneshot-stdio" {
+        return None;
+    }
+    let vendor = cfg!(target_os = "macos") && registration["executionMode"] == "vendor";
+    Some(json!({"protocol":kind.protocol(), "capabilities":kind.capabilities(vendor)}))
+}
+
+pub(crate) async fn probe(kind: &str, installation: &str, vendor: bool) -> Result<Value, String> {
     let kind = Kind::parse(kind)?;
     if kind == Kind::Custom {
         return probe_oneshot(installation);
@@ -312,9 +366,18 @@ pub(crate) async fn probe(kind: &str, installation: &str) -> Result<Value, Strin
         return windows_launch::probe_registered_dsh(&program).await;
     }
     let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let result = launch(kind, &program, workspace.path(), None, &mut true).await?;
+    #[cfg(unix)]
+    let mut result = launch_unix(kind, &program, workspace.path(), None, &mut true, vendor).await?;
+    #[cfg(not(unix))]
+    let mut result = {
+        let _ = vendor;
+        launch(kind, &program, workspace.path(), None, &mut true).await?
+    };
+    if let Some(version) = installed_package_version(kind, &program) {
+        result["packageVersion"] = json!(version);
+    }
     Ok(
-        json!({"kind":match kind {Kind::Pi=>"pi",Kind::Dsh=>"dsh",Kind::Codex=>"codex",Kind::Custom=>"custom"},"executable":program,"protocol":kind.protocol(),"available":true,"details":result}),
+        json!({"kind":match kind {Kind::Pi=>"pi",Kind::Dsh=>"dsh",Kind::Codex=>"codex",Kind::Custom=>"custom"},"executable":program,"protocol":kind.protocol(),"available":true,"capabilities":kind.capabilities(vendor),"details":result}),
     )
 }
 
@@ -427,15 +490,41 @@ async fn launch(
 }
 
 #[cfg(unix)]
+fn paths_for_vendor(node: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let mut paths: Vec<_> = std::env::split_paths(
+        &achbit_kernel_runtime::shell_environment::resolved_agent_shell_path()
+            .map_err(|e| e.to_string())?,
+    )
+    .collect();
+    if let Some(dir) = node.and_then(Path::parent) {
+        paths.insert(0, dir.to_owned());
+    }
+    Ok(paths)
+}
+
+#[cfg(unix)]
 async fn launch(
+    kind: Kind,
+    program: &Path,
+    workspace: &Path,
+    run: Option<Run<'_>>,
+    released: &mut bool,
+) -> Result<Value, String> {
+    let vendor = run.as_ref().is_some_and(|r| r.job.vendor_execution);
+    launch_unix(kind, program, workspace, run, released, vendor).await
+}
+
+#[cfg(unix)]
+async fn launch_unix(
     kind: Kind,
     program: &Path,
     workspace: &Path,
     mut run: Option<Run<'_>>,
     released: &mut bool,
+    vendor: bool,
 ) -> Result<Value, String> {
     use achbit_kernel_runtime::{
-        executors::{WorkspaceWriteTarget, workspace_agent_command},
+        executors::{workspace_agent_command, WorkspaceWriteTarget},
         file_access::FileAccessScope,
         shell_environment::{find_command, unix_runtime_read_roots},
     };
@@ -455,6 +544,9 @@ async fn launch(
         .map_err(|e| e.to_string())?;
     // External tools receive the project and required runtime files. A .git
     // pointer in project content cannot extend that grant to an arbitrary host path.
+    if vendor && (!cfg!(target_os = "macos") || kind == Kind::Custom) {
+        return Err("unsupported_vendor_execution".into());
+    }
     let mut files = FileAccessScope {
         read: std::iter::once(root.clone())
             .chain(achbit_kernel_runtime::file_access::system_read_paths())
@@ -469,28 +561,30 @@ async fn launch(
         .map(|dir| dir.join("node"))
         .filter(|p| p.is_file())
         .or_else(|| find_command("node").filter(|p| p.is_absolute()));
-    for binary in [Some(program), node.as_deref(), Some(&helper)]
-        .into_iter()
-        .flatten()
-    {
-        files
-            .read
-            .extend(unix_runtime_read_roots(binary).map_err(|e| e.to_string())?);
-    }
-    let resolved = program.canonicalize().map_err(|e| e.to_string())?;
-    if kind == Kind::Codex {
-        files.read.extend(codex_package::runtime_files(&resolved));
-    }
-    // Node's published dependency tree includes sibling packages (DSH uses
-    // multiple scoped packages; the Codex launcher delegates to a platform binary).
-    if let Some(modules) = resolved
-        .ancestors()
-        .find(|p| p.file_name().is_some_and(|n| n == "node_modules"))
-    {
-        files.read.push(modules.into());
+    if !vendor {
+        for binary in [Some(program), node.as_deref(), Some(&helper)]
+            .into_iter()
+            .flatten()
+        {
+            files
+                .read
+                .extend(unix_runtime_read_roots(binary).map_err(|e| e.to_string())?);
+        }
+        let resolved = program.canonicalize().map_err(|e| e.to_string())?;
+        if kind == Kind::Codex {
+            files.read.extend(codex_package::runtime_files(&resolved));
+        }
+        // Node's published dependency tree includes sibling packages (DSH uses
+        // multiple scoped packages; the Codex launcher delegates to a platform binary).
+        if let Some(modules) = resolved
+            .ancestors()
+            .find(|p| p.file_name().is_some_and(|n| n == "node_modules"))
+        {
+            files.read.push(modules.into());
+        }
     }
     let home = run.as_ref().map(|r| r.home.as_path()).unwrap_or(temp);
-    if kind == Kind::Codex {
+    if kind == Kind::Codex && !vendor {
         // CODEX_HOME must exist even for its offline initialize operation.
         // create_dir on the final component does not follow existing symlinks.
         let config = home.join(".codex");
@@ -518,6 +612,7 @@ async fn launch(
             .job
             .args
             .clone(),
+        Kind::Pi if vendor => vec!["--mode".into(), "rpc".into()],
         Kind::Pi => [
             "--mode",
             "rpc",
@@ -549,7 +644,23 @@ async fn launch(
         }
     }
     let subagent_policy = run.as_ref().and_then(|r| r.job.official_subagents);
-    let mut dsh_provider = if let Some(r) = run.as_ref().filter(|_| kind == Kind::Dsh) {
+    if vendor && kind == Kind::Dsh && run.is_some() {
+        let directory =
+            session_home::directory(home, ".dsh".as_ref()).map_err(|e| e.to_string())?;
+        let sessions =
+            session_home::directory(&directory, "sessions".as_ref()).map_err(|e| e.to_string())?;
+        let patch = temp.join("member-session-storage.yml");
+        std::fs::write(
+            &patch,
+            format!(
+                "- id: session-persistence-jsonl\n  config:\n    root: {}\n",
+                json!(sessions)
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        args.extend(["--patch".into(), patch.to_string_lossy().into_owned()]);
+    }
+    let mut dsh_provider = if let Some(r) = run.as_ref().filter(|_| !vendor && kind == Kind::Dsh) {
         dsh_inference::prepare(r, program, temp, &files.read, &mut args).await?
     } else {
         None
@@ -574,7 +685,7 @@ async fn launch(
         }
     }
     let owner = run.as_ref().filter(|r| r.job.owner_session.is_some());
-    if kind == Kind::Codex && owner.is_some() {
+    if !vendor && kind == Kind::Codex && owner.is_some() {
         args.splice(
             0..0,
             [
@@ -583,12 +694,13 @@ async fn launch(
             ],
         );
     }
-    let cwd = if run.as_ref().is_some_and(|r| r.job.owner_session.is_some()) {
+    let cwd = if !vendor && run.as_ref().is_some_and(|r| r.job.owner_session.is_some()) {
         session_home::workdir(home).map_err(|e| e.to_string())?
     } else {
         root.clone()
     };
-    let dsh_scoped_mcp = kind == Kind::Dsh
+    let dsh_scoped_mcp = !vendor
+        && kind == Kind::Dsh
         && owner.is_some()
         && dsh_mcp::append_args(&mut args, program, &helper, &cwd, temp)?;
     let births = if dsh_scoped_mcp {
@@ -633,8 +745,17 @@ async fn launch(
         .map(|_| member::Channel::create(temp))
         .transpose()?;
     let scope = achbit_kernel_runtime::executors::new_process_scope_id();
-    let mut command = workspace_agent_command(program, &args, &cwd, temp, &scope, &files)
-        .map_err(|e| e.to_string())?;
+    let make_command = |arguments: &[String]| -> Result<std::process::Command, String> {
+        if vendor {
+            let mut command = std::process::Command::new(program);
+            command.args(arguments).current_dir(&cwd).env_clear();
+            Ok(command)
+        } else {
+            workspace_agent_command(program, arguments, &cwd, temp, &scope, &files)
+                .map_err(|e| e.to_string())
+        }
+    };
+    let mut command = make_command(&args)?;
     let mut paths = vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
     if let Some(dir) = node.as_ref().and_then(|p| p.parent()) {
         paths.insert(0, dir.to_path_buf());
@@ -644,15 +765,71 @@ async fn launch(
             "PATH",
             std::env::join_paths(paths).map_err(|e| e.to_string())?,
         )
-        .env("ACHBIT_PROJECT_WORKSPACE", &root)
-        .env("HOME", home)
-        .env("TMPDIR", temp)
-        .env("TMP", temp)
-        .env("TEMP", temp)
-        .env("LANG", "C.UTF-8")
-        .env("CODEX_HOME", home.join(".codex"))
-        .env("PI_CODING_AGENT_DIR", home.join(".pi/agent"))
-        .env("DSH_HOME", home.join(".dsh"))
+        .env("ACHBIT_PROJECT_WORKSPACE", &root);
+    if vendor {
+        let account_home = std::env::var_os("HOME")
+            .filter(|s| Path::new(s).is_absolute())
+            .ok_or("vendor_home_missing")?;
+        let mut path = paths_for_vendor(node.as_deref())?;
+        if let Some(dir) = program.parent() {
+            path.insert(0, dir.to_owned());
+        }
+        command
+            .env(
+                "PATH",
+                std::env::join_paths(path).map_err(|e| e.to_string())?,
+            )
+            .env("HOME", account_home);
+        // Pass only the selected vendor's conventional environment. Credentials are
+        // consumed by the CLI, never inspected or stored in collaboration records.
+        for (key, value) in std::env::vars_os() {
+            let Some(name) = key.to_str() else { continue };
+            let common = matches!(
+                name,
+                "LANG"
+                    | "LC_ALL"
+                    | "USER"
+                    | "LOGNAME"
+                    | "SHELL"
+                    | "XDG_CONFIG_HOME"
+                    | "HTTPS_PROXY"
+                    | "HTTP_PROXY"
+                    | "NO_PROXY"
+                    | "SSL_CERT_FILE"
+                    | "NODE_EXTRA_CA_CERTS"
+            );
+            let allow = match kind {
+                Kind::Codex => matches!(name, "CODEX_HOME" | "OPENAI_API_KEY" | "OPENAI_BASE_URL"),
+                Kind::Dsh => matches!(name, "DSH_HOME" | "DEEPSEEK_API_KEY" | "DEEPSEEK_BASE_URL"),
+                Kind::Pi => matches!(
+                    name,
+                    "PI_CODING_AGENT_DIR"
+                        | "ANTHROPIC_API_KEY"
+                        | "OPENAI_API_KEY"
+                        | "OPENAI_BASE_URL"
+                        | "GEMINI_API_KEY"
+                        | "GOOGLE_API_KEY"
+                        | "DEEPSEEK_API_KEY"
+                        | "OPENROUTER_API_KEY"
+                ),
+                Kind::Custom => false,
+            };
+            if common || allow {
+                command.env(key, value);
+            }
+        }
+    } else {
+        command
+            .env("HOME", home)
+            .env("TMPDIR", temp)
+            .env("TMP", temp)
+            .env("TEMP", temp)
+            .env("LANG", "C.UTF-8")
+            .env("CODEX_HOME", home.join(".codex"))
+            .env("PI_CODING_AGENT_DIR", home.join(".pi/agent"))
+            .env("DSH_HOME", home.join(".dsh"));
+    }
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -665,8 +842,7 @@ async fn launch(
     if let Some(allow) = subagent_policy.filter(|_| kind == Kind::Dsh) {
         let mut check_args = args.clone();
         check_args.push("--dump-config".into());
-        let mut check = workspace_agent_command(program, &check_args, &cwd, temp, &scope, &files)
-            .map_err(|e| e.to_string())?;
+        let mut check = make_command(&check_args)?;
         check.envs(
             command
                 .get_envs()
@@ -675,7 +851,8 @@ async fn launch(
         subagents::verify_dsh(check, allow).await?;
     }
     #[cfg(target_os = "macos")]
-    let controller = if kind == Kind::Codex
+    let controller = if !vendor
+        && kind == Kind::Codex
         && owner.is_some_and(|r| {
             r.job
                 .provider_profile
@@ -700,7 +877,7 @@ async fn launch(
     #[cfg(target_os = "macos")]
     let guard_temp = controller.as_ref().map_or(temp.as_path(), |c| c.temp());
     #[cfg(target_os = "macos")]
-    let mut owner = guardian::spawn(&command, &scope, guard_temp)
+    let mut owner = guardian::spawn(&command, &scope, guard_temp, vendor)
         .map_err(|e| format!("external_agent_launch_failed: {e}"))?;
     #[cfg(not(target_os = "macos"))]
     let mut owner = Process {
@@ -741,7 +918,8 @@ async fn launch(
     if let Some(r) = run.as_ref() {
         wire.dsh_scoped_mcp = dsh_scoped_mcp;
         wire.provider_profile = r.job.provider_profile.clone();
-        if kind == Kind::Dsh
+        if !vendor
+            && kind == Kind::Dsh
             && r.job.owner_session.is_some()
             && (wire.provider_profile.is_none()
                 || (dsh_provider.is_some()
@@ -758,7 +936,31 @@ async fn launch(
     wire.pi_session_dir = pi_session_dir;
     wire.inbox = run.as_ref().map(|r| inbox::Inbox::new(r));
     let mut cancel = run.as_ref().map(|r| r.cancel.clone());
+    wire.vendor_execution = vendor;
     let operation = async {
+        if let Some(r) = run.as_ref().filter(|_| vendor) {
+            let (c, s, j) = (r.catalog.to_owned(), r.session.to_owned(), r.job.clone());
+            let mut receipt =
+                json!({"kind":"vendor-cli","transport":"native-protocol","permissions":"vendor"});
+            if kind == Kind::Codex {
+                let profile = std::env::var_os("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
+                    .filter(|p| p.is_absolute())
+                    .ok_or("vendor_codex_profile_missing")?;
+                let path = match profile.canonicalize() {
+                    Ok(path) => path,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => profile,
+                    Err(error) => return Err(format!("vendor_codex_profile: {error}")),
+                };
+                receipt["profilePath"] = json!(path);
+            }
+            tokio::task::spawn_blocking(move || {
+                crate::collaboration::activity::record_backend(&c, &s, &j, &receipt)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
         let initialized = tokio::time::timeout(Duration::from_secs(25), wire.initialize())
             .await
             .map_err(|_| "external_agent_handshake_timeout")??;
@@ -871,14 +1073,25 @@ async fn dispatch_member_command(run: &Run<'_>, command: Value) -> Result<Value,
     let session = run.session.to_owned();
     let job = run.job.clone();
     tokio::task::spawn_blocking(move || {
-        crate::collaboration::external_message(
+        let read_mail = matches!(
+            command["action"].as_str(),
+            Some("message.recv" | "message.wait")
+        );
+        let mut reply = crate::collaboration::external_message(
             &catalog,
             &session,
             &job.project_id,
             &job.member_id,
             &job.attempt_id,
             command,
-        )
+        )?;
+        if read_mail {
+            for mail in reply["deliveries"].as_array_mut().into_iter().flatten() {
+                // Explicit readers may acknowledge a delivery or refer to a message later.
+                *mail = crate::collaboration::model_delivery(mail);
+            }
+        }
+        Ok(reply)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1001,6 +1214,7 @@ read -r more
         let root = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let make_job = |script: &str, timeout_ms| ExternalJob {
+            inbox_wake: false,
             owner_session: None,
             workspace: root.path().into(),
             kind: "custom".into(),
@@ -1008,6 +1222,7 @@ read -r more
             expected_endpoint: None,
             official_subagents: None,
             executable: "/bin/sh".into(),
+            vendor_execution: false,
             network_access: false,
             timeout_ms,
             transport: "oneshot-stdio".into(),

@@ -116,9 +116,25 @@ test('discovery scopes custom members to the authorized coordinator while per-as
     return {id:'A',...options};
   }, context,'S','R','M',create,new AbortController().signal);
   assert.equal(created.id,'A');
+  assert.ok(names({project:true,projectCoordinator:true,allowCustomMembers:true}).includes('projectConnectMembers'));
+  assert.ok(!names({project:true,projectCoordinator:true,allowCustomMembers:false}).includes('projectConnectMembers'));
+  assert.ok(!names({project:true,projectCoordinator:false,allowCustomMembers:true}).includes('projectConnectMembers'));
+  const connect = decodeAgentOperation({action:'projectConnectMembers',member:'编辑',peer:'文案'});
+  await projectOperation(async (method,params) => {
+    assert.equal(method,'member.connectForSession');
+    assert.deepEqual(params,{sessionId:'S',runId:'R',projectId:'P',requestId:'L',member:'编辑',peer:'文案'});
+    return {memberId:'A',peerId:'B'};
+  },context,'S','R','L',connect,new AbortController().signal);
+  await assert.rejects(projectOperation(async()=>({memberId:'A',peerId:'A'}),context,'S','R','L',connect,new AbortController().signal),/receipt_invalid/);
+  assert.throws(()=>decodeAgentOperation({action:'projectConnectMembers',member:'编辑'}));
   const executor={kind:'custom',name:'Private CLI',executable:'my-agent',transport:'oneshot-stdio',args:['--model','{model}'],timeoutMs:45000};
   const alternative=decodeAgentOperation({action:'projectCreateMember',name:'A',executor});
   assert.deepEqual(alternative.executor,executor);
+  for (const kind of ['pi','codex','dsh']) {
+    const native={kind,name:kind,executable:kind,transport:'native-protocol'};
+    assert.deepEqual(decodeAgentOperation({action:'projectCreateMember',name:'worker',executor:native}).executor,native);
+    assert.throws(()=>decodeAgentOperation({action:'projectCreateMember',name:'worker',executor:{...native,executable:'/tmp/other'}}));
+  }
   assert.throws(()=>decodeAgentOperation({...alternative,registrationId:'also'}));
   assert.throws(()=>decodeAgentOperation({...alternative,executor:{...executor,transport:'other'}}));
   assert.equal((await projectOperation(async(method,p)=>{assert.deepEqual(p.executor,executor);return {id:'A',name:'A',registrationId:'private-ref'};},
@@ -152,4 +168,20 @@ test('failure reviewer configuration belongs to the coordinator and returns the 
   const chosen={scopeSessionId:'S',source:'user',reviewerId:'pinned'};
   assert.deepEqual(await select(chosen),chosen);
   await assert.rejects(select({...chosen,scopeSessionId:'other'}),/receipt_invalid/);
+});
+
+test('cluster progress stays available and only a successful Host acceptance permits final publication', async () => {
+  const progress=decodeAgentOperation({action:'projectPublish',kind:'progress'});
+  const acceptance=decodeAgentOperation({action:'projectPublish',kind:'acceptance'});
+  const rpc=async action=>{assert.equal(action,'project.accept');return {accepted:false,pending:[{taskId:'slow',status:'running'}],requiredCount:1};};
+  const run=(op,port)=>projectOperation(port,{projectId:'p',memberId:'C'},'s','r','request',op,new AbortController().signal);
+  assert.deepEqual(await run(progress,()=>assert.fail('progress queried the acceptance barrier')),{audience:'user',kind:'progress'});
+  const blocked=await run(acceptance,rpc);
+  assert.equal(blocked.accepted,false);
+  assert.equal(blocked.audience,undefined);
+  const done=await run(acceptance,async()=>({accepted:true,requiredCount:1,acceptanceSequence:17}));
+  assert.equal(done.kind,'acceptance');
+  assert.equal(done.audience,'user');
+  await assert.rejects(run(acceptance,async()=>({accepted:true})),/receipt_invalid/);
+  assert.throws(()=>decodeAgentOperation({action:'projectPublish',kind:'pretend'}));
 });

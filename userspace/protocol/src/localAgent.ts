@@ -186,15 +186,20 @@ export interface ProjectCustomExecutor {
   name:string; kind:'custom'; executable:string; transport:'oneshot-stdio';
   args?:string[]; model?:string; effort?:string; timeoutMs?:number;
 }
+export interface ProjectVendorExecutor {
+  name:string; kind:'pi'|'dsh'|'codex'; executable:string; transport:'native-protocol';
+  model?:string; effort?:string;
+}
 export type AgentOperation =
   | { action: 'models' }
   | { action: 'projectMembers' }
-  | { action: 'projectPublish' }
-  | ({ action: 'projectCreateMember'; name:string; model?:string; effort?:string;
+  | { action: 'projectConnectMembers'; member: string; peer: string }
+  | { action: 'projectPublish'; kind?: 'progress'|'acceptance' }
+  | ({ action: 'projectCreateMember'; firstWork?:'assignment'|'inbox'; name:string; model?:string; effort?:string;
       roleDescription?:string; canDelegate?:boolean; canBroadcast?:boolean; contacts?:string[];
       subscriptions?:string[]; sendTypes?:string[]; receiveTypes?:string[] }
-      & ({registrationId:string; executor?:never} | {executor:ProjectCustomExecutor; registrationId?:never}))
-  | ({ action: 'projectAssign'; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
+      & ({registrationId:string; executor?:never} | {executor:ProjectCustomExecutor | ProjectVendorExecutor; registrationId?:never}))
+  | ({ action: 'projectAssign'; requiredForAcceptance?:boolean; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
   | { action: 'projectSend'; to: string[]; text: string; replyTo?: string; type?: string; tags?: string[]; subscribers?: boolean; broadcast?: boolean }
   | { action: 'projectInspect' | 'projectRetry'; taskId: string; attemptId: string }
   | ({action:'projectSetFailureReviewer'} & ({reviewerId:string}|{templateId:string;roleId:string}))
@@ -761,7 +766,7 @@ export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay
 export type ProcessDeliveryRef = Pick<ManagedProcessSnapshot, 'sessionId' | 'runId' | 'callId' | 'attemptId' | 'jobId' | 'revision'>;
 
 export type ProviderTurnSettlement = {
-  outputAudience?: 'user'|'internal';
+  outputAudience?: 'user'|'internal'|'progress'|'acceptance';
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
   providerRuntimeRef: string;
@@ -941,7 +946,7 @@ export interface ContextModelViewContribution {
 }
 
 export interface ContextCompositionMetadata {
-  outputAudience?: 'user'|'internal';
+  outputAudience?: 'user'|'internal'|'progress'|'acceptance';
   kernelCatalogSnapshotRef?: string;
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
@@ -1072,6 +1077,7 @@ interface ProjectMailDelivery {
   deliveryId: string;
   messageId: string;
   replyTo?: string;
+  senderAwaitingReply?: true;
   messageType?: string;
   resultRef?: { taskId: string; attemptId: string };
   outcome?: string;
@@ -1485,6 +1491,7 @@ export interface SourceReferences {
 interface ProjectionMessageBase {
   /** Internal task identity for an ordinary subagent assignment. */
   assignmentTaskId?: string;
+  publicationKind?: 'progress'|'acceptance';
   messageId: string;
   /** User inputs only: the input.accepted command joined to this committed message by messageId. */
   commandId?: string;

@@ -8,6 +8,18 @@ pub(super) fn visible(
     kind: &str,
     delivery: &str,
 ) -> R<bool> {
+    if sender == "@host" {
+        return Ok(kind == "assignment.required" && to["plannerMandate"] == true
+            && db.query_row("SELECT EXISTS(SELECT 1 FROM collab_deliveries d JOIN collab_events e USING(project,seq)
+             WHERE d.project=? AND d.id=? AND d.recipient=? AND e.type='member.assignment.required' AND e.member=d.recipient)",
+                params![p,delivery,member_id(to)?],|row|row.get::<_,bool>(0))?);
+    }
+    if kind == "handoff"
+        && to["firstWork"] == "assignment"
+        && deferred_assignment_origin(db, p, member_id(to)?, delivery)?.is_some()
+    {
+        return Ok(false);
+    }
     if kind == "failure.escalated" {
         return supervision::escalated_mail_visible(db, p, sender, to, delivery);
     }
@@ -33,6 +45,83 @@ pub(super) fn visible(
         Err(_) => Ok(false),
     }
 }
+// Peer content stays in the recipient's inbox. Only the coordinator can resolve
+// an assignment-first member's missing mandate for this particular order.
+fn deferred_assignment_origin(
+    db: &Connection,
+    p: &str,
+    to: &str,
+    delivery: &str,
+) -> R<Option<Value>> {
+    read_json(
+        db,
+        "WITH letter(origin) AS (
+        SELECT coalesce(src.data->'$.userRequest',e.payload->'$.userRequest')
+        FROM collab_deliveries d JOIN collab_events e USING(project,seq)
+        LEFT JOIN collab_tasks src ON src.project=e.project AND src.id=e.task
+        WHERE d.project=?1 AND d.id=?2 AND e.payload->>'$.replyTo' IS NULL)
+        SELECT origin FROM letter WHERE origin IS NOT NULL AND NOT EXISTS(
+           SELECT 1 FROM collab_tasks t WHERE t.project=?1 AND t.member=?3
+           AND (t.data->>'$.requestedBy' IS NOT NULL OR t.id=origin->>'$.taskId')
+           AND t.data->>'$.userRequest.sessionId' IS origin->>'$.sessionId'
+           AND t.data->>'$.userRequest.messageId' IS origin->>'$.messageId'
+           AND t.data->>'$.userRequest.taskId' IS origin->>'$.taskId')",
+        params![p, delivery, to],
+    )
+}
+
+pub(super) fn notify_missing_assignment(
+    db: &Connection,
+    p: &str,
+    to: &Value,
+    delivery: &str,
+    message: &str,
+) -> R<()> {
+    let target = member_id(to)?;
+    let Some(origin) = deferred_assignment_origin(db, p, target, delivery)? else {
+        return Ok(());
+    };
+    let Some(root) = team::root_for_member(db, p, target)? else {
+        return Ok(());
+    };
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collab_events WHERE project=?1 AND member=?2
+        AND type='member.assignment.required' AND payload->>'$.targetMemberId'=?3
+        AND payload->>'$.userRequest.sessionId' IS ?4 AND payload->>'$.userRequest.messageId' IS ?5
+        AND payload->>'$.userRequest.taskId' IS ?6)",
+        params![
+            p,
+            root,
+            target,
+            opt(&origin, "sessionId"),
+            opt(&origin, "messageId"),
+            opt(&origin, "taskId")
+        ],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let name = req(to, "name")?;
+    let notification = json!({"messageId":random_id(db)?,"from":"@host","to":[root],"type":"assignment.required",
+        "targetMemberId":target,"userRequest":origin,"sourceMessageId":message,
+        "text":format!("A peer handoff is queued for {name}. This member starts from a formal assignment for this order. Dispatch its planned assignment if still outstanding. The original letter will be delivered to {name} in that turn.")});
+    let seq = append(
+        db,
+        p,
+        "member.assignment.required",
+        Some(&root),
+        None,
+        None,
+        &notification,
+    )?;
+    db.execute(
+        "INSERT INTO collab_deliveries(project,id,seq,sender,recipient) VALUES(?,?,?,'@host',?)",
+        params![p, random_id(db)?, seq, root],
+    )?;
+    Ok(())
+}
+
 // Older task-result events already stored the producing task and attempt in
 // their journal columns. Expose the same correlation contract when replayed.
 fn delivery_payload(db: &Connection, p: &str, row: &rusqlite::Row<'_>) -> R<Value> {
@@ -48,31 +137,77 @@ fn delivery_payload(db: &Connection, p: &str, row: &rusqlite::Row<'_>) -> R<Valu
     bus_reader::hydrate_message(db, p, &mut payload)?;
     Ok(payload)
 }
-pub(super) fn add_reply_address(message: &mut Value) {
+pub(super) fn add_reply_address(db: &Connection, p: &str, message: &mut Value) -> R<()> {
+    let (Some(sender), Some(message_id)) = (opt(message, "from"), opt(message, "messageId")) else {
+        return Ok(());
+    };
     if message["type"] == "question" {
-        if let (Some(sender), Some(message_id)) = (opt(message, "from"), opt(message, "messageId"))
-        {
-            message["replyWith"] =
-                json!({"action":"message.send","to":[sender],"type":"answer","replyTo":message_id});
+        message["replyWith"] =
+            json!({"action":"message.send","to":[sender],"type":"answer","replyTo":message_id});
+    } else if message["type"] == "ready" {
+        // The producer can receive a handoff before it has parked on its readiness letter.
+        message["replyWith"] = json!({"replyTo":message_id});
+    } else {
+        // A receipt may also ask for a handoff. Offer its correlation only when the sender
+        // has parked on this exact letter. The recipient still chooses what the reply means.
+        let waiting: bool = db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM collab_waits WHERE project=?1 AND member=?2 AND reply_to=?3
+                UNION ALL
+                SELECT 1 FROM collab_tasks t JOIN collab_attempts a ON a.rowid=(
+                    SELECT max(last.rowid) FROM collab_attempts last WHERE last.project=t.project AND last.task=t.id)
+                WHERE t.project=?1 AND t.member=?2 AND t.status='waiting' AND a.status='waiting'
+                  AND a.data->>'$.replyTo'=?3 AND json_type(a.data,'$.checkpoint')='text')",
+            params![p, sender, message_id],
+            |row| row.get(0),
+        )?;
+        if waiting {
+            message["replyWith"] = json!({"replyTo":message_id});
         }
     }
+    Ok(())
 }
 
 pub(super) fn inbox(db: &Connection, p: &str, me: &Value, v: &Value) -> R<Value> {
+    inbox_for_attempt(db, p, me, v, None)
+}
+
+fn inbox_for_attempt(
+    db: &Connection,
+    p: &str,
+    me: &Value,
+    v: &Value,
+    attempt: Option<&str>,
+) -> R<Value> {
     Ok(
-        json!({"deliveries":inbox_page(db,p,me,v,false)?,"throughSequence":team_bus::head_for_member(db,p,me)?}),
+        json!({"deliveries":inbox_page(db,p,me,v,false,attempt)?,"throughSequence":team_bus::head_for_member(db,p,me)?}),
     )
 }
 
-fn inbox_page(db: &Connection, p: &str, me: &Value, v: &Value, checkpoint: bool) -> R<Vec<Value>> {
-    let mut st=db.prepare("SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,json_extract(sender.data,'$.name')
+fn inbox_page(
+    db: &Connection,
+    p: &str,
+    me: &Value,
+    v: &Value,
+    checkpoint: bool,
+    attempt: Option<&str>,
+) -> R<Vec<Value>> {
+    let mut st=db.prepare(concat!("WITH reserved AS (", include_str!("reserved_external_deliveries.sql"), ") SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,coalesce(json_extract(sender.data,'$.name'),d.sender)
         FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
-        JOIN collab_members sender ON sender.project=d.project AND sender.id=d.sender WHERE d.project=? AND d.recipient=? AND d.ack=0
+        LEFT JOIN collab_members sender ON sender.project=d.project AND sender.id=d.sender WHERE d.project=? AND d.recipient=? AND d.ack=0
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id)
         AND NOT EXISTS(SELECT 1 FROM collab_external_inputs i WHERE i.project=d.project AND i.delivery=d.id AND (i.state='offered' OR (?3 AND i.state!='scheduled')))
-        ORDER BY d.seq")?;
+        AND (?3 OR NOT EXISTS(SELECT 1 FROM reserved r WHERE r.project=d.project AND r.delivery=d.id AND r.attempt IS NOT ?4))
+        AND (?5 IS NULL OR d.id=?5)
+        ORDER BY d.seq"))?;
     let recipient = member_id(me)?;
-    let mut rows = st.query(params![p, recipient, checkpoint])?;
+    let mut rows = st.query(params![
+        p,
+        recipient,
+        checkpoint,
+        attempt,
+        opt(v, "deliveryId")
+    ])?;
     let current = opt(v, "replyTo")
         .map(|key| latest_for_task(db, p, key))
         .transpose()?
@@ -102,7 +237,7 @@ fn inbox_page(db: &Connection, p: &str, me: &Value, v: &Value, checkpoint: bool)
         payload["to"] = json!(recipient);
         payload["fromName"] = json!(row.get::<_, String>(6)?);
         payload.as_object_mut().unwrap().remove("consultAttempts");
-        add_reply_address(&mut payload);
+        add_reply_address(db, p, &mut payload)?;
         out.push(payload);
         if out.len() == 100 {
             break;
@@ -182,7 +317,28 @@ fn send(db: &Connection, p: &str, me: &Value, v: &Value, attempt: Option<&str>) 
     };
     let tags = strings(v, "tags")?;
     let mut consult_paths = serde_json::Map::new();
-    if let Some(to) = v.get("to") {
+    // A reply token only addresses a question that was actually delivered to this member.
+    // Pass the derived address through the same current mandate checks as an explicit recipient.
+    let mut addresses = v.get("to").cloned();
+    if kind == "answer"
+        && !broadcast
+        && !subscribed
+        && addresses
+            .as_ref()
+            .is_none_or(|to| to.as_array().is_some_and(Vec::is_empty))
+    {
+        if let Some(reply) = opt(v, "replyTo") {
+            let original: Option<String> = db.query_row(
+                "SELECT d.sender FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+                 WHERE d.project=? AND d.recipient=? AND e.payload->>'$.messageId'=? AND e.payload->>'$.type'='question'
+                 AND NOT EXISTS(SELECT 1 FROM collab_withdrawals w WHERE w.project=d.project AND w.delivery=d.id)",
+                params![p,sender,reply], |r| r.get(0)).optional()?;
+            if let Some(address) = original {
+                addresses = Some(json!([address]));
+            }
+        }
+    }
+    if let Some(to) = &addresses {
         let addresses = to
             .as_array()
             .filter(|items| items.len() <= 512)
@@ -250,6 +406,13 @@ fn send(db: &Connection, p: &str, me: &Value, v: &Value, attempt: Option<&str>) 
         params![p, sender],
         |r| r.get(0),
     )?;
+    if task_id.is_none() {
+        if let (Some(session), Some(run)) = (opt(v, "sessionId"), opt(v, "runId")) {
+            if let Some(origin) = review::session_request(db, p, session, run)? {
+                payload["userRequest"] = origin;
+            }
+        }
+    }
     if duty {
         payload["originDuty"] = json!(true);
     }
@@ -300,6 +463,12 @@ pub(super) fn publish(
             "INSERT INTO collab_deliveries(project,id,seq,sender,recipient) VALUES(?,?,?,?,?)",
             params![p, delivery, seq, sender, target],
         )?;
+        if payload["type"] == "handoff" {
+            let receiver = member(db, p, &target)?;
+            if receiver["firstWork"] == "assignment" {
+                notify_missing_assignment(db, p, &receiver, &delivery, message)?;
+            }
+        }
         if let Some(origin) = payload["consultAttempts"]
             .get(&target)
             .and_then(Value::as_str)
@@ -336,18 +505,30 @@ fn acknowledge(
     attempt: Option<&str>,
 ) -> R<Value> {
     let delivery = id(v, "deliveryId")?;
-    let (sender, ack, kind): (String, bool, String) = db
+    let (sender, ack, kind, reserved): (String, bool, String, Option<String>) = db
         .query_row(
-            "SELECT d.sender,d.ack,json_extract(e.payload,'$.type')
+            concat!(
+                "WITH reserved AS (",
+                include_str!("reserved_external_deliveries.sql"),
+                ")
+        SELECT d.sender,d.ack,json_extract(e.payload,'$.type'),r.attempt
         FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+        LEFT JOIN reserved r ON r.project=d.project AND r.delivery=d.id
         WHERE d.project=?1 AND d.id=?2 AND d.recipient=?3
-        AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=?1 AND x.delivery=?2)",
+        AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=?1 AND x.delivery=?2)"
+            ),
             params![p, delivery, who],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
         .ok_or_else(|| Failure("Unknown delivery".into()))?;
     if !ack {
+        if reserved
+            .as_deref()
+            .is_some_and(|owner| Some(owner) != attempt)
+        {
+            return fail("Delivery is reserved for another attempt");
+        }
         if !visible(db, p, &sender, me, &kind, delivery)? {
             return fail("Delivery permission revoked");
         }
@@ -475,7 +656,7 @@ pub(super) fn external_command(
             Ok(json!({"members":contacts}))
         }
         "message.ack" => acknowledge(db, p, m, &me, command_body, Some(attempt)),
-        "message.recv" => command(db, p, m, "message.recv", command_body),
+        "message.recv" => inbox_for_attempt(db, p, &me, command_body, Some(attempt)),
         _ => fail("External attempt does not have this operation"),
     }
 }
@@ -486,7 +667,7 @@ fn park(db: &Connection, p: &str, m: &str, attempt: &str, me: &Value, v: &Value)
     let reply = id(v, "replyTo")?;
     let checkpoint = req(v, "checkpoint")?;
     validate_dependency(db, p, m, reply)?;
-    let mut out = inbox(db, p, me, v)?;
+    let mut out = inbox_for_attempt(db, p, me, v, Some(attempt))?;
     if out["deliveries"].as_array().is_some_and(|d| !d.is_empty()) {
         out["waiting"] = json!(false);
         return Ok(out);
@@ -596,7 +777,45 @@ pub(super) fn checkpoint_deliveries(
     member: &Value,
     reply: &Value,
 ) -> R<Vec<Value>> {
-    inbox_page(db, p, member, &json!({"replyTo":reply}), true)
+    inbox_page(db, p, member, &json!({"replyTo":reply}), true, None)
+}
+
+// A formal assignment can receive new business input while parked on a progress letter.
+// A binding refers to the arriving delivery; the original reply address stays intact.
+pub(super) fn resume_deliveries(
+    db: &Connection,
+    p: &str,
+    me: &Value,
+    attempt: &Value,
+) -> R<Vec<Value>> {
+    if let Some(delivery) = opt(attempt, "handoffDeliveryId") {
+        return inbox_page(db, p, me, &json!({"deliveryId":delivery}), true, None);
+    }
+    checkpoint_deliveries(db, p, me, &attempt["replyTo"])
+}
+
+fn parked_order_handoff(
+    db: &Connection,
+    p: &str,
+    me: &Value,
+    task: &Value,
+    attempt: &Value,
+) -> R<Option<Value>> {
+    if attempt["externalProcessRelease"] != "released" || !task["userRequest"].is_object() {
+        return Ok(None);
+    }
+    let mut q = db.prepare(include_str!("parked_order_handoff.sql"))?;
+    let deliveries = q.query_map(
+        params![p, member_id(me)?, id(task, "id")?, id(attempt, "replyTo")?],
+        |row| row.get::<_, String>(0),
+    )?;
+    for delivery in deliveries {
+        let mut mail = inbox_page(db, p, me, &json!({"deliveryId":delivery?}), true, None)?;
+        if let Some(letter) = mail.pop() {
+            return Ok(Some(letter));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn wake_waiters(db: &Connection) -> R<()> {
@@ -617,15 +836,20 @@ pub(super) fn wake_waiters(db: &Connection) -> R<()> {
         let Some(reply) = opt(a, "replyTo") else {
             continue;
         };
-        let matches = checkpoint_deliveries(db, &p, &me, &a["replyTo"])?;
+        let mut matches = checkpoint_deliveries(db, &p, &me, &a["replyTo"])?;
         let historical = if matches.is_empty() {
-            let Some(answer) = accepted_answer(db, &p, &t, reply, None)? else {
-                continue;
-            };
-            Some(answer["deliveryId"].clone())
+            accepted_answer(db, &p, &t, reply, None)?.map(|answer| answer["deliveryId"].clone())
         } else {
             None
         };
+        let mut reason = json!({"replyTo":reply,"previousAttemptId":a["id"]});
+        if matches.is_empty() && historical.is_none() {
+            let Some(letter) = parked_order_handoff(db, &p, &me, &t, a)? else {
+                continue;
+            };
+            reason["handoffDeliveryId"] = letter["deliveryId"].clone();
+            matches.push(letter);
+        }
         let aid = random_id(db)?;
         if historical.is_none()
             && !external_inbox::reserve_checkpoint(db, &p, &tid, &aid, &matches)?
@@ -637,6 +861,9 @@ pub(super) fn wake_waiters(db: &Connection) -> R<()> {
         let mut next = json!({"previousAttemptId":a["id"],"id":aid,"status":"queued"});
         if let Some(delivery) = historical {
             next["acceptedReplyDeliveryId"] = delivery;
+        }
+        if let Some(delivery) = reason.get("handoffDeliveryId") {
+            next["handoffDeliveryId"] = delivery.clone();
         }
         for field in [
             "workspaceSnapshot",
@@ -664,14 +891,7 @@ pub(super) fn wake_waiters(db: &Connection) -> R<()> {
             "INSERT INTO collab_attempts(project,task,id,status,data) VALUES(?,?,?,'queued',?)",
             params![p, tid, aid, next.to_string()],
         )?;
-        work::set_status(
-            db,
-            &p,
-            &t,
-            next,
-            "queued",
-            &json!({"replyTo":a["replyTo"],"previousAttemptId":a["id"]}),
-        )?;
+        work::set_status(db, &p, &t, next, "queued", &reason)?;
     }
     Ok(())
 }
@@ -705,7 +925,13 @@ fn await_dependency(db: &Connection, p: &str, me: &Value, v: &Value) -> R<Value>
         Ok(json!({"replyTo":reply}))
     })?;
     if let Some(mail) = delivered {
-        return Ok(json!({"replyTo":reply,"ready":true,"delivery":mail}));
+        let mut content = model_delivery(&mail);
+        // projectWait is returned to an Achbit model. Its reply uses the native agent tool.
+        if content["replyWith"]["type"] == "answer" {
+            content["replyWith"] =
+                json!({"action":"projectSend","to":[],"type":"answer","replyTo":mail["messageId"]});
+        }
+        return Ok(json!({"replyTo":reply,"ready":true,"delivery":content}));
     }
     Ok(json!({"replyTo":reply,"ready":false}))
 }
@@ -785,6 +1011,52 @@ pub(super) fn matching_reply(
     }
     Ok(None)
 }
+/// The inbox acknowledged these letters in the old Session, but no model turn read them.
+pub(super) fn unconsumed_recovery_inputs(
+    db: &Connection,
+    p: &str,
+    me: &Value,
+    session: &str,
+    run: &str,
+    reply: &str,
+) -> R<Vec<Value>> {
+    let mut st = db.prepare(
+        "SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,coalesce(j.payload_json->>'$.senderAwaitingReply',0)
+         FROM journal.session_events j
+         JOIN collab_deliveries d ON d.project=?1 AND d.recipient=?2 AND d.ack=1
+           AND d.id=j.payload_json->>'$.deliveryId'
+         JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+           AND e.payload->>'$.messageId'=j.payload_json->>'$.messageId'
+         WHERE j.session_id=?3 AND j.run_id=?4 AND j.event_type='agent.message.received'
+           AND e.payload->>'$.type'!='ready'
+           AND (j.payload_json->>'$.senderAwaitingReply'=1 OR e.payload->>'$.type' NOT IN ('answer','task.result','note','update'))
+           AND j.sequence>(SELECT w.payload_json->>'$.result.wait.afterSequence'
+               FROM journal.session_events w WHERE w.session_id=?3 AND w.run_id=?4
+               AND w.event_type='agent.control.completed' AND w.payload_json->>'$.operation.action'='projectWait'
+               AND w.payload_json->>'$.operation.replyTo'=?5 ORDER BY w.sequence DESC LIMIT 1)
+           AND NOT EXISTS(SELECT 1 FROM journal.session_events c WHERE c.session_id=?3 AND c.run_id=?4
+               AND c.event_type='context.composed' AND c.payload_json->>'$.purpose'='agent'
+               AND coalesce(c.payload_json->>'$.modelView.throughSequence',c.sequence)>=j.sequence)
+           AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id)
+         ORDER BY j.sequence",
+    )?;
+    let mut rows = st.query(params![p, member_id(me)?, session, run, reply])?;
+    let mut inputs = Vec::new();
+    while let Some(row) = rows.next()? {
+        let delivery: String = row.get(0)?;
+        let sender: String = row.get(2)?;
+        let mut message = delivery_payload(db, p, row)?;
+        if visible(db, p, &sender, me, req(&message, "type")?, &delivery)? {
+            message["deliveryId"] = json!(delivery);
+            if row.get::<_, bool>(6)? {
+                message["replyWith"] = json!({"replyTo":message["messageId"]});
+            }
+            inputs.push(model_delivery(&message));
+        }
+    }
+    Ok(inputs)
+}
+
 // Keep call-specific receipts for journal recovery; the project view counts each dependency once.
 pub(super) fn waiting(db: &Connection, p: &str) -> R<Vec<Value>> {
     json_rows(
@@ -826,4 +1098,37 @@ pub(super) fn resolve_waits(db: &Connection, p: &str) -> R<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn model_message(mail: &Value) -> Value {
+    let mut message = serde_json::json!({"type":mail["type"],"text":mail["text"]});
+    for field in ["replyTo", "resultRef", "outcome", "replyMessageId"] {
+        if let Some(value) = mail.get(field) {
+            message[field] = value.clone();
+        }
+    }
+    let legacy_question = mail["type"].is_null()
+        && mail["replyWith"]["type"] == "answer"
+        && mail["messageId"].is_string()
+        && mail["replyWith"]["replyTo"] == mail["messageId"];
+    if mail["type"] == "question" || legacy_question {
+        message["type"] = serde_json::json!("question");
+        message["replyWith"] = serde_json::json!({"action":"message.send","type":"answer","replyTo":mail["messageId"]});
+    } else if opt(mail, "messageId").is_some_and(|id| {
+        mail["type"] == "handoff" || opt(&mail["replyWith"], "replyTo") == Some(id)
+    }) {
+        message["replyWith"] = serde_json::json!({"replyTo":mail["messageId"]});
+    }
+    message
+}
+
+/// The IDs are business handles for explicit mailbox operations.
+pub(crate) fn model_delivery(mail: &Value) -> Value {
+    let mut content = model_message(mail);
+    for key in ["deliveryId", "messageId"] {
+        if let Some(value) = mail.get(key) {
+            content[key] = value.clone();
+        }
+    }
+    content
 }

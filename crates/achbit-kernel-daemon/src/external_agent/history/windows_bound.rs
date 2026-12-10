@@ -2,7 +2,7 @@
 use super::{Kind, Page};
 use crate::external_agent::{protocol::Wire, registration_storage_key, session_home};
 use achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run_pi_history;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     fs::OpenOptions,
     io::Read,
@@ -15,12 +15,12 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{BufReader, split},
+    io::{split, BufReader},
     sync::Semaphore,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, GetFileInformationByHandle,
+    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
 };
 
 const CAP: u64 = 8 * 1024 * 1024;
@@ -204,7 +204,10 @@ pub(super) async fn read(catalog: &Path, command: &Value, attempt: &Value) -> Re
         let resolved = crate::external_agent::windows_cli::command(Kind::Pi, registered)
             .map_err(|_| "history_pi_installation_unavailable")?;
         let mut args = resolved.get_args();
-        let entry = args.next().map(PathBuf::from).ok_or("history_pi_package_required")?;
+        let entry = args
+            .next()
+            .map(PathBuf::from)
+            .ok_or("history_pi_package_required")?;
         if args.next().is_some() {
             return Err("history_pi_package_required".into());
         }
@@ -319,11 +322,9 @@ async fn windows_scoped_attempt_read_with_official_pi() {
     let page = get(&st, cmd.clone()).await;
     let active = page["activity"].as_array().unwrap();
     assert_eq!(active.len(), 100, "{}", page["attempt"]["historySource"]);
-    assert!(
-        active
-            .iter()
-            .all(|r| r["text"].as_str().unwrap().contains("bound-blue"))
-    );
+    assert!(active
+        .iter()
+        .all(|r| r["text"].as_str().unwrap().contains("bound-blue")));
     assert_eq!(page["nextBeforeActivitySequence"], 25);
     let mut before = cmd.clone();
     before["beforeActivitySequence"] = page["nextBeforeActivitySequence"].clone();
@@ -335,13 +336,11 @@ async fn windows_scoped_attempt_read_with_official_pi() {
     );
     let adjacent = get(&st, make(1)).await;
     assert_eq!(adjacent["activity"].as_array().unwrap().len(), 2);
-    assert!(
-        adjacent["activity"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["text"].as_str().unwrap().contains("neighbor-red"))
-    );
+    assert!(adjacent["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["text"].as_str().unwrap().contains("neighbor-red")));
     for (key, value) in [
         ("scopeSessionId", "b"),
         ("projectId", "other"),
@@ -366,11 +365,9 @@ async fn windows_scoped_attempt_read_with_official_pi() {
             plain.contains(&"EARLY-PUBLIC-REPLY") && plain.contains(&"CURRENT-FINAL-REPLY"),
             "{page}"
         );
-        assert!(
-            plain
-                .iter()
-                .all(|p| !p.contains("ABANDONED-LEAF") && !p.contains("SYNTHETIC-COMPRESSED"))
-        );
+        assert!(plain
+            .iter()
+            .all(|p| !p.contains("ABANDONED-LEAF") && !p.contains("SYNTHETIC-COMPRESSED")));
         let tools = rows
             .iter()
             .filter(|r| r["kind"] == "tool")

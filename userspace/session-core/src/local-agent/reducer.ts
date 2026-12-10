@@ -109,7 +109,7 @@ export interface SessionState {
 }
 
 export interface ProviderTurnState {
-  outputAudience?: 'user'|'internal';
+  outputAudience?: 'user'|'internal'|'progress'|'acceptance';
   runId: string;
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
@@ -1619,6 +1619,11 @@ function sourceReferenceProjection(state: SessionState, content: string, request
   return projectSourceContent(content, block?.item);
 }
 
+function publicationLabel(message: {role:string;providerRequestId?:string}, state: SessionState): {publicationKind?:'progress'|'acceptance'} {
+  const kind = message.role === 'assistant' && message.providerRequestId ? state.providerTurns[message.providerRequestId]?.outputAudience : undefined;
+  return kind === 'progress' || kind === 'acceptance' ? {publicationKind:kind} : {};
+}
+
 function transcriptContent(state: SessionState, timeline = projectTimeline(state)): TranscriptContent {
   const hasInternal=Object.values(state.providerTurns).some(turn=>turn.outputAudience==='internal');
   const visibleActivities=hasInternal ? new Set(timeline.flatMap(row=>row.kind==='toolGroup'?row.activityIds:[])) : undefined;
@@ -1642,6 +1647,7 @@ function transcriptContent(state: SessionState, timeline = projectTimeline(state
   return {
     messages: state.messages.filter(m=>m.role!=='assistant' || state.providerTurns[m.providerRequestId]?.outputAudience!=='internal').map((message) => ({
       ...message,
+      ...publicationLabel(message, state),
       ...(message.role === 'assistant' ? sourceReferenceProjection(state, message.content, message.providerRequestId, message.messageId) : {}),
       ...(message.replyToInteraction ? { replyToInteraction: { ...message.replyToInteraction } } : {}),
       filesystemReferences: message.filesystemReferences.map((reference) => ({ ...reference })),

@@ -1,6 +1,6 @@
 //! Windows one-shot member execution. The blocking owner outlives all pipe
 //! workers and settles only after the LPAC Job has been reaped.
-use super::{Sandbox, Trace, finish, member_bridge::Bridge, runner};
+use super::{finish, member_bridge::Bridge, runner, Sandbox, Trace};
 use crate::file_access::FileAccessScope;
 use std::{
     io::{Read, Write},

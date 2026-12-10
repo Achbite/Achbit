@@ -1,14 +1,10 @@
 //! Windows registration worker. Each attempt owns its LPAC process, pipes and private mailbox.
-use super::{Kind, MAX_LINE, Run, Value, Wire};
+use super::{Kind, Run, Value, Wire, MAX_LINE};
 use achbit_kernel_runtime::{
-    file_access::{FileAccessScope, process_visible_path, system_read_paths},
+    file_access::{process_visible_path, system_read_paths, FileAccessScope},
     workspace_sandbox::windows::member_stdio,
 };
-use std::{
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::{path::Path, process::Command, time::Duration};
 use tokio::io::BufReader;
 
 const DSH_CARRIER: &str = include_str!("dsh_realpath_compat.cjs");
@@ -31,13 +27,18 @@ pub(super) async fn launch(
     let run = run.ok_or("external_agent_windows_managed_attempt_required")?;
     require_dispatch_support(kind, &run.job.transport)?;
     let helper = std::env::current_exe()
-        .and_then(|p| p.canonicalize()).map_err(|e| e.to_string())?;
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| e.to_string())?;
     launch_attempt(kind, program, workspace, run, helper, released).await
 }
 
 async fn launch_attempt(
-    kind: Kind, program: &Path, workspace: &Path, run: Run<'_>,
-    helper: std::path::PathBuf, released: &mut bool,
+    kind: Kind,
+    program: &Path,
+    workspace: &Path,
+    run: Run<'_>,
+    helper: std::path::PathBuf,
+    released: &mut bool,
 ) -> Result<Value, String> {
     let root = super::checked_workspace(workspace, Some(&run))?;
     let mut command = match kind {
@@ -94,7 +95,13 @@ async fn launch_attempt(
         }
         Kind::Codex | Kind::Dsh => {
             files.read.push(helper.clone());
-            install_pins = configure_vendor(kind, &mut command, &temp, &mut files, run.job.official_subagents)?;
+            install_pins = configure_vendor(
+                kind,
+                &mut command,
+                &temp,
+                &mut files,
+                run.job.official_subagents,
+            )?;
             root.clone()
         }
         Kind::Pi => return Err("external_agent_windows_pi_worker_unavailable".into()),
@@ -118,7 +125,8 @@ async fn launch_attempt(
     }
     if matches!(kind, Kind::Codex | Kind::Dsh) {
         achbit_kernel_runtime::workspace_sandbox::windows::private_temp::prepare(
-            &local, files.network_access,
+            &local,
+            files.network_access,
         )?;
     }
     match kind {
@@ -127,7 +135,8 @@ async fn launch_attempt(
             command.env("CODEX_HOME", visible(&profile));
         }
         Kind::Dsh => {
-            command.env("DSH_HOME", visible(&directory(&home, ".dsh")?))
+            command
+                .env("DSH_HOME", visible(&directory(&home, ".dsh")?))
                 .env("NO_COLOR", "1");
         }
         _ => {}
@@ -150,28 +159,48 @@ async fn launch_attempt(
     let (result, cleanup_confirmed) = tokio::task::spawn_blocking(move || {
         let _install_pins = install_pins;
         let mut confirmed = true;
-        let record_ready = || crate::collaboration::activity::record_windows_member_backend(&catalog, &session, &job);
+        let record_ready = || {
+            crate::collaboration::activity::record_windows_member_backend(&catalog, &session, &job)
+        };
         let launch = member_stdio::Launch {
-            command: &command, workspace: &root, scratch: &temp, files: &files, record_ready: &record_ready,
+            command: &command,
+            workspace: &root,
+            scratch: &temp,
+            files: &files,
+            record_ready: &record_ready,
         };
         let cancelled = || *cancel.borrow();
         let result = if kind == Kind::Custom {
-            member_stdio::execute(member_stdio::Request {
-                launch, payload: job.prompt.as_bytes(), timeout, max_output: MAX_LINE,
-            }, cancelled, &mut confirmed).map(Value::String)
+            member_stdio::execute(
+                member_stdio::Request {
+                    launch,
+                    payload: job.prompt.as_bytes(),
+                    timeout,
+                    max_output: MAX_LINE,
+                },
+                cancelled,
+                &mut confirmed,
+            )
+            .map(Value::String)
         } else {
             let run = Run {
-                job: &job, catalog: &catalog, session: &session, settings: &settings,
-                home, cancel: cancel.clone(),
+                job: &job,
+                catalog: &catalog,
+                session: &session,
+                settings: &settings,
+                home,
+                cancel: cancel.clone(),
             };
             let preflight = if kind == Kind::Dsh {
                 verify_dsh_config(&launch, &run, &mut confirmed)
             } else {
                 Ok(())
             };
-            preflight.and_then(|()| member_stdio::interact(&launch, &runtime, cancelled, &mut confirmed, |stream| {
-                run_protocol(kind, stream, &run, &cwd, &helper, &temp, timeout)
-            }))
+            preflight.and_then(|()| {
+                member_stdio::interact(&launch, &runtime, cancelled, &mut confirmed, |stream| {
+                    run_protocol(kind, stream, &run, &cwd, &helper, &temp, timeout)
+                })
+            })
         };
         if !confirmed {
             // The directory must survive if Job termination was not confirmed.
@@ -194,18 +223,24 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "native Windows acceptance with a registered DSH package and bundled Node"]
     async fn dsh_lpac_attempt_reports_its_session_before_cancellation() {
-        let entry = std::env::var_os("ACHBIT_TEST_DSH_ENTRY").map(std::path::PathBuf::from)
+        let entry = std::env::var_os("ACHBIT_TEST_DSH_ENTRY")
+            .map(std::path::PathBuf::from)
             .expect("provide the installed DSH entry");
         // libtest owns this executable's main. MCP must reach the normal daemon entry.
-        let helper = std::path::PathBuf::from(std::env::var_os("ACHBIT_TEST_MEMBER_HELPER")
-            .expect("provide the daemon built from the same source as this test"))
-            .canonicalize().unwrap();
+        let helper = std::path::PathBuf::from(
+            std::env::var_os("ACHBIT_TEST_MEMBER_HELPER")
+                .expect("provide the daemon built from the same source as this test"),
+        )
+        .canonicalize()
+        .unwrap();
         let area = tempfile::tempdir().unwrap();
         let root = area.path().canonicalize().unwrap();
-        let workspace = super::super::session_home::directory(&root, "project 中文".as_ref()).unwrap();
+        let workspace =
+            super::super::session_home::directory(&root, "project 中文".as_ref()).unwrap();
         let home = super::super::session_home::directory(&root, "member-home".as_ref()).unwrap();
         std::fs::write(workspace.join("AGENTS.md"), "# Synthetic test project").unwrap();
-        achbit_kernel_runtime::workspace_sandbox::windows::configure(&root.join("sandbox")).unwrap();
+        achbit_kernel_runtime::workspace_sandbox::windows::configure(&root.join("sandbox"))
+            .unwrap();
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -216,21 +251,51 @@ mod tests {
         }
         let _reset = Reset;
         let store = Store::new();
-        store.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{
-            "id":"cli","kind":"dsh","name":"ACP","enabled":true,"executable":entry}}),false);
-        rusqlite::Connection::open(&store.c).unwrap().execute("UPDATE workspaces SET canonical_root=? WHERE workspace_id='w'", [workspace.to_str().unwrap()]).unwrap();
-        store.fact("a",1,"run.started","active",json!({"runtimeSnapshot":{"collaborationRole":"planner"}}));
-        store.run_command(json!({"action":"coordinator.bind","projectId":"p","sessionId":"a","runId":"active"}),true);
+        store.run_command(
+            json!({"action":"registry.save","expectedRevision":0,"entity":{
+            "id":"cli","kind":"dsh","name":"ACP","enabled":true,"executable":entry}}),
+            false,
+        );
+        rusqlite::Connection::open(&store.c)
+            .unwrap()
+            .execute(
+                "UPDATE workspaces SET canonical_root=? WHERE workspace_id='w'",
+                [workspace.to_str().unwrap()],
+            )
+            .unwrap();
+        store.fact(
+            "a",
+            1,
+            "run.started",
+            "active",
+            json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
+        );
+        store.run_command(
+            json!({"action":"coordinator.bind","projectId":"p","sessionId":"a","runId":"active"}),
+            true,
+        );
         store.save("worker", "cli", Some("coordinator-a"), None);
-        store.run_command(json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"active",
-            "requestId":"shell-probe","to":["worker"],"text":"Test local session"}),true);
-        let job = collaboration::claimed_external(&store.c,&store.s).unwrap().unwrap();
+        store.run_command(
+            json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"active",
+            "requestId":"shell-probe","to":["worker"],"text":"Test local session"}),
+            true,
+        );
+        let job = collaboration::claimed_external(&store.c, &store.s)
+            .unwrap()
+            .unwrap();
         assert_eq!(job.owner_session.as_deref(), Some("a"));
         assert!(!job.network_access);
         let (stop, cancel) = tokio::sync::watch::channel(false);
         let mut changes = collaboration::subscribe_changes();
         let settings = root.join("settings.json");
-        let run = Run { job:&job, home, catalog:&store.c, session:&store.s, settings:&settings, cancel };
+        let run = Run {
+            job: &job,
+            home,
+            catalog: &store.c,
+            session: &store.s,
+            settings: &settings,
+            cancel,
+        };
         let mut released = true;
         let observe = async {
             loop {
@@ -239,7 +304,7 @@ mod tests {
                     "SELECT json_extract(data,'$.historySource.sessionId'),json_extract(data,'$.executionBackend.transport') FROM collab_attempts WHERE project=? AND id=?",
                     (&job.project_id,&job.attempt_id),|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
                 if let Some(id) = session.filter(|id| !id.is_empty()) {
-                    assert_eq!(transport.as_deref(),Some("native-protocol"));
+                    assert_eq!(transport.as_deref(), Some("native-protocol"));
                     return id;
                 }
                 drop(db);
@@ -248,14 +313,17 @@ mod tests {
         };
         let receipt;
         {
-            let operation = launch_attempt(Kind::Dsh, &entry, &workspace, run, helper, &mut released);
+            let operation =
+                launch_attempt(Kind::Dsh, &entry, &workspace, run, helper, &mut released);
             tokio::pin!(operation);
             receipt = tokio::select! {
                 result = &mut operation => panic!("worker settled before the session receipt: {result:?}"),
                 id = tokio::time::timeout(Duration::from_secs(145), observe) => id,
             };
             stop.send_replace(true);
-            let result = tokio::time::timeout(Duration::from_secs(35), operation).await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(35), operation)
+                .await
+                .unwrap();
             assert_eq!(result.unwrap_err(), "external_agent_cancelled");
         }
         assert!(released);
@@ -265,7 +333,10 @@ mod tests {
 }
 
 fn configure_vendor(
-    kind: Kind, command: &mut Command, scratch: &Path, files: &mut FileAccessScope,
+    kind: Kind,
+    command: &mut Command,
+    scratch: &Path,
+    files: &mut FileAccessScope,
     subagents: Option<bool>,
 ) -> Result<Vec<std::fs::File>, String> {
     let visible = process_visible_path;
@@ -274,8 +345,14 @@ fn configure_vendor(
         if command.get_args().next().is_some() {
             return Err("external_agent_windows_native_codex_required".into());
         }
-        let dedicated = binary.file_name().is_some_and(|s| s.eq_ignore_ascii_case("codex-app-server.exe"));
-        if !dedicated && !binary.file_name().is_some_and(|s| s.eq_ignore_ascii_case("codex.exe")) {
+        let dedicated = binary
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("codex-app-server.exe"));
+        if !dedicated
+            && !binary
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("codex.exe"))
+        {
             return Err("external_agent_windows_native_codex_required".into());
         }
         if let Some(allow) = subagents {
@@ -291,7 +368,9 @@ fn configure_vendor(
         return Ok(Vec::new());
     }
     let entry = super::windows_cli::member_entry(command)?.to_owned();
-    let modules = entry.ancestors().find(|p| p.file_name().is_some_and(|n| n == "node_modules"))
+    let modules = entry
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "node_modules"))
         .ok_or("external_agent_windows_package_bin_invalid")?;
     let install_pins = super::windows_cli::pin_entry(&entry)?;
     files.read.push(modules.to_owned());
@@ -299,9 +378,18 @@ fn configure_vendor(
     std::fs::write(&preload, DSH_CARRIER).map_err(|e| e.to_string())?;
     let node = command.get_program().to_owned();
     *command = Command::new(node);
-    command.env_clear().env("ACHBIT_DSH_PACKAGE_ROOT", visible(modules));
-    command.args(["--preserve-symlinks", "--preserve-symlinks-main", "--require"])
-        .arg(visible(&preload)).arg(visible(&entry)).args(["--profile", "acp"]);
+    command
+        .env_clear()
+        .env("ACHBIT_DSH_PACKAGE_ROOT", visible(modules));
+    command
+        .args([
+            "--preserve-symlinks",
+            "--preserve-symlinks-main",
+            "--require",
+        ])
+        .arg(visible(&preload))
+        .arg(visible(&entry))
+        .args(["--profile", "acp"]);
     let patch = scratch.join("achbit-pwsh.yml");
     let mut rows = vec![
         serde_json::json!({"id":"pwsh-sandbox","disabled":true}),
@@ -312,30 +400,65 @@ fn configure_vendor(
             rows.push(serde_json::json!({"id":row,"disabled":!allow}));
         }
     }
-    std::fs::write(&patch, serde_json::to_vec(&rows).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &patch,
+        serde_json::to_vec(&rows).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     command.arg("--patch").arg(visible(&patch));
     Ok(install_pins)
 }
 
-fn verify_dsh_config(launch: &member_stdio::Launch<'_>, run: &Run<'_>, released: &mut bool) -> Result<(), String> {
+fn verify_dsh_config(
+    launch: &member_stdio::Launch<'_>,
+    run: &Run<'_>,
+    released: &mut bool,
+) -> Result<(), String> {
     let mut check = Command::new(launch.command.get_program());
-    check.args(launch.command.get_args()).arg("--dump-config").env_clear()
-        .envs(launch.command.get_envs().filter_map(|(k,v)| v.map(|value| (k,value))));
-    if let Some(cwd) = launch.command.get_current_dir() { check.current_dir(cwd); }
-    let dump = member_stdio::execute(member_stdio::Request {
-        launch: member_stdio::Launch {
-            command: &check, workspace: launch.workspace, scratch: launch.scratch,
-            files: launch.files, record_ready: &|| Ok(()),
+    check
+        .args(launch.command.get_args())
+        .arg("--dump-config")
+        .env_clear()
+        .envs(
+            launch
+                .command
+                .get_envs()
+                .filter_map(|(k, v)| v.map(|value| (k, value))),
+        );
+    if let Some(cwd) = launch.command.get_current_dir() {
+        check.current_dir(cwd);
+    }
+    let dump = member_stdio::execute(
+        member_stdio::Request {
+            launch: member_stdio::Launch {
+                command: &check,
+                workspace: launch.workspace,
+                scratch: launch.scratch,
+                files: launch.files,
+                record_ready: &|| Ok(()),
+            },
+            payload: &[],
+            timeout: Duration::from_secs(60),
+            max_output: 2 * 1024 * 1024,
         },
-        payload: &[], timeout: Duration::from_secs(60), max_output: 2*1024*1024,
-    }, || *run.cancel.borrow(), released)?;
+        || *run.cancel.borrow(),
+        released,
+    )?;
     use super::subagents::{effective, plugin_enabled};
-    if !plugin_enabled(&dump, "pwsh-sandbox", "@deepseek-ai/dsh-pwsh-sandbox", false)
-        || !plugin_enabled(&dump, "achbit-pwsh", "@deepseek-ai/dsh-pwsh-local", true) {
+    if !plugin_enabled(
+        &dump,
+        "pwsh-sandbox",
+        "@deepseek-ai/dsh-pwsh-sandbox",
+        false,
+    ) || !plugin_enabled(&dump, "achbit-pwsh", "@deepseek-ai/dsh-pwsh-local", true)
+    {
         return Err("dsh_member_shell_backend_unconfirmed".into());
     }
-    if run.job.official_subagents.is_some_and(|allow| !effective(&dump, allow)) {
+    if run
+        .job
+        .official_subagents
+        .is_some_and(|allow| !effective(&dump, allow))
+    {
         return Err("dsh_subagent_policy_unverified".into());
     }
     Ok(())
@@ -369,7 +492,8 @@ async fn run_protocol(
     let scratch = process_visible_path(scratch);
     let operation = async {
         let deadline = if kind == Kind::Dsh { 60 } else { 25 };
-        tokio::time::timeout(Duration::from_secs(deadline), wire.initialize()).await
+        tokio::time::timeout(Duration::from_secs(deadline), wire.initialize())
+            .await
             .map_err(|_| "external_agent_handshake_timeout")??;
         tokio::select! {
             result = wire.execute(&workspace, &helper, &scratch, &run.job.prompt, &run.job.model, &run.job.effort) => result.map(Value::String),

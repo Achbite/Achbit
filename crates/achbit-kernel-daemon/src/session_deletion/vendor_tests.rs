@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_deletion::{Member, private_root, remove_roots};
+use crate::session_deletion::{private_root, remove_roots, Member};
 use std::{fs, future::ready};
 
 struct Fixture {
@@ -89,13 +89,11 @@ async fn released_tree_skips_children_and_neighbors_and_physical_cleanup_is_idem
     assert_eq!(calls, ["root"]);
     assert!(f.pending("a").is_empty());
     assert_eq!(f.pending("b"), ["child", "root"]);
-    assert!(
-        drain(&f.catalog, "b", |_| async {
-            panic!("unfenced neighbor must not launch")
-        })
-        .await
-        .is_err()
-    );
+    assert!(drain(&f.catalog, "b", |_| async {
+        panic!("unfenced neighbor must not launch")
+    })
+    .await
+    .is_err());
     drain(&f.catalog, "a", |_| async {
         panic!("retry must skip settled routes")
     })
@@ -155,12 +153,10 @@ fn replacing_the_recorded_profile_owner_never_authorizes_release() {
         crate::session_deletion::pin_cleanup_profile(&f.catalog, "a", &changed).unwrap_err(),
         "external_cleanup_owner_changed"
     );
-    assert!(
-        crate::session_deletion::pin_cleanup_profile(
-            &f.catalog,
-            "a",
-            &f.neighbor.canonicalize().unwrap()
-        )
-        .is_err()
-    );
+    assert!(crate::session_deletion::pin_cleanup_profile(
+        &f.catalog,
+        "a",
+        &f.neighbor.canonicalize().unwrap()
+    )
+    .is_err());
 }

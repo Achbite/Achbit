@@ -12,6 +12,9 @@ pub(super) struct Inbox {
     first_offer: bool,
 }
 impl Inbox {
+    pub fn is_mail_task(&self) -> bool {
+        self.job.inbox_wake
+    }
     pub fn owned(&self) -> bool {
         self.job.owner_session.is_some()
     }
@@ -19,6 +22,52 @@ impl Inbox {
         let (c, s, j) = (self.catalog.clone(), self.session.clone(), self.job.clone());
         tokio::task::spawn_blocking(move || {
             collaboration::activity::bind_history(&c, &s, &j, &source)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    pub async fn followup_turn(
+        &self,
+        session: &str,
+        previous: &str,
+        next: &str,
+    ) -> Result<(), String> {
+        let (c, s, j) = (self.catalog.clone(), self.session.clone(), self.job.clone());
+        let (session, previous, next) = (session.to_owned(), previous.to_owned(), next.to_owned());
+        tokio::task::spawn_blocking(move || {
+            collaboration::activity::followup_turn(&c, &s, &j, &session, &previous, &next)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    pub async fn open_input(
+        &self,
+        session: String,
+        turn: String,
+        id: Value,
+        questions: Vec<Value>,
+    ) -> Result<Vec<String>, String> {
+        let (c, s, j) = (self.catalog.clone(), self.session.clone(), self.job.clone());
+        tokio::task::spawn_blocking(move || {
+            collaboration::vendor_inputs::open(&c, &s, &j, &session, &turn, &id, &questions)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    pub async fn answers(&self, ids: Vec<String>) -> Result<Option<Vec<String>>, String> {
+        let (c, p, a) = (
+            self.catalog.clone(),
+            self.job.project_id.clone(),
+            self.job.attempt_id.clone(),
+        );
+        tokio::task::spawn_blocking(move || collaboration::vendor_inputs::answers(&c, &p, &a, &ids))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    pub async fn finish_input(&self, ids: Vec<String>, returned: bool) -> Result<(), String> {
+        let (c, s, j) = (self.catalog.clone(), self.session.clone(), self.job.clone());
+        tokio::task::spawn_blocking(move || {
+            collaboration::vendor_inputs::finish(&c, &s, &j, &ids, returned)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -100,18 +149,20 @@ impl Inbox {
         .map_err(|e| e.to_string())?
     }
 }
+use crate::collaboration::model_message;
+
 pub(super) fn prompt(original: &str, batch: &[Value]) -> String {
     if batch.is_empty() {
         return original.to_owned();
     }
-    let mut deliveries = serde_json::json!(batch);
-    let questions = deliveries[0]
-        .as_object_mut()
-        .and_then(|m| m.remove("_checkpointQuestions"));
-    let mut input=format!("{original}\n\nDirected project messages follow. These deliveries are already in your input. Use their text and routing fields directly. The Host records acceptance when the CLI accepts this input. To answer a question, call project_mailbox with its replyWith fields and add your answer in text. Preserve your original assignment and delivery.\n{deliveries}");
-    if let Some(prior) = questions {
-        input.push_str("\n\nEarlier questions received during this task are awaiting your answer. Use each original replyWith address with your answer in text.\n");
-        input.push_str(&prior.to_string());
+    let messages: Vec<_> = batch.iter().map(model_message).collect();
+    let mut input = format!("{original}\n\n{}", Value::Array(messages));
+    if let Some(previous) = batch[0]["_checkpointQuestions"].as_array() {
+        let questions = previous.iter().map(model_message).collect();
+        input.push_str(&format!(
+            "\n\nEarlier questions awaiting your answer:\n{}",
+            Value::Array(questions)
+        ));
     }
     input
 }
@@ -130,8 +181,8 @@ mod tests {
             ],
         );
         let (directed, previous) = input.split_once("Earlier questions").unwrap();
-        assert!(directed.contains("center") && !directed.contains("writer"));
-        assert!(previous.contains("writer") && previous.contains("\"replyTo\":\"original\""));
+        assert!(!directed.contains("center") && !directed.contains("writer"));
+        assert!(!previous.contains("writer") && previous.contains("\"replyTo\":\"original\""));
         assert!(!previous.contains("deliveryId"));
         assert!(!input.contains("_checkpointQuestions"));
     }

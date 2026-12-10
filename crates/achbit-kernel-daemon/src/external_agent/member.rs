@@ -1,10 +1,10 @@
 //! The per-attempt channel is the authority. No Host token, address, caller
 //! identity or target project is placed in the child's environment.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use achbit_host_connection::member_mcp::{self, DESCRIPTION, schema};
+use achbit_host_connection::member_mcp::{self, schema, DESCRIPTION};
 // The mailbox is scoped by its transport, never by fields selected by the caller.
 #[cfg(any(unix, windows, test))]
 pub(super) fn decode_request(bytes: &[u8]) -> Option<(String, Value)> {
@@ -205,11 +205,9 @@ mod tests {
         let exact = encode_response(ID, Ok(json!("x".repeat(max_payload)))).unwrap();
         assert_eq!(exact.len(), super::super::MAX_LINE);
         let mut reader = std::io::Cursor::new(exact);
-        assert!(
-            super::super::read_sync_frame(&mut reader)
-                .unwrap()
-                .is_some()
-        );
+        assert!(super::super::read_sync_frame(&mut reader)
+            .unwrap()
+            .is_some());
 
         let rejected = encode_response(ID, Ok(json!("x".repeat(max_payload + 1)))).unwrap();
         let notice: Value = serde_json::from_slice(&rejected).unwrap();

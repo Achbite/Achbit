@@ -2,12 +2,15 @@ use super::*;
 
 /// Scheduling reserves a wake once, even when starting the vendor program subsequently fails.
 pub(super) fn schedule_idle(db: &Connection) -> R<()> {
+    // Correlated replies are reserved first. Readiness stays in the inbox for the next work turn.
     let rows = json_rows(db, "SELECT json_object('project',d.project,'member',d.recipient,'sender',d.sender,
-        'delivery',d.id,'kind',json_extract(e.payload,'$.type'),'native',json_extract(r.data,'$.kind')='native') FROM collab_deliveries d
+        'delivery',d.id,'message',e.payload->>'$.messageId','kind',json_extract(e.payload,'$.type'),'native',json_extract(r.data,'$.kind')='native',
+        'userRequest',json(coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))) FROM collab_deliveries d
         JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+        LEFT JOIN collab_tasks src ON src.project=e.project AND src.id=e.task
         JOIN collab_members m ON m.project=d.project AND m.id=d.recipient
         JOIN collab_registry r ON r.id=json_extract(m.data,'$.registrationId')
-        WHERE d.ack=0 AND d.sender!=d.recipient AND json_extract(e.payload,'$.type')!='task.result'
+        WHERE d.ack=0 AND d.sender!=d.recipient AND json_extract(e.payload,'$.type') NOT IN ('task.result','ready')
         AND json_extract(r.data,'$.kind') IN ('native','pi','dsh','codex') AND json_extract(r.data,'$.enabled')=1
         AND coalesce(json_extract(m.data,'$.registrationDefaults.launchMode'),json_extract(r.data,'$.launchMode'),'managed')='managed'
         AND json_extract(m.data,'$.enabled')=1 AND coalesce(m.data->>'$.lifecycle','active')='active'
@@ -16,7 +19,12 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
         AND NOT EXISTS(SELECT 1 FROM collab_external_inputs i WHERE i.project=d.project AND i.delivery=d.id
             AND (i.state!='scheduled' OR i.wake_task IS NOT NULL))
         AND NOT EXISTS(SELECT 1 FROM collab_tasks t WHERE t.project=d.project AND t.member=d.recipient
-            AND (t.status IN ('running','waiting') OR (t.status='queued' AND coalesce(json_extract(t.data,'$.inboxWake'),0)!=1)))
+            AND (t.status='running' OR (t.status='queued' AND coalesce(json_extract(t.data,'$.inboxWake'),0)!=1)
+                OR (t.status='waiting' AND NOT coalesce((
+                    SELECT a.status='waiting' AND json_type(a.data,'$.checkpoint')='text'
+                        AND a.data->>'$.externalProcessRelease'='released'
+                    FROM collab_attempts a WHERE a.project=t.project AND a.task=t.id ORDER BY a.rowid DESC LIMIT 1
+                ),0))))
         ORDER BY d.project,d.seq", [])?;
     for row in rows {
         let (p, m) = (id(&row, "project")?, id(&row, "member")?);
@@ -35,13 +43,34 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
             req(&row, "kind")?,
             id(&row, "delivery")?,
         )? {
+            // Reconstruct a missing notification for an already queued pre-upgrade letter.
+            if row["kind"] == "handoff" && member["firstWork"] == "assignment" {
+                mail::notify_missing_assignment(
+                    db,
+                    p,
+                    &member,
+                    id(&row, "delivery")?,
+                    id(&row, "message")?,
+                )?;
+            }
             continue;
         }
+        // A coordinator woken by a peer continues the originating human order.
+        // Coalesce letters only within that order; a later user's task stays independent.
+        let origin = &row["userRequest"];
         let existing: Option<String> = db
             .query_row(
                 "SELECT id FROM collab_tasks WHERE project=? AND member=?
-            AND json_extract(data,'$.inboxWake')=1 AND status='queued' ORDER BY rowid LIMIT 1",
-                params![p, m],
+            AND json_extract(data,'$.inboxWake')=1 AND status='queued'
+            AND data->>'$.userRequest.sessionId' IS ?3 AND data->>'$.userRequest.messageId' IS ?4
+            AND data->>'$.userRequest.taskId' IS ?5 ORDER BY rowid LIMIT 1",
+                params![
+                    p,
+                    m,
+                    opt(origin, "sessionId"),
+                    opt(origin, "messageId"),
+                    opt(origin, "taskId")
+                ],
                 |r| r.get(0),
             )
             .optional()?;
@@ -51,6 +80,10 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
                 let task = work::create(db,p,m,"Read your directed project messages. Reply through the project mailbox when a response is requested.",None,&[])?;
                 let wake = id(&task, "id")?.to_owned();
                 db.execute("UPDATE collab_tasks SET data=json_set(data,'$.inboxWake',json('true')) WHERE project=? AND id=?",params![p,wake])?;
+                if origin.is_object() {
+                    db.execute("UPDATE collab_tasks SET data=json_set(data,'$.userRequest',json(?)) WHERE project=? AND id=?",
+                        params![origin.to_string(),p,wake])?;
+                }
                 wake
             }
         };
@@ -157,7 +190,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
         let resumed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM collab_external_inputs WHERE project=? AND wake_task=? AND attempt=? AND state!='scheduled')",
             params![p,job.task_id,aid],|r|r.get(0))?;
         if !resumed {
-            let matched = mail::checkpoint_deliveries(db, p, &member, &attempt["replyTo"])?;
+            let matched = mail::resume_deliveries(db, p, &member, attempt)?;
             if !reserve_checkpoint(db, p, &job.task_id, aid, &matched)? {
                 work::set_status(
                     db,
@@ -207,7 +240,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
         )? {
             continue;
         }
-        mail::add_reply_address(&mut data);
+        mail::add_reply_address(db, p, &mut data)?;
         size += data.to_string().len();
         if !checkpoint && !batch.is_empty() && (size > 192 * 1024 || batch.len() >= 16) {
             break;

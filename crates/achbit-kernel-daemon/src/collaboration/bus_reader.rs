@@ -15,6 +15,9 @@ pub(super) fn short(s: &str) -> String {
 pub(super) fn audit_payload(kind: &str, payload: &Value) -> Value {
     let mut stored = payload.clone();
     match kind {
+        "vendor.input.requested" | "vendor.input.answered" => {
+            stored.as_object_mut().unwrap().remove("text");
+        }
         "message.sent" if stored["type"] != "task.result" => {
             stored.as_object_mut().unwrap().remove("text");
         }
@@ -117,6 +120,7 @@ pub(super) fn projection(mut event: Value, kind: &str, raw: &Value) -> Value {
         "planId",
         "runId",
         "requestId",
+        "interactionId",
         "operationId",
         "approvalId",
         "actorId",
@@ -478,6 +482,21 @@ pub(super) fn detail(db: &Connection, p: &str, s: &str, v: &Value) -> R<Value> {
         ] {
             if let Some(v) = e["payload"].get(key) {
                 payload[key] = v.clone();
+            }
+        }
+    }
+    if let Some(key) = opt(&payload, "interactionId") {
+        if let Some(field) = match e["type"].as_str() {
+            Some("vendor.input.requested") => Some("prompt"),
+            Some("vendor.input.answered") => Some("response"),
+            _ => None,
+        } {
+            if let Some(card) = read_json(
+                db,
+                "SELECT data FROM collab_vendor_inputs WHERE project=? AND attempt=? AND id=?",
+                params![p, opt(&e, "attemptId"), key],
+            )? {
+                payload["text"] = card[field].clone();
             }
         }
     }

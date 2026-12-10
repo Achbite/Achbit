@@ -268,10 +268,24 @@ pub(super) fn continuation(
         return Ok(None);
     }
     let reply = id(a, "replyTo")?;
-    Ok(mail::matching_reply(db,p,member,reply,opt(a,"recoveryDeliveryId"))?.map(|delivery|json!({
-        "previousRunId":a["previousRunId"],"previousAttemptId":a["previousAttemptId"],"replyTo":reply,
-        "checkpoint":a["checkpoint"],"delivery":delivery,"planner":a["recoveryPlanner"]==true
-    })))
+    let pinned = opt(a, "recoveryDeliveryId");
+    let mut continuation = json!({"previousRunId":a["previousRunId"],"previousAttemptId":a["previousAttemptId"],
+        "replyTo":reply,"checkpoint":a["checkpoint"],"planner":a["recoveryPlanner"]==true});
+    if let Some(delivery) = mail::matching_reply(db, p, member, reply, pinned)? {
+        continuation["delivery"] = delivery;
+        return Ok(Some(continuation));
+    }
+    let inputs =
+        mail::unconsumed_recovery_inputs(db, p, member, session, id(a, "previousRunId")?, reply)?;
+    let Some(first) = inputs
+        .iter()
+        .find(|item| pinned.is_none() || opt(item, "deliveryId") == pinned)
+    else {
+        return Ok(None);
+    };
+    continuation["delivery"] = first.clone();
+    continuation["pendingInputs"] = json!(inputs);
+    Ok(Some(continuation))
 }
 
 /// ProjectWorker submits the checkpoint and exact delivery under the new attempt's command ID.

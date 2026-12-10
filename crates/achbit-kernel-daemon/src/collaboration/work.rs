@@ -413,6 +413,18 @@ fn create_from(
     }
     let t = random_id(db)?;
     let mut data = json!({"id":t,"title":title,"memberId":m,"status":"queued","dependsOn":deps});
+    if command.is_object() {
+        let requested = bool_field(command, "requiredForAcceptance", true)?;
+        let parent_optional = if let Some(actor) = from {
+            db.query_row("SELECT EXISTS(SELECT 1 FROM collab_attempts a JOIN collab_tasks t
+                ON t.project=a.project AND t.id=a.task WHERE a.project=?1 AND t.member=?2
+                AND (a.id=?3 OR (a.session=?4 AND a.run=?5)) AND t.data->>'$.requiredForAcceptance'=0)",
+                params![p,actor,opt(command,"_sourceAttempt"),opt(command,"sessionId"),opt(command,"runId")],|row| row.get::<_,bool>(0))?
+        } else {
+            false
+        };
+        data["requiredForAcceptance"] = json!(requested && !parent_optional);
+    }
     let references = task_materials::select(db, p, from, command)?;
     if !references.is_empty() {
         data["filesystemReferences"] = json!(references);
@@ -577,6 +589,13 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
         };
         if original_return_only {
             receipt["task"]["attempts"] = json!([receipt["attempt"].clone()]);
+        } else if matches!(
+            opt(&a["registration"], "kind"),
+            Some("codex" | "dsh" | "pi")
+        ) {
+            receipt["vendorInputStatus"] = vendor_inputs::status_counts(db, p, aid)?;
+            receipt["recentReturnedVendorInputs"] =
+                json!(vendor_inputs::recent_returned(db, p, aid)?);
         }
         let responsible = review::responsible(db, p, &t, a, who)?;
         if responsible {
@@ -590,6 +609,8 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
                 receipt["userRequest"] = json!({"source":t["userRequest"],"text":text});
             }
         }
+        model_view::task(&mut receipt["task"]);
+        model_view::attempt(&mut receipt["attempt"]);
         return Ok(receipt);
     }
     let before = match v.get("beforeActivitySequence") {
@@ -647,12 +668,19 @@ pub(super) fn attempt_read(db: &Connection, p: &str, v: &Value, actor: Option<&V
     } else {
         Vec::new()
     };
+    let questions = if v.get("scopeSessionId").is_some() {
+        vendor_inputs::history(db, p, aid)?
+    } else {
+        Vec::new()
+    };
     let cursor = format!(
         "{:x}:{}",
-        Sha256::digest(serde_json::to_vec(&(&t, &activity, &approvals, &mail))?),
+        Sha256::digest(serde_json::to_vec(&(
+            &t, &activity, &approvals, &mail, &questions
+        ))?),
         latest
     );
-    let mut receipt = json!({"task":t,"attempt":a,"activity":activity,"fileApprovals":approvals,
+    let mut receipt = json!({"task":t,"attempt":a,"activity":activity,"fileApprovals":approvals,"vendorInputs":questions,
         "activityCursor":cursor,"nextBeforeActivitySequence":more});
     if let Some((rows, next)) = mail {
         receipt["communications"] = json!(rows);
@@ -1066,6 +1094,7 @@ pub(super) fn settle(
     }
     gate::settled(db, p, t, &attempt_id, outcome, result)?;
     file_approval::end_attempt(db, p, &attempt_id)?;
+    vendor_inputs::end_attempt(db, p, &attempt_id)?;
     external_inbox::end_attempt(db, p, &attempt_id)?;
     if t["inboxWake"] == true && outcome != "failed" {
         // A fast terminal frame can win the race with the next batch. Release only
@@ -1127,6 +1156,7 @@ pub(super) fn settle_bound(db: &Connection, p: &str, s: &str, run: &str, payload
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ExternalJob {
+    pub(crate) inbox_wake: bool,
     pub(crate) owner_session: Option<String>,
     pub(crate) project_id: String,
     pub(crate) member_id: String,
@@ -1149,10 +1179,14 @@ pub(crate) struct ExternalJob {
     pub(crate) workspace: PathBuf,
     pub(crate) reference_paths: Vec<PathBuf>,
     pub(crate) network_access: bool,
+    pub(crate) vendor_execution: bool,
     pub(crate) revision: i64,
 }
 pub(super) fn assignment(task: &Value, attempt: &Value) -> R<String> {
     let mut prompt = req(task, "title")?.to_owned();
+    if task["inboxWake"] == true {
+        prompt.push_str("\n\nThis turn handles the incoming letters. Your standing role is background. Act on work requested in these letters and on outstanding questions in the checkpoint. A receipt, status update or thanks with no request completes this turn on receipt. For those messages, finish quietly. Use facts already supplied when continuing a handoff.");
+    }
     appointment::append_guide(&mut prompt, task);
     if let Some(previous) = opt(attempt, "revisionOf") {
         prompt.push_str(&format!(
@@ -1207,7 +1241,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             None
         };
         if a["checkpoint"].is_string() && accepted.is_none() {
-            let replies = mail::checkpoint_deliveries(db, &p, &mem, &a["replyTo"])?;
+            let replies = mail::resume_deliveries(db, &p, &mem, &a)?;
             if !external_inbox::reserve_checkpoint(db, &p, &tid, id(&a, "id")?, &replies)? {
                 set_status(
                     db,
@@ -1263,6 +1297,11 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             prompt.push_str("\n\n");
         }
         prompt.push_str(&assignment(&t, &a)?);
+        let choices = vendor_inputs::confirmed_choices(db, &p, &t, reg)?;
+        if !choices.is_empty() {
+            prompt.push_str("\n\nYour confirmed user choices for this order, in chronological order. Use them in this task unless the user requests a change:\n");
+            prompt.push_str(&json!(choices).to_string());
+        }
         prompt.push_str(&supervision::external_experience(db, &p, &t)?);
         let materials = task_materials::external_paths(db, &p, &t);
         let materials = match materials {
@@ -1282,11 +1321,14 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
         if let Some(checkpoint) = opt(&a, "checkpoint") {
             prompt.push_str("\n\nResume this task from its saved checkpoint:\n");
             prompt.push_str(checkpoint);
+            if a["handoffDeliveryId"].is_string() {
+                prompt.push_str("\nA new peer handoff for this order resumed your formal assignment. Read the incoming work and finish this assignment if its requirements are met. The earlier reply remains a separate dependency if you still need it.");
+            }
             if let Some(answer) = accepted {
                 prompt.push_str(
                     "\nPreviously acknowledged answer to this checkpoint in this task:\n",
                 );
-                prompt.push_str(&answer.to_string());
+                prompt.push_str(&model_message(&answer).to_string());
             }
         }
         let mut running = a.clone();
@@ -1314,11 +1356,25 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             continue;
         };
         let owner_session = opt(&t, "ownerSessionId").map(str::to_owned);
+        let vendor_execution = cfg!(target_os = "macos")
+            && owner_session.is_some()
+            && reg["executionMode"] == "vendor";
         if owner_session.is_some() && req(reg, "kind")? != "custom" {
-            prompt.push_str("\n\nProject workspace (read-only): ");
+            prompt.push_str(concat!(
+                "\n\nFor text and mailbox assignments, the assignment, incoming messages and checkpoint supply your working materials. ",
+                "Use project_mailbox with member.contacts to find teammates, message.send for handoffs and message.wait for a needed reply. ",
+                "Keep drafts, checklists, edits and reviews in the message text. Use workspace tools only for requested file work or attached files. ",
+                "For text-only work, skip directory listings, file reads and writes, and shell commands, including on a resumed turn."
+            ));
+            prompt.push_str(if vendor_execution {
+                "\n\nProject workspace: "
+            } else {
+                "\n\nProject workspace (read-only): "
+            });
             prompt.push_str(&root);
         }
         return Ok(Some(ExternalJob {
+            inbox_wake: t["inboxWake"] == true,
             owner_session,
             project_id: p,
             member_id: m.to_owned(),
@@ -1347,6 +1403,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             workspace: PathBuf::from(root),
             reference_paths: materials.into_iter().map(|(_, path)| path).collect(),
             network_access: reg["networkAccess"] == true,
+            vendor_execution,
             revision: reg["revision"].as_i64().unwrap_or(1),
         }));
     }

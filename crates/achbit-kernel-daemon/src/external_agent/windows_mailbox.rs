@@ -1,7 +1,7 @@
 //! Per-attempt Windows IPC for the existing project mailbox.
 use crate::windows_publish::{delete_owned, pin_directory, rename_new};
 use achbit_kernel_runtime::file_watch::FileWatch;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -14,9 +14,9 @@ use std::{
 use windows_sys::Win32::{
     Foundation::GENERIC_WRITE,
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
 };
 
@@ -262,7 +262,7 @@ mod helper_tests;
 mod tests {
     use super::*;
     use crate::{collaboration, external_agent::Run};
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use tokio::sync::watch;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -401,12 +401,10 @@ mod tests {
         );
         notify.send_replace(false);
         channel.dispatch(&retired).await.unwrap();
-        assert!(
-            reply(&retired)["result"]["error"]
-                .as_str()
-                .unwrap()
-                .contains("No active mandate")
-        );
+        assert!(reply(&retired)["result"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("No active mandate"));
         let accepted = st.run_command(
             json!({"action":"message.recv","projectId":"p","sessionId":"b"}),
             true,

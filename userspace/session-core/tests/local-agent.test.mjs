@@ -1139,7 +1139,8 @@ test('delegation evidence is delivered once, keeps call pairs intact and reuses 
   add('agent.message.received', { sourceMemberId: 'worker-id', sourceMemberName: 'Worker', messageId: 'current-question',
     deliveryId: 'delivery', messageType: 'question', replyTo: 'previous-message', text: 'What did the user decide?' });
   const question = JSON.parse(messagesFromJournal(events, runId, []).at(-1).message.content);
-  assert.deepEqual(question.replyWith, { action: 'projectSend', to: ['worker-id'], type: 'answer', replyTo: 'current-question' });
+  assert.deepEqual(question.replyWith, { action: 'projectSend', to: [], type: 'answer', replyTo: 'current-question' });
+  for (const key of ['agentId','fromName','messageId','deliveryId','tags']) assert.equal(key in question,false);
   assert.match(question.replyInstruction, /add your answer in text/u);
   add('agent.message.received', { sourceMemberId: 'worker-id', messageId: 'answer', deliveryId: 'other',
     messageType: 'answer', replyTo: 'current-question', text: 'Ready.' });

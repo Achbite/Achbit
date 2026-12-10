@@ -2,7 +2,7 @@
 //! Only the immutable source binding lives in the Host catalog.
 use super::{activity::item_id, protocol::Kind};
 use crate::collaboration::tool_parts::{self, ToolPart};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 use tokio::time::Instant;
@@ -303,12 +303,17 @@ impl Page {
             .find(|t| t["id"] == turn)
             .ok_or("history_turn_missing")?;
         let mut projection = super::activity::Activity::default();
+        let offset = self
+            .rows
+            .last()
+            .and_then(|row| row["sequence"].as_i64())
+            .unwrap_or(0);
         let items = t["items"].as_array().ok_or("history_invalid_items")?;
         for (index, i) in items.iter().enumerate() {
             let Some(id) = item_id(&i["id"]) else {
                 continue;
             };
-            let seq = index as i64 + 1;
+            let seq = offset + index as i64 + 1;
             let at = stamp(&i["startedAt"], true);
             match i["type"].as_str() {
                 Some("userMessage") => {
@@ -338,25 +343,21 @@ impl Page {
                         row["sequence"] = json!(seq);
                         row["createdAt"] = at.clone();
                         if i["type"] == "collabAgentToolCall" {
-                            row["vendorChildren"] = json!(
-                                i["receiverThreadIds"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|v| {
-                                        let id = v
-                                            .as_str()
-                                            .filter(|id| !id.is_empty() && id.len() <= 256)?;
-                                        let mut child = json!({"sessionId":id});
-                                        if let Some(status) =
-                                            i["agentsStates"][id]["status"].as_str()
-                                        {
-                                            child["state"] = json!(status);
-                                        }
-                                        Some(child)
-                                    })
-                                    .collect::<Vec<_>>()
-                            );
+                            row["vendorChildren"] = json!(i["receiverThreadIds"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| {
+                                    let id = v
+                                        .as_str()
+                                        .filter(|id| !id.is_empty() && id.len() <= 256)?;
+                                    let mut child = json!({"sessionId":id});
+                                    if let Some(status) = i["agentsStates"][id]["status"].as_str() {
+                                        child["state"] = json!(status);
+                                    }
+                                    Some(child)
+                                })
+                                .collect::<Vec<_>>());
                         }
                         self.rows.push(row);
                     }
@@ -580,52 +581,63 @@ fn prepare_page(page: &mut Page, command: &Value, tool: bool) {
 
 /// Both transports feed the same DSH cursor and public event projection.
 #[cfg(any(unix, all(windows, feature = "debug-control")))]
-async fn dsh_pages(
-    cmd: &Value,
-    session: &str,
-    mut read: impl AsyncFnMut(Value) -> Result<Value, String>,
-) -> Result<Page, String> {
-    let mut page = Page::default();
-    let tool = cmd["action"] == "attempt.tool.read";
-    let mut before = cmd["beforeActivitySequence"].as_i64().map(|s| s - 1);
-    let mut cut = None;
-    loop {
-        let mut args =
-            json!({"address":{"kind":"session","sessionId":session},"maxMessages":25});
-        if let Some(seq) = before {
+struct DshPages {
+    page: Page,
+    before: Option<i64>,
+    cut: Option<i64>,
+    tool: bool,
+}
+
+#[cfg(any(unix, all(windows, feature = "debug-control")))]
+impl DshPages {
+    fn new(cmd: &Value) -> Self {
+        Self {
+            page: Page::default(),
+            tool: cmd["action"] == "attempt.tool.read",
+            before: cmd["beforeActivitySequence"].as_i64().map(|s| s - 1),
+            cut: None,
+        }
+    }
+    fn request(&self, session: &str) -> Value {
+        let mut args = json!({"address":{"kind":"session","sessionId":session},"maxMessages":25});
+        if let Some(seq) = self.before {
             args["beforeSeq"] = json!(seq);
         }
-        if let Some(seq) = cut {
+        if let Some(seq) = self.cut {
             args["throughSeq"] = json!(seq);
         }
-        let result = read(args).await?;
+        args
+    }
+    fn accept(&mut self, cmd: &Value, result: Value) -> Result<bool, String> {
         let records = result["records"]
             .as_array()
             .ok_or("history_invalid_records")?;
-        cut = result["cursor"].as_i64();
+        self.cut = result["cursor"].as_i64();
         let mut min = None;
         for r in records.iter().filter(|r| r["type"] == "event") {
-            if let Some(seq) = page.dsh(&r["event"]) {
+            if let Some(seq) = self.page.dsh(&r["event"]) {
                 min = Some(min.map_or(seq, |old: i64| old.min(seq)));
             }
         }
         let more = result["hasMore"].as_bool().ok_or("history_invalid_page")?;
-        let found = page
+        let found = self
+            .page
             .parts
             .iter()
             .any(|p| cmd["itemId"] == p.item && cmd["part"] == p.part);
-        if !more || (!tool && !page.rows.is_empty()) || (tool && found) {
-            page.before = if more { min } else { None };
-            page.dsh_phases();
-            return Ok(page);
+        if !more || (!self.tool && !self.page.rows.is_empty()) || (self.tool && found) {
+            self.page.before = if more { min } else { None };
+            self.page.dsh_phases();
+            return Ok(true);
         }
         let next = min.ok_or("history_invalid_cursor")? - 1;
-        if before.is_some_and(|b| next >= b) {
+        if self.before.is_some_and(|b| next >= b) {
             return Err("history_invalid_cursor".into());
         }
-        before = Some(next);
-        page.rows.clear();
-        page.parts.clear();
+        self.before = Some(next);
+        self.page.rows.clear();
+        self.page.parts.clear();
+        Ok(false)
     }
 }
 
@@ -888,16 +900,15 @@ mod tests {
         let attempt = json!({"id":"a","status":"running","registration":{"kind":"codex"},
           "historySource":{"kind":"official","driver":"codex","sessionId":"vendor","turnId":"turn"}});
         let row = json!({"sequence":1,"kind":"tool","itemId":"vendor:item"});
-        assert!(
-            poll.page(&cmd, &attempt, async {
+        assert!(poll
+            .page(&cmd, &attempt, async {
                 Ok(Page {
                     rows: vec![row.clone()],
                     ..Page::default()
                 })
             })
             .await
-            .is_ok()
-        );
+            .is_ok());
         let receipt = |letter: &str| json!({"attempt":attempt,"task":{"id":"t"},"activity":[],"communications":[letter]});
         let mut before = receipt("first");
         enrich(Path::new("/unused"), &cmd, &mut before, Some(&mut poll))
@@ -1060,7 +1071,7 @@ mod tests {
 fn windows_official_pi_cold_projection() {
     use achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run_pi_history;
     use std::path::PathBuf;
-    use tokio::io::{BufReader, split};
+    use tokio::io::{split, BufReader};
     let fixture = PathBuf::from(std::env::var_os("ACHBIT_TEST_PI_HISTORY_MANIFEST").unwrap());
     let entry = PathBuf::from(std::env::var_os("ACHBIT_TEST_PI_HISTORY_ENTRY").unwrap());
     let node = PathBuf::from(std::env::var_os("ACHBIT_TEST_PI_HISTORY_NODE").unwrap());
@@ -1105,16 +1116,14 @@ fn windows_official_pi_cold_projection() {
                 let mut page = Page::default();
                 page.pi(&response["messages"])?;
                 assert_eq!(page.rows.len() as u64, source["count"].as_u64().unwrap());
-                assert!(
-                    page.rows
-                        .iter()
-                        .all(|r| r["text"].as_str().unwrap().contains(own))
-                );
-                assert!(
-                    page.rows
-                        .iter()
-                        .all(|r| !r["text"].as_str().unwrap().contains(neighbor))
-                );
+                assert!(page
+                    .rows
+                    .iter()
+                    .all(|r| r["text"].as_str().unwrap().contains(own)));
+                assert!(page
+                    .rows
+                    .iter()
+                    .all(|r| !r["text"].as_str().unwrap().contains(neighbor)));
                 if i == 0 {
                     let mut older = Page::default();
                     older.pi(&response["messages"])?;

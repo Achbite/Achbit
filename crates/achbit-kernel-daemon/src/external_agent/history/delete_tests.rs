@@ -1,6 +1,6 @@
 use super::{CodexDelete, Kind};
 use crate::external_agent::protocol::Wire;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::io::BufReader;
 
 #[tokio::test]

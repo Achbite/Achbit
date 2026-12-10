@@ -291,6 +291,93 @@ fn manual_and_one_shot_do_not_activate_and_uncertain_input_remains_reconcilable(
 }
 
 #[test]
+fn readiness_waits_in_the_editors_inbox_for_the_actual_assignment() {
+    let st = Store::new();
+    st.save("lead", "native", None, Some("a"));
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,
+        "entity":{"id":"runner","kind":"codex","name":"Editor","executable":"codex","enabled":true}}), false);
+    st.save("editor", "runner", Some("lead"), None);
+    let notice = st.run_command(
+        json!({"action":"message.send","sessionId":"a","projectId":"p",
+        "requestId":"ready","to":["editor"],"type":"ready","text":"Ready to receive the draft"}),
+        true,
+    );
+    assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+
+    let task = st.run_command(
+        json!({"action":"task.create","sessionId":"a","projectId":"p",
+        "memberId":"editor","requestId":"edit","title":"Confirm the period, then send the draft"}),
+        true,
+    );
+    let editor = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(task["id"], editor.task_id);
+    let batch = offer_external_mail(&st.c, &st.s, &editor).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["messageId"], notice["messageId"]);
+    assert_eq!(
+        model_message(&batch[0])["replyWith"],
+        json!({"replyTo":notice["messageId"]})
+    );
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &editor,
+        &[id(&batch[0], "deliveryId").unwrap().into()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    let exchange = |command| {
+        external_message(&st.c, &st.s, "p", "editor", &editor.attempt_id, command).unwrap()
+    };
+    let handoff = exchange(
+        json!({"action":"message.send","to":["lead"],"type":"handoff",
+        "requestId":"submit","replyTo":notice["messageId"],"text":"Please proofread this draft"}),
+    );
+    let intake = st.run_command(
+        json!({"action":"message.recv","projectId":"p","sessionId":"a"}),
+        true,
+    );
+    let prompt = model_message(&intake["deliveries"][0]);
+    assert_eq!(prompt["replyTo"], notice["messageId"]);
+    assert_eq!(prompt["replyWith"], json!({"replyTo":handoff["messageId"]}));
+    assert_eq!(
+        exchange(
+            json!({"action":"message.wait","replyTo":handoff["messageId"],
+        "checkpoint":"Finish after proofreading"})
+        )["waiting"],
+        true
+    );
+    work::finish_external_with_release(&st.c, &st.s, &editor, "cancelled", "", true).unwrap();
+    st.run_command(
+        json!({"action":"message.send","sessionId":"a","projectId":"p",
+        "requestId":"proofread","to":["editor"],"type":"handoff","text":"Approved",
+        "replyTo":prompt["replyWith"]["replyTo"]}),
+        true,
+    );
+    let resumed = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(resumed.task_id, editor.task_id);
+    let received = offer_external_mail(&st.c, &st.s, &resumed).unwrap();
+    assert_eq!(received[0]["replyTo"], handoff["messageId"]);
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &resumed,
+        &[id(&received[0], "deliveryId").unwrap().into()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    finish_external(
+        &st.c,
+        &st.s,
+        &resumed,
+        "succeeded",
+        "Proofread draft delivered",
+    )
+    .unwrap();
+    assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+}
+
+#[test]
 fn rejected_live_input_gets_one_new_wake_and_delivery_after_terminal_race_is_not_lost() {
     let st = Store::new();
     st.save("lead", "native", None, Some("a"));
@@ -1024,4 +1111,582 @@ fn accepted_task_answer_is_referenced_without_a_second_delivery_and_resumes_lega
     };
     restore(false);
     restore(true);
+}
+
+#[test]
+fn a_released_checkpoint_allows_a_peer_question_without_losing_its_reply() {
+    for kind in ["question", "status", "ready"] {
+        released_checkpoint_exchange(kind);
+    }
+}
+
+fn released_checkpoint_exchange(kind: &str) {
+    let st = Store::new();
+    st.run_command(
+        json!({"action":"registry.save","expectedRevision":0,
+        "entity":{"id":"runner","kind":"dsh","name":"Writer","executable":"dsh","enabled":true}}),
+        false,
+    );
+    st.save("lead", "native", None, Some("a"));
+    st.save("writer", "runner", Some("lead"), None);
+    st.fact(
+        "a",
+        1,
+        "run.started",
+        "working",
+        json!({"runtimeSnapshot":{}}),
+    );
+    st.run_command(
+        json!({"action":"task.create","projectId":"p","sessionId":"a","memberId":"writer",
+        "requestId":"assign","title":"Draft the label"}),
+        true,
+    );
+    let claim = || claimed_external(&st.c, &st.s).unwrap();
+    let original = claim().unwrap();
+    let call = |v| external_message(&st.c, &st.s, "p", "writer", &original.attempt_id, v).unwrap();
+    let question = call(
+        json!({"action":"message.send","to":["lead"],"requestId":"details","type":kind,"text":"Ready for the time"}),
+    );
+    let read_letter = || {
+        let inbox = st.run_command(
+            json!({"action":"message.recv","projectId":"p","sessionId":"a"}),
+            true,
+        );
+        model_message(&inbox["deliveries"][0])
+    };
+    if kind == "status" {
+        assert_eq!(
+            read_letter(),
+            json!({"type":"status","text":"Ready for the time"})
+        );
+    }
+    assert_eq!(
+        call(
+            json!({"action":"message.wait","replyTo":question["messageId"],"checkpoint":"write the final label"})
+        )["waiting"],
+        true
+    );
+
+    let letter = read_letter();
+    assert_eq!(letter["type"], kind);
+    assert_eq!(letter["replyWith"]["replyTo"], question["messageId"]);
+    if kind == "status" {
+        assert_eq!(
+            letter["replyWith"],
+            json!({"replyTo":question["messageId"]})
+        );
+    }
+    let peer_question = st.run_command(json!({"action":"message.send","projectId":"p","sessionId":"a",
+        "requestId":"other-question","type":"question","to":["writer"],"text":"Who reviews a second exhibit?"}), true);
+    let independent = peer_question["deliveries"][0]["deliveryId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        claim().is_none(),
+        "the original process has not confirmed release"
+    );
+    work::finish_external_with_release(&st.c, &st.s, &original, "cancelled", "", true).unwrap();
+    let other = claim().expect("unrelated mail should reach the idle member");
+    assert_ne!(other.task_id, original.task_id);
+    let batch = offer_external_mail(&st.c, &st.s, &other).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["deliveryId"], independent);
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &other,
+        &[independent],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+
+    let answer = st.run_command(
+        json!({"action":"message.send","sessionId":"a","projectId":"p","requestId":"time",
+        "to":["writer"],"type":"handoff","replyTo":letter["replyWith"]["replyTo"],"text":"Evening"}),
+        true,
+    );
+    assert!(
+        claim().is_none(),
+        "a second process must wait for the active turn"
+    );
+    let delivery = &answer["deliveries"][0]["deliveryId"];
+    let other_inbox = external_message(
+        &st.c,
+        &st.s,
+        "p",
+        "writer",
+        &other.attempt_id,
+        json!({"action":"message.recv"}),
+    )
+    .unwrap();
+    assert!(!other_inbox["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| &m["deliveryId"] == delivery));
+    assert!(external_message(
+        &st.c,
+        &st.s,
+        "p",
+        "writer",
+        &other.attempt_id,
+        json!({"action":"message.ack","deliveryId":delivery})
+    )
+    .is_err());
+    work::finish_external_with_release(&st.c, &st.s, &other, "succeeded", "reviewed", true)
+        .unwrap();
+    let resumed = claim().expect("the matching answer belongs to the checkpoint");
+    assert_eq!(resumed.task_id, original.task_id);
+    assert!(resumed.prompt.contains("write the final label"));
+    let batch = offer_external_mail(&st.c, &st.s, &resumed).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["messageId"], answer["messageId"]);
+}
+
+fn cluster_coordinator() -> Store {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.fact(
+        "a",
+        2,
+        "message.committed",
+        "",
+        json!({"messageId":"exhibit","role":"user","content":"Coordinate the exhibit"}),
+    );
+    st.fact(
+        "a",
+        3,
+        "run.started",
+        "plan",
+        json!({"inputMessageId":"exhibit","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.run_command(json!({"action":"team.setCustomizationPolicy","projectId":"p","scopeSessionId":"a","requestId":"allow","enabled":true}),false);
+    st.run_command(
+        json!({"action":"registry.save","expectedRevision":0,
+        "entity":{"id":"cli","kind":"codex","name":"CLI","executable":"codex","enabled":true}}),
+        false,
+    );
+    st
+}
+
+fn cluster_command(st: &Store, mut command: Value) -> Value {
+    command["projectId"] = json!("p");
+    command["sessionId"] = json!("a");
+    command["runId"] = json!("plan");
+    st.run_command(command, true)
+}
+
+#[test]
+fn cluster_early_mistyped_handoff_waits_for_its_assignment_while_an_independent_recipient_runs() {
+    let st = cluster_coordinator();
+    for (name, first) in [("editor", None), ("proof", Some("inbox")), ("writer", None)] {
+        let mut create = json!({"action":"member.createForSession","registrationId":"cli","name":name,"requestId":name});
+        if let Some(first) = first {
+            create["firstWork"] = json!(first);
+        }
+        if name == "writer" {
+            create["contacts"] = json!(["editor", "proof"]);
+        }
+        cluster_command(&st, create);
+    }
+    cluster_command(
+        &st,
+        json!({"action":"task.create","member":"writer","title":"Prepare","requestId":"start-writer"}),
+    );
+    let writer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let send = |to, key| {
+        external_message(&st.c,&st.s,&writer.project_id,&writer.member_id,&writer.attempt_id,
+        json!({"action":"message.send","to":[to],"type":"handoff","requestId":key,"text":"same opaque payload"})).unwrap()
+    };
+    let early = send("editor", "ready-as-handoff");
+    let notice = cluster_command(&st, json!({"action":"message.recv"}))["deliveries"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(notice.len(), 1);
+    assert_eq!(notice[0]["type"], "assignment.required");
+    assert_eq!(notice[0]["from"], "@host");
+    assert_eq!(notice[0]["sourceMessageId"], early["messageId"]);
+    assert!(!notice[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("same opaque payload"));
+    cluster_command(
+        &st,
+        json!({"action":"message.ack","deliveryId":notice[0]["deliveryId"]}),
+    );
+    assert_eq!(
+        send("editor", "ready-as-handoff")["messageId"],
+        early["messageId"]
+    );
+    assert!(
+        cluster_command(&st, json!({"action":"message.recv"}))["deliveries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(
+        claimed_external(&st.c, &st.s).unwrap().is_none(),
+        "an early letter started a second editorial mandate"
+    );
+    let independent = send("proof", "independent");
+    let proof = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert!(proof.inbox_wake);
+    assert_eq!(
+        offer_external_mail(&st.c, &st.s, &proof).unwrap()[0]["messageId"],
+        independent["messageId"]
+    );
+    let task = cluster_command(
+        &st,
+        json!({"action":"task.create","member":"editor","title":"Ask for the period","requestId":"start-editor"}),
+    );
+    let editor = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(task["id"], editor.task_id);
+    for job in [&editor, &proof] {
+        assert!(job.prompt.contains("For text and mailbox assignments"));
+        assert!(job.prompt.contains("project_mailbox with member.contacts"));
+        assert!(job
+            .prompt
+            .contains("Use workspace tools only for requested file work"));
+    }
+    let batch = offer_external_mail(&st.c, &st.s, &editor).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["messageId"], early["messageId"]);
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &editor,
+        &[id(&batch[0], "deliveryId").unwrap().into()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+    // The earlier order's editor assignment must not unlock a later order's letter.
+    finish_external(&st.c, &st.s, &writer, "succeeded", "first order done").unwrap();
+    finish_external(&st.c, &st.s, &editor, "succeeded", "first order done").unwrap();
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "",
+        json!({"messageId":"next","role":"user","content":"Second exhibit"}),
+    );
+    st.fact(
+        "a",
+        5,
+        "run.started",
+        "second",
+        json!({"inputMessageId":"next","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.run_command(json!({"projectId":"p","sessionId":"a","runId":"second","action":"task.create","member":"writer","title":"Prepare the next exhibit","requestId":"writer-two"}),true);
+    let next_writer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    external_message(&st.c,&st.s,&next_writer.project_id,&next_writer.member_id,&next_writer.attempt_id,
+        json!({"action":"message.send","to":["editor"],"type":"handoff","requestId":"ready-two","text":"same opaque payload"})).unwrap();
+    assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+}
+
+#[test]
+fn cluster_acceptance_requires_current_signed_deliveries_and_ignores_optional_background_tasks() {
+    let st = cluster_coordinator();
+    for name in ["required", "background"] {
+        cluster_command(
+            &st,
+            json!({"action":"member.createForSession","registrationId":"cli","canDelegate":true,"name":name,"requestId":name}),
+        );
+    }
+    let untouched = cluster_command(&st, json!({"action":"project.accept","requestId":"empty"}));
+    assert_eq!(untouched["accepted"], false);
+    assert_eq!(untouched["reason"], "no_required_deliveries");
+    let task = cluster_command(
+        &st,
+        json!({"action":"task.create","member":"required","title":"Produce the artifact","requestId":"assign"}),
+    );
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    cluster_command(
+        &st,
+        json!({"action":"task.create","member":"background","title":"Optional follow-up","requiredForAcceptance":false,"requestId":"optional"}),
+    );
+    let background = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","rememberAsDefault":false,"expectedRevision":0,
+        "entity":{"id":"helper","name":"helper","registrationId":"cli","managerId":background.member_id}}),false);
+    let delegated=external_message(&st.c,&st.s,&background.project_id,&background.member_id,&background.attempt_id,
+        json!({"action":"task.create","member":"helper","title":"Optional detail","requestId":"nested"})).unwrap();
+    assert_eq!(delegated["requiredForAcceptance"], false);
+    let helper = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(helper.task_id, delegated["id"]);
+
+    let publish =
+        |key: &str| cluster_command(&st, json!({"action":"project.accept","requestId":key}));
+    let pending = publish("early");
+    assert_eq!(pending["accepted"], false);
+    assert_eq!(pending["pending"][0]["taskId"], task["id"]);
+    assert_eq!(pending["pending"].as_array().unwrap().len(), 1);
+    finish_external(&st.c, &st.s, &job, "succeeded", "delivered").unwrap();
+    assert_eq!(publish("unsigned")["accepted"], false);
+    let inspect = cluster_command(
+        &st,
+        json!({"action":"attempt.read","taskId":job.task_id,"attemptId":job.attempt_id}),
+    );
+    cluster_command(
+        &st,
+        json!({"action":"task.review","taskId":job.task_id,"attemptId":job.attempt_id,"decisionId":inspect["attempt"]["review"]["decisionId"],"decision":"revise","note":"Revise the copy","requestId":"revise"}),
+    );
+    assert_eq!(publish("revising")["accepted"], false);
+    let revised = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(revised.task_id, job.task_id);
+    assert_ne!(revised.attempt_id, job.attempt_id);
+    finish_external(&st.c, &st.s, &revised, "succeeded", "revised").unwrap();
+    let job = revised;
+    let inspect = cluster_command(
+        &st,
+        json!({"action":"attempt.read","taskId":job.task_id,"attemptId":job.attempt_id}),
+    );
+    cluster_command(
+        &st,
+        json!({"action":"task.review","taskId":job.task_id,"attemptId":job.attempt_id,"decisionId":inspect["attempt"]["review"]["decisionId"],"decision":"accept","note":"verified","requestId":"review"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "",
+        json!({"role":"user","messageId":"independent-order","content":"A different order"}),
+    );
+    st.fact("a",5,"run.started","second",json!({"inputMessageId":"independent-order","runtimeSnapshot":{"collaborationRole":"planner"}}));
+    st.run_command(json!({"projectId":"p","sessionId":"a","runId":"second","action":"task.create","member":"required","title":"Separate order","requestId":"another-order"}),true);
+    let accepted = publish("complete");
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(accepted["requiredCount"], 1);
+    assert_eq!(accepted, publish("complete"));
+    assert_eq!(accepted, publish("again"));
+    assert!(accepted["acceptanceSequence"].as_i64().unwrap() > 0);
+    let late = json!({"projectId":"p","sessionId":"a","runId":"plan","action":"task.create","member":"required","title":"Late requirement","requestId":"late"});
+    assert!(st
+        .cmd(late, true)
+        .unwrap_err()
+        .0
+        .contains("already been accepted"));
+    let late_optional = cluster_command(
+        &st,
+        json!({"action":"task.create","member":"required","title":"Optional follow-up","requiredForAcceptance":false,"requestId":"late-optional"}),
+    );
+    assert_eq!(late_optional["requiredForAcceptance"], false);
+    let separate=st.run_command(json!({"projectId":"p","sessionId":"a","runId":"second","action":"project.accept","requestId":"scope-two"}),true);
+    assert_eq!(separate["accepted"], false);
+    assert_eq!(separate["requiredCount"], 1);
+    assert!(!external_cancelled(&st.c, &background).unwrap());
+}
+
+#[test]
+fn cluster_coordinator_inbox_continuation_keeps_the_order_when_dispatching() {
+    let st = cluster_coordinator();
+    let writer = cluster_command(
+        &st,
+        json!({"action":"member.createForSession","registrationId":"cli","name":"writer","requestId":"writer"}),
+    );
+    cluster_command(
+        &st,
+        json!({"action":"task.create","member":"writer","title":"Prepare","requestId":"one"}),
+    );
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    external_message(&st.c,&st.s,&job.project_id,&job.member_id,&job.attempt_id,json!({
+        "action":"message.send","to":[writer["managerId"]],"type":"handoff","text":"Ready","requestId":"return"
+    })).unwrap();
+    st.fact(
+        "a",
+        4,
+        "run.settled",
+        "plan",
+        json!({"outcome":"completed"}),
+    );
+    let wake = next(&st);
+    assert!(wake["taskId"].is_string(), "{wake}");
+    let run = wake["runId"].as_str().unwrap();
+    st.fact(
+        "a",
+        5,
+        "message.committed",
+        run,
+        json!({"messageId":"inbox-input","role":"system","content":"Process a letter"}),
+    );
+    st.fact("a",6,"run.started",run,json!({"inputMessageId":"inbox-input","runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true}}));
+    st.run_command(json!({"projectId":"p","sessionId":"a","runId":wake["runId"],"action":"native.bind","attemptId":wake["attemptId"],"taskId":wake["taskId"]}),true);
+    let second=st.run_command(json!({"projectId":"p","sessionId":"a","runId":wake["runId"],"action":"task.create","member":"writer","title":"Copy","requestId":"two"}),true);
+    assert_eq!(second["userRequest"]["messageId"], "exhibit");
+    let status=st.run_command(json!({"projectId":"p","sessionId":"a","runId":wake["runId"],"action":"project.accept","requestId":"try"}),true);
+    assert_eq!(status["accepted"], false);
+    assert_eq!(status["requiredCount"], 2);
+}
+
+#[test]
+fn cluster_subsequent_work_gets_only_this_members_returned_choice_for_the_same_order() {
+    let st = cluster_coordinator();
+    for name in ["editor", "writer"] {
+        cluster_command(
+            &st,
+            json!({"action":"member.createForSession","registrationId":"cli","name":name,"requestId":name}),
+        );
+    }
+    let assign = |member: &str, key: &str| {
+        cluster_command(
+            &st,
+            json!({"action":"task.create","member":member,"title":"Exhibit work","requestId":key}),
+        )
+    };
+    assign("editor", "ask");
+    let editor = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    bind_history(
+        &st.c,
+        &st.s,
+        &editor,
+        &json!({"kind":"official","driver":"codex","sessionId":"vendor","turnId":"turn"}),
+    )
+    .unwrap();
+    let ids=vendor_inputs::open(&st.c,&st.s,&editor,"vendor","turn",&json!(4),&[
+        json!({"prompt":"Which period?","options":[{"id":"dawn","label":"First light"}]}),
+        json!({"prompt":"Unanswered concurrent question","options":[{"id":"x","label":"Hidden"}]})
+    ]).unwrap();
+    st.run_command(json!({"action":"vendor.input.respond","requestId":"answer-period","projectId":"p","scopeSessionId":"a","interactionId":ids[0],
+        "memberId":editor.member_id,"taskId":editor.task_id,"attemptId":editor.attempt_id,"vendorSessionId":"vendor",
+        "vendorTurnId":"turn","vendorRequestId":4,"response":"dawn"}),false);
+    vendor_inputs::finish(&st.c, &st.s, &editor, &ids[..1], true).unwrap();
+    finish_external(&st.c, &st.s, &editor, "succeeded", "Sent the period").unwrap();
+    assign("writer", "write");
+    let writer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert!(!writer.prompt.contains("First light"));
+    assign("editor", "edit");
+    let follow = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert!(follow.prompt.contains("Which period?") && follow.prompt.contains("First light"));
+    assert!(!follow.prompt.contains("Unanswered concurrent question"));
+    finish_external(&st.c, &st.s, &follow, "succeeded", "Edited").unwrap();
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "",
+        json!({"role":"user","messageId":"other","content":"Second exhibit"}),
+    );
+    st.fact(
+        "a",
+        5,
+        "run.started",
+        "second",
+        json!({"inputMessageId":"other","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"second","member":"editor","title":"A new order","requestId":"other-order"}),true);
+    let separate = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert!(!separate.prompt.contains("First light"));
+}
+
+#[test]
+fn cluster_order_handoff_continues_the_unique_formal_work_without_answering_its_status_letter() {
+    let st = cluster_coordinator();
+    let member = cluster_command(
+        &st,
+        json!({"action":"member.createForSession","registrationId":"cli","name":"proof","firstWork":"inbox","requestId":"proof"}),
+    );
+    cluster_command(
+        &st,
+        json!({"action":"member.createForSession","registrationId":"cli","name":"writer","contacts":["proof"],"requestId":"writer"}),
+    );
+    cluster_command(
+        &st,
+        json!({"action":"task.create","member":"proof","title":"Proof the writer's text","requestId":"proof-task"}),
+    );
+    let proof = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    cluster_command(
+        &st,
+        json!({"action":"task.create","member":"writer","title":"Send the exhibit","requestId":"writer-task"}),
+    );
+    let writer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let cmd = |job: &ExternalJob, args| {
+        external_message(
+            &st.c,
+            &st.s,
+            &job.project_id,
+            &job.member_id,
+            &job.attempt_id,
+            args,
+        )
+        .unwrap()
+    };
+    let ready = cmd(
+        &proof,
+        json!({"action":"message.send","type":"status","to":[member["managerId"]],"requestId":"standing-by","text":"Ready"}),
+    );
+    assert_eq!(
+        cmd(
+            &proof,
+            json!({"action":"message.wait","replyTo":ready["messageId"],"checkpoint":"Read the manuscript and return my proof"})
+        )["waiting"],
+        true
+    );
+    finish_external(&st.c, &st.s, &proof, "succeeded", "parked").unwrap();
+    // A letter from a different human request starts independent work while the proof stays parked.
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "",
+        json!({"messageId":"another-order","role":"user","content":"A different label"}),
+    );
+    st.fact(
+        "a",
+        5,
+        "run.started",
+        "another-run",
+        json!({"inputMessageId":"another-order","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.run_command(json!({"projectId":"p","sessionId":"a","runId":"another-run","action":"message.send","to":["proof"],
+        "type":"message","text":"A separate request","requestId":"other-message"}),true);
+    let other = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert!(other.inbox_wake);
+    assert_ne!(other.task_id, proof.task_id);
+    let independent = offer_external_mail(&st.c, &st.s, &other).unwrap();
+    assert_eq!(independent.len(), 1);
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &other,
+        &[id(&independent[0], "deliveryId").unwrap().into()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    finish_external(&st.c, &st.s, &other, "succeeded", "Handled separately").unwrap();
+    let letter = cmd(
+        &writer,
+        json!({"action":"message.send","type":"handoff","to":["proof"],"requestId":"manuscript","text":"Uncorrelated manuscript"}),
+    );
+    let next = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(
+        next.task_id, proof.task_id,
+        "the manuscript must resume the formal proof, not a separate inbox task"
+    );
+    assert_ne!(next.attempt_id, proof.attempt_id);
+    let mails = offer_external_mail(&st.c, &st.s, &next).unwrap();
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0]["messageId"], letter["messageId"]);
+    assert!(mails[0].get("replyTo").is_none());
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &next,
+        &[id(&mails[0], "deliveryId").unwrap().into()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    finish_external(&st.c, &st.s, &next, "succeeded", "Checked the manuscript").unwrap();
+    assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
 }

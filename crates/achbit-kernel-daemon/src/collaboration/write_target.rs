@@ -1,8 +1,8 @@
 //! File writes proposed by a sandboxed CLI are published by the Host only after a decision.
-use super::{Failure, R, fail};
+use super::{fail, Failure, R};
 #[cfg(unix)]
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{ffi::OsStr, fs::File, io::Write};

@@ -1,7 +1,7 @@
 //! One offline protocol transaction in a member's private profile.
 //! Do not use an account host or the real project workspace for deletion.
-use super::{Sandbox, Trace, finish, member_bridge::Bridge};
-use crate::file_access::{FileAccessScope, process_visible_path};
+use super::{finish, member_bridge::Bridge, Sandbox, Trace};
+use crate::file_access::{process_visible_path, FileAccessScope};
 use std::{future::Future, path::Path, process::Command, time::Duration};
 use tokio::io::{DuplexStream, Join};
 

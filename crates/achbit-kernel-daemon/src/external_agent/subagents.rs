@@ -55,23 +55,23 @@ pub(super) fn effective(config: &str, allow: bool) -> bool {
 }
 
 pub(super) fn plugin_enabled(config: &str, id: &str, name: &str, enabled: bool) -> bool {
-        let marker = format!("- id: {id}");
-        let lines = config
-            .lines()
-            .skip_while(|line| *line != marker)
-            .skip(1)
-            .take_while(|line| !line.starts_with("- id:"));
-        let mut owned = false;
-        let mut disabled = Some(false);
-        for line in lines {
-            if let Some(raw) = line.strip_prefix("  name: ") {
-                owned = raw.trim_matches(['\'', '"']) == name;
-            }
-            if let Some(raw) = line.strip_prefix("  disabled: ") {
-                disabled = raw.parse::<bool>().ok();
-            }
+    let marker = format!("- id: {id}");
+    let lines = config
+        .lines()
+        .skip_while(|line| *line != marker)
+        .skip(1)
+        .take_while(|line| !line.starts_with("- id:"));
+    let mut owned = false;
+    let mut disabled = Some(false);
+    for line in lines {
+        if let Some(raw) = line.strip_prefix("  name: ") {
+            owned = raw.trim_matches(['\'', '"']) == name;
         }
-        owned && disabled == Some(!enabled)
+        if let Some(raw) = line.strip_prefix("  disabled: ") {
+            disabled = raw.parse::<bool>().ok();
+        }
+    }
+    owned && disabled == Some(!enabled)
 }
 #[cfg(unix)]
 pub(super) async fn verify_dsh(mut command: Command, allow: bool) -> Result<(), String> {

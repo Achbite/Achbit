@@ -263,8 +263,8 @@ impl Controller {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut executable =
-            guardian::spawn(&exec, &executor_scope, tools_temp).map_err(|e| e.to_string())?;
+        let mut executable = guardian::spawn(&exec, &executor_scope, tools_temp, false)
+            .map_err(|e| e.to_string())?;
         *released = false;
         let child = &mut executable
             .owned

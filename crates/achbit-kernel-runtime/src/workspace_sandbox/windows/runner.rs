@@ -385,7 +385,7 @@ pub(super) fn probe(profile: &Profile, capabilities: &Capabilities) -> Result<()
 pub(super) fn probe_stdio(profile: &Profile, capabilities: &Capabilities) -> Result<(), String> {
     use base64::Engine;
     use std::io::{BufRead, BufReader, Write};
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{channel, Receiver};
 
     fn expect(lines: &Receiver<Result<String, std::io::Error>>, value: &str) -> Result<(), String> {
         let line = lines

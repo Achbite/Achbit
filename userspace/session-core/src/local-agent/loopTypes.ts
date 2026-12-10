@@ -83,7 +83,7 @@ type ProviderTurnCommon = {
 };
 
 export interface ProviderTurnCompletion {
-  outputAudience?: 'user'|'internal';
+  outputAudience?: 'user'|'internal'|'progress'|'acceptance';
   processResults?: import('@achbit/protocol').ProcessDeliveryRef[];
   providerRequestId: string;
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';

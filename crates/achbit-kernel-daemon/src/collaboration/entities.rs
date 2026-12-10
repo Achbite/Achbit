@@ -119,6 +119,22 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                 return fail("Unsupported driver transport");
             }
             let mut data = json!({"launchMode":launch,"transport":transport,"id":key,"name":req(e,"name")?,"kind":kind,"executable":exe,"model":e["model"].as_str().unwrap_or(""),"effort":e["effort"].as_str().unwrap_or(""),"networkAccess":bool_field(e,"networkAccess",false)?,"enabled":bool_field(e,"enabled",true)?,"revision":revision(v,old.as_ref())?});
+            if let Some(mode) = opt(e, "executionMode")
+                .or_else(|| old.as_ref().and_then(|x| opt(x, "executionMode")))
+            {
+                if !matches!(mode, "vendor" | "managed")
+                    || !matches!(kind, "pi" | "dsh" | "codex")
+                    || (mode == "vendor" && !cfg!(target_os = "macos"))
+                {
+                    return fail("Vendor execution requires a supported macOS CLI");
+                }
+                data["executionMode"] = json!(mode);
+            } else if cfg!(target_os = "macos")
+                && old.is_none()
+                && matches!(kind, "pi" | "dsh" | "codex")
+            {
+                data["executionMode"] = json!("vendor");
+            }
             if kind != "native" {
                 if let Some(instance) = old.as_ref().and_then(|entry| opt(entry, "instanceId")) {
                     data["instanceId"] = json!(instance);
@@ -589,6 +605,15 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
             }
             member(db, p, &contact)?;
         }
+        if let Some(first) = e
+            .get("firstWork")
+            .or_else(|| old.as_ref().and_then(|m| m.get("firstWork")))
+        {
+            if !matches!(first.as_str(), Some("assignment" | "inbox")) {
+                return fail("Invalid first work policy");
+            }
+            data["firstWork"] = first.clone();
+        }
         for k in ["model", "effort", "roleDescription"] {
             if let Some(x) = opt(e, k) {
                 data[k] = json!(x);
@@ -712,7 +737,11 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
         |row| row.get::<_, String>(0),
     )?;
     let tasks = rows
-        .map(|row| scoped_view::task_summary(db, &p, &row?))
+        .map(|row| {
+            let mut task = scoped_view::task_summary(db, &p, &row?)?;
+            model_view::task(&mut task);
+            Ok(task)
+        })
         .collect::<R<Vec<_>>>()?;
     let reviewers: Vec<_> = visible
         .iter()
@@ -723,25 +752,7 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
     out["opinionReviewerIds"] = json!(reviewers);
     out["members"] = json!(visible
         .into_iter()
-        .map(|mut member| {
-            // projectMembers returns routing and configuration choices. The CLI archive and launch specification have their own readers.
-            if let Some(reg) = member["registrationDefaults"].as_object_mut() {
-                reg.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "id" | "kind"
-                            | "name"
-                            | "model"
-                            | "effort"
-                            | "transport"
-                            | "revision"
-                            | "officialSubagents"
-                            | "scopeSessionId"
-                    )
-                });
-            }
-            member
-        })
+        .map(model_view::member)
         .collect::<Vec<_>>());
     out["memberId"] = me["id"].clone();
     out["tasks"] = json!(tasks);

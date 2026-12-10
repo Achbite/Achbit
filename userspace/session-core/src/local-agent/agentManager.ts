@@ -110,9 +110,10 @@ export class AgentManager {
       : undefined;
     switch (operation.action) {
       case 'projectPublish':
-        if (!planner || !projectEnabled || caller.agentContext) throw new Error('project_coordinator_required');
-        return {audience:'user'};
+        if (operation.kind !== 'acceptance') return {audience:'user',kind:'progress'};
+        // Final publication is authorized by the Host in the assignment transaction domain.
       case 'projectSetFailureReviewer':
+      case 'projectConnectMembers':
       case 'projectCreateMember':
         if (!planner || !projectEnabled || caller.agentContext) throw new Error('project_coordinator_required');
         // Fall through to the same scoped transport as other coordinator operations.

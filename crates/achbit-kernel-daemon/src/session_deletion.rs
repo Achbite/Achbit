@@ -6,7 +6,7 @@ use crate::local_agent_store::LocalAgentStoreError;
 use crate::{AppState, GuiState};
 #[cfg(all(windows, feature = "debug-control"))]
 pub(crate) use private_root::pin_cleanup_profile;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 pub(crate) use vendor::release_vendor_threads;

@@ -2457,6 +2457,7 @@ fn validate_new_event(
                     &["sourceMemberId", "text", "deliveryId", "messageId"],
                     &[
                         "sourceMemberName",
+                        "senderAwaitingReply",
                         "replyTo",
                         "messageType",
                         "resultRef",
@@ -2465,6 +2466,15 @@ fn validate_new_event(
                         "tags",
                     ],
                 )?;
+                if payload
+                    .get("senderAwaitingReply")
+                    .is_some_and(|value| value != true)
+                {
+                    return Err(LocalAgentStoreError::new(
+                        "project_message_wait_invalid",
+                        "A project delivery can only mark a waiting sender with true.",
+                    ));
+                }
                 if let Some(reference) = payload.get("resultRef") {
                     exact_object(reference, &["taskId", "attemptId"], &[])?;
                     for field in ["taskId", "attemptId"] {
@@ -5019,11 +5029,15 @@ fn validate_todo_items(value: &Value) -> Result<(), LocalAgentStoreError> {
 
 fn validate_output_audience(payload: &Value) -> Result<(), LocalAgentStoreError> {
     if let Some(audience) = payload.get("outputAudience") {
-        if payload["purpose"] != "agent" || !matches!(audience.as_str(), Some("user" | "internal"))
+        if payload["purpose"] != "agent"
+            || !matches!(
+                audience.as_str(),
+                Some("user" | "internal" | "progress" | "acceptance")
+            )
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "A coordinator output requires a user or internal audience.",
+                "Invalid publication audience for this agent turn.",
             ));
         }
     }
@@ -7704,8 +7718,10 @@ mod tests {
             "payload":{"providerRequestId":"request:one","purpose":"agent","providerRuntimeRef":"runtime:one",
                 "outcome":"completed","orderedCallIds":[],"outputAudience":"internal"}});
         validate_new_event(&event, false).unwrap();
-        event["payload"]["outputAudience"] = json!("user");
-        validate_new_event(&event, false).unwrap();
+        for audience in ["user", "progress", "acceptance"] {
+            event["payload"]["outputAudience"] = json!(audience);
+            validate_new_event(&event, false).unwrap();
+        }
         event["payload"]["outputAudience"] = json!("unknown");
         assert!(validate_new_event(&event, false).is_err());
     }
@@ -8437,6 +8453,18 @@ mod tests {
             "payload":{"sourceMemberId":"pi","sourceMemberName":"Pi 复核员","deliveryId":"d1","messageId":"m1","text":"Ready for review"}});
         let saved = journal.append(&event).unwrap();
         assert_eq!(saved["payload"]["sourceMemberName"], "Pi 复核员");
+        event["payload"]["messageType"] = json!("ready");
+        event["payload"]["senderAwaitingReply"] = json!(true);
+        let saved = journal.append(&event).unwrap();
+        assert_eq!(saved["payload"]["senderAwaitingReply"], true);
+        for invalid in [json!(false), json!("true")] {
+            event["payload"]["senderAwaitingReply"] = invalid;
+            assert!(journal.append(&event).is_err());
+        }
+        event["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("senderAwaitingReply");
         event["payload"]["sourceMemberName"] = json!("");
         assert!(journal.append(&event).is_err());
     }

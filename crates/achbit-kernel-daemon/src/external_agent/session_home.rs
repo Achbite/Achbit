@@ -201,7 +201,10 @@ mod tests {
             fs::write(&dotenv, id).unwrap();
             provision(Kind::Dsh, &account, &home).unwrap();
             assert_eq!(fs::read_to_string(dotenv).unwrap(), id);
-            assert_eq!(fs::read_to_string(home.join(".dsh/settings.json")).unwrap(), "{}");
+            assert_eq!(
+                fs::read_to_string(home.join(".dsh/settings.json")).unwrap(),
+                "{}"
+            );
         }
     }
 

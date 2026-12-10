@@ -17,6 +17,10 @@ fn descriptor(
             json!([opt(payload, "reviewerId").unwrap_or(actor)]),
             kind,
         ),
+        "vendor.input.requested" => message(actor, json!(["@user"]), kind),
+        "vendor.input.answered" => message("@user", json!([actor]), kind),
+        "vendor.input.returned" => state("vendor.input", json!("answered"), "returned"),
+        "vendor.input.closed" => state("vendor.input", Value::Null, "closed"),
         "message.sent" => message(actor, payload["to"].clone(), req(payload, "type")?),
         "message.acknowledged"
         | "message.undeliverable"
@@ -97,6 +101,8 @@ fn descriptor(
         "attempt.opinion.requested" => message(actor, json!([id(payload, "reviewerId")?]), kind),
         "attempt.opinion.returned" => message(id(payload, "senderId")?, json!([actor]), kind),
         "attempt.review.assigned" => message("@host", json!([actor]), kind),
+        "member.assignment.required" => message("@host", json!([actor]), kind),
+        "project.accepted" => message(actor, json!(["@user"]), kind),
         "attempt.reviewed" => message(
             opt(payload, "decidedBy").unwrap_or("@host"),
             json!([actor]),

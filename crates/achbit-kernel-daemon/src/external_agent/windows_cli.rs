@@ -22,18 +22,35 @@ pub(super) fn member_command(kind: Kind, registered: &Path) -> Result<Command, S
     // Match the account adapter's package resolution, but a member uses the
     // Node executable delivered with this Host instead of consulting PATH.
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
-    let root = achbit_host_connection::runtime_root(current.parent().ok_or("member_runtime_directory_missing")?)
-        .map_err(|e| e.to_string())?;
+    let root = achbit_host_connection::runtime_root(
+        current.parent().ok_or("member_runtime_directory_missing")?,
+    )
+    .map_err(|e| e.to_string())?;
     let node = root.join("node/bin/node.exe");
-    let resolved = resolve(kind, registered, node.parent().map(Path::to_owned).into_iter())?;
+    let resolved = resolve(
+        kind,
+        registered,
+        node.parent().map(Path::to_owned).into_iter(),
+    )?;
     let entry = member_entry(&resolved)?;
-    let package = entry.parent().and_then(Path::parent).ok_or("external_agent_windows_package_bin_invalid")?;
-    let manifest: serde_json::Value = serde_json::from_reader(fs::File::open(package.join("package.json")).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if manifest["name"] != "@deepseek-ai/dsh" || manifest["version"] != "0.2.2-rc.5" || entry != package.join("lib/bin.js") {
+    let package = entry
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("external_agent_windows_package_bin_invalid")?;
+    let manifest: serde_json::Value = serde_json::from_reader(
+        fs::File::open(package.join("package.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if manifest["name"] != "@deepseek-ai/dsh"
+        || manifest["version"] != "0.2.2-rc.5"
+        || entry != package.join("lib/bin.js")
+    {
         return Err("external_agent_windows_dsh_entry_unverified".into());
     }
-    let mut cmd = Command::new(node.canonicalize().map_err(|e| format!("external_agent_windows_node_unavailable: {e}"))?);
+    let mut cmd = Command::new(
+        node.canonicalize()
+            .map_err(|e| format!("external_agent_windows_node_unavailable: {e}"))?,
+    );
     cmd.arg(entry);
     Ok(cmd)
 }
@@ -41,7 +58,10 @@ pub(super) fn member_command(kind: Kind, registered: &Path) -> Result<Command, S
 #[cfg(windows)]
 pub(super) fn member_entry(cmd: &Command) -> Result<&Path, String> {
     let mut args = cmd.get_args();
-    let entry = args.next().map(Path::new).ok_or("external_agent_windows_expected_package_entry")?;
+    let entry = args
+        .next()
+        .map(Path::new)
+        .ok_or("external_agent_windows_expected_package_entry")?;
     if args.next().is_some() || !entry.is_absolute() {
         return Err("external_agent_windows_expected_package_entry".into());
     }
@@ -54,14 +74,22 @@ pub(super) fn pin_entry(entry: &Path) -> Result<Vec<fs::File>, String> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
-    let parent = entry.parent().ok_or("external_agent_windows_expected_package_entry")?;
+    let parent = entry
+        .parent()
+        .ok_or("external_agent_windows_expected_package_entry")?;
     let mut pins = Vec::new();
     for dir in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        pins.push(crate::windows_publish::pin_directory(dir)
-            .map_err(|e| format!("external_agent_windows_install_directory: {e}"))?);
+        pins.push(
+            crate::windows_publish::pin_directory(dir)
+                .map_err(|e| format!("external_agent_windows_install_directory: {e}"))?,
+        );
     }
-    let file = fs::File::options().read(true).share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(entry).map_err(|e| e.to_string())?;
+    let file = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(entry)
+        .map_err(|e| e.to_string())?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err("external_agent_windows_invalid_package_entry".into());

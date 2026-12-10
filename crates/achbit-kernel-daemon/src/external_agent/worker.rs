@@ -1,7 +1,7 @@
 //! Capacity is consumed only by claimed jobs. The worker listens for committed
 //! changes and child exits; no periodic scan is needed while idle.
-use super::{Kind, Run, executable, launch};
-use crate::{HostState, collaboration as store};
+use super::{executable, launch, Kind, Run};
+use crate::{collaboration as store, HostState};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -165,7 +165,6 @@ async fn run_job(
             #[cfg(windows)]
             super::windows_launch::require_dispatch_support(kind, &job.transport)?;
             let program = executable(kind, &job.executable)?;
-            let account = registration_home(&data, &job.storage_key)?;
             // Standalone legacy members have no owner Session. Their vendor state
             // is attempt-local and disappears when the process is reaped.
             let ephemeral;
@@ -182,7 +181,10 @@ async fn run_job(
                     .map_err(|e| e.to_string())?;
                 ephemeral.path().to_owned()
             };
-            super::session_home::provision(kind, &account, &home).map_err(|e| e.to_string())?;
+            if !job.vendor_execution {
+                let account = registration_home(&data, &job.storage_key)?;
+                super::session_home::provision(kind, &account, &home).map_err(|e| e.to_string())?;
+            }
             launch(
                 kind,
                 &program,

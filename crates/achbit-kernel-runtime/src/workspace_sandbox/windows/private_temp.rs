@@ -19,7 +19,10 @@ pub fn prepare(local: &Path, network: bool) -> Result<(), String> {
             let status = unsafe { GetCurrentPackageFamilyName(&mut length, family.as_mut_ptr()) };
             super::os::code("Read member host package family", status)?;
             let family = OsString::from_wide(&family[..length as usize - 1]);
-            packages.join(family).join("AC").join(format!("#!{profile}"))
+            packages
+                .join(family)
+                .join("AC")
+                .join(format!("#!{profile}"))
         }
         ERROR_SUCCESS => return Err("Windows returned an empty member host package family".into()),
         error => return Err(format!("Query member host package family: Win32 {error}")),

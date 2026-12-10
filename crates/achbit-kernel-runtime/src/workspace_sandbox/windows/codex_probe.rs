@@ -1,6 +1,6 @@
 //! Offline Debug verification for a pinned official Codex executable.
 //! No prompt, credentials, provider, mailbox tool, or project state is loaded.
-use super::{Sandbox, Trace, finish, member_bridge::Bridge};
+use super::{finish, member_bridge::Bridge, Sandbox, Trace};
 use crate::file_access::FileAccessScope;
 use std::{
     future::Future,
@@ -165,29 +165,32 @@ pub fn run_dsh_entry<F: Future<Output = Result<(), String>>>(
         std::fs::create_dir(dir).map_err(|e| format!("Create isolated DSH directory: {e}"))?;
     }
     super::private_temp::prepare(&local, false)?;
-    let system = std::path::PathBuf::from(
-        std::env::var_os("SystemRoot").ok_or("SystemRoot is missing")?,
-    );
+    let system =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot is missing")?);
     let visible = crate::file_access::process_visible_path;
     let mut cmd = Command::new(&program);
-    cmd.args(["--preserve-symlinks", "--preserve-symlinks-main", "--require"])
-        .arg(&carrier)
-        .arg(&entry)
-        .args(["--profile", "acp"])
-        .current_dir(&scratch)
-        .env_clear()
-        .env("SystemRoot", &system)
-        .env("WINDIR", &system)
-        .env("PATH", system.join("System32"))
-        .env("HOME", visible(&home))
-        .env("USERPROFILE", visible(&home))
-        .env("APPDATA", visible(&roaming))
-        .env("LOCALAPPDATA", visible(&local))
-        .env("DSH_HOME", visible(&home))
-        .env("ACHBIT_DSH_PACKAGE_ROOT", visible(&bundle))
-        .env("TEMP", visible(&scratch))
-        .env("TMP", visible(&scratch))
-        .env("NO_COLOR", "1");
+    cmd.args([
+        "--preserve-symlinks",
+        "--preserve-symlinks-main",
+        "--require",
+    ])
+    .arg(&carrier)
+    .arg(&entry)
+    .args(["--profile", "acp"])
+    .current_dir(&scratch)
+    .env_clear()
+    .env("SystemRoot", &system)
+    .env("WINDIR", &system)
+    .env("PATH", system.join("System32"))
+    .env("HOME", visible(&home))
+    .env("USERPROFILE", visible(&home))
+    .env("APPDATA", visible(&roaming))
+    .env("LOCALAPPDATA", visible(&local))
+    .env("DSH_HOME", visible(&home))
+    .env("ACHBIT_DSH_PACKAGE_ROOT", visible(&bundle))
+    .env("TEMP", visible(&scratch))
+    .env("TMP", visible(&scratch))
+    .env("NO_COLOR", "1");
     let scope = FileAccessScope {
         read: vec![bundle, carrier.clone()],
         home: Some(home),

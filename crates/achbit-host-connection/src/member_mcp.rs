@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-pub const DESCRIPTION: &str = "Use message.send to address project contacts by display name in to, with text, business type, and optional tags. The project routes each message to its recipients. Use task.create with member and title to assign work. Existing member IDs are also accepted. Use member.contacts to discover eligible peers. To answer a question, use its replyWith fields and add your answer in text. For additional mail use message.recv and acknowledge the returned deliveryId. Questions already delivered with this turn include their sender and replyWith address. To suspend your task until a reply arrives, use message.wait with your own outgoing question messageId in replyTo and save the next step in checkpoint. Inspect a delegated result with attempt.read, then use task.review to accept it or request revision with evidence. Use task.retry to dispatch the revision or a permitted recovery.";
+pub const DESCRIPTION: &str = "Use message.send to address project contacts by display name in to, with text, business type, and optional tags. The project routes each message to its recipients. Use task.create with member and title to assign work. Existing member IDs are also accepted. Use member.contacts to discover eligible peers. Send type ready to announce that you are ready for an expected handoff. It is delivered with the recipient's next work and carries the address for their handoff. Use type question when you need the recipient to resolve a separate question now. When answering a question, use its replyWith fields and add the answer in text. Use the incoming letter’s replyWith.replyTo for a direct response to its sender, including proofreading or confirming their handoff. The incoming letter’s top-level replyTo is its parent in the exchange. For a separate recipient, use the reply address from that recipient’s own letter if it applies. Independent letters start their own work. For additional mail use message.recv and acknowledge the returned deliveryId. The Host resolves a delivered question’s replyWith address to its original sender. To suspend your task until a reply arrives, use message.wait with the messageId of your own outgoing question, readiness letter, or handoff in replyTo and save the next step in checkpoint. Inspect a delegated result with attempt.read, then use task.review to accept it or request revision with evidence. Use task.retry to dispatch the revision or a permitted recovery.";
 
 /// JSON-RPC IDs are scoped to one connection. Retried frames reuse their request
 /// identity, while subsequent clients can start numbering at one again.
@@ -52,9 +52,10 @@ pub fn schema() -> Value {
             "reason":{"type":"string","description":"Why this exact read is needed for the assigned task."},
             "to":{"type":"array","items":{"type":"string"},"description":"Recipient display names"},
             "member":{"type":"string","description":"Display name of the member to assign"},
-            "type":{"type":"string"},"text":{"type":"string"},"deliveryId":{"type":"string"},
+            "type":{"type":"string","description":"Use ready for a preparation or availability notice ahead of assigned work. Use question for a separate decision from the recipient. A handoff delivers work for the recipient to do in their assigned role. Finish your turn when you can proceed only on future mail; the Host will deliver it."},
+            "text":{"type":"string"},"deliveryId":{"type":"string"},
             "requestId":{"type":"string","description":"Optional stable identity for a cross-connection retry. The transport normally supplies it."},
-            "replyTo":{"type":"string"},"checkpoint":{"type":"string"},
+            "replyTo":{"type":"string","description":"For message.send answering a letter, copy its replyWith.replyTo. For message.wait, use the messageId returned by your own outgoing message."},"checkpoint":{"type":"string"},
             "taskId":{"type":"string"},"attemptId":{"type":"string"},"memberId":{"type":"string"},"title":{"type":"string"},
             "decisionId":{"type":"string"},"decision":{"enum":["accept","revise"]},"note":{"type":"string","description":"Evidence supporting your decision as the responsible coordinator, after attempt.read."}
         },
