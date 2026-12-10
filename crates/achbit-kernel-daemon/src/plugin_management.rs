@@ -140,11 +140,34 @@ pub(crate) fn application(state: &AppState, plugin: &Value, enabled: bool) -> Va
     }
 }
 
+/// The display/manifest ID can repeat across kinds and Skill mounts. Keep the
+/// settings owner's registration ID available for unambiguous management.
+pub(crate) fn registration_id(kind: &str, source: &Value, plugin: &Value) -> String {
+    let id = source["id"]
+        .as_str()
+        .or_else(|| plugin["id"].as_str())
+        .or_else(|| source["path"].as_str())
+        .expect("registered path");
+    format!("{kind}:{id}")
+}
+
+fn inspected_application(state: &AppState, plugin: &Value, enabled: bool) -> Value {
+    match plugin.get("error") {
+        Some(error) => json!({"status":"failed","error":error}),
+        None => application(state, plugin, enabled),
+    }
+}
+
 pub(crate) fn inspect_registration(kind: &str, source: &Value) -> Value {
     let path = source["path"]
         .as_str()
         .expect("validated registration path");
-    let error = match inspect_plugin(path) {
+    let inspected = if kind == "guidance" && FsPath::new(path).is_dir() {
+        crate::local_agent_plugins::inspect_skill_mount(source)
+    } else {
+        inspect_plugin(path)
+    };
+    let error = match inspected {
         Ok(plugin) if plugin["kind"] != kind => format!(
             "Registered {kind} plugin contains a {} artifact",
             plugin["kind"]
@@ -174,6 +197,7 @@ fn registrations(settings: &Value) -> Result<Vec<(String, Value)>, String> {
     for (kind, key) in SOURCES {
         for source in crate::plugin_installation::source_list(settings, key)? {
             let mut metadata = inspect_registration(kind, &source);
+            metadata["registrationId"] = json!(registration_id(kind, &source, &metadata));
             metadata["enabled"] = source["enabled"].clone();
             items.push(((*key).into(), metadata));
         }
@@ -190,11 +214,7 @@ pub(crate) fn inventory_owned(state: &AppState) -> Result<Value, String> {
         .clone();
     let mut plugins = Vec::new();
     for (_, mut plugin) in registrations(&settings)? {
-        plugin["application"] = if plugin.get("error").is_some() {
-            json!({"status":"failed","error":plugin["error"]})
-        } else {
-            application(state, &plugin, plugin["enabled"] == true)
-        };
+        plugin["application"] = inspected_application(state, &plugin, plugin["enabled"] == true);
         plugins.push(plugin);
     }
     Ok(json!({"plugins":plugins}))
@@ -247,13 +267,15 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     let matches: Vec<_> = entries
         .into_iter()
         .filter(|(_, plugin)| {
-            plugin["path"].as_str() == Some(target) || plugin["id"].as_str() == Some(target)
+            plugin["registrationId"].as_str() == Some(target)
+                || plugin["path"].as_str() == Some(target)
+                || plugin["id"].as_str() == Some(target)
         })
         .collect();
     if matches.len() != 1 {
         return ApiResponse::error(
             "plugin_target_invalid",
-            "Choose one installed plugin ID or exact path from plugins list.",
+            "Choose one registrationId, unique plugin ID or exact installed path from plugins list.",
         );
     }
     let (key, mut plugin) = matches.into_iter().next().unwrap();
@@ -268,7 +290,12 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
                 path: candidate,
                 replace_path: Some(path),
             },
-            Some(&key),
+            Some((
+                &key,
+                plugin["registrationId"]
+                    .as_str()
+                    .expect("installed identity"),
+            )),
             None,
         );
     }
@@ -278,7 +305,14 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     };
     let index = sources
         .iter()
-        .position(|source| source["path"] == path)
+        .position(|source| {
+            source["path"] == path
+                && registration_id(
+                    plugin["kind"].as_str().expect("installed kind"),
+                    source,
+                    &plugin,
+                ) == plugin["registrationId"]
+        })
         .expect("registered source");
     let removed = matches!(request, ManageRequest::Remove { .. });
     let enabled = matches!(request, ManageRequest::Enable { .. });
@@ -300,7 +334,11 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
             } else {
                 json!({"status":"saved"})
             };
-            data["application"] = application(state, &plugin, enabled);
+            data["application"] = if enabled {
+                inspected_application(state, &plugin, true)
+            } else {
+                application(state, &plugin, false)
+            };
         }
     }
     response

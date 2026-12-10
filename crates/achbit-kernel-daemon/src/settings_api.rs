@@ -227,8 +227,11 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
                 )
             }
         };
+        let data = gui.paths.directories.data_dir.clone();
+        let mut stopped = crate::service_plugins::StoppedServices::default();
         if let Some(sources) = &service_sources {
-            if let Err(error) = gui.service_plugins.prepare(sources) {
+            if let Err(error) = gui.service_plugins.prepare(sources, &mut stopped) {
+                let error = gui.service_plugins.restore(stopped, &data, error);
                 return ApiResponse::error("service_plugin_stop_failed", error);
             }
         }
@@ -252,6 +255,7 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
                 }
             })
         {
+            let error = gui.service_plugins.restore(stopped, &data, error);
             return ApiResponse::error("write_settings_failed", error);
         }
         gui.user_settings = next_settings.clone();
@@ -263,7 +267,6 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
             crate::collaboration::notify_changes();
         }
         if let Some(sources) = &service_sources {
-            let data = gui.paths.directories.data_dir.clone();
             gui.service_plugins.activate(sources, &data);
         }
     }

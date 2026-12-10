@@ -76,7 +76,7 @@ struct InstanceState {
 }
 
 struct Supervisor {
-    stop: mpsc::Sender<mpsc::SyncSender<Result<(), String>>>,
+    stop: mpsc::Sender<mpsc::SyncSender<Result<bool, String>>>,
     thread: std::thread::JoinHandle<Result<(), String>>,
 }
 
@@ -129,7 +129,7 @@ impl Instance {
         let source = self.source.clone();
         let data = data.to_owned();
         let state = Arc::clone(&self.state);
-        let (stop, commands) = mpsc::channel::<mpsc::SyncSender<Result<(), String>>>();
+        let (stop, commands) = mpsc::channel::<mpsc::SyncSender<Result<bool, String>>>();
         let (started, startup) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("achbit-plugin-service".into())
@@ -161,6 +161,7 @@ impl Instance {
                     };
                     match command {
                         Ok(reply) => {
+                            let was_running = active;
                             let result = process.stop(true);
                             active = false;
                             {
@@ -174,7 +175,7 @@ impl Instance {
                                 }
                             }
                             changes.send_replace(());
-                            let _ = reply.send(result);
+                            let _ = reply.send(result.map(|()| was_running));
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -208,16 +209,17 @@ impl Instance {
             .map_err(|error| format!("Service supervisor startup: {error}"))?
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<bool, String> {
         let Some(supervisor) = &self.supervisor else {
-            return Ok(());
+            return Ok(false);
         };
         let (reply, stopped) = mpsc::sync_channel(1);
+        let mut was_running = false;
         if supervisor.stop.send(reply).is_ok() {
             // An independently observed exit can finish between send and receive.
             // Joining below proves cleanup; a missing reply is not assumed success.
             if let Ok(result) = stopped.recv() {
-                result?;
+                was_running = result?;
             }
         }
         let supervisor = self.supervisor.take().expect("owned supervisor");
@@ -226,7 +228,7 @@ impl Instance {
             .join()
             .map_err(|_| "Service supervisor panicked".to_owned())??;
         self.state.lock().expect("service state lock").ready = None;
-        Ok(())
+        Ok(was_running)
     }
 }
 
@@ -334,6 +336,10 @@ fn start_service(
     Ok(ready)
 }
 
+/// Removed supervisors are kept until the settings publication commits.
+#[derive(Default)]
+pub(crate) struct StoppedServices(Vec<(Instance, bool)>);
+
 pub(crate) struct ServicePlugins {
     entries: BTreeMap<String, Instance>,
     closed: bool,
@@ -355,7 +361,11 @@ impl std::fmt::Debug for ServicePlugins {
 }
 impl ServicePlugins {
     /// Stop before publishing a disable/removal. A cleanup failure retains ownership.
-    pub(crate) fn prepare(&mut self, desired: &[Source]) -> Result<(), String> {
+    pub(crate) fn prepare(
+        &mut self,
+        desired: &[Source],
+        stopped: &mut StoppedServices,
+    ) -> Result<(), String> {
         if self.closed {
             return Err("Host is shutting down".into());
         }
@@ -370,15 +380,45 @@ impl ServicePlugins {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in removing {
-            self.entries
+            let was_running = self
+                .entries
                 .get_mut(&id)
                 .expect("known instance")
                 .stop()
                 .map_err(|e| format!("{id}: {e}"))?;
-            self.entries.remove(&id);
+            stopped.0.push((
+                self.entries.remove(&id).expect("stopped instance"),
+                was_running,
+            ));
             self.changes.send_replace(());
         }
         Ok(())
+    }
+
+    /// Restore only instances actually stopped by the rejected transaction.
+    pub(crate) fn restore(
+        &mut self,
+        stopped: StoppedServices,
+        data: &Path,
+        mut error: String,
+    ) -> String {
+        for (mut item, was_running) in stopped.0 {
+            let id = item.source.id.clone();
+            if was_running {
+                let node = crate::session_service::resolve_node().map_err(|e| e.message);
+                if let Err(restart) = item.start(
+                    &data.join("service-plugins").join(&id),
+                    node,
+                    self.changes.clone(),
+                ) {
+                    item.state.lock().expect("service state lock").error = Some(restart.clone());
+                    error.push_str(&format!("; restore {id}: {restart}"));
+                }
+            }
+            self.entries.insert(id, item);
+            self.changes.send_replace(());
+        }
+        error
     }
 
     pub(crate) fn activate(&mut self, desired: &[Source], data: &Path) {
@@ -585,11 +625,14 @@ readline.createInterface({input:process.stdin}).once('line', line => {
                 registry.shutdown().unwrap();
             } else {
                 registry
-                    .prepare(&if removal {
-                        vec![]
-                    } else {
-                        fixture.source(false)
-                    })
+                    .prepare(
+                        &if removal {
+                            vec![]
+                        } else {
+                            fixture.source(false)
+                        },
+                        &mut StoppedServices::default(),
+                    )
                     .unwrap();
             }
             assert!(
@@ -606,7 +649,7 @@ readline.createInterface({input:process.stdin}).once('line', line => {
             );
         }
         assert!(registry
-            .prepare(&fixture.source(true))
+            .prepare(&fixture.source(true), &mut StoppedServices::default())
             .unwrap_err()
             .contains("shutting down"));
     }
@@ -654,7 +697,9 @@ readline.createInterface({input:process.stdin}).once('line', line => {
             std::fs::read_to_string(fixture.0.join("starts")).unwrap(),
             "1"
         );
-        registry.prepare(&fixture.source(false)).unwrap();
+        registry
+            .prepare(&fixture.source(false), &mut StoppedServices::default())
+            .unwrap();
         std::fs::write(
             fixture.0.join("entry.cjs"),
             "process.stderr.write('fixture startup failure');process.exit(3)",

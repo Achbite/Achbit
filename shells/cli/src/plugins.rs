@@ -60,13 +60,14 @@ pub async fn run(client: &HttpKernelClient, command: PluginCommand) -> Result<Ou
                 let matches: Vec<Value> = items
                     .iter()
                     .filter(|item| {
-                        item["id"].as_str() == Some(&target)
+                        item["registrationId"].as_str() == Some(&target)
+                            || item["id"].as_str() == Some(&target)
                             || item["path"].as_str() == Some(&target)
                     })
                     .cloned()
                     .collect();
                 if matches.len() != 1 {
-                    return Err("Choose one plugin ID or installed path from plugins list.".into());
+                    return Err("Choose one registrationId, unique plugin ID or exact installed path from plugins list.".into());
                 }
                 inventory["plugins"] = json!(matches);
             }
