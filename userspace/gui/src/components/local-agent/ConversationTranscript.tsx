@@ -217,6 +217,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
           className={`local-agent__message local-agent__message--${item.value.role}${item.value.replyToInteraction ? ' local-agent__message--answer' : ''}`}
         >
           <div className="local-agent__message-content">
+            {item.value.publicationKind && <small>{t(language, `collaboration.publication.${item.value.publicationKind}`)}</small>}
             {item.value.replyToInteraction && <InteractionReplyQuote sessionId={sessionKey} interactionId={item.value.replyToInteraction.interactionId}
               prompt={item.value.replyToInteraction.prompt} language={language} onToggle={viewport.anchorDisclosure} />}
             {(item.value.content.trim() || item.value.replyToInteraction) && (

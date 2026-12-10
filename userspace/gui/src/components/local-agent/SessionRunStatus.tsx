@@ -5,11 +5,12 @@ import { t, type UiLanguage } from '../../i18n';
 interface SessionRunStatusProps {
   run: ConversationSessionStatus['run'];
   language: UiLanguage;
+  id?: string;
   emptyLabel?: string;
   compact?: boolean;
 }
 
-export function SessionRunStatus({ run, language, emptyLabel, compact = false }: SessionRunStatusProps) {
+export function SessionRunStatus({ run, language, id, emptyLabel, compact = false }: SessionRunStatusProps) {
   const status = run?.status ?? 'idle';
   const label = !run
     ? emptyLabel ?? t(language, 'agent.run.status.idle')
@@ -18,7 +19,7 @@ export function SessionRunStatus({ run, language, emptyLabel, compact = false }:
       : t(language, `agent.run.status.${status}`);
   const spinning = status === 'running' || status === 'releasing';
   return (
-    <span
+    <span id={id}
       className={`local-agent__run-label local-agent__run-label--${status}${compact ? ' local-agent__run-label--compact' : ''}`}
       role="status"
       aria-label={compact ? label : undefined}

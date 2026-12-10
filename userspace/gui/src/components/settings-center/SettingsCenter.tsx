@@ -14,6 +14,9 @@ import {
 } from './sections/CategorizedSettingsSections';
 import LlmSection from './sections/LlmSection';
 import type { ModelSettingsTarget } from './modelSettingsNavigation';
+import { CollaborationSettings } from '../collaboration/CollaborationSettings';
+import type { TeamSettingsTarget } from '../collaboration/TeamSettingsButton';
+import { useCollaborationMode } from '../collaboration/projectView';
 import { AgentRegistry } from '../collaboration/AgentRegistry';
 import PluginsSection, { type PluginsView } from './sections/PluginsSection';
 import AchbitShellIcon, { type AchbitShellIconName } from '../shared/AchbitShellIcon';
@@ -27,7 +30,7 @@ interface SettingsCenterProps {
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
   workbenchNavigation?: { id: string; hidden: boolean };
-  initialRegistry?: boolean;
+  initialTeam?: TeamSettingsTarget | null;
   initialModelTarget?: ModelSettingsTarget | null;
 }
 
@@ -36,15 +39,20 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   serverVersion,
   navigationTarget,
   workbenchNavigation,
-  initialModelTarget, initialRegistry,
+  initialModelTarget, initialTeam,
 }) => {
+  const { collaborationProjectId, sessionId } = useCollaborationMode();
+  const team = initialTeam ?? (collaborationProjectId && sessionId ? { projectId: collaborationProjectId, scopeSessionId: sessionId } : null);
   const inheritedInteraction = useInteractionFocus();
   const [localInteraction] = useState(createInteractionFocus);
   const interaction = inheritedInteraction ?? localInteraction;
   useEffect(() => () => interaction.clearReveal(), [interaction]);
   const [activeKey, setActiveKey] = useState<SettingsKey>(
-    () => initialRegistry ? 'members' : initialModelTarget ? 'llm' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
+    () => initialTeam ? 'members' : initialModelTarget ? 'llm' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
   );
+  const [teamPage, setTeamPage] = useState(() => initialTeam != null || takeRestoredInterfaceView('memberSettingsOpen', false));
+  const teamLink = useRef<HTMLButtonElement>(null);
+  useInterfaceReloadView('memberSettingsOpen', teamPage);
   const [searchEntries, setSearchEntries] = useState<Record<string, SettingsSearchEntry[]>>({});
   const register = useCallback((owner: string, entries: SettingsSearchEntry[]) => setSearchEntries((current) => ({ ...current, [owner]: entries })), []);
   const scrollRef = useRef<HTMLElement>(null);
@@ -79,13 +87,21 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const definitions = settingsSearchDefinitions(language, environment?.os);
   const entries = [
     ...items.map((item) => ({ id: `page-${item.key}`, title: item.label, category: item.key, keywords: t(language, `settings.search.terms.${item.key}`) })),
+    { id: 'team-settings', title: t(language, 'collaboration.settings'), category: 'members', keywords: t(language, 'settings.search.terms.collaboration') },
     ...definitions,
     ...Object.values(searchEntries).flat(),
   ];
   const matches = entries.filter((entry) => items.some((item) => item.key === entry.category) && matchesSettingsQuery(searchQuery, entry.title, entry.keywords ?? ''));
   const navigate = (key: SettingsKey, target?: string) => {
     interaction.clearReveal();
-    pendingTarget.current = target ?? null;
+    pendingTarget.current = searching ? target ?? null : null;
+    if (key === 'members') {
+      setTeamPage(target === 'team-settings');
+      if (target === 'team-settings' && !searching && interaction.keyboard) {
+        requestAnimationFrame(() => document.getElementById('setting-team-settings')?.focus({ preventScroll: true }));
+      }
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    }
     if (key === 'plugins' && target?.startsWith('plugin-')) {
       setPluginsView({ tab: target === 'plugin-marketplace' ? 'discover' : 'all', search: '' });
     }
@@ -93,6 +109,11 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     setActiveKey(key); setSearchQuery('');
     setVisited((current) => current.includes(key) ? current : [...current, key]);
   };
+  function backToRegistry(restoreFocus = interaction.keyboard) {
+    navigate('members');
+    if (restoreFocus) requestAnimationFrame(() => teamLink.current?.focus({ preventScroll: true }));
+  }
+  useSettingsEscape(!searching && activeKey === 'members' && teamPage, () => backToRegistry(true));
   useEffect(() => {
     if (searching) setVisited((current) => [...new Set([...current, ...items.map((item) => item.key)])]);
   }, [searching]);
@@ -100,7 +121,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     if (searching || !pendingTarget.current) return;
     const element = targets.current.get(pendingTarget.current) ?? document.getElementById(`setting-${pendingTarget.current}`);
     if (element) { interaction.reveal(element); pendingTarget.current = null; }
-  }, [searching, activeKey, visited]);
+  }, [searching, activeKey, visited, teamPage]);
 
   const body = (key: SettingsKey) => {
     switch (key) {
@@ -119,7 +140,12 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       case 'permissions':
         return <AgentSettingsSection category={key} />;
       case 'members':
-        return <AgentRegistry language={language} active={!searching && activeKey === 'members'} />;
+        return <>
+          <div hidden={teamPage}><AgentRegistry language={language} active={!searching && activeKey === 'members' && !teamPage}
+            teamLink={teamLink} onOpenTeam={() => navigate('members', 'team-settings')} /></div>
+          {teamPage && <CollaborationSettings key={team?.scopeSessionId} team={team} language={language}
+            active={!searching && activeKey === 'members'} onBack={() => backToRegistry()} />}
+        </>;
       case 'llm':
         return <LlmSection active={!searching && activeKey === 'llm'} initialModelTarget={initialModelTarget} />;
       case 'plugins':

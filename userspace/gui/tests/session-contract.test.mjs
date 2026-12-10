@@ -5264,14 +5264,26 @@ test('GUI consumes Session citation display, keeps original facts, and settles o
 test('workbench control examples use region data and Host actions while retaining Reader content', async t => {
   const { default: plugin } = await import('../../../ui-plugins/workbench-controls/index.mjs');
   class Element {
-    children = []; style = {}; attributes = {};
+    children = []; style = {}; attributes = {}; dataset = {};
+    get isConnected() { return !!this.parentElement; }
+    focus() { document.activeElement = this; }
+    removeAttribute(name) { delete this.attributes[name]; }
+    insertBefore(child, next) {
+      if (child.parentElement) child.remove();
+      const index = next ? this.children.indexOf(next) : this.children.length;
+      this.children.splice(index, 0, child); child.parentElement = this;
+    }
     append(...children) { for (const child of children) { child.parentElement = this; this.children.push(child); } }
     replaceChildren(...children) { this.children = []; this.append(...children); }
     setAttribute(name, value) { this.attributes[name] = value; }
-    remove() { this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
+    remove() {
+      this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+      this.parentElement = null;
+      if (document.activeElement === this) document.activeElement = document.body;
+    }
   }
   const oldDocument = globalThis.document;
-  globalThis.document = { createElement() { return new Element(); } };
+  globalThis.document = { body: new Element(), activeElement: null, createElement() { return new Element(); } };
   const views = [], mounts = new Map(), calls = [];
   t.after(() => {
     for (const view of views) view.dispose();
@@ -5300,10 +5312,15 @@ test('workbench control examples use region data and Host actions while retainin
     selectSettingsPage(id) { calls.push(['page', id]); }, setSettingsSearch(query) { calls.push(['search', query]); },
   } }));
   const [search, pages] = navigation.children[0].children;
+  const focusedPage = pages.children[1]; focusedPage.focus();
   pages.children[1].onclick(); search.value = 'model'; search.oninput();
   views[1].update(input({ ...navigationData, searchQuery: 'model' }));
   assert.equal(navigation.children[0].children[0], search, 'search keeps its input node through owner updates');
   assert.equal(pages.children[0].attributes['aria-current'], undefined);
+  assert.equal(pages.children[1], focusedPage);
+  assert.equal(document.activeElement, focusedPage);
+  views[1].update(input({ ...navigationData, pages: [navigationData.pages[0]] }));
+  assert.equal(document.activeElement, pages.children[0]);
 
   const tree = new Element();
   views.push(mounts.get('reader.tree')(tree, input({ kind: 'resourceTree', filter: '', showRuntime: false, watchError: 'Original watch failure', items: [

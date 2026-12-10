@@ -31,6 +31,11 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
   await viewport(1440);await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-live':'1'});
   await evaluate('window.echoFixture.readingContent("project")');await until(exists('.project-session-members [data-history-member="helper"]'));
   assert.equal(await evaluate('Array.from(document.querySelectorAll(".project-session-members [data-history-member]"),e=>e.dataset.historyMember).join()'),'helper');
+  const memberStatus = await evaluate(`(() => {
+    const link = document.querySelector('.project-session-members [data-history-member="helper"]');
+    return document.getElementById(link.getAttribute('aria-describedby'))?.textContent;
+  })()`);
+  assert.ok(memberStatus?.trim(), 'the focused member link describes its current state');
   await click('[data-project-manage]');await until(exists('.project-tree'));
   assert.equal(await evaluate('document.querySelector(".project-tree").textContent.includes("项目统筹") && !document.querySelector(\'.project-tree [data-history-member="center"]\')'),true);
   await click('[data-project-overview-back]');

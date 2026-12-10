@@ -173,7 +173,6 @@
 .project-team-manage { margin-inline-start: auto; font-size: var(--ac-font-caption); color: var(--ac-muted); }
 .project-team-actions > summary > .ac-disclosure-summary__chevron { margin-inline-start: 0; }
 .project-team-actions .project-actions { padding: 5px 0; }
-.project-open-registry { justify-self: start; margin-top: 6px; }
 .project-event-fold > summary { min-height: 24px; gap: 7px; }
 .project-event-fold > summary small { margin: 0; }
 

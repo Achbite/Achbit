@@ -3,7 +3,7 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useContext, useRef, useState } from 'react';
 import type { CollaborationAgentKind, CollaborationRegistration } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
-import { Button, DisclosureSummary, NativeSelect, PanelHeader, SegmentedControl, ToggleSwitch } from '../../ui-components';
+import { Button, DisclosureSummary, NativeSelect, PanelHeader, SegmentedControl, ToggleSwitch, UiIcon } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import { projectText } from './projectView';
 import './collaboration.css';
@@ -23,7 +23,9 @@ function AccountDirectory({ entry, tr }: { entry: CollaborationRegistration; tr:
       { directory: { pi: '.pi/agent', dsh: '.dsh', codex: '.codex' }[entry.kind] })}</small></dd></>;
 }
 
-export function AgentRegistry({ language, active }: { language: UiLanguage; active: boolean }) {
+export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
+  language: UiLanguage; active: boolean; onOpenTeam?: () => void; teamLink?: React.Ref<HTMLButtonElement>;
+}) {
   const tr = projectText(language);
   const registry = useRegistrations(active);
   const identity = useUiOwner('collaboration.registry');
@@ -84,6 +86,8 @@ export function AgentRegistry({ language, active }: { language: UiLanguage; acti
       {filter === 'templates' ? <Button variant="secondary" onClick={() => setAddingTemplate(true)}>{tr('addTemplate')}</Button> :
       <Button variant="secondary" disabled={probing} onClick={() => { setOperationError(''); setChoosing(true); }}>{tr('register')}</Button>}
     </PanelHeader>
+    {onOpenTeam && <Button ref={teamLink} {...identity.action('team-settings', 'click')} className="project-registry-settings-link"
+      onClick={onOpenTeam}><UiIcon name="settings" size={15}/>{tr('settings')}</Button>}
     {!!conversations?.recent.length && <details className="project-registration-recent">
       <DisclosureSummary chevronPosition="leading">{tr('setup.recent')}</DisclosureSummary>
       <div className="project-preset-list">{conversations.recent.map(chat => <Button key={chat.sessionId}
@@ -113,15 +117,16 @@ export function AgentRegistry({ language, active }: { language: UiLanguage; acti
           {selected.kind === 'custom' ? <><dt>{tr('timeout')}</dt><dd>{selected.timeoutMs ?? 300000} ms</dd></> : <>
             <dt>{tr('defaultModel')}</dt><dd>{selected.model || tr('runtimeDefault')}</dd>
             <dt>{tr('defaultEffort')}</dt><dd>{selected.effort || tr('runtimeDefault')}</dd></>}
-          <dt>{tr('network')}</dt><dd>{tr(selected.networkAccess ? 'enabled' : 'disabled')}</dd>
+          {selected.executionMode === 'vendor' ? <><dt>{tr('accountSource')}</dt><dd>{language === 'zh-CN' ? 'CLI 自己管理登录、工具和执行权限' : 'CLI-managed account, tools and permissions'}</dd></> :
+            <><dt>{tr('network')}</dt><dd>{tr(selected.networkAccess ? 'enabled' : 'disabled')}</dd></>}
         </dl>
         {selected.kind !== 'native' && <details className="project-registration-paths" key={selected.id}>
           <DisclosureSummary chevronPosition="leading">{tr('programPaths')}</DisclosureSummary>
           <dl className="project-fields"><dt>{tr('executable')}</dt><dd><code>{selected.executable || tr('unset')}</code></dd>
-            <AccountDirectory entry={selected} tr={tr} />
+            {selected.executionMode !== 'vendor' && <AccountDirectory entry={selected} tr={tr} />}
             {selected.kind === 'custom' && <><dt>{tr('arguments')}</dt><dd><pre>{selected.args?.join('\n') || tr('empty')}</pre></dd></>}
           </dl></details>}
-        {active && (selected.kind === 'codex' || selected.kind === 'dsh') &&
+        {active && selected.executionMode !== 'vendor' && (selected.kind === 'codex' || selected.kind === 'dsh') &&
           <ExternalAccount entry={selected} language={language} />}
         <div className="project-verification"><strong>{tr('verification')}</strong>
           <p role="status">{missingProgram ? tr('setup.programMissing', { name: selected.executable }) :
@@ -153,8 +158,10 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
   const tr = projectText(language);
   const [draft, setDraft] = useState(initial);
   const [argumentsText, setArgumentsText] = useState(initial.args?.join('\n') ?? '');
+  const supportsVendor = ['pi','dsh','codex'].includes(draft.kind) && (draft.vendorExecutionAvailable ?? /Mac/.test(navigator.platform));
+  const mode = draft.executionMode ?? (supportsVendor && initial.revision === 0 ? 'vendor' : 'managed');
   const preset = initial.revision === 0 && Boolean(initial.name);
-  return <Editor language={language} title={preset ? initial.name : tr('binding')}
+  return <Editor language={language} draft={[draft, argumentsText]} title={preset ? initial.name : tr('binding')}
     titleHelp={preset && draft.kind === 'custom' && <RegistrationHelp label={tr('setupHelp')} description={draft.transport === 'antigravity-headless' ? tr('protocolHint', { protocol: 'Antigravity stream-json' }) : tr('oneShotSetupHint', { name: initial.name })} />}
     onClose={onClose} onSave={() => onSave(draft.kind)} submit={() =>
     collaboration.saveRegistration(draft.kind === 'custom' ? { ...draft, transport: draft.transport ?? 'oneshot-stdio', launchMode: 'managed', args: argumentsText ? argumentsText.split('\n') : [] } : draft)}>
@@ -173,7 +180,12 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
         : draft.kind !== 'native' && <label>{tr('launchMode')}<NativeSelect value={draft.launchMode ?? 'managed'}
         onChange={e => setDraft({ ...draft, launchMode: e.target.value === 'manual' ? 'manual' : 'managed' })}>
         <option value="managed">{tr('managed')}</option><option value="manual">{tr('manual')}</option></NativeSelect></label>}
-      {(draft.kind === 'codex' || draft.kind === 'dsh') && <label>{tr('accountSource')}
+      {supportsVendor && <label>{language === 'zh-CN' ? '执行环境' : 'Execution environment'}
+        <NativeSelect value={mode} onChange={e => setDraft({...draft,executionMode:e.target.value === 'vendor' ? 'vendor' : 'managed'})}>
+          <option value="vendor">{language === 'zh-CN' ? '使用 CLI 自身的登录和权限' : 'Use the CLI account and permissions'}</option>
+          <option value="managed">{language === 'zh-CN' ? 'Achbit 托管环境' : 'Achbit-managed environment'}</option>
+        </NativeSelect></label>}
+      {mode !== 'vendor' && (draft.kind === 'codex' || draft.kind === 'dsh') && <label>{tr('accountSource')}
         <NativeSelect value={draft.accountProfile ?? 'managed'} onChange={e => setDraft({ ...draft, accountProfile: e.target.value === 'official' ? 'official' : 'managed' })}>
           <option value="official">{tr('officialProfile',{name:draft.kind==='codex'?'Codex CLI':'DSH CLI'})}</option><option value="managed">{tr('managedProfile')}</option>
         </NativeSelect></label>}
@@ -193,7 +205,7 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
           <option value="">{tr('runtimeDefault')}</option><option value="disabled">{language === 'zh-CN' ? '禁用' : 'Disabled'}</option>
           <option value="allowed">{language === 'zh-CN' ? '允许' : 'Allowed'}</option>
         </NativeSelect></label>}
-      {draft.kind !== 'native' && <label className="project-check"><ToggleSwitch checked={draft.networkAccess} onChange={e =>
+      {mode !== 'vendor' && draft.kind !== 'native' && <label className="project-check"><ToggleSwitch checked={draft.networkAccess} onChange={e =>
         setDraft({ ...draft, networkAccess: e.target.checked })} />{tr('network')}</label>}
       <label className="project-check"><ToggleSwitch checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />{tr('enabled')}</label>
       {draft.kind !== 'native' && <details className="project-registration-paths" open={initial.revision === 0 || undefined}>

@@ -248,7 +248,9 @@ function Fixture() {
   </>;
 }
 const root = createRoot(document.getElementById('root')!);
-if (fullSettings) {
+if (query.has('editor')) {
+  void import('./collaboration-editor-fixture').then(({ mountEditorFixture }) => mountEditorFixture(root, query));
+} else if (fullSettings) {
   // Load the same chrome aliases/focus policy used around the production SettingsCenter.
   void Promise.all([import('../../src/achbit-gui/achbitGui.css'), import('../../src/achbit-gui/styles/achbitShell.css'), import('../../src/components/shared/focus.css')]).then(() => {
     document.documentElement.dataset.theme = query.get('theme') === 'dark' ? 'dark' : 'light';

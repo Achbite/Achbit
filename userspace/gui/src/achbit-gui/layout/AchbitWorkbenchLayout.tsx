@@ -28,7 +28,7 @@ import { useShallow } from 'zustand/react/shallow';
 import AchbitSidebar from './AchbitSidebar';
 import { AgentSetupConversationContext, agentSetupConversations } from '../../components/collaboration/agentSetupConversation';
 import { useCollaborationMode } from '../../components/collaboration/projectView';
-import { RegistryNavigation } from '../../components/collaboration/registryNavigation';
+import { TeamSettingsNavigation, type TeamSettingsTarget } from '../../components/collaboration/TeamSettingsButton';
 import { ModelSettingsNavigation, type ModelSettingsTarget } from '../../components/settings-center/modelSettingsNavigation';
 import { useSettingsEscape } from '../../components/settings-center/useSettingsEscape';
 import SidebarMenu from './SidebarMenu';
@@ -120,7 +120,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const deleteSession = useLocalAgentStore((state) => state.deleteSession);
 
   const [settingsOpen, setSettingsOpen] = useState(() => restoredInterfaceView('settingsOpen', false));
-  const [openRegistry, setOpenRegistry] = useState(false);
+  const [teamSettingsTarget, setTeamSettingsTarget] = useState<TeamSettingsTarget | null>(null);
   const [modelSettingsTarget, setModelSettingsTarget] = useState<ModelSettingsTarget | null>(null);
   const rail = useNavigationRail();
   const navigationCollapsed = rail.collapsed;
@@ -393,10 +393,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     if (confirmed) await deleteProject(project.id);
   };
 
-  const openSettings = (target: ModelSettingsTarget | null, members = false) => {
+  const openSettings = (target: ModelSettingsTarget | null, team: TeamSettingsTarget | null = null) => {
     settingsOpener.current = interaction ? interaction.capture() : captureFocusReturn();
     setProjectMenu(null); setProjectCreateMenu(null); setSessionMenu(null); rail.closeDrawer();
-    setOpenRegistry(members); setModelSettingsTarget(target); setSettingsOpen(true);
+    setTeamSettingsTarget(team); setModelSettingsTarget(target); setSettingsOpen(true);
   };
   const toolbar = (collapseAction?: ReturnType<typeof identity.action>) => {
     const collapsed = settingsOpen ? settingsNavigationHidden : navigationCollapsed;
@@ -415,7 +415,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     </>;
   };
   return (
-    <RegistryNavigation.Provider value={() => openSettings(null, true)}><ModelSettingsNavigation.Provider value={openSettings}><div className={`achbit-gui-workbench${settingsOpen ? ' achbit-gui-workbench--settings' : ''}${navigationCollapsed ? ' achbit-gui-workbench--navigation-collapsed' : ''}${rail.drawer ? ' achbit-gui-workbench--drawer' : ''}`}
+    <TeamSettingsNavigation.Provider value={team => openSettings(null, team)}><ModelSettingsNavigation.Provider value={openSettings}><div className={`achbit-gui-workbench${settingsOpen ? ' achbit-gui-workbench--settings' : ''}${navigationCollapsed ? ' achbit-gui-workbench--navigation-collapsed' : ''}${rail.drawer ? ' achbit-gui-workbench--drawer' : ''}`}
       ref={workbench} data-host-status={apiStatus} style={{ '--ac-navigation-width': `${navigationWidth.width}px` } as React.CSSProperties}
       onKeyDown={(event) => {
         if (settingsOpen && event.key !== 'Escape') event.stopPropagation();
@@ -769,14 +769,14 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
                 serverVersion={serverVersion}
                 workbenchNavigation={{ id: 'achbit-settings-navigation', hidden: settingsNavigationHidden }}
                 initialModelTarget={modelSettingsTarget}
-                initialRegistry={openRegistry}
+                initialTeam={teamSettingsTarget}
               />
               </AgentSetupConversationContext.Provider>
             </Suspense></InterfaceLoadBoundary>
           </div>
         </section>
       )}
-    </div></ModelSettingsNavigation.Provider></RegistryNavigation.Provider>
+    </div></ModelSettingsNavigation.Provider></TeamSettingsNavigation.Provider>
   );
 };
 

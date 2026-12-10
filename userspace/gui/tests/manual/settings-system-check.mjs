@@ -30,6 +30,17 @@ export async function checkSettingsPages(controls) {
       const nav = `.settings-nav-group > button:nth-of-type(${index + 1})`;
       await click(nav);
       await until(`document.querySelector('#setting-page-${page}:not([hidden]) h2')`);
+      if (page === 'members') {
+        const link = '.project-registry-settings-link';
+        const entryIcons = await evaluate(`document.querySelector('${link}').querySelectorAll('svg').length`);
+        await click(link);
+        await until("document.querySelector('.collaboration-settings h2')");
+        await frame();
+        const highlighted = await evaluate("Boolean(document.querySelector('.collaboration-settings[data-settings-revealed], .collaboration-settings [data-settings-revealed]'))");
+        await record('team-settings-navigation-'+mode, {entryIcons,highlighted}, entryIcons===1 && !highlighted);
+        await controls.key('Escape');
+        await until(`document.activeElement === document.querySelector('${link}')`);
+      }
       if (page === 'llm') await until(`document.querySelector('#setting-page-llm .model-connection-open')`);
       if (page === 'plugins') await until(`document.querySelector('#setting-page-plugins .plugin-manager__summary')`);
       await frame();

@@ -27,8 +27,9 @@ const busPhases: Record<string,string> = {
   'attempt.running':'execution', 'attempt.waiting':'execution', 'member.waiting':'execution', 'member.resumed':'execution',
   'task.result':'delivery', 'attempt.succeeded':'delivery', 'attempt.cancelled':'closure', 'attempt.failed':'closure',
   'attempt.opinion.requested':'review', 'attempt.opinion.returned':'review', 'attempt.review.assigned':'review',
-  'attempt.reviewed':'review', 'message.review.submitted':'review', 'message.review.decided':'review',
+  'member.assignment.required':'dispatch', 'project.accepted':'review', 'attempt.reviewed':'review', 'message.review.submitted':'review', 'message.review.decided':'review',
   'attempt.supervision':'review', 'failure.escalated':'review', 'team.failureReviewer.updated':'review',
+  'vendor.input.requested':'execution', 'vendor.input.answered':'receipt', 'vendor.input.returned':'receipt', 'vendor.input.closed':'closure',
   'message.acknowledged':'receipt', 'message.undeliverable':'receipt',
 };
 
@@ -120,7 +121,7 @@ function eventRow({scope,event,members,task,inspect,tr,name,open,language}:RowPr
   const phaseKey=fileTitle ? 'file' : busPhases[f.type] ?? busPhases[event.type];
   const stage=phaseKey ? tr('bus.phase.'+phaseKey) : '';
   const label=state?'status':event.type==='task.created'?'assigned':f.type==='task.result'?'delivery':
-    phaseKey==='review'?'review':f.reply?'reply':event.payload.expectsReply===true || /(?:^|\.)(request|question)$/.test(f.type)?'question':'message';
+    phaseKey==='review'?'review':event.type==='vendor.input.requested'?'question':event.type==='vendor.input.answered' || f.reply?'reply':event.payload.expectsReply===true || /(?:^|\.)(request|question)$/.test(f.type)?'question':'message';
   const translated=(key:string, fallback:string)=>{const label=tr(key);return label==='collaboration.'+key ? fallback : label;};
   const statusName=(value:string)=>fileTitle ? translated('file.state.'+value,tr('problem.unknownStatus')) :
     translated('bus.state.'+value,translated(value,tr('problem.unknownStatus')));
@@ -172,7 +173,7 @@ function eventRow({scope,event,members,task,inspect,tr,name,open,language}:RowPr
       {source?.opened && !detail && !error && !body && <small role="status">{tr('loading')}</small>}
       {contentRoute && <small>{contentRoute}</small>}
       {body && (!source || source.opened) && (failed
-        ? <CollaborationErrorNotice language={language ?? 'en-US'} error={body} summary={failureSummary(body,language ?? 'en-US')}/>
+        ? <CollaborationErrorNotice announce={false} language={language ?? 'en-US'} error={body} summary={failureSummary(body,language ?? 'en-US')}/>
         : <ReadingMarkdown text={body}/>)}
       {error && <CollaborationErrorNotice language={language ?? 'en-US'} error={error} onRetry={source?.retry}/>}
       {event.taskId && attemptId ? <Button size="compact" className="project-bus-session-link" onClick={()=>open({taskId:event.taskId!,attemptId})}>

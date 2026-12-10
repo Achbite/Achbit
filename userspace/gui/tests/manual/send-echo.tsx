@@ -93,6 +93,7 @@ if(memberBenchmark) store.getState().observeHistory('ready');
 function gate() { let release!: () => void; const promise = new Promise<void>(done => { release = done; }); return { release, promise }; }
 const createGate = gate();
 let memberRevision = 0;
+let memberActivityChanged = new AbortController();
 let readGate: ReturnType<typeof gate> | null = null;
 let pending: { command: Extract<ConversationCommand, {type: 'message.submit'}>; receipt: ReturnType<typeof gate>; rejected: boolean } | undefined;
 const ok = (data: unknown) => Response.json({ ok: true, data });
@@ -158,7 +159,13 @@ window.fetch = async (input, init) => {
         return ok({projectId,scopeSessionId,snapshotRevision:'scale',throughSequence:0,busEventCount:0,members,tasks:[],rules:[],waiting:[],events:[]});
       }
     }
-    const live=query.has('member-live'), done=!live || memberRevision>=3;
+    const live=query.has('member-live');
+    if (live && action === 'attempt.read' && identity.attemptId === 'A' && identity.afterActivityCursor === String(memberRevision)) {
+      const signal = init?.signal ? AbortSignal.any([memberActivityChanged.signal, init.signal]) : memberActivityChanged.signal;
+      if (!signal.aborted) await new Promise<void>(wake => signal.addEventListener('abort', () => wake(), { once: true }));
+      init?.signal?.throwIfAborted();
+    }
+    const done=!live || memberRevision>=3;
     const sourceTurns=query.has('member-source-turns');
     const waitingRound=query.has('member-waiting-round');
     const waitingAttempt={id:'paused-mail',status:'waiting',replyTo:'question:mail',startedAt:'2026-01-01T00:00:01Z',
@@ -199,7 +206,7 @@ window.fetch = async (input, init) => {
         fact(9,'message',{role:'assistant',phase:'final',text:'第二轮正式答复',vendorTurn:2}),
       ]});
     }
-    if(action==='attempt.read')return ok({task,attempt,activity:[
+    if(action==='attempt.read')return ok({task,attempt,...(live ? { activityCursor: String(memberRevision) } : {}),activity:[
       {kind:'tool',state:'completed',itemId:'read',sequence:1,label:'read',inputPreview:'project/文档/'+ 'long-path-'.repeat(18)+'notes.md'},
       {kind:'tool',state:'failed',itemId:'search',sequence:2,label:'grep',inputPreview:'boundary'},
       ...(live ? [
@@ -256,7 +263,7 @@ window.fetch = async (input, init) => {
 };
 Object.assign(window, { echoFixture: {
   create: createGate.release,
-  advanceMember() { memberRevision++; },
+  advanceMember() { memberRevision++; memberActivityChanged.abort(); memberActivityChanged = new AbortController(); },
   readerBenchmark:()=>({...benchmark}),
   changeMemberReceipt() { benchmark.version++; },
   slowMember(delay:number) { benchmark.delay=delay; },

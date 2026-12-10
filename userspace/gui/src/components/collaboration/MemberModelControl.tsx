@@ -87,6 +87,6 @@ export function MemberModelControl({ member, snapshot, language, onSave }: {
     {error && <CollaborationErrorNotice language={language} error={error}/>}
   </div>
   {memberTarget && binding?.enabled && member.enabled && (!member.lifecycle || member.lifecycle==='active')
-    && (binding.kind==='codex' || binding.kind==='dsh') &&
+    && binding.executionMode !== 'vendor' && (binding.kind==='codex' || binding.kind==='dsh') &&
       <ExternalAccount entry={binding} target={memberTarget} language={language}/>}</>;
 }

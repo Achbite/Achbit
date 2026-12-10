@@ -1,4 +1,5 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
+import { TeamSettingsButton } from './TeamSettingsButton';
 import { HumanBlockers } from './HumanBlockers';
 import { NativeDecisionNotices } from './NativeMemberDecision';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
@@ -57,6 +58,7 @@ export function ProjectWorkSummary({ active, language, onOpen }: { active: boole
   return <section className="achbit-gui-task-list-card project-work-summary">
     <header className="project-work-summary__heading">
       <h2>{tr('project')}</h2>
+      <TeamSettingsButton language={language} projectId={projectId} sessionId={sessionId} />
       <Button {...identity.action('open', 'click')} id="project-work-open" size="compact" variant="secondary" onClick={() => onOpen(projectId)}>{tr('openProject')}<UiIcon name="chevronRight" size={12}/></Button>
     </header>
     {snapshot && sessionId && <>

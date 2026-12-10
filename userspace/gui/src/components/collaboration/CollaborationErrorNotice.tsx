@@ -7,6 +7,7 @@ type Props = {
   error: string;
   onRetry?(): void;
   summary?: string;
+  announce?: boolean;
 };
 
 function errorKey(error: string) {
@@ -19,10 +20,10 @@ function errorKey(error: string) {
   return 'problem.action';
 }
 
-export function CollaborationErrorNotice({language, error, onRetry, summary}: Props) {
+export function CollaborationErrorNotice({language, error, onRetry, summary, announce = true}: Props) {
   const tr = projectText(language);
   return <div className="project-error-notice">
-    <span role="alert">{summary || tr(errorKey(error))}</span>
+    <span role={announce ? 'alert' : undefined}>{summary || tr(errorKey(error))}</span>
     {onRetry && <Button size="compact" onClick={onRetry}>{tr('retry')}</Button>}
     <details><DisclosureSummary>{tr('problem.technical')}</DisclosureSummary><pre>{error}</pre></details>
   </div>;

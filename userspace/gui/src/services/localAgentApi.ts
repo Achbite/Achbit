@@ -870,11 +870,12 @@ function isProjectionMessage(value: unknown): value is ProjectionMessage {
   if (!isExactRecord(value, [
     'messageId', 'role', 'content', 'filesystemReferences',
     'pluginSelections', 'feedback', 'sequence', 'createdAt',
-  ], ['commandId', 'runId', 'providerRequestId', 'assignmentTaskId', 'replyToInteraction', 'guidanceReferences', 'sourceReferences', 'displayContent'])) return false;
+  ], ['commandId', 'runId', 'providerRequestId', 'assignmentTaskId', 'publicationKind', 'replyToInteraction', 'guidanceReferences', 'sourceReferences', 'displayContent'])) return false;
   const hasRunId = value.runId !== undefined;
   const hasProviderRequestId = value.providerRequestId !== undefined;
   return isIdentifier(value.messageId)
     && (value.commandId === undefined || value.role === 'user' && isIdentifier(value.commandId))
+    && (value.publicationKind === undefined || value.role === 'assistant' && (value.publicationKind === 'progress' || value.publicationKind === 'acceptance'))
     && (value.assignmentTaskId === undefined || value.role === 'user' && isIdentifier(value.assignmentTaskId))
     && (value.replyToInteraction === undefined || value.role === 'user'
       && isExactRecord(value.replyToInteraction, ['interactionId', 'prompt'])
@@ -1273,7 +1274,7 @@ function isContextComposition(value: unknown): value is ContextCompositionProjec
     'sequence',
     'createdAt',
   ], ['kernelCatalogSnapshotRef','outputAudience'])
-    && (value.outputAudience===undefined || value.purpose==='agent' && (value.outputAudience==='internal' || value.outputAudience==='user'))
+    && (value.outputAudience===undefined || value.purpose==='agent' && (value.outputAudience==='internal' || value.outputAudience==='user' || value.outputAudience==='progress' || value.outputAudience==='acceptance'))
     && (value.kernelCatalogSnapshotRef === undefined || isIdentifier(value.kernelCatalogSnapshotRef))
     && isIdentifier(value.providerRequestId)
     && ['agent', 'contextCompaction', 'approvalReview'].includes(String(value.purpose))

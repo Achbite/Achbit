@@ -27,7 +27,7 @@ export function MemberEditor({ initial, ...props }: Props & { initial: Collabora
   const currentProject=snapshot.projectId===snapshot.scopeSessionId ? undefined : snapshot.projectId;
   const available = sessions.filter(session => session.projectId === currentProject && !otherMembers.some(m => m.sessionId === session.id));
   const tr = projectText(language);
-  return <Editor {...props} title={tr(initial.revision ? 'editMember' : 'addMember')} submit={() => collaboration.saveMember(snapshot.projectId,
+  return <Editor {...props} draft={[draft, remember, adoptRegistration, types, subscriptions]} title={tr(initial.revision ? 'editMember' : 'addMember')} submit={() => collaboration.saveMember(snapshot.projectId,
     { ...draft, subscriptions: [...new Set(subscriptions.split(/[,，]/).map(value => value.trim()).filter(Boolean))] }, adoptRegistration, snapshot.scopeSessionId, remember)}>
     <label className="project-check"><ToggleSwitch checked={remember} onChange={e=>setRemember(e.target.checked)} />{tr('rememberTeam')}</label>
     <label>{tr('name')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
@@ -82,7 +82,7 @@ export function MemberEditor({ initial, ...props }: Props & { initial: Collabora
 export function DutyEditor({ initial, ...props }: Props & { initial: CollaborationRule }) {
   const [draft, setDraft] = useState(initial);
   const tr = projectText(props.language);
-  return <Editor {...props} title={tr('duty')} submit={() => collaboration.saveRule(props.snapshot.projectId, draft, props.snapshot.scopeSessionId)}>
+  return <Editor {...props} draft={draft} title={tr('duty')} submit={() => collaboration.saveRule(props.snapshot.projectId, draft, props.snapshot.scopeSessionId)}>
     <label>{tr('name')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <label>{tr('target')}<NativeSelect value={draft.targetId} required onChange={e => setDraft({ ...draft, targetId: e.target.value })}>
       <option value="">{tr('choose')}</option>{props.snapshot.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</NativeSelect></label>
@@ -91,7 +91,7 @@ export function DutyEditor({ initial, ...props }: Props & { initial: Collaborati
       {draft.source === 'timer' ? <label>{tr('interval')}<input type="number" required min="1" value={draft.intervalSeconds ?? ''} onChange={e =>
         setDraft({ ...draft, intervalSeconds: e.target.valueAsNumber || undefined })} /></label>
         : <label>{tr('eventType')}<NativeSelect required value={draft.eventType} onChange={e => setDraft({ ...draft, eventType: e.target.value })}>
-          <option value="">{tr('choose')}</option>{['message.sent', 'run.settled', 'agent.task.completed', 'source.received'].map(type => <option key={type}>{tr('event.'+type)}</option>)}</NativeSelect></label>}</div>
+          <option value="">{tr('choose')}</option>{['message.sent', 'run.settled', 'agent.task.completed', 'source.received'].map(type => <option key={type} value={type}>{tr('event.'+type)}</option>)}</NativeSelect></label>}</div>
     <label>{tr('tag')}<input value={draft.tag} onChange={e => setDraft({ ...draft, tag: e.target.value })} /></label>
     <label className="project-check"><ToggleSwitch checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />{tr('dutyEnabled')}</label>
   </Editor>;
@@ -103,7 +103,7 @@ export function DispatchEditor(props: Props & { scopeSessionId?: string }) {
   const [title, setTitle] = useState('');
   const [dependsOn, setDependsOn] = useState<string[]>([]);
   const [request, setRequest] = useState({ input: '', id: crypto.randomUUID() });
-  return <Editor {...props} title={tr('dispatch')} submit={() => {
+  return <Editor {...props} draft={[memberId, title, dependsOn]} title={tr('dispatch')} submit={() => {
     const input = JSON.stringify([memberId, title, dependsOn]);
     const id = input === request.input ? request.id : crypto.randomUUID();
     setRequest({ input, id });

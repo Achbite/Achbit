@@ -89,7 +89,12 @@ function TemplateEditor({ initial, language, onClose, onSave }: {
       contacts: m.contacts?.filter(id => id !== roleId) }));
     setDraft({ ...draft, members, failureReviewerRoleId:draft.failureReviewerRoleId===roleId ? undefined : draft.failureReviewerRoleId }); setRoleId(members[0]?.id ?? '');
   }
-  return <Editor title={tr('template')} language={language} onClose={onClose} onSave={onSave} submit={() => collaboration.saveTemplate(draft)}>
+  const roleInputs = draft.members.map(role => [
+    types[role.id + ':sendTypes'] ?? role.sendTypes?.join(', ') ?? '',
+    types[role.id + ':receiveTypes'] ?? role.receiveTypes?.join(', ') ?? '',
+    subscriptions[role.id] ?? role.subscriptions?.join(', ') ?? '',
+  ]);
+  return <Editor draft={[draft, roleInputs]} title={tr('template')} language={language} onClose={onClose} onSave={onSave} submit={() => collaboration.saveTemplate(draft)}>
     <label>{tr('templateName')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <PanelHeader><h3>{tr('roles')}</h3><Button size="compact" onClick={add}>{tr('addMember')}</Button></PanelHeader>
     <NativeSelect aria-label={tr('roles')} value={roleId} onChange={e => setRoleId(e.target.value)}>
@@ -133,7 +138,7 @@ export function ApplyTemplate({ language, snapshot, onClose, onSave }: { languag
   const [managerId, setManagerId] = useState('');
   const [request, setRequest] = useState({ key: '', id: crypto.randomUUID() });
   const template = library.templates.find(t => t.id === templateId);
-  return <Editor title={tr('applyTemplate')} language={language} onClose={onClose} onSave={onSave} submit={() => {
+  return <Editor draft={[templateId, managerId]} title={tr('applyTemplate')} language={language} onClose={onClose} onSave={onSave} submit={() => {
     if (!template) throw new Error(tr('choose'));
     const key = JSON.stringify([template.id, template.revision, managerId]);
     const id = request.key === key ? request.id : crypto.randomUUID(); setRequest({ key, id });

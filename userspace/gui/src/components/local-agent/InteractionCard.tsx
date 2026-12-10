@@ -61,8 +61,8 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       </Button>
     </header> : <header>
       <span>{t(language, pending ? interaction.kind === 'confirmation' ? 'agent.interaction.confirmation' : 'agent.interaction.question' : `agent.question.${interaction.status}`)}</span>
-      {pending && interaction.allowFreeform && <button {...identity.action('skip', 'click')} className="local-agent__question-skip" type="button" disabled={sending || disabled}
-        onClick={() => { void answer(t(language, 'agent.interaction.skip')); }}>{t(language, 'agent.interaction.skip')}</button>}
+      {pending && interaction.allowFreeform && <Button size="compact" {...identity.action('skip', 'click')} className="local-agent__question-skip" type="button" disabled={sending || disabled}
+        onClick={() => { void answer(t(language, 'agent.interaction.skip')); }}>{t(language, 'agent.interaction.skip')}</Button>}
     </header>}
     {!foreground && <div className="local-agent__question-details">
       <MarkdownContent decisionProse>{interaction.prompt}</MarkdownContent>
@@ -73,7 +73,7 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
         <span className="local-agent__question-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>
         <textarea {...identity.action('input', 'type')} ref={textareaRef} aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')} value={text} disabled={sending || disabled}
           onChange={event => setText(event.target.value)} onKeyDown={submitReplyOnEnter} rows={1} />
-        <button {...identity.action('submit', 'click')} type="submit" disabled={sending || disabled || !text.trim()}>{t(language, 'agent.question.answer')}</button>
+        <Button size="compact" {...identity.action('submit', 'click')} type="submit" disabled={sending || disabled || !text.trim()}>{t(language, 'agent.question.answer')}</Button>
       </form>}
     </>}
     {interaction.status === 'answered' && <p className="local-agent__question-answer">{interactionResponseLabel(interaction, interaction.response ?? '')}</p>}

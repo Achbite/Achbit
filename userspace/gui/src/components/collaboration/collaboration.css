@@ -86,6 +86,11 @@
 /* Project tasks may carry whole assignments. Keep summaries scannable; the attempt retains the full input. */
 .project-work-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .local-agent__heading > .project-collaboration-control { display: flex; flex: none; flex-wrap: nowrap; -webkit-app-region: no-drag; app-region: no-drag; }
+.project-work-summary__heading h2 { flex: 1; }
+.collaboration-settings > .project-panel { margin-block: 12px; }
+.collaboration-settings .settings-field__description { display: block; font-weight: var(--ac-weight-regular); }
+.project-registry-settings-link { justify-self: start; align-self: flex-start; gap: 8px; }
+.collaboration-settings .project-settings-back { color: var(--ac-muted); margin-bottom: 8px; }
 .project-work-summary__heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .project-summary-status { display: flex; gap: 10px; flex-wrap: wrap; }
 .project-summary-status span, .project-attention summary { color: var(--ac-foreground-strong); }

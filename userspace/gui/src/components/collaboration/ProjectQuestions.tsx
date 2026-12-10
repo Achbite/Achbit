@@ -1,3 +1,4 @@
+import {collaboration} from '../../services/collaboration';
 import {useState} from 'react';
 import {CONVERSATION_COMMAND_VERSION, type CollaborationSnapshot, type CollaborationTask, type InteractionProjection, type SessionProjection} from '@achbit/protocol';
 import {t, type UiLanguage} from '../../i18n';
@@ -90,6 +91,9 @@ export function ProjectQuestions({source,language,drafts}:{source:SessionProject
   return <div className="project-questions" aria-label={t(language,'agent.question.title')}>
     <ProjectQuestionCards sessionId={source.sessionId} questions={questions} names={own?.names ?? [center?.name ?? (language==='zh-CN'?'中心':'Coordinator')]}
       subject={own?.subject} language={language} drafts={drafts} busy={false} respond={respond}/>
+    {snapshot?.pendingVendorInputs?.map(question=><ProjectQuestionCards key={question.interactionId}
+      sessionId={question.vendorSessionId} questions={[question]} names={[snapshot.members.find(member=>member.id===question.memberId)?.name ?? question.memberId]}
+      language={language} drafts={drafts} busy={false} respond={response=>collaboration.answerVendorInput(snapshot.projectId,question,response)}/>)}
     {duties.filter(d=>d.sessionId!==source.sessionId).map(d=><DutyQuestions key={JSON.stringify([d.sessionId,d.runId])} {...d} language={language} drafts={drafts}/>)}
   </div>;
 }

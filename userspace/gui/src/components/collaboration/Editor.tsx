@@ -4,16 +4,21 @@ import type { UiLanguage } from '../../i18n';
 import { Button, CloseButton, ModalDialog, PanelHeader } from '../../ui-components';
 import WindowControls from '../window-controls/WindowControls';
 import { projectText } from './projectView';
+import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import './projectEditor.css';
 
-export function Editor({ title, titleHelp, children, language, submit, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
-  title: string; titleHelp?: ReactNode; children: ReactNode; submit(): Promise<unknown>;
+export function Editor({ title, titleHelp, children, language, draft, submit, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
+  title: string; titleHelp?: ReactNode; children: ReactNode; draft: unknown; submit(): Promise<unknown>;
 }) {
   const tr = projectText(language);
   const titleId = useId();
   const form = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Owners pass editable form values. Transient selections and request IDs stay outside the draft.
+  const values = JSON.stringify(draft);
+  const initialValues = useRef(values);
+  useInterfaceReloadGuard(values !== initialValues.current, title, busy);
   useLayoutEffect(() => {
     // ModalDialog opens in its layout effect. React's mount-time autoFocus runs while it is still closed.
     form.current?.querySelector<HTMLElement>('[data-editor-focus]')?.focus({ preventScroll: true });

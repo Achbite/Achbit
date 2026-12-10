@@ -1,3 +1,6 @@
+import { collaboration } from '../../services/collaboration';
+import { InteractionCard } from '../local-agent/InteractionCard';
+import { ConversationSessionScope } from '../local-agent/ConversationSessionScope';
 import { MemberRequests } from './MemberRequests';
 import { AgentReaderBody } from '../local-agent/AgentReaderBody';
 import { ReaderProcessRows } from '../local-agent/ConversationProcess';
@@ -254,6 +257,11 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
     {error ? <CollaborationErrorNotice language={language} error={error} onRetry={retryRead}/> :
       visible && <MemberAttemptHistoryNotice detail={detail} attempt={current} retrying={retrying} follow={follow}
         language={language} onRetry={retryRead}/>}
+    {detail?.vendorInputs?.filter(question=>expanded || question.status==='pending').map(question=>
+      <ConversationSessionScope.Provider key={question.interactionId} value={question.vendorSessionId}>
+        <InteractionCard language={language} interaction={question} onRespond={response=>collaboration.answerVendorInput(projectId,question,response)}
+          renderError={cause=><CollaborationErrorNotice language={language} error={cause}/>}/>
+      </ConversationSessionScope.Provider>)}
     {fileRows.filter(firstLevelFile).map(fileCard)}
     {current.status==='failed' && <AttemptFailure attempt={current} language={language}/>}
     {expanded && fileRows.filter(row=>!firstLevelFile(row)).map(fileCard)}
@@ -261,7 +269,9 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
       <MemberRequests target={{projectId,scopeSessionId,memberId,taskId,attemptId:current.id}}
         run={current.runId} session={current.sessionId} status={current.status} language={language}/>}
     {expanded && <small className="member-flow-meta">{tr('attemptNumber',{n:task.attempts.findIndex(a=>a.id===attempt.id)+1})} · {tr(current.status)}</small>}
-    {expanded && current.executionBackend?.kind==='achbit-windows-lpac' && <small className="member-flow-meta" data-execution-backend="achbit-windows-lpac">
+    {expanded && current.executionBackend?.kind === 'vendor-cli' && <small className="member-flow-meta" data-execution-backend="vendor-cli">
+      {language === 'zh-CN' ? '由成员 CLI 管理工具、登录和权限' : 'Tools, account and permissions managed by the member CLI'}</small>}
+    {expanded && current.executionBackend?.kind==='achbit-windows-lpac'  && <small className="member-flow-meta" data-execution-backend="achbit-windows-lpac">
       {tr('memberReading.windowsLpac')} · {t(language, current.executionBackend.networkAccess ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
     </small>}
     {expanded && renderAttemptControls?.(task,current)}

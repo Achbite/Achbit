@@ -1,5 +1,5 @@
 import type { CollaborationAttemptCommunication, ExternalMemberAccountTarget, CollaborationFileApproval, MemberRetirementPolicy, MemberRetirementReceipt, CollaborationBusDetail, CollaborationBusFilter, ExternalAccountAction, ExternalAccountReceipt, RegistrationRemovalReceipt, CollaborationAttempt, CollaborationAttemptActivity, CollaborationToolPart, CollaborationEvent, CollaborationMember, CollaborationMemberHistory, CollaborationMemberHistoryCursor, CollaborationRegistration,
-  CollaborationReviewRoute, CollaborationRule, CollaborationSnapshot, CollaborationTask, CollaborationTemplate, CollaborationUserCommand, CollaborationEventsPage } from '@achbit/protocol';
+  CollaborationVendorInput, CollaborationReviewRoute, CollaborationRule, CollaborationSnapshot, CollaborationTask, CollaborationTemplate, CollaborationUserCommand, CollaborationEventsPage } from '@achbit/protocol';
 import { getKernelApiBase } from './hostTarget';
 import { request } from './localAgentApi';
 
@@ -15,10 +15,15 @@ function call<T>(command: CollaborationUserCommand, signal?: AbortSignal): Promi
 }
 
 export const collaboration = {
+  answerVendorInput: (projectId: string, question: CollaborationVendorInput, response: string) => {
+    const {scopeSessionId,memberId,taskId,attemptId,interactionId,vendorSessionId,vendorTurnId,vendorRequestId} = question;
+    return call<CollaborationVendorInput>({action:'vendor.input.respond',projectId,scopeSessionId,memberId,taskId,attemptId,
+      interactionId,vendorSessionId,vendorTurnId,vendorRequestId,response,requestId:crypto.randomUUID()});
+  },
   setFailureReviewer: (projectId:string, scopeSessionId:string, reviewerId:string|null) =>
     call({action:'team.setFailureReviewer',projectId,scopeSessionId,reviewerId,requestId:crypto.randomUUID()}),
   setCustomizationPolicy: (projectId: string, scopeSessionId: string, enabled: boolean) =>
-    call({action:'team.setCustomizationPolicy', projectId, scopeSessionId, enabled}),
+    call({action:'team.setCustomizationPolicy', projectId, scopeSessionId, enabled, requestId:crypto.randomUUID()}),
   async busPage(projectId: string, scopeSessionId: string, filters: CollaborationBusFilter, signal: AbortSignal, beforeSequence?: number) {
     const page = await call<CollaborationEventsPage & {hasEarlierEvents: boolean}>({
       action:'bus.query', projectId, scopeSessionId, ...filters, beforeSequence, limit:80,
@@ -87,7 +92,7 @@ export const collaboration = {
   review: (target: AttemptIdentity, decisionId: string, decision: 'accept' | 'revise', note: string, requestId: string) =>
     call({ action: 'task.review', ...target, decisionId, decision, note, requestId }),
   attempt: (target: AttemptIdentity, signal?: AbortSignal, afterActivityCursor?: string, beforeActivitySequence?: number, beforeCommunicationSequence?: number) =>
-    call<{ task: CollaborationTask; attempt: CollaborationAttempt; fileApprovals?: CollaborationFileApproval[]; communications?: CollaborationAttemptCommunication[]; nextBeforeCommunicationSequence?: number | null; activity?: CollaborationAttemptActivity[]; hostActivity?: CollaborationAttemptActivity[]; activityCursor?: string; nextBeforeActivitySequence?: number | null }>({
+    call<{ task: CollaborationTask; attempt: CollaborationAttempt; vendorInputs?: CollaborationVendorInput[]; fileApprovals?: CollaborationFileApproval[]; communications?: CollaborationAttemptCommunication[]; nextBeforeCommunicationSequence?: number | null; activity?: CollaborationAttemptActivity[]; hostActivity?: CollaborationAttemptActivity[]; activityCursor?: string; nextBeforeActivitySequence?: number | null }>({
       action: 'attempt.read', ...target, ...(afterActivityCursor ? {afterActivityCursor, waitMs:25000} : {}), beforeActivitySequence, beforeCommunicationSequence,
     }, signal),
 };
@@ -175,6 +180,7 @@ export async function readProjectAttempt(target: AttemptIdentity, signal: AbortS
   const receipt = await collaboration.attempt(target, signal, afterActivityCursor, beforeActivitySequence, beforeCommunicationSequence);
   if (receipt.task.id !== target.taskId || receipt.attempt.id !== target.attemptId
     || target.memberId && receipt.task.memberId !== target.memberId
+    || receipt.vendorInputs?.some(row => row.memberId !== target.memberId || row.scopeSessionId !== target.scopeSessionId || row.taskId !== target.taskId || row.attemptId !== target.attemptId)
     || receipt.fileApprovals?.some(row => row.memberId !== receipt.task.memberId || row.taskId !== target.taskId || row.attemptId !== target.attemptId)) {
     throw new Error('collaboration_attempt_mismatch');
   }

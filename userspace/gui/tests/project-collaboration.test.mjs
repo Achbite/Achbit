@@ -487,6 +487,9 @@ test('bus detail renders the communication body once and keeps a generated assig
   assert.equal(message.split('delivery receipt').length-1,1);
   assert.match(message,/<strong>delivery receipt<\/strong>/);
   assert.doesNotMatch(message,/data-author="human"/);
+  const previousFailure=render({type:'attempt.failed',payload:{text:'Recorded failure detail'}});
+  assert.match(previousFailure,/Recorded failure detail/);
+  assert.doesNotMatch(previousFailure,/role="alert"/);
   const prompt='Review delivered project work. Use projectInspect for each pending attempt.';
   const dispatch=render({type:'task.created',taskId:'T',payload:{text:prompt}},
     {id:'T',memberId:'m',title:prompt,attempts:[],reviewWake:true});
@@ -1087,4 +1090,56 @@ test('member transcript interleaves business mail, tool calls and speech without
   assert.match(html,/我选木槿。/);
   assert.doesNotMatch(html.replace(/<[^>]+>/g,''),/Task contacts|saved checkpoint|INTERNAL|backend-routing-id/);
   assert.doesNotMatch(html,/data-member-message="human"/);
+});
+
+test('the collaboration gear opens the selected conversation inside a shared project', async t => {
+  const [{ TeamSettingsButton, TeamSettingsNavigation }, { default: SettingsCenter }, { useLocalAgentStore: store }] =
+    await loadGuiModules(t, ['/src/components/collaboration/TeamSettingsButton.tsx',
+      '/src/components/settings-center/SettingsCenter.tsx', '/src/state/localAgentStore.ts']);
+  const before = store.getInitialState();
+  const catalog = { ...before.catalog, sessions: [{ id: 'one', title: 'Morning team' }, { id: 'two', title: 'Evening team' }] };
+  const originalCatalog = before.catalog;
+  before.catalog = catalog;
+  t.after(() => { before.catalog = originalCatalog; });
+  const visits = [];
+  let control;
+  function Capture({ sessionId }) {
+    const button = TeamSettingsButton({ projectId: 'museum', sessionId, language: 'en-US' });
+    control = findReactElement(button, node => node.props['data-project-settings'] === true);
+    return button;
+  }
+  for (const sessionId of ['one', 'two']) {
+    renderToStaticMarkup(createElement(TeamSettingsNavigation.Provider, { value: target => visits.push(target) },
+      createElement(Capture, { sessionId })));
+    assert.equal(control.props.disabled, false);
+    await control.props.onClick();
+  }
+  assert.deepEqual(visits, [
+    { projectId: 'museum', scopeSessionId: 'one' }, { projectId: 'museum', scopeSessionId: 'two' },
+  ]);
+  const page = renderToStaticMarkup(createElement(SettingsCenter, { apiStatus: 'connected', initialTeam: visits[1] }));
+  assert.match(page, /id="setting-page-members"/);
+  assert.match(page, /id="setting-team-settings"/);
+  assert.doesNotMatch(page, /id="setting-page-collaboration"/);
+  assert.match(page, /Evening team/);
+  assert.doesNotMatch(page, /Morning team/);
+});
+
+test('each change of the conversation member policy carries its own Host request identity', async t => {
+  const [{ collaboration }] = await loadGuiModules(t, [api]);
+  const requests = [];
+  installGuiFetch(t, async (url, init) => {
+    assert.equal(url.pathname, '/api/conversation/collaboration');
+    const body = JSON.parse(init.body);
+    assert.equal(body.action, 'team.setCustomizationPolicy');
+    assert.equal(body.projectId, 'museum');
+    assert.equal(body.scopeSessionId, 'evening');
+    assert.match(body.requestId, /^[0-9a-f-]{36}$/i);
+    requests.push(body);
+    return ok({ allowCustomMembers: body.enabled });
+  });
+  await collaboration.setCustomizationPolicy('museum', 'evening', true);
+  await collaboration.setCustomizationPolicy('museum', 'evening', false);
+  assert.deepEqual(requests.map(req => req.enabled), [true, false]);
+  assert.notEqual(requests[0].requestId, requests[1].requestId);
 });

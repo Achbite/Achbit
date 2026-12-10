@@ -14,6 +14,7 @@ import { checkNavigationRail, checkSidebarMode } from './navigation-rail-check.m
 import { checkReadingRail } from './reading-rail-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
+import { checkCollaborationEditors } from './collaboration-editor-check.mjs';
 import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
@@ -175,6 +176,8 @@ try {
     await navigate('external-account');
     await until('document.querySelector("#outcome")?.textContent');
     assert.equal(await evaluate('document.querySelector("#outcome").textContent'), 'passed');
+  } else if (process.argv.includes('--collaboration-editors')) {
+    await checkCollaborationEditors({ ...controls, type });
   } else if (process.argv.includes('--project-questions')) {
     await checkProjectQuestions({...controls,type});
   } else if (process.argv.includes('--question-reply-sizing')) {
@@ -244,7 +247,7 @@ try {
     checkWorkbenchScrollbarOwners,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
-    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages,
+    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkCollaborationEditors,
     checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
     await resetFixture();
