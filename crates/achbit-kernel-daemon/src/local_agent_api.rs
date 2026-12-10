@@ -616,12 +616,13 @@ impl LocalAgentRuntime {
         let model_requests = request
             .model_activation
             .then(|| request.plugin_selections.clone());
-        let mut plugin_selection = crate::local_agent_plugins::resolve_scoped(
+        let mut plugin_selection = crate::local_agent_plugins::resolve_with_history(
             settings,
             &skill_scope,
             &mut request.plugin_selections,
             request.refresh_plugins,
             &request.inherited_plugin_selections,
+            &request.legacy_skill_entry_paths,
         )
         .map_err(|message| {
             RunPreparationError::new("extension_snapshot_prepare_failed", message)
@@ -808,7 +809,7 @@ impl LocalAgentRuntime {
                 message
             ),)?))
         };
-        let mcp = if let Some(previous) = &previous {
+        let mut mcp = if let Some(previous) = &previous {
             previous
                 .mcp
                 .as_ref()
@@ -876,6 +877,7 @@ impl LocalAgentRuntime {
             ),
         )
         .map_err(RunPreparationError::from)?;
+        mcp.remember_catalog_names(prepared.catalog().mcp_tool_names());
         // The run gate keeps the captured view current through publication. Settings
         // changed during preparation belong to a subsequent request, never this view.
         let _transition = self.runtime_transition().map_err(|message| {
@@ -1390,6 +1392,8 @@ pub(crate) struct PrepareRunRuntimeRequest {
     plugin_selections: Vec<crate::local_agent_plugins::PluginSelectionInput>,
     #[serde(default)]
     inherited_plugin_selections: Vec<crate::local_agent_plugins::PluginSelectionInput>,
+    #[serde(default)]
+    legacy_skill_entry_paths: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

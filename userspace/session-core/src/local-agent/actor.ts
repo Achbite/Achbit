@@ -23,7 +23,7 @@ import { errorFact, LoopFailure } from './loopFailure.js';
 import { LiveReasoning } from './reasoningRead.js';
 import { LiveToolOutput } from './liveToolOutput.js';
 import type { AgentSessionRuntime } from './agentManager.js';
-import { interruptedActivation, linkedReaderUris, preparedToolView } from './pluginActivation.js';
+import { continuingPluginSelection, interruptedActivation, legacySkillEntries, linkedReaderUris, preparedToolView } from './pluginActivation.js';
 import { savedSessionEnvironment } from './sessionEnvironment.js';
 import { capacityTicket, terminalCapacityEvents, type CapacityReservation } from './agentCapacity.js';
 import { reviewInputs } from './reviewInputs.js';
@@ -36,6 +36,7 @@ import type {
   ConversationCommand,
   InteractionProjection,
   NewSessionEvent,
+  PreparedPluginSelection,
   RunSettlement,
   SessionEvent,
   SessionProjection,
@@ -770,6 +771,7 @@ export class SessionActor {
         environment: runtime.environment,
         ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
         pluginSelections: viewPluginSelections(snapshot, command.runId, snapshot.state.runToolViews[command.runId] ?? runtime),
+        ...legacySkillEntries(snapshot.state.runToolViews[command.runId] ?? runtime),
         refreshPlugins: true,
         workspaceBindingIds: run.workspaceBindings.map(binding => binding.workspaceId),
         previousProviderToolAliases: (snapshot.state.runToolViews[command.runId] ?? runtime).providerToolAliases,
@@ -1201,10 +1203,13 @@ export class SessionActor {
       projectInstructionBindingIds: (projectWorkspaceBindings ?? before.state.creationWorkspaceBindings).map(binding => binding.workspaceId),
       ...skillScopeInputs(before.events, before.state.creationWorkspaceBindings),
       previousProviderToolAliases: previousView?.providerToolAliases,
+      ...legacySkillEntries(pluginView),
       ...(readerSelections.length ? {
-        inheritedPluginSelections: readerSelections.map(uri => ({
-          selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160),
-        })),
+        inheritedPluginSelections: readerSelections.flatMap(uri => {
+          const selection = { selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160) };
+          const previous = pluginView?.selectedPlugins.plugins.find(plugin => plugin.uri === uri);
+          return previous ? continuingPluginSelection(previous, selection) : [selection];
+        }),
       } : {}),
       environment: savedSessionEnvironment(before.events),
       ...(command.hostBinding ? { hostBinding: { ...command.hostBinding } } : {}),
@@ -1720,7 +1725,8 @@ export class SessionActor {
             const explicit = queued.flatMap(input => input.pluginSelections);
             // A previously selected project can disappear when the user changes directories,
             // even while another new selection is required by a queued input.
-            const optional = initialSelections.filter(s => explicit.length && (s.uri.endsWith('@project') || s.uri.endsWith('@user')) && !explicit.some(e => e.uri === s.uri));
+            const optional = initialSelections.filter(s => explicit.length && (s.previousMcpRegistration !== undefined
+              || (s.uri.endsWith('@project') || s.uri.endsWith('@user')) && !explicit.some(e => e.uri === s.uri)));
             const selections = [...new Map([...initialSelections.filter(s => !optional.includes(s)), ...explicit]
               .map((selection) => [selection.uri, selection])).values()];
             const recipe = recipeForMode(current.state.recipe, current.state.mode);
@@ -1744,6 +1750,7 @@ export class SessionActor {
               workspaceBindingIds,
               ...captured.discovery,
               pluginSelections: selections,
+              ...legacySkillEntries(activeView),
               inheritedPluginSelections: [...captured.optional, ...linked.map(uri => ({
                 selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160),
               }))],
@@ -1893,7 +1900,7 @@ export class SessionActor {
           restoreEnvironment: true, ...(view !== runtime ? { restoreToolViewRef: view.kernelCatalogSnapshotRef } : {}),
           existingPresentation: capturedPresentation(runtime), previousProviderToolAliases: view.providerToolAliases,
           ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
-          pluginSelections: viewPluginSelections(snapshot, runId, view),
+          pluginSelections: viewPluginSelections(snapshot, runId, view, true),
         });
         if (restored.provider.providerRuntimeRef !== runtime.provider.providerRuntimeRef
           || providerRuntimeForPurpose(restored, 'approvalReview').providerRuntimeRef !== providerRuntimeForPurpose(runtime, 'approvalReview').providerRuntimeRef
@@ -2383,7 +2390,8 @@ function viewPluginSelections(
   snapshot: LoopSnapshot,
   runId: string,
   view: Pick<LoopSnapshot['state']['runRuntimeSnapshots'][string], 'selectedPlugins'>,
-) {
+  restoreBoundView = false,
+): PreparedPluginSelection[] {
   const started = snapshot.events.find((event): event is Extract<
     SessionEvent,
     { type: 'run.started' }
@@ -2396,10 +2404,11 @@ function viewPluginSelections(
     event.type === 'input.accepted'
     && event.payload.messageId === started.payload.inputMessageId
   ));
-  return view.selectedPlugins.plugins.map((plugin, index) => (
-    input?.payload.pluginSelections?.find(selection => selection.uri === plugin.uri)
-    ?? { selectionId: `plugin-selection:${runId}:${index}`, uri: plugin.uri, label: plugin.uri.slice(0, 160) }
-  ));
+  return view.selectedPlugins.plugins.flatMap((plugin, index) => {
+    const selection = input?.payload.pluginSelections?.find(item => item.uri === plugin.uri)
+      ?? { selectionId: `plugin-selection:${runId}:${index}`, uri: plugin.uri, label: plugin.uri.slice(0, 160) };
+    return restoreBoundView ? [selection] : continuingPluginSelection(plugin, selection);
+  });
 }
 
 function closesAssistantDraft(

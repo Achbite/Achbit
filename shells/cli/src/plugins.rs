@@ -57,12 +57,18 @@ pub async fn run(client: &HttpKernelClient, command: PluginCommand) -> Result<Ou
                 let items = inventory["plugins"]
                     .as_array()
                     .ok_or("Invalid plugin inventory")?;
+                let qualified = items
+                    .iter()
+                    .any(|item| item["registrationId"].as_str() == Some(&target));
                 let matches: Vec<Value> = items
                     .iter()
                     .filter(|item| {
-                        item["registrationId"].as_str() == Some(&target)
-                            || item["id"].as_str() == Some(&target)
-                            || item["path"].as_str() == Some(&target)
+                        if qualified {
+                            item["registrationId"].as_str() == Some(&target)
+                        } else {
+                            item["id"].as_str() == Some(&target)
+                                || item["path"].as_str() == Some(&target)
+                        }
                     })
                     .cloned()
                     .collect();

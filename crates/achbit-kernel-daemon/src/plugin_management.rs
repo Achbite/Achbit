@@ -264,12 +264,17 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
         Ok(entries) => entries,
         Err(error) => return ApiResponse::error("plugin_inventory_failed", error),
     };
+    let qualified = entries
+        .iter()
+        .any(|(_, plugin)| plugin["registrationId"].as_str() == Some(target));
     let matches: Vec<_> = entries
         .into_iter()
         .filter(|(_, plugin)| {
-            plugin["registrationId"].as_str() == Some(target)
-                || plugin["path"].as_str() == Some(target)
-                || plugin["id"].as_str() == Some(target)
+            if qualified {
+                plugin["registrationId"].as_str() == Some(target)
+            } else {
+                plugin["path"].as_str() == Some(target) || plugin["id"].as_str() == Some(target)
+            }
         })
         .collect();
     if matches.len() != 1 {

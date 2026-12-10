@@ -38,6 +38,24 @@ pub(crate) struct PluginSelectionInput {
     pub(crate) selection_id: String,
     pub(crate) uri: String,
     pub(crate) label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) previous_mcp_registration: Option<String>,
+}
+
+impl PluginSelectionInput {
+    /// A previous Session snapshot records the raw MCP ID in its capability refs.
+    /// Re-resolve only an address that belonged to that same registration.
+    fn restore_mcp_uri(&mut self) -> bool {
+        let Some(id) = &self.previous_mcp_registration else {
+            return true;
+        };
+        let current = crate::local_agent_mcp::mcp_plugin_uri(id);
+        if self.uri != current && self.uri != crate::local_agent_mcp::legacy_mcp_plugin_uri(id) {
+            return false;
+        }
+        self.uri = current;
+        true
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -75,6 +93,8 @@ struct SkillLocator {
     public: PublicPluginCatalogItem,
     id: String,
     path: PathBuf,
+    // Catalogs through 0.7.93 appended a global ordinal to this prefix.
+    legacy_stem: Option<String>,
 }
 
 impl PluginCatalogEntry {
@@ -503,12 +523,33 @@ pub(crate) fn resolve_plugin_selection(
         inherited,
     )
 }
+#[cfg(any(test, feature = "debug-control"))]
 pub(crate) fn resolve_scoped(
     settings: &Value,
     scope: &SkillScope,
     selections: &mut Vec<PluginSelectionInput>,
     refresh: bool,
     inherited: &[PluginSelectionInput],
+) -> Result<ResolvedPluginSelection, String> {
+    resolve_with_history(
+        settings,
+        scope,
+        selections,
+        refresh,
+        inherited,
+        &BTreeMap::new(),
+    )
+}
+
+/// Only use a saved entry path to distinguish current registrations that match a legacy URI.
+/// The current catalog still owns file access, availability and the resulting bindings.
+pub(crate) fn resolve_with_history(
+    settings: &Value,
+    scope: &SkillScope,
+    selections: &mut Vec<PluginSelectionInput>,
+    refresh: bool,
+    inherited: &[PluginSelectionInput],
+    historical_paths: &BTreeMap<String, String>,
 ) -> Result<ResolvedPluginSelection, String> {
     if selections.is_empty() && inherited.is_empty() {
         return Ok(ResolvedPluginSelection {
@@ -518,29 +559,48 @@ pub(crate) fn resolve_scoped(
             mcp_sources: Vec::new(),
         });
     }
+    if refresh {
+        selections.retain_mut(PluginSelectionInput::restore_mcp_uri);
+    } else if selections
+        .iter_mut()
+        .any(|selection| !selection.restore_mcp_uri())
+    {
+        return Err("plugin_selection_unavailable: Previous MCP registration does not match its recorded URI.".into());
+    }
+    let inherited: Vec<_> = inherited
+        .iter()
+        .cloned()
+        .filter_map(|mut selection| selection.restore_mcp_uri().then_some(selection))
+        .collect();
     let needs_projects = selections
         .iter()
-        .chain(inherited)
+        .chain(&inherited)
         .any(|s| s.uri.ends_with("@project") || s.uri.ends_with("@user"));
     let empty = SkillScope::default();
     let (revision, sources, mcp_sources) =
         plugin_catalog(settings, if needs_projects { scope } else { &empty })?;
+    let lookup = |uri: &str| resolve_catalog_entry(&sources, historical_paths, uri);
     if refresh {
         selections.retain(|selection| {
-            sources
-                .get(&selection.uri)
+            lookup(&selection.uri)
+                .ok()
+                .flatten()
                 .is_some_and(|entry| entry.public().enabled)
         });
     }
+    let mut active_uris = BTreeSet::new();
+    for selection in selections.iter() {
+        if let Some(entry) = lookup(&selection.uri)? {
+            if !active_uris.insert(entry.public().uri.as_str()) {
+                return Err("plugin_selection_invalid: 插件重复选择。".into());
+            }
+        }
+    }
     for selection in inherited {
-        if !selections
-            .iter()
-            .any(|explicit| explicit.uri == selection.uri)
-            && sources
-                .get(&selection.uri)
-                .is_some_and(|entry| entry.public().enabled)
-        {
-            selections.push(selection.clone());
+        if let Ok(Some(entry)) = lookup(&selection.uri) {
+            if entry.public().enabled && active_uris.insert(entry.public().uri.as_str()) {
+                selections.push(selection);
+            }
         }
     }
     let mut selection_ids = BTreeSet::new();
@@ -556,7 +616,7 @@ pub(crate) fn resolve_scoped(
         {
             return Err("plugin_selection_invalid: 插件选择字段无效或重复。".to_string());
         }
-        let entry = sources.get(&selection.uri).cloned().ok_or_else(|| {
+        let entry = lookup(&selection.uri)?.cloned().ok_or_else(|| {
             format!(
                 "plugin_selection_unavailable: 显式选择的插件不可用：{}",
                 selection.uri
@@ -586,6 +646,9 @@ pub(crate) fn resolve_scoped(
                 source.public.uri
             ));
         }
+        // Keep the admitted spelling in this receipt. Existing Session events and explicit
+        // selection checks continue to address the same current artifact.
+        source.public.uri.clone_from(&selection.uri);
         source.plugin_instance_ref = crate::utils::new_runtime_ref("plugin-instance")?;
         if let PluginContribution::Mcp { plugin_uri } = &source.contribution {
             mcp_plugin_instances.insert(plugin_uri.clone(), source.plugin_instance_ref.clone());
@@ -599,6 +662,76 @@ pub(crate) fn resolve_scoped(
         mcp_plugin_instances,
         mcp_sources,
     })
+}
+
+fn resolve_catalog_entry<'a>(
+    sources: &'a BTreeMap<String, PluginCatalogEntry>,
+    historical_paths: &BTreeMap<String, String>,
+    uri: &str,
+) -> Result<Option<&'a PluginCatalogEntry>, String> {
+    if let Some(entry) = sources.get(uri) {
+        return Ok(Some(entry));
+    }
+    let Some((stem, ordinal)) = uri
+        .strip_prefix("plugin://")
+        .and_then(|uri| uri.strip_suffix("@skill"))
+        .and_then(|id| id.rsplit_once('-'))
+    else {
+        return Ok(None);
+    };
+    if !ordinal.parse::<usize>().is_ok_and(|i| i > 0) {
+        return Ok(None);
+    }
+    let mut candidates = sources
+        .values()
+        .filter_map(|entry| match entry {
+            PluginCatalogEntry::Skill(locator) if locator.legacy_stem.as_deref() == Some(stem) => {
+                Some((entry, locator))
+            }
+            _ => None,
+        })
+        .peekable();
+    let Some((first, locator)) = candidates.next() else {
+        return Ok(None);
+    };
+    let saved = historical_paths.get(uri).map(Path::new);
+    if candidates.peek().is_none() {
+        // A surviving sibling cannot inherit a removed entry's old ordinal.
+        if let (Some(saved), Some(root)) = (
+            saved,
+            locator
+                .public
+                .management
+                .as_ref()
+                .and_then(|m| m["path"].as_str()),
+        ) {
+            if Path::new(root).is_dir()
+                && saved.starts_with(achbit_kernel_runtime::file_access::process_visible_path(
+                    Path::new(root),
+                ))
+                && saved != achbit_kernel_runtime::file_access::process_visible_path(&locator.path)
+            {
+                return Ok(None);
+            }
+        }
+        return Ok(Some(first));
+    }
+    if let Some(saved) = saved {
+        let mut exact =
+            std::iter::once((first, locator))
+                .chain(candidates)
+                .filter(|(_, locator)| {
+                    achbit_kernel_runtime::file_access::process_visible_path(&locator.path) == saved
+                });
+        if let Some((entry, _)) = exact.next() {
+            if exact.next().is_none() {
+                return Ok(Some(entry));
+            }
+        }
+    }
+    Err(format!(
+        "plugin_selection_ambiguous: Select the intended Skill from the current catalog: {uri}"
+    ))
 }
 
 pub(crate) fn local_agent_plugin_config(
@@ -873,6 +1006,7 @@ fn frontend_design_skill(disabled: &[String]) -> Result<PluginCatalogEntry, Stri
         },
         id: id.into(),
         path: runtime.join("docs/plugins").join(id).join("SKILL.md"),
+        legacy_stem: None,
     }))
 }
 
@@ -963,7 +1097,7 @@ fn skill_catalog_entries(
     let mounts: Vec<SkillMountSetting> = serde_json::from_str(encoded)
         .map_err(|error| format!("解析 skills.mounts 失败：{error}"))?;
     let mut claims = MountClaims::default();
-    let mut files = BTreeMap::new();
+    let mut files = Vec::new();
     let mut entries = vec![frontend_design_skill(disabled)?];
     for mount in mounts {
         let mut public = PublicPluginCatalogItem {
@@ -999,14 +1133,18 @@ fn skill_catalog_entries(
                 .map_err(|error| format!("Skill 挂载 {} 不可用：{error}", mount.path))?;
             let mut mounted_files = Vec::new();
             collect_skill_files(&root, &mut mounted_files)?;
-            Ok(mounted_files)
+            Ok((root, mounted_files))
         })();
         match loaded {
-            Ok(mounted_files) => {
+            Ok((root, mounted_files)) => {
                 for path in mounted_files {
-                    files.entry(path).or_insert_with(|| {
-                        (mount.id.clone(), public.activation_media_types.clone())
-                    });
+                    files.push((
+                        path,
+                        mount.id.clone(),
+                        root.clone(),
+                        mount.path.clone(),
+                        public.activation_media_types.clone(),
+                    ));
                 }
             }
             Err(message) => {
@@ -1018,27 +1156,54 @@ fn skill_catalog_entries(
             }
         }
     }
-    for (index, (path, (mount_id, activation_media_types))) in files.into_iter().enumerate() {
-        // Preserve the index and URI assigned by explicit registration, even on overlap.
-        let enabled = !claims.disabled(&path);
-        let id = skill_id(&mount_id, &path, index);
+    for (path, mount_id, root, registration_path, activation_media_types) in files {
+        let relative = path
+            .strip_prefix(&root)
+            .expect("Skill belongs to its mount");
+        let relative = if relative.as_os_str().is_empty() {
+            Path::new("SKILL.md")
+        } else {
+            relative
+        };
+        use sha2::{Digest, Sha256};
+        let identity = serde_json::to_vec(&(
+            &mount_id,
+            relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>(),
+        ))
+        .expect("Skill identity serializes");
+        let id = format!("mount.{:x}", Sha256::digest(identity));
+        let leaf = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or("skill");
+        // Trim exactly as the full former URI did, including punctuation in the leaf.
+        let old_id = plugin_slug(&format!("{mount_id}-{leaf}-1"));
+        let legacy_stem = old_id.strip_suffix("-1").map(str::to_owned);
         claims
             .entries
-            .insert(path.clone(), format!("plugin://{}@skill", plugin_slug(&id)));
+            .entry(path.clone())
+            .or_insert_with(|| format!("plugin://{id}@skill"));
         entries.push(PluginCatalogEntry::Skill(SkillLocator {
             public: PublicPluginCatalogItem {
-                uri: format!("plugin://{}@skill", plugin_slug(&id)),
+                uri: format!("plugin://{id}@skill"),
                 display_name: skill_metadata(&path, "").0,
                 short_description: format!("Skill file {}", path.display()),
                 icon_ref: None,
-                management: Some(json!({"key":"skills.mounts","id":mount_id,"path":path})),
+                management: Some(
+                    json!({"key":"skills.mounts","id":mount_id,"path":registration_path}),
+                ),
                 activation_media_types,
-                enabled,
+                enabled: true,
                 available: false,
                 error: None,
             },
             id,
             path,
+            legacy_stem,
         }));
     }
     Ok((entries, claims))
@@ -1145,6 +1310,38 @@ fn normalize_activation_media_types(values: &[String]) -> Result<Vec<String>, St
     Ok(normalized.into_iter().collect())
 }
 
+/// The registration owns its folder; individual entries use the same discovery rules as selection.
+pub(crate) fn inspect_skill_mount(source: &Value) -> Result<Value, String> {
+    let path = Path::new(source["path"].as_str().ok_or("Skill mount path missing")?);
+    let mut files = Vec::new();
+    collect_skill_files(path, &mut files)?;
+    if files.len() == 1 && files[0].parent() == Some(path) {
+        return achbit_host_connection::plugin_artifact::inspect_plugin(
+            files[0].to_str().ok_or("Skill path is not UTF-8")?,
+        );
+    }
+    let entries: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let inspected = file
+                .to_str()
+                .ok_or_else(|| "Skill path is not UTF-8".to_string())
+                .and_then(achbit_host_connection::plugin_artifact::inspect_plugin);
+            inspected.unwrap_or_else(|error| json!({"path":file,"error":error}))
+        })
+        .collect();
+    let mut result = json!({"kind":"guidance","id":source["id"],"path":path,"name":path.file_name().and_then(|n| n.to_str()).unwrap_or("Skill collection"),
+        "description":"Skill collection","entries":entries});
+    if !entries.is_empty() && entries.iter().all(|entry| entry.get("error").is_some()) {
+        result["error"] = json!(entries
+            .iter()
+            .filter_map(|entry| entry["error"].as_str())
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    Ok(result)
+}
+
 fn collect_skill_files(path: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
     if path.is_file() {
         if path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
@@ -1176,15 +1373,6 @@ fn collect_skill_files(path: &Path, output: &mut Vec<PathBuf>) -> Result<(), Str
         }
     }
     Ok(())
-}
-
-fn skill_id(mount_id: &str, path: &Path, index: usize) -> String {
-    let parent = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("skill");
-    format!("{mount_id}-{parent}-{}", index + 1)
 }
 
 fn project_skill_slug(name: &str) -> String {
@@ -1359,6 +1547,7 @@ mod tests {
             .any(|p| p["uri"] == SESSION_DIAGNOSTICS_URI));
         let mut selections = vec![PluginSelectionInput {
             selection_id: "user:selection".into(),
+            previous_mcp_registration: None,
             uri: SESSION_DIAGNOSTICS_URI.into(),
             label: "Diagnostics".into(),
         }];
@@ -1412,6 +1601,7 @@ mod tests {
         }
         let mut selections = vec![PluginSelectionInput {
             selection_id: "selection:computer".into(),
+            previous_mcp_registration: None,
             uri: "plugin://computer-use@builtin".into(),
             label: "Computer Use".into(),
         }];
@@ -1480,6 +1670,7 @@ mod tests {
     fn inherited_plugins_use_current_registration_and_keep_explicit_selection_errors() {
         let selection = |id: &str, uri: &str| PluginSelectionInput {
             selection_id: id.into(),
+            previous_mcp_registration: None,
             uri: uri.into(),
             label: uri.into(),
         };
@@ -1611,6 +1802,7 @@ mod tests {
         assert_eq!(found["plugins"][0].as_object().unwrap().len(), 3);
         let selection = |plugin: &Value| PluginSelectionInput {
             selection_id: "selection:test".into(),
+            previous_mcp_registration: None,
             uri: plugin["uri"].as_str().unwrap().into(),
             label: plugin["displayName"].as_str().unwrap().into(),
         };
@@ -1903,6 +2095,7 @@ mod tests {
         // Activation resolves the same entry to the file the reader opens.
         let mut selections = vec![PluginSelectionInput {
             selection_id: "user:selection".into(),
+            previous_mcp_registration: None,
             uri: "plugin://override@project".into(),
             label: "override".into(),
         }];
@@ -2016,6 +2209,7 @@ mod tests {
         for (path, name, description) in &entries {
             let mut selections = vec![PluginSelectionInput {
                 selection_id: "user:selection".into(),
+                previous_mcp_registration: None,
                 uri: uri(name, &first),
                 label: (*name).to_string(),
             }];

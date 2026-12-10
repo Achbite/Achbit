@@ -75,6 +75,7 @@ impl McpRuntimeError {
 #[derive(Debug, Clone)]
 pub(crate) struct McpTool {
     pub(crate) public_name: String,
+    pub(crate) previous_catalog_name: Option<String>,
     pub(crate) remote_name: String,
     pub(crate) description: String,
     pub(crate) input_schema: Value,
@@ -187,7 +188,7 @@ impl McpTool {
 
 #[derive(Clone)]
 pub(crate) struct McpRuntime {
-    tools: Arc<BTreeMap<String, McpTool>>,
+    tools: Arc<BTreeMap<(String, String), McpTool>>,
     view: Arc<McpView>,
     listed_revisions: Arc<BTreeMap<String, usize>>,
     // Frozen with the run, including before Chrome is activated in a later view.
@@ -269,7 +270,7 @@ impl Default for McpRuntime {
 
 impl McpRuntime {
     fn from_parts(
-        tools: BTreeMap<String, McpTool>,
+        tools: BTreeMap<(String, String), McpTool>,
         instances: BTreeMap<String, Arc<ToolInstance>>,
         listed_revisions: BTreeMap<String, usize>,
         session_workdir: Option<PathBuf>,
@@ -347,12 +348,23 @@ impl McpRuntime {
             // received during the request remains pending for the next boundary.
             listed_revisions.insert(id, revision);
         }
-        for (name, tool) in added.tools.iter() {
-            if tools.insert(name.clone(), tool.clone()).is_some() {
-                return Err(McpRuntimeError::new(
-                    "plugin_tool_duplicate",
-                    format!("工具名称重复：{name}"),
-                ));
+        // Additions and retained registrations have disjoint plugin URIs.
+        tools.extend(
+            added
+                .tools
+                .iter()
+                .map(|(id, tool)| (id.clone(), tool.clone())),
+        );
+        if tools.len() > MAX_MCP_TOOLS {
+            return Err(McpRuntimeError::new(
+                "mcp_tool_limit_exceeded",
+                format!("MCP 工具数量超过上限 {MAX_MCP_TOOLS}"),
+            ));
+        }
+        for (identity, tool) in &mut tools {
+            if let Some(old) = self.tools.get(identity) {
+                tool.previous_catalog_name
+                    .clone_from(&old.previous_catalog_name);
             }
         }
         let instances = self
@@ -417,21 +429,21 @@ impl McpRuntime {
         selected_plugin_instances: &BTreeMap<String, String>,
         session_workdir: Option<PathBuf>,
     ) -> Result<Self, McpRuntimeError> {
-        let mut servers_by_id = BTreeMap::new();
+        let mut sources_by_uri = BTreeMap::new();
         for server in servers {
             validate_server(&server.setting)?;
-            let server_id = server.setting.id.clone();
-            if servers_by_id.insert(server_id.clone(), server).is_some() {
+            let uri = server.descriptor.uri.clone();
+            if sources_by_uri.insert(uri.clone(), server).is_some() {
                 return Err(McpRuntimeError::new(
                     "mcp_server_duplicate",
-                    format!("MCP Server id 重复：{server_id}"),
+                    format!("MCP-backed plugin URI 重复：{uri}"),
                 ));
             }
         }
         let mut tools = BTreeMap::new();
         let mut instances = BTreeMap::new();
         let mut listed_revisions = BTreeMap::new();
-        for (_, server) in servers_by_id {
+        for (_, server) in sources_by_uri {
             let (client, definitions, revision) = if server.setting.transport == "cli" {
                 let (definitions, args) = match &server.contract {
                     McpServerContract::FirstParty(tools) => (
@@ -513,13 +525,27 @@ impl McpRuntime {
         self.tools.values()
     }
 
+    pub(crate) fn remember_catalog_names<'a>(
+        &mut self,
+        names: impl Iterator<Item = (&'a McpTool, &'a str)>,
+    ) {
+        let tools = Arc::make_mut(&mut self.tools);
+        for (bound, name) in names {
+            if let Some(tool) =
+                tools.get_mut(&(bound.plugin_uri.clone(), bound.remote_name.clone()))
+            {
+                tool.previous_catalog_name = Some(name.to_owned());
+            }
+        }
+    }
+
     pub(crate) fn shutdown(&self) -> Result<(), McpRuntimeError> {
         self.view.shutdown()
     }
 }
 
 fn append_tools(
-    tools: &mut BTreeMap<String, McpTool>,
+    tools: &mut BTreeMap<(String, String), McpTool>,
     server: &McpServerSource,
     plugin_instance_ref: &str,
     instance: &Arc<ToolInstance>,
@@ -536,7 +562,8 @@ fn append_tools(
         }
         let public_name = contract.public_name;
         let tool = McpTool {
-            public_name: public_name.clone(),
+            public_name,
+            previous_catalog_name: None,
             remote_name: definition.name.clone(),
             description: contract.description,
             input_schema: contract.input_schema,
@@ -551,10 +578,19 @@ fn append_tools(
             binding_requirement: contract.binding_requirement,
             instance: Arc::clone(instance),
         };
-        if tools.insert(public_name.clone(), tool).is_some() {
+        if tools
+            .insert(
+                (server.descriptor.uri.clone(), definition.name.clone()),
+                tool,
+            )
+            .is_some()
+        {
             return Err(McpRuntimeError::new(
                 "mcp_tool_duplicate",
-                format!("MCP 工具名称重复：{public_name}"),
+                format!(
+                    "{} 重复声明了工具 {}",
+                    server.descriptor.uri, definition.name
+                ),
             ));
         }
         if tools.len() > MAX_MCP_TOOLS {
@@ -638,28 +674,28 @@ pub(crate) fn available_server_sources(
     for source in local {
         sources.push(local_cli_source(source));
     }
-    let mut ids = BTreeSet::new();
-    let mut uris = BTreeSet::new();
-    for source in &mut sources {
+    let mut registrations = BTreeMap::new();
+    for mut source in sources {
         if source.setting.enabled && source.descriptor.error.is_none() {
             source.descriptor.error = validate_server(&source.setting)
                 .and_then(|()| split_args(&source.setting.args).map(|_| ()))
                 .err();
         }
-        if !ids.insert(source.setting.id.clone()) {
-            return Err(McpRuntimeError::new(
-                "mcp_server_duplicate",
-                format!("MCP Server id 重复：{}", source.setting.id),
-            ));
-        }
-        if !uris.insert(source.descriptor.uri.clone()) {
-            return Err(McpRuntimeError::new(
-                "plugin_uri_duplicate",
-                format!("MCP-backed plugin URI 重复：{}", source.descriptor.uri),
-            ));
+        let uri = source.descriptor.uri.clone();
+        match registrations.entry(uri.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(source);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                // An invalid repeated registration affects only its own address.
+                entry.get_mut().descriptor.error = Some(McpRuntimeError::new(
+                    "plugin_uri_duplicate",
+                    format!("Plugin URI 重复：{uri}"),
+                ));
+            }
         }
     }
-    Ok(sources)
+    Ok(registrations.into_values().collect())
 }
 
 fn external_server_source(setting: McpServerSetting) -> Result<McpServerSource, McpRuntimeError> {
@@ -899,7 +935,20 @@ fn tool_contract(
     }
 }
 
-fn mcp_plugin_uri(server_id: &str) -> String {
+/// The URI depends only on the registration's exact ID. Historical URI authorities
+/// were lowercase, so uppercase M reserves a disjoint namespace for other IDs.
+pub(crate) fn mcp_plugin_uri(server_id: &str) -> String {
+    let old = legacy_mcp_plugin_uri(server_id);
+    if server_id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && old == format!("plugin://{server_id}@mcp")
+    {
+        return old;
+    }
+    use sha2::{Digest, Sha256};
+    format!("plugin://M.{:x}@mcp", Sha256::digest(server_id.as_bytes()))
+}
+
+pub(crate) fn legacy_mcp_plugin_uri(server_id: &str) -> String {
     let slug = server_id
         .chars()
         .map(|character| {

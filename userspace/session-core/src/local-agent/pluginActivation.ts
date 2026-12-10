@@ -2,7 +2,7 @@ import { permissionPolicyConstraints, type AgentRecipe, type PluginUri } from '@
 import { SESSION_DIAGNOSTICS_URI } from './sessionReading.js';
 import { capturedPresentation } from './codingPrompt.js';
 import { LoopFailure } from './loopFailure.js';
-import type { NewSessionEvent, PreparedRequestToolView, RunRuntimeSnapshot } from '@achbit/protocol';
+import type { NewSessionEvent, PluginSelectionInput, PreparedPluginSelection, PreparedRequestToolView, RunRuntimeSnapshot } from '@achbit/protocol';
 import type { PluginActivationInput, SessionCapabilities } from './plugins.js';
 import type { AgentLoopDeps, LoopSnapshot } from './loopTypes.js';
 import { localAgentError, runRuntimeSnapshot } from './loopFacts.js';
@@ -84,6 +84,22 @@ export function linkedReaderUris(text: string, recipe: AgentRecipe): PluginUri[]
   return [...found];
 }
 
+export function continuingPluginSelection(
+  plugin: RunRuntimeSnapshot['selectedPlugins']['plugins'][number],
+  selection: PluginSelectionInput,
+): PreparedPluginSelection[] {
+  if (!plugin.uri.endsWith('@mcp')) return [selection];
+  const ids = plugin.capabilityRefs.filter(ref => ref.startsWith('mcp-server:'));
+  const id = ids.length === 1 ? ids[0]!.slice('mcp-server:'.length) : '';
+  return id ? [{ ...selection, previousMcpRegistration: id }] : [];
+}
+
+export function legacySkillEntries(view?: Pick<RunRuntimeSnapshot, 'selectedPlugins'>) {
+  const entries = view?.selectedPlugins.plugins.flatMap(plugin =>
+    plugin.skillEntryPath && /-[1-9][0-9]*@skill$/u.test(plugin.uri) ? [[plugin.uri, plugin.skillEntryPath]] : []) ?? [];
+  return entries.length ? { legacySkillEntryPaths: Object.fromEntries(entries) as Record<string, string> } : {};
+}
+
 /** Activation prepares a replacement tool view; Kernel owns binding and retirement. */
 export function preparePluginActivation(input: PluginActivationInput) {
   const { runtime, sessionId, runId, nextId, preparation } = input;
@@ -100,6 +116,8 @@ export function preparePluginActivation(input: PluginActivationInput) {
     existingPresentation: capturedPresentation(runtime),
     workspaceBindingIds: input.workspaceBindingIds, modelActivation: true,
     pluginSelections: input.pluginUris.map(selection),
-    inheritedPluginSelections: selected.filter(uri => !input.pluginUris.includes(uri)).map(selection),
+    ...legacySkillEntries(runtime),
+    inheritedPluginSelections: runtime.selectedPlugins.plugins.flatMap(plugin =>
+      input.pluginUris.includes(plugin.uri) && !plugin.uri.endsWith('@mcp') ? [] : continuingPluginSelection(plugin, selection(plugin.uri))),
   });
 }

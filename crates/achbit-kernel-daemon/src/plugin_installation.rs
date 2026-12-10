@@ -90,8 +90,10 @@ pub(crate) fn install_locked(
                     .position(|source| {
                         source["path"].as_str() == Some(path.as_str())
                             && registered.is_none_or(|(_, registration)| {
-                                crate::plugin_management::registration_id(kind, source, candidate)
-                                    == registration
+                                source["id"].as_str().is_none()
+                                    || crate::plugin_management::registration_id(
+                                        kind, source, candidate,
+                                    ) == registration
                             })
                     })
                     .ok_or("The plugin to update is no longer installed")?;

@@ -473,6 +473,11 @@ export interface PluginSelectionInput {
   label: string;
 }
 
+/** A Kernel preparation input may carry the prior raw registration ID from a Session snapshot. */
+export interface PreparedPluginSelection extends PluginSelectionInput {
+  previousMcpRegistration?: string;
+}
+
 export interface SelectedPluginSnapshot {
   catalogRevision: string;
   plugins: Array<{
@@ -2387,8 +2392,10 @@ export interface PrepareRunRuntimeRequest {
   profileId?: string;
   reasoningEffortOverride?: LlmReasoningEffort;
   /** Session-active plugins from the preceding Loop; current disabled/removed sources withdraw. */
-  inheritedPluginSelections?: PluginSelectionInput[];
-  pluginSelections?: PluginSelectionInput[];
+  inheritedPluginSelections?: PreparedPluginSelection[];
+  /** Entry addresses recorded in earlier snapshots, used to resolve ordinal-based Skill URIs. */
+  legacySkillEntryPaths?: Record<string, string>;
+  pluginSelections?: PreparedPluginSelection[];
       guidanceReferences?: GuidanceReference[];
 }
 

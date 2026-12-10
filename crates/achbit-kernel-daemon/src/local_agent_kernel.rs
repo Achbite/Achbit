@@ -501,6 +501,12 @@ pub(crate) struct PreparedKernelGeneration {
     generation: Arc<KernelGeneration>,
 }
 
+impl PreparedKernelGeneration {
+    pub(crate) fn catalog(&self) -> &ToolCatalogSnapshot {
+        &self.generation.catalog
+    }
+}
+
 struct KernelGeneration {
     catalog: Arc<ToolCatalogSnapshot>,
     executor_config: KernelExecutorConfig,

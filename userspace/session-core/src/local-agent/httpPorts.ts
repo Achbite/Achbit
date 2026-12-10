@@ -965,12 +965,16 @@ function decodeSelectedPluginSnapshot(
     };
   });
   const requested = request.pluginSelections ?? [];
-  const admitted = new Set([...requested, ...(request.inheritedPluginSelections ?? [])].map(selection => selection.uri));
+  const admitted = [...requested, ...(request.inheritedPluginSelections ?? [])];
+  const matches = (selection: (typeof admitted)[number], plugin: (typeof plugins)[number]) =>
+    selection.previousMcpRegistration === undefined ? selection.uri === plugin.uri
+      : plugin.uri.endsWith('@mcp') && plugin.capabilityRefs.filter(ref => ref.startsWith('mcp-server:')).length === 1
+        && plugin.capabilityRefs.includes(`mcp-server:${selection.previousMcpRegistration}`);
   if (
-    (admitted.size > 0 || request.restoreEnvironment)
+    (admitted.length > 0 || request.restoreEnvironment)
     && (
-      (!request.refreshPlugins && requested.some(selection => !seen.has(selection.uri)))
-      || plugins.some(plugin => !admitted.has(plugin.uri))
+      (!request.refreshPlugins && requested.some(selection => !plugins.some(plugin => matches(selection, plugin))))
+      || plugins.some(plugin => !admitted.some(selection => matches(selection, plugin)))
     )
   ) throw new Error('selected_plugin_snapshot_identity_mismatch');
   return {
