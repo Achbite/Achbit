@@ -26,14 +26,15 @@ export function completionActions(sessionId: string, report: (error: string) => 
 export function CompletionReminderView({ notice, actions, error }: { notice: Notice; actions: ReturnType<typeof completionActions>; error: string }) {
   return <main className="reminder-card">
     <Button id="open" title={notice.openLabel} aria-label={notice.openLabel} aria-describedby="body title id" disabled={!notice.session} onClick={actions.open}>
-      <span className="reminder-mark" aria-hidden="true">
-        <span className="reminder-stamp-fill" /><UiIcon name="check" size={20} />
-      </span>
       <span className="reminder-copy">
-        <span className="reminder-heading"><strong id="body" title={notice.subject}>{notice.subject}</strong><UiIcon name="chevronRight" size={12} /></span>
-        <span className="reminder-context"><span>Achbit</span><span aria-hidden="true">·</span><span id="title">{notice.status}</span>
+        <span className="reminder-context">
+          <span className="reminder-mark" aria-hidden="true">
+            <span className="reminder-stamp-fill" /><UiIcon name="check" size={15} />
+          </span>
+          <span>Achbit</span><span aria-hidden="true">·</span><span id="title">{notice.status}</span>
           <span id="id" title={notice.session} hidden={!notice.session}>{notice.session}</span>
         </span>
+        <span className="reminder-heading"><strong id="body" title={notice.subject}>{notice.subject}</strong><UiIcon name="chevronRight" size={14} /></span>
       </span>
     </Button>
     <CloseButton id="dismiss" size="compact" aria-label={notice.dismissLabel} onClick={actions.dismiss} />
