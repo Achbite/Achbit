@@ -8,7 +8,7 @@ export function decodePluginSources(encoded: string): UiPluginSource[] {
   return value;
 }
 
-export async function watchUiPlugins(sources: UiPluginSource[], signal: AbortSignal, changed: (files: UiPluginFile[]) => void): Promise<void> {
+async function watchUiPluginBatch(sources: UiPluginSource[], signal: AbortSignal, changed: (files: UiPluginFile[]) => void): Promise<void> {
   const response = await fetch(`${getKernelApiBase()}/host/ui-plugins/watch`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...getHostConnectionHeaders() },
     body: JSON.stringify({ sources }), signal,
@@ -21,7 +21,7 @@ export async function watchUiPlugins(sources: UiPluginSource[], signal: AbortSig
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) throw new Error('UI plugin watch disconnected. Refresh plugins to reconnect.');
+      if (done) throw new Error('UI plugin watch disconnected.');
       pending += decoder.decode(value, { stream: true });
       let end;
       while ((end = pending.indexOf('\n')) >= 0) {
@@ -32,10 +32,54 @@ export async function watchUiPlugins(sources: UiPluginSource[], signal: AbortSig
           && (file.manifest === null || (typeof file.manifest.id === 'string' && typeof file.manifest.name === 'string' && Array.isArray(file.manifest.slots))))) {
           throw new Error('UI plugin watch returned invalid source data.');
         }
-        if (!signal.aborted) changed(files);
+        const ordered = new Map(files.map(file => [file.path, file]));
+        if (files.length !== sources.length || sources.some(source => ordered.get(source.path)?.enabled !== source.enabled))
+          throw new Error('UI plugin watch returned a different set of sources.');
+        if (!signal.aborted) changed(sources.map(source => ordered.get(source.path)!));
       }
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
+/** Each settings lease or file batch reconnects independently; disposal also cancels the backoff. */
+export async function reconnectPluginStream(
+  signal: AbortSignal, connect: (ready: () => void) => Promise<void>, onError: (error: string | null) => void,
+): Promise<void> {
+  let delay = 500;
+  while (!signal.aborted) {
+    try {
+      await connect(() => { if (!signal.aborted) { delay = 500; onError(null); } });
+    } catch (error) {
+      if (!signal.aborted) onError(error instanceof Error ? error.message : String(error));
+    }
+    if (signal.aborted) break;
+    await new Promise<void>(resolve => {
+      const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
+      const timer = setTimeout(finish, delay);
+      signal.addEventListener('abort', finish, { once: true });
+    });
+    delay = Math.min(5000, delay * 2);
+  }
+}
+
+export async function watchUiPlugins(
+  sources: UiPluginSource[], signal: AbortSignal, changed: (files: UiPluginFile[]) => void,
+  onError: (error: string | null) => void,
+): Promise<void> {
+  const batches: UiPluginSource[][] = [];
+  for (let start = 0; start < sources.length; start += 32) batches.push(sources.slice(start, start + 32));
+  const snapshots = batches.map(() => null as UiPluginFile[] | null);
+  const errors = new Map<number, string>();
+  await Promise.all(batches.map((batch, index) => reconnectPluginStream(signal, ready =>
+    watchUiPluginBatch(batch, signal, files => {
+      snapshots[index] = files;
+      ready();
+      // Resolve cross-batch conflicts against a complete ordered selection.
+      if (snapshots.every(snapshot => snapshot !== null)) changed(snapshots.flat());
+    }), error => {
+      if (error) errors.set(index, error); else errors.delete(index);
+      onError([...errors.values()].join('\n') || null);
+    })));
 }
 
 export interface LocalPluginInspection {

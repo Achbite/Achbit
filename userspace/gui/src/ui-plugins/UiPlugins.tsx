@@ -20,7 +20,7 @@ import type { UiSettingsContributionSlot } from './slots';
 import { withBuiltinRegions } from './builtins';
 import { useSettingsStore } from '../state/settingsStore';
 import { createPluginScope, errorText, UiPluginRuntime, type UiPluginEntry } from './runtime';
-import { decodePluginSources, watchUiPlugins } from './source';
+import { decodePluginSources, reconnectPluginStream, watchUiPlugins } from './source';
 import type {
   UiPluginInput,
   UiPluginModule,
@@ -74,32 +74,40 @@ export function UiPluginsProvider({ children }: { children: React.ReactNode }) {
   const usageEnabled = useSettingsStore(state => state.effectiveSettings['gui.usageWidget.enabled']) !== false;
   const runtime = useMemo(() => new UiPluginRuntime(importUiModule, insertStyle), []);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [watchError, setWatchError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const latestFiles = useRef<UiPluginFile[]>([]);
-  const watchHost = useCallback(async (signal: AbortSignal) => {
+  const watchHost = useCallback((signal: AbortSignal) => reconnectPluginStream(signal, async connected => {
+    const attempt = new AbortController();
+    const lease = AbortSignal.any([signal, attempt.signal]);
     const clientId = crypto.randomUUID();
     let ready = false;
     let pending = Promise.resolve();
     const publish = () => {
       const entries = runtime.getSnapshot();
-      const result = pending.then(() => signal.aborted ? undefined : reportUiPlugins(clientId, entries, signal));
-      pending = result.catch(error => { if (!signal.aborted) setConnectionError(errorText(error)); });
-      return result;
+      pending = pending.then(() => lease.aborted ? undefined : reportUiPlugins(clientId, entries, lease));
+      return pending;
     };
-    const unsubscribe = runtime.subscribe(() => { if (ready) void publish().catch(() => {}); });
+    const unsubscribe = runtime.subscribe(() => {
+      if (ready) void publish().catch(error => attempt.abort(error));
+    });
     try {
-      await watchUserSettings(clientId, signal, async () => {
-        ready = true;
+      await watchUserSettings(clientId, lease, async () => {
         await useSettingsStore.getState().loadUserSettings();
         const error = useSettingsStore.getState().errorMessage;
         if (error) throw new Error(error);
-        if (!signal.aborted) {
-          await useLocalAgentStore.getState().refreshPluginCatalog();
-          await publish();
-        }
+        if (lease.aborted) return;
+        await useLocalAgentStore.getState().refreshPluginCatalog();
+        ready = true;
+        await publish();
+        connected();
       });
-    } finally { unsubscribe(); }
-  }, [runtime]);
+      if (attempt.signal.aborted) throw attempt.signal.reason;
+    } catch (error) {
+      throw attempt.signal.aborted ? attempt.signal.reason : error;
+    } finally { unsubscribe(); attempt.abort(); }
+  }, setSettingsError), [runtime, revision]);
   const refresh = useCallback(
     (path?: string) => {
       if (path)
@@ -113,21 +121,21 @@ export function UiPluginsProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     setConnectionError(null);
+    setWatchError(null);
     try {
       const sources = decodePluginSources(encoded);
-      void runtime.select([...sources, { path: 'builtin:regions', enabled: true }, { path: 'builtin:usage', enabled: usageEnabled }]).catch((error) => setConnectionError(errorText(error)));
+      const reportCurrentError = (error: unknown) => {
+        if (!controller.signal.aborted) setConnectionError(errorText(error));
+      };
+      void runtime.select([...sources, { path: 'builtin:regions', enabled: true }, { path: 'builtin:usage', enabled: usageEnabled }]).catch(reportCurrentError);
       if (sources.length === 0) {
         latestFiles.current = withBuiltinRegions([], usageEnabled);
-        void runtime.replace(latestFiles.current).catch((error) => setConnectionError(errorText(error)));
+        void runtime.replace(latestFiles.current).catch(reportCurrentError);
       } else {
         void watchUiPlugins(sources, controller.signal, (files) => {
           latestFiles.current = withBuiltinRegions(files, usageEnabled);
-          void runtime.replace(latestFiles.current).catch((error: unknown) => {
-            if (!controller.signal.aborted) setConnectionError(errorText(error));
-          });
-        }).catch((error: unknown) => {
-          if (!controller.signal.aborted) setConnectionError(errorText(error));
-        });
+          void runtime.replace(latestFiles.current).catch(reportCurrentError);
+        }, error => { if (!controller.signal.aborted) setWatchError(error); }).catch(reportCurrentError);
       }
     } catch (error) {
       setConnectionError(errorText(error));
@@ -144,8 +152,8 @@ export function UiPluginsProvider({ children }: { children: React.ReactNode }) {
   return (
     <Context.Provider
       value={useMemo(
-        () => ({ runtime, connectionError, refresh, watchHost }),
-        [runtime, connectionError, refresh, watchHost],
+        () => ({ runtime, connectionError: settingsError ?? watchError ?? connectionError, refresh, watchHost }),
+        [runtime, settingsError, watchError, connectionError, refresh, watchHost],
       )}
     >
       {children}
@@ -205,6 +213,7 @@ export function UiPluginSlotView({
   const pendingHistory = source && (!full.value || compatible.error);
   const renderer = pendingHistory ? undefined : installedRenderer;
   const container = useRef<HTMLDivElement>(null);
+  const fallback = useRef<HTMLDivElement>(null);
   const mounted = useRef<UiPluginView | null>(null);
   const connectionChanged = useRef(onConnectionChanged); connectionChanged.current = onConnectionChanged;
   const latestInput = useRef(input);
@@ -228,6 +237,11 @@ export function UiPluginSlotView({
   const positions = useRef<Array<{ element: HTMLElement; top: number; left: number }>>([]);
   const retiredView = useRef<Promise<void>>(Promise.resolve());
   useLayoutEffect(() => {
+    // The portals keep their React identity through loading, failure and owner replacement.
+    const home = fallback.current;
+    if (home) for (const host of Object.values(regionHosts)) {
+      if (host.parentNode !== home) home.append(host);
+    }
     const root = container.current;
     if (!root || !entry || !renderer || !context) return;
     const scope = createPluginScope(insertStyle, (error) => context.runtime.report(entry, error));
@@ -290,20 +304,23 @@ export function UiPluginSlotView({
             },
           } : {}),
         };
-        scope.onDispose(() => { Object.values(regionHosts).forEach(host => host.remove()); });
         const diagnostics = window.__ACHBIT_DEBUG_UI__;
         const debugStartedAt = diagnostics ? performance.now() : 0;
-        let view: UiPluginView;
-        try { view = renderer(root, value, viewScope); }
-        catch (error) {
+        try {
+          const view = renderer(root, value, viewScope);
+          if (!view || typeof view.update !== 'function' || typeof view.dispose !== 'function')
+            throw new Error('UI renderer must return update and dispose functions.');
+          scope.onDispose(() => view.dispose());
+          mounted.current = view;
+          // A successful replacement may deliberately omit a named child.
+          if (home) for (const host of Object.values(regionHosts)) {
+            if (host.parentNode === home) host.remove();
+          }
+        } catch (error) {
           diagnostics?.measure(debugId, 'plugin.mount', debugStartedAt, 'failed');
           throw error;
         }
         diagnostics?.measure(debugId, 'plugin.mount', debugStartedAt, 'completed');
-        if (!view || typeof view.update !== 'function' || typeof view.dispose !== 'function')
-          throw new Error('UI renderer must return update and dispose functions.');
-        mounted.current = view;
-        scope.onDispose(() => view.dispose());
         for (const position of positions.current) {
           position.element.scrollTop = position.top;
           position.element.scrollLeft = position.left;
@@ -346,35 +363,27 @@ export function UiPluginSlotView({
     }
   }, [input, entry, context?.runtime]);
 
-  if (pendingHistory) {
-    const error = full.error ?? compatible.error;
-    return <>{children}{Object.values(regions ?? {})}{error && <div role="alert">{error}{' '}
-      <button type="button" onClick={source.retry}>{t(input.locale === 'zh-CN' ? 'zh-CN' : 'en-US', 'achbitGui.statusAction.retry')}</button>
-    </div>}</>;
-  }
-  if (!entry) return <>{children}{Object.values(regions ?? {})}</>;
-  if (entry.status === 'error')
-    return (
-      <><div {...identity.part('error')} role="alert" className="ui-plugin-error">
-        <strong>{uiPluginText(input.locale === 'zh-CN' ? 'zh-CN' : 'en-US', entry.manifest, 'name')}</strong>
-        <pre>{entry.error}</pre>
-      </div>{portals}</>
-    );
-  if (entry.status === 'loading')
-    return (
-      <><div {...identity.part('loading')} className="ui-plugin-loading" role="status">
-        {input.locale === 'zh-CN' ? '正在更新展示插件…' : 'Updating display plugin…'}
-      </div>{portals}</>
-    );
-  return (
-    <><div
-      {...identity.part('renderer')}
-      className="ui-plugin-view"
-      data-ui-plugin={entry.manifest?.id}
-      data-ui-generation={entry.generation}
-      ref={container}
-    />{portals}</>
-  );
+  const hasPortalHosts = Object.keys(regionHosts).length > 0;
+  const localized = input.locale === 'zh-CN' ? 'zh-CN' : 'en-US';
+  const historyError = pendingHistory && (full.error ?? compatible.error);
+  return <>
+    {hasPortalHosts && <div key="host-fallback" ref={fallback} style={{ display: 'contents' }} />}
+    {renderer && entry && <div key={'renderer:' + entry.generation}
+      {...identity.part('renderer')} className="ui-plugin-view" data-ui-plugin={entry.manifest?.id}
+      data-ui-generation={entry.generation} ref={container} />}
+    {!renderer && <>{children}{!hasPortalHosts && Object.values(regions ?? {})}</>}
+    {portals}
+    {historyError && <div role="alert">{historyError}{' '}
+      <button type="button" onClick={source!.retry}>{t(localized, 'achbitGui.statusAction.retry')}</button>
+    </div>}
+    {entry?.status === 'error' && <div key="plugin-error" {...identity.part('error')} role="alert" className="ui-plugin-error">
+      <strong>{uiPluginText(localized, entry.manifest, 'name')}</strong><pre>{entry.error}</pre>
+      <button type="button" onClick={() => context?.refresh(entry.path)}>{t(localized, 'achbitGui.statusAction.retry')}</button>
+    </div>}
+    {entry?.status === 'loading' && <div key="plugin-loading" {...identity.part('loading')} className="ui-plugin-loading" role="status">
+      {localized === 'zh-CN' ? '正在更新展示插件…' : 'Updating display plugin…'}
+    </div>}
+  </>;
 }
 
 function observeDisplayTheme(listener: () => void) {

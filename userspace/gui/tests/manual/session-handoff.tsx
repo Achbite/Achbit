@@ -9,6 +9,7 @@ import { UiPluginsProvider } from '../../src/ui-plugins/UiPlugins';
 import { ConversationDisplayProvider } from '../../src/components/local-agent/ConversationDisplayProvider';
 import AchbitWorkbenchLayout from '../../src/achbit-gui/layout/AchbitWorkbenchLayout';
 import { installPaletteDefaults } from '../../src/theme/palette';
+import { displayScenario, installDisplayFixture, DisplayFixtureProbe } from './display-plugin-fixture';
 import { Button } from '../../src/ui-components';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/theme/paletteBase.css';
@@ -58,6 +59,7 @@ window.fetch = async (input, init) => {
   }
   throw new Error(`No fixture route: ${path}`);
 };
+installDisplayFixture();
 useLocalAgentStore.setState({ catalogStatus: 'ready', catalog: { projects: [], sessions }, runtimeReady: true,
   profileRead: { phase: 'ready' } });
 useAppStatusStore.getState().setApiStatus('connected'); installPaletteDefaults();
@@ -68,6 +70,6 @@ function Fixture() {
   return <><style>{`html,body,#root{height:100%;margin:0}#root{display:grid;grid-template-rows:auto minmax(0,1fr)}#fixture{padding:4px 12px;background:var(--ac-surface-raised);font:var(--ac-font-caption) var(--ac-font-ui)}`}</style>
     <div id="fixture"><Button id="release" size="compact" disabled={released} onClick={() => { release(); setReleased(true); }}>放行 A 的完整读取</Button>{' '}
       <output>完整读取 A={counts.A} B={counts.B}；消息页={counts.pages}；状态表={counts.statuses}</output></div>
-    <UiPluginsProvider><ConversationDisplayProvider><AchbitWorkbenchLayout apiStatus="checking" /></ConversationDisplayProvider></UiPluginsProvider></>;
+    <UiPluginsProvider>{displayScenario && <DisplayFixtureProbe />}<ConversationDisplayProvider><AchbitWorkbenchLayout apiStatus="checking" /></ConversationDisplayProvider></UiPluginsProvider></>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);

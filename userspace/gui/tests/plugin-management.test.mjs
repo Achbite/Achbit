@@ -39,3 +39,135 @@ test('saved plugin registration does not hide a real startup failure', async t =
   ],new AbortController().signal);
   assert.deepEqual(requests[1].body,{clientId:'window-one',plugins:[{path:'/installed/ui',status:'error',error:'apply failed'}]});
 });
+
+test('independent display generations remain responsive while an exclusive slot drains', async t => {
+  const { UiPluginRuntime } = await loadGuiModule(t, '/src/ui-plugins/runtime.ts');
+  const applied = [];
+  let finishImport, finishView;
+  const runtime = new UiPluginRuntime(async source => {
+    if (source === 'slow') await new Promise(resolve => { finishImport = resolve; });
+    return { apply(ctx) {
+      applied.push(source);
+      for (const slot of ctx.slots) if (slot !== 'theme') ctx.register(slot, () => ({ update() {}, dispose() {} }));
+    } };
+  }, () => () => {});
+  t.after(async () => { finishImport?.(); finishView?.(); await runtime.dispose(); });
+  const file = (path, slot) => ({ path, enabled: true, manifest: { id: path, name: path, slots: [slot], entry: 'main.js' }, source: path, error: null });
+  const slow = file('slow', 'theme'), message = file('message', 'message.plain');
+  const first = runtime.replace([slow, message]);
+  await waitUntil(() => finishImport && applied.includes('message'));
+  await runtime.select([slow]);
+  assert.deepEqual(runtime.getSnapshot().map(entry => entry.path), ['slow']);
+  const other = file('another', 'message.plain');
+  await runtime.replace([slow, other]);
+  assert.deepEqual(applied, ['message', 'another']);
+  runtime.attachView(runtime.getSnapshot().find(entry => entry.path === other.path), () => new Promise(resolve => { finishView = resolve; }));
+  const successor = runtime.replace([slow, message]);
+  await waitUntil(() => finishView);
+  assert.equal(runtime.getSnapshot().find(entry => entry.path === 'message').status, 'loading');
+  assert.equal(applied.filter(id => id === 'message').length, 1);
+  finishView(); await successor;
+  assert.equal(applied.filter(id => id === 'message').length, 2);
+  const disable = runtime.select([message]);
+  finishImport(); await Promise.all([first, disable]);
+  assert.equal(applied.includes('slow'), false);
+  assert.deepEqual(runtime.getSnapshot().map(entry => [entry.path, entry.status]), [['message', 'active']]);
+});
+
+test('retiring a pending apply releases known effects while its exclusive successor waits for late cleanup', async t => {
+  const { UiPluginRuntime } = await loadGuiModule(t, '/src/ui-plugins/runtime.ts');
+  let finishApply, finishCleanup, disposing = false;
+  const cleanupGate = new Promise(resolve => { finishCleanup = resolve; });
+  const effects = [];
+  const runtime = new UiPluginRuntime(async source => ({ async apply(context) {
+    if (source !== 'first') { effects.push(source); return; }
+    context.addStyle('owned');
+    await new Promise(resolve => { finishApply = resolve; });
+    return () => { disposing = true; return cleanupGate; };
+  } }), name => {
+    effects.push(name);
+    return () => effects.splice(effects.indexOf(name), 1);
+  });
+  t.after(async () => { finishApply?.(); finishCleanup?.(); await runtime.dispose(); });
+  const file = path => ({ path, enabled: true, manifest: { id: path, name: path, entry: 'index.js', slots: ['theme'] }, source: path, error: null });
+  const first = runtime.replace([file('first')]);
+  await waitUntil(() => finishApply, 'first module to install its effect');
+  assert.deepEqual(effects, ['owned']);
+  const successor = runtime.replace([file('second')]);
+  await waitUntil(() => effects.length === 0, 'retired style to be released before apply returns');
+  assert.equal(runtime.getSnapshot()[0].status, 'loading');
+  finishApply(); await waitUntil(() => disposing, 'retired module to return its disposer');
+  assert.deepEqual(effects, []);
+  finishCleanup(); await Promise.all([first, successor]);
+  assert.deepEqual(effects, ['second']);
+  assert.equal(runtime.getSnapshot()[0].status, 'active');
+});
+
+test('32 and 33 display sources preserve order, unaffected batches and independent reconnects', async t => {
+  const { watchUiPlugins } = await loadGuiModule(t, '/src/ui-plugins/source.ts');
+  const { UiPluginRuntime } = await loadGuiModule(t, '/src/ui-plugins/runtime.ts');
+  const runtime = new UiPluginRuntime(async () => ({
+    apply(context) { context.register('composer.pet', () => ({update() {}, dispose() {}})); },
+  }), () => () => {});
+  t.after(() => runtime.dispose());
+  const watches = [];
+  installGuiFetch(t, (url, init) => {
+    assert.equal(url.pathname, '/api/host/ui-plugins/watch');
+    const sources = JSON.parse(init.body).sources;
+    const watch = { sources, closed: false, stream: null };
+    const body = new ReadableStream({ start(stream) {
+      watch.stream = stream;
+      init.signal.addEventListener('abort', () => {
+        watch.closed = true;
+        try { stream.close(); } catch {}
+      }, {once: true});
+    } });
+    watches.push(watch);
+    return new Response(body);
+  });
+  const selections = Array.from({length:33}, (_, i) => ({path:'/installed/' + i, enabled:true}));
+  function publish(watch, revision) {
+    const files = watch.sources.map(source => ({
+      ...source, manifest:{id:source.path, name:source.path, slots:['composer.pet'], entry:'index.js'}, source:revision, error:null,
+    }));
+    watch.stream.enqueue(new TextEncoder().encode(JSON.stringify(files) + '\n'));
+  }
+  const first = new AbortController(); t.after(() => first.abort());
+  const single = watchUiPlugins(selections.slice(0, 32), first.signal, () => {}, () => {});
+  await waitUntil(() => watches.length === 1);
+  assert.equal(watches[0].sources.length, 32);
+  first.abort(); await single;
+  assert.ok(watches[0].closed);
+  const controller = new AbortController(), snapshots = [], replacements = [], errors = [];
+  t.after(() => controller.abort());
+  const done = watchUiPlugins(selections, controller.signal, files => {
+    snapshots.push(files); replacements.push(runtime.replace(files));
+  }, error => errors.push(error));
+  await waitUntil(() => watches.length === 3);
+  const [left, right] = watches.slice(1);
+  assert.deepEqual([left.sources.length, right.sources.length], [32, 1]);
+  publish(right, 'right-1'); await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(snapshots, []);
+  publish(left, 'left-1'); await waitUntil(() => snapshots.length === 1);
+  await replacements[0];
+  assert.deepEqual(snapshots[0].map(file => file.path), selections.map(source => source.path));
+  assert.equal(runtime.getSnapshot().filter(entry => entry.status === 'active').length, 33);
+  const rightGeneration = runtime.getSnapshot()[32].generation;
+  right.stream.close(); await waitUntil(() => errors.some(error => error?.includes('disconnected')));
+  publish(left, 'left-2'); await waitUntil(() => snapshots.length === 2);
+  await replacements[1];
+  assert.equal(runtime.getSnapshot()[32].generation, rightGeneration);
+  const leftGeneration = runtime.getSnapshot()[0].generation;
+  assert.equal(snapshots[1][32].source, 'right-1');
+  await waitUntil(() => watches.length === 4, 'reconnect failed batch');
+  publish(watches[3], 'right-2'); await waitUntil(() => snapshots.length === 3);
+  await replacements[2];
+  assert.equal(runtime.getSnapshot()[0].generation, leftGeneration);
+  assert.notEqual(runtime.getSnapshot()[32].generation, rightGeneration);
+  assert.equal(snapshots[2][0].source, 'left-2');
+  assert.equal(snapshots[2][32].source, 'right-2');
+  assert.equal(errors.at(-1), null);
+  controller.abort(); await done;
+  assert.equal(left.closed, true);
+  assert.equal(watches[3].closed, true);
+});

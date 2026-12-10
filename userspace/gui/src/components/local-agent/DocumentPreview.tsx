@@ -83,7 +83,7 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
   </div>;
 }
 
-export function DocumentPreview({ blob, format, filename, language, readingKey, location, actions, active = true }: { active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
+export function DocumentPreview({ blob, format, filename, language, readingKey, location, actions, active = true, pluginPath }: { pluginPath?: string; active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
   const chinese = language === 'zh-CN';
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
@@ -116,7 +116,7 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
     {error ? <p role="alert" className="local-agent__resource-error" title={error}>{localizedError(language, error)}</p>
       : showSource ? (content === null ? loading : <SourceFileView content={content} filename={filename} viewKey={`${readingKey ?? filename}:source`} wrap />)
         : format === 'image' ? <ImageReview source={download || undefined} alt={filename} imageClassName="document-preview__image"
-              onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
+              onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
           {format === 'pdf' ? <InterfaceLoadBoundary><Suspense fallback={loading}><PdfDocumentPreview blob={blob} language={language} readingKey={readingKey} /></Suspense></InterfaceLoadBoundary>
             : content === null ? loading
             : format === 'html' ? <HtmlDocumentFrame content={content} title={filename} />

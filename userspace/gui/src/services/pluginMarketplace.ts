@@ -172,6 +172,7 @@ export interface InstalledPluginIdentity {
   id: string;
   kind: PluginMarketplaceEntry['kind'];
   path: string;
+  registrationId?: string;
 }
 
 export interface LocalPluginInstallation {
@@ -182,10 +183,12 @@ export interface LocalPluginInstallation {
 function installedIdentity(value: unknown): InstalledPluginIdentity {
   if (!objectRecord(value) || typeof value.id !== 'string' || !value.id
     || typeof value.path !== 'string' || !value.path
+    || (value.registrationId !== undefined && (typeof value.registrationId !== 'string' || !value.registrationId.trim()))
     || !['ui', 'guidance', 'cli', 'service'].includes(String(value.kind))) {
     throw new Error('Invalid installed plugin identity.');
   }
-  return { id: value.id, kind: value.kind as InstalledPluginIdentity['kind'], path: value.path };
+  return { id: value.id, kind: value.kind as InstalledPluginIdentity['kind'], path: value.path,
+    ...(value.registrationId !== undefined && {registrationId:value.registrationId}) };
 }
 
 export async function installMarketplacePlugin(entry: PluginMarketplaceEntry): Promise<LocalPluginInstallation> {

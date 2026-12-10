@@ -33,6 +33,7 @@ import { checkArtifactOpening } from './artifact-opening-check.mjs';
 import { checkRichFormatBoundaries } from './rich-format-boundary-check.mjs';
 import { checkFileAttachmentCards } from './file-attachment-cards-check.mjs';
 import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
+import { checkDisplayPlugins } from './display-plugin-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
 import { checkCompletionSeal } from './completion-seal-check.mjs';
@@ -191,6 +192,8 @@ try {
     await checkComposerAccessories({ ...controls, type }, process.argv.includes('--baseline'));
   } else if (process.argv.includes('--reader-details')) {
     await checkReaderLocationAndSize(controls);
+  } else if (process.argv.includes('--display-plugins')) {
+    await checkDisplayPlugins(controls);
   } else if (process.argv.includes('--workbench-edges')) {
     await checkWorkbenchEdges({ ...controls, type });
   } else if (process.argv.includes('--scrollbars')) {
@@ -244,7 +247,7 @@ try {
   };
   const workbenchControls = { ...controls, type, navigateEntry };
   for (const check of [
-    checkWorkbenchScrollbarOwners,
+    checkWorkbenchScrollbarOwners, checkDisplayPlugins,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
     checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkCollaborationEditors,

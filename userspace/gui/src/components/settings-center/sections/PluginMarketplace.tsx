@@ -21,7 +21,7 @@ interface Props {
   active: boolean;
   language: UiLanguage;
   onInstalled(): void;
-  onManage(path: string): void;
+  onManage(installation: Installed | null): void;
 }
 
 export default function PluginMarketplace({ active, language, onInstalled, onManage }: Props) {
@@ -75,7 +75,8 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
     setOperations(current => ({ ...current, [key]: { phase: 'busy' } }));
     try {
       const { plugin, application } = await installMarketplacePlugin(entry);
-      setInstalled(current => [...current.filter(item => item.kind !== plugin.kind || item.id !== plugin.id), plugin]);
+      setInstalled(current => [...current.filter(item => item.registrationId && plugin.registrationId
+        ? item.registrationId !== plugin.registrationId : item.kind !== plugin.kind || item.path !== plugin.path), plugin]);
       const failure = application.status === 'failed'
         ? { phase: 'error' as const, message: [label('activationFailed'), application.error].filter(Boolean).join(' ') } : undefined;
       setOperations(current => ({ ...current, [key]: failure }));
@@ -131,7 +132,8 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
     {shown.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(entry => {
       const key = entry.kind + ':' + (entry.install?.manifestId ?? entry.id);
       const manifestId = entry.install?.manifestId;
-      const local = manifestId && installed.find(item => item.kind === entry.kind && item.id === manifestId);
+      const matches = installed.filter(item => item.kind === entry.kind && item.id === manifestId);
+      const local = matches[0];
       const operation = operations[key];
       const busy = operation?.phase === 'busy';
       const download = link(entry.downloadUrl, label('download'));
@@ -144,7 +146,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
         </div>
         <div className="plugin-market__action">
           {busy ? <Button variant="secondary" size="compact" disabled aria-busy="true">{label('installing')}</Button>
-            : local ? <Button variant="secondary" size="compact" onClick={() => onManage(local.path)}>{label('manage')}</Button>
+            : local ? <Button variant="secondary" size="compact" disabled={inventoryLoading} onClick={() => onManage(matches.length === 1 ? local : null)}>{label('manage')}</Button>
             : entry.install ? <Button variant="primary" size="compact" disabled={inventoryLoading} onClick={() => void install(entry, key)}>{label('install')}</Button>
             : link(entry.downloadUrl, label('downloadShort'), 'plugin-market__download')}
         </div>
