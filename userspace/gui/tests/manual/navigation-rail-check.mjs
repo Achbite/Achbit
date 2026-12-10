@@ -192,6 +192,7 @@ function sidebarModeLayout() {
   const mark = bounds(brand?.querySelector('svg'));
   const group = find('.achbit-gui-sidebar-brand [role="radiogroup"]');
   const brandRect = bounds(brand), groupRect = bounds(group);
+  const rail = bounds(find('.achbit-gui-navigation-body'));
   const toggle = find('.achbit-gui-navigation-toggle');
   const readerTab = find('.reader-tab--active [role=tab]');
   const title = find('.achbit-gui-titlebar .local-agent__heading strong');
@@ -202,7 +203,10 @@ function sidebarModeLayout() {
     Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
   return {
     opened: toggle.getAttribute('aria-expanded') === 'true', gap: brandRect && groupRect ? groupRect.left - brandRect.right : null,
-    markHeight: mark?.height ?? 0, groupHeight: groupRect?.height ?? 0,
+    markWidth: mark?.width ?? 0, markHeight: mark?.height ?? 0,
+    markFits: !!(mark && brandRect && mark.left >= brandRect.left && mark.right <= brandRect.right),
+    railCenterOffset: mark && rail ? Math.abs(mark.left + mark.width / 2 - rail.left - rail.width / 2) : null,
+    groupHeight: groupRect?.height ?? 0,
     centerOffset: mark && groupRect ? Math.abs(mark.y + mark.height / 2 - groupRect.y - groupRect.height / 2) : null,
     sameRow: !!(brandRect && groupRect && Math.min(brandRect.bottom, groupRect.bottom) > Math.max(brandRect.top, groupRect.top)),
     labels: group ? Array.from(group.querySelectorAll('label'), l => l.textContent.trim()) : [],
@@ -243,6 +247,10 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
           await evaluate(`document.documentElement.dataset.achbitWindowChrome=${JSON.stringify(chrome)};document.querySelector('.window-controls').style.display=${chrome === 'custom' ? "''" : "'none'"}`);
           await setOpen(false);
           const folded = await geometry();
+          if (width > 744) {
+            assert.equal(folded.markWidth, 29);
+            assert.ok(folded.markFits && folded.railCenterOffset <= 0.5, JSON.stringify(folded));
+          }
           assert.equal(folded.groupsVisible,0,JSON.stringify({width,scene,language,chrome,folded}));
           assert.ok(folded.toolbarHit && folded.windowHit && !folded.overflow && !folded.topbarModes, JSON.stringify(folded));
           if (scene === 'reader') assert.ok(folded.readerHit && folded.readerTabWidth>0,JSON.stringify({width,chrome,folded}));

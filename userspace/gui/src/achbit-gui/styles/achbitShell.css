@@ -88,7 +88,11 @@
   font-weight: var(--ac-weight-medium);
 }
 .achbit-gui-sidebar-action--primary > svg { width: 18px; height: 18px; }
-.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand { padding-inline: 2px; }
+.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand {
+  grid-template-columns: var(--brand-mark-size);
+  justify-content: center;
+  padding-inline: 0;
+}
 .achbit-gui-left-rail [hidden] { display: none; }
 
 .achbit-gui-sidebar-section {

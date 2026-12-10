@@ -30,6 +30,12 @@ export async function checkReaderLocationAndSize({ navigate, evaluate, until, cl
   assert.ok(split.width<full.width && split.columns===1 && full.columns===2);
   await metrics(570); const narrow=await measure(); assert.equal(narrow.columns,1); assert.ok(narrow.width<full.width);
   await record('html-automatic-panel-reflow',{split,full,narrow},true);
+  const hit = await evaluate(`(() => { const trigger = ${q(summary)}, b = trigger.getBoundingClientRect(); return trigger.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); })()`);
+  assert.ok(hit, 'the 570px titlebar must leave the file-location action reachable');
+  await evaluate(q(summary) + '.focus()'); await key('Enter'); await until(q(copy));
+  await key('Tab'); assert.ok(await evaluate(`document.activeElement === ${q(copy)}`));
+  await key('Escape'); await until(`!${q(location)}.open && document.activeElement === ${q(summary)}`);
+  await record('narrow-reader-location-hit-and-focus', { width: 570, hit, focusReturned: true }, true);
   await open(); const r=await evaluate(q(frameSelector)+'.getBoundingClientRect().toJSON()'); await at(r.left+40,r.top+r.height/2);
   await until('!'+q(location)+'.open'); await record('location-dismisses-on-sandboxed-document',{frameStillMounted:await evaluate(`window.readerFrame===${q(frameSelector)}`)},true);
   for (const mode of ['adaptive','fixed']) {

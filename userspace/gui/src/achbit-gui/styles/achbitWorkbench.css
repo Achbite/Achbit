@@ -87,6 +87,8 @@
   grid-column: 2;
   grid-row: 1;
   display: grid;
+  /* A two-line reader tab strip must fit the titlebar's allocated row. */
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
@@ -94,7 +96,7 @@
   background: transparent;
 }
 
-.achbit-gui-titlebar .local-agent__header { background: transparent; }
+.achbit-gui-titlebar .local-agent__header { grid-template-rows: minmax(0, 1fr); background: transparent; }
 /* The native window owns the outer edge. The workbench meets the right and bottom directly. */
 .achbit-gui-shell { border-radius: var(--ac-radius-inner) 0 0 0; }
 
