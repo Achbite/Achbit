@@ -3,6 +3,7 @@ use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_until, OwnedHostProcess,
 };
 use achbit_kernel_abi::{valid_service_plugin_id, ServicePluginManifest, SERVICE_PLUGIN_PROTOCOL};
+use achbit_kernel_runtime::file_access::process_visible_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -265,8 +266,9 @@ fn start_service(
         .open(data.join("runtime.log"))
         .map_err(|error| error.to_string())?;
     let mut command = Command::new(node?);
+    // The manifest validates the canonical entry; Node's main-module loader needs its Win32 spelling.
     command
-        .arg(entry)
+        .arg(process_visible_path(&entry))
         .args(manifest.args)
         .current_dir(&source.path)
         .stdin(Stdio::piped())
@@ -556,7 +558,7 @@ mod tests {
     impl Fixture {
         fn new(script: &str, debug_only: bool) -> Self {
             let root = std::env::temp_dir().join(format!(
-                "achbit-service-test-{}-{}",
+                "achbit service test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -568,7 +570,7 @@ mod tests {
         fn source(&self, enabled: bool) -> Vec<Source> {
             vec![Source {
                 id: "sample".into(),
-                path: self.0.clone(),
+                path: self.0.canonicalize().unwrap(),
                 enabled,
             }]
         }
