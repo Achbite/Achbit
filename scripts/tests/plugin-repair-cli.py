@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -114,17 +115,17 @@ def check_skill_identity(root, daemon, plugins):
     fresh, old = session(), session()
     for sid, uri in ((fresh, current), (old, legacy)):
         chosen, = turn(sid, 1, uri)
-        assert chosen["uri"] == uri and chosen["skillEntryPath"] == b["path"]
+        assert chosen["uri"] == uri and Path(chosen["skillEntryPath"]).samefile(b["path"])
     plugins("remove", a["registrationId"])
     assert catalog()[b["path"]] == current
     for sid, uri in ((fresh, current), (old, legacy)):
         inherited, = turn(sid, 2)
-        assert inherited["uri"] == uri and inherited["skillEntryPath"] == b["path"]
+        assert inherited["uri"] == uri and Path(inherited["skillEntryPath"]).samefile(b["path"])
     updated = plugins("update", b["registrationId"], root / "b")["plugin"]
     assert updated["path"] != b["path"] and updated["registrationId"] == b["registrationId"]
     assert catalog()[updated["path"]] == current
     inherited, = turn(old, 3)
-    assert inherited["uri"] == legacy and inherited["skillEntryPath"] == updated["path"]
+    assert inherited["uri"] == legacy and Path(inherited["skillEntryPath"]).samefile(updated["path"])
     collection = root / "collection"
     for leaf in ("one", "two"):
         write_skill(collection / leaf)
@@ -141,10 +142,10 @@ def check_skill_identity(root, daemon, plugins):
     old_collection = session()
     retired_uri = "plugin://pack-same-3@skill"
     one, = turn(old_collection, 1, retired_uri)
-    assert one["skillEntryPath"] == str(first / "SKILL.md")
+    assert Path(one["skillEntryPath"]).samefile(first / "SKILL.md")
     write_skill(collection / "right" / "same")
     one, = turn(old_collection, 2)
-    assert one["skillEntryPath"] == str(first / "SKILL.md")
+    assert Path(one["skillEntryPath"]).samefile(first / "SKILL.md")
     ambiguous = session()
     rejected = fixture.api_envelope(daemon.base_url, f"/api/conversation/sessions/{ambiguous}/commands",
         token=daemon.token, method="POST", body={"schemaVersion":fixture.COMMAND_VERSION, "type":"message.submit",
@@ -181,8 +182,8 @@ for line in sys.stdin:
         out = {'content':[{'type':'text','text':'stdio ' + r['params']['name']}]}
     print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':out}), flush=True)
 """)
-    servers = [{"id":"demo", "name":"twins", "command":sys.executable, "args":str(script)},
-               {"id":"first-party.github", "name":"twins", "command":sys.executable, "args":str(script), "enabled": False}]
+    servers = [{"id":"demo", "name":"twins", "command":sys.executable, "args":shlex.quote(str(script))},
+               {"id":"first-party.github", "name":"twins", "command":sys.executable, "args":shlex.quote(str(script)), "enabled": False}]
     api("/api/user-settings", "PATCH", {"patches": {"mcp.servers":json.dumps(servers), "agent.permissions.external":"allow"}})
     catalog = api("/api/conversation/plugins")["plugins"]
     uris = {"plugin://demo@cli", "plugin://mcp.demo@cli", "plugin://demo@mcp"}
@@ -221,7 +222,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}), flush=True)
 """)
     def register(*ids):
-        servers = [{"id": ident, "name":"Scout", "command":sys.executable, "args":f"{script} {ident}"} for ident in ids]
+        servers = [{"id": ident, "name":"Scout", "command":sys.executable,
+                    "args":shlex.join([str(script), ident])} for ident in ids]
         api("/api/user-settings", "PATCH", {"patches":{"mcp.servers":json.dumps(servers), "agent.permissions.external":"allow"}})
         return {item["management"]["id"]:item["uri"] for item in api("/api/conversation/plugins")["plugins"]
                 if item.get("management", {}).get("key") == "mcp.servers"}
@@ -265,7 +267,7 @@ for line in sys.stdin:
 
 
 def run():
-    with tempfile.TemporaryDirectory(prefix="achbit-plugin-repair-") as directory:
+    with tempfile.TemporaryDirectory(prefix="achbit plugin-repair-") as directory:
         root = Path(directory)
         candidate = root / "theme"
         candidate.mkdir()
@@ -278,11 +280,13 @@ def run():
         def plugins(*args, success=True):
             call = subprocess.run(
                 [str(fixture.CLI_BINARY), "--api", daemon.base_url, "--no-auto-start-kernel", "plugins", *map(str, args)],
-                env=fixture.shell_environment(daemon), capture_output=True, text=True, timeout=20,
+                env={**fixture.shell_environment(daemon), "ACHBIT_USER_ROOT": str(daemon.config_root)},
+                capture_output=True, encoding="utf-8", timeout=20,
             )
-            fixture.require((call.returncode == 0) == success, f"plugins {args[0]} exited {call.returncode}: {call.stderr}")
-            if call.stdout.lstrip().startswith("{"):
-                return json.loads(call.stdout)
+            receipt = json.loads(call.stdout) if call.stdout.lstrip().startswith("{") else None
+            diagnostic = call.stderr or (receipt or {}).get("application", {}).get("error", "")
+            fixture.require((call.returncode == 0) == success, f"plugins {args[0]} exited {call.returncode}: {diagnostic}")
+            return receipt
 
         provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietProvider)
         provider.provider_state = fixture.ProviderState(root)
@@ -294,7 +298,7 @@ def run():
             # The preview outlives temporary ZIP extraction and supplies the path the installer consumes.
             archive = Path(__file__).resolve().parents[2] / "examples/plugins/downloads/ui-theme-0.7.84.zip"
             preview = plugins("inspect", archive)
-            assert Path(preview["manifestPath"]) == archive and Path(preview["path"]) == archive
+            assert all(Path(preview[field]).samefile(archive) for field in ("manifestPath", "path")), preview
             imported = plugins("install", preview["manifestPath"])
             assert imported["plugin"]["id"] == preview["id"] and imported["plugin"]["kind"] == "ui"
             plugins("remove", imported["plugin"]["path"])
@@ -332,7 +336,7 @@ def run():
             tool = root / "text-tool"
             tool.mkdir()
             for filename, content in plugins("template", "cli")["content"].items():
-                (tool / filename).write_text(content)
+                (tool / filename).write_text(content, encoding="utf-8")
             tool_receipt = plugins("install", tool)["plugin"]
             tool_id = tool_receipt["id"]
             old_tool = Path(tool_receipt["path"])
