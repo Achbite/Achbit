@@ -5,7 +5,7 @@ pub(crate) use project_skills::SkillScope;
 
 use crate::local_agent_mcp::McpServerSource;
 use achbit_host_connection::plugin_artifact::skill_metadata;
-use achbit_kernel_runtime::file_access::SkillReadScope;
+use achbit_kernel_runtime::file_access::{process_visible_path, SkillReadScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -694,11 +694,14 @@ fn resolve_catalog_entry<'a>(
     let Some((first, locator)) = candidates.next() else {
         return Ok(None);
     };
-    let saved = historical_paths.get(uri).map(Path::new);
+    // Compare both sides in the same path spelling, even after the saved file is gone.
+    let saved = historical_paths
+        .get(uri)
+        .map(|p| process_visible_path(Path::new(p)));
     if candidates.peek().is_none() {
         // A surviving sibling cannot inherit a removed entry's old ordinal.
         if let (Some(saved), Some(root)) = (
-            saved,
+            saved.as_deref(),
             locator
                 .public
                 .management
@@ -706,10 +709,8 @@ fn resolve_catalog_entry<'a>(
                 .and_then(|m| m["path"].as_str()),
         ) {
             if Path::new(root).is_dir()
-                && saved.starts_with(achbit_kernel_runtime::file_access::process_visible_path(
-                    Path::new(root),
-                ))
-                && saved != achbit_kernel_runtime::file_access::process_visible_path(&locator.path)
+                && saved.starts_with(process_visible_path(Path::new(root)))
+                && saved != process_visible_path(&locator.path)
             {
                 return Ok(None);
             }
@@ -717,12 +718,9 @@ fn resolve_catalog_entry<'a>(
         return Ok(Some(first));
     }
     if let Some(saved) = saved {
-        let mut exact =
-            std::iter::once((first, locator))
-                .chain(candidates)
-                .filter(|(_, locator)| {
-                    achbit_kernel_runtime::file_access::process_visible_path(&locator.path) == saved
-                });
+        let mut exact = std::iter::once((first, locator))
+            .chain(candidates)
+            .filter(|(_, locator)| process_visible_path(&locator.path) == saved);
         if let Some((entry, _)) = exact.next() {
             if exact.next().is_none() {
                 return Ok(Some(entry));
@@ -763,7 +761,7 @@ pub(crate) fn selected_plugin_snapshot(
                 "capabilityRefs": plugin.capability_refs,
             });
             if let (PluginContribution::Skill { .. }, Some(entry)) = (&plugin.contribution, plugin.file_entry()) {
-                item["skillEntryPath"] = json!(achbit_kernel_runtime::file_access::process_visible_path(entry));
+                item["skillEntryPath"] = json!(process_visible_path(entry));
             }
             item
         }).collect::<Vec<_>>(),

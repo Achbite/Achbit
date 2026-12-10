@@ -435,11 +435,16 @@ fn ambiguous_legacy_ordinal_uses_only_the_recorded_entry_and_withdraws_a_removed
         .unwrap_err()
         .contains("plugin_selection_ambiguous"));
     assert!(resolve(None, false).unwrap().plugins.is_empty());
-    let recovered = resolve(Some(&right), false).unwrap();
-    assert_eq!(recovered.plugins.len(), 1);
-    assert_eq!(recovered.plugins[0].file_entry(), Some(right.as_path()));
+    let visible = process_visible_path(&right);
+    for saved in [&right, &visible] {
+        let recovered = resolve(Some(saved), false).unwrap();
+        assert_eq!(recovered.plugins.len(), 1);
+        assert_eq!(recovered.plugins[0].file_entry(), Some(right.as_path()));
+    }
     fs::remove_file(&right).unwrap();
-    assert!(resolve(Some(&right), false).unwrap().plugins.is_empty());
+    for saved in [&right, &visible] {
+        assert!(resolve(Some(saved), false).unwrap().plugins.is_empty());
+    }
     assert_eq!(
         resolve(Some(&left), false).unwrap().plugins[0].file_entry(),
         Some(left.as_path())
