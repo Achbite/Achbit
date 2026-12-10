@@ -21,6 +21,7 @@ tauri-build = { version = "2.5", features = [] }
 [dependencies]
 achbit-kernel-abi = { path = "../../../crates/achbit-kernel-abi" }
 achbit-host-connection = { path = "../../../crates/achbit-host-connection" }
+fs2 = "0.4"
 getrandom = "0.3"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

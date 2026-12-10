@@ -245,12 +245,14 @@ test('a real restart snapshot restores the draft and selected conversation befor
   b.saved.clear(); // A new native process creates a new WebView session.
   b.window.__TAURI__.core.invoke = async command => {
     b.calls.push({ command });
-    return command === 'achbit_update_restore' ? snapshot : null;
+    return command === 'achbit_update_restore' ? snapshot : '0.8.1';
   };
-  await updates.restoreAfterProductUpdate();
+  const claim = await updates.restoreAfterProductUpdate();
   assert.deepEqual(JSON.parse(b.saved.get('achbit:composer:session:one')), draft);
   assert.deepEqual(views.takeRestoredInterfaceView('conversation', null), { sessionId: 'session:one', draftProjectId: null });
-  assert.equal(b.calls.at(-1).command, 'achbit_update_restored');
+  assert.equal(b.calls.some(call => call.command === 'achbit_update_restored'), false);
+  assert.deepEqual(await Promise.all([claim(), claim()]), ['0.8.1', '0.8.1']);
+  assert.equal(b.calls.filter(call => call.command === 'achbit_update_restored').length, 1);
 });
 
 test('unsaved settings and IME input defer an automatic restart; idle preparation freezes and snapshots the draft', async t => {

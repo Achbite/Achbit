@@ -12,6 +12,7 @@ dependencies = [
  "block2",
  "dunce",
  "flate2",
+ "fs2",
  "getrandom 0.3.4",
  "gtk",
  "image",
@@ -3298,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "regex-syntax"
-version = "0.8.10"
+version = "0.7.930"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
@@ -5217,7 +5218,7 @@ dependencies = [
 
 [[package]]
 name = "webview2-com-macros"
-version = "0.8.1"
+version = "0.7.93"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67a921c1b6914c367b2b823cd4cde6f96beec77d30a939c8199bb377cf9b9b54"
 dependencies = [

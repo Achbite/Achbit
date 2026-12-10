@@ -36,6 +36,7 @@ import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
 import { checkDisplayPlugins } from './display-plugin-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
+import { checkReleaseHighlights } from './release-highlights-check.mjs';
 import { checkCompletionSeal } from './completion-seal-check.mjs';
 import { checkUnappliedReminders } from './unapplied-reminders-check.mjs';
 import { checkFlatCompletion } from './completion-flat-check.mjs';
@@ -166,6 +167,7 @@ try {
     await checkFlatCompletion({ ...controls, navigateEntry });
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
+    await checkReleaseHighlights(controls);
   }
   if (process.argv.includes('--member-rich-scale')) {
     await checkMemberRichScale(controls);
@@ -221,6 +223,8 @@ try {
     await checkPreviewDesign(controls);
   } else if (process.argv.includes('--preview-checks')) {
     await checkPreviewLayout(controls);
+  } else if (process.argv.includes('--release-highlights')) {
+    await checkReleaseHighlights(controls);
   } else if (process.argv.includes('--completion-checks')) {
     await completionChecks();
   } else {

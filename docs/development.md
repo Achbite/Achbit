@@ -214,6 +214,8 @@ Get-AuthenticodeSignature -FilePath $files.FullName | Select-Object Path, Status
 
 The native GUI uses `tauri-plugin-updater` with a static GitHub Releases feed. The public verification key is compiled into `shells/achbit-gui/src-tauri/tauri.conf.json`; its production endpoint is `https://github.com/Achbite/Achbit/releases/latest/download/latest.json`. No application server is required. The first updater-enabled version must be installed manually by clients running 0.6.62 or earlier.
 
+To announce highlights after an upgrade, match the release version in `config/ui/release-announcement.json` and set its announcement type to `whats-new`. Supply an English and Simplified Chinese title and summary, and place the bilingual notes in `docs/releases/<version>.md` under the `## English` and `## 简体中文` headings. The feed generator opts in only the matching release. A different version or an omitted declaration produces a quiet update. The desktop presents the matching packaged text once after a successful update and its first visible launch.
+
 Package stages retain the normal archives/installers and add the updater's installation units:
 
 | Feed target | Updater asset | Initial installation |

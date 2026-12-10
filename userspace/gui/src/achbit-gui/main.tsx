@@ -6,6 +6,7 @@ import GuiTypography from '../theme/GuiTypography';
 import PaletteOverrides from '../theme/PaletteOverrides';
 import { installPaletteDefaults } from '../theme/palette';
 import { installInterfaceUpdateMonitor } from '../services/interfaceUpdates';
+import { ReleaseHighlights } from '../components/shared/ReleaseHighlights';
 import { InterfaceUpdateNotice } from '../components/shared/InterfaceUpdateNotice';
 import React from 'react';
 import { installScrollbarActivity } from '../theme/scrollbarActivity';
@@ -117,7 +118,7 @@ installNativeContextMenuGuard();
 
 async function mountProduct(rootEl: HTMLElement) {
   // A restarted window consumes its saved views and drafts before React reads them.
-  await restoreAfterProductUpdate();
+  const claimRestoredUpdate = await restoreAfterProductUpdate();
   const stopProductUpdates = installProductUpdateMonitor();
   const stopReloadShortcut = installInterfaceReloadShortcut();
   const stopUpdateMonitor = installInterfaceUpdateMonitor();
@@ -148,6 +149,7 @@ async function mountProduct(rootEl: HTMLElement) {
     reactRootCreated = true;
     root.render(
       <InteractionFocusContext.Provider value={interaction}><React.StrictMode>
+        <ReleaseHighlights claim={claimRestoredUpdate} />
         <InterfaceUpdateNotice />
         <InterfaceReloadDialog />
         <ErrorBoundary>
