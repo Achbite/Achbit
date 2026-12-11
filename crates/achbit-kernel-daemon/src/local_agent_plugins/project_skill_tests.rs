@@ -404,9 +404,23 @@ fn project_discovery_ignores_linked_collections_packages_and_entries() {
 #[test]
 fn ambiguous_legacy_ordinal_uses_only_the_recorded_entry_and_withdraws_a_removed_sibling() {
     let p = Project::new();
+    check_legacy_sibling_ownership(&p, &p.root.join(".agents/skills"));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_legacy_mount_withdraws_the_exact_removed_skill() {
+    let p = Project::new();
+    let alias = p.root.join("mounted-through-link");
+    std::os::unix::fs::symlink(p.root.join(".agents/skills"), &alias).unwrap();
+    check_legacy_sibling_ownership(&p, &alias);
+}
+
+fn check_legacy_sibling_ownership(p: &Project, registered: &Path) {
     let left = p.put("left/same/SKILL.md", TEXT);
     let right = p.put("right/same/SKILL.md", TEXT);
-    let settings = json!({"skills.mounts":json!([{"id":"collection","path":p.root.join(".agents/skills")}]).to_string()});
+    let settings =
+        json!({"skills.mounts":json!([{"id":"collection","path":registered}]).to_string()});
     let legacy = "plugin://collection-same-2@skill";
     let resolve = |saved: Option<&Path>, explicit: bool| {
         let hints = saved
@@ -444,6 +458,9 @@ fn ambiguous_legacy_ordinal_uses_only_the_recorded_entry_and_withdraws_a_removed
     fs::remove_file(&right).unwrap();
     for saved in [&right, &visible] {
         assert!(resolve(Some(saved), false).unwrap().plugins.is_empty());
+        assert!(resolve(Some(saved), true)
+            .unwrap_err()
+            .contains("plugin_selection_unavailable"));
     }
     assert_eq!(
         resolve(Some(&left), false).unwrap().plugins[0].file_entry(),

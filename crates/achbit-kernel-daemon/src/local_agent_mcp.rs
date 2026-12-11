@@ -1153,6 +1153,8 @@ impl McpClient {
         let reader_transport = Arc::clone(&transport);
         let tools_revision = Arc::new(AtomicUsize::new(0));
         let reader_revision = Arc::clone(&tools_revision);
+        let list_changes = Arc::new(AtomicBool::new(false));
+        let reader_list_changes = Arc::clone(&list_changes);
         let reader_server_id = server.id.clone();
         let stdout_reader = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -1183,7 +1185,9 @@ impl McpClient {
                     .and_then(Value::as_str)
                     .filter(|_| value.get("id").is_none())
                 {
-                    if method == "notifications/tools/list_changed" {
+                    if method == "notifications/tools/list_changed"
+                        && reader_list_changes.load(Ordering::Acquire)
+                    {
                         reader_revision.fetch_add(1, Ordering::AcqRel);
                     }
                     // Notifications never occupy a request response slot.
@@ -1264,7 +1268,7 @@ impl McpClient {
                 stop_error: None,
             })),
         };
-        client.request(
+        let initialized = client.request(
             "initialize",
             json!({
                 "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -1273,6 +1277,43 @@ impl McpClient {
             }),
             None,
         )?;
+        // These stdio revisions share the tool-list and tool-call contracts this adapter uses.
+        match initialized.get("protocolVersion").and_then(Value::as_str) {
+            Some(MCP_PROTOCOL_VERSION | "2025-03-26" | "2024-11-05") => {}
+            _ => {
+                return Err(McpRuntimeError::new(
+                    "mcp_protocol_version_unsupported",
+                    format!(
+                        "MCP Server {} returned an unsupported or missing protocol version",
+                        server.id
+                    ),
+                ))
+            }
+        }
+        let tools = initialized
+            .pointer("/capabilities/tools")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                McpRuntimeError::new(
+                    "mcp_tools_unsupported",
+                    format!(
+                        "MCP Server {} did not advertise the tools capability",
+                        server.id
+                    ),
+                )
+            })?;
+        if let Some(changed) = tools.get("listChanged") {
+            let enabled = changed.as_bool().ok_or_else(|| {
+                McpRuntimeError::new(
+                    "mcp_tools_unsupported",
+                    format!(
+                        "MCP Server {} returned a non-boolean tools.listChanged capability",
+                        server.id
+                    ),
+                )
+            })?;
+            list_changes.store(enabled, Ordering::Release);
+        }
         client.notify("notifications/initialized", json!({}))?;
         Ok(client)
     }
@@ -2109,19 +2150,104 @@ mod tests {
         }
 
         fn server(&self, behavior: &str) -> McpClient {
+            self.handshake(&json!({"protocolVersion":MCP_PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":{"name":"fixture","version":"1"}}), behavior).unwrap()
+        }
+
+        fn handshake(
+            &self,
+            initialize: &Value,
+            behavior: &str,
+        ) -> Result<McpClient, McpRuntimeError> {
             let script = self.0.join("server.py");
-            std::fs::write(&script, format!("import json,os,sys,time,subprocess\nfrom pathlib import Path\nfor line in sys.stdin:\n    request=json.loads(line)\n    if request['method']=='initialize':\n        print(json.dumps({{'jsonrpc':'2.0','id':request['id'],'result':{{}}}}),flush=True)\n    else:\n{behavior}\n")).unwrap();
+            let response = serde_json::to_string(&initialize.to_string()).unwrap();
+            std::fs::write(&script, format!("import json,os,sys,time,subprocess\nfrom pathlib import Path\nfor line in sys.stdin:\n    request=json.loads(line)\n    if request['method']=='initialize':\n        print(json.dumps({{'jsonrpc':'2.0','id':request['id'],'result':json.loads({response})}}),flush=True)\n    else:\n{behavior}\n")).unwrap();
             McpClient::start(&serde_json::from_value(json!({
                 "id":"io-test", "name":"I/O test", "transport":"stdio",
                 "command":FIXTURE_PYTHON, "args":format!("{} {}", quoted_path_arg(&script), quoted_path_arg(&self.0)),
                 "enabled":true
-            })).unwrap(), None).unwrap()
+            })).unwrap(), None)
         }
     }
 
     impl Drop for TestDirectory {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn initialization_agrees_on_a_supported_version_and_tool_capability_before_discovery() {
+        let behavior = "        with Path(sys.argv[1],'methods').open('a') as log: print(request['method'],file=log)\n        if 'id' in request:\n            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'tools':[]}}),flush=True)";
+        let mut accepted_invalid = Vec::new();
+        for (version, capabilities, error) in [
+            (
+                "unrecognized-version",
+                json!({"tools":{}}),
+                "mcp_protocol_version_unsupported",
+            ),
+            (MCP_PROTOCOL_VERSION, json!({}), "mcp_tools_unsupported"),
+            (
+                MCP_PROTOCOL_VERSION,
+                json!({"tools":false}),
+                "mcp_tools_unsupported",
+            ),
+        ] {
+            let directory = TestDirectory::new();
+            let init = json!({"protocolVersion":version,"capabilities":capabilities,"serverInfo":{"name":"fixture","version":"1"}});
+            match directory.handshake(&init, behavior) {
+                Ok(client) => {
+                    client.list_tools().unwrap();
+                    client.shutdown().unwrap();
+                    accepted_invalid.push((
+                        version.to_owned(),
+                        capabilities,
+                        std::fs::read_to_string(directory.0.join("methods")).unwrap(),
+                    ));
+                }
+                Err(rejected) => {
+                    assert_eq!(rejected.code, error);
+                    assert!(
+                        !directory.0.join("methods").exists(),
+                        "a rejected handshake must not initialize or list tools"
+                    );
+                }
+            }
+        }
+        assert!(
+            accepted_invalid.is_empty(),
+            "invalid negotiations were admitted: {accepted_invalid:?}"
+        );
+        for version in [MCP_PROTOCOL_VERSION, "2025-03-26", "2024-11-05"] {
+            let directory = TestDirectory::new();
+            let client = directory.handshake(&json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}), behavior).unwrap();
+            assert!(client.list_tools().unwrap().is_empty());
+            client.shutdown().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(directory.0.join("methods"))
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                ["notifications/initialized", "tools/list"]
+            );
+        }
+    }
+
+    #[test]
+    fn tool_catalog_changes_require_the_negotiated_capability() {
+        let behavior = "        if request['method']=='tools/list':\n            print(json.dumps({'jsonrpc':'2.0','method':'notifications/tools/list_changed'}),flush=True)\n            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'tools':[]}}),flush=True)";
+        for (tools, expected_revision) in [
+            (json!({}), 0),
+            (json!({"listChanged":false}), 0),
+            (json!({"listChanged":true}), 1),
+        ] {
+            let directory = TestDirectory::new();
+            let client=directory.handshake(&json!({"protocolVersion":MCP_PROTOCOL_VERSION,"capabilities":{"tools":tools},"serverInfo":{"name":"fixture","version":"1"}}),behavior).unwrap();
+            client.list_tools().unwrap();
+            assert_eq!(
+                client.tools_revision.load(Ordering::Acquire),
+                expected_revision
+            );
+            client.shutdown().unwrap();
         }
     }
 

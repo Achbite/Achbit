@@ -94,7 +94,13 @@ struct SkillLocator {
     id: String,
     path: PathBuf,
     // Catalogs through 0.7.93 appended a global ordinal to this prefix.
-    legacy_stem: Option<String>,
+    legacy_mount: Option<LegacySkillMount>,
+}
+
+#[derive(Debug, Clone)]
+struct LegacySkillMount {
+    stem: String,
+    root: PathBuf,
 }
 
 impl PluginCatalogEntry {
@@ -685,13 +691,15 @@ fn resolve_catalog_entry<'a>(
     let mut candidates = sources
         .values()
         .filter_map(|entry| match entry {
-            PluginCatalogEntry::Skill(locator) if locator.legacy_stem.as_deref() == Some(stem) => {
-                Some((entry, locator))
-            }
+            PluginCatalogEntry::Skill(locator) => locator
+                .legacy_mount
+                .as_ref()
+                .filter(|mount| mount.stem == stem)
+                .map(|mount| (entry, locator, mount)),
             _ => None,
         })
         .peekable();
-    let Some((first, locator)) = candidates.next() else {
+    let Some((first, locator, mount)) = candidates.next() else {
         return Ok(None);
     };
     // Compare both sides in the same path spelling, even after the saved file is gone.
@@ -700,16 +708,8 @@ fn resolve_catalog_entry<'a>(
         .map(|p| process_visible_path(Path::new(p)));
     if candidates.peek().is_none() {
         // A surviving sibling cannot inherit a removed entry's old ordinal.
-        if let (Some(saved), Some(root)) = (
-            saved.as_deref(),
-            locator
-                .public
-                .management
-                .as_ref()
-                .and_then(|m| m["path"].as_str()),
-        ) {
-            if Path::new(root).is_dir()
-                && saved.starts_with(process_visible_path(Path::new(root)))
+        if let Some(saved) = saved.as_deref() {
+            if saved.starts_with(process_visible_path(&mount.root))
                 && saved != process_visible_path(&locator.path)
             {
                 return Ok(None);
@@ -718,10 +718,10 @@ fn resolve_catalog_entry<'a>(
         return Ok(Some(first));
     }
     if let Some(saved) = saved {
-        let mut exact = std::iter::once((first, locator))
+        let mut exact = std::iter::once((first, locator, mount))
             .chain(candidates)
-            .filter(|(_, locator)| process_visible_path(&locator.path) == saved);
-        if let Some((entry, _)) = exact.next() {
+            .filter(|(_, locator, _)| process_visible_path(&locator.path) == saved);
+        if let Some((entry, _, _)) = exact.next() {
             if exact.next().is_none() {
                 return Ok(Some(entry));
             }
@@ -1004,7 +1004,7 @@ fn frontend_design_skill(disabled: &[String]) -> Result<PluginCatalogEntry, Stri
         },
         id: id.into(),
         path: runtime.join("docs/plugins").join(id).join("SKILL.md"),
-        legacy_stem: None,
+        legacy_mount: None,
     }))
 }
 
@@ -1180,7 +1180,10 @@ fn skill_catalog_entries(
             .unwrap_or("skill");
         // Trim exactly as the full former URI did, including punctuation in the leaf.
         let old_id = plugin_slug(&format!("{mount_id}-{leaf}-1"));
-        let legacy_stem = old_id.strip_suffix("-1").map(str::to_owned);
+        let legacy_mount = old_id.strip_suffix("-1").map(|stem| LegacySkillMount {
+            stem: stem.to_owned(),
+            root,
+        });
         claims
             .entries
             .entry(path.clone())
@@ -1201,7 +1204,7 @@ fn skill_catalog_entries(
             },
             id,
             path,
-            legacy_stem,
+            legacy_mount,
         }));
     }
     Ok((entries, claims))
