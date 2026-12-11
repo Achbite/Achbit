@@ -1064,6 +1064,10 @@ async fn submit_input_and_wait(
         plugin_binding,
     )?;
     submit_checked(client, &target.session_id, &command).await?;
+    if let Some(notice) = saved_mode_notice(&command) {
+        println!("{notice}");
+        return Ok(Outcome::Done);
+    }
     if matches!(
         command["type"].as_str(),
         Some("session.permissions.set" | "approval.revoke")
@@ -1072,6 +1076,13 @@ async fn submit_input_and_wait(
         return Ok(Outcome::Done);
     }
     wait_for_projection(client, before, plain).await
+}
+
+fn saved_mode_notice(command: &Value) -> Option<String> {
+    if command["type"] != "session.mode.set" {
+        return None;
+    }
+    Some(language().format("cli.nextMode", &[command["mode"].as_str()?.into()]))
 }
 
 fn contextual_input_command(
@@ -1669,14 +1680,8 @@ async fn run_chat(
                     }
                     editor.editor.draft.extra_plugins.clear();
                 }
-                if command["type"] == "session.mode.set" {
-                    println!(
-                        "{}",
-                        crate::language().format(
-                            "cli.nextMode",
-                            &[(command["mode"].as_str().unwrap_or_default()).to_string()]
-                        )
-                    );
+                if let Some(notice) = saved_mode_notice(&command) {
+                    println!("{notice}");
                 }
                 projection = refresh_projection(client, &projection.session_id).await?;
             }
