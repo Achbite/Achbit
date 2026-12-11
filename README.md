@@ -14,7 +14,7 @@ Achbit is a local-first coding agent with a desktop GUI, TUI, and CLI. Read and 
 
 Connect your preferred model service, then extend the agent with Skills, CLI tools, MCP, and plugins. The **AC** mark recalls “Accepted” in programming contests.
 
-[Overview](#see-it-in-action) · [Quick start](#quick-start) · [Computer Use](#computer-use) · [Terminal](#terminal) · [Plugins](#plugins) · [Architecture](#how-it-fits-together) · [Build](#build-from-source) · [Documentation](#documentation)
+[Overview](#see-it-in-action) · [Quick start](#quick-start) · [Collaboration](#collaboration-mode-experimental) · [Computer Use](#computer-use) · [Terminal](#terminal) · [Plugins](#plugins) · [Architecture](#how-it-fits-together) · [Build](#build-from-source) · [Documentation](#documentation)
 
 ## See it in action
 
@@ -56,6 +56,21 @@ The navigation holds your projects and conversations. Tool results stay with the
 Packages include their runtime. See [platform requirements and installation](docs/distribution.md) for WebView2, Linux desktop dependencies, and the packages available for each release.
 
 Starting with 0.6.61, application data directories, environment variables and integration identifiers use Achbit names. A default first launch uses a new data directory; previous data and credentials are left untouched and are not automatically imported. See the [data directory guide](docs/distribution.md#product-identity-and-data-directories) when configuring launchers or integrations.
+
+## Collaboration mode (experimental)
+
+Use **Team** in the desktop app when a task calls for a coordinator and several contributors. Each main conversation has its own team and conversation bus.
+
+1. Open a main conversation, select **Team** beside the Achbit logo, and the **Project collaboration** panel opens. If the panel is collapsed, choose **Open project collaboration**.
+2. Under **Session members**, open **… → Organization and dependencies → Manage team → Add member**. Give the member a name and a deliverable, choose a runner, and save. A new conversation also offers **Add member** and **Apply template** directly.
+3. Send your goal in the main conversation. For example, “Have the documentation reviewer check the installation steps and report any missing prerequisites.” To assign a specific task yourself, use **Assign task** in **Collaboration management**.
+4. Open **Conversation bus** to follow handoffs. Select a member to inspect their tasks, tool calls, and results. Return to the main conversation for the coordinator’s summary.
+
+Start with the built-in Achbit runner. To use Codex CLI, DeepSeek Harness, or Pi, first add and configure it under **Settings → Agent management → Add external Agent**.
+
+![Switching to Team, adding a documentation reviewer, and opening the conversation bus in an example Achbit project](assets/readme/collaboration-en.gif)
+
+[View the conversation bus as a still image](assets/readme/collaboration-bus-en.png)
 
 ## Computer Use
 
