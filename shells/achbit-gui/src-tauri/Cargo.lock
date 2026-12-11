@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "achbit-gui-tauri-shell"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "achbit-host-connection",
  "achbit-kernel-abi",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "achbit-host-connection"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "achbit-kernel-abi",
  "base64 0.22.1",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "achbit-kernel-abi"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "serde_json",
