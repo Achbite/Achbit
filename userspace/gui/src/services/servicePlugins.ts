@@ -3,7 +3,7 @@ import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
 
 export interface ServicePluginStatus {
   id: string; name: string; description: string; path: string; enabled: boolean;
-  status: 'running' | 'failed' | 'stopped'; error: string | null;
+  status: 'starting' | 'running' | 'failed' | 'stopped'; error: string | null;
   baseUrl: string | null; pageUrl: string | null; stateDirectory: string;
 }
 

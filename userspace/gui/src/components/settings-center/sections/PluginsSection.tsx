@@ -217,7 +217,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
       enabled: service.enabled, key: 'plugins.services', sourceId: service.id, path: service.path,
       managementTarget: registrationTarget('service', service.id, service.path),
       error: service.error ?? undefined, kind: 'service', service,
-      status: service.status === 'running' ? (chinese ? '运行中' : 'Running')
+      status: service.status === 'starting' ? (chinese ? '启动中' : 'Starting')
+        : service.status === 'running' ? (chinese ? '运行中' : 'Running')
         : service.status === 'failed' ? t(language, 'settings.plugins.failed')
         : service.enabled ? (chinese ? '已停止' : 'Stopped') : t(language, 'settings.plugins.disabled'),
     });

@@ -267,7 +267,11 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
             crate::collaboration::notify_changes();
         }
         if let Some(sources) = &service_sources {
-            gui.service_plugins.activate(sources, &data);
+            gui.service_plugins.activate(
+                sources,
+                &data,
+                service_plugins::Activation::SettingsChange,
+            );
         }
     }
     ApiResponse::ok(json!({
