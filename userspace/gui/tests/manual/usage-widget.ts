@@ -1,7 +1,7 @@
 // Real builtin renderer with fixture quota; no Host settings or Provider requests.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { UsageWidgetSettings } from '../../src/ui-plugins/UsageWidgetSettings';
+import SettingsCenter from '../../src/components/settings-center/SettingsCenter';
 import { normalizeUiLanguage } from '../../src/i18n';
 import { usageWidgetLabels } from '../../src/ui-plugins/usageWidgetLabels';
 import { usageCostDisplay } from '../../src/ui-plugins/usageCost';
@@ -25,14 +25,22 @@ document.getElementById('outside-check')!.onclick = () => {
 const status = document.getElementById('status')!;
 const abort = new AbortController();
 let reads = 0;
-const dialogRoot = createRoot(document.getElementById('widget-dialog')!);
+const settingsPage = document.getElementById('widget-settings')!;
+const settingsRoot = createRoot(document.getElementById('settings-content')!);
+document.getElementById('return-to-widget')!.onclick = () => {
+  settingsRoot.render(null);
+  settingsPage.hidden = true;
+};
 const costRoot = createRoot(document.getElementById('detail-cost')!);
 const totals = { calls: 1, pricedCalls: 1, estimatedCost: 2, inputTokens: 2500, outputTokens: 300, cacheReadTokens: 0 };
-useSettingsStore.setState({ patchUserSettingsBatch: async patches => {
-  useSettingsStore.setState({ effectiveSettings: { ...useSettingsStore.getState().effectiveSettings, ...patches } });
+useSettingsStore.setState({ patchUserSetting: async (key, value) => {
+  useSettingsStore.setState({ effectiveSettings: { ...useSettingsStore.getState().effectiveSettings, [key]: value } });
   return 'immediate';
 } });
-const openSettings = () => dialogRoot.render(React.createElement(UsageWidgetSettings, { onClose: () => dialogRoot.render(null) }));
+const openSettings = () => {
+  settingsPage.hidden = false;
+  settingsRoot.render(React.createElement(SettingsCenter, { apiStatus: 'connected', initialGeneralSetting: 'gui.usageWidget.enabled' }));
+};
 (document.getElementById('billing-mode') as HTMLSelectElement).onchange = event => {
   input = { ...input, connection: { ...input.connection, billingMode: (event.target as HTMLSelectElement).value }, expanded: false };
   view.update(input); describe();
@@ -78,4 +86,4 @@ plugin.apply({
   },
 });
 describe();
-window.addEventListener('pagehide', () => { unsubscribe(); abort.abort(); view.dispose(); dialogRoot.unmount(); costRoot.unmount(); }, { once: true });
+window.addEventListener('pagehide', () => { unsubscribe(); abort.abort(); view.dispose(); settingsRoot.unmount(); costRoot.unmount(); }, { once: true });

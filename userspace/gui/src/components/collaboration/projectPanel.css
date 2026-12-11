@@ -37,7 +37,7 @@
 .project-overview .ac-disclosure-summary { border-radius: var(--ac-radius-control); }
 .project-overview .ac-disclosure-summary:is(:hover,:focus-visible) { background: var(--ac-surface-hover); }
 .project-overview .ac-disclosure-summary > .ac-disclosure-summary__chevron { color: var(--ac-faint); }
-.project-event-fold > summary > .ac-disclosure-summary__chevron { margin-inline-start: auto; }
+.project-event-fold > summary:not([data-chevron-position='leading']) > .ac-disclosure-summary__chevron { margin-inline-start: auto; }
 
 .project-overview > .project-attention {
   background: var(--ac-surface);

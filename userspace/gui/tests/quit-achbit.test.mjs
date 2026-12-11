@@ -54,7 +54,7 @@ test('remote windows, browser previews and unbound native contexts cannot target
 });
 
 const byAction = (view, name) => findReactElement(view, node => node.props['data-ui-action'] === `settings.quit.${name}`);
-test('About quit layout: Quit follows Reload and its scope is visible under the action', async t => {
+test('About quit layout: Quit follows Reload and its explanation belongs to the confirmation', async t => {
   const calls = shell(t);
   const [{ GuiSettingsSection }, { QuitAchbitControls }, { useSettingsStore }, { t: label }] = await loadGuiModules(t,
     [sectionsPath, actionPath, '/src/state/settingsStore.ts', '/src/i18n.ts']);
@@ -68,38 +68,39 @@ test('About quit layout: Quit follows Reload and its scope is visible under the 
     assert.equal(buttons[buttons.indexOf(reload) + 1], label(language, 'settings.quit.action'), 'both actions share the same row in this order');
     const controls = capture(() => QuitAchbitControls({ language, state: { busy: false, prompt: null, error: null }, action: {} }));
     const button = byAction(controls, 'open');
-    const description = findReactElement(controls, e => e.props.id && e.props.id === button.props['aria-describedby']);
-    assert.equal(description.props.children, label(language,'settings.quit.scope'));
-    const html=renderToStaticMarkup(controls);
-    assert.match(html, /class="settings-field__description"/);
-    assert.doesNotMatch(html,/role="tooltip"|popover=/);
-    assert.equal(html.split(description.props.children).length - 1,1);
+    assert.equal(button.props['aria-haspopup'], 'dialog');
+    assert.equal(renderToStaticMarkup(controls).includes(label(language, 'settings.quit.scope')), false);
   }
   assert.deepEqual(calls, []);
-});
-
-test('reading the persistent quit description does not issue a command', async t => {
-  const calls=shell(t);
-  const [{QuitAchbitControls,createQuitAction}]=await loadGuiModules(t,[actionPath]);
-  const view=capture(()=>QuitAchbitControls({language:'en-US',state:{busy:false,prompt:null,error:null},
-    action:createQuitAction(()=>assert.fail('reading the label must not quit'))}));
-  const button=byAction(view,'open');
-  assert.ok(button.props['aria-describedby']);
-  assert.equal(button.props.onFocus,undefined);
-  assert.equal(button.props.onMouseEnter,undefined);
-  assert.deepEqual(calls,[]);
 });
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const request = (confirmHostId = null, hasUnsavedChanges = false) => ['achbit_quit', { confirmHostId, hasUnsavedChanges }];
 
-test('an idle local desktop click exits once without prompting or reissuing an accepted exit', async t => {
+test('opening or cancelling Quit keeps an idle Host running; confirming exits once', async t => {
   const calls = shell(t);
-  const [{ default: QuitAchbitAction }] = await loadGuiModules(t, [actionPath]);
-  const action = capture(() => QuitAchbitAction({ language: 'en-US' }));
-  const entry = byAction(capture(() => action.type(action.props)), 'open');
-  assert.deepEqual(calls, []);
-  entry.props.onClick(); entry.props.onClick(); await flush(); entry.props.onClick();
+  const [{ createQuitAction, QuitAchbitControls }, { ModalDialog }] = await loadGuiModules(t, [actionPath, '/src/ui-components/index.ts']);
+  let state = { busy: false, prompt: null, error: null };
+  const flow = createQuitAction(next => { state = next; });
+  const view = language => capture(() => QuitAchbitControls({ language, state, action: flow }));
+  for (const [language, message] of [['zh-CN', /断开所有连接/], ['en-US', /all clients/]]) {
+    const entry = byAction(view(language), 'open');
+    assert.equal(entry.props.onFocus, undefined);
+    assert.equal(entry.props.onMouseEnter, undefined);
+    entry.props.onClick();
+    const opened = view(language);
+    const dialog = findReactElement(opened, node => node.type === ModalDialog);
+    assert.match(renderToStaticMarkup(dialog.props.children), message);
+    dialog.props.onClose();
+    byAction(opened, 'confirm').props.onClick();
+  }
+  assert.deepEqual(calls, [], 'dismissed prompts and stale controls cannot quit');
+  flow.open();
+  const current = state.prompt;
+  await Promise.all([flow.submit(current), flow.submit(current)]);
+  flow.open();
+  await flow.submit(current);
+  assert.equal(state.busy, true);
   assert.deepEqual(calls, [request()]);
 });
 
@@ -116,7 +117,7 @@ test('quit confirmation defaults to cancel, preserves unsaved warnings and confi
       : new Promise(resolve => { finishExit = resolve; });
   };
   const controls = (language = 'en-US') => capture(() => QuitAchbitControls({ language, state, action: flow }));
-  await flow.submit(null);
+  flow.open(); await flow.submit(state.prompt);
   const initial = controls(), modal = findReactElement(initial, node => node.type === ModalDialog);
   const text = renderToStaticMarkup(modal.props.children);
   assert.match(text, /shared Host on this computer/); assert.match(text, /all clients/);
@@ -128,9 +129,9 @@ test('quit confirmation defaults to cancel, preserves unsaved warnings and confi
   byAction(initial, 'cancel').props.onClick();
   byAction(initial, 'confirm').props.onClick(); // A control from the dismissed dialog has no consent.
   assert.deepEqual(calls, [request(null, true)]);
-  await flow.submit(null); findReactElement(controls(), node => node.type === ModalDialog).props.onClose();
+  flow.open(); await flow.submit(state.prompt); findReactElement(controls(), node => node.type === ModalDialog).props.onClose();
   assert.deepEqual(calls, [request(null, true), request(null, true)], 'Escape or backdrop never confirms');
-  await flow.submit(null);
+  flow.open(); await flow.submit(state.prompt);
   const live = controls(); clear(); // Read current guards when the user actually confirms.
   byAction(live, 'confirm').props.onClick(); byAction(live, 'confirm').props.onClick(); byAction(live, 'cancel').props.onClick();
   assert.equal(state.busy, true); assert.equal(byAction(controls(), 'cancel').props.disabled, true);
@@ -153,7 +154,7 @@ test('failed shutdown offers a separate force confirmation bound to the same loc
   };
   let state;
   const action = createQuitAction(next => { state = next; });
-  await action.submit(null);
+  action.open(); await action.submit(state.prompt);
   const ordinary = state.prompt;
   await action.submit(ordinary);
   const forcePrompt = state.prompt;
@@ -172,7 +173,7 @@ test('failed shutdown offers a separate force confirmation bound to the same loc
   action.cancel(forcePrompt);
   await action.submit(forcePrompt);
   assert.deepEqual(calls, [request(), request('host:attached')]);
-  await action.submit(null);
+  action.open(); await action.submit(state.prompt);
   await action.submit(state.prompt);
   await action.submit(state.prompt);
   assert.deepEqual(calls.at(-1), ['achbit_quit', { confirmHostId: 'host:attached', hasUnsavedChanges: false, force: true }]);
@@ -192,10 +193,10 @@ test('a quit failure remains visible and retry starts with no previous Host conf
     if (args[1].confirmHostId !== null) throw problem;
     return calls.length === 1 ? { status: 'confirmationRequired', hostId: 'host:previous', active: true } : { status: 'exiting' };
   };
-  await flow.submit(null); await flow.submit(state.prompt);
+  flow.open(); await flow.submit(state.prompt); await flow.submit(state.prompt);
   const view = capture(() => QuitAchbitControls({ language: 'en-US', state, action: flow }));
   assert.equal(findReactElement(view, node => node.props.role === 'alert').props.children, problem.message);
   assert.equal(byAction(view, 'open').props.disabled, false);
-  byAction(view, 'open').props.onClick(); await flush();
+  byAction(view, 'open').props.onClick(); await flow.submit(state.prompt);
   assert.deepEqual(calls, [request(), request('host:previous'), request()]);
 });

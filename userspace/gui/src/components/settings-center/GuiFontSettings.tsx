@@ -6,7 +6,7 @@ import { t, type UiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import { CODE_FONT_SIZE_SETTING, CONTENT_FONT_FAMILY_SETTING, CONTENT_FONT_SIZE_SETTING, FONT_SETTING_KEYS,
   INTERFACE_FONT_FAMILY_SETTING, TERMINAL_FONT_FAMILY_SETTING, UI_FONT_FAMILY_SETTING, UI_FONT_SIZE_SETTING,
-  UI_FONT_PRESETS, fontChoice, typographyStyles, uiFontFamily } from '../../theme/typography';
+  UI_FONT_PRESETS, typographyStyles } from '../../theme/typography';
 import { useSettingsSearchEntries, useSettingsSearchTarget } from './settingsSearch';
 import { reconcileJsonSettingDraft } from './settingDraft';
 
@@ -31,7 +31,6 @@ export default function GuiFontSettings({ language }: { language: UiLanguage }) 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [custom, setCustom] = useState<Record<string, boolean>>({});
-  const [expanded, setExpanded] = useState(false);
   useInterfaceReloadGuard(draft.text !== saved, t(language, 'settings.font.title'), saving);
   useEffect(() => setDraft(current => reconcileJsonSettingDraft(current, saved)), [saved]);
   const values = JSON.parse(draft.text) as UserSettings;
@@ -59,20 +58,20 @@ export default function GuiFontSettings({ language }: { language: UiLanguage }) 
   let preview: CSSProperties | undefined;
   try { preview = typographyStyles(values) as CSSProperties; }
   catch { /* Keep custom text editable; confirmation reports validation. */ }
-  const familyName = (family: string) => Object.hasOwn(UI_FONT_PRESETS, family) ? t(language, `settings.font.${family}`) : family;
   const picker = (key: string, label: string, inherit = false) => {
     const family = String(values[key]);
     const selected = !custom[key] && (family === 'inherit' || Object.hasOwn(UI_FONT_PRESETS, family)) ? family : 'custom';
     return <div className="appearance-font-choice">
-      <label>{label}<NativeSelect value={selected} disabled={loading || saving} onChange={event => {
+      <label>{!inherit && label}<NativeSelect aria-label={inherit ? label : undefined} value={selected} disabled={loading || saving} onChange={event => {
         const next = event.target.value;
         if (next === 'custom') setCustom(current => ({ ...current, [key]: true }));
         else void save(familyPatch(key, next));
       }}>
-        {inherit && <option value="inherit">{t(language, 'settings.font.inherit')} · {familyName(String(values[UI_FONT_FAMILY_SETTING]))}</option>}
+        {inherit && <option value="inherit">{t(language, 'settings.font.inherit')}</option>}
         {[...Object.keys(UI_FONT_PRESETS), 'custom'].map(value => <option key={value} value={value}>{t(language, `settings.font.${value}`)}</option>)}
       </NativeSelect></label>
-      {selected === 'custom' && <label>{t(language, 'settings.font.customName')}<input
+      {selected === 'custom' && <label>{!inherit && t(language, 'settings.font.customName')}<input
+        aria-label={inherit ? label + ' · ' + t(language, 'settings.font.customName') : undefined}
         value={family === 'inherit' || Object.hasOwn(UI_FONT_PRESETS, family) ? '' : family}
         placeholder="PingFang SC" disabled={loading || saving} onChange={event => edit(key, event.target.value)}
         onKeyDown={event => {
@@ -86,34 +85,33 @@ export default function GuiFontSettings({ language }: { language: UiLanguage }) 
     <h3 id="ui-font-heading" className="settings-card__title">{t(language, 'settings.font.title')}</h3>
     <div className="appearance-config-box__body">
       {picker(UI_FONT_FAMILY_SETTING, t(language, 'settings.font.default'))}
-      {!expanded && <div className="appearance-font-preview" style={preview}>
+      <details className="appearance-font-details">
+        <DisclosureSummary chevronPosition="leading">{t(language, 'settings.font.details')}</DisclosureSummary>
+        <table className="appearance-font-table" aria-label={t(language, 'settings.font.details')}>
+          <thead><tr>
+            <th scope="col">{t(language, 'settings.font.usage')}</th>
+            <th scope="col">{t(language, 'settings.font.family')}</th>
+            <th scope="col">{t(language, 'settings.font.size')}</th>
+          </tr></thead>
+          <tbody>{GROUPS.map(group => {
+            const role = t(language, `settings.font.${group.id}`);
+            return <tr key={group.id}>
+              <th scope="row">{role}</th>
+              <td>{picker(group.family, role + ' · ' + t(language, 'settings.font.family'), true)}</td>
+              <td><NativeSelect aria-label={role + ' · ' + t(language, 'settings.font.size')}
+                value={Number(values[group.size])} disabled={loading || saving}
+                onChange={event => void save({ [group.size]: Number(event.target.value) })}>
+                {Array.from({ length: 19 - group.minimum }, (_, index) => group.minimum + index).map(size => <option key={size} value={size}>{size} px</option>)}
+              </NativeSelect></td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </details>
+      <div className="appearance-font-preview" style={preview}>
         <span className="appearance-font-preview__interface">Achbit · {t(language, 'settings.font.interfacePreview')}</span>
         <p className="appearance-font-preview__content">{t(language, 'settings.font.preview')}</p>
-        <code className="appearance-font-preview__code">const message = "你好，Achbit";</code>
-      </div>}
-      <details className="appearance-font-details" onToggle={event => setExpanded(event.currentTarget.open)}>
-        <DisclosureSummary chevronPosition="leading">{t(language, 'settings.font.details')}</DisclosureSummary>
-        <div className="appearance-font-groups">
-          {GROUPS.map(group => {
-            let family: string | undefined;
-            try { family = uiFontFamily(fontChoice(values, group.family), group.id === 'terminal'); } catch { /* Invalid custom draft. */ }
-            return <fieldset className="appearance-font-group" key={group.id}>
-              <legend>{t(language, `settings.font.${group.id}`)}</legend>
-              <div className="appearance-font-group__controls">
-                {picker(group.family, t(language, 'settings.font.family'), true)}
-                <label>{t(language, 'settings.font.size')}<NativeSelect value={Number(values[group.size])} disabled={loading || saving}
-                  onChange={event => void save({ [group.size]: Number(event.target.value) })}>
-                  {Array.from({ length: 19 - group.minimum }, (_, index) => group.minimum + index).map(size => <option key={size} value={size}>{size} px</option>)}
-                </NativeSelect></label>
-              </div>
-              <div className={`appearance-font-group__sample appearance-font-group__sample--${group.id}`} style={{ fontFamily: family, fontSize: Number(values[group.size]) }}>
-                {group.id === 'terminal' ? <code>const message = "你好，Achbit"; // 0123456789</code>
-                  : group.id === 'interface' ? t(language, 'settings.font.interfacePreview') : t(language, 'settings.font.preview')}
-              </div>
-            </fieldset>;
-          })}
-        </div>
-      </details>
+        <code className="appearance-font-preview__code">const message = "你好，Achbit"; // 0123456789</code>
+      </div>
       {textChanges.length > 0 && <div className="appearance-config-box__actions">
         <Button variant="primary" disabled={loading || saving || !preview}
           onClick={() => void save(Object.fromEntries(textChanges.map(key => [key, values[key]])))}>{t(language, saving ? 'settings.edit.saving' : 'settings.edit.save')}</Button>

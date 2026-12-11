@@ -2006,6 +2006,7 @@
     "settings.themes.imported": "主题已添加。",
     "settings.themes.copied": "主题已复制。",
     "settings.font.title": "字体",
+    "settings.font.usage": "用途",
     "settings.font.family": "字体",
     "settings.font.size": "字号",
     "settings.font.codeSize": "代码字号",
@@ -2480,7 +2481,7 @@
     },
     "gui.colorTheme": {
       "label": "主题模式",
-      "description": "选择浅色、深色，或跟随系统。",
+      "description": "",
       "options": {
         "system": "跟随系统",
         "light": "明亮",
@@ -2498,7 +2499,7 @@
     },
     "gui.composerPet": {
       "label": "输入框桌宠",
-      "description": "选择显示在输入框上方的桌宠。",
+      "description": "",
       "options": {
         "off": "关闭",
         "feiwan": "绯丸",

@@ -1,4 +1,3 @@
-import { useId } from 'react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { interfaceReloadGuards } from '../../services/interfaceReload';
@@ -6,9 +5,10 @@ import { canQuitAchbit, quitAchbit, type QuitAchbitReply } from '../../services/
 import { Button, DisclosureSummary, ModalDialog } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useSettingsSearchTarget } from './settingsSearch';
-import { SettingsDescription } from './SettingsDescription';
 
-type Confirmation = Extract<QuitAchbitReply, { status: 'confirmationRequired' }> & { unsaved: string[] };
+type Confirmation = Omit<Extract<QuitAchbitReply, { status: 'confirmationRequired' }>, 'hostId' | 'status'> & {
+  hostId: string | null; unsaved: string[];
+};
 type QuitState = { busy: boolean; prompt: Confirmation | null; error: string | null };
 const ready: QuitState = { busy: false, prompt: null, error: null };
 const unsavedLabels = () => [...new Set(interfaceReloadGuards().map(guard => guard.label))];
@@ -18,16 +18,19 @@ export function createQuitAction(publish: (state: QuitState) => void) {
   let state = ready;
   const show = (next: QuitState) => { state = next; publish(next); };
   return {
-    async submit(prompt: Confirmation | null) {
+    open() {
+      if (!state.busy && !state.prompt) show({ ...ready, prompt: { hostId: null, active: false, unsaved: unsavedLabels() } });
+    },
+    async submit(prompt: Confirmation) {
       if (state.busy || state.prompt !== prompt) return;
       show({ busy: true, prompt, error: null });
       try {
         const unsaved = unsavedLabels();
-        if (prompt && unsaved.some(label => !prompt.unsaved.includes(label))) {
+        if (unsaved.some(label => !prompt.unsaved.includes(label))) {
           show({ ...ready, prompt: { ...prompt, unsaved } }); // Newly dirty settings need informed consent too.
           return;
         }
-        const reply = await quitAchbit(prompt?.hostId ?? null, unsaved.length > 0, Boolean(prompt?.forceReason));
+        const reply = await quitAchbit(prompt.hostId, unsaved.length > 0, Boolean(prompt.forceReason));
         if (reply.status === 'confirmationRequired') show({ ...ready, prompt: { ...reply, unsaved: unsavedLabels() } });
         else show({ ...ready, busy: true }); // Native accepted exit; don't issue a second request before teardown.
       } catch (error) {
@@ -51,13 +54,11 @@ export function QuitAchbitControls({ language, state, action }: {
   const target = useSettingsSearchTarget('about.quit');
   const cancel = useRef<HTMLButtonElement>(null);
   const { prompt, busy, error } = state;
-  const helpId = useId();
   // After showModal(), even a pointer-opened destructive prompt defaults Enter to Cancel.
   useLayoutEffect(() => { if (prompt) cancel.current?.focus({ preventScroll: true }); }, [prompt]);
   return <>
-    <div className="settings-action-description"><Button {...owner.action('open', 'click')} ref={target} variant="secondary"
-      aria-describedby={helpId} disabled={busy} onClick={() => void action.submit(null)}>{t(language, 'settings.quit.action')}</Button>
-    <SettingsDescription id={helpId}>{t(language,'settings.quit.scope')}</SettingsDescription></div>
+    <Button {...owner.action('open', 'click')} ref={target} variant="secondary" aria-haspopup="dialog"
+      disabled={busy} onClick={action.open}>{t(language, 'settings.quit.action')}</Button>
     {error !== null && <p className="settings-error" role="alert">{localizedError(language, error)}</p>}
     {prompt && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={t(language, 'settings.quit.title')}
       busy={busy} onClose={() => action.cancel(prompt)}>

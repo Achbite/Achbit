@@ -2006,6 +2006,7 @@
     "settings.themes.imported": "Theme added.",
     "settings.themes.copied": "Theme copied.",
     "settings.font.title": "Fonts",
+    "settings.font.usage": "Use",
     "settings.font.family": "Font family",
     "settings.font.size": "Size",
     "settings.font.codeSize": "Code size",
@@ -2480,7 +2481,7 @@
     },
     "gui.colorTheme": {
       "label": "Theme mode",
-      "description": "Use light or dark mode, or follow your system.",
+      "description": "",
       "options": {
         "system": "System",
         "light": "Light",
@@ -2498,7 +2499,7 @@
     },
     "gui.composerPet": {
       "label": "Composer pet",
-      "description": "Choose the pet shown above the message box.",
+      "description": "",
       "options": {
         "off": "Off",
         "feiwan": "Feiwan",

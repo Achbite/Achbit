@@ -88,6 +88,10 @@
 .local-agent__heading > .project-collaboration-control { display: flex; flex: none; flex-wrap: nowrap; -webkit-app-region: no-drag; app-region: no-drag; }
 .project-work-summary__heading h2 { flex: 1; }
 .collaboration-settings > .project-panel { margin-block: 12px; }
+.project-policy-body { display: grid; gap: 8px; padding-inline-start: calc(var(--ac-disclosure-icon-size, 12px) + 7px); }
+.project-policy-body > .ac-button { justify-self: start; }
+.project-policy-body p, .collaboration-settings .project-policy-feedback { margin: 0; }
+.collaboration-settings .project-policy-feedback { color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .collaboration-settings .settings-field__description { display: block; font-weight: var(--ac-weight-regular); }
 .project-registry-settings-link { justify-self: start; align-self: flex-start; gap: 8px; }
 .collaboration-settings .project-settings-back { color: var(--ac-muted); margin-bottom: 8px; }
