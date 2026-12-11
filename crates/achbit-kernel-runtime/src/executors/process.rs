@@ -1,4 +1,5 @@
 use super::*;
+mod cargo_config;
 mod exit_wait;
 #[cfg(target_os = "macos")]
 mod shell_guardian;
@@ -1102,20 +1103,11 @@ fn shared_cache_environment(cache: &Path) -> KernelResult<Vec<(&'static str, Pat
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .map(|home| PathBuf::from(home).join(".cargo"))
         });
-    if let Some(user_cargo) = user_cargo {
-        for name in ["config.toml", "config"] {
-            let (source, target) = (user_cargo.join(name), cache.join("cargo").join(name));
-            let newer = |path: &Path| {
-                fs::metadata(path)
-                    .and_then(|metadata| metadata.modified())
-                    .ok()
-            };
-            if source.is_file() && newer(&source) > newer(&target) {
-                // Best effort: an unreadable user configuration leaves cargo defaults.
-                let _ = fs::copy(&source, &target);
-            }
-        }
-    }
+    cargo_config::refresh(user_cargo.as_deref(), &cache.join("cargo")).map_err(|error| {
+        KernelError::Other(format!(
+            "Prepare workspace Cargo registry settings: {error}"
+        ))
+    })?;
     Ok(entries.into_iter().collect())
 }
 
