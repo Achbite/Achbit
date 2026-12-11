@@ -111,6 +111,28 @@ textarea {
   to { opacity: 1; transform: none; }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  [data-pane-motion] {
+    opacity: 1;
+    transition: opacity var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+  [data-pane-motion][hidden][data-pane-leaving] {
+    display: flex;
+    opacity: 0;
+    pointer-events: none;
+  }
+  @starting-style {
+    [data-pane-motion]:not([hidden]) { opacity: .3; }
+  }
+}
+/* Menus and dialogs give focus back immediately. Animate only their arrival. */
+@media (prefers-reduced-motion: no-preference) {
+  :where([data-ui-component='ContextMenu'], .app-modal[open] > :first-child) {
+    animation: ac-panel-appear var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+}
+@keyframes ac-panel-appear { from { opacity: .72; } to { opacity: 1; } }
+
 @keyframes ac-content-reveal {
   from { opacity: 0; }
   to { opacity: 1; }

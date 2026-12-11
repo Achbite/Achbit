@@ -153,7 +153,8 @@ if (fixtureLanguage === 'en-US' || fixtureLanguage === 'zh-CN') {
   const settings = { ...useSettingsStore.getState().effectiveSettings, 'workbench.language': fixtureLanguage };
   useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings });
 }
-const InputPolicy = overlayCase || cards || artifactCase ? InteractionPreview : React.Fragment;
+const paneMotion = new URLSearchParams(location.search).get('paneMotion');
+const InputPolicy = overlayCase || cards || artifactCase || paneMotion ? InteractionPreview : React.Fragment;
 if (overlayCase === 'split') saveViewState('panel-width', 62);
 // Delivery scenarios start with an unopened Reader; document/layout fixtures start with Agent.md.
 saveViewState(sessionId + ':selection', artifactCase ? null : file('Agent.md'));
@@ -163,6 +164,20 @@ const base = projectSession(emptySessionState(sessionId));
 useLocalAgentStore.setState({ sessionId, runtimeReady: true, profileRead: { phase: 'ready' },
   projection: artifactCase ? artifactOpeningSession(base, host, artifactCase)
     : overlayCase ? changeOverlaySession(base, host) : base });
+if (paneMotion) {
+  const date = '2026-12-11T00:00:00Z';
+  const title = paneMotion === 'empty' ? '' : '项目文件与阅读进度';
+  const messages = Array.from({ length: paneMotion === 'empty' ? 0 : 32 }, (_, i) => ({
+    commandId: 'pane-command-' + i, messageId: 'pane-message-' + i, role: 'user' as const, sequence: i + 1,
+    content: '阅读记录 ' + (i + 1) + '\n' + '核对文档中的改动，保留当前会话的阅读位置。'.repeat(3),
+    createdAt: date, filesystemReferences: [], pluginSelections: [], feedback: null,
+  }));
+  useLocalAgentStore.setState({ catalogStatus: 'ready', catalog: { projects: [], sessions: Array.from({ length: 60 }, (_, i) => ({
+    id: i === 0 ? sessionId : 'pane-session-' + i, title: i === 0 ? title : '文档复核 ' + i,
+    workspaceBindings: [], createdAt: date, updatedAt: date,
+  })) }, projection: { ...base, display: { ...base.display, creationTitle: title }, revision: messages.length, messages,
+    timeline: messages.map(m => ({ kind: 'message', sequence: m.sequence, messageId: m.messageId, timelineId: 'row-' + m.sequence })) } });
+}
 if (cards) attachmentWorkbench(host, sessionId, cards);
 if (surfaceReview && overlayCase) {
   const full = useLocalAgentStore.getState().projection!;

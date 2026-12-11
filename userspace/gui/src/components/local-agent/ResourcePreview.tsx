@@ -14,6 +14,7 @@ import { restoredInterfaceView, takeRestoredInterfaceView, useInterfaceReloadVie
 import type { BrowserAnnotation, BrowserAnnotationDraft, BrowserReviewEdit } from './browserReview';
 import { nextEnabledIndex } from '../shared/keyboardNavigation';
 import { returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
+import { usePanePresence } from '../shared/usePanePresence';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
@@ -223,6 +224,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const [splitMember,setSplitMember] = useState<string>();
   useLayoutEffect(() => setSplitMember(undefined), [inspectingMember,sessionId]);
   const expanded = inspectingMember ? splitMember !== inspectingMember : live.expanded;
+  const pane = usePanePresence<HTMLElement>(live.visible ? expanded ? 'expanded' : 'split' : null, sessionId);
   const wasInspectingMember = useRef(false);
   useLayoutEffect(() => {
     if (wasInspectingMember.current && !inspectingMember) {
@@ -355,7 +357,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   };
   return {
     ...live,
-    expanded,
+    expanded, pane,
     width,
     treeVisible,
     toggleTree() { setTreeVisible(value => { saveViewState('file-tree', !value); return !value; }); },
@@ -401,6 +403,8 @@ export function ResourcePreview({
   const sourceSessionId = (target?: ReaderTarget) =>
     target && target.kind !== 'browser' ? target.sourceSessionId ?? preview.sessionId : preview.sessionId;
   const activeSessionId = sourceSessionId(activeTarget);
+  const showTree = preview.visible && preview.treeVisible;
+  const treePane = usePanePresence<HTMLDivElement>(showTree ? 'tree' : null, activeSessionId);
   const openFileTarget = (sessionId: string | null, target: ReaderTarget) => preview.openTarget(
     sessionId && sessionId !== preview.sessionId && target.kind !== 'browser' ? { ...target, sourceSessionId: sessionId } : target,
   );
@@ -489,7 +493,8 @@ export function ResourcePreview({
       )}
       <aside
         className="local-agent__reader"
-        hidden={!preview.visible}
+        ref={preview.pane.ref} hidden={!preview.visible} inert={!preview.visible} aria-hidden={!preview.visible || undefined}
+        data-pane-motion="" data-pane-leaving={preview.pane.leaving || undefined}
         aria-label={t(language, 'agent.resource.preview')}
       >
         {tabsTarget ? createPortal(tabs, tabsTarget) : tabs}
@@ -552,7 +557,8 @@ export function ResourcePreview({
             />
           )}
         </div>
-        {ready && activeSessionId && activeTarget?.kind !== 'agent' && <div className="reader-tree-panel" hidden={!preview.visible || !preview.treeVisible} style={{ width: treeWidth.width }}>
+        {ready && activeSessionId && activeTarget?.kind !== 'agent' && <div className="reader-tree-panel" ref={treePane.ref} hidden={!showTree} inert={!showTree} aria-hidden={!showTree || undefined}
+          data-pane-motion="" data-pane-leaving={treePane.leaving && preview.visible || undefined} style={{ width: treeWidth.width }}>
           {preview.visible && preview.treeVisible && <ResizeHandle className="reader-tree-resize" label={chinese ? '调整文件树宽度' : 'Resize file tree'}
             value={treeWidth.width} min={treeWidth.min} max={treeWidth.max} step={PANE_GEOMETRY.fileTree.step}
             direction={-1} onResize={treeWidth.setWidth} />}

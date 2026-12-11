@@ -660,6 +660,7 @@ test('Reader restores its selected tab before runtime but mounts no content or t
   const [{ResourcePreview}]=await loadGuiModules(t,['/src/components/local-agent/ResourcePreview.tsx']);
   const preview={sessionId:'session:reader-pending',tabs:[{id:'readme',target:{kind:'workspace',workspaceId:'workspace:one',logicalPath:'README.md'}}],
     activeId:'readme',visible:true,expanded:false,width:55,error:null,treeVisible:true,
+    pane: { ref: { current: null }, displayed: 'split', leaving: false },
     selectTab(){},closeTab(){},newPage(){},expand(){},resize(){},openTarget(){}};
   const pending=renderToStaticMarkup(createElement(ResourcePreview,{ready:false,language:'en-US',preview}));
   assert.match(pending,/README.md/);assert.match(pending,/aria-selected="true"/);assert.match(pending,/aria-busy="true"/);

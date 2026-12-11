@@ -51,14 +51,20 @@ function scrollToFragment(document: HTMLElement, fragment: string, focus: boolea
 function MarkdownDocument({ content, location, active }: { content: string; location?: SourcePosition; active: boolean }) {
   const container = useRef<HTMLDivElement>(null);
   const pending = useRef<MutationObserver | null>(null);
+  const followedLocation = useRef<SourcePosition | undefined>(undefined);
   const follow = (fragment?: string, focus = false) => {
     pending.current?.disconnect();
     pending.current = null;
     const surface = container.current;
-    if (!fragment || !surface || scrollToFragment(surface, fragment, focus)
-      || !surface.querySelector('[aria-busy="true"]')) return;
+    if (!fragment || !surface) return;
+    const reveal = () => {
+      if (!scrollToFragment(surface, fragment, focus)) return false;
+      followedLocation.current = location;
+      return true;
+    };
+    if (reveal() || !surface.querySelector('[aria-busy="true"]')) return;
     const observe = new MutationObserver(() => {
-      if (scrollToFragment(surface, fragment, focus) || !surface.querySelector('[aria-busy="true"]')) {
+      if (reveal() || !surface.querySelector('[aria-busy="true"]')) {
         observe.disconnect();
         pending.current = null;
       }
@@ -67,7 +73,8 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
     pending.current = observe;
   };
   useLayoutEffect(() => {
-    if (active) follow(location?.fragment);
+    // Reopening a tab preserves manual scrolling. An explicit file link supplies a new location.
+    if (active && followedLocation.current !== location) follow(location?.fragment);
     return () => pending.current?.disconnect();
   }, [location, content, active]);
   const followLink = (event: React.MouseEvent<HTMLDivElement>) => {

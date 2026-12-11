@@ -3335,6 +3335,7 @@ test('resource preview keeps expansion beside the shared sidebar control while c
   const html = renderToStaticMarkup(createElement(ResourcePreview, { language: 'zh-CN', preview: {
     sessionId:'session:reader', tabs:[{id:'readme',target:{kind:'workspace',workspaceId:'workspace:one',logicalPath:'README.md'}}],
     activeId:'readme', visible:true, expanded:false, width:55, error:null,
+    pane: { ref: { current: null }, displayed: 'split', leaving: false },
     selectTab(){},closeTab(){},newPage(){},expand(){},resize(){},openTarget(){},
   } }));
   assert.match(html, /role="separator"/);

@@ -151,7 +151,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   }, [onReaderLayoutChange, resourcePreview.visible, resourcePreview.expanded, conversationBounds]);
 
   const header = (
-      <header key={`header:${sessionId}`} className={`local-agent__header${resourcePreview.visible ? ' local-agent__header--reading' : ''}${resourcePreview.expanded ? ' local-agent__header--expanded' : ''}`} style={readerLayout}>
+      <header key={`header:${sessionId}`} className={`local-agent__header${resourcePreview.pane.displayed ? ' local-agent__header--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent__header--expanded' : ''}`} style={readerLayout}>
         <UiRegion slot="conversation.header" data={{
           kind: 'conversationHeader', sessionId, title,
           project: activeProject ? { id: activeProject.id, title: activeProject.title } : null,
@@ -188,7 +188,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
     <JumpToLatest language={language} onClick={scrollToLatest}/>;
 
   return (
-    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.visible ? ' local-agent--reading' : ''}${resourcePreview.expanded ? ' local-agent--expanded' : ''}`} style={readerLayout}>
+    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
       {headerTarget ? createPortal(header, headerTarget) : header}
       <ConversationSurface memberView={memberView} title={title || t(language, 'agent.conversation.main')} language={language} input={composer.textareaRef} leaveMember={leaveMember}>
       <div className="local-agent__viewport">
@@ -239,7 +239,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         showChildDecisions={hostReady && current?.sessionId === sessionId}
         foregroundShells={foregroundShells}
         conversationBodyRef={bodyRef} onAccessoryDock={setAccessoryDock}
-        readerExpanded={resourcePreview.visible}
+        readerExpanded={resourcePreview.pane.displayed !== null}
         inspection={activeAgent?.agentSessionId ?? activeAgent?.project?.memberId ?? activeAgent?.project?.attempt?.attemptId ?? inspectedAttempt}
         onEditBrowserReview={resourcePreview.editBrowserReview}
         onOpenAttachment={async (...args) => {
