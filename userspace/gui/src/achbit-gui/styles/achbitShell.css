@@ -1591,3 +1591,17 @@
 .achbit-gui-workspace-manager__add { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px; border: 0; border-radius: 0; background: var(--ac-surface-subtle); color: var(--ac-foreground); text-align: left; cursor: pointer; }
 .achbit-gui-workspace-manager__add:hover { background: var(--ac-surface-hover); }
 .achbit-gui-workspace-manager .settings-group > h3 { margin-inline: 14px; }
+
+.achbit-sidebar-edit { display: grid; flex: 1; min-width: 0; padding: 2px 4px; }
+.achbit-sidebar-edit input { box-sizing: border-box; width: 100%; min-width: 0; height: 28px; margin: 0; padding: 3px 7px; border: 0; border-radius: 5px; background: var(--ac-surface-active); color: var(--ac-foreground-strong); font: inherit; }
+.achbit-sidebar-edit input:focus { outline: 1px solid var(--ac-accent-border); outline-offset: -1px; }
+.achbit-sidebar-edit small, .achbit-move-list small { color: var(--ac-danger); overflow-wrap: anywhere; }
+.achbit-menu-rule { height: 1px; margin: 4px 7px; background: var(--ac-border); }
+.achbit-move-chevron, .achbit-move-list button svg { margin-inline-start: auto; }
+.achbit-move-list { width: max-content; min-width: min(196px,calc(100vw - 12px)); max-width: min(280px,calc(100vw - 12px)); max-height: min(50vh,360px); z-index: calc(var(--ac-window-layer-navigation-menu) + 1); }
+.achbit-move-list button span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.achbit-move-branch > button[aria-expanded="true"] { background: var(--ac-surface-active); }
+@media (prefers-reduced-motion: no-preference) {
+  .achbit-move-list { animation: achbit-move-fade 120ms ease-out; }
+  @keyframes achbit-move-fade { from { opacity: 0; } to { opacity: 1; } }
+}

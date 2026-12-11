@@ -13,7 +13,7 @@ export function sessionMoveImpact(view:CollaborationSnapshot, projectId:string, 
     members:members.filter(m=>m.sessionId!==sessionId).length,tasks:view.tasks.length};
 }
 
-function useOwnedCollaboration(session:ConversationSessionSummary) {
+export function useOwnedCollaboration(session:ConversationSessionSummary) {
   const [view,setView]=useState<CollaborationSnapshot|null>(null),[readError,setReadError]=useState('');
   const [revision,setRevision]=useState(0);
   useEffect(()=>{
@@ -71,11 +71,11 @@ export function SessionProjectChoices({projects, source, value, change, language
   </select></label>;
 }
 
-export function SessionMoveDialog({session,projects,language,close,move}:{
-  session:ConversationSessionSummary; projects:ConversationProject[]; language:UiLanguage; close():void; move(projectId:string|null):Promise<void>;
+export function SessionMoveDialog({session,projects,language,close,move,initialDestination}:{
+  session:ConversationSessionSummary; projects:ConversationProject[]; initialDestination?:string; language:UiLanguage; close():void; move(projectId:string|null):Promise<void>;
 }) {
   const source=session.projectId ?? '';
-  const [destination,setDestination]=useState(source),[query,setQuery]=useState('');
+  const [destination,setDestination]=useState(initialDestination ?? source),[query,setQuery]=useState('');
   const {view,readError,reload}=useOwnedCollaboration(session);
   const impact=view ? sessionMoveImpact(view,session.projectId ?? session.id,session.id) : null;
   const [saving,setSaving]=useState(false),[moveError,setMoveError]=useState('');

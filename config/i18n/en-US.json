@@ -217,8 +217,8 @@
     "settings.subagents.maxMembersPerSession": "Continuing agents per conversation",
     "settings.subagents.allowMemberAnalysis": "Allow subagents to delegate tasks",
     "settings.subagents.allowFullConfiguration": "Allow agents to fully configure subagents",
-    "settings.subagents.fullConfigurationHelp": "Let the coordinator customize subagent models, tools, Loop components and task capabilities within inherited permissions. Off uses configured templates.",
-    "settings.subagents.activation": "Each conversation keeps its own settings. A new conversation inherits the latest selection; running tasks stay unchanged.",
+    "settings.subagents.fullConfigurationHelp": "Let the coordinator customize subagents within inherited permissions. Turn off to use templates.",
+    "settings.subagents.activation": "Each chat keeps its settings. New chats inherit your latest choices.",
     "settings.approvalReview.effortUnavailable": "This effort is unavailable for the selected model. Use the model’s setting or update its configuration.",
     "agent.approval.browser": "Browser",
     "agent.approval.toolPermission": "Tool permission",
@@ -230,7 +230,7 @@
     "settings.approvalReview.providerModel": "Provider and model",
     "settings.approvalReview.useConversationModel": "Use the conversation model",
     "settings.approvalReview.inheritEffort": "Use the selected model’s effort",
-    "settings.approvalReview.description": "Used for delegated Plan and execution approval. Model settings apply from the next run.",
+    "settings.approvalReview.description": "Reviews plans and permissions starting next run.",
     "settings.llm.serviceDefault": "Service default",
     "gui.usageWidget.settings": "Widget settings",
     "gui.usageWidget.showWidget": "Show usage widget",
@@ -375,7 +375,7 @@
     "settings.quit.unsaved": "These settings have unsaved changes that will be lost:",
     "settings.quit.search": "exit shut down stop local shared Host disconnect clients",
     "settings.noSearchMatch": "No settings match the current search.",
-    "settings.workspaceHint": "Workspace-sourced values are controlled by the current workspace and must be changed in workspace settings.",
+    "settings.workspaceHint": "Change this value in workspace settings.",
     "settings.defaultValuePrefix": "Default: ",
     "settings.common.save": "Save",
     "settings.common.reload": "Reload",
@@ -1258,10 +1258,10 @@
     "settings.edit.discard": "Discard edits",
     "settings.edit.failed": "Settings were not saved",
     "settings.edit.validNumber": "Enter a valid number.",
-    "settings.edit.confirmNumber": "Press Enter to confirm; Esc discards edits.",
+    "settings.edit.confirmNumber": "Enter to save, Esc to cancel.",
     "settings.commandDenylist.title": "Command denylist",
     "settings.commandDenylist.edit": "Edit…",
-    "settings.commandDenylist.description": "Enter one command per line, matched by command name and argument prefix. Matching commands are always blocked, even when all permissions are allowed. Clear the list to disable these blocks. Changes take effect on the next run.",
+    "settings.commandDenylist.description": "One per line. Matching commands and argument prefixes are always blocked from the next run.",
     "settings.commandDenylist.invalid": "Invalid command denylist: expected an array with one command per entry.",
     "settings.search.results": "Search results",
     "settings.search.count": "{count} results",
@@ -1568,7 +1568,7 @@
     "collaboration.setup.enable": "Enable runner",
     "collaboration.setup.fileVerified": "Program file verified",
     "collaboration.setup.programMissing": "Program not found: {name}",
-    "collaboration.setupChatHint": "For help installing or building an agent, start a chat with “Help me set up Codex CLI.” You can include an install directory or local repository.",
+    "collaboration.setupChatHint": "For setup help, start a chat with “Help me set up Codex CLI.”",
     "collaboration.setupHelp": "Setup help",
     "collaboration.protocolHint": "Connect to the local CLI using {protocol}.",
     "collaboration.customRunnerHint": "Choose a local executable and configure its driver and arguments.",
@@ -1598,7 +1598,7 @@
     "collaboration.removal.id.task": "Task ID",
     "collaboration.removal.id.attempt": "Execution ID",
     "collaboration.removal.id.member": "Role or member ID",
-    "collaboration.oneShotSetupHint": "Use a verified {name} CLI or adapter for one-shot text. It reads the task from stdin, writes its final answer to stdout and exits.",
+    "collaboration.oneShotSetupHint": "{name} uses one-shot text: read the task from stdin and write the reply to stdout.",
     "collaboration.file.notice": "Review file write · {name} ({n})",
     "collaboration.bus.phase.file": "File write",
     "collaboration.file.requested": "Member requested a file write",
@@ -1755,7 +1755,7 @@
     "collaboration.accountUnreported": "Unavailable",
     "collaboration.accountBindingUnavailable": "View the login used for a task in the member’s details.",
     "collaboration.accountWorking": "Contacting CLI…",
-    "collaboration.registryScope": "Register reusable runners and model defaults for future assignments. Individual project members can override the model and reasoning effort.",
+    "collaboration.registryScope": "Choose runners and model defaults for new assignments. Members can override them.",
     "collaboration.all": "All",
     "collaboration.native": "Native",
     "collaboration.cli": "External CLI",
@@ -1947,7 +1947,7 @@
     "content.diagram.copy": "Copy as code",
     "content.diagram.download": "Download image",
     "plugins.preview.location.theme": "This theme applies to the workbench.",
-    "plugins.preview.location.pet": "Select this pet in Appearance settings to see it in the composer.",
+    "plugins.preview.location.pet": "Choose the pet in Appearance to show it above the message box.",
     "plugins.preview.location.settings": "Open Settings to see this plugin in its navigation.",
     "plugins.preview.location.models": "Open Models & services in Settings, then open the corresponding connection or usage view.",
     "plugins.preview.location.reader": "Open a file of this type or the resource tree in Reader.",
@@ -2349,7 +2349,7 @@
     "agent.permission.file.run": "Files for this turn",
     "agent.permission.file.session": "Conversation files",
     "settings.runtimeReadRoots.title": "Additional runtime directories",
-    "settings.runtimeReadRoots.description": "One absolute path per line. Directories and their children are read-only, for toolchains or Skill resources outside the project. This does not allow writes.",
+    "settings.runtimeReadRoots.description": "Enter one absolute path per line to allow read-only access to it and its subdirectories.",
     "settings.runtimeReadRoots.edit": "Edit directories",
     "settings.runtimeReadRoots.invalid": "Directories must be a list of paths.",
     "agent.permission.runGrants": "Active grants",
@@ -2472,7 +2472,7 @@
   "settings": {
     "workbench.language": {
       "label": "Display Language",
-      "description": "Applies immediately.",
+      "description": "Choose the language for menus and buttons.",
       "options": {
         "zh-CN": "Simplified Chinese",
         "en-US": "English"
@@ -2480,7 +2480,7 @@
     },
     "gui.colorTheme": {
       "label": "Theme mode",
-      "description": "",
+      "description": "Use light or dark mode, or follow your system.",
       "options": {
         "system": "System",
         "light": "Light",
@@ -2498,7 +2498,7 @@
     },
     "gui.composerPet": {
       "label": "Composer pet",
-      "description": "Choose a pet to turn it on. Move close to get its attention, click to greet, hold to scratch, or double-click to toss a ball. Move just above the message box and click where the pixel arrow appears to call your pet there. Right-click the pet to switch, turn it off, put it to sleep, or wake it. Your pet stays awake while the conversation is running or waiting for you. Add and enable more pets in Plugins.",
+      "description": "Choose the pet shown above the message box.",
       "options": {
         "off": "Off",
         "feiwan": "Feiwan",
@@ -2518,15 +2518,15 @@
     },
     "workbench.preventIdleSleep": {
       "label": "Prevent idle sleep during tasks",
-      "description": "Keep the computer awake while tasks run. The display can still turn off. Turn this off to let the system manage sleep as usual."
+      "description": "Keep the computer awake during tasks. The display can still sleep."
     },
     "gui.autoUpdate": {
       "label": "Automatic updates",
-      "description": "Check and download updates automatically, then install and restart when Achbit is idle. Activity in other apps does not delay updates. When disabled, check from About Achbit or click the ready update arrow to install."
+      "description": "Download updates automatically. Install and restart when Achbit is idle."
     },
     "gui.completionSound.foreground": {
       "label": "Play completion sound in foreground",
-      "description": "Off by default. Background tasks still play a sound and show a completion reminder."
+      "description": "Also play a completion sound when Achbit is in the foreground."
     },
     "gui.showReasoning": {
       "label": "Reasoning details",
@@ -2555,7 +2555,7 @@
     },
     "gui.defaultFileOpen": {
       "label": "Open files with",
-      "description": "Used for text links and file attachments, including HTML and PDFs. Images enlarge in this window; folders open in the system file manager.",
+      "description": "Choose how text links and document attachments open.",
       "options": {
         "reader": "Achbit Reader",
         "vscode": "Visual Studio Code"
@@ -2563,7 +2563,7 @@
     },
     "gui.showRuntimeFiles": {
       "label": "Show runtime files",
-      "description": "Show the runtime directory under Session files in the file tree."
+      "description": "Include runtime directories in the session file tree."
     },
     "gui.showContextRail": {
       "label": "Show context rail",
@@ -2571,7 +2571,7 @@
     },
     "workbench.styleTokenOverrides": {
       "label": "Custom palette",
-      "description": "Custom light and dark colors. Edit them in Appearance → Colors."
+      "description": "Customize colors for light and dark themes."
     },
     "agent.windows.shell": {
       "label": "Windows shell",
@@ -2589,15 +2589,15 @@
     },
     "agent.minimalMode": {
       "label": "Minimal mode (host execution without routine approval)",
-      "description": "New conversations use only file reading, writing, editing and shell commands. Plan, plugins and automatic titles are off. Shell commands run outside the workspace sandbox and still follow command rules."
+      "description": "New chats use only file tools and shell. Shell runs outside the workspace sandbox and obeys command rules."
     },
     "agent.contextManagement.enabled": {
       "label": "Automatic context management",
-      "description": "Compact history above the threshold when a task finishes or before the next run. May incur additional model charges. Turning this off does not disable context-limit compaction. Applies to the next run."
+      "description": "Compact history above the threshold. Model fees may apply. Compaction at the context limit stays on."
     },
     "agent.contextManagement.thresholdTokens": {
       "label": "Automatic compaction threshold (tokens)",
-      "description": "Default 500000 (500k); accepts a positive integer. Uses estimated current context, including cached input, not cumulative conversation usage."
+      "description": "Based on current context, including cached input. Defaults to 500,000."
     },
     "agent.responseLanguage": {
       "label": "Response language",
@@ -2610,11 +2610,11 @@
     },
     "agent.systemPrompt": {
       "label": "System prompt",
-      "description": "Appended to built-in instructions starting with the next main-agent task. Does not change a running task or apply to execution reviews or delegated agents."
+      "description": "Add these instructions to the main agent’s prompt starting with its next task."
     },
     "agent.permissions.workspaceMutation": {
       "label": "Plan",
-      "description": "Delegation uses an independent review context. Off omits Plans. Shell permissions remain separate.",
+      "description": "Review plans yourself, delegate to a separate context, or turn plans off.",
       "options": {
         "plan": "Manual confirmation",
         "review": "Delegate",
@@ -2623,7 +2623,7 @@
     },
     "agent.permissions.engineeringDecisions": {
       "label": "Engineering decisions",
-      "description": "Choose whether to ask you or let the Agent decide an unclear engineering approach. Missing requirements and out-of-workspace actions still require a question.",
+      "description": "Choose who decides the approach. Unclear requirements and actions outside the workspace still prompt.",
       "options": {
         "ask": "Ask",
         "delegate": "Delegate to Agent"
@@ -2631,7 +2631,7 @@
     },
     "agent.permissions.networkRead": {
       "label": "Public network read",
-      "description": "Default permission for web search and reading public pages. Review for me evaluates each access and asks when uncertain.",
+      "description": "Set web access. Delegated review asks you when unsure.",
       "options": {
         "ask": "Ask",
         "review": "Review for me",
@@ -2641,7 +2641,7 @@
     },
     "agent.permissions.external": {
       "label": "External actions",
-      "description": "Default permission for external tools. Review for me evaluates each operation and asks when uncertain. Shell has separate permission settings.",
+      "description": "Set permissions for external tools. Shell has its own settings.",
       "options": {
         "ask": "Ask",
         "review": "Review for me",
@@ -2651,27 +2651,27 @@
     },
     "agent.web.search.endpointTemplate": {
       "label": "Web Search Endpoint Override",
-      "description": "Leave empty for Brave search. A custom JSON HTTP endpoint must contain {query} and may include {limit}."
+      "description": "Leave blank for Brave. A custom URL requires {query} and may include {limit}."
     },
     "agent.web.search.authHeaderName": {
       "label": "Web Search Auth Header",
-      "description": "Authentication header for a custom search endpoint; Brave uses X-Subscription-Token."
+      "description": "Set the auth header for a custom endpoint. Brave uses X-Subscription-Token."
     },
     "agent.web.search.authSecretRef": {
       "label": "Web Search Auth Secret",
-      "description": "Search secret reference. Required for Brave; optional for custom endpoints."
+      "description": "Enter the search key reference. Required for Brave."
     },
     "skills.mounts": {
       "label": "Project Skill Mounts",
-      "description": "JSON array of additional Skill mount definitions available to Agent runs. Skills under the workspace's .achbit/skills or .agents/skills are discovered automatically; mounts add other locations."
+      "description": "Add extra Skill locations as a JSON array."
     },
     "mcp.servers": {
       "label": "Project MCP Servers",
-      "description": "JSON array of MCP service definitions available to Agent runs."
+      "description": "Define project MCP servers as a JSON array."
     },
     "agent.permissions.shell": {
       "label": "Execution approval",
-      "description": "Review for me evaluates additional access or command execution for this call and asks when uncertain. Allow applies to Shell; other access follows its own settings.",
+      "description": "Delegated review checks extra access and commands and asks when unsure. Allow applies only to shell.",
       "options": {
         "ask": "Ask",
         "review": "Review for me",
@@ -2680,7 +2680,7 @@
     },
     "agent.permissions.shellAccess": {
       "label": "Execution scope",
-      "description": "Use full user privileges in the selected environment. Approval mode and command rules still apply.",
+      "description": "Full environment uses your user privileges. Approvals and command rules still apply.",
       "options": {
         "workspace": "Workspace and grants",
         "full": "Full environment"

@@ -2,8 +2,8 @@ import React, { useId, useState } from 'react';
 import { t, type UiLanguage } from '../../../i18n';
 import { useSettingsStore } from '../../../state/settingsStore';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
-import { Button, ModalDialog } from '../../../ui-components';
-import { useSettingsHelp } from '../SettingsHelp';
+import { Button } from '../../../ui-components';
+import { SettingsDescription } from '../SettingsDescription';
 import { useSettingsSearchEntries, useSettingsSearchTarget } from '../settingsSearch';
 
 export default function CommandDenylistSettings({ language, setting = 'commandDenylist' }: { language: UiLanguage; setting?: 'commandDenylist' | 'runtimeReadRoots' }) {
@@ -19,7 +19,7 @@ export default function CommandDenylistSettings({ language, setting = 'commandDe
   const title = t(language, `${messages}.title`);
   const description = t(language, `${messages}.description`);
   const target = useSettingsSearchTarget(SETTING_KEY);
-  const { helpId, helpEvents, help } = useSettingsHelp(description);
+  const helpId = id + '-description';
   useSettingsSearchEntries(SETTING_KEY, [{ id: SETTING_KEY, category: 'permissions', title, keywords: description }]);
   const valid = Array.isArray(value) && value.every((command) => typeof command === 'string' && command.trim().length > 0 && !/[\r\n]/u.test(command));
   const savedText = valid ? value.join('\n') : null;
@@ -44,21 +44,19 @@ export default function CommandDenylistSettings({ language, setting = 'commandDe
   };
 
   return <>
-    <div ref={target} tabIndex={-1} aria-describedby={helpId} {...helpEvents} className="settings-field settings-field--compact">
-      {help}
-      <div className="settings-field__main"><span className="settings-field__label">{title}</span></div>
+    <div ref={target} tabIndex={-1} aria-describedby={helpId} className="settings-field settings-field--compact">
+      <div className="settings-field__main"><span className="settings-field__label" id={id}>{title}</span><SettingsDescription id={helpId}>{description}</SettingsDescription></div>
       <div className="settings-field__control">
-        <Button variant="secondary" disabled={loading || savedText === null}
+        <Button variant="secondary" aria-expanded={draft !== null} disabled={loading || savedText === null || draft !== null}
           onClick={() => { setError(null); setDraft(savedText); }}>{t(language, `${messages}.edit`)}</Button>
         {configurationError && <p className="settings-error" role="alert">{configurationError}</p>}
       </div>
     </div>
-    {draft !== null && <ModalDialog className="plugin-import-overlay" aria-labelledby={`${id}-title`} busy={saving} onClose={close}>
-      <form className="plugin-import" onSubmit={(event) => void save(event)}>
-        <h3 id={`${id}-title`}>{title}</h3>
-        <p id={`${id}-description`}>{description}</p>
+    {draft !== null && <form className="settings-inline-list" onSubmit={event => void save(event)} onKeyDown={event => {
+      if (event.key === 'Escape' && !event.nativeEvent.isComposing && !saving) { event.preventDefault(); event.stopPropagation(); close(); }
+    }}>
         <textarea autoFocus className="settings-field__input settings-field__textarea" rows={10}
-          aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`} value={draft}
+          aria-labelledby={id} aria-describedby={helpId} value={draft}
           spellCheck={false} disabled={saving} onChange={(event) => { setDraft(event.target.value); setError(null); }} />
         {error && <p className="settings-error" role="alert">{error}</p>}
         <div className="settings-actions">
@@ -67,7 +65,6 @@ export default function CommandDenylistSettings({ language, setting = 'commandDe
             {t(language, saving ? 'settings.edit.saving' : 'settings.edit.save')}
           </Button>
         </div>
-      </form>
-    </ModalDialog>}
+      </form>}
   </>;
 }

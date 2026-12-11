@@ -1,3 +1,4 @@
+import { ConfirmRemoval } from '../ConfirmRemoval';
 import PluginMarketplace from './PluginMarketplace';
 import GitHubPluginAccount from './GitHubPluginAccount';
 import { manageLocalPlugin } from '../../../services/pluginManagement';
@@ -527,13 +528,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                     </button>
                   )}
                   {item.key !== 'plugins.disabled' && (
-                    <button
-                      className="settings-button settings-button--quiet"
-                      disabled={busy}
-                      onClick={() => void save(item, false, true)}
-                    >
-                      {t(language, 'settings.plugins.remove')}
-                    </button>
+                    <ConfirmRemoval language={language} label={t(language,'settings.plugins.remove')} name={item.name}
+                      disabled={busy} remove={()=>save(item,false,true)}/>
                   )}
                 </div>
                 {item.display?.manifest && item.enabled && (

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { useState } from 'react';
 import { connectedModelReasoningEfforts, type AgentSettings, type LlmProviderProfile, type ModelConnection } from '@achbit/protocol';
 import SubagentModelFields from '../../shared/SubagentModelFields';
@@ -8,7 +9,7 @@ import { t } from '../../../i18n';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
 import { useConversationSubagents } from '../../shared/useConversationSubagents';
 import { serviceErrorMessage, useModelLanguage } from './modelServiceSettings';
-import { useSettingsHelp } from '../SettingsHelp';
+import { SettingsDescription } from '../SettingsDescription';
 
 const numericSettings = ['maxConcurrent', 'maxCallsPerRun', 'maxMembersPerSession'] as const;
 
@@ -17,7 +18,7 @@ export default function SubagentSettings({ profiles, connections }: {
   connections: ModelConnection[];
 }) {
   const { language } = useModelLanguage();
-  const help = useSettingsHelp(t(language, 'settings.subagents.activation'));
+  const helpId = useId();
   const subagents = useConversationSubagents();
   const settings = subagents.settings;
   const [error, setError] = useState('');
@@ -53,8 +54,8 @@ export default function SubagentSettings({ profiles, connections }: {
     catch (failure) { setError(serviceErrorMessage(failure)); return false; }
   };
   return <details className="model-editor model-divider">
-    <DisclosureSummary aria-describedby={help.helpId} {...help.helpEvents}>
-      {help.help}<strong>{t(language, 'settings.subagents.title')}</strong>
+    <DisclosureSummary aria-describedby={helpId}>
+      <span><strong>{t(language,'settings.subagents.title')}</strong><SettingsDescription id={helpId}>{t(language,'settings.subagents.activation')}</SettingsDescription></span>
       <span>{enabled ? (!selected ? t(language, 'settings.subagents.followMain')
         : available.find(value => value.id === selected)?.name ?? t(language, 'settings.subagents.unavailable'))
         : t(language, 'settings.common.disabled')}</span>
@@ -62,7 +63,7 @@ export default function SubagentSettings({ profiles, connections }: {
     <div>
       <fieldset disabled={subagents.busy}>
         <div className="model-form-grid model-subagent-settings">
-          <label className="model-toggle-row"><span title={t(language, 'settings.subagents.activation')}>{t(language, 'settings.subagents.enabled')}</span>
+          <label className="model-toggle-row"><span>{t(language, 'settings.subagents.enabled')}</span>
             <ToggleSwitch checked={enabled} onChange={event => void save({ enabled: event.target.checked })} />
           </label>
           <SubagentModelFields profiles={profiles} connections={connections} profileId={selected} reasoningEffort={effort}
@@ -75,7 +76,7 @@ export default function SubagentSettings({ profiles, connections }: {
           <label className="model-toggle-row"><span>{t(language, 'settings.subagents.allowMemberAnalysis')}</span>
             <ToggleSwitch checked={settings.allowMemberAnalysis}
               onChange={event => void save({ allowMemberAnalysis: event.target.checked })} /></label>
-          <label className="model-toggle-row"><span title={t(language, 'settings.subagents.fullConfigurationHelp')}>{t(language, 'settings.subagents.allowFullConfiguration')}</span>
+          <label className="model-toggle-row"><span>{t(language,'settings.subagents.allowFullConfiguration')}<SettingsDescription>{t(language,'settings.subagents.fullConfigurationHelp')}</SettingsDescription></span>
             <ToggleSwitch checked={settings.allowFullConfiguration}
               onChange={event => void save({ allowFullConfiguration: event.target.checked })} /></label>
           {!configured && <p className="model-wide">{t(language, 'settings.subagents.profileRequired')}</p>}

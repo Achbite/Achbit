@@ -80,7 +80,7 @@ export default function UsageView({ connections, initialConnection, backToPeriod
     </div>}
     {error ? <div className="settings-error" role="alert">{error}</div> : !report ? <div role="status">{text('正在读取…', 'Loading…')}</div> : <>
       <div className="model-usage-totals">
-        {!isSubscription && <div><small>{text('API 费用估算', 'Estimated API cost')}<ModelSettingsHelp>{text('按调用时的官方价格及实际返回用量计算；不包含套餐订阅费或服务方额外工具费。缺失部分不计作零。', 'Calculated from reported usage and the official price snapshot for each call. Plan fees and provider tool charges are excluded. Missing data is not zero.')}</ModelSettingsHelp></small><strong><UsageCost totals={totals} /></strong></div>}
+        {!isSubscription && <div><small>{text('API 费用估算', 'Estimated API cost')}<ModelSettingsHelp>{text('按已报告用量和调用时单价估算，不含订阅费及额外工具费。', 'Estimated from reported usage at the price per call. Excludes plan and extra tool fees.')}</ModelSettingsHelp></small><strong><UsageCost totals={totals} /></strong></div>}
         <div><small>{text('输入 / 输出 tokens', 'Input / output tokens')}</small><strong title={totals?.reportedCalls ? `${totals.inputTokens.toLocaleString(language)} / ${totals.outputTokens.toLocaleString(language)}` : undefined}>{totals?.reportedCalls ? `${formatUsageTokens(totals.inputTokens)} / ${formatUsageTokens(totals.outputTokens)}` : '—'}</strong></div>
         <div><small>{text('调用', 'Calls')}</small><strong>{totals?.calls}</strong></div>
         <div><small>{text('缓存命中', 'Cache hit')}</small><strong>{cacheHitRate(report.totals) ?? '—'}</strong></div>

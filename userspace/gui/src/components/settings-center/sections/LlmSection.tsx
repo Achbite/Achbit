@@ -1,3 +1,5 @@
+import { ConfirmRemoval } from '../ConfirmRemoval';
+import { useId } from 'react';
 import { useAutoDismiss } from '../../shared/useAutoDismiss';
 import { captureFocusReturn, returnInteractionFocus, useInteractionFocus } from '../../shared/interactionFocus';
 import { Button, DisclosureSummary, NativeSelect } from '../../../ui-components';
@@ -10,7 +12,7 @@ import { getLlmProfiles, getModelConnections, patchModelConnections, queryModelU
 import { useLocalAgentStore } from '../../../state/localAgentStore';
 import { useSettingsStore } from '../../../state/settingsStore';
 import { useSettingsSearchEntries } from '../settingsSearch';
-import { useSettingsHelp } from '../SettingsHelp';
+import { SettingsDescription } from '../SettingsDescription';
 import { useSettingsEscape } from '../useSettingsEscape';
 import { AgentSettingsSection } from './CategorizedSettingsSections';
 import ModelEditor, { newModelDraft } from '../model-services/ModelEditor';
@@ -31,7 +33,7 @@ type Page = { kind: 'list' } | { kind: 'usage'; connectionId?: string } | { kind
 
 function ApprovalReviewerModel({ profiles, connections }: { profiles: LlmProviderProfile[]; connections: ModelConnection[] }) {
   const { language } = useModelLanguage();
-  const { helpId, helpEvents, help } = useSettingsHelp(t(language, 'settings.approvalReview.description'));
+  const helpId = useId();
   const selected = useSettingsStore(state => String(state.effectiveSettings['agent.approvalReview.profileId'] ?? ''));
   const effort = useSettingsStore(state => String(state.effectiveSettings['agent.approvalReview.reasoningEffort'] ?? ''));
   const [saving, setSaving] = useState(false);
@@ -50,7 +52,7 @@ function ApprovalReviewerModel({ profiles, connections }: { profiles: LlmProvide
     finally { setSaving(false); }
   };
   return <details className="model-editor model-divider">
-    <DisclosureSummary aria-describedby={helpId} {...helpEvents}>{help}<strong>{t(language, 'settings.approvalReview.title')}</strong>
+    <DisclosureSummary aria-describedby={helpId}><span><strong>{t(language, 'settings.approvalReview.title')}</strong><SettingsDescription id={helpId}>{t(language,'settings.approvalReview.description')}</SettingsDescription></span>
       <span>{selected ? profile?.name ?? t(language, 'settings.approvalReview.unavailable') : t(language, 'settings.approvalReview.conversationModel')}
         {effort ? ` · ${t(language, `settings.llm.effort.${effort}`)}` : ''}</span></DisclosureSummary>
     <div className="model-form-grid model-reviewer-settings">
@@ -143,7 +145,7 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
         <p className="model-connection-hint">{draft.credentialKind === 'oauth'
           ? text('使用订阅账号登录，支持浏览器授权或设备码。', 'Sign in with your subscription account using a browser or device code.')
           : draft.credentialKind === 'none' ? text('连接本机模型服务，无需 API Key。', 'Connect to a local model service without an API key.')
-          : mode === 'subscription' ? text('使用对应套餐和地区的专用 API Key。套餐 Key 与按量 API Key 不通用。', 'Use the API key for this plan and region. Plan keys and metered API keys are separate.')
+          : mode === 'subscription' ? text('填写对应地区的套餐 Key。', 'Plan keys are specific to your region.')
           : text('使用该服务的 API Key，费用按服务商规则计算。', 'Use this service’s API key. Your provider determines billing.')}</p>
         <div className="model-actions"><span className="model-feedback" role="status">{saved ? text('已保存', 'Saved') : ''}</span><Button className="model-push" type="submit" variant="primary">{current ? text('保存连接', 'Save connection') : draft.credentialKind === 'oauth' ? text('创建并继续登录', 'Create and continue to sign in') : text('创建连接', 'Create connection')}</Button></div>
       </fieldset>
@@ -157,9 +159,13 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
       {modelAdded && <p className="model-feedback" role="status">{text('模型已添加', 'Model added')}</p>}
       {pickerOpen && <ModelPickerDialog connection={current} adapter={adapter} onClose={() => setPickerOpen(false)}
         onSaved={async () => { await onSaved(); setModelAdded(true); setPickerOpen(false); }} />}
-      <div className="model-actions model-divider"><button onClick={() => void onSaved()}>{text('重新加载', 'Reload')}</button><button className="model-danger model-push" disabled={busy || models.length > 0} onClick={async () => {
-        setBusy(true); try { requireServiceData(await patchModelConnections({ removeConnectionId: draft.id })); await onSaved(); onBack(); } catch (e) { setError(serviceErrorMessage(e)); } finally { setBusy(false); }
-      }}>{text('移除连接', 'Remove connection')}</button>{models.length > 0 && <ModelSettingsHelp>{text('先移除连接下的模型，再移除连接。', 'Remove the models before removing this connection.')}</ModelSettingsHelp>}</div>
+      <div className="model-actions model-divider"><button onClick={() => void onSaved()}>{text('重新加载', 'Reload')}</button><ConfirmRemoval label={text('移除连接','Remove connection')} name={current.name} language={language}
+        disabled={busy || models.length > 0} remove={async () => {
+          setBusy(true);
+          try { requireServiceData(await patchModelConnections({removeConnectionId:draft.id})); await onSaved(); onBack(); }
+          catch(e) { setError(serviceErrorMessage(e)); }
+          finally { setBusy(false); }
+        }}/>{models.length > 0 && <ModelSettingsHelp>{text('先移除连接下的模型，再移除连接。', 'Remove the models before removing this connection.')}</ModelSettingsHelp>}</div>
     </>}
   </>;
 }
@@ -223,7 +229,7 @@ export default function LlmSection({ active = true, initialModelTarget }: { acti
       {profiles && <SubagentSettings profiles={profiles.profiles} connections={profiles.connections} />}
       {catalog && (['metered', 'subscription'] as const).map(mode => {
         const list = catalog.connections.filter(c => c.billingMode === mode);
-        return <section className="model-connection-group" key={mode}><div className="model-heading"><h3>{mode === 'metered' ? text('API 连接', 'API connections') : 'Coding Plan'}</h3><span>{text('近 30 天', 'Last 30 days')}{mode === 'metered' && <ModelSettingsHelp>{text('显示已记录请求的 API 费用估算，非服务方账单。', 'Estimated cost of recorded requests; not a provider invoice.')}</ModelSettingsHelp>}</span></div>
+        return <section className="model-connection-group" key={mode}><div className="model-heading"><h3>{mode === 'metered' ? text('API 连接', 'API connections') : 'Coding Plan'}</h3><span>{text('近 30 天', 'Last 30 days')}</span></div>{mode === 'metered' && <ModelSettingsHelp>{text('显示已记录请求的 API 费用估算，非服务方账单。', 'Estimated cost of recorded requests; not a provider invoice.')}</ModelSettingsHelp>}
           {list.length === 0 ? <div className="model-empty">{text('暂无连接', 'No connections')}</div> : list.map(c => {
             const stat = usage?.connections.find(v => v.connectionId === c.id);
             const index = catalog!.connections.findIndex(v => v.id === c.id);

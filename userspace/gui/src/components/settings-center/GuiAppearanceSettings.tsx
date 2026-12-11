@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Button } from '../../ui-components';
 import AppearanceConfiguration from './AppearanceConfiguration';
 import SettingsField from './SettingsField';
@@ -7,7 +8,7 @@ import { PALETTE_SETTING, decodePaletteOverrides, paletteToken } from '../../the
 import GuiPaletteSettings from './GuiPaletteSettings';
 import { useSettingsSearchTarget } from './settingsSearch';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
-import { useSettingsHelp } from './SettingsHelp';
+import { SettingsDescription } from './SettingsDescription';
 import React from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import {
@@ -42,18 +43,18 @@ const AppearanceSettingHeader: React.FC<AppearanceSettingHeaderProps> = ({
   definition,
 }) => {
   const target = useSettingsSearchTarget(definition.key);
-  const { helpId, helpEvents, help } = useSettingsHelp(definition.description);
+  const id = useId();
+  const helpId = definition.description ? id : undefined;
   return (
-  <div ref={target} tabIndex={-1} aria-describedby={helpId} {...helpEvents} className="settings-appearance__header">
-    {help}
-    <div>
-      <div className="settings-field__title-row">
-        <span className="settings-field__label">{definition.label}</span>
+    <div ref={target} tabIndex={-1} aria-describedby={helpId} className="settings-appearance__header">
+      <div>
+        <div className="settings-field__title-row">
+          <span className="settings-field__label">{definition.label}</span>
+        </div>
+        <SettingsDescription id={helpId}>{definition.description}</SettingsDescription>
       </div>
-
     </div>
-  </div>
-);
+  );
 };
 
 const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
@@ -115,6 +116,7 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
                   key={value}
                   onClick={event => { selectTheme(value, themeDisabled); if (event.detail > 0) event.currentTarget.blur(); }}
                 >
+                  <span className="settings-theme-preview" aria-hidden="true" />
                   <span className="settings-theme-label">
                     <span className="settings-selection-check" aria-hidden="true"><AchbitShellIcon name="check" size={14} /></span>
                     {optionLabel(themeDefinition, value)}

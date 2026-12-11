@@ -3,7 +3,6 @@ import type { ConversationReaderLayout } from '../components/local-agent/LocalAg
 import { useLocalAgentStore } from '../state/localAgentStore';
 import { useSettingsStore } from '../state/settingsStore';
 import { UiPluginSlotView, useDisplayTheme } from './UiPlugins';
-import { UsageWidgetSettings } from './UsageWidgetSettings';
 import { normalizeUiLanguage } from '../i18n';
 import { usageWidgetLabels } from './usageWidgetLabels';
 import { useUsageCostDisplay } from './usageCost';
@@ -14,9 +13,10 @@ export function usageRevision(history: ReadonlyArray<{ providerCallCount: number
   return (history ?? []).reduce((total, run) => total + run.providerCallCount + run.inputTokens + run.outputTokens, 0);
 }
 
-export function UsageWidget({ readerLayout, hidden }: {
+export function UsageWidget({ readerLayout, hidden, onSettings }: {
   readerLayout: ConversationReaderLayout;
   hidden: boolean;
+  onSettings(): void;
 }) {
   const enabled = useSettingsStore(state => state.effectiveSettings['gui.usageWidget.enabled']) !== false;
   const visibility = useSettingsStore(state => state.effectiveSettings['gui.usageWidget.visibility']);
@@ -30,7 +30,6 @@ export function UsageWidget({ readerLayout, hidden }: {
   const boundary = useRef<HTMLDivElement>(null);
   const theme = useDisplayTheme();
   const costDisplay = useUsageCostDisplay();
-  const [settingsOpen, setSettingsOpen] = useState(false);
   useLayoutEffect(() => {
     setReaderVisibility('collapsed');
     setExpanded(false);
@@ -71,7 +70,6 @@ export function UsageWidget({ readerLayout, hidden }: {
         // Opening Reader is a temporary disclosure change, not a saved preference.
         if (readerLayout.visible && value !== 'hidden') setReaderVisibility(value);
         else void patch('gui.usageWidget.visibility', value);
-      }, openUsageSettings: () => setSettingsOpen(true) }}>{null}</UiPluginSlotView>
-    {settingsOpen && <UsageWidgetSettings onClose={() => setSettingsOpen(false)} />}
+      }, openUsageSettings: onSettings }}>{null}</UiPluginSlotView>
   </div>;
 }

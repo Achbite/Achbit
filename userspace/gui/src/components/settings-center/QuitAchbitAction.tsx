@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { interfaceReloadGuards } from '../../services/interfaceReload';
@@ -5,7 +6,7 @@ import { canQuitAchbit, quitAchbit, type QuitAchbitReply } from '../../services/
 import { Button, DisclosureSummary, ModalDialog } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useSettingsSearchTarget } from './settingsSearch';
-import { useSettingsHelp } from './SettingsHelp';
+import { SettingsDescription } from './SettingsDescription';
 
 type Confirmation = Extract<QuitAchbitReply, { status: 'confirmationRequired' }> & { unsaved: string[] };
 type QuitState = { busy: boolean; prompt: Confirmation | null; error: string | null };
@@ -50,13 +51,13 @@ export function QuitAchbitControls({ language, state, action }: {
   const target = useSettingsSearchTarget('about.quit');
   const cancel = useRef<HTMLButtonElement>(null);
   const { prompt, busy, error } = state;
-  const { help, helpEvents, helpId } = useSettingsHelp(busy || prompt ? undefined : t(language, 'settings.quit.scope'));
+  const helpId = useId();
   // After showModal(), even a pointer-opened destructive prompt defaults Enter to Cancel.
   useLayoutEffect(() => { if (prompt) cancel.current?.focus({ preventScroll: true }); }, [prompt]);
   return <>
-    <Button {...owner.action('open', 'click')} {...helpEvents} ref={target} variant="secondary"
+    <div className="settings-action-description"><Button {...owner.action('open', 'click')} ref={target} variant="secondary"
       aria-describedby={helpId} disabled={busy} onClick={() => void action.submit(null)}>{t(language, 'settings.quit.action')}</Button>
-    {help}
+    <SettingsDescription id={helpId}>{t(language,'settings.quit.scope')}</SettingsDescription></div>
     {error !== null && <p className="settings-error" role="alert">{localizedError(language, error)}</p>}
     {prompt && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={t(language, 'settings.quit.title')}
       busy={busy} onClose={() => action.cancel(prompt)}>

@@ -217,8 +217,8 @@
     "settings.subagents.maxMembersPerSession": "可持续交互的子代理数上限",
     "settings.subagents.allowMemberAnalysis": "允许子代理继续委派任务",
     "settings.subagents.allowFullConfiguration": "允许 Agent 完全配置子代理",
-    "settings.subagents.fullConfigurationHelp": "允许主 Agent 在继承权限内配置子代理的模型、工具、Loop 组件和任务能力；关闭时使用已配置的模板。",
-    "settings.subagents.activation": "已有对话分别保存设置。新对话继承最近的选择，运行中的任务不受影响。",
+    "settings.subagents.fullConfigurationHelp": "允许主 Agent 在已有权限内调整子代理配置。关闭时沿用模板。",
+    "settings.subagents.activation": "设置按对话保存，新对话沿用最近选择。",
     "settings.approvalReview.effortUnavailable": "此档位不适用于所选模型。请选择沿用模型设置，或修改模型配置。",
     "agent.approval.browser": "内置浏览器",
     "agent.approval.toolPermission": "工具权限",
@@ -230,7 +230,7 @@
     "settings.approvalReview.providerModel": "提供商与模型",
     "settings.approvalReview.useConversationModel": "使用本轮对话模型",
     "settings.approvalReview.inheritEffort": "沿用所选模型",
-    "settings.approvalReview.description": "供方案和执行权限的委托审批使用，模型设置从下次运行生效。",
+    "settings.approvalReview.description": "从下次运行起，用此模型审批计划和执行权限。",
     "settings.llm.serviceDefault": "服务默认",
     "gui.usageWidget.settings": "浮窗设置",
     "gui.usageWidget.showWidget": "显示用量浮窗",
@@ -375,7 +375,7 @@
     "settings.quit.unsaved": "以下设置的修改尚未保存，退出后将丢失：",
     "settings.quit.search": "关闭 停止 本机 共享 Host 断开 客户端",
     "settings.noSearchMatch": "没有匹配当前搜索的设置。",
-    "settings.workspaceHint": "来自工作区的值由当前工作区控制，需要在工作区设置中修改。",
+    "settings.workspaceHint": "此项由工作区管理，请在工作区设置中修改。",
     "settings.defaultValuePrefix": "默认值：",
     "settings.common.save": "保存",
     "settings.common.reload": "重新加载",
@@ -1258,10 +1258,10 @@
     "settings.edit.discard": "撤销编辑",
     "settings.edit.failed": "设置未保存",
     "settings.edit.validNumber": "请输入有效数字。",
-    "settings.edit.confirmNumber": "输入后按回车确认，Esc 撤销编辑。",
+    "settings.edit.confirmNumber": "回车保存，Esc 撤销。",
     "settings.commandDenylist.title": "命令黑名单",
     "settings.commandDenylist.edit": "编辑…",
-    "settings.commandDenylist.description": "每行一条命令，按命令名和参数前缀匹配。匹配后始终阻止执行，即使全部权限均设为允许。清空列表可取消这些拦截。设置在下一轮运行生效。",
+    "settings.commandDenylist.description": "每行一条命令，下次运行生效。匹配名称和参数前缀的命令一律拦截。",
     "settings.commandDenylist.invalid": "命令黑名单配置无效：应为数组，且每项只包含一条命令。",
     "settings.search.results": "搜索结果",
     "settings.search.count": "找到 {count} 项",
@@ -1568,7 +1568,7 @@
     "collaboration.setup.enable": "启用执行器",
     "collaboration.setup.fileVerified": "已验证程序文件",
     "collaboration.setup.programMissing": "找不到 {name} 程序",
-    "collaboration.setupChatHint": "需要安装或编译时，在新对话输入「帮我配置 Codex CLI」，也可以指定安装目录或本地源码仓库。",
+    "collaboration.setupChatHint": "需要安装帮助时，可在新对话中输入「帮我配置 Codex CLI」。",
     "collaboration.setupHelp": "配置帮助",
     "collaboration.protocolHint": "使用 {protocol} 连接本地 CLI。",
     "collaboration.customRunnerHint": "选择本地程序，配置执行方式和参数。",
@@ -1598,7 +1598,7 @@
     "collaboration.removal.id.task": "任务 ID",
     "collaboration.removal.id.attempt": "执行 ID",
     "collaboration.removal.id.member": "角色或成员 ID",
-    "collaboration.oneShotSetupHint": "{name} 使用单次文本接入。选择已验证的本地 CLI 或适配程序，程序从标准输入读取任务，将最终答复写到标准输出后退出。",
+    "collaboration.oneShotSetupHint": "{name} 采用单次文本模式，从标准输入接收任务并向标准输出写回答。",
     "collaboration.file.notice": "审阅文件写入 · {name}（{n}）",
     "collaboration.bus.phase.file": "文件写入",
     "collaboration.file.requested": "成员申请写入文件",
@@ -1755,7 +1755,7 @@
     "collaboration.accountUnreported": "未提供",
     "collaboration.accountBindingUnavailable": "成员执行任务时使用的登录可在成员详情中查看。",
     "collaboration.accountWorking": "正在联系 CLI…",
-    "collaboration.registryScope": "登记可复用的执行器和新派单的模型默认值。项目成员可以覆盖模型和推理强度。",
+    "collaboration.registryScope": "设置新派单的执行器和默认模型，项目成员可单独调整。",
     "collaboration.all": "全部",
     "collaboration.native": "原生",
     "collaboration.cli": "外部 CLI",
@@ -1947,7 +1947,7 @@
     "content.diagram.copy": "复制为代码",
     "content.diagram.download": "下载图像",
     "plugins.preview.location.theme": "这个主题作用于整个工作台。",
-    "plugins.preview.location.pet": "在外观设置中选择这个桌宠，即可在对话输入区看到它。",
+    "plugins.preview.location.pet": "在「外观」中选择桌宠即可显示。",
     "plugins.preview.location.settings": "打开设置，用左侧导航查看这个插件。",
     "plugins.preview.location.models": "打开设置中的模型与服务，进入相应的连接或用量页面。",
     "plugins.preview.location.reader": "在 Reader 中打开相应类型的文件或资源树。",
@@ -2349,7 +2349,7 @@
     "agent.permission.file.run": "本轮文件权限",
     "agent.permission.file.session": "会话文件权限",
     "settings.runtimeReadRoots.title": "额外运行依赖目录",
-    "settings.runtimeReadRoots.description": "每行一个绝对路径。所列目录及子目录只读，适用于项目外的工具链和 Skill 资源；不会授予写入权限。",
+    "settings.runtimeReadRoots.description": "每行填写一个绝对路径，目录及子目录仅供读取。",
     "settings.runtimeReadRoots.edit": "编辑目录",
     "settings.runtimeReadRoots.invalid": "目录配置必须是路径列表。",
     "agent.permission.runGrants": "有效授权",
@@ -2472,7 +2472,7 @@
   "settings": {
     "workbench.language": {
       "label": "显示语言",
-      "description": "立即生效。",
+      "description": "选择菜单和按钮的显示语言。",
       "options": {
         "zh-CN": "简体中文",
         "en-US": "English"
@@ -2480,7 +2480,7 @@
     },
     "gui.colorTheme": {
       "label": "主题模式",
-      "description": "",
+      "description": "选择浅色、深色，或跟随系统。",
       "options": {
         "system": "跟随系统",
         "light": "明亮",
@@ -2498,7 +2498,7 @@
     },
     "gui.composerPet": {
       "label": "输入框桌宠",
-      "description": "选择宠物即可开启。移近观察，单击打招呼，长按挠痒，双击抛球。把鼠标移到输入框上方的空隙，出现像素箭头时单击，宠物就会走到那里。右键宠物可切换形象、关闭桌宠，或让它睡觉和醒来。任务运行时它会一直工作，等待答复时会抬头等你。更多形象可在「插件」中安装和启用。",
+      "description": "选择显示在输入框上方的桌宠。",
       "options": {
         "off": "关闭",
         "feiwan": "绯丸",
@@ -2518,15 +2518,15 @@
     },
     "workbench.preventIdleSleep": {
       "label": "任务运行时防止自动休眠",
-      "description": "任务运行时让电脑保持唤醒，屏幕仍可熄灭。关闭后立即恢复系统的休眠策略。"
+      "description": "任务运行时保持电脑唤醒，屏幕仍可熄灭。"
     },
     "gui.autoUpdate": {
       "label": "自动更新",
-      "description": "自动检查并下载更新，Achbit 空闲后安装和重启；操作其他软件不影响空闲判定。关闭后可在“关于 Achbit”中检查更新，或点击已就绪的更新箭头安装。"
+      "description": "自动下载更新，Achbit 空闲时安装并重启。"
     },
     "gui.completionSound.foreground": {
       "label": "前台任务完成时播放提示音",
-      "description": "默认关闭。应用在后台时仍播放提示音并显示完成提醒。"
+      "description": "Achbit 在前台时也播放完成提示音。"
     },
     "gui.showReasoning": {
       "label": "推理详情",
@@ -2555,7 +2555,7 @@
     },
     "gui.defaultFileOpen": {
       "label": "文件默认打开方式",
-      "description": "用于文本链接和文件附件，包括 HTML 和 PDF。图片在当前窗口放大，文件夹在系统文件管理器中打开。",
+      "description": "选择文本链接和文档附件的打开方式。",
       "options": {
         "reader": "Achbit Reader",
         "vscode": "Visual Studio Code"
@@ -2563,7 +2563,7 @@
     },
     "gui.showRuntimeFiles": {
       "label": "显示运行环境文件",
-      "description": "在文件树的会话文件中显示运行环境目录。"
+      "description": "在会话文件树中显示运行环境目录。"
     },
     "gui.showContextRail": {
       "label": "显示上下文栏",
@@ -2571,7 +2571,7 @@
     },
     "workbench.styleTokenOverrides": {
       "label": "自定义配色",
-      "description": "保存浅色与深色主题的自定义颜色。在外观的配色区域编辑。"
+      "description": "分别调整浅色和深色主题的颜色。"
     },
     "agent.windows.shell": {
       "label": "Windows Shell",
@@ -2589,15 +2589,15 @@
     },
     "agent.minimalMode": {
       "label": "极简模式（本机执行，免常规审批）",
-      "description": "仅对新对话生效。只使用文件读取、写入、编辑和 Shell；不启用 Plan、插件或自动命名。Shell 不使用工作区沙箱，仍遵守命令规则。"
+      "description": "新对话仅用文件工具和 Shell。Shell 在工作区沙箱外执行，仍遵循命令规则。"
     },
     "agent.contextManagement.enabled": {
       "label": "自动上下文管理",
-      "description": "在任务收尾或下一轮开始前压缩超出阈值的历史，可能产生额外模型费用。关闭不影响容量不足时的压缩。下次运行生效。"
+      "description": "超阈值时压缩历史，可能产生费用。容量不足时始终压缩。"
     },
     "agent.contextManagement.thresholdTokens": {
       "label": "自动压缩阈值（token）",
-      "description": "默认 500000（500k），可设置正整数。按当前上下文估算，包含缓存命中的内容，不是会话累计用量。"
+      "description": "按当前上下文估算，含已缓存的输入。默认 500,000。"
     },
     "agent.responseLanguage": {
       "label": "回答语言",
@@ -2610,11 +2610,11 @@
     },
     "agent.systemPrompt": {
       "label": "系统提示词",
-      "description": "从下一次主助手任务起附加到内置指令。不会改变进行中的任务，也不用于执行审批或委派的子代理。"
+      "description": "从主助手的下一次任务起，追加到内置指令。"
     },
     "agent.permissions.workspaceMutation": {
       "label": "Plan",
-      "description": "委托使用独立审批上下文；关闭不生成 Plan。Shell 权限单独管理。",
+      "description": "计划可手动确认或关闭。委托审批使用独立上下文。",
       "options": {
         "plan": "人工确认",
         "review": "委托",
@@ -2623,7 +2623,7 @@
     },
     "agent.permissions.engineeringDecisions": {
       "label": "工程路线抉择",
-      "description": "工程路线不明确时，选择询问你或由 Agent 决定。需求缺失或工作区外操作仍会询问。",
+      "description": "选择谁决定技术路线。需求不清或超出工作区时仍会询问。",
       "options": {
         "ask": "询问",
         "delegate": "委托 Agent"
@@ -2631,7 +2631,7 @@
     },
     "agent.permissions.networkRead": {
       "label": "读取公网",
-      "description": "公网搜索与网页读取的默认权限。替我批准会由审批模型审查本次访问，无法判断时询问。",
+      "description": "设置网页搜索和读取权限。委托审批遇到疑问会询问。",
       "options": {
         "ask": "询问",
         "review": "替我批准",
@@ -2641,7 +2641,7 @@
     },
     "agent.permissions.external": {
       "label": "外部操作",
-      "description": "控制外部工具的默认权限。替我批准会由审批模型审查本次操作，无法判断时询问；Shell 使用单独的权限设置。",
+      "description": "设置外部工具的操作权限。Shell 权限单独设置。",
       "options": {
         "ask": "询问",
         "review": "替我批准",
@@ -2651,27 +2651,27 @@
     },
     "agent.web.search.endpointTemplate": {
       "label": "Web 搜索覆盖端点模板",
-      "description": "留空使用 Brave 搜索。自定义 JSON HTTP 端点须包含 {query}，可选 {limit}。"
+      "description": "留空使用 Brave。自定义地址须含 {query}，可选 {limit}。"
     },
     "agent.web.search.authHeaderName": {
       "label": "Web 搜索认证头",
-      "description": "自定义搜索端点使用的认证头；Brave 使用 X-Subscription-Token。"
+      "description": "自定义端点的认证头。Brave 使用 X-Subscription-Token。"
     },
     "agent.web.search.authSecretRef": {
       "label": "Web 搜索认证 Secret",
-      "description": "搜索密钥的引用；Brave 必填，自定义端点按需填写。"
+      "description": "填写搜索密钥的引用。Brave 必填。"
     },
     "skills.mounts": {
       "label": "项目 Skill 挂载",
-      "description": "可供 Agent 运行使用的额外 Skill 挂载定义 JSON 数组。工作区的 .achbit/skills 与 .agents/skills 会被自动发现，这里用于补充其他位置。"
+      "description": "用 JSON 数组添加额外的 Skill 目录。"
     },
     "mcp.servers": {
       "label": "项目 MCP 服务",
-      "description": "可供 Agent 运行使用的 MCP 服务定义 JSON 数组。"
+      "description": "用 JSON 数组配置项目的 MCP 服务。"
     },
     "agent.permissions.shell": {
       "label": "执行权限审批",
-      "description": "替我批准会审查本次额外访问或命令执行权限，无法判断时询问。允许模式只放行 Shell，其他访问遵循各自设置。",
+      "description": "委托时审查额外访问和命令，存疑会询问。「允许」仅放行 Shell。",
       "options": {
         "ask": "询问",
         "review": "替我批准",
@@ -2680,7 +2680,7 @@
     },
     "agent.permissions.shellAccess": {
       "label": "执行范围",
-      "description": "使用当前执行环境的完整用户权限。审批方式和命令规则仍然有效。",
+      "description": "完整环境使用当前用户权限，仍遵循审批和命令规则。",
       "options": {
         "workspace": "工作区与已授权资源",
         "full": "完整执行环境"

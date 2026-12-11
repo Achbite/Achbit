@@ -115,7 +115,8 @@ test('Pane resizing follows the grabbed edge and stops at the usable width limit
   const { PANE_GEOMETRY, resizedPaneWidth, boundedPaneWidth } = await loadGuiModule(t, '/src/components/shared/paneGeometry.ts');
   const nav = PANE_GEOMETRY.navigation;
   const tree = PANE_GEOMETRY.fileTree;
-  assert.equal(resizedPaneWidth(nav.initial, 60, 1, 1, nav.min, nav.max), 304, 'moving the left navigation edge right widens it');
+  assert.equal(nav.initial,296);
+  assert.equal(resizedPaneWidth(nav.initial, 60, 1, 1, nav.min, nav.max), 356, 'moving the left navigation edge right widens it');
   assert.equal(resizedPaneWidth(tree.initial, -60, -1, 1, tree.min, tree.max), 270, 'moving the right tree edge left widens it');
   assert.equal(resizedPaneWidth(nav.initial, -1000, 1, 1, nav.min, nav.max), nav.min);
   assert.equal(resizedPaneWidth(tree.initial, -1000, -1, 1, tree.min, tree.max), tree.max);
@@ -5531,7 +5532,7 @@ test('A/B/C/D keep independent model, effort and subagents; only an explicit edi
   findReactElement(render(), node => node.props.profileId !== undefined && node.props.mainProfileId !== undefined)
     .props.onChange({ profileId: savedA.profileId, reasoningEffort: savedA.reasoningEffort });
   await waitUntil(() => !store.getState().subagentSettingsBusy && saved.profileId === savedA.profileId);
-  const fullLabel = findReactElement(render(), node => node.type === 'label' && node.props.className === 'model-toggle-row' && node.props.children[0].props.children === 'Allow agents to fully configure subagents');
+  const fullLabel = findReactElement(render(), node => node.type === 'label' && node.props.className === 'model-toggle-row' && Array.isArray(node.props.children[0].props.children) && node.props.children[0].props.children.includes('Allow agents to fully configure subagents'));
   findReactElement(fullLabel, node => node.props.checked === false).props.onChange({ target: { checked: true } });
   await waitUntil(() => !store.getState().subagentSettingsBusy && saved.allowFullConfiguration);
   assert.deepEqual(saved, savedA);

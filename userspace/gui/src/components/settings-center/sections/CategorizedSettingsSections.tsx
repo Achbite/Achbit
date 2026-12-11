@@ -276,7 +276,7 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
             </div>
             <Button variant="secondary" disabled={loading} onClick={() => void patchUserSetting('agent.environmentRevision', Number(effectiveSettings['agent.environmentRevision'] ?? 0) + 1)}>{chinese ? '刷新环境' : 'Refresh environment'}</Button>
           </div>
-          {environment && <div className="settings-field__description">
+          {environment && <div className="settings-environment-facts">
             <p>{String(environment.os)} · {String(environment.arch)} · {shellName ?? '—'}</p>
             <p className="settings-system-path">{shell?.executable || (chinese ? '未找到所选 Shell' : 'Selected shell not found')}</p>
             <p>{chinese ? '可用开发命令' : 'Developer commands'}: {commands.join(' · ') || '—'}</p>

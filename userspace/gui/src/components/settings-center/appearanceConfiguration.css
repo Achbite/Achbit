@@ -6,7 +6,8 @@
 }
 .appearance-config-box { min-width: 0; }
 .appearance-reasoning-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-block: 8px; }
-.appearance-reasoning-choices > label.ac-radio-segment { display: grid; min-width: 0; gap: 0; }
+.appearance-reasoning-choices > label.ac-radio-segment { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 0; }
+.appearance-reasoning-choices .ac-radio-segment > input[type='radio'] { width: 100%; padding: 0; }
 .appearance-reasoning-choices .ac-radio-segment__label { position: relative; place-items: stretch; text-align: left; gap: 4px; padding: 15px; border: 1px solid var(--ac-border); border-radius: 12px; background: var(--ac-surface-subtle); font: inherit; }
 .appearance-reasoning-choices .ac-radio-segment__label::after { content: ''; position: absolute; right: 12px; top: 13px; width: 11px; height: 11px; border: 1px solid var(--ac-muted); border-radius: 50%; box-sizing: border-box; }
 .appearance-reasoning-choices input:checked + span::after { border: 3px solid var(--ac-foreground); }

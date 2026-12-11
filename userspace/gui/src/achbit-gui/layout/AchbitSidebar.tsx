@@ -15,6 +15,7 @@ import { canDropSidebarItem, type SidebarDragItem, type SidebarDropEdge } from '
 
 interface AchbitSidebarProps {
   modeSwitch?: React.ReactNode;
+  renderTitleEdit?: (kind: 'renameProject' | 'renameSession' | 'createProject', id?: string) => React.ReactNode;
   language: UiLanguage;
   catalogStatus: 'pending' | 'ready' | 'error';
   projects: ConversationProject[];
@@ -91,6 +92,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
   language,
   catalogStatus,
   modeSwitch,
+  renderTitleEdit,
   projects,
   sessions,
   sessionStatuses,
@@ -225,7 +227,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
     'data-drop-edge': dropTarget?.id === item.id ? dropTarget.edge : undefined,
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
       if (event.button !== 0 || busy || reorderDisabled || (event.target as HTMLElement).closest(
-        '.achbit-gui-project-archive-group__actions, .achbit-gui-session-row__menu',
+        'input, .achbit-gui-project-archive-group__actions, .achbit-gui-session-row__menu',
       )) return;
       event.stopPropagation();
       const element = (event.target as HTMLElement).closest('button') ?? event.currentTarget;
@@ -248,6 +250,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
         key={session.id}
         {...dragProps({ kind: 'session', id: session.id, projectId: session.projectId })}
       >
+        {renderTitleEdit?.('renameSession', session.id) ?? <>
         <button
           type="button"
           {...identity.action('open-session', 'click', { sessionId: session.id })}
@@ -266,6 +269,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
           onClick={(event) => onOpenSessionContextMenu(event, session)}
           aria-label={t(language, 'achbitGui.session.actions')}
         />
+        </>}
       </div>
     );
   };
@@ -338,6 +342,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
           />
         </div>
 
+        {renderTitleEdit?.('createProject')}
         {projects.length === 0 ? (
           <div className="achbit-gui-sidebar-empty">
             {catalogStatus === 'pending' ? t(language, 'achbitGui.sidebar.loading')
@@ -360,6 +365,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
                     className="achbit-gui-project-archive-group__title"
                     onContextMenu={(event) => onOpenProjectContextMenu(event, project)}
                   >
+                    {renderTitleEdit?.('renameProject', project.id) ?? <>
                     <button
                       type="button"
                       {...identity.action('toggle-project', 'click', { projectId: project.id })}
@@ -391,6 +397,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
                         aria-label={t(language, 'achbitGui.project.actions')}
                       />
                     </div>
+                    </>}
                   </div>
                   <div id={`${sessionsId}-branch`} hidden={collapsed} className="achbit-gui-project-archive-group__sessions">
                     {!collapsed && <>

@@ -32,6 +32,8 @@ import { TeamSettingsNavigation, type TeamSettingsTarget } from '../../component
 import { ModelSettingsNavigation, type ModelSettingsTarget } from '../../components/settings-center/modelSettingsNavigation';
 import { useSettingsEscape } from '../../components/settings-center/useSettingsEscape';
 import SidebarMenu from './SidebarMenu';
+import { InlineSidebarTitle } from './InlineSidebarTitle';
+import { SessionMoveMenu } from './SessionMoveMenu';
 import { SessionDeleteImpact, SessionMoveDialog } from './SessionMoveDialog';
 import { useReadRunMarkers } from './useReadRunMarkers';
 import { useCompletionNotifications } from './useCompletionNotifications';
@@ -75,7 +77,7 @@ type FolderAction =
       kind: 'bind';
       project: ConversationProject;
     };
-type TextDialog =
+type TitleEdit =
   | { kind: 'createProject'; title: string; value: string }
   | { kind: 'renameProject'; title: string; value: string; project: ConversationProject }
   | { kind: 'renameSession'; title: string; value: string; session: ConversationSessionSummary };
@@ -120,6 +122,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const deleteSession = useLocalAgentStore((state) => state.deleteSession);
 
   const [settingsOpen, setSettingsOpen] = useState(() => restoredInterfaceView('settingsOpen', false));
+  const [generalSetting, setGeneralSetting] = useState<string | null>(null);
   const [teamSettingsTarget, setTeamSettingsTarget] = useState<TeamSettingsTarget | null>(null);
   const [modelSettingsTarget, setModelSettingsTarget] = useState<ModelSettingsTarget | null>(null);
   const rail = useNavigationRail();
@@ -200,8 +203,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const [sessionMenu, setSessionMenu] = useState<PositionedMenu<ConversationSessionSummary> | null>(null);
   useSettingsEscape(rail.drawer && !projectCreateMenu && !projectMenu && !sessionMenu, dismissDrawer, 'workbench');
   const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
-  const [textDialog, setTextDialog] = useState<TextDialog | null>(null);
-  const [moveSessionCandidate,setMoveSessionCandidate]=useState<ConversationSessionSummary | null>(null);
+  const [titleEdit, setTitleEdit] = useState<TitleEdit | null>(null);
+  const [linkedMove, setLinkedMove] = useState<{session: ConversationSessionSummary; destination: string | null} | null>(null);
   const [deleteSessionCandidate, setDeleteSessionCandidate] = useState<ConversationSessionSummary | null>(null);
   const [deleteSessionError, setDeleteSessionError] = useState<string | null>(null);
   const [workspaceManager, setWorkspaceManager] = useState<{
@@ -300,20 +303,16 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     setSessionMenu(positioned(event, session));
   };
 
-  const submitTextDialog = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!textDialog) return;
-    const value = textDialog.value.trim();
-    if (!value) return;
-    const dialog = textDialog;
-    setTextDialog(null);
-    if (dialog.kind === 'createProject') {
-      await createProject(value);
-    } else if (dialog.kind === 'renameProject') {
-      await updateProject(dialog.project.id, { title: value });
-    } else {
-      await updateSession(dialog.session.id, { title: value });
-    }
+  const renderTitleEdit = (kind: TitleEdit['kind'], id?: string) => {
+    const edit = titleEdit;
+    if (!edit || edit.kind !== kind || (edit.kind === 'renameProject' && edit.project.id !== id)
+      || (edit.kind === 'renameSession' && edit.session.id !== id)) return null;
+    return <InlineSidebarTitle key={kind + (id ?? '')} initial={edit.value} label={edit.title}
+      creating={kind === 'createProject'} close={() => setTitleEdit(null)} save={async title => {
+        if (edit.kind === 'createProject') await createProject(title);
+        else if (edit.kind === 'renameProject') await updateProject(edit.project.id, {title});
+        else await updateSession(edit.session.id, {title});
+      }}/>;
   };
 
   const selectProjectFolder = async (folderPath: string) => {
@@ -390,10 +389,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     if (confirmed) await deleteProject(project.id);
   };
 
-  const openSettings = (target: ModelSettingsTarget | null, team: TeamSettingsTarget | null = null) => {
+  const openSettings = (target: ModelSettingsTarget | null, team: TeamSettingsTarget | null = null, general: string | null = null) => {
     settingsOpener.current = interaction ? interaction.capture() : captureFocusReturn();
     setProjectMenu(null); setProjectCreateMenu(null); setSessionMenu(null); rail.closeDrawer();
-    setTeamSettingsTarget(team); setModelSettingsTarget(target); setSettingsOpen(true);
+    setGeneralSetting(general); setTeamSettingsTarget(team); setModelSettingsTarget(target); setSettingsOpen(true);
   };
   const toolbar = (collapseAction?: ReturnType<typeof identity.action>) => {
     return <>
@@ -431,7 +430,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             const state = useLocalAgentStore.getState();
             if (state.error) throw new Error(state.error);
             if (state.sessionId !== id || state.projection?.sessionId !== id || state.loading) throw new Error('conversation_session_not_loaded');
-          } }}><AchbitSidebar renderFrame={(body, collapseAction) => <AchbitNavigationBox label={t(language, 'achbitGui.sidebar.label')} drawer={rail.drawer}
+          } }}><AchbitSidebar renderTitleEdit={renderTitleEdit} renderFrame={(body, collapseAction) => <AchbitNavigationBox label={t(language, 'achbitGui.sidebar.label')} drawer={rail.drawer}
           resizeHandle={!navigationCollapsed && !rail.narrow && <ResizeHandle className="achbit-gui-navigation-resize" label={t(language, 'achbitGui.navigation.resize')}
             value={navigationWidth.width} min={navigationWidth.min} max={navigationWidth.max} step={PANE_GEOMETRY.navigation.step}
             direction={1} onResize={navigationWidth.setWidth} />}>{toolbarHost && createPortal(toolbar(collapseAction), toolbarHost)}{body}</AchbitNavigationBox>}
@@ -488,7 +487,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             {contextVisible && <AchbitTaskPanel key={JSON.stringify([contextOwner, collaborationProjectId])} collaborationProjectId={collaborationProjectId} showContextRail={showContextRail} active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
           </div>
         </Suspense>}</InterfaceLoadBoundary>
-        <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} />
+        <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} onSettings={() => openSettings(null,null,'gui.usageWidget.enabled')} />
         <ComputerTargetPreview readerLayout={readerLayout} language={language} hidden={settingsOpen || preparing} />
       </div></>,
       }} />
@@ -504,7 +503,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             role="menuitem"
             onClick={() => {
               setProjectCreateMenu(null);
-              setTextDialog({
+              setTitleEdit({
                 kind: 'createProject',
                 title: t(language, 'achbitGui.project.newBlank'),
                 value: t(language, 'achbitGui.project.defaultName'),
@@ -536,35 +535,15 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           <div className="achbit-gui-session-context-menu__title">
             {sessionMenu.value.title || t(language, 'agent.session.newTitle')}
           </div>
-          <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setSessionMenu(null);
-                  setTextDialog({
-                    kind: 'renameSession',
-                    title: t(language, 'agent.session.rename'),
-                    value: sessionMenu.value.title || t(language, 'agent.session.newTitle'),
-                    session: sessionMenu.value,
-                  });
-                }}
-              >
-                {t(language, 'agent.session.rename')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="achbit-gui-session-context-menu__danger"
-                onClick={() => requestDeleteSession(sessionMenu.value)}
-              >
-                {t(language, 'agent.session.delete')}
-              </button>
-              {(catalog.projects.length>0 || sessionMenu.value.projectId) && <button type="button" role="menuitem" onClick={()=>{
-                setMoveSessionCandidate(sessionMenu.value);
-                setSessionMenu(null);
-              }}>{t(language,'achbitGui.session.move')}</button>}
-          </>
+          <button type="button" role="menuitem" onClick={() => {
+            setSessionMenu(null);
+            setTitleEdit({kind:'renameSession', title:t(language,'agent.session.rename'),
+              value:sessionMenu.value.title || t(language,'agent.session.newTitle'), session:sessionMenu.value});
+          }}><AchbitShellIcon name="compose" size={15}/>{t(language,'agent.session.rename')}</button>
+          {(catalog.projects.length > 0 || sessionMenu.value.projectId) && <SessionMoveMenu key={sessionMenu.value.id}
+            language={language} projects={catalog.projects} session={sessionMenu.value}
+            close={() => setSessionMenu(null)} move={id => updateSession(sessionMenu.value.id,{projectId:id})}
+            confirm={destination => {setLinkedMove({session:sessionMenu.value,destination});setSessionMenu(null);}}/>}
           <button
             type="button"
             role="menuitem"
@@ -574,8 +553,11 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               void copyText(id);
             }}
           >
-            {t(language, 'achbitGui.session.copyId')}
+            <AchbitShellIcon name="copy" size={15}/>{t(language, 'achbitGui.session.copyId')}
           </button>
+          <div role="separator" className="achbit-menu-rule"/>
+          <button type="button" role="menuitem" className="achbit-gui-session-context-menu__danger"
+            onClick={() => requestDeleteSession(sessionMenu.value)}><AchbitShellIcon name="minus" size={15}/>{t(language,'agent.session.delete')}</button>
         </SidebarMenu>
       )}
 
@@ -590,7 +572,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             role="menuitem"
             onClick={() => {
               setProjectMenu(null);
-              setTextDialog({
+              setTitleEdit({
                 kind: 'renameProject',
                 title: t(language, 'achbitGui.project.rename'),
                 value: projectMenu.value.title,
@@ -621,38 +603,9 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         </SidebarMenu>
       )}
 
-      {textDialog && (
-        <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={textDialog.title} busy={catalogBusy} onClose={() => setTextDialog(null)}>
-          <form
-            className="achbit-gui-text-dialog"
-            onSubmit={(event) => void submitTextDialog(event)}
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <PanelHeader>
-              <h2>{textDialog.title}</h2>
-              <CloseButton aria-label={t(language, 'window.close')} onClick={() => setTextDialog(null)} />
-            </PanelHeader>
-            <label>
-              <span>{t(language, 'achbitGui.nameLabel')}</span>
-              <input
-                autoFocus
-                value={textDialog.value}
-                maxLength={120}
-                onChange={(event) => setTextDialog({ ...textDialog, value: event.target.value })}
-              />
-            </label>
-            <footer>
-              <Button onClick={() => setTextDialog(null)}>{t(language, 'agent.session.cancel')}</Button>
-              <Button type="submit" variant="primary" disabled={!textDialog.value.trim() || catalogBusy}>
-                {t(language, 'agent.session.save')}
-              </Button>
-            </footer>
-          </form>
-        </ModalDialog>
-      )}
-
-      {moveSessionCandidate && <SessionMoveDialog key={moveSessionCandidate.id} session={moveSessionCandidate} projects={catalog.projects}
-        language={language} close={()=>setMoveSessionCandidate(null)} move={id=>updateSession(moveSessionCandidate.id,{projectId:id})}/>}
+      {linkedMove && <SessionMoveDialog key={linkedMove.session.id} session={linkedMove.session} projects={catalog.projects}
+        initialDestination={linkedMove.destination ?? ''} language={language} close={() => setLinkedMove(null)}
+        move={id => updateSession(linkedMove.session.id,{projectId:id})}/>}
       {deleteSessionCandidate && (
         <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-labelledby="achbit-delete-session-title" busy={catalogBusy} onClose={() => setDeleteSessionCandidate(null)}>
           <div className="achbit-gui-text-dialog achbit-gui-text-dialog--delete-session" onMouseDown={(event) => event.stopPropagation()}>
@@ -765,7 +718,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
                 serverVersion={serverVersion}
                 workbenchNavigation
                 initialModelTarget={modelSettingsTarget}
-                initialTeam={teamSettingsTarget}
+                initialTeam={teamSettingsTarget} initialGeneralSetting={generalSetting}
               />
               </AgentSetupConversationContext.Provider>
             </Suspense></InterfaceLoadBoundary>

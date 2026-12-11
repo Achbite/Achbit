@@ -54,7 +54,7 @@ test('remote windows, browser previews and unbound native contexts cannot target
 });
 
 const byAction = (view, name) => findReactElement(view, node => node.props['data-ui-action'] === `settings.quit.${name}`);
-test('About quit layout: Quit immediately follows Reload, with its scope only in an accessible tooltip', async t => {
+test('About quit layout: Quit follows Reload and its scope is visible under the action', async t => {
   const calls = shell(t);
   const [{ GuiSettingsSection }, { QuitAchbitControls }, { useSettingsStore }, { t: label }] = await loadGuiModules(t,
     [sectionsPath, actionPath, '/src/state/settingsStore.ts', '/src/i18n.ts']);
@@ -68,34 +68,26 @@ test('About quit layout: Quit immediately follows Reload, with its scope only in
     assert.equal(buttons[buttons.indexOf(reload) + 1], label(language, 'settings.quit.action'), 'both actions share the same row in this order');
     const controls = capture(() => QuitAchbitControls({ language, state: { busy: false, prompt: null, error: null }, action: {} }));
     const button = byAction(controls, 'open');
-    const tooltip = findReactElement(controls, e => e.props.role === 'tooltip');
-    assert.equal(button.props['aria-describedby'], tooltip.props.id);
-    assert.equal(tooltip.props.popover, 'manual', 'closed native help takes no space');
-    assert.equal(tooltip.props.children, label(language, 'settings.quit.scope'));
-    assert.equal(renderToStaticMarkup(controls).split(tooltip.props.children).length - 1, 1, 'no permanent duplicate of the scope sentence');
+    const description = findReactElement(controls, e => e.props.id && e.props.id === button.props['aria-describedby']);
+    assert.equal(description.props.children, label(language,'settings.quit.scope'));
+    const html=renderToStaticMarkup(controls);
+    assert.match(html, /class="settings-field__description"/);
+    assert.doesNotMatch(html,/role="tooltip"|popover=/);
+    assert.equal(html.split(description.props.children).length - 1,1);
   }
   assert.deepEqual(calls, []);
 });
 
-test('About quit help: hover and keyboard focus show and dismiss help without issuing a command', async t => {
-  const calls = shell(t);
-  const [{ QuitAchbitControls, createQuitAction }] = await loadGuiModules(t, [actionPath]);
-  const action = createQuitAction(() => assert.fail('help is not a quit action'));
-  const target = { contains: () => false, getBoundingClientRect: () => ({ left: 12, top: 8, bottom: 32 }) };
-  const open = [];
-  function Probe() {
-    const view = QuitAchbitControls({ language: 'en-US', state: { busy: false, prompt: null, error: null }, action });
-    const button = byAction(view, 'open').props;
-    open.push(button['data-escape-layer'] === 'open');
-    if (open.length === 1) button.onMouseEnter({ currentTarget: target, clientX: 14, clientY: 18 });
-    if (open.length === 2) button.onMouseLeave();
-    if (open.length === 3) button.onFocus({ currentTarget: target, target });
-    if (open.length === 4) button.onBlur({ currentTarget: target, relatedTarget: null });
-    return null;
-  }
-  renderToStaticMarkup(createElement(Probe));
-  assert.deepEqual(open, [false, true, false, true, false]);
-  assert.deepEqual(calls, []);
+test('reading the persistent quit description does not issue a command', async t => {
+  const calls=shell(t);
+  const [{QuitAchbitControls,createQuitAction}]=await loadGuiModules(t,[actionPath]);
+  const view=capture(()=>QuitAchbitControls({language:'en-US',state:{busy:false,prompt:null,error:null},
+    action:createQuitAction(()=>assert.fail('reading the label must not quit'))}));
+  const button=byAction(view,'open');
+  assert.ok(button.props['aria-describedby']);
+  assert.equal(button.props.onFocus,undefined);
+  assert.equal(button.props.onMouseEnter,undefined);
+  assert.deepEqual(calls,[]);
 });
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
