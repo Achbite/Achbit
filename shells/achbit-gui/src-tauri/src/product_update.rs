@@ -1,4 +1,5 @@
 //! Native product updates. Session remains the authority for task activity.
+mod download;
 mod feed;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
@@ -322,7 +323,10 @@ fn update_error(stage: &str, error: tauri_plugin_updater::Error) -> String {
 async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
     let state = app.state::<ProductUpdates>();
     state.publish(app, "checking", None, None);
-    let builder = app.updater_builder().timeout(feed::ATTEMPT_TIMEOUT);
+    let builder = download::with_idle_timeout(
+        app.updater_builder().timeout(feed::ATTEMPT_TIMEOUT),
+        download::IDLE_TIMEOUT,
+    );
     #[cfg(feature = "debug-control")]
     let builder = {
         let url = std::env::var("ACHBIT_DEBUG_UPDATE_URL").map_err(|error| error.to_string())?;
@@ -367,29 +371,38 @@ async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
         state.publish(app, "current", None, None);
         return Ok(());
     };
-    {
-        let mut status = state.status.lock().expect("Product update status");
-        status.version = Some(update.version.clone());
-        status.downloaded = 0;
-        status.total = None;
-    }
-    state.publish(app, "downloading", None, None);
-    let mut last_progress = Instant::now();
-    let bytes = update
-        .download(
-            |length, total| {
-                let mut status = state.status.lock().expect("Product update status");
-                status.downloaded += length as u64;
-                status.total = total;
-                if last_progress.elapsed() >= Duration::from_millis(500) {
-                    let _ = app.emit("achbit:product-update", status.clone());
-                    last_progress = Instant::now();
+    let mut last_progress = None;
+    let bytes = download::fetch(
+        &update,
+        || manual_check || state.automatic.load(Ordering::SeqCst),
+        |progress| {
+            let mut status = state.status.lock().expect("Product update status");
+            match progress {
+                download::Progress::Started => {
+                    status.version = Some(update.version.clone());
+                    status.downloaded = 0;
+                    status.total = None;
+                    drop(status);
+                    last_progress = None;
+                    state.publish(app, "downloading", None, None);
+                    return;
                 }
-            },
-            || {},
-        )
-        .await
-        .map_err(|error| update_error("Download update", error))?;
+                download::Progress::Chunk { length, total } => {
+                    status.downloaded += length as u64;
+                    status.total = total;
+                }
+            }
+            let now = Instant::now();
+            if last_progress
+                .is_none_or(|previous| now.duration_since(previous) >= Duration::from_millis(500))
+            {
+                let _ = app.emit("achbit:product-update", status.clone());
+                last_progress = Some(now);
+            }
+        },
+    )
+    .await
+    .map_err(|error| update_error("Download update", error))?;
     let bytes = Arc::new(bytes);
     state.publish(app, "waiting", None, None);
     let mut confirmed = false;
