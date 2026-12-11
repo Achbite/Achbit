@@ -6,6 +6,8 @@ mod file_reader;
 mod open_file;
 
 mod completion_sound;
+#[cfg(target_os = "macos")]
+mod conversation_stream;
 mod host_control;
 #[path = "../../../shared/native_browser/mod.rs"]
 mod native_browser;
@@ -357,6 +359,10 @@ fn main() {
         achbit_window_toggle_maximize,
         achbit_window_close,
         achbit_open_external_url,
+        #[cfg(target_os = "macos")]
+        conversation_stream::achbit_start_conversation_events,
+        #[cfg(target_os = "macos")]
+        conversation_stream::achbit_stop_conversation_events,
         notifications::achbit_notify_completed,
         completion_sound::achbit_completion_sound,
         completion_sound::achbit_set_completion_sound,
@@ -520,6 +526,8 @@ fn main() {
             app.manage(HostStartupStatusStore::new());
             app.manage(ssh_auth::AuthUi::default());
             app.manage(notifications::CompletionQueue::default());
+            #[cfg(target_os = "macos")]
+            app.manage(conversation_stream::ConversationStream::default());
             product_update::start(app.handle())?;
             // Host startup and WebView initialization are independent. A cold
             // WebView2 profile must not delay the daemon's startup work.
@@ -586,6 +594,8 @@ fn main() {
                 if matches!(event, WindowEvent::CloseRequested { .. }) {
                     window_state::save_main(window.app_handle());
                 }
+                #[cfg(target_os = "macos")]
+                window.state::<conversation_stream::ConversationStream>().stop(None);
                 notifications::stop(window.app_handle());
                 window.state::<ssh_auth::AuthUi>().cancel();
                 if let Some(browser) = window.try_state::<native_browser::NativeBrowser>() {
@@ -1068,6 +1078,7 @@ fn host_bootstrap_script(
     let bootstrap = serde_json::json!({
         "schemaVersion":"achbit.host-ui-bootstrap", "host":target.host, "port":target.port.to_string(),
         "uiToken":host_tokens.ui_token(), "windowChrome":if cfg!(target_os="macos") && !preview {"nativeOverlay"} else {"custom"},
+        "nativeConversationEvents": cfg!(target_os="macos") && !preview,
         "remote": target.ssh.is_some(), "remoteLabel": target.ssh_endpoint
     });
     format!("Object.defineProperty(window,'__ACHBIT_HOST_BOOT__',{{value:Object.freeze({bootstrap}),writable:false,configurable:true}});")

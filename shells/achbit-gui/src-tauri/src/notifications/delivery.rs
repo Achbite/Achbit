@@ -72,8 +72,9 @@ fn create(
         .visible(false)
         .on_navigation(crate::trusted_app_navigation);
     #[cfg(target_os = "macos")]
-    let builder =
-        builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    let builder = builder
+        .accept_first_mouse(true)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     #[cfg(feature = "debug-control")]
     let builder =
         builder.initialization_script_for_all_frames(

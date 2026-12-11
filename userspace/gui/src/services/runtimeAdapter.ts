@@ -4,6 +4,7 @@ import * as api from './apiClient';
 import { getHostConnectionHeaders, isRemoteHost } from './hostTarget';
 
 type TauriCoreApi = {
+  Channel?: new <T>(onmessage: (message: T) => void) => object;
   invoke?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 };
 

@@ -10,6 +10,7 @@ interface KernelHostTarget {
   port: string;
   uiToken: string;
   windowChrome: 'custom' | 'nativeOverlay';
+  nativeConversationEvents: boolean;
   remote: boolean;
   remoteLabel?: string;
 }
@@ -20,6 +21,7 @@ interface KernelHostBootstrap {
   port: string;
   uiToken: string;
   windowChrome: 'custom' | 'nativeOverlay';
+  nativeConversationEvents?: boolean;
   remote?: boolean;
   remoteLabel?: string;
 }
@@ -67,7 +69,8 @@ function consumeTrustedBootstrap(): KernelHostTarget | null {
   ) {
     return null;
   }
-  return { host, port, uiToken, windowChrome, remote: boot.remote === true, remoteLabel: boot.remoteLabel };
+  return { host, port, uiToken, windowChrome, nativeConversationEvents: boot.nativeConversationEvents === true,
+    remote: boot.remote === true, remoteLabel: boot.remoteLabel };
 }
 
 const trustedTarget = consumeTrustedBootstrap();
@@ -106,6 +109,8 @@ export function getHostConnectionHeaders(): Record<string, string> {
 export function usesNativeWindowChrome(): boolean {
   return trustedTarget?.windowChrome === 'nativeOverlay';
 }
+
+export const supportsNativeConversationEvents = (): boolean => trustedTarget?.nativeConversationEvents === true;
 
 export const isRemoteHost = (): boolean => trustedTarget?.remote === true;
 export const remoteHostLabel = (): string | undefined => trustedTarget?.remoteLabel;

@@ -12,6 +12,7 @@ function events(signal) {
     if (!closed) { closed = true; controller.error(new DOMException('Aborted', 'AbortError')); }
   }, { once: true });
   return { response: new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+    sendBytes(bytes) { controller.enqueue(bytes); },
     send(event, data = {}) { controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); },
     close() { closed = true; controller.close(); } };
 }
@@ -45,6 +46,99 @@ test('one Host subscription delivers a fast external completion without status p
   assert.equal(hostSignal.aborted, false, 'one unmount cannot cancel another subscriber');
   second.abort(); await secondWait;
   assert.equal(hostSignal.aborted, true, 'the final unmount releases the physical connection');
+});
+
+test('a settlement split through UTF-8 and CRLF reaches a busy subscriber while the Host goes idle', async t => {
+  let stream;
+  installGuiFetch(t, (_url, init) => { stream = events(init.signal); return stream.response; });
+  const [{ watchConversationEvents }] = await loadGuiModules(t, ['/src/services/conversationEvents.ts']);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const sessionId = 'session:成员', record = settled(sessionId, 4), received = [];
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode('event: settled\r\ndata: ' + JSON.stringify(record) + '\r\n\r\n');
+  const split = bytes.indexOf(encoder.encode('成')[0]) + 1;
+  const watching = watchConversationEvents(controller.signal, event => {
+    received.push(event);
+    if (event.type === 'change') {
+      stream.sendBytes(bytes.subarray(0, split));
+      stream.sendBytes(bytes.subarray(split, -1));
+      stream.sendBytes(bytes.subarray(-1));
+    }
+  });
+  await waitUntil(() => stream);
+  stream.sendBytes(encoder.encode('event: ready\ndata: {}\n\nevent: change\ndata: ' + JSON.stringify({ sessionId }) + '\n\n'));
+  // Leave the response open. A later heartbeat or closing the response must never be needed for delivery.
+  await waitUntil(() => received.length === 3);
+  assert.deepEqual(received, [{ type: 'ready' }, { type: 'change', sessionId }, { type: 'settled', ...record }]);
+  controller.abort();
+  await watching;
+});
+
+test('a native subscription receives early bytes and a late open is released by its own generation', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'window', original); else delete globalThis.window; });
+  const starts = [], stops = [];
+  class Channel { constructor(receive) { this.receive = receive; } }
+  const core = { Channel, invoke(command, args) {
+    if (command === 'achbit_start_conversation_events') {
+      return new Promise(resolve => starts.push({ deliver: args.channel.receive, resolve }));
+    }
+    assert.equal(command, 'achbit_stop_conversation_events');
+    stops.push(args.generation);
+    return args.generation === 2 ? Promise.reject(new Error('secondary cleanup error')) : Promise.resolve();
+  } };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __TAURI__: { core } } });
+  const [{ readNativeConversationBytes }] = await loadGuiModules(t, ['/src/services/nativeConversationEvents.ts']);
+  const first = new AbortController(), second = new AbortController(), received = [];
+  const a = readNativeConversationBytes(first.signal, bytes => received.push([...bytes]));
+  starts[0].deliver({ bytes: [1, 2] });
+  first.abort();
+  starts[0].deliver({ bytes: [3] });
+  const b = assert.rejects(readNativeConversationBytes(second.signal, () => {}), /original Host error/);
+  starts[1].resolve(2);
+  starts[0].resolve(1);
+  await a;
+  assert.deepEqual(received, [[1, 2]]);
+  assert.deepEqual(stops, [1]);
+  starts[1].deliver({ error: 'original Host error' });
+  await b;
+  assert.deepEqual(stops, [1, 2]);
+});
+
+test('an older desktop shell keeps its HTTP subscription while only an advertised native capability selects IPC', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'window', original); else delete globalThis.window; });
+  let stream, fetches = 0, opens = 0;
+  installGuiFetch(t, (_url, init) => { fetches++; stream = events(init.signal); return stream.response; });
+  class Channel { constructor(receive) { this.receive = receive; } }
+  const core = { Channel, async invoke(command, args) {
+    if (command === 'achbit_start_conversation_events') {
+      opens++; args.channel.receive({ error: 'original authorization failure' }); return 1;
+    }
+    assert.equal(command, 'achbit_stop_conversation_events');
+  } };
+  for (const supported of [false, true]) {
+    const boot = { schemaVersion: 'achbit.host-ui-bootstrap', host: '127.0.0.1', port: '32100',
+      uiToken: 'acui_' + '1'.repeat(64), windowChrome: 'nativeOverlay' };
+    if (supported) boot.nativeConversationEvents = true;
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+      location: new URL('achbit-gui://localhost/index.html'), __TAURI__: { core }, __ACHBIT_HOST_BOOT__: boot,
+    } });
+    const [{ watchConversationEvents }] = await loadGuiModules(t, ['/src/services/conversationEvents.ts']);
+    const controller = new AbortController(), received = [];
+    const watching = watchConversationEvents(controller.signal, event => received.push(event));
+    if (supported) {
+      await assert.rejects(watching, /original authorization failure/);
+      assert.equal(opens, 1);
+    } else {
+      await waitUntil(() => stream); stream.send('ready');
+      await waitUntil(() => received.length === 1);
+      controller.abort(); await watching;
+      assert.equal(opens, 0);
+    }
+    assert.equal(fetches, 1);
+  }
 });
 
 test('an opened idle nested Reader refreshes on reassignment and coalesces changes during a read', async t => {

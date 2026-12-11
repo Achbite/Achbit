@@ -1,5 +1,6 @@
-import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
+import { createParser } from 'eventsource-parser';
+import { getHostConnectionHeaders, getKernelApiBase, supportsNativeConversationEvents } from './hostTarget';
+import { readNativeConversationBytes } from './nativeConversationEvents';
 
 export type ConversationEvent =
   | { type: 'ready' }
@@ -75,6 +76,27 @@ export async function watchConversationChanges(sessionId: string | null, signal:
 }
 
 async function readConversationEvents(signal: AbortSignal, receive: (event: ConversationEvent) => void): Promise<void> {
+  let ready = false;
+  const parser = createParser({ onEvent({ event, data }) {
+    if (!event || !['ready', 'change', 'settled', 'error'].includes(event)) return;
+    const value: unknown = JSON.parse(data);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('conversation_event_invalid');
+    const fields = value as Record<string, unknown>;
+    if (event === 'error') throw new Error(`${fields.code ?? 'conversation_events_failed'}: ${fields.message ?? 'Host event stream failed'}`);
+    if (event === 'ready') { ready = true; receive({ type: 'ready' }); return; }
+    if (!ready || typeof fields.sessionId !== 'string' || !fields.sessionId) throw new Error('conversation_event_invalid');
+    if (event === 'change') { receive({ type: 'change', sessionId: fields.sessionId }); return; }
+    if (typeof fields.runId !== 'string' || !fields.runId || !Number.isSafeInteger(fields.eventSequence)
+      || Number(fields.eventSequence) < 1 || !['completed', 'failed', 'cancelled', 'indeterminate'].includes(String(fields.outcome))) {
+      throw new Error('conversation_settlement_invalid');
+    }
+    receive({ type: 'settled', sessionId: fields.sessionId, runId: fields.runId,
+      eventSequence: fields.eventSequence as number, outcome: fields.outcome as Extract<ConversationEvent, { type: 'settled' }>['outcome'] });
+  } });
+  const decoder = new TextDecoder();
+  const accept = (bytes: Uint8Array) => parser.feed(decoder.decode(bytes, { stream: true }));
+  if (supportsNativeConversationEvents()) return readNativeConversationBytes(signal, accept);
+
   const response = await fetch(`${getKernelApiBase()}/conversation/events`, { signal,
     headers: { ...getHostConnectionHeaders(), Accept: 'text/event-stream' } });
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) {
@@ -84,27 +106,14 @@ async function readConversationEvents(signal: AbortSignal, receive: (event: Conv
     catch { /* Preserve the original transport error. */ }
     throw new Error(message || `conversation_events_failed:HTTP ${response.status}`);
   }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
-  let ready = false;
+  const reader = response.body.getReader();
   try {
     while (!signal.aborted) {
-      const result = await reader.read();
-      if (result.done) throw new Error('conversation_events_closed');
-      const { event, data } = result.value;
-      if (!event || !['ready', 'change', 'settled', 'error'].includes(event)) continue;
-      const value: unknown = JSON.parse(data);
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('conversation_event_invalid');
-      const fields = value as Record<string, unknown>;
-      if (event === 'error') throw new Error(`${fields.code ?? 'conversation_events_failed'}: ${fields.message ?? 'Host event stream failed'}`);
-      if (event === 'ready') { ready = true; receive({ type: 'ready' }); continue; }
-      if (!ready || typeof fields.sessionId !== 'string' || !fields.sessionId) throw new Error('conversation_event_invalid');
-      if (event === 'change') { receive({ type: 'change', sessionId: fields.sessionId }); continue; }
-      if (typeof fields.runId !== 'string' || !fields.runId || !Number.isSafeInteger(fields.eventSequence)
-        || Number(fields.eventSequence) < 1 || !['completed', 'failed', 'cancelled', 'indeterminate'].includes(String(fields.outcome))) {
-        throw new Error('conversation_settlement_invalid');
-      }
-      receive({ type: 'settled', sessionId: fields.sessionId, runId: fields.runId,
-        eventSequence: fields.eventSequence as number, outcome: fields.outcome as Extract<ConversationEvent, { type: 'settled' }>['outcome'] });
+      const { value, done } = await reader.read();
+      if (done) throw new Error('conversation_events_closed');
+      accept(value);
     }
-  } finally { await reader.cancel(); reader.releaseLock(); }
+  } finally {
+    try { await reader.cancel(); } finally { reader.releaseLock(); }
+  }
 }
