@@ -48,7 +48,13 @@ For automatic updates, download the `.AppImage` for your architecture, place it 
 
 Once the terminal commands below are available, run `achbit-cli connections` to list saved profiles. Start a CLI conversation with `achbit-cli --model <profile-id> chat -C .` from the project folder, using the ID from that list. In the TUI, use `/model` to choose a profile and `/sessions` to resume a conversation.
 
-**Experimental in 0.8.1.** In the GUI, choose **Collaboration** to give registered agents such as Codex, DeepSeek Harness (DSH), and Pi roles in one conversation. Open the conversation bus to follow handoffs and review the delivery. To let the coordinator assemble the team, enable full member configuration for that conversation under **Settings → Agent management → Collaboration settings**.
+### Collaborate in a conversation (experimental)
+
+1. In a main conversation, select **Team** to open **Project collaboration**.
+2. Open **…** beside **Session members**. Expand **Organization and dependencies**, choose **Add member**, enter a name and a deliverable, choose a runner, and save. In a new conversation, you can also use **Apply template**.
+3. Send the goal in the main conversation. Open **Conversation bus** to follow handoffs, or select a member to inspect their tasks, tool calls, and results.
+
+Achbit is available as a built-in runner. For Codex CLI, DeepSeek Harness, or Pi, first configure it under **Settings → Agent management → Add external Agent**. To let the coordinator assemble the team, enable full member configuration for this conversation in **Collaboration settings**.
 
 ### Terminal command registration
 
@@ -149,7 +155,13 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 注册好下文的终端命令后，运行 `achbit-cli connections` 查看已保存的模型配置。从项目目录执行 `achbit-cli --model <profile-id> chat -C .` 即可开始 CLI 会话，请将 `<profile-id>` 换成列表中的配置 ID。在 TUI 中，`/model` 用于选择模型，`/sessions` 用于继续已有会话。
 
-**0.8.1 实验功能。** 在 GUI 选择「协作」，可以让已注册的 Codex、DeepSeek Harness（DSH）和 Pi 在同一个对话中分工。打开会话总线可以追踪交接、查看交付复核。需要由中心自行组队时，在「设置 → Agent 管理 → 协作设置」中为当前对话开启完全配置。
+### 在对话中使用协作（实验性）
+
+1. 在主对话点 **协作**，打开右侧的 **项目协作**。
+2. 点 **会话成员** 旁的 **…**，展开 **组织与依赖**，点 **添加成员**。填写名称和预期交付物，选择执行器并保存。新对话也可以直接 **采用模板**。
+3. 在主对话发送目标。打开 **会话总线** 看任务交接，点成员名字看任务、工具调用和结果。
+
+可直接使用内置 Achbit。要使用 Codex CLI、DeepSeek Harness 或 Pi，先到 **设置 → Agent 管理 → 添加外部 Agent** 配置执行器。若想让中心 Agent 自行组队，可在当前对话的 **协作设置** 中开启完全配置成员。
 
 ### 注册终端命令
 

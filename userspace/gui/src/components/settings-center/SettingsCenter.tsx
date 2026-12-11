@@ -30,6 +30,7 @@ interface SettingsCenterProps {
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
   workbenchNavigation?: boolean;
+  initialGeneralSetting?: string | null;
   initialTeam?: TeamSettingsTarget | null;
   initialModelTarget?: ModelSettingsTarget | null;
 }
@@ -39,7 +40,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   serverVersion,
   navigationTarget,
   workbenchNavigation,
-  initialModelTarget, initialTeam,
+  initialModelTarget, initialTeam, initialGeneralSetting,
 }) => {
   const { collaborationProjectId, sessionId } = useCollaborationMode();
   const team = initialTeam ?? (collaborationProjectId && sessionId ? { projectId: collaborationProjectId, scopeSessionId: sessionId } : null);
@@ -48,7 +49,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const interaction = inheritedInteraction ?? localInteraction;
   useEffect(() => () => interaction.clearReveal(), [interaction]);
   const [activeKey, setActiveKey] = useState<SettingsKey>(
-    () => initialTeam ? 'members' : initialModelTarget ? 'llm' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
+    () => initialTeam ? 'members' : initialModelTarget ? 'llm' : initialGeneralSetting ? 'general' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
   );
   const [teamPage, setTeamPage] = useState(() => initialTeam != null || takeRestoredInterfaceView('memberSettingsOpen', false));
   const teamLink = useRef<HTMLButtonElement>(null);
@@ -59,7 +60,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   useEffect(() => registerInterfaceReloadView('settingsScroll', () => scrollRef.current?.scrollTop ?? 0), []);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = takeRestoredInterfaceView('settingsScroll', 0); }, []);
   const targets = useRef(new Map<string, HTMLElement>());
-  const pendingTarget = useRef<string | null>(null);
+  const pendingTarget = useRef<string | null>(initialGeneralSetting ?? null);
   const [searchQuery, setSearchQuery] = useState('');
   const [pluginsView, setPluginsView] = useState<PluginsView>({ tab: 'all', search: '' });
   const [visited, setVisited] = useState<SettingsKey[]>([activeKey]);

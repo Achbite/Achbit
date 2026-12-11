@@ -362,6 +362,9 @@ test('About Achbit exposes a manual check and a ready installation action', asyn
 
 for (const language of ['zh-CN', 'en-US']) test(`About keeps update feedback outside its action group (${language})`, async t => {
   const b = browser(t);
+  b.window.location = new URL('achbit-gui://localhost/index.html');
+  b.window.__ACHBIT_HOST_BOOT__ = { schemaVersion: 'achbit.host-ui-bootstrap', host: '127.0.0.1', port: '32123',
+    uiToken: 'acui_' + 'a'.repeat(64), windowChrome: 'custom', remote: false };
   const [updates, { GuiSettingsSection }, { useSettingsStore }, { Button }] = await loadGuiModules(t, [
     '/src/services/productUpdates.ts', '/src/components/settings-center/sections/CategorizedSettingsSections.tsx',
     '/src/state/settingsStore.ts', '/src/ui-components/index.ts',
@@ -377,11 +380,13 @@ for (const language of ['zh-CN', 'en-US']) test(`About keeps update feedback out
     const error = phase === 'error' ? 'update_failed: /a/long/path/download could not be verified' : null;
     b.handlers.get('achbit:product-update')({ payload: { ...b.status, phase, error } });
     const { html, tree } = capture(GuiSettingsSection, { category: 'about', apiStatus: 'connected' });
-    const actions = findReactElement(tree, node => Children.toArray(node.props.children).filter(isButton).length === 2);
-    const children = Children.toArray(actions.props.children);
-    assert.ok(children.every(isButton), 'status/error content cannot split the two actions');
-    const [update, reload] = children;
-    assert.equal((renderToStaticMarkup(actions).match(/<button\b/g) ?? []).length, 2, 'both actions are native buttons');
+    const actions = findReactElement(tree, node => node.props.className === 'settings-actions');
+    const [update, reload] = Children.toArray(actions.props.children);
+    assert.ok(isButton(update) && isButton(reload));
+    const row = renderToStaticMarkup(actions);
+    const labels = [...row.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(match => match[1]);
+    assert.deepEqual(labels, [update.props.children, reload.props.children, language === 'zh-CN' ? '退出 Achbit' : 'Quit Achbit']);
+    assert.doesNotMatch(row, /role="(?:status|alert)"/, 'update feedback belongs outside the action group');
     assert.equal(update.props.disabled, ['checking', 'downloading', 'preparing', 'installing'].includes(phase));
     assert.notEqual(reload.props.disabled, true, 'update feedback does not disable interface reload');
     reload.props.onClick();

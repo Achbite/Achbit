@@ -26,17 +26,19 @@ export function CollaborationSettings({ team, language, active, onBack }: {
   const title = useLocalAgentStore(state => state.catalog.sessions.find(s => s.id === team?.scopeSessionId)?.title);
   const [rule, setRule] = useState<CollaborationRule | null>(null);
   const [busy, setBusy] = useState(false);
-  const [receipt, setReceipt] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [result, setResult] = useState<{ field: string; message: string; error?: boolean } | null>(null);
   useInterfaceReloadGuard(false, tr('settings'), busy);
   const coordinator = snapshot?.members.find(m => m.plannerMandate && m.sessionId === team?.scopeSessionId);
   const reviewers = snapshot?.members.filter(m => snapshot.failureReviewerCandidates?.includes(m.id)) ?? [];
   const name = (id: string) => snapshot?.members.find(m => m.id === id)?.name ?? id;
-  async function save(operation: () => Promise<string>) {
+  const feedback = (field: string) => result?.field === field && (result.error
+    ? <CollaborationErrorNotice language={language} error={result.message}/>
+    : <p className="project-policy-feedback" role="status">{result.message}</p>);
+  async function save(field: string, operation: () => Promise<string>) {
     if (busy) return;
-    setBusy(true); setReceipt(''); setActionError('');
-    try { setReceipt(await operation()); refresh(); }
-    catch (cause) { setActionError(String(cause)); }
+    setBusy(true); setResult(null);
+    try { setResult({ field, message: await operation() }); refresh(); }
+    catch (cause) { setResult({ field, message: String(cause), error: true }); }
     finally { setBusy(false); }
   }
 
@@ -56,19 +58,20 @@ export function CollaborationSettings({ team, language, active, onBack }: {
           <ToggleSwitch aria-label={tr('fullConfiguration')} aria-describedby={`${scopeId} ${permissionHintId}`} disabled={busy} checked={snapshot.allowCustomMembers === true}
             onChange={event => {
               const enabled = event.currentTarget.checked;
-              void save(async () => {
+              void save('customization', async () => {
                 await collaboration.setCustomizationPolicy(team.projectId, team.scopeSessionId, enabled);
                 return tr('customMembersSaved');
               });
             }} />
         </label>
+        {feedback('customization')}
         {coordinator && snapshot.failureReviewerCandidates && <label className="settings-field settings-field--compact">
           <span>{tr('problem.reviewer')}</span>
           <NativeSelect className="settings-field__select" disabled={busy}
             value={coordinator.failureReviewerSource === 'coordinator' ? '' : coordinator.failureReviewerId ?? ''}
             onChange={event => {
               const id = event.currentTarget.value;
-              void save(async () => {
+              void save('reviewer', async () => {
                 await collaboration.setFailureReviewer(team.projectId, team.scopeSessionId, id || null);
                 return tr('problem.reviewerSaved');
               });
@@ -77,24 +80,27 @@ export function CollaborationSettings({ team, language, active, onBack }: {
             {reviewers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
           </NativeSelect>
         </label>}
+        {feedback('reviewer')}
       </section>
       <MessageReviewRules language={language} snapshot={snapshot} refresh={refresh}/>
       <details className="project-panel project-event-fold project-duty"><DisclosureSummary chevronPosition="leading">{tr('dutySources')} <small>{snapshot.rules.length}</small></DisclosureSummary>
+        <div className="project-policy-body">
           <Button size="compact" onClick={() => setRule(emptyRule())}><UiIcon name="plus" size={13}/>{tr('addRule')}</Button>
           {!snapshot.rules.length && <p>{tr('noRules')}</p>}
           {snapshot.rules.map(rule => <div className="project-item" key={rule.id}>
             <strong>{rule.name}</strong> · {tr(rule.enabled ? 'enabled' : 'disabled')}<small>{tr(rule.source)} · {rule.source === 'event' ? [rule.eventType ? tr('event.'+rule.eventType) : undefined, rule.tag].filter(Boolean).join(' / ') : tr('seconds', { n: rule.intervalSeconds ?? 0 })} → {name(rule.targetId)}</small>
             {rule.lastSequence != null && <small>{tr('sequence', { n: rule.lastSequence })}</small>}
             <div className="project-actions"><Button size="compact" onClick={() => setRule(rule)}>{tr('edit')}</Button>
-              <Button size="compact" disabled={busy} onClick={() => void save(async () => {
+              <Button size="compact" disabled={busy} onClick={() => void save(`rule:${rule.id}`, async () => {
                 const observed = await collaboration.previewRule(snapshot.projectId, rule.id, snapshot.scopeSessionId);
                 return [tr('preview'), name(observed.targetId), tr(observed.eligible ? 'eligible' : 'ineligible')].join(' · ');
               })}>{tr('preview')}</Button></div>
-          </div>)}</details>
+            {feedback(`rule:${rule.id}`)}
+          </div>)}
+        </div>
+      </details>
       {rule && <DutyEditor language={language} snapshot={snapshot} initial={rule} onClose={() => setRule(null)}
         onSave={() => { setRule(null); refresh(); }} />}
     </>}
-    {actionError && <CollaborationErrorNotice language={language} error={actionError}/>}
-    {receipt && <p role="status">{receipt}</p>}
   </section>;
 }

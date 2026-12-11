@@ -110,24 +110,26 @@ test('numbers commit on Enter, not typing, and retain native validity, IME and o
 });
 
 test('usage widget choices and palette pickers save immediately while text drafts remain explicit', async t => {
-  const [{ useSettingsStore }, { UsageWidgetSettings }, { default: Palette }, palette] = await loadGuiModules(t, [
-    '/src/state/settingsStore.ts', '/src/ui-plugins/UsageWidgetSettings.tsx',
+  const [{ useSettingsStore }, { default: SettingsField }, { default: Palette }, palette] = await loadGuiModules(t, [
+    '/src/state/settingsStore.ts', '/src/components/settings-center/SettingsField.tsx',
     '/src/components/settings-center/GuiPaletteSettings.tsx', '/src/theme/palette.ts',
   ]);
   const fixture = settingsFixture(t, useSettingsStore, { [palette.PALETTE_SETTING]: JSON.stringify({
     '--ac-theme-light-background': '#abcdef', '--ac-theme-dark-background': '#202124',
   }) });
-  let closed = 0;
-  // The native portal needs a browser; inspect the actual control handlers without mounting that portal in SSR.
-  const widget = capture(UsageWidgetSettings, { onClose() { closed++; } }, false);
-  assert.equal(elements(widget.tree, node => node.type === 'button' && node.props.type === 'submit').length, 0);
-  elements(widget.tree, node => node.type === 'select')[0].props.onChange({ target: { value: 'CNY' } });
+  function widgetField(key,control,value,options) {
+    const definition={key,control,label:key,description:'Widget preferences',options};
+    return capture(SettingsField,{definition,value,language:'en-US',onChange:useSettingsStore.getState().patchUserSetting});
+  }
+  const currency=widgetField('gui.usageWidget.currency','select','USD',[{value:'USD',label:'USD'},{value:'CNY',label:'CNY'}]);
+  assert.doesNotMatch(currency.html,/type="submit"/);
+  elements(currency.tree,node=>typeof node.props.onChange==='function')[0].props.onChange({target:{value:'CNY'}});
   await flush();
-  assert.deepEqual(fixture.writes.at(-1), { 'gui.usageWidget.currency': 'CNY' });
-  assert.equal(closed, 0, 'a choice does not require closing and reopening the dialog');
-  elements(widget.tree, node => node.props.type === 'checkbox')[0].props.onChange({ target: { checked: false } });
+  assert.deepEqual(fixture.writes.at(-1),{'gui.usageWidget.currency':'CNY'});
+  const enabled=widgetField('gui.usageWidget.enabled','boolean',true);
+  elements(enabled.tree,node=>typeof node.props.checked==='boolean')[0].props.onChange({target:{checked:false}});
   await flush();
-  assert.deepEqual(fixture.writes.at(-1), { 'gui.usageWidget.enabled': false });
+  assert.deepEqual(fixture.writes.at(-1),{'gui.usageWidget.enabled':false});
   const colors = capture(Palette, { language: 'en-US' });
   assert.doesNotMatch(colors.html, />(Save|Reset this palette|Restore default colors)<\/button>/);
   const background = elements(colors.tree, node => node.props.type === 'color')[0];

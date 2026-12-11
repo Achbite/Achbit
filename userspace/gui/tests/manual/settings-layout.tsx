@@ -159,7 +159,7 @@ function geometry() {
       }
     }
   }
-  for (const row of page.querySelectorAll('.settings-actions, .settings-palette__field, .settings-field__edit-actions, .settings-palette__actions, .appearance-font-group__controls label')) {
+  for (const row of page.querySelectorAll('.settings-actions, .settings-palette__field, .settings-field__edit-actions, .settings-palette__actions, .appearance-font-table tr')) {
     const children = [...row.childNodes].flatMap(node => {
       if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) { const range = document.createRange(); range.selectNode(node); return [range.getBoundingClientRect()]; }
       return node instanceof Element && visible(node) ? [node.getBoundingClientRect()] : [];
@@ -192,6 +192,13 @@ function Fixture() {
         configure('about', size, lang, fontScale); publish('idle'); await frame();
         const buttons = () => [...document.querySelectorAll('.settings-runtime-card button')];
         const baseline = buttons().map(bounds);
+        baseline.slice(1).forEach((rect, index) => {
+          const previous = baseline[index];
+          if (rect.x > previous.x && Math.abs(rect.y - previous.y) < Math.min(previous.height, rect.height) &&
+              (Math.abs(rect.y - previous.y) > 1 || Math.abs(rect.height - previous.height) > 1)) {
+            issues.push(`${lang}/${size}: same-line runtime buttons have different bounds`);
+          }
+        });
         for (const phase of ['current', 'error', 'checking', 'waiting', 'disabled']) {
           publish(phase); await frame();
           const measured = geometry();

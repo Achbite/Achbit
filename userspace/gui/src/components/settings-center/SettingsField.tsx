@@ -1,7 +1,8 @@
+import { useId } from 'react';
 import { Button, NativeSelect, ToggleSwitch } from '../../ui-components';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import { useSettingsSearchTarget } from './settingsSearch';
-import { useSettingsHelp } from './SettingsHelp';
+import { SettingsDescription } from './SettingsDescription';
 import React, { useEffect, useState } from 'react';
 import { DEFAULT_USER_SETTINGS, type UserSettingValue } from '@achbit/protocol';
 import { useSettingsStore, type SettingDefinition } from '../../state/settingsStore';
@@ -26,7 +27,8 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
   onChange,
 }) => {
   const targetRef = useSettingsSearchTarget(definition.key);
-  const { helpId, helpEvents, help } = useSettingsHelp(definition.description);
+  const fieldId = useId();
+  const helpId = definition.description ? fieldId : undefined;
   const defaultValue = DEFAULT_USER_SETTINGS[definition.key];
   const savedText = String(value ?? defaultValue ?? '');
   const [draft, setDraft] = useState({ saved: savedText, text: savedText });
@@ -34,6 +36,7 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
   const [error, setError] = useState<string | null>(null);
   const editable = !['boolean', 'select'].includes(definition.control);
   const dirty = draft.text !== savedText;
+  const editHintId = definition.control === 'number' && dirty ? fieldId + '-edit' : undefined;
   useInterfaceReloadGuard(editable && dirty, definition.label, saving);
   useEffect(() => setDraft((current) => reconcileSettingDraft(current, savedText)), [savedText]);
   const perform = async (operation: () => Promise<unknown>) => {
@@ -83,9 +86,8 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
       return (
         <input
           className="settings-field__input"
-          aria-label={definition.label} aria-describedby={helpId}
+          aria-label={definition.label} aria-describedby={[helpId, editHintId].filter(Boolean).join(' ') || undefined}
           type="number"
-          title={t(language, 'settings.edit.confirmNumber')}
           value={draft.text}
           disabled={disabled || saving}
           onChange={(event) => edit(event.target.value)}
@@ -143,15 +145,15 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
   };
 
   return (
-    <div ref={targetRef} tabIndex={-1} {...helpEvents}
+    <div ref={targetRef} tabIndex={-1}
       className={`settings-field${compact ? ' settings-field--compact' : ''}${definition.control === 'textarea' ? ' settings-field--multiline' : ''}`}
     >
-      {help}
       <div className="settings-field__main">
         <div className="settings-field__title-row">
           <span className="settings-field__label">{definition.label}</span>
         </div>
-
+        <SettingsDescription id={helpId}>{definition.description}</SettingsDescription>
+        {editHintId && <SettingsDescription id={editHintId}>{t(language, 'settings.edit.confirmNumber')}</SettingsDescription>}
       </div>
       <div className="settings-field__control" aria-busy={saving}>
         {renderControl()}

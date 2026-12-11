@@ -651,10 +651,9 @@ test('registering starts with six local setup choices and never saves by selecti
   installGuiFetch(t, (url, options) => { writes.push([url.pathname, options.method]); return ok({}); });
   const picker = RegistrationPicker({ language: 'zh-CN', onChoose: value => drafts.push(value), onCancel() { cancelled = true; } });
   const html = renderToStaticMarkup(picker);
-  const resting = html.replace(/<span[^>]*role="tooltip"[^>]*>[\s\S]*?<\/span>/g, '');
-  assert.doesNotMatch(resting, /<h3|Codex app-server|Pi RPC|ACP|单次文本|帮我配置/);
-  assert.match(resting, /aria-label="配置帮助"/);
-  assert.match(html, /帮我配置 Codex CLI/);
+  assert.doesNotMatch(html,/role="tooltip"|popover=/);
+  assert.match(html,/class="settings-field__description"/);
+  assert.match(html,/帮我配置 Codex CLI/);
   const cases = [['Codex CLI', 'codex'], ['DeepSeek Harness', 'dsh'], ['Pi CLI', 'pi'],
     ['Claude Code', 'custom'], ['Antigravity', 'custom'], ['Hermes', 'custom'], ['自定义执行器', 'custom']];
   for (const [name, kind] of cases) {
@@ -663,13 +662,10 @@ test('registering starts with six local setup choices and never saves by selecti
     function RowProbe() { tree = row.type(row.props); return tree; }
     renderToStaticMarkup(createElement(RowProbe));
     const button = findReactElement(tree, node => node.type === Button && node.props['aria-label'] === name);
-    const tooltip = findReactElement(tree, node => node.props.role === 'tooltip');
-    assert.equal(button.props['aria-describedby'], tooltip.props.id);
-    assert.equal(tooltip.props.popover, 'manual');
-    assert.equal(typeof button.props.onFocus, 'function');
-    assert.equal(typeof button.props.onMouseEnter, 'function');
-    if (name === 'Antigravity') assert.match(tooltip.props.children, /stream-json/);
-    else if (name !== '自定义执行器') assert.match(tooltip.props.children, kind === 'custom' ? /单次文本/ : /Codex app-server|ACP|Pi RPC/);
+    const detail=findReactElement(tree,node=>Boolean(node.props.id) && node.props.id===button.props['aria-describedby']);
+    assert.equal(button.props.onMouseEnter,undefined);
+    if(name==='Antigravity')assert.match(detail.props.children,/stream-json/);
+    else if(name!=='自定义执行器')assert.match(detail.props.children,kind==='custom'?/单次文本/:/Codex app-server|ACP|Pi RPC/);
     button.props.onClick();
     const draft = drafts.at(-1);
     assert.equal(draft.kind, kind);

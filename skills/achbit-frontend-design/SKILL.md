@@ -13,6 +13,10 @@ On first entry, show which object is active, its current state and the action th
 
 Use reading order, typography, spacing, contrast and alignment to make the primary task recognizable. Choose meaningful imagery, icons and motion for the content and audience. Keep labels and explanations where they help someone decide or act. For a redesign, explain the meaningful departure from the surrounding visual language.
 
+For inline disclosures, place the trigger at the start of its row and keep its count beside its label. Reveal details directly below, aligned to the label or indented one level. Keep the action, its result and any retry within that same item. Preserve the reader's position when it opens or closes. Start with an overview and reveal the next level on demand. When moving from a collaboration overview to a message, then to its execution detail, keep the selected member and conversation visible or easy to return to. Reserve a separate pane for sustained reading or comparison.
+
+Group a few related settings in one section. Where several roles share the same controls, use one set of column labels and a row per role. Use short field hints for information the label and choices do not convey. Align peer buttons on a common line and let them wrap in reading order when space runs out.
+
 Identify the container that actually determines the available space. Name the owner of sizing, overflow, scrolling and focus. A sidebar, split reader or dialog can change a component's width while the window stays the same. Let a wide table or long code block scroll within its intended bounds. Verify surrounding controls retain their position and hit area.
 
 ## Components and state
@@ -29,12 +33,14 @@ For a self-contained demonstration, put the interactive result alongside the exp
 
 Choose the surface from the affected object, the cost of missing the message, its lifetime, whether a response is required and where the user is working. Choose status semantics independently. The success mark on a completed task can use the success token while a link to release notes uses the ordinary action token. Pair color with visible text or a recognizable shape.
 
-- Explain a control with a short description or tooltip. Make pointer-triggered additional content reachable by pointer, keyboard help available on focus and dismissal predictable. Put interactive help in a popover appropriate to its contents.
+- Explain a control with a short description or tooltip. Make pointer-triggered additional content reachable by pointer, keyboard help available on focus and dismissal predictable. Anchor contextual menus and interactive help to the control that opened them; reposition them at a viewport edge so the control and its choices stay together.
 - Put field errors, retry actions and item-specific confirmations next to their owner. A toast or snackbar suits a brief outcome that can be recovered elsewhere. Keep an ongoing condition or announcement on an appropriate page or window surface.
-- Keep progress with the operation until it settles. Explain a consequential choice in a dialog when the user must respond. Deliver background attention through the target platform's applicable mechanism.
+- Keep progress with the operation until it settles. A modal may open at the center of the window for a decision that interrupts the current task. Explain the consequence there and give a destructive confirmation a safe initial focus. Deliver background attention through the target platform's applicable mechanism.
 - For each floating surface, identify its anchor, rendering host, collision behavior, focus policy and exit. Apply the keyboard and dismissal contract for that pattern. A tooltip leaves focus at its anchor. A non-modal inspector preserves access to the work area. A modal dialog directs focus inside and returns it to a logical target on close. Check a nested selector, unsaved input and the applicable desktop or web stacking context. Let the user reach and finish any time-sensitive action.
 
 ## Review the experience
+
+After every UI change, open the affected screen through its normal entry point and visually inspect the rendered result. Capture and examine the relevant before/after or collapsed/expanded states at the pane widths affected. Check alignment, spacing, reading order, focus, and the distance between an action and its result. For native windows or a packaged-app report, inspect the target desktop surface. Record the screenshots and the surface reviewed alongside interaction checks; source inspection and successful clicks alone cannot establish the visual result.
 
 Use a component preview to compare an isolated interaction, the assembled application for its relationship with neighbors, and the actual platform for native windows or menus. Select a useful preview or file format supported by the target environment.
 

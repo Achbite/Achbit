@@ -32,7 +32,8 @@ export function ContextMenu({ x, y, className, id, label, anchor, align = 'start
   return createPortal(<div ref={menu} id={id} className={className} data-ui-component="ContextMenu" role="menu" aria-label={label} tabIndex={-1} data-native-overlay
     style={{ left: x, top: y }} onKeyDown={event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-      const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+      const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+        .filter(button => button.closest('[role="menu"]') === event.currentTarget);
       if (!buttons.length) return;
       event.preventDefault();
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);

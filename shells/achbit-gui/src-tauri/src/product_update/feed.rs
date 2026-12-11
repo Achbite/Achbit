@@ -1,4 +1,4 @@
-//! Only repeat the read-only manifest check, never a download or installation.
+//! Fetch the release manifest, retrying transient transport interruptions.
 use std::{error::Error as StdError, io, time::Duration};
 use tauri_plugin_updater::{Error, Result, Update, Updater};
 
@@ -29,7 +29,7 @@ pub(super) async fn check(
     }
 }
 
-fn interrupted(error: &Error) -> bool {
+pub(super) fn interrupted(error: &Error) -> bool {
     let Error::Reqwest(request) = error else {
         return false;
     };

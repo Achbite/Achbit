@@ -30,10 +30,9 @@ interface RuntimeProps {
 
 const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet'] as const;
 const GENERAL_GROUPS = [
-  { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning'] },
+  { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.defaultFileOpen', 'gui.showRuntimeFiles'] },
   { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },
   { name: 'usage', keys: ['gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'] },
-  { name: 'files', keys: ['gui.defaultFileOpen', 'gui.showRuntimeFiles'] },
 ];
 const CONTEXT_MANAGEMENT_KEYS = ['agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens'] as const;
 const AGENT_INSTRUCTION_KEYS = ['agent.systemPrompt'] as const;
@@ -173,10 +172,8 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
                 }}>
                 {t(language, `productUpdate.${updateAction}`, { version: update.version ?? '' })}
               </Button>}
-              {canQuitAchbit() ? <div className="settings-actions settings-runtime-action-pair">
-                {reloadAction}
-                <QuitAchbitAction language={language} />
-              </div> : reloadAction}
+              {reloadAction}
+              <QuitAchbitAction language={language} />
             </div>
             <ReleaseNotesButton language={language} version={update.currentVersion || undefined} />
             {update.phase === 'current' && <p role="status">{t(language, 'productUpdate.current')}</p>}
@@ -276,7 +273,7 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
             </div>
             <Button variant="secondary" disabled={loading} onClick={() => void patchUserSetting('agent.environmentRevision', Number(effectiveSettings['agent.environmentRevision'] ?? 0) + 1)}>{chinese ? '刷新环境' : 'Refresh environment'}</Button>
           </div>
-          {environment && <div className="settings-field__description">
+          {environment && <div className="settings-environment-facts">
             <p>{String(environment.os)} · {String(environment.arch)} · {shellName ?? '—'}</p>
             <p className="settings-system-path">{shell?.executable || (chinese ? '未找到所选 Shell' : 'Selected shell not found')}</p>
             <p>{chinese ? '可用开发命令' : 'Developer commands'}: {commands.join(' · ') || '—'}</p>

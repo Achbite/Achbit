@@ -1,7 +1,7 @@
 import React from 'react';
 import type { CollaborationAgentKind, CollaborationRegistration } from '@achbit/protocol';
-import { Button, IconButton, PanelHeader, UiIcon } from '../../ui-components';
-import { useSettingsHelp } from '../settings-center/SettingsHelp';
+import { Button, PanelHeader, UiIcon } from '../../ui-components';
+import { SettingsDescription } from '../settings-center/SettingsDescription';
 import type { UiIconName } from '../../ui-components';
 import type { UiLanguage } from '../../i18n';
 import { projectText } from './projectView';
@@ -22,16 +22,17 @@ const presets: RunnerPreset[] = [
   { name: 'Hermes', kind: 'custom' },
 ];
 
-export function RegistrationHelp({ label, description }: { label: string; description: string }) {
-  const { helpId, helpEvents, help } = useSettingsHelp(description, { showOnClick: true });
-  return <><IconButton icon="info" size="compact" aria-label={label} title="" aria-describedby={helpId} {...helpEvents} />{help}</>;
+export function RegistrationHelp({ description }: { label: string; description: string }) {
+  return <SettingsDescription>{description}</SettingsDescription>;
 }
 
 export function PresetRow({ name, description, icon, onChoose }: { name: string; description: string; icon?: UiIconName; onChoose(): void }) {
-  const { helpId, helpEvents, help } = useSettingsHelp(description);
-  return <><Button className="project-preset-row" aria-label={name} aria-describedby={helpId} {...helpEvents} onClick={onChoose}>
-    {icon && <span className="project-preset-icon"><UiIcon name={icon} size={16} /></span>}{name}<UiIcon name="chevronRight" size={14} />
-  </Button>{help}</>;
+  const id = React.useId();
+  return <Button className="project-preset-row" aria-label={name} aria-describedby={id} onClick={onChoose}>
+    {icon && <span className="project-preset-icon"><UiIcon name={icon} size={16}/></span>}
+    <span>{name}<SettingsDescription id={id}>{description}</SettingsDescription></span>
+    <UiIcon name="chevronRight" size={14}/>
+  </Button>;
 }
 
 export function RegistrationPicker({ language, onChoose, onCancel }: {

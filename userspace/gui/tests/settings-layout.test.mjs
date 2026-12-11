@@ -28,8 +28,8 @@ function fixture(t, store, language) {
   t.after(() => Object.assign(initial, original));
   return initial;
 }
-const generalKeys = ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground',
-  'gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency', 'gui.defaultFileOpen', 'gui.showRuntimeFiles'];
+const generalKeys = ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.defaultFileOpen', 'gui.showRuntimeFiles',
+  'gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground', 'gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'];
 const agentKeys = ['agent.responseLanguage', 'agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens', 'agent.systemPrompt',
   'agent.minimalMode', 'agent.permissions.workspaceMutation', 'agent.permissions.engineeringDecisions'];
 const accessKeys = ['agent.permissions.shell', 'agent.permissions.shellAccess', 'agent.permissions.networkRead', 'agent.permissions.external'];

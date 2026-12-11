@@ -48,13 +48,14 @@ export function MessageReviewRules(props: ProjectProps) {
   const name = (id: string) => snapshot.members.find(member => member.id === id)?.name ?? id;
   return <><details className="project-panel project-event-fold project-review-routes">
     <DisclosureSummary chevronPosition="leading">{tr('reviewRoutes')} <small>{routes.filter(r => r.enabled).length}</small></DisclosureSummary>
-    {routes.map(route => <div key={route.messageType} className="project-governance-row">
-      <div><strong>{route.messageType}</strong><small>{name(route.reviewerId)} · {tr(route.enabled ? 'enabled' : 'disabled')}</small></div>
-      <Button size="compact" onClick={() => setEdit(route)}>{tr('edit')}</Button></div>)}
-    {!routes.length && <p>{tr('routeEmpty')}</p>}
-    <Button size="compact" onClick={() => setEdit({ messageType: '', reviewerId: '', enabled: true, revision: 0, timeoutSeconds: 300 })}>
-      <UiIcon name="plus" size={13}/>{tr('newRoute')}</Button>
-
+    <div className="project-policy-body">
+      {routes.map(route => <div key={route.messageType} className="project-governance-row">
+        <div><strong>{route.messageType}</strong><small>{name(route.reviewerId)} · {tr(route.enabled ? 'enabled' : 'disabled')}</small></div>
+        <Button size="compact" onClick={() => setEdit(route)}>{tr('edit')}</Button></div>)}
+      {!routes.length && <p>{tr('routeEmpty')}</p>}
+      <Button size="compact" onClick={() => setEdit({ messageType: '', reviewerId: '', enabled: true, revision: 0, timeoutSeconds: 300 })}>
+        <UiIcon name="plus" size={13}/>{tr('newRoute')}</Button>
+    </div>
   </details>{edit && <ReviewRouteEditor {...props} initial={edit} onClose={() => setEdit(null)}/>}</>;
 }
 

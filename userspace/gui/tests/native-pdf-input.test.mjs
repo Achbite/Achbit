@@ -56,9 +56,12 @@ test('native PDF capability saves independently and is unavailable for unsupport
   assert.equal(saved.kind, 'responses');
   assert.deepEqual(saved.fileInputMediaTypes, []);
   for (const kind of ['responses', 'anthropic', 'ollama']) {
-    const unsupported = labeledControl(render({ ...saved, kind }).tree, 'PDF input');
+    const unavailable = render({ ...saved, kind });
+    const unsupported = labeledControl(unavailable.tree, 'PDF input');
     assert.equal(unsupported.props.disabled, true);
-    assert.match(unsupported.props.title, /unavailable for this protocol/);
+    assert.equal(unsupported.props.title,undefined);
+    const field=findReactElement(unavailable.tree,node=>node.type==='label' && Children.toArray(node.props.children).includes('PDF input'));
+    assert.match(renderToStaticMarkup(field),/class="settings-field__description"[^>]*>Native PDF input is unavailable for this protocol/);
   }
 });
 
