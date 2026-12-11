@@ -2262,8 +2262,11 @@ mod tests {
         let occupied_proxy = admit_private_host_ports(&target, true).unwrap_err();
         assert_eq!(occupied_proxy.code, "host_startup_port_in_use");
         assert!(occupied_proxy.message.contains("Host proxy"));
-        drop(proxy); // Retry has reclaimed its private proxy, not the daemon.
-        assert!(admit_private_host_ports(&target, true).is_ok());
+        // Drain the successful probe before releasing its listener and reusing the port.
+        drop(proxy.accept().unwrap());
+        drop(proxy);
+        admit_private_host_ports(&target, true)
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
         let occupied_daemon = admit_private_host_ports(&target, false).unwrap_err();
         assert_eq!(occupied_daemon.code, "host_startup_port_in_use");
         assert!(occupied_daemon.message.contains("Kernel daemon"));
@@ -2292,10 +2295,14 @@ mod tests {
             "printf '%s\\n' 'session_store_event_schema_mismatch: original error' >&2; exit 17",
         ]);
         configure_process_capture(&mut command, Some(&directory), "daemon").unwrap();
+        // Keep a valid address reserved but never answer the readiness probe. The
+        // failing child owns the diagnostic; a connect to port zero is invalid on macOS.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
         let failure = start_gui_component(
             &mut command,
             "127.0.0.1",
-            "0",
+            &port,
             KERNEL_DAEMON_SERVICE,
             "test-instance",
             HOST_SHELL_TOKEN_HEADER,
@@ -2309,7 +2316,11 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(failure.stage, "daemonIdentity");
         assert_eq!(failure.code, "host_startup_daemon_failed");
-        assert!(failure.message.contains("exit status: 17"));
+        assert!(
+            failure.message.contains("exit status: 17"),
+            "{}",
+            failure.message
+        );
         assert!(failure
             .message
             .contains("session_store_event_schema_mismatch: original error"));
