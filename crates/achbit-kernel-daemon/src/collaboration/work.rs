@@ -1462,6 +1462,16 @@ pub(crate) fn finish_external_with_release(
     transaction(c, s, |db| {
         // A parked or superseded attempt keeps its logical status. Its worker
         // still owns process teardown and settles that receipt on this attempt.
+        let status: Option<String> = db
+            .query_row(
+                "SELECT status FROM collab_attempts WHERE project=?1 AND task=?2 AND id=?3",
+                params![j.project_id, j.task_id, j.attempt_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(status) = status else {
+            return Ok(());
+        };
         db.execute(
             "UPDATE collab_attempts SET data=json_set(data,'$.externalProcessRelease',?1)
             WHERE project=?2 AND task=?3 AND id=?4 AND data->>'$.externalProcessRelease'='pending'",
@@ -1472,6 +1482,9 @@ pub(crate) fn finish_external_with_release(
                 j.attempt_id
             ],
         )?;
+        if status != "running" {
+            return Ok(());
+        }
         let t = task(db, &j.project_id, &j.task_id)?;
         let a = current_attempt(&t)?;
         if t["status"] == "waiting" {

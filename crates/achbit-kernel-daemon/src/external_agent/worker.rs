@@ -235,22 +235,107 @@ async fn run_job(
         (None, Err(e)) if e == "external_agent_cancelled" => ("cancelled", e),
         (None, Err(e)) => ("failed", e),
     };
-    // Retrying the SQLite settlement writes the same immutable attempt outcome.
-    for count in 0..3 {
+    // Execution has ended. Keep its observed outcome and release receipt while this Host
+    // can still write it; an interrupted Host is handled by the existing startup recovery.
+    let mut delay = Duration::from_millis(300);
+    let mut previous_error = None;
+    loop {
         let c = catalog.clone();
         let s = session.clone();
         let j = job.clone();
         let t = text.clone();
-        match tokio::task::spawn_blocking(move || {
+        let error = match tokio::task::spawn_blocking(move || {
             store::finish_external_with_release(&c, &s, &j, status, &t, released)
         })
         .await
         {
             Ok(Ok(())) => return,
-            e => eprintln!("external_agent_settlement_failed: {e:?}"),
+            Ok(Err(error)) => error,
+            Err(error) => error.to_string(),
+        };
+        if previous_error.as_ref() != Some(&error) {
+            eprintln!("external_agent_settlement_failed: {error}");
+            previous_error = Some(error);
         }
-        if count < 2 {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        if *shutdown.borrow() {
+            return;
         }
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            changed = shutdown.changed() => { if changed.is_err() { return; } }
+        }
+        delay = (delay * 2).min(Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collaboration::tests::Store;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn transient_sqlite_settlement_failure_preserves_the_original_worker_outcome() {
+        let st = Store::new();
+        let root = tempfile::tempdir().unwrap();
+        let executable_path = root.path().join("fixture-driver.exe");
+        std::fs::write(&executable_path, b"fixture installation").unwrap();
+        st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{
+            "id":"fixture","kind":"custom","name":"Fixture","transport":"oneshot-stdio","executable":executable_path,"enabled":true
+        }}), false);
+        st.save("alice", "native", None, Some("a"));
+        st.save("worker", "fixture", Some("alice"), None);
+        let task = st.run_command(
+            json!({"action":"task.create","projectId":"p","requestId":"dispatch",
+            "memberId":"worker","sessionId":"a","title":"Fixture work"}),
+            true,
+        );
+        let job = store::claimed_external(&st.c, &st.s).unwrap().unwrap();
+        std::fs::remove_file(&executable_path).unwrap();
+        let expected = executable(Kind::Custom, &job.executable).unwrap_err();
+        let db = Connection::open(&st.c).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_fixture_settlement BEFORE UPDATE OF data ON collab_attempts
+            WHEN NEW.data->>'$.externalProcessRelease'='released'
+            BEGIN SELECT RAISE(ABORT,'fixture-settlement-write-unavailable'); END;",
+        )
+        .unwrap();
+        let read = || {
+            st.run_command(json!({"action":"attempt.read","projectId":"p","attemptId":job.attempt_id,"taskId":task["id"]}), false)["attempt"].clone()
+        };
+        let (_stop, shutdown) = watch::channel(false);
+        let worker = tokio::spawn(run_job(
+            st.c.clone(),
+            st.s.clone(),
+            root.path().join("settings"),
+            root.path().to_owned(),
+            job.clone(),
+            shutdown,
+        ));
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        assert_eq!(read()["status"], "running");
+        db.execute_batch("DROP TRIGGER reject_fixture_settlement")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let settled = read();
+        assert_eq!(
+            settled["status"], "failed",
+            "the worker must retain its outcome until the database accepts it"
+        );
+        assert_eq!(settled["result"], expected);
+        assert_eq!(settled["externalProcessRelease"], "released");
+        store::finish_external_with_release(&st.c, &st.s, &job, "failed", &expected, true).unwrap();
+        store::finish_external_with_release(&st.c, &st.s, &job, "succeeded", "stale result", true)
+            .unwrap();
+        assert_eq!(read()["result"], expected);
+        let mail = st.run_command(
+            json!({"action":"message.recv","projectId":"p","sessionId":"a"}),
+            true,
+        );
+        assert_eq!(mail["deliveries"].as_array().unwrap().len(), 1);
     }
 }
