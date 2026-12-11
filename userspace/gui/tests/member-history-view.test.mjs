@@ -84,3 +84,37 @@ test('loading, legitimate final-only history and failed vendor history are disti
   assert.match(view({ ...unavailable, retrying: true }), /data-member-history-read="loading"/);
   assert.doesNotMatch(view({ ...unavailable, detail: { attempt: { ...failed, historySource: { ...failed.historySource, reason: 'unsupported' } } } }), /重新读取/);
 });
+
+// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/三层复审-20261211/release-stabilization/GUI-TCR.md
+test('attempt paging retains a requested stream across overlapping and disjoint live windows', async t => {
+  const [{ updateAttemptReading, retainAttemptPage, appendAttemptPage }] = await loadGuiModules(t, [path + 'memberAttemptHistory.ts']);
+  const receipt = (first, last, before, driver = 'codex') => {
+    const values = Array.from({length:last-first+1}, (_,i) => first+i);
+    return {attempt:{id:'A',historySource:{kind:'official',driver,sessionId:'vendor-A'}},
+      activity:values.map(sequence=>({sequence,itemId:'event-'+sequence,text:'initial'})),
+      communications:values.map(sequence=>({sequence,direction:'received',messageId:'letter-'+sequence})),
+      nextBeforeActivitySequence:before, nextBeforeCommunicationSequence:before};
+  };
+  const numbers = rows => rows.map(row => row.sequence);
+  const first = receipt(101,105,101), next = receipt(103,107,103);
+  assert.equal(updateAttemptReading(first,next),next, 'a reader that never paged keeps only the Host window');
+  let view=retainAttemptPage(first,'activity',101);
+  view=updateAttemptReading(view,next);
+  assert.deepEqual(numbers(view.activity),[101,102,103,104,105,106,107]);
+  assert.deepEqual(numbers(view.communications),[103,104,105,106,107], 'paging activity does not retain unrequested mail');
+  view=updateAttemptReading(view,receipt(114,117,114));
+  assert.equal(view.activityPage.before,114,'a disjoint refresh leaves an explicit route to the unseen middle');
+  view=appendAttemptPage(view,'activity',101,receipt(98,100,98));
+  assert.equal(view.activityPage.before,114,'a request still in flight cannot replace the newer gap cursor');
+  view=appendAttemptPage(view,'activity',114,receipt(105,113,105));
+  assert.deepEqual(numbers(view.activity),Array.from({length:20},(_,i)=>98+i));
+  const duplicate=appendAttemptPage(view,'activity',114,receipt(105,113,105));
+  assert.equal(duplicate.activityPage.added,view.activityPage.added, 'overlap does not enlarge the display budget');
+  const corrected=receipt(114,118,114);corrected.activity[1].text='corrected';
+  view=updateAttemptReading(duplicate,corrected);
+  assert.equal(view.activity.find(row=>row.sequence===115).text,'corrected');
+  const changed=updateAttemptReading(view,receipt(1,2,null,'dsh'));
+  assert.deepEqual(numbers(changed.activity),[1,2]);assert.equal(changed.activityPage,undefined);
+  assert.equal(appendAttemptPage(changed,'activity',105,receipt(95,104,95)),changed,'a page from the old source cannot reenter');
+  assert.deepEqual(numbers(updateAttemptReading(view,receipt(116,117,null)).activity),[116,117],'a complete authoritative window can withdraw old rows');
+});

@@ -5,7 +5,7 @@ import { MemberRequests } from './MemberRequests';
 import { AgentReaderBody } from '../local-agent/AgentReaderBody';
 import { ReaderProcessRows } from '../local-agent/ConversationProcess';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { CollaborationAttempt, CollaborationAttemptActivity, CollaborationAttemptCommunication, CollaborationMemberHistory, CollaborationTask, SessionProjection } from '@achbit/protocol';
+import type { CollaborationAttempt, CollaborationMemberHistory, CollaborationTask, SessionProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { Button, IconButton, UiIcon } from '../../ui-components';
 import { activeTaskAttempt, isAttemptActive, projectAttemptReader, readProjectAttempt, type MemberHistoryTarget } from '../../services/collaboration';
@@ -25,6 +25,7 @@ import { AttemptFailure } from './AttemptFailure';
 
 import type { ProjectAttemptTarget as FocusAttempt } from '../local-agent/readerState';
 import { useAttemptAnchor } from './useAttemptAnchor';
+import { appendAttemptPage, retainAttemptPage, updateAttemptReading, type AttemptDetail, type AttemptPageKind, type AttemptReading } from './memberAttemptHistory';
 import { memberHistoryTasks } from './memberHistoryView';
 import { useMemberHistoryOwner, useMemberHistoryView } from './useMemberHistoryView';
 type AttemptControls = (task: CollaborationTask, attempt: CollaborationAttempt) => ReactNode;
@@ -39,27 +40,22 @@ export function MemberHistoryPage(props: ReaderProps) {
     {...props} owner={owner}/>;
 }
 
-type AttemptDetail = Awaited<ReturnType<typeof readProjectAttempt>>;
-type AttemptArchive = {activity:CollaborationAttemptActivity[]; before?:number|null; mail?:CollaborationAttemptCommunication[]; beforeMail?:number|null};
+type PageChange = (id: string, kind: AttemptPageKind, before: number, older?: AttemptDetail) => void;
 const windowSize=20;
 
 function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, active, back, focusAttempt, renderAttemptControls, owner }:
   ReaderProps & { owner: ReturnType<typeof useMemberHistoryOwner> }) {
   const tr = projectText(language);
   const [count,setCount]=useState(windowSize);
-  const [details,setDetails]=useState<ReadonlyMap<string,AttemptDetail>>(()=>new Map());
+  const [details,setDetails]=useState<ReadonlyMap<string,AttemptReading>>(()=>new Map());
   const [showDetails,setShowDetails]=useState(false);
   const [openTools,setOpenTools]=useState<ReadonlySet<string>>(() => new Set());
   const [openToolItems,setOpenToolItems]=useState<ReadonlySet<string>>(() => new Set());
-  const [extraReplies,setExtraReplies]=useState(0);
-  const [archives,setArchives]=useState<ReadonlyMap<string,AttemptArchive>>(()=>new Map());
   const resetDetails = useCallback(() => {
     setDetails(new Map());
-    setArchives(new Map());
     setOpenTools(new Set());
     setOpenToolItems(new Set());
     setCount(windowSize);
-    setExtraReplies(0);
   }, []);
   const history = useMemberHistoryView({ projectId, scopeSessionId, memberId }, active, owner, focusAttempt?.taskId, resetDetails);
   const { view, error } = history, data = view?.latest;
@@ -69,33 +65,23 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
     && state.projection?.sessionId === scopeSessionId ? state.projection : null);
   const focusedTask = focusAttempt && tasks.find(task => task.id === focusAttempt.taskId
     && task.attempts.some(attempt => attempt.id === focusAttempt.attemptId));
-  const extendArchive=useCallback((id:string,older:AttemptDetail,kind:'activity'|'mail')=>{
-    const rows= kind==='activity' ? older.activity : older.communications;
-    setExtraReplies(n=>n+(rows?.length ?? 0));
-    setArchives(previous=>{
-      const current=previous.get(id) ?? {activity:[]};
-      const archive=kind==='activity' ? {...current,activity:[...(older.activity ?? []),...current.activity],
-        before:older.nextBeforeActivitySequence} : {...current,mail:[...(older.communications ?? []),...(current.mail ?? [])],
-        beforeMail:older.nextBeforeCommunicationSequence};
-      return new Map(previous).set(id,archive);
+  const changePage = useCallback<PageChange>((id, kind, before, older) => {
+    setDetails(previous => {
+      const current = previous.get(id);
+      if (!current) return previous;
+      const changed = older ? appendAttemptPage(current, kind, before, older) : retainAttemptPage(current, kind, before);
+      return changed === current ? previous : new Map(previous).set(id, changed);
     });
-  },[]);
-  const publish=useCallback((reply:AttemptDetail)=>{
-    setDetails(previous=>new Map(previous).set(reply.attempt.id,reply));
-  },[]);
-  const source = useMemo(() => {
-    const source=new Map(details);
-    for (const [id,archive] of archives) {
-      const latest=details.get(id);
-      if(latest) source.set(id,{...latest,activity:[...archive.activity,...(latest.activity ?? [])],
-        nextBeforeActivitySequence:archive.before !== undefined ? archive.before : latest.nextBeforeActivitySequence,
-        communications:[...(archive.mail ?? []),...(latest.communications ?? [])]});
-    }
-    return source;
-  }, [details, archives]);
-  const flow = useMemo(() => visibleFlow(memberFlow(tasks, conversation, source), count, focusAttempt?.attemptId, count + extraReplies),
-    [tasks, conversation, source, count, extraReplies, focusAttempt?.attemptId]);
-  const processFor = useMemo(() => memberProcessFor(flow.rows,source,conversation), [flow,source,conversation]);
+  }, []);
+  const publish = useCallback((reply: AttemptDetail) => {
+    setDetails(previous => new Map(previous).set(reply.attempt.id, updateAttemptReading(previous.get(reply.attempt.id), reply)));
+  }, []);
+  const flow = useMemo(() => {
+    let replyCount = count;
+    for (const detail of details.values()) replyCount += (detail.activityPage?.added ?? 0) + (detail.mailPage?.added ?? 0);
+    return visibleFlow(memberFlow(tasks, conversation, details), count, focusAttempt?.attemptId, replyCount);
+  }, [tasks, conversation, details, count, focusAttempt?.attemptId]);
+  const processFor = useMemo(() => memberProcessFor(flow.rows, details, conversation), [flow, details, conversation]);
   function showEarlier() {
     if (flow.earlier > 0) setCount(n => n + windowSize);
     else void history.loadEarlier().then(found => { if (found) setCount(n => n + windowSize); });
@@ -145,7 +131,7 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
               if(row.kind==='reply') return <AttemptMessage key={row.key} row={row} language={language} active={active}/>;
               return <MemberAttempt key={row.key} target={{projectId,scopeSessionId,memberId}} task={row.task} attempt={row.attempt}
                 delivery={row.delivery} showDetails={showDetails} detail={details.get(row.attempt.id)} publish={publish}
-                archive={archives.get(row.attempt.id)} extendArchive={extendArchive}
+                changePage={changePage}
                 focusRequest={focusedTask?.id===row.task.id && focusAttempt?.attemptId===row.attempt.id ? focusAttempt : undefined}
                 renderAttemptControls={renderAttemptControls} active={active} language={language}/>;
             }}/></ConversationReadingLinks>)}
@@ -177,10 +163,10 @@ export function MemberHistoryHeading({ data, language, conversation }: {
     </span>}</>;
 }
 
-function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,archive,extendArchive,active,language,focusRequest,renderAttemptControls}: {
+function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,changePage,active,language,focusRequest,renderAttemptControls}: {
   target: MemberHistoryTarget; task: CollaborationTask; attempt: CollaborationAttempt; delivery:ReturnType<typeof resolveAttemptDelivery>; showDetails:boolean;
-  archive?:AttemptArchive; extendArchive(id:string,older:AttemptDetail,kind:'activity'|'mail'):void;
-  detail?: AttemptDetail; publish(reply:AttemptDetail):void; active:boolean; language:UiLanguage;
+  changePage: PageChange;
+  detail?: AttemptReading; publish(reply:AttemptDetail):void; active:boolean; language:UiLanguage;
   focusRequest?: FocusAttempt; renderAttemptControls?:AttemptControls;
 }) {
   const tr=projectText(language);
@@ -219,19 +205,20 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
   const [archiveError,setArchiveError]=useState<{kind:'activity'|'mail';message:string}>();
   const olderRead=useRef<AbortController|null>(null);
   useEffect(()=>{setReadingOlder(false);return ()=>{olderRead.current?.abort();olderRead.current=null;};},[visible]);
-  const before=archive?.before !== undefined ? archive.before : detail?.nextBeforeActivitySequence;
-  const beforeMail=archive?.beforeMail !== undefined ? archive.beforeMail : detail?.nextBeforeCommunicationSequence;
+  const before=detail?.activityPage ? detail.activityPage.before : detail?.nextBeforeActivitySequence;
+  const beforeMail=detail?.mailPage ? detail.mailPage.before : detail?.nextBeforeCommunicationSequence;
   async function loadEarlier(kind:'activity'|'mail') {
     const boundary=kind==='activity'?before:beforeMail;
     if (!visible || olderRead.current || boundary==null) return;
     const controller=new AbortController();
     olderRead.current=controller;
+    changePage(attempt.id, kind, boundary);
     setReadingOlder(true);
     setArchiveError(undefined);
     try {
       const reply=await readProjectAttempt({...target,taskId,attemptId:attempt.id},controller.signal,undefined,
         kind==='activity'?boundary:undefined,kind==='mail'?boundary:undefined);
-      if(!controller.signal.aborted) extendArchive(attempt.id,reply,kind);
+      if(!controller.signal.aborted) changePage(attempt.id, kind, boundary, reply);
     } catch(cause) {
       if(!controller.signal.aborted) setArchiveError({kind,message:String(cause)});
     } finally {

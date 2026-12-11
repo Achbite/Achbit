@@ -181,6 +181,20 @@ window.fetch = async (input, init) => {
     const tasks=members.length?(live?[oldTask,task]:[task]):[];
     if(action==='member.history')return ok({projectId,sessionId:scopeSessionId,member,tasks,throughSequence:9+memberRevision});
     if(action==='attempt.read' && identity.attemptId==='old')return ok({task:oldTask,attempt:oldAttempt,activity:[]});
+    if(action==='attempt.read' && query.has('member-pages')) {
+      const last=200+memberRevision;
+      const window=(before?:number)=>{const end=before===undefined?last:before-1;
+        return Array.from({length:Math.min(100,end)},(_,i)=>Math.max(1,end-99)+i);};
+      const activity=window(identity.beforeActivitySequence), letters=window(identity.beforeCommunicationSequence);
+      const at=(n:number)=>new Date(Date.UTC(2026,0,1,0,0,n)).toISOString();
+      return ok({task,attempt,activityCursor:String(memberRevision),
+        activity:activity.map(n=>({kind:'message',role:'assistant',state:'completed',sequence:n,itemId:'paged-'+n,
+          createdAt:at(n),text:'活动 '+n+(n===199?' r'+memberRevision:'')})),
+        nextBeforeActivitySequence:activity[0]>1?activity[0]:null,
+        communications:letters.map(n=>({messageId:'letter-'+n,sequence:n,createdAt:at(n),receivedAt:at(n),readerInput:true,direction:'received',type:'message',
+          sender:{id:'center',name:'中心'},recipients:[{id:'helper',name:'成员'}],text:'信件 '+n})),
+        nextBeforeCommunicationSequence:letters[0]>1?letters[0]:null});
+    }
     if(action==='attempt.read' && waitingRound) {
       const paused=identity.attemptId===waitingAttempt.id;
       const at=(second:number)=>new Date(Date.UTC(2026,0,1,0,0,second)).toISOString();

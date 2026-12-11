@@ -16,6 +16,8 @@ import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
 import { checkCollaborationEditors } from './collaboration-editor-check.mjs';
 import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
+import { checkReviewStabilization } from './review-stabilization-check.mjs';
+import { checkPaneMotion } from './pane-motion-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
@@ -209,6 +211,7 @@ try {
   } else if (process.argv.includes('--navigation-checks')) {
     await checkNavigationRail({ ...controls, type });
     await checkReaderSplit(controls);
+    await checkPaneMotion(controls);
     await checkSendEcho({ ...controls, type });
   } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
@@ -223,6 +226,10 @@ try {
     await checkPreviewDesign(controls);
   } else if (process.argv.includes('--preview-checks')) {
     await checkPreviewLayout(controls);
+  } else if (process.argv.includes('--review-stabilization')) {
+    await checkReviewStabilization(controls);
+  } else if (process.argv.includes('--pane-motion')) {
+    await checkPaneMotion(controls);
   } else if (process.argv.includes('--release-highlights')) {
     await checkReleaseHighlights(controls);
   } else if (process.argv.includes('--completion-checks')) {
@@ -251,11 +258,11 @@ try {
   };
   const workbenchControls = { ...controls, type, navigateEntry };
   for (const check of [
-    checkWorkbenchScrollbarOwners, checkDisplayPlugins,
+    checkWorkbenchScrollbarOwners, checkDisplayPlugins, checkReviewStabilization,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
     checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkCollaborationEditors,
-    checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkComposerOverlays, checkAttachmentThumbnails,
+    checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
     await resetFixture();
     await check(workbenchControls);

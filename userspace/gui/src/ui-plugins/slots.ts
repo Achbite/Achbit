@@ -8,6 +8,8 @@ type SlotsWith<Role extends string> = {
 export type UiRegionSlot = SlotsWith<'region'>;
 export type UiSettingsContributionSlot = SlotsWith<'settingsContribution'>;
 
+export const builtinRegionsPath = 'builtin:regions';
+
 const slotIds = Object.keys(slots) as UiPluginSlot[];
 export const regionSlots: readonly UiRegionSlot[] = Object.freeze(
   slotIds.filter((id): id is UiRegionSlot => 'region' in slots[id]),

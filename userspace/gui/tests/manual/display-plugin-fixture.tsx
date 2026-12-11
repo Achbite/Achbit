@@ -7,7 +7,7 @@ import { useLocalAgentStore } from '../../src/state/localAgentStore';
 import { createDebugUiRegistry } from '../../src/debug/registry';
 
 const diagnostic = createDebugUiRegistry();
-const example = (id: string, slot: 'theme' | 'message.plain' | 'workbench.layout', source: string): UiPluginFile => ({
+const example = (id: string, slot: 'theme' | 'message.plain' | 'workbench.layout' | 'composer.actions', source: string): UiPluginFile => ({
   path: '/fixture/' + id, enabled: true, manifest: { id, name: id, entry: 'main.js', slots: [slot] }, source, error: null,
 });
 const layout = example('layout', 'workbench.layout', `export default { apply(c) {
@@ -26,6 +26,24 @@ const message = example('text', 'message.plain', `export default { apply(c) {c.r
   const update=next=>text.textContent=next.text;update(input);return {update,dispose(){text.remove()}};
 })} }`);
 
+const lifecycleTheme = example('lifecycle-theme', 'theme', `export default { apply(scope) {
+  window.displayFixture.events.push('theme.apply');
+  scope.onDispose(() => window.displayFixture.events.push('theme.dispose'));
+} }`);
+const lifecycleComposer = example('lifecycle-composer', 'composer.actions', `export default { apply(context) {
+  const fixture=window.displayFixture;
+  fixture.events.push('composer.apply');
+  context.register('composer.actions',(root,input,scope) => {
+    fixture.events.push('composer.mount');
+    for (const name of input.regionNames) scope.regions.mount(name,root);
+    return {update(){},dispose() {
+      fixture.events.push('composer.dispose');
+      if (fixture.failDisposal) { fixture.failDisposal=false; throw Error('retiring composer failed'); }
+    }};
+  });
+} }`);
+let holdFiles = false;
+let publishFiles = () => {};
 export const displayScenario = new URLSearchParams(location.search).get('displayPlugins');
 const storageKey = 'fixture-display-theme-enabled';
 const sharedSkillPath = '/fixture/shared-skills';
@@ -39,7 +57,14 @@ const control = {
   browserErrors: [] as string[], controlsSource, reports: [] as {status:string; error:string | null}[],
   management: [] as {action:string; target:string; path?:string}[],
   marketIdentity: 'registered',
-  refresh() {}, closeSettings: () => closeSettings(), measurements: () => diagnostic.measurements().records,
+  events: [] as string[], failDisposal: false, statuses: {} as Record<string,string>,
+  lifecycle(theme: boolean, composer: boolean, hold = false) {
+    holdFiles = hold;
+    installed = [...(theme ? [lifecycleTheme] : []), ...(composer ? [lifecycleComposer] : [])];
+    syncSources();
+  },
+  releaseFiles() { holdFiles=false; publishFiles(); },
+  refresh(_path?:string) {}, closeSettings: () => closeSettings(), measurements: () => diagnostic.measurements().records,
   enable(stage: string) {
     control.stage = stage;
     installed = stage ? [layout] : [];
@@ -63,7 +88,7 @@ export function installDisplayFixture() {
   if (!displayScenario) return;
   Object.assign(window, {displayFixture: control, __ACHBIT_DEBUG_UI__: diagnostic});
   window.addEventListener('error', (event) => control.browserErrors.push(event.message));
-  if (displayScenario === 'fault') {
+  if (displayScenario === 'fault' || displayScenario === 'lifecycle') {
     useSettingsStore.setState({loadUserSettings: async () => {}});
     useLocalAgentStore.setState({refreshPluginCatalog: async () => {}});
   }
@@ -156,10 +181,11 @@ export function installDisplayFixture() {
     if (path.endsWith('/host/ui-plugins/watch')) {
       control.fileWatches++;
       const sources = JSON.parse(String(init?.body)).sources as {path:string; enabled:boolean}[];
-      const files = sources.map(source => source.enabled ? [layout,theme,message].find(f => f.path === source.path)
+      const files = sources.map(source => source.enabled ? [layout,theme,message,lifecycleTheme,lifecycleComposer].find(f => f.path === source.path)
         : {...source,manifest:null,source:null,error:null});
       return new Response(new ReadableStream({ start(stream) {
-        stream.enqueue(new TextEncoder().encode(JSON.stringify(files) + '\n'));
+        publishFiles=()=>{if (!init?.signal?.aborted) stream.enqueue(new TextEncoder().encode(JSON.stringify(files) + '\n'));};
+        if (!holdFiles) publishFiles();
         init?.signal?.addEventListener('abort', () => stream.close(), {once:true});
       }}));
     }
@@ -174,7 +200,8 @@ export function DisplayFixtureProbe() {
     void watchHost(controller.signal);
     return () => controller.abort();
   }, [watchHost]);
-  control.refresh = () => refresh?.();
+  control.refresh = path => refresh?.(path);
+  control.statuses = Object.fromEntries(entries.map(entry => [entry.path,entry.status]));
   control.error = connectionError;
   control.runtimeStatus = entries.find(e => !e.path.startsWith('builtin:'))?.status ?? '';
   return null;

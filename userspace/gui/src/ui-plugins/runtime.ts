@@ -1,4 +1,4 @@
-import { isSettingsContributionSlot } from './slots';
+import { builtinRegionsPath, isSettingsContributionSlot } from './slots';
 import type {
   UiPluginContext,
   UiPluginFile,
@@ -67,6 +67,7 @@ export interface UiPluginEntry {
 }
 interface LivePlugin {
   file: UiPluginFile;
+  selectionError: string | null;
   entry: UiPluginEntry;
   scope?: ReturnType<typeof createPluginScope>;
   views: Set<Disposer>;
@@ -74,15 +75,17 @@ interface LivePlugin {
   lateDisposalError?: string;
 }
 
-function competesForSlot(left: UiPluginManifest, right: UiPluginManifest) {
-  return left.slots.some(slot => right.slots.includes(slot) && slot !== 'composer.pet'
-    && !isSettingsContributionSlot(slot) && (slot !== 'tool.result' || left.toolId === right.toolId));
+function competesForSlot(left: UiPluginFile, right: UiPluginFile) {
+  if (left.path === builtinRegionsPath || right.path === builtinRegionsPath || !left.manifest || !right.manifest) return false;
+  const owner = left.manifest, other = right.manifest;
+  return owner.slots.some(slot => other.slots.includes(slot) && slot !== 'composer.pet'
+    && !isSettingsContributionSlot(slot) && (slot !== 'tool.result' || owner.toolId === other.toolId));
 }
 
 function sharesOwnership(left: UiPluginFile, right: UiPluginFile) {
   if (left.path === right.path) return true;
   return !!(left.enabled && right.enabled && left.manifest && right.manifest
-    && (left.manifest.id === right.manifest.id || competesForSlot(left.manifest, right.manifest)));
+    && (left.manifest.id === right.manifest.id || competesForSlot(left, right)));
 }
 
 /** Independent paths activate separately. A successor waits for every owner of its path or exclusive slot. */
@@ -161,31 +164,35 @@ export class UiPluginRuntime {
     const errors = (await Promise.all(retiring)).filter(Boolean);
     if (errors.length) throw new Error(errors.join('\n'));
   }
+  async retry(path: string): Promise<void> {
+    if (!this.plugins.get(path)?.file.enabled) return;
+    await this.replace([...this.plugins.values()].map(plugin => plugin.file), path);
+  }
   async replace(files: UiPluginFile[], force: boolean | string = false): Promise<void> {
     const next = new Map<string, LivePlugin>();
     const changed: LivePlugin[] = [];
     const removed: Array<[string, Promise<string | null>]> = [];
-    for (const original of files) {
-      const manifest = original.manifest;
-      let file = original;
+    for (const file of files) {
+      const manifest = file.manifest;
+      let selectionError = file.error;
       if (file.enabled && manifest && !file.error) {
         const others = files.filter(other => other.path !== file.path && other.enabled && other.manifest);
         const duplicate = others.some(other => other.manifest!.id === manifest.id);
-        const overlap = others.find(other => competesForSlot(manifest, other.manifest!));
-        if (duplicate || overlap) file = { ...file, error: duplicate
-          ? 'Duplicate UI plugin id: ' + manifest.id : 'UI plugin slot already selected by ' + overlap!.manifest!.name };
+        const overlap = others.find(other => competesForSlot(file, other));
+        if (duplicate || overlap) selectionError = duplicate
+          ? 'Duplicate UI plugin id: ' + manifest.id : 'UI plugin slot already selected by ' + overlap!.manifest!.name;
       }
       const previous = this.plugins.get(file.path);
-      if (previous && force !== true && force !== file.path && JSON.stringify(previous.file) === JSON.stringify(file)) {
+      if (previous && force !== true && force !== file.path && previous.selectionError === selectionError && JSON.stringify(previous.file) === JSON.stringify(file)) {
         next.set(file.path, previous);
         continue;
       }
       const entry: UiPluginEntry = {
         path: file.path, manifest: file.manifest ?? previous?.entry.manifest ?? null,
-        generation: ++this.nextGeneration, status: file.error ? 'error' : file.enabled ? 'loading' : 'disabled',
-        error: file.error, renderers: new Map(),
+        generation: ++this.nextGeneration, status: selectionError ? 'error' : file.enabled ? 'loading' : 'disabled',
+        error: selectionError, renderers: new Map(),
       };
-      const plugin: LivePlugin = { file, entry, views: new Set() };
+      const plugin: LivePlugin = { file, selectionError, entry, views: new Set() };
       next.set(file.path, plugin);
       changed.push(plugin);
     }
@@ -199,7 +206,7 @@ export class UiPluginRuntime {
       const predecessors = [...this.retiring].filter(([old]) => sharesOwnership(old.file, plugin.file));
       plugin.activation = Promise.all(predecessors.map(([, finished]) => finished)).then(async errors => {
         if (this.plugins.get(plugin.file.path) !== plugin) return;
-        const error = [plugin.file.error, ...errors].filter(Boolean).join('\n');
+        const error = [plugin.selectionError, ...errors].filter(Boolean).join('\n');
         if (error) {
           plugin.entry = { ...plugin.entry, status: 'error', error };
           this.publish();

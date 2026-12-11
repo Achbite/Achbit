@@ -171,3 +171,24 @@ test('32 and 33 display sources preserve order, unaffected batches and independe
   assert.equal(left.closed, true);
   assert.equal(watches[3].closed, true);
 });
+
+// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/三层复审-20261211/release-stabilization/GUI-TCR.md
+test('retry revalidates remaining raw registrations when a competing source was removed', async t => {
+  const {UiPluginRuntime}=await loadGuiModule(t,'/src/ui-plugins/runtime.ts');
+  const applied=[];
+  const runtime=new UiPluginRuntime(async id=>({apply(context){
+    applied.push(id);context.register('composer.actions',()=>({update(){},dispose(){}}));
+  }}),()=>()=>{});
+  t.after(()=>runtime.dispose());
+  const file=path=>({path,enabled:true,manifest:{id:path,name:path,entry:'main.js',slots:['composer.actions']},source:path,error:null});
+  const a=file('first'),b=file('second');
+  await runtime.replace([a,b]);
+  assert.ok(runtime.getSnapshot().every(entry=>entry.error?.includes('slot already selected')));
+  await runtime.select([b]);
+  await runtime.retry('first');
+  assert.deepEqual(applied,[]);
+  await runtime.retry('second');
+  assert.deepEqual(applied,['second']);assert.deepEqual(runtime.getSnapshot().map(entry=>[entry.path,entry.status]),[['second','active']]);
+  await runtime.replace([a,{...b,manifest:{...b.manifest,id:a.manifest.id}}]);
+  assert.ok(runtime.getSnapshot().every(entry=>entry.error?.includes('Duplicate UI plugin id')));
+});

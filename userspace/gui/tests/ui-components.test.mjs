@@ -170,9 +170,10 @@ test('region declarations drive built-ins while external selection replaces only
   const file = { path: 'fixture:navigation', enabled: true,
     manifest: { id: 'fixture.navigation', name: 'Navigation', entry: 'index.js', slots: ['navigation'] }, source: '', error: null };
   const selected = withBuiltinRegions([file], false);
-  assert.equal(selected[1], file);
-  assert.deepEqual(selected[0].manifest.slots, regionSlots.filter(slot => slot !== 'navigation'));
-  assert.deepEqual(withBuiltinRegions([{ ...file, enabled: false }], false)[0].manifest.slots, regionSlots);
+  const owner = (files, slot) => files.find(candidate => candidate.enabled && candidate.manifest.slots.includes(slot));
+  assert.equal(owner(selected, 'navigation'), file);
+  assert.deepEqual(owner(selected, 'workbench.layout'), builtin[0]);
+  assert.deepEqual(owner(withBuiltinRegions([{ ...file, enabled: false }], false), 'navigation'), builtin[0]);
   const usage = withBuiltinRegions([]).find(file => file.path === 'builtin:usage');
   assert.deepEqual(usage.manifest.slots, ['usage.widget']);
 });

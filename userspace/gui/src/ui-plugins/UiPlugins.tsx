@@ -16,7 +16,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { UiSettingsContributionSlot } from './slots';
+import { builtinRegionsPath, type UiSettingsContributionSlot } from './slots';
 import { withBuiltinRegions } from './builtins';
 import { useSettingsStore } from '../state/settingsStore';
 import { createPluginScope, errorText, UiPluginRuntime, type UiPluginEntry } from './runtime';
@@ -26,7 +26,6 @@ import type {
   UiPluginModule,
   UiPluginSlot,
   UiPluginView,
-  UiPluginFile,
   UiViewActions,
 } from './types';
 import { queryModelUsage, startModelAuth, getModelAuth, cancelModelAuth, logoutModelConnection, getModelQuota } from '../services/apiClient';
@@ -77,7 +76,6 @@ export function UiPluginsProvider({ children }: { children: React.ReactNode }) {
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [watchError, setWatchError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const latestFiles = useRef<UiPluginFile[]>([]);
   const watchHost = useCallback((signal: AbortSignal) => reconnectPluginStream(signal, async connected => {
     const attempt = new AbortController();
     const lease = AbortSignal.any([signal, attempt.signal]);
@@ -112,7 +110,7 @@ export function UiPluginsProvider({ children }: { children: React.ReactNode }) {
     (path?: string) => {
       if (path)
         void runtime
-          .replace(latestFiles.current, path)
+          .retry(path)
           .catch((error) => setConnectionError(errorText(error)));
       else setRevision((value) => value + 1);
     },
@@ -127,14 +125,12 @@ export function UiPluginsProvider({ children }: { children: React.ReactNode }) {
       const reportCurrentError = (error: unknown) => {
         if (!controller.signal.aborted) setConnectionError(errorText(error));
       };
-      void runtime.select([...sources, { path: 'builtin:regions', enabled: true }, { path: 'builtin:usage', enabled: usageEnabled }]).catch(reportCurrentError);
+      void runtime.select([...sources, { path: builtinRegionsPath, enabled: true }, { path: 'builtin:usage', enabled: usageEnabled }]).catch(reportCurrentError);
       if (sources.length === 0) {
-        latestFiles.current = withBuiltinRegions([], usageEnabled);
-        void runtime.replace(latestFiles.current).catch(reportCurrentError);
+        void runtime.replace(withBuiltinRegions([], usageEnabled)).catch(reportCurrentError);
       } else {
         void watchUiPlugins(sources, controller.signal, (files) => {
-          latestFiles.current = withBuiltinRegions(files, usageEnabled);
-          void runtime.replace(latestFiles.current).catch(reportCurrentError);
+          if (!controller.signal.aborted) void runtime.replace(withBuiltinRegions(files, usageEnabled)).catch(reportCurrentError);
         }, error => { if (!controller.signal.aborted) setWatchError(error); }).catch(reportCurrentError);
       }
     } catch (error) {
@@ -202,7 +198,7 @@ export function UiPluginSlotView({
   const installedRenderer = entry?.renderers.get(slot);
   // Legacy activity renderers can read any completed output synchronously. Share
   // a single complete snapshot only when such an installed renderer actually mounts.
-  const source = installedRenderer && entry?.path !== 'builtin:regions' ? pluginHistorySource(requestedInput) : undefined;
+  const source = installedRenderer && entry?.path !== builtinRegionsPath ? pluginHistorySource(requestedInput) : undefined;
   const full = useHistoryDetail(source);
   const compatible = useMemo(() => {
     if (!full.value) return { input: requestedInput };
@@ -249,7 +245,11 @@ export function UiPluginSlotView({
     let disposal: Promise<void> | undefined;
     const dispose = () => {
       scope.abort();
-      if (!disposal) retiredView.current = disposal = previousView.then(() => scope.dispose());
+      if (!disposal) {
+        disposal = previousView.then(() => scope.dispose());
+        // The retiring owner receives its error. Later views only wait for its cleanup to finish.
+        retiredView.current = disposal.catch(() => {});
+      }
       return disposal;
     };
     const detach = context.runtime.attachView(entry, dispose);
