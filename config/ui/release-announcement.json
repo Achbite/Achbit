@@ -4,12 +4,12 @@
     "type": "whats-new",
     "locales": {
       "zh-CN": {
-        "title": "协作模式支持外部 Agent",
-        "summary": "Codex、DSH 和 Pi 可以在同一个对话里分工。点开会话总线，查看成员的交接和签收。"
+        "title": "协作模式（实验性）",
+        "summary": "在同一个对话里给 Codex、DSH 和 Pi 分工。打开会话总线，查看交接记录、成员提问和最终签收。"
       },
       "en-US": {
-        "title": "External agents in collaboration mode",
-        "summary": "Give Codex, DSH, and Pi roles in one conversation. Open the conversation bus to see who handed work over and who signed off."
+        "title": "Experimental collaboration mode",
+        "summary": "Give Codex, DSH, and Pi roles in one conversation. Open the conversation bus to follow handoffs, member questions, and final sign-off."
       }
     }
   }
