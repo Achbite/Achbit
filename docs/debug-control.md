@@ -47,6 +47,23 @@ python scripts/tests/git-fetch-debug.py bin/debug/win64 --cross-volume-parent E:
 
 Run `python3 scripts/tests/live-input-debug.py --artifact bin/debug/macos-arm64 --work-root NEW_DIR` on Apple Silicon, or use `python` and `bin/debug/win64` on Windows. The work root must be new. With an isolated Debug workbench and a loopback Provider, the script sends a follow-up while streaming and answers two pending question cards in reverse order. It checks the originating run, the stored option IDs, the labels and response-language instruction in the next Provider request, and that no answer is duplicated. GUI actions use synthetic DOM input, not OS keystrokes.
 
+## Plugin repair and registration identity on Windows
+
+From the checkout in PowerShell, point the existing CLI regression at the **same** Debug runtime for every component:
+
+```powershell
+$pkg = (Resolve-Path .\bin\debug\win64).Path
+$env:ACHBIT_RUNTIME_DIR = $pkg
+$env:ACHBIT_E2E_DAEMON = "$pkg\achbit-kernel.exe"
+$env:ACHBIT_E2E_CLI = "$pkg\achbit-cli.exe"
+$env:ACHBIT_E2E_TUI = "$pkg\achbit-tui.exe"
+$env:ACHBIT_E2E_NODE = "$pkg\node\bin\node.exe"
+$env:ACHBIT_E2E_SESSION_BRIDGE = "$pkg\session-core\dist\debug\sessionServiceBridge.js"
+python -X utf8 -I -S scripts/tests/plugin-repair-cli.py
+```
+
+The fixture starts its own Host and loopback Provider in a temporary directory. It verifies service rollback, ZIP repair, current and legacy Skill selections, and same-name CLI/MCP routing. It does not contact a live model or restart an existing Host.
+
 ## Packaged Provider-stage checks
 
 After building, run the existing fixture script on the target host from the checkout:

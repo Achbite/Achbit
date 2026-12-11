@@ -3,7 +3,7 @@ import type {
 } from '@achbit/protocol';
 import { reasoningReadItem } from './reasoningRead.js';
 import { projectTimeline, recoverSession } from './reducer.js';
-import { activeConversationEvents } from './conversationHistory.js';
+import { activeSessionEvents } from './conversationHistory.js';
 import { imageCatalog, readImageReferences } from './visualContext.js';
 
 const MAX_PAGE_BYTES = 48 * 1024;
@@ -94,7 +94,7 @@ export async function readConversation(journal: CommandJournalPort, query: Conve
   }
   if (query.throughSequence !== undefined && query.throughSequence > revision) throw new Error('conversation_read_boundary_unavailable');
   const journalEvents = query.throughSequence === undefined ? allEvents : allEvents.filter(event => event.sequence <= query.throughSequence!);
-  const events = activeConversationEvents(journalEvents);
+  const events = activeSessionEvents(journalEvents, allEvents);
   const view = query.view ?? 'summary';
   const result: ConversationReadResult = {
     sessionId: query.sessionId, revision: query.throughSequence ?? revision, view, items: [], nextBefore: null,
@@ -219,6 +219,7 @@ function readItem(event: SessionEvent, summary: boolean, events: readonly Sessio
   if (event.type === 'message.committed' || event.type === 'narrative.committed') {
     return { ...base, role: event.type === 'message.committed' ? event.payload.role : 'assistant',
       ...(event.type === 'message.committed' ? { messageId: event.payload.messageId,
+        ...(event.payload.role !== 'assistant' && event.payload.assignmentTaskId ? {assignmentTaskId:event.payload.assignmentTaskId} : {}),
         filesystemReferences: structuredClone(event.payload.filesystemReferences ?? []),
         guidanceReferences: structuredClone(event.payload.guidanceReferences ?? []),
         pluginSelections: structuredClone(event.payload.pluginSelections ?? []) } : { narrativeId: event.payload.narrativeId }),

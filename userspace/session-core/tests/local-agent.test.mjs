@@ -39,6 +39,9 @@ class TestAgentManager extends AgentManager {
       async withActor(id, operation) {
         const actor = await lookup(id);
         return operation({ ...actor, agentSnapshot: () => actor.snapshot(),
+          async agentRunAccess(runId) {
+            return { capabilities: await actor.agentCapabilities(runId), project: false, planner: false };
+          },
           async contextConfiguration() {
             return (await actor.snapshot()).recipe?.configuration ?? {
               context: { id: 'journal', parameters: { maxTokens: 100_000 } },
@@ -46,10 +49,10 @@ class TestAgentManager extends AgentManager {
               controls: { id: 'standard' },
             };
           },
-          async submit(command, beforeRunStart) {
+          async submit(command, assignment) {
             const reply = await actor.submit(command);
-            if (reply.status !== 'rejected' && command.type === 'message.submit' && beforeRunStart) {
-              await beforeRunStart((await actor.snapshot()).run.runId);
+            if (reply.status !== 'rejected' && command.type === 'message.submit' && assignment) {
+              await assignment.beforeRunStart((await actor.snapshot()).run.runId);
             }
             return reply;
           },
@@ -400,7 +403,7 @@ test('subagent model command overrides agree with the public schema', async () =
       assert.throws(() => decodeSessionControlCall('call:model-selection', 'agent', invalid));
     }
   }
-  const assignment = { action: 'assign', agentId: 'session:member', task: 'Follow up in the original Session.' };
+  const assignment = { action: 'assign', agentId: 'session:member:' + 'a'.repeat(160), task: 'Follow up in the original Session.' };
   assertRuntimeContract('AgentOperation', assignment);
   assert.deepEqual(decodeSessionControlCall('call:assign', 'agent', assignment).operation, assignment);
   for (const invalid of [{ ...assignment, task: '' }, { ...assignment, profileId: 'profile:other' },
@@ -505,11 +508,16 @@ test('subagent models discovery uses the Host port without starting children', a
   const { HttpAgentHostPort } = await import('../dist/local-agent/httpPorts.js');
   const models = [{ profileId: 'profile:configured', name: 'Configured model', model: 'model-id',
     parameters: { adapterId: 'openai', kind: 'responses', providerFlavor: null, contextWindowTokens: 100000, maxOutputTokens: 4096, imageInput: false, temperature: null, hostedWebSearch: null }, reasoningEfforts: ['low', 'high', 'max'], reasoningEffort: 'high' }];
-  let requests = 0, capabilities = ALL_AGENT_CAPS;
+  let requests = 0, memberships = 0, capabilities = ALL_AGENT_CAPS;
   const host = new HttpAgentHostPort({ apiBase: 'http://fixture', serviceToken: 'fixture', fetchImpl: async (url, init) => {
+    assert.equal(new Headers(init.headers).get('x-achbit-session-service-token'), 'fixture');
+    if (url === 'http://fixture/api/local-agent/collaboration') {
+      memberships += 1;
+      assert.deepEqual(JSON.parse(init.body), { action: 'project.context', sessionId: 'session:member', runId: 'run:models' });
+      return new Response(JSON.stringify({ ok: true, data: { projectId: null, memberId: null, members: [], tasks: [] } }));
+    }
     requests += 1;
     assert.equal(url, 'http://fixture/api/local-agent/agents/models');
-    assert.equal(new Headers(init.headers).get('x-achbit-session-service-token'), 'fixture');
     return new Response(JSON.stringify({ ok: true, data: models }), { status: 200 });
   } });
   host.settings = async () => ({ enabled: true, profileId: 'profile:configured', reasoningEffort: '',
@@ -550,6 +558,7 @@ test('subagent models discovery uses the Host port without starting children', a
     await assert.rejects(manager.execute('session:analysis', 'run:models', 'call:models-analysis',
       { action: 'models' }, new AbortController().signal), /agent_capability_unavailable/);
     assert.equal(requests, 1);
+    assert.equal(memberships, 0, 'ordinary subagent discovery has no dependency on project membership');
   } finally { await manager.dispose(); }
 });
 
@@ -1127,6 +1136,15 @@ test('delegation evidence is delivered once, keeps call pairs intact and reuses 
   const replayed = messagesFromJournal(events, runId, []);
   assert.deepEqual(replayed.slice(0, contributions.length), contributions);
   assert.equal(replayed.length, contributions.length + 1);
+  add('agent.message.received', { sourceMemberId: 'worker-id', sourceMemberName: 'Worker', messageId: 'current-question',
+    deliveryId: 'delivery', messageType: 'question', replyTo: 'previous-message', text: 'What did the user decide?' });
+  const question = JSON.parse(messagesFromJournal(events, runId, []).at(-1).message.content);
+  assert.deepEqual(question.replyWith, { action: 'projectSend', to: [], type: 'answer', replyTo: 'current-question' });
+  for (const key of ['agentId','fromName','messageId','deliveryId','tags']) assert.equal(key in question,false);
+  assert.match(question.replyInstruction, /add your answer in text/u);
+  add('agent.message.received', { sourceMemberId: 'worker-id', messageId: 'answer', deliveryId: 'other',
+    messageType: 'answer', replyTo: 'current-question', text: 'Ready.' });
+  assert.equal(JSON.parse(messagesFromJournal(events, runId, []).at(-1).message.content).replyWith, undefined);
 });
 
 test('local Provider streams resume after silence, cancel immediately and close their connection', async (t) => {
@@ -1563,6 +1581,7 @@ test('message uses one prepared runtime through composition, completion, cache p
   assert.deepEqual(runStarted.payload.runtimeSnapshot, {
     ...preparation.snapshots[0],
     mode: 'full',
+    collaborationRole: 'standard',
   });
   assert.equal(composition.payload.providerRequestId, completion.payload.providerRequestId);
   assert.equal(completion.payload.providerRuntimeRef, runStarted.payload.runtimeSnapshot.provider.providerRuntimeRef);
@@ -2443,6 +2462,13 @@ test('tool prompt preparation binds exact callable tools and rejects invalid own
     catalogRevision: 'plugin-catalog:fixture',
     plugins: [],
   };
+  const longRef = 'tool-prompt:' + 'a'.repeat(150);
+  const [owner] = decodeToolPromptProviderSnapshots([{ providerRef: longRef + ':provider', origin: 'coreBuiltin',
+    contributions: [{ contributionRef: longRef, canonicalToolName: 'fs.read', usageGuidelines: ['Read text.'] }] }]);
+  const [preparedLong] = prepareToolPromptContributions([owner], [{ ...readTool, toolBindingRef: longRef + ':binding' }], selectedPlugins);
+  assertRuntimeContract('PreparedToolPromptContribution', preparedLong);
+  assert.equal(preparedLong.contributionRef, longRef);
+  assert.equal(preparedLong.preparedToolBindingRef, longRef + ':binding');
   const providers = decodeToolPromptProviderSnapshots([{
     providerRef: 'tool-prompt-provider:core',
     origin: 'coreBuiltin',
@@ -3703,8 +3729,7 @@ test('an explicit Plan uses read tools until user confirmation, then restores ex
     name, toolBindingRef: `binding:${name}`, description: name, availability: 'callable', origin: 'coreBuiltin',
     possibleEffects: [effect], inputSchema: { type: 'object', properties: {}, required: [] },
   }));
-  const preparation = fakeRunPreparation({ tools, contextWindowTokens: 100_000,
-    permissions: { 'agent.permissions.workspaceMutation': 'allow' } });
+  const preparation = fakeRunPreparation({ tools, contextWindowTokens: 100_000 });
   const requests = [];
   const provider = { async *stream(request) {
     requests.push(request);
@@ -3764,7 +3789,7 @@ test('one Plan confirmation resumes the same run while progress remains an expli
     availability: 'callable',
     origin: 'coreBuiltin',
   };
-  const preparation = fakeRunPreparation({ tools: [preparedTool], contextWindowTokens: 8_192 });
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' }, tools: [preparedTool], contextWindowTokens: 8_192 });
   const kernelRequests = [];
   const kernel = emptyKernel({
     async execute(request) {
@@ -3994,7 +4019,7 @@ test('confirmed Host Bash preserves failed execution and reports later Todo prog
     availability: 'callable',
     origin: 'coreBuiltin',
   };
-  const preparation = fakeRunPreparation({ contextWindowTokens: 64_000, tools: [preparedTool] });
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' }, contextWindowTokens: 64_000, tools: [preparedTool] });
   const kernelRequests = [];
   const shellOutput = (request, exitCode, stderr = '') => ({
     workspaceId: workspaceBinding.workspaceId,
@@ -4243,7 +4268,7 @@ test('confirmed fs.delete reads targetKind from canonical arguments and complete
     availability: 'callable',
     origin: 'coreBuiltin',
   };
-  const preparation = fakeRunPreparation({ contextWindowTokens: 8192, tools: [preparedTool] });
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' }, contextWindowTokens: 8192, tools: [preparedTool] });
   const kernelRequests = [];
   const kernel = emptyKernel({
     async execute(request) {
@@ -4364,7 +4389,7 @@ test('unfinished Todo preserves final explanation and progress while the run end
   const journal = new InMemoryCommandJournal();
   const sessionId = 'session:confirmed-plan-answer-rejected';
   await createSession(journal, sessionId, [workspaceBinding]);
-  const preparation = fakeRunPreparation();
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } });
   const providerRequests = [];
   const provider = {
     async *stream(request) {
@@ -4495,7 +4520,7 @@ test('Plan revisions preserve independent Todo and completed Todo does not revok
   const journal = new InMemoryCommandJournal();
   const sessionId = 'session:plan-revision-progress';
   await createSession(journal, sessionId, [workspaceBinding]);
-  const preparation = fakeRunPreparation({ contextWindowTokens: 100_000, tools: [{
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' }, contextWindowTokens: 100_000, tools: [{
     toolBindingRef: 'tool-binding:write:g1', name: 'fs.write', description: 'Write an approved file.',
     inputSchema: { type: 'object', required: ['path', 'content'], properties: { path: { type: 'string' }, content: { type: 'string' } } },
     possibleEffects: ['workspaceMutation'], availability: 'callable', origin: 'coreBuiltin',
@@ -4663,7 +4688,7 @@ test('plan rejection names the invalid manifest field and preserves the Provider
     yield providerEvent(request.requestId, 'tool.call', { callId: `call:plan-${requests.length}`, name: plan.name, input: candidate });
     yield providerEvent(request.requestId, 'completed', {});
   } };
-  const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation().port, 'plan-field-diagnostic');
+  const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } }).port, 'plan-field-diagnostic');
   t.after(() => actor.dispose());
   await actor.submit(messageCommand(sessionId, 'command:plan-field', 'Prepare the project.'));
   const waiting = await waitForProjection(actor, (value) => value.run?.status === 'waiting' && value.pendingPlan !== null);
@@ -4780,7 +4805,8 @@ for (const wire of ['ordered', 'aggregate']) test(`hosted search response usage 
 
 test('Provider usage validation reports conflicting counts and distinguishes observed hosted steps', async t => {
   for (const { label, hosted, usage, fields } of [
-    { label: 'single', hosted: false, usage: { inputTokens: 4100, outputTokens: 2 }, fields: ['inputTokens=4100', 'outputTokens=2', 'contextWindowTokens=4096'] },
+    { label: 'single', hosted: false, usage: { inputTokens: 4100, outputTokens: 2, cacheReadInputTokens:4000, cacheMissInputTokens:100, reasoningOutputTokens:1 }, fields: ['inputTokens=4100', 'outputTokens=2', 'contextWindowTokens=4096'] },
+    { label: 'invalid-window-cache', hosted: false, usage: {inputTokens:4100, outputTokens:2, cacheReadInputTokens:4000, cacheMissInputTokens:80}, fields: ['cacheReadInputTokens=4000','cacheMissInputTokens=80'] },
     { label: 'reasoning', hosted: true, usage: { inputTokens: 4100, outputTokens: 2, reasoningOutputTokens: 3 }, fields: ['reasoningOutputTokens=3', 'outputTokens=2'] },
     { label: 'cache', hosted: true, usage: { inputTokens: 4100, outputTokens: 2, cacheReadInputTokens: 4000, cacheMissInputTokens: 80 }, fields: ['cacheReadInputTokens=4000', 'cacheMissInputTokens=80', 'inputTokens=4100'] },
   ]) {
@@ -4791,6 +4817,7 @@ test('Provider usage validation reports conflicting counts and distinguishes obs
     const actor = actorWith(journal, sessionId, { async *stream(request) {
       if (hosted) yield providerEvent(request.requestId, 'output.item.completed', { outputIndex: 0,
         item: { type: 'web_search_call', id: 'ws_bound', status: 'completed' } });
+      else yield providerEvent(request.requestId, 'text.delta', {text:'This over-window body must not be committed.'});
       yield providerEvent(request.requestId, 'completed', { usage: { ...usage, contextWindowTokens: 4096 } });
     } }, emptyKernel(), preparation.port, label);
     t.after(() => actor.dispose());
@@ -4798,7 +4825,30 @@ test('Provider usage validation reports conflicting counts and distinguishes obs
     const failed = await waitForProjection(actor, value => value.run?.status === 'failed');
     assert.equal(failed.terminalError.code, 'provider_usage_invalid');
     for (const field of fields) assert.ok(failed.terminalError.message.includes(field), failed.terminalError.message);
-    assert.ok(!(await readEvents(journal, sessionId)).some(event => event.type === 'context.updated'));
+    const events = await readEvents(journal, sessionId);
+    const charges = events.filter(event => event.type === 'context.updated');
+    if (label === 'single') {
+      assert.equal(charges.length, 1, 'the completed Provider request reported a charge before this local rejection');
+      assert.equal(charges[0].payload.inputTokens, usage.inputTokens);
+      assert.equal(failed.tokenUsage.inputTokens, usage.inputTokens);
+      assert.equal(failed.tokenUsage.outputTokens, usage.outputTokens);
+      assert.equal(failed.tokenUsage.providerCallCount,1);
+      assert.equal(failed.tokenUsage.reportedCallCount, 1);
+      assert.equal(failed.tokenUsage.cacheReadInputTokens,4000);
+      assert.equal(failed.tokenUsage.cacheMissInputTokens,100);
+      assert.equal(failed.tokenUsage.reasoningUsage.outputTokens,1);
+      assert.equal(failed.contextUsage, null, 'out-of-window charges do not measure accepted context');
+      assert.equal(events.find(e => e.type === 'provider.turn.settled').payload.outcome, 'failed');
+      assert.equal(events.some(e => e.type === 'message.committed' && e.payload.role === 'assistant'), false);
+      assert.deepEqual(projectSession(loopSnapshot(sessionId,events).state).tokenUsage,failed.tokenUsage);
+      const archive = new SessionService(journal, {async create() { assert.fail('reading usage re-opened the actor'); }});
+      t.after(() => archive.dispose());
+      const overview = await archive.read({sessionId,view:'overview'});
+      assert.equal(overview.overview.measurement,null);
+      assert.deepEqual(overview.overview.totalTokenUsage,failed.tokenUsage);
+    } else {
+      assert.deepEqual(charges, [], 'inconsistent counters are never published as charges');
+    }
   }
 });
 
@@ -4847,6 +4897,36 @@ test('Provider cache fields are absent together or exactly partition one call in
     assert.equal(events.some((event) => event.type === 'context.updated'), false);
     await actor.dispose();
   }
+});
+
+test('a cancelled unanswered question replays one real terminal receipt before the next user input', () => {
+  const runId = 'run:question', callId = 'call:question', providerCallId = 'provider:question';
+  const event = (sequence, type, payload, extra = {}) => ({ type, sequence, runId, payload, ...extra });
+  const journal = [
+    event(1, 'interaction.requested', { interactionId: 'interaction:q', kind: 'question', mode: 'wait',
+      prompt: 'Choose a file.', providerCallId, allowFreeform: true }, { callId }),
+    event(2, 'provider.turn.settled', { providerRequestId: 'request:q', purpose: 'agent', outcome: 'completed',
+      orderedCallIds: [callId], orderedOutputBlocks: [{ kind: 'toolCall', callId, providerCallId,
+        toolName: 'interaction_request', item: { type: 'function_call', call_id: providerCallId, name: 'interaction_request', arguments: '{}' } }] }),
+    event(3, 'run.settled', { outcome: 'cancelled' }),
+    event(4, 'message.committed', { messageId: 'message:new', role: 'user', content: 'New request' }, { runId: 'run:new' }),
+  ];
+  const history = messagesFromJournal(journal, 'run:new', []);
+  const expected = { interactionId: 'interaction:q', status: 'cancelled' };
+  const check = items => {
+    const i = items.findIndex(x => x.message.providerOutputBlocks?.some(b => b.callId === callId));
+    assert.ok(i >= 0);
+    assert.equal(items[i + 1].message.providerCallId, providerCallId);
+    assert.deepEqual(JSON.parse(items[i + 1].message.content), expected);
+    assert.equal(items[i + 2].message.content, 'New request');
+    assert.equal(items.filter(x => x.message.toolCallId === callId).length, 1);
+  };
+  check(history);
+  for (const items of [history, history.filter(x => x.message.role !== 'tool')]) {
+    const fixed = { throughSequence: 4, contributions: new Map(items.map(x => [x.contributionId, x])) };
+    check(messagesFromJournal(journal, 'run:new', [], journal, false, undefined, new Map(), fixed));
+  }
+  assert.ok(messagesFromJournal(journal.slice(0, 2), runId, []).every(x => x.message.role !== 'tool'));
 });
 
 test('internal Todo progress remains observable without inserting a user message between an interaction and its result', async () => {
@@ -5644,12 +5724,16 @@ test('the real Session bridge persists model commands and passes effort through 
   const healthReplies = [await nextReply(), await nextReply()];
   assert.deepEqual(new Set(healthReplies.map((reply) => reply.requestId)), new Set(['bridge-limit', 'bridge-next']));
   assert.ok(healthReplies.every((reply) => reply.ok && reply.data.state === 'ready'));
-  const sessionId = 'session:bridge-settings';
+  const sessionId = 'session:bridge-settings:' + '会话🙂'.repeat(48);
   assert.equal((await send('createSession', { sessionId, displayTitle: 'Bridge fixture', workspaceBindings: [] })).ok, true);
-  const command = { schemaVersion: 'achbit.command.v3', type: 'session.model-settings.set', commandId: 'command:wire-settings', sessionId, settings: { profileId: 'profile:wire', reasoningEffortOverride: 'medium' } };
+  const command = { schemaVersion: 'achbit.command.v3', type: 'session.model-settings.set', commandId: sessionId + ':command:wire-settings', sessionId, settings: { profileId: 'profile:wire', reasoningEffortOverride: 'medium' } };
   const saved = await send('submit', { command });
   assert.equal(saved.ok, true, JSON.stringify(saved));
   const projection = (await send('snapshot', { sessionId })).data;
+  assert.equal(projection.sessionId, sessionId);
+  assert.deepEqual((await send('submit', { command })).data, { ...saved.data, status: 'replayed' });
+  const malformed = await send('submit', { command: { ...command, sessionId: sessionId + '\n' } });
+  assert.equal(malformed.error.code, 'conversation_command_invalid');
   assert.deepEqual(projection.modelSettings, command.settings);
   assert.equal(projection.run, null);
   const team = { ...command, type: 'session.subagent-settings.set', commandId: 'command:wire-team', settings: { ...projection.subagentSettings, enabled: true } };
@@ -5702,7 +5786,7 @@ test('reopening a run waiting for Plan confirmation restores its original effort
   const journal = new InMemoryCommandJournal();
   const sessionId = 'session:plan-effort';
   await createSession(journal, sessionId, [workspaceBinding]);
-  const preparation = fakeRunPreparation({ reasoningEffort: 'high' });
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' }, reasoningEffort: 'high' });
   let turns = 0;
   const provider = { async *stream(request) {
     turns += 1;
@@ -5883,7 +5967,7 @@ test('plan preview streams formed fields at the same revision and publishes only
   const journal = new InMemoryCommandJournal();
   const sessionId = 'session:streamed-plan';
   await createSession(journal, sessionId, [workspaceBinding]);
-  const preparation = fakeRunPreparation();
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } });
   const input = { title: 'Inspect the project', summary: 'Read the relevant source.', steps: [{ stepId: 'inspect', title: 'Read source', details: 'Inspect the source.' }], mutationManifest: [] };
   const serialized = JSON.stringify(input);
   const split = serialized.indexOf(',"steps"');
@@ -5945,7 +6029,7 @@ for (const outcome of ['failed', 'cancelled']) test(`an unfinished plan preview 
   const journal = new InMemoryCommandJournal();
   const sessionId = `session:preview-${outcome}`;
   await createSession(journal, sessionId, [workspaceBinding]);
-  const preparation = fakeRunPreparation();
+  const preparation = fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' } });
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   const provider = { async *stream(request, signal) {
@@ -6098,7 +6182,7 @@ test('mixed Plan batches are rejected before any effect and can be corrected to 
         { workspace: 'primary', path: 'probe.txt' }, 1);
       yield providerEvent(request.requestId, 'completed', {});
     } };
-    const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation({ tools: [tool], contextWindowTokens: 8192 }).port, `mixed-${surface}`);
+    const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation({ permissions: { 'agent.permissions.workspaceMutation': 'plan' }, tools: [tool], contextWindowTokens: 8192 }).port, `mixed-${surface}`);
     t.after(() => actor.dispose());
     await actor.submit(messageCommand(sessionId, 'command:start', 'Prepare a plan.'));
     const projection = await waitForProjection(actor, (value) => value.pendingPlan !== null);

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { ModelConnection, ProviderAdapterDescriptor } from '@achbit/protocol';
-import { Button, CloseButton, ModalDialog, PanelHeader, UiIcon } from '../../../ui-components';
+import { Button, CloseButton, ModalDialog, PanelHeader, SegmentedControl, UiIcon } from '../../../ui-components';
 import { useUiOwner } from '../../../ui-ownership/useUiOwner';
 import { patchLlmProfiles } from '../../../services/apiClient';
 import ModelEditor, { newModelDraft } from './ModelEditor';
@@ -39,10 +39,10 @@ export default function ModelPickerDialog({ connection, adapter, onClose, onSave
     <section {...owner.part('dialog')} className="achbit-gui-text-dialog model-picker-dialog">
       <PanelHeader><h2>{text('添加模型', 'Add model')}</h2><CloseButton {...owner.action('close', 'click')} aria-label={text('关闭', 'Close')} disabled={busy} onClick={onClose} /></PanelHeader>
       <div className="model-picker-context">{connection.name}{connection.name !== adapter.name && <span>{adapter.name}</span>}</div>
-      <div className="model-picker-tabs" role="group" aria-label={text('模型来源', 'Model source')}>
+      <SegmentedControl className="model-picker-tabs" aria-label={text('模型来源', 'Model source')}>
         <Button {...owner.action('catalog', 'click')} aria-pressed={mode === 'catalog'} disabled={busy} onClick={() => setMode('catalog')}>{text('提供商型号', 'Provider models')}</Button>
         <Button {...owner.action('custom', 'click')} aria-pressed={mode === 'custom'} disabled={busy} onClick={() => { setVisitedCustom(true); setMode('custom'); }}>{text('自定义模型', 'Custom model')}</Button>
-      </div>
+      </SegmentedControl>
       {mode === 'catalog' && <>
         <div className="model-picker-body">
           <input {...owner.action('search', 'type')} className="settings-field__input" aria-label={text('搜索模型', 'Search models')} placeholder={text('搜索名称或模型 ID', 'Search name or model ID')}

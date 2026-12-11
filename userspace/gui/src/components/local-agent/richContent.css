@@ -202,3 +202,5 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-process-heading { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
 .local-agent .conversation-process-heading .conversation-process-toggle { margin: 0; }
 .conversation-run-timing { color: var(--ac-muted); font-size: var(--ac-font-label); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.conversation-markdown a[data-artifact-link] { cursor: pointer; text-decoration: underline; }

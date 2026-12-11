@@ -6,6 +6,8 @@ mod file_reader;
 mod open_file;
 
 mod completion_sound;
+#[cfg(target_os = "macos")]
+mod conversation_stream;
 mod host_control;
 #[path = "../../../shared/native_browser/mod.rs"]
 mod native_browser;
@@ -357,6 +359,10 @@ fn main() {
         achbit_window_toggle_maximize,
         achbit_window_close,
         achbit_open_external_url,
+        #[cfg(target_os = "macos")]
+        conversation_stream::achbit_start_conversation_events,
+        #[cfg(target_os = "macos")]
+        conversation_stream::achbit_stop_conversation_events,
         notifications::achbit_notify_completed,
         completion_sound::achbit_completion_sound,
         completion_sound::achbit_set_completion_sound,
@@ -364,6 +370,7 @@ fn main() {
         ssh_gui::achbit_connect_ssh,
         ssh_gui::achbit_open_local,
         native_browser::achbit_browser_host,
+        native_browser::tools_menu::achbit_browser_tools_menu,
         native_browser::achbit_browser_command
     ];
     let app = tauri::Builder::default()
@@ -519,6 +526,8 @@ fn main() {
             app.manage(HostStartupStatusStore::new());
             app.manage(ssh_auth::AuthUi::default());
             app.manage(notifications::CompletionQueue::default());
+            #[cfg(target_os = "macos")]
+            app.manage(conversation_stream::ConversationStream::default());
             product_update::start(app.handle())?;
             // Host startup and WebView initialization are independent. A cold
             // WebView2 profile must not delay the daemon's startup work.
@@ -585,6 +594,8 @@ fn main() {
                 if matches!(event, WindowEvent::CloseRequested { .. }) {
                     window_state::save_main(window.app_handle());
                 }
+                #[cfg(target_os = "macos")]
+                window.state::<conversation_stream::ConversationStream>().stop(None);
                 notifications::stop(window.app_handle());
                 window.state::<ssh_auth::AuthUi>().cancel();
                 if let Some(browser) = window.try_state::<native_browser::NativeBrowser>() {
@@ -1004,6 +1015,7 @@ fn initialize_main_window(
         &native_ui::configured_language(&runtime_locations().user.config_dir)?,
     )?;
     app.on_menu_event(|app, event| {
+        native_browser::tools_menu::selected(app, event.id().as_ref());
         if event.id().as_ref() == "reload-interface" {
             let _ = tauri::Emitter::emit_to(app, "main", "achbit:reload-interface", ());
         }
@@ -1066,6 +1078,7 @@ fn host_bootstrap_script(
     let bootstrap = serde_json::json!({
         "schemaVersion":"achbit.host-ui-bootstrap", "host":target.host, "port":target.port.to_string(),
         "uiToken":host_tokens.ui_token(), "windowChrome":if cfg!(target_os="macos") && !preview {"nativeOverlay"} else {"custom"},
+        "nativeConversationEvents": cfg!(target_os="macos") && !preview,
         "remote": target.ssh.is_some(), "remoteLabel": target.ssh_endpoint
     });
     format!("Object.defineProperty(window,'__ACHBIT_HOST_BOOT__',{{value:Object.freeze({bootstrap}),writable:false,configurable:true}});")
@@ -2260,8 +2273,11 @@ mod tests {
         let occupied_proxy = admit_private_host_ports(&target, true).unwrap_err();
         assert_eq!(occupied_proxy.code, "host_startup_port_in_use");
         assert!(occupied_proxy.message.contains("Host proxy"));
-        drop(proxy); // Retry has reclaimed its private proxy, not the daemon.
-        assert!(admit_private_host_ports(&target, true).is_ok());
+        // Drain the successful probe before releasing its listener and reusing the port.
+        drop(proxy.accept().unwrap());
+        drop(proxy);
+        admit_private_host_ports(&target, true)
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
         let occupied_daemon = admit_private_host_ports(&target, false).unwrap_err();
         assert_eq!(occupied_daemon.code, "host_startup_port_in_use");
         assert!(occupied_daemon.message.contains("Kernel daemon"));
@@ -2290,10 +2306,14 @@ mod tests {
             "printf '%s\\n' 'session_store_event_schema_mismatch: original error' >&2; exit 17",
         ]);
         configure_process_capture(&mut command, Some(&directory), "daemon").unwrap();
+        // Keep a valid address reserved but never answer the readiness probe. The
+        // failing child owns the diagnostic; a connect to port zero is invalid on macOS.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
         let failure = start_gui_component(
             &mut command,
             "127.0.0.1",
-            "0",
+            &port,
             KERNEL_DAEMON_SERVICE,
             "test-instance",
             HOST_SHELL_TOKEN_HEADER,
@@ -2307,7 +2327,11 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(failure.stage, "daemonIdentity");
         assert_eq!(failure.code, "host_startup_daemon_failed");
-        assert!(failure.message.contains("exit status: 17"));
+        assert!(
+            failure.message.contains("exit status: 17"),
+            "{}",
+            failure.message
+        );
         assert!(failure
             .message
             .contains("session_store_event_schema_mismatch: original error"));

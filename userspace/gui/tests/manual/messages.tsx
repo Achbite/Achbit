@@ -146,7 +146,15 @@ const questionProjection = (long: boolean): SessionProjection => ({ ...initial, 
     runId: question.runId, callId: question.callId, sequence: question.sequence }],
   timeline: [...initial.timeline.slice(0, 2), { kind: 'toolGroup', timelineId: 'timeline:question', sequence: 5, activityIds: [question.interactionId] }],
 });
-useLocalAgentStore.setState({ sessionId, projection: initialMode.startsWith('question') ? questionProjection(initialMode === 'question-long') : initial, loading: false, submitting: false, catalogBusy: false,
+function answeredQuestionProjection():SessionProjection {
+  const source = questionProjection(true);
+  const question = {...source.interactions[0]!,status:'answered' as const,response:'window'};
+  const answer = {...messages[0]!,messageId:'answered-choice',sequence:6,content:'window',commandId:'gui-answer',
+    filesystemReferences:[],replyToInteraction:{interactionId:question.interactionId,prompt:question.prompt}};
+  return {...source, revision:6, interactions:[question], messages:[...source.messages,answer],
+    timeline:[...source.timeline,{kind:'message',timelineId:'timeline:answer',messageId:answer.messageId,sequence:6}]};
+}
+useLocalAgentStore.setState({ sessionId, projection: initialMode==='question-answered' ? answeredQuestionProjection() : initialMode.startsWith('question') ? questionProjection(initialMode === 'question-long') : initial, loading: false, submitting: false, catalogBusy: false,
   profiles: [{ id: 'profile:preview', name: 'DeepSeek Flash', enabled: true }] as never, selectedProfileId: 'profile:preview' });
 
 function Preview() {
@@ -247,7 +255,7 @@ function Preview() {
         openAttachment={async source => { Object.assign(window, { openedMessageAttachment: source }); }} openWorkspaceResource={async () => {}} setUiActionError={setError} canEditMessage={composer.canEditMessage} onEditMessage={composer.beginMessageEdit} />
     </div></div><ConversationComposer onOpenAttachment={async source => { Object.assign(window, { openedDraftAttachment: source }); }} conversationBodyRef={viewport.bodyRef} language={language} composer={composer} uiActionError={error}
       onDismissUiActionError={() => setError(null)} onEditBrowserReview={review => setResult(`浏览器批注：${JSON.stringify(review)}`)} /></main>
-    {layoutCheck && <AchbitTaskPanel projection={projection} language={language} />}
+    {layoutCheck && <AchbitTaskPanel active projection={projection} language={language} />}
     </div>
     <output className="fixture-result" aria-label="命令回执">{result}</output>
   </>;

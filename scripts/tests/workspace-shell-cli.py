@@ -38,11 +38,47 @@ class Provider(fixture.MockProviderHandler):
             body = json.loads(self.rfile.read(int(self.headers['content-length'])))
             if self.respond_to_title(body):
                 return
-            ordinal, names, results = self.provider_state.inspect(body)
+            _, names, results = self.provider_state.inspect(body)
+            state = self.provider_state
             self.send_response(200)
             self.send_header('content-type', 'text/event-stream')
             self.send_header('connection', 'close')
             self.end_headers()
+            # An ordinary Shell call returns an active receipt at the foreground
+            # deadline. Like the real model, wait for its own terminal job before
+            # interpreting output or submitting the next phase's commands.
+            terminal = getattr(state, 'workspace_terminal', {})
+            for payload in fixture.json_payloads(body):
+                job = payload.get('process')
+                if isinstance(job, dict) and job.get('status') in ('completed', 'failed', 'cancelled'):
+                    terminal[job['jobId']] = job
+            for call, value in results.items():
+                if call.startswith('wait-shell-') and isinstance(value, dict) and value.get('status') in ('completed', 'failed', 'cancelled'):
+                    terminal[value['jobId']] = value
+            state.workspace_terminal = terminal
+            pending = []
+            waits = getattr(state, 'workspace_waits', 0)
+            for call, result in list(results.items()):
+                if call.startswith('wait-shell-') or not isinstance(result, dict) or result.get('status') != 'active':
+                    continue
+                job_id = result['jobId']
+                job = terminal.get(job_id)
+                if job is None:
+                    pending.append(job_id)
+                else:
+                    result = job.get('result', job)
+                    results[call] = result if job['status'] == 'completed' else {**job, 'result': result}
+            if pending:
+                require(waits < 16, f'Workspace jobs never became terminal: {pending}')
+                name = next(tool['function']['name'] for tool in body['tools']
+                            if 'wait' in tool['function']['parameters'].get('properties', {}).get('action', {}).get('enum', []))
+                state.workspace_waits = waits + 1
+                self._send_tool_calls([(f'wait-shell-{waits}-{i}', name, {'action': 'wait', 'jobId': job})
+                                       for i, job in enumerate(pending)])
+                return
+            ordinal = getattr(state, 'workspace_stage', 0) + 1
+            state.workspace_stage = ordinal
+
             def shell(call, command, **extra):
                 return (call, names['bash'], {'command': command, **extra})
             if ordinal == 1:
@@ -143,12 +179,19 @@ class ShutdownProvider(fixture.MockProviderHandler):
             body = json.loads(self.rfile.read(int(self.headers['content-length'])))
             if self.respond_to_title(body):
                 return
-            ordinal, names, _ = self.provider_state.inspect(body)
-            require(ordinal == 1, 'Shutdown must cancel the active Shell before another model call')
+            ordinal, names, results = self.provider_state.inspect(body)
+            require(ordinal <= 2, 'Shutdown must stop the waiting Shell before a further model call')
             self.send_response(200)
             self.send_header('content-type', 'text/event-stream')
             self.send_header('connection', 'close')
             self.end_headers()
+            if ordinal == 2:
+                active = results['long-shell']
+                require(active.get('status') == 'active' and active.get('jobId'), active)
+                process = next(tool['function']['name'] for tool in body['tools']
+                               if 'wait' in tool['function']['parameters'].get('properties', {}).get('action', {}).get('enum', []))
+                self._send_tool_calls([('wait-shutdown', process, {'action': 'wait', 'jobId': active['jobId']})])
+                return
             self._send_tool_calls([('long-shell', names['bash'], {'command': command(
                 'sleep 120 & child=$!; printf "managed-pid:%s\\nmanaged-child:%s\\n" "$$" "$child"; wait "$child"',
                 'Write-Output "managed-pid:$PID"; Start-Sleep -Seconds 120')})])
@@ -163,7 +206,7 @@ def check_active_shutdown():
     process_spec = importlib.util.spec_from_file_location('managed_process_check', Path(__file__).with_name('managed-process-cli.py'))
     process_check = importlib.util.module_from_spec(process_spec)
     process_spec.loader.exec_module(process_check)
-    with tempfile.TemporaryDirectory(prefix='workspace-shutdown-', dir=fixture.ROOT / '.build-cache') as directory, ExitStack() as cleanup:
+    with tempfile.TemporaryDirectory(prefix='workspace-shutdown-', dir=Path(os.environ.get('ACHBIT_E2E_SCRATCH', str(fixture.ROOT / '.build-cache')))) as directory, ExitStack() as cleanup:
         root = Path(directory)
         workspace = root / 'workspace'
         workspace.mkdir()
@@ -210,7 +253,8 @@ def check_active_shutdown():
                 if ('managed-child:' if MACOS else 'managed-pid:') in path.read_text(encoding='utf-8'):
                     return path
             return None
-        fixture.wait_until(running_output, 60 if WINDOWS else 15, 'Workspace Shell did not actually start')
+        active_output = fixture.wait_until(running_output, 60 if WINDOWS else 15, 'Workspace Shell did not actually start')
+        observed = active_output.read_text(encoding='utf-8')
         stop = subprocess.run([str(fixture.CLI_BINARY), '--api', daemon.base_url, '--no-auto-start-kernel', 'stop-host'],
             cwd=fixture.ROOT, env=environment, capture_output=True, text=True, encoding='utf-8', timeout=100,
             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
@@ -223,13 +267,24 @@ def check_active_shutdown():
         with closing(fixture.sqlite_read_only(daemon.config_root / 'data/agent-runtime/session.sqlite3')) as database:
             events = [(kind, json.loads(payload)) for kind, payload in database.execute(
                 'SELECT event_type,payload_json FROM session_events WHERE session_id=? ORDER BY sequence', (session,))]
-        records = [payload['record'] for kind, payload in events if kind == 'tool.completed']
-        require(len(records) == 1 and records[0]['outcome'] == 'indeterminate'
-                and records[0]['error']['code'] == 'tool_effect_outcome_unknown', records)
-        require(records[0]['output']['executionScope'] == 'workspace', records[0])
-        output = records[0]['output']
+        records = [payload['record'] for kind, payload in events
+                   if kind == 'tool.completed' and payload['record']['toolName'] == SHELL]
+        require(len(records) == 1, records)
+        receipt = records[0]['output']
+        if receipt.get('job'):
+            job_id = receipt['job']['jobId']
+            terminal = [payload['job'] for kind, payload in events if kind == 'process.updated'
+                        and payload['job']['jobId'] == job_id and payload['job']['status'] != 'active']
+            require(terminal and terminal[-1]['status'] in ('cancelled', 'failed'),
+                    f"Managed shutdown did not retain a terminal job: {job_id}")
+            output = terminal[-1]['result']
+        else:
+            require(records[0]['outcome'] == 'indeterminate'
+                    and records[0]['error']['code'] == 'tool_effect_outcome_unknown', records)
+            output = receipt
+        require(output['executionScope'] == 'workspace', output)
         require(output['success'] is False and output['timedOut'] is False, output)
-        pid = int(next(line.removeprefix('managed-pid:') for line in output['stdout'].splitlines() if line.startswith('managed-pid:')))
+        pid = int(next(line.removeprefix('managed-pid:') for line in observed.splitlines() if line.startswith('managed-pid:')))
         process_check.assert_pid_stopped(pid)
         if MACOS:
             child = int(next(line.removeprefix('managed-child:') for line in output['stdout'].splitlines() if line.startswith('managed-child:')))
@@ -271,7 +326,7 @@ def main():
                     and 'allowed-write sample' in negative['reason'], negative)
     # OS scratch is deliberately writable by macOS tools. Exercise project
     # boundaries outside that grant, while retaining disposable fixture ownership.
-    scratch = fixture.ROOT / '.build-cache'
+    scratch = Path(os.environ.get('ACHBIT_E2E_SCRATCH', str(fixture.ROOT / '.build-cache')))
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='workspace-shell-', dir=scratch) as directory:
         root = Path(directory); workspace = root / 'workspace'; workspace.mkdir()
@@ -303,7 +358,7 @@ def main():
             state.assert_healthy()
             waiting = fixture.projection(daemon, session)
             require(waiting['pendingApproval'] is None and waiting['pendingPlan'] is not None, 'Read-only Shell should continue directly to the Plan')
-            require(len(state.requests) == 2, 'Provider did not advance after the read-only Shell')
+            require(state.workspace_stage == 2, 'Provider did not advance after the read-only Shell')
             require(not (workspace / 'build/output.txt').exists(), 'Output created before Plan confirmation')
             result = fixture.cli(daemon, session, '/reply 1', run_timeout_seconds=240 if WINDOWS else 15)
             state.assert_healthy()
@@ -320,18 +375,38 @@ def main():
                 require(database.execute("select count(*) from session_events where event_type='approval.requested'").fetchone()[0] == 0, 'Sandboxed reads and Plan-authorized writes must not request Host approval')
                 pty_outputs = [json.loads(row[0])['record']['output'] for row in database.execute(
                     "SELECT payload_json FROM session_events WHERE event_type='tool.completed' AND json_extract(payload_json, '$.record.input.terminal') IS NOT NULL")]
-                require(any(out.get('terminal') is True for out in pty_outputs), 'Kernel did not run the real PTY')
+                managed_terminal = {
+                    job['jobId']: job for raw, in database.execute(
+                        "SELECT payload_json FROM session_events WHERE event_type='process.updated'")
+                    if (job := json.loads(raw)['job']).get('status') in ('completed', 'failed', 'cancelled')
+                }
+                def final_shell(out):
+                    job = out.get('job')
+                    if not job:
+                        return out
+                    require(job['jobId'] in managed_terminal, f"Missing terminal event for {job['jobId']}")
+                    return managed_terminal[job['jobId']]['result']
+                require(any(final_shell(out).get('terminal') is True for out in pty_outputs), 'Kernel did not run the real PTY')
                 if WINDOWS or MACOS:
                     stored = [json.loads(row[0])['record'] for row in database.execute(
                         "SELECT payload_json FROM session_events WHERE event_type='tool.completed' AND json_extract(payload_json, '$.record.toolName') IN ('bash', 'powershell')")]
                     require(len(stored) >= 8, 'Expected actual workspace Shell records')
-                    views = {a['callId']: a for a in projection['activities'] if a.get('tool', {}).get('shell')}
+                    views = {a['callId']: a for a in projection['activities']
+                             if a.get('tool', {}).get('shell') or a.get('tool', {}).get('process')}
                     with closing(fixture.sqlite_read_only(daemon.config_root / 'data/agent-runtime/tool-record.sqlite3')) as kernel:
                         attempts = {(call, attempt): json.loads(raw) for call, attempt, raw in kernel.execute(
                             'SELECT call_id, attempt_id, record_json FROM tool_records WHERE session_id=?', (session,))}
                     for record in stored:
-                        out = record['output']; diag = out['details']['sandbox']
+                        receipt = record['output']; out = final_shell(receipt); diag = out['details']['sandbox']
                         original = attempts[(record['callId'], record['attemptId'])]
+                        view = views[record['callId']]['tool']
+                        if receipt.get('job'):
+                            job = managed_terminal[receipt['job']['jobId']]
+                            require(original['recordId'] == record['recordId'] and original['output']['job']['jobId'] == job['jobId'] and job['callId'] == record['callId'], job)
+                            process = view.get('process') or {}
+                            require(process.get('sandbox') == diag and views[record['callId']]['status'] == job['status'] and process.get('jobId') == job['jobId'] and process.get('result', {}).get('exitCode') == out.get('exitCode'), process)
+                            require(not Path(out['paths']['scratch']).exists() and out['executionScope'] == 'workspace' and diag['networkGranted'] is False, diag)
+                            continue
                         require(original['recordId'] == record['recordId'] and original['output']['details']['sandbox'] == diag, record['callId'])
                         require(original['outcome'] == record['outcome'] and original['output']['exitCode'] == out['exitCode'], record['callId'])
                         view = views[record['callId']]['tool']
@@ -347,7 +422,7 @@ def main():
                 runtime = json.loads(database.execute("select payload_json from session_events where event_type='run.started' order by sequence limit 1").fetchone()[0])['runtimeSnapshot']
                 print('[workspace-shell-cli] selected environment:', json.dumps(runtime['environment']['shell']))
             daemon.shutdown()
-            print('[workspace-shell-cli] PASS: read-only Shell without approval, confirmed directory grant, unapproved workspace path rejection, Unicode write, outside read/write rejection, exit 7, real PTY, offline policy, timeout, final settlement and owned Host shutdown; 7 fixture Provider requests.')
+            print(f"[workspace-shell-cli] PASS: read-only Shell without approval, confirmed directory grant, unapproved workspace path rejection, Unicode write, outside read/write rejection, exit 7, real PTY, offline policy, timeout, final settlement and owned Host shutdown; {len(state.requests)} fixture Provider requests ({getattr(state, 'workspace_waits', 0)} wait batches).")
         except BaseException:
             print(daemon.log_tail())
             store = daemon.config_root / 'data/agent-runtime/session.sqlite3'

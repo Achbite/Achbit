@@ -39,6 +39,7 @@ export function prepareContextCompaction(input: {
   events: readonly SessionEvent[];
   historyEvents?: readonly SessionEvent[];
   requestEvent: ContextCompactionRequestEvent;
+  projectReply?: import('./projectMailbox.js').ConfirmedProjectReply;
   toolStage?: import('./plugins.js').SessionToolStage;
   optionalControlTools?: readonly string[];
   toolGuidance?: readonly ToolGuidanceContributor[];
@@ -56,6 +57,7 @@ export function prepareContextCompaction(input: {
     events: sourceEvents,
     modelViewEvents: input.events,
     historyEvents: input.historyEvents,
+    projectReply: input.projectReply && input.projectReply.sourceSequence <= cutoff ? input.projectReply : undefined,
     workspaceBindings: input.workspaceBindings,
     directoryBindings: input.directoryBindings,
     providerRequestId: input.requestEvent.payload.providerRequestId,

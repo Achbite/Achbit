@@ -1,0 +1,829 @@
+//! The root owner lease serializes writers across Host processes. The index holds
+//! opaque entry references and a redo record. Credential values stay in their backend.
+use crate::{llm_secret_store_is_current, read_optional_json_file, HostPaths};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod encrypted_file;
+
+pub(crate) type Changes = BTreeMap<String, Option<String>>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Storage {
+    #[default]
+    System,
+    #[cfg(any(target_os = "macos", all(unix, test)))]
+    EncryptedFile,
+}
+
+impl Storage {
+    fn is_system(&self) -> bool {
+        *self == Self::System
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    id: String,
+    parts: usize,
+    #[serde(default, skip_serializing_if = "Storage::is_system")]
+    storage: Storage,
+}
+
+impl Item {
+    fn new(value: &str, storage: Storage) -> Result<Self, String> {
+        Ok(Self {
+            id: crate::new_runtime_ref("entry")?,
+            parts: if storage.is_system() {
+                value.len().div_ceil(PART_SIZE)
+            } else {
+                1
+            },
+            storage,
+        })
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    items: BTreeMap<String, Item>,
+    garbage: Vec<Item>,
+    profiles_to_install: Option<Value>,
+    remove_legacy: bool,
+    #[serde(default)]
+    legacy_retired: bool,
+    // Preallocate one opaque destination for each remaining legacy reference.
+    // A denied write or interrupted read-back reuses that destination on retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_imports: Option<BTreeMap<String, Item>>,
+    // Set only while advancing a legacy file. Preserve a replaced file for review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    import_source: Option<LegacySource>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacySource {
+    bytes: u64,
+    modified: std::time::SystemTime,
+}
+
+fn legacy_source(path: &Path) -> Result<LegacySource, String> {
+    let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
+    Ok(LegacySource {
+        bytes: metadata.len(),
+        modified: metadata.modified().map_err(|e| e.to_string())?,
+    })
+}
+
+// Windows Credential Manager permits 2560 bytes per entry. Keep the remainder
+// as bytes so a boundary inside a UTF-8 character round-trips unchanged.
+const PART_SIZE: usize = if cfg!(any(windows, test)) {
+    2048
+} else {
+    usize::MAX
+};
+
+fn service(legacy: &Path) -> String {
+    let parent = legacy.parent().unwrap();
+    let root = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
+    let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    format!("com.achbite.achbit.model-credentials.v1.{hash:x}")
+}
+
+fn account(item: &Item, part: usize) -> String {
+    format!("{}-{part}", item.id)
+}
+
+#[cfg(not(test))]
+mod native {
+    use keyring::{Entry, Error};
+
+    #[cfg(target_os = "macos")]
+    pub(super) const STORAGE: super::Storage = super::Storage::EncryptedFile;
+    #[cfg(not(target_os = "macos"))]
+    pub(super) const STORAGE: super::Storage = super::Storage::System;
+
+    fn explain(error: Error) -> String {
+        #[cfg(target_os = "macos")]
+        if let Some(status) = std::error::Error::source(&error)
+            .and_then(|cause| cause.downcast_ref::<security_framework::base::Error>())
+        {
+            return format!("macOS 钥匙串访问失败（OSStatus {}）。请检查当前用户的钥匙串授权后重试。系统信息：{status}", status.code());
+        }
+        format!("系统凭据库不可用；请检查当前用户的凭据服务或解锁密钥库。{error}")
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn set(service: &str, id: &str, value: &[u8]) -> Result<(), String> {
+        Entry::new(service, id)
+            .map_err(explain)?
+            .set_secret(value)
+            .map_err(explain)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set(service: &str, id: &str, value: &[u8]) -> Result<(), String> {
+        use windows_sys::Win32::Security::Credentials::{
+            CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE,
+            CRED_TYPE_GENERIC,
+        };
+
+        const _: () = assert!(super::PART_SIZE <= CRED_MAX_CREDENTIAL_BLOB_SIZE as usize);
+        if value.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+            return Err("凭据分块超过 Windows 凭据管理器的大小限制。".into());
+        }
+        // Keep the existing keyring target name so persisted references still resolve.
+        // keyring's set_secret writes with enterprise persistence, which may roam.
+        let entry =
+            keyring::windows::WinCredential::new_with_target(None, service, id).map_err(explain)?;
+        let mut target: Vec<u16> = entry.target_name.encode_utf16().chain(Some(0)).collect();
+        let mut user: Vec<u16> = entry.username.encode_utf16().chain(Some(0)).collect();
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            UserName: user.as_mut_ptr(),
+            CredentialBlobSize: value.len() as u32,
+            CredentialBlob: value.as_ptr().cast_mut(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            ..Default::default()
+        };
+        // CredWriteW consumes an input-only structure. The buffers stay alive for
+        // the synchronous call, and its size-delimited blob may contain any bytes.
+        if unsafe { CredWriteW(&credential, 0) } == 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(explain(Error::PlatformFailure(Box::new(error))));
+        }
+        Ok(())
+    }
+
+    pub(super) fn get(service: &str, id: &str) -> Result<Vec<u8>, String> {
+        Entry::new(service, id)
+            .map_err(explain)?
+            .get_secret()
+            .map_err(|error| match error {
+                Error::NoEntry => "系统凭据库中缺少已配置的条目，请重新配置凭据。".into(),
+                _ => explain(error),
+            })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) use crate::utils::remove_macos_keychain_entry as remove;
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn remove(service: &str, id: &str) -> Result<(), String> {
+        match Entry::new(service, id)
+            .map_err(explain)?
+            .delete_credential()
+        {
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(error) => Err(explain(error)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod native {
+    // This backend simulates a lockable system credential store on every test host.
+    pub(super) const STORAGE: super::Storage = super::Storage::System;
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static LOCKED: LazyLock<Mutex<std::collections::HashSet<String>>> =
+        LazyLock::new(Default::default);
+    pub(super) fn lock(service: &str, locked: bool) {
+        let mut services = LOCKED.lock().unwrap();
+        if locked {
+            services.insert(service.to_owned());
+        } else {
+            services.remove(service);
+        }
+    }
+    fn check(service: &str) -> Result<(), String> {
+        if LOCKED.lock().unwrap().contains(service) {
+            Err("fixture vault locked".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    static ITEMS: LazyLock<Mutex<HashMap<(String, String), Vec<u8>>>> =
+        LazyLock::new(Default::default);
+
+    pub(super) fn set(service: &str, id: &str, value: &[u8]) -> Result<(), String> {
+        check(service)?;
+        check(&format!("{service}/{id}"))?;
+        ITEMS
+            .lock()
+            .unwrap()
+            .insert((service.into(), id.into()), value.to_vec());
+        Ok(())
+    }
+    pub(super) fn get(service: &str, id: &str) -> Result<Vec<u8>, String> {
+        check(service)?;
+        check(&format!("{service}/{id}"))?;
+        ITEMS
+            .lock()
+            .unwrap()
+            .get(&(service.into(), id.into()))
+            .cloned()
+            .ok_or("missing fixture entry".into())
+    }
+    pub(super) fn remove(service: &str, id: &str) -> Result<(), String> {
+        check(service)?;
+        check(&format!("{service}/{id}"))?;
+        ITEMS.lock().unwrap().remove(&(service.into(), id.into()));
+        Ok(())
+    }
+}
+
+pub(crate) fn index_path(legacy: &Path) -> std::path::PathBuf {
+    legacy.with_file_name("credential-vault-v1.json")
+}
+
+fn load(legacy: &Path) -> Result<Option<Index>, String> {
+    read_optional_json_file(&index_path(legacy))?
+        .map(|value| serde_json::from_value(value).map_err(|e| format!("凭据索引无效：{e}")))
+        .transpose()
+}
+
+fn sync_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    fs::File::open(path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
+    let _ = path;
+    Ok(())
+}
+
+fn persist(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let parent = path.parent().ok_or("缺少配置目录。")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut file, value).map_err(|e| e.to_string())?;
+    file.flush()
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    sync_directory(parent)
+}
+
+fn remove_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => sync_directory(path.parent().unwrap()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("清理 {} 失败：{e}", path.display())),
+    }
+}
+
+fn install_files(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
+    let legacy = &paths.llm_secrets_path;
+    if let Some(profiles) = &index.profiles_to_install {
+        persist(&paths.llm_profiles_path, profiles)?;
+        index.profiles_to_install = None;
+        // Further profile-only edits must never be overwritten by cleanup replay.
+        persist(&index_path(legacy), index)?;
+    }
+    if index.remove_legacy {
+        remove_file(&legacy.with_extension("json.tmp"))?;
+        remove_file(legacy)?;
+        index.remove_legacy = false;
+        persist(&index_path(legacy), index)?;
+    }
+    Ok(())
+}
+
+fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
+    install_files(paths, index)?;
+    if index.garbage.is_empty() {
+        return Ok(());
+    }
+    let legacy = &paths.llm_secrets_path;
+    let mut pending = Vec::new();
+    for item in index.garbage.drain(..) {
+        let removed = match item.storage {
+            Storage::System => {
+                let service = service(legacy);
+                (0..item.parts).try_for_each(|part| native::remove(&service, &account(&item, part)))
+            }
+            #[cfg(any(target_os = "macos", all(unix, test)))]
+            Storage::EncryptedFile => encrypted_file::remove(paths, &item),
+        };
+        if let Err(error) = removed {
+            eprintln!("已保留凭据清理记录，稍后重试：{error}");
+            pending.push(item);
+        }
+    }
+    index.garbage = pending;
+    persist(&index_path(legacy), index)?;
+    Ok(())
+}
+
+fn read_item(paths: &HostPaths, item: &Item) -> Result<String, String> {
+    #[cfg(any(target_os = "macos", all(unix, test)))]
+    if item.storage == Storage::EncryptedFile {
+        return encrypted_file::read(paths, item);
+    }
+    let service = service(&paths.llm_secrets_path);
+    let mut bytes = Vec::new();
+    for part in 0..item.parts {
+        bytes.extend(native::get(&service, &account(item, part))?);
+    }
+    String::from_utf8(bytes).map_err(|_| "系统库中的凭据编码无效。".into())
+}
+
+fn get(paths: &HostPaths, key: &str, storage: Storage) -> Result<Option<String>, String> {
+    let Some(mut index) = load(&paths.llm_secrets_path)? else {
+        return Ok(None);
+    };
+    let Some(item) = index.items.get(key) else {
+        return Ok(None);
+    };
+    let value = read_item(paths, item)?;
+    if item.storage.is_system() && !storage.is_system() {
+        // The old item remains authoritative until its encrypted replacement reads back.
+        finish(paths, &mut index)?;
+        let replacement = [(key.to_owned(), Some(value.clone()))].into();
+        change(paths, index, None, replacement, storage).map_err(String::from)?;
+    }
+    Ok(Some(value))
+}
+
+/// The caller holds the GUI state lock; a retry and a credential edit cannot race.
+pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, String> {
+    let legacy = &paths.llm_secrets_path;
+    if legacy.try_exists().map_err(|e| e.to_string())? {
+        prepare_inner(paths, Some(key)).map_err(String::from)?;
+    } else if load(legacy)?
+        .and_then(|index| index.pending_imports)
+        .is_some_and(|pending| pending.contains_key(key))
+    {
+        return Err("待迁移凭据的旧文件缺失，请恢复原文件后重试。".into());
+    }
+    get(paths, key, native::STORAGE).map_err(|error| format!("读取当前连接的凭据失败：{error}"))
+}
+
+pub(crate) fn keys(legacy: &Path) -> Result<BTreeSet<String>, String> {
+    if let Some(index) = load(legacy)? {
+        if let Some(pending) = index.pending_imports {
+            return Ok(index.items.into_keys().chain(pending.into_keys()).collect());
+        }
+        // A failed first migration leaves a cleanup intent with no installed entries.
+        if index.legacy_retired || !index.items.is_empty() {
+            return Ok(index.items.into_keys().collect());
+        }
+    }
+    Ok(legacy_values(legacy)?.into_keys().collect())
+}
+
+// Scan the old JSON map while leaving the other values unmaterialized.
+fn selected_legacy_value(legacy: &Path, selected: &str) -> Result<String, String> {
+    use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, Visitor};
+    struct Selected<'a>(&'a str);
+    impl<'de> Visitor<'de> for Selected<'_> {
+        type Value = String;
+        fn expecting(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
+            fmt.write_str("a legacy credential map")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<String, A::Error> {
+            let mut found = None;
+            while let Some(name) = map.next_key::<String>()? {
+                if name == self.0 {
+                    found = Some(map.next_value::<String>()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            found
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| A::Error::custom("待迁移凭据为空或已被移除。"))
+        }
+    }
+    let file = fs::File::open(legacy).map_err(|e| e.to_string())?;
+    let mut decoder = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    // A malformed legacy value may contain secret text. Return only a location.
+    let clean_error =
+        |e: serde_json::Error| format!("旧凭据文件无效（行 {}，列 {}）。", e.line(), e.column());
+    let value = (&mut decoder)
+        .deserialize_map(Selected(selected))
+        .map_err(clean_error)?;
+    decoder.end().map_err(clean_error)?;
+    Ok(value)
+}
+
+fn legacy_values(legacy: &Path) -> Result<BTreeMap<String, String>, String> {
+    match read_optional_json_file(legacy)? {
+        Some(value) if llm_secret_store_is_current(&value) => {
+            serde_json::from_value(value).map_err(|e| e.to_string())
+        }
+        Some(_) => Err("旧凭据文件无效，已保留原文件。".into()),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+#[derive(Debug)]
+enum MigrationError {
+    Deferred(String),
+    Configuration(String),
+}
+
+impl From<String> for MigrationError {
+    fn from(error: String) -> Self {
+        Self::Configuration(error)
+    }
+}
+
+impl From<MigrationError> for String {
+    fn from(error: MigrationError) -> Self {
+        match error {
+            MigrationError::Deferred(message) | MigrationError::Configuration(message) => message,
+        }
+    }
+}
+
+/// Apply committed configuration before opening profiles. An unavailable keyring
+/// can delay the first secret import without obstructing local conversation history.
+pub(crate) fn prepare_startup(paths: &HostPaths) -> Result<(), String> {
+    match prepare_inner(paths, None) {
+        Err(MigrationError::Deferred(message)) => {
+            eprintln!("系统凭据迁移待重试：{message}");
+            Ok(())
+        }
+        other => other.map_err(String::from),
+    }
+}
+
+#[cfg(test)]
+fn prepare(paths: &HostPaths) -> Result<(), String> {
+    prepare_inner(paths, None).map_err(String::from)
+}
+
+fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), MigrationError> {
+    let legacy = &paths.llm_secrets_path;
+    let dest = index_path(legacy);
+    let mut index = load(legacy)?.unwrap_or_default();
+    if selected.is_some() {
+        install_files(paths, &mut index)?;
+    } else {
+        finish(paths, &mut index)?;
+    }
+    if legacy.try_exists().map_err(|e| e.to_string())? {
+        if index.legacy_retired || !index.items.is_empty() && index.pending_imports.is_none() {
+            return Err(MigrationError::Configuration(
+                "发现与现有系统凭据索引并存的旧明文文件。请先核查该旧配置。".into(),
+            ));
+        }
+        if let (Some(key), Some(pending)) = (selected, index.pending_imports.as_ref()) {
+            if !pending.contains_key(key) {
+                return Ok(());
+            }
+        }
+        let source = legacy_source(legacy)?;
+        if index
+            .import_source
+            .as_ref()
+            .is_some_and(|expected| expected != &source)
+        {
+            return Err(MigrationError::Deferred(
+                "迁移期间旧凭据文件被修改。已保留旧文件和已验证的系统凭据。".into(),
+            ));
+        }
+        let values = match (selected, &index.pending_imports) {
+            (Some(key), Some(_)) => {
+                BTreeMap::from([(key.to_owned(), selected_legacy_value(legacy, key)?)])
+            }
+            _ => legacy_values(legacy)?,
+        };
+        if index.pending_imports.is_none() {
+            let mut pending = BTreeMap::new();
+            for (key, value) in &values {
+                pending.insert(key.clone(), Item::new(value, native::STORAGE)?);
+            }
+            index.pending_imports = Some(pending);
+            index.import_source = Some(source);
+            persist(&dest, &index)?;
+        }
+        let pending = index.pending_imports.as_ref().expect("initialized import");
+        let keys: Vec<_> = pending
+            .keys()
+            .filter(|key| selected.is_none_or(|selected| key.as_str() == selected))
+            .cloned()
+            .collect();
+        for key in keys {
+            let item = &index.pending_imports.as_ref().unwrap()[&key];
+            let value = values.get(&key).ok_or_else(|| {
+                MigrationError::Deferred("待迁移的凭据已从旧配置消失。已保留其余条目。".into())
+            })?;
+            if item.storage.is_system() && value.len().div_ceil(PART_SIZE) != item.parts {
+                return Err(MigrationError::Deferred(
+                    "待迁移凭据的长度发生变化。已保留旧配置。".into(),
+                ));
+            }
+            // An interrupted older import may already have staged a native entry.
+            if item.storage.is_system() && !native::STORAGE.is_system() {
+                let replacement = Item::new(value, native::STORAGE)?;
+                let old = index
+                    .pending_imports
+                    .as_mut()
+                    .unwrap()
+                    .insert(key.clone(), replacement)
+                    .unwrap();
+                index.garbage.push(old);
+                persist(&dest, &index)?;
+            }
+            write_verified(paths, &index.pending_imports.as_ref().unwrap()[&key], value)?;
+            let item = index
+                .pending_imports
+                .as_mut()
+                .unwrap()
+                .remove(&key)
+                .unwrap();
+            index.items.insert(key, item);
+            persist(&dest, &index)?;
+        }
+        if index
+            .pending_imports
+            .as_ref()
+            .is_some_and(BTreeMap::is_empty)
+        {
+            if index.import_source.as_ref() != Some(&legacy_source(legacy)?) {
+                return Err(MigrationError::Deferred(
+                    "迁移期间旧凭据文件被修改，已保留原文件。".into(),
+                ));
+            }
+            index.pending_imports = None;
+            index.import_source = None;
+            index.legacy_retired = true;
+            index.remove_legacy = true;
+            persist(&dest, &index)?;
+            finish(paths, &mut index)?;
+        }
+    } else if index.pending_imports.is_some() {
+        return Err(MigrationError::Deferred(
+            "旧凭据文件缺失，尚有凭据等待迁移。".into(),
+        ));
+    } else if legacy
+        .with_extension("json.tmp")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        // This can be the only copy from an interrupted pre-migration save.
+        return Err(MigrationError::Configuration(
+            "发现尚未提交的旧凭据临时文件，已保留供恢复。".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn update(paths: &HostPaths, profiles: &Value, changes: Changes) -> Result<(), String> {
+    if !changes.is_empty() {
+        let legacy = &paths.llm_secrets_path;
+        if legacy.try_exists().map_err(|e| e.to_string())? {
+            for key in changes.keys() {
+                prepare_inner(paths, Some(key)).map_err(String::from)?;
+            }
+        } else if load(legacy)?
+            .and_then(|index| index.pending_imports)
+            .is_some_and(|pending| changes.keys().any(|key| pending.contains_key(key)))
+        {
+            return Err("待迁移凭据的旧文件缺失，请恢复原文件后重试。".into());
+        }
+    }
+    let mut index = load(&paths.llm_secrets_path)?.unwrap_or_default();
+    finish(paths, &mut index)?;
+    if changes.is_empty() {
+        return persist(&paths.llm_profiles_path, profiles);
+    }
+    change(paths, index, Some(profiles), changes, native::STORAGE).map_err(String::from)
+}
+
+fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), MigrationError> {
+    match item.storage {
+        Storage::System => {
+            let service = service(&paths.llm_secrets_path);
+            for (part, bytes) in value.as_bytes().chunks(PART_SIZE).enumerate() {
+                native::set(&service, &account(item, part), bytes).map_err(|e| {
+                    MigrationError::Deferred(format!("向系统凭据库写入条目失败：{e}"))
+                })?;
+            }
+        }
+        #[cfg(any(target_os = "macos", all(unix, test)))]
+        Storage::EncryptedFile => {
+            encrypted_file::write(paths, item, value).map_err(MigrationError::Deferred)?
+        }
+    }
+    let stored = read_item(paths, item)
+        .map_err(|e| MigrationError::Deferred(format!("回读新凭据失败：{e}")))?;
+    if stored != value {
+        return Err(MigrationError::Configuration("凭据写入校验失败。".into()));
+    }
+    Ok(())
+}
+
+fn change(
+    paths: &HostPaths,
+    mut index: Index,
+    profiles: Option<&Value>,
+    changes: Changes,
+    storage: Storage,
+) -> Result<(), MigrationError> {
+    let legacy = &paths.llm_secrets_path;
+    let dest = index_path(legacy);
+    let mut staged = Vec::new();
+    for (key, value) in &changes {
+        if let Some(value) = value {
+            if value.is_empty() {
+                return Err(MigrationError::Configuration("凭据不能为空。".into()));
+            }
+            let item = Item::new(value, storage)?;
+            staged.push((key, value, item));
+        }
+    }
+    // Until the second atomic index replacement, every new part is disposable
+    // and the old profile and entries are authoritative.
+    let previous_garbage = index.garbage.len();
+    index
+        .garbage
+        .extend(staged.iter().map(|(_, _, item)| item.clone()));
+    persist(&dest, &index)?;
+    for (_, value, item) in &staged {
+        write_verified(paths, item, value)?;
+    }
+    index.garbage.truncate(previous_garbage);
+    index
+        .garbage
+        .extend(changes.keys().filter_map(|key| index.items.remove(key)));
+    for (key, _, item) in staged {
+        index.items.insert(key.clone(), item);
+    }
+    if let Some(profiles) = profiles {
+        index.profiles_to_install = Some(profiles.clone());
+    }
+    index.legacy_retired = index.pending_imports.is_none();
+    persist(&dest, &index)?;
+    finish(paths, &mut index)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod startup_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn locked_vault_retains_legacy_values_and_failed_first_save_does_not_block_an_empty_host() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = HostPaths::at(root.path());
+        let legacy = &paths.llm_secrets_path;
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let scope = service(legacy);
+        native::lock(&scope, true);
+        prepare(&paths).unwrap();
+        let updates = [("first".into(), Some("new sample".into()))].into();
+        assert!(update(&paths, &json!({}), updates)
+            .unwrap_err()
+            .contains("locked"));
+        assert!(!legacy.exists());
+        prepare(&paths).unwrap();
+        let original = json!({"inherited":"old sample"});
+        crate::atomic_write_json(legacy, &original).unwrap();
+        assert!(prepare(&paths).unwrap_err().contains("locked"));
+        assert_eq!(read_optional_json_file(legacy).unwrap().unwrap(), original);
+        native::lock(&scope, false);
+        prepare(&paths).unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(
+            get(&paths, "inherited", native::STORAGE)
+                .unwrap()
+                .as_deref(),
+            Some("old sample")
+        );
+        assert_eq!(get(&paths, "first", native::STORAGE).unwrap(), None);
+        assert!(load(legacy).unwrap().unwrap().garbage.is_empty());
+    }
+
+    #[test]
+    fn migrates_all_legacy_references_removes_plaintext_and_is_instance_scoped() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = HostPaths::at(root.path());
+        let legacy = &paths.llm_secrets_path;
+        let oauth = format!(
+            "{}授\0{}",
+            "x".repeat(PART_SIZE - 1),
+            "authorization-fixture授权".repeat(900)
+        );
+        crate::atomic_write_json(
+            legacy,
+            &json!({"model": "fixture-model-key", "unused": oauth}),
+        )
+        .unwrap();
+        fs::write(legacy.with_extension("json.tmp"), "old provisional bytes").unwrap();
+        prepare(&paths).unwrap();
+        assert!(!legacy.exists() && !legacy.with_extension("json.tmp").exists());
+        assert_eq!(
+            get(&paths, "unused", native::STORAGE).unwrap().unwrap(),
+            oauth
+        );
+        let item = &load(legacy).unwrap().unwrap().items["unused"];
+        assert!(item.parts > 1);
+        assert_eq!(item.parts, oauth.len().div_ceil(PART_SIZE));
+        for (part, expected) in oauth.as_bytes().chunks(PART_SIZE).enumerate() {
+            let bytes = native::get(&service(legacy), &account(item, part)).unwrap();
+            assert_eq!(bytes, expected);
+        }
+        assert_eq!(
+            keys(legacy).unwrap(),
+            BTreeSet::from(["model".into(), "unused".into()])
+        );
+        let saved = fs::read_to_string(index_path(legacy)).unwrap();
+        assert!(!saved.contains("fixture-model-key") && !saved.contains("authorization-fixture"));
+        let other_root = tempfile::tempdir().unwrap();
+        let other = HostPaths::at(other_root.path());
+        persist(
+            &index_path(&other.llm_secrets_path),
+            &load(legacy).unwrap().unwrap(),
+        )
+        .unwrap();
+        assert!(get(&other, "model", native::STORAGE).is_err());
+        prepare(&paths).unwrap();
+        crate::atomic_write_json(legacy, &json!({"model":"stale"})).unwrap();
+        assert!(prepare(&paths).is_err());
+        assert_eq!(
+            get(&paths, "model", native::STORAGE).unwrap().as_deref(),
+            Some("fixture-model-key")
+        );
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn revoked_last_credential_cannot_be_restored_by_a_stale_legacy_file() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = HostPaths::at(root.path());
+        let legacy = &paths.llm_secrets_path;
+        crate::atomic_write_json(legacy, &json!({"model":"obsolete"})).unwrap();
+        prepare(&paths).unwrap();
+        update(&paths, &json!({}), [("model".into(), None)].into()).unwrap();
+        crate::atomic_write_json(legacy, &json!({"model":"obsolete"})).unwrap();
+        assert!(prepare(&paths).is_err());
+        assert_eq!(get(&paths, "model", native::STORAGE).unwrap(), None);
+    }
+
+    #[test]
+    fn recovery_discards_uncommitted_parts_and_replays_committed_profile_before_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = HostPaths::at(root.path());
+        let legacy = &paths.llm_secrets_path;
+        let service_name = {
+            fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            service(legacy)
+        };
+        let abandoned = Item {
+            id: "fixture-abandoned".into(),
+            parts: 2,
+            storage: Storage::System,
+        };
+        native::set(&service_name, &account(&abandoned, 0), b"incomplete").unwrap();
+        let mut index = Index {
+            garbage: vec![abandoned.clone()],
+            ..Default::default()
+        };
+        persist(&index_path(legacy), &index).unwrap();
+        prepare(&paths).unwrap();
+        assert!(native::get(&service_name, &account(&abandoned, 0)).is_err());
+        let live = Item {
+            id: "fixture-live".into(),
+            parts: 1,
+            storage: Storage::System,
+        };
+        native::set(&service_name, &account(&live, 0), b"new value").unwrap();
+        index.items.insert("active".into(), live);
+        index.profiles_to_install = Some(json!({"fixture":"new-profile"}));
+        index.remove_legacy = true;
+        crate::atomic_write_json(legacy, &json!({"active":"old value"})).unwrap();
+        persist(&index_path(legacy), &index).unwrap();
+        prepare(&paths).unwrap();
+        assert_eq!(
+            read_optional_json_file(&paths.llm_profiles_path)
+                .unwrap()
+                .unwrap()["fixture"],
+            "new-profile"
+        );
+        assert!(!legacy.exists());
+        assert_eq!(
+            get(&paths, "active", native::STORAGE).unwrap().as_deref(),
+            Some("new value")
+        );
+        assert!(load(legacy).unwrap().unwrap().profiles_to_install.is_none());
+    }
+}

@@ -100,7 +100,11 @@ class Boundaries(release.Workflow):
                        'body': Path(args[args.index('--body-file') + 1]).read_text(),
                        'baseRefName': self.data['base'], 'headRefName': self.data['branch'],
                        'headRefOid': git(self.remote, 'rev-parse', self.data['branch']),
-                       'state': 'OPEN', 'statusCheckRollup': []}
+                       'state': 'OPEN', 'isCrossRepository': False, 'statusCheckRollup': []}
+            return self.pr['url']
+        if args[:2] == ['pr', 'edit']:
+            self.pr.update(title=args[args.index('--title') + 1],
+                           body=Path(args[args.index('--body-file') + 1]).read_text())
             return self.pr['url']
         if args[:2] == ['pr', 'view']:
             return json.dumps(self.pr)
@@ -386,6 +390,58 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(flow.pr['body'], self.data['pr']['body'])
         self.assertEqual(self.receipt()['pr']['state'], 'OPEN')
         self.assertFalse(any(call[:3] == ['gh', 'pr', 'merge'] for call in flow.calls))
+
+    def existing_pr(self, mode):
+        first = self.workflow('pr')
+        first.execute()
+        self.data['commits'] = []
+        self.output = self.output.with_name('subsequent-run')
+        followup = self.workflow(mode)
+        followup.pr = first.pr.copy()
+        return followup
+
+    def test_matching_existing_pr_is_reused_without_edit(self):
+        flow = self.existing_pr('merge')
+        flow.execute()
+        self.assertEqual(flow.pr['state'], 'MERGED')
+        self.assertFalse(any(cmd[:3] in (['gh', 'pr', 'edit'], ['gh', 'pr', 'create']) for cmd in flow.calls))
+
+    def test_stale_manifest_preserves_maintainer_title_evidence_and_media(self):
+        flow = self.existing_pr('merge')
+        flow.pr['title'] = 'Clarify the CLI verification scope'
+        flow.pr['body'] += '\n\nWindows was cross-compiled only.\n![Screen](https://example.invalid/screen.png)\n'
+        before = flow.pr.copy()
+        with self.assertRaisesRegex(release.WorkflowError, 'PR-text.diff'):
+            flow.execute()
+        self.assertEqual(flow.pr, before)
+        self.assertEqual(git(self.remote, 'rev-parse', 'main'), self.initial)
+        self.assertFalse(any(cmd[:3] in (['gh', 'pr', 'edit'], ['gh', 'pr', 'merge']) for cmd in flow.calls))
+        diff = (self.output / 'PR-text.diff').read_text()
+        for value in ('live/title', 'manifest/title', '-Windows was cross-compiled only.', '-![Screen]'):
+            self.assertIn(value, diff)
+
+    def test_title_change_between_verification_and_merge_stops_before_merge(self):
+        flow = self.existing_pr('merge')
+        github = flow.github
+        reads = []
+        def change_during_review(args):
+            if args[:2] == ['pr', 'view']:
+                reads.append(args)
+                if len(reads) == 2:
+                    flow.pr['title'] = 'Maintainer requested another review'
+            return github(args)
+        with patch.object(flow, 'github', side_effect=change_during_review), self.assertRaisesRegex(release.WorkflowError, 'PR-text.diff'):
+            flow.execute()
+        self.assertEqual(flow.pr['title'], 'Maintainer requested another review')
+        self.assertEqual(flow.pr['state'], 'OPEN')
+        self.assertFalse(any(cmd[:3] == ['gh', 'pr', 'merge'] for cmd in flow.calls))
+
+    def test_existing_pr_from_another_repository_is_not_reused(self):
+        flow = self.existing_pr('merge')
+        flow.pr['isCrossRepository'] = True
+        with self.assertRaisesRegex(release.WorkflowError, 'source/target/state'):
+            flow.execute()
+        self.assertFalse(any(cmd[:3] in (['gh', 'pr', 'merge'], ['gh', 'pr', 'edit']) for cmd in flow.calls))
 
     def test_release_uses_merged_source_real_version_and_complete_draft(self):
         flow = self.workflow('release')

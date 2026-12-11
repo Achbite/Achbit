@@ -52,6 +52,7 @@ test('confirmed plan mode points at the publish control', () => {
   const policy = workspacePermissionInstruction(
     { permissions: settings('plan'), planMode: undefined }, tools, planControl);
   assert.match(policy.text, /call plan\.publish and wait for confirmation/);
+  assert.match(policy.text, /workspace files or directories outside confirmed scope/);
   assert.match(policy.text, /Plan confirmation, execution permission and engineering decisions remain separate\./);
 });
 
@@ -59,5 +60,6 @@ test('review plan mode delegates review and keeps the decisions separate', () =>
   const policy = workspacePermissionInstruction(
     { permissions: settings('review'), planMode: undefined }, tools, planControl);
   assert.match(policy.text, /An independent Plan reviewer decides the proposed scope/);
+  assert.match(policy.text, /workspace files or directories outside confirmed scope/);
   assert.match(policy.text, /Plan confirmation/);
 });

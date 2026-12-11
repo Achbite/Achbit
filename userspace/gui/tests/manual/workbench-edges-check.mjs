@@ -17,7 +17,11 @@ export async function checkWorkbenchEdges({ navigate, evaluate, until, frame, cm
   for(const theme of ['light','dark']) {
     await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`); await frame();
     const r=await box(pane),v=await box(view),s=await box(shell); const x=(v.right+r.left)/2;
-    assert.equal(r.left-v.right,5); assert.deepEqual([s.right,s.bottom,r.right,r.bottom],[1440,850,1440,850]);
+    const divider = await box('.reader-resize');
+    const hitWidth = await evaluate(`parseFloat(getComputedStyle(${q(pane)}).getPropertyValue('--ac-resize-hit-width'))`);
+    assert.ok(hitWidth > 0);
+    assert.deepEqual([v.right, divider.width, divider.right], [divider.left, hitWidth, r.left]);
+    assert.deepEqual([s.right,s.bottom,r.right,r.bottom],[1440,850,1440,850]);
     const seam=await colors([[x,r.y-3],[x,r.y],[x,r.y+1],[x,400],[x,r.bottom-2],[x,r.bottom-1]]);
     const edge=await colors([[s.right-5,390],[s.right-1,390],[s.right-30,s.bottom-5],[s.right-30,s.bottom-1]]);
     await record('workbench-flush-split-'+theme,{gap:r.left-v.right,seam,edge},new Set(seam).size===1&&edge[0]===edge[1]&&edge[2]===edge[3]);

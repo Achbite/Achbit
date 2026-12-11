@@ -1,3 +1,4 @@
+import { IconButton } from '../../ui-components';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -50,14 +51,20 @@ function scrollToFragment(document: HTMLElement, fragment: string, focus: boolea
 function MarkdownDocument({ content, location, active }: { content: string; location?: SourcePosition; active: boolean }) {
   const container = useRef<HTMLDivElement>(null);
   const pending = useRef<MutationObserver | null>(null);
+  const followedLocation = useRef<SourcePosition | undefined>(undefined);
   const follow = (fragment?: string, focus = false) => {
     pending.current?.disconnect();
     pending.current = null;
     const surface = container.current;
-    if (!fragment || !surface || scrollToFragment(surface, fragment, focus)
-      || !surface.querySelector('[aria-busy="true"]')) return;
+    if (!fragment || !surface) return;
+    const reveal = () => {
+      if (!scrollToFragment(surface, fragment, focus)) return false;
+      followedLocation.current = location;
+      return true;
+    };
+    if (reveal() || !surface.querySelector('[aria-busy="true"]')) return;
     const observe = new MutationObserver(() => {
-      if (scrollToFragment(surface, fragment, focus) || !surface.querySelector('[aria-busy="true"]')) {
+      if (reveal() || !surface.querySelector('[aria-busy="true"]')) {
         observe.disconnect();
         pending.current = null;
       }
@@ -66,7 +73,8 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
     pending.current = observe;
   };
   useLayoutEffect(() => {
-    if (active) follow(location?.fragment);
+    // Reopening a tab preserves manual scrolling. An explicit file link supplies a new location.
+    if (active && followedLocation.current !== location) follow(location?.fragment);
     return () => pending.current?.disconnect();
   }, [location, content, active]);
   const followLink = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -82,7 +90,7 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
   </div>;
 }
 
-export function DocumentPreview({ blob, format, filename, language, readingKey, location, actions, active = true }: { active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
+export function DocumentPreview({ blob, format, filename, language, readingKey, location, actions, active = true, pluginPath }: { pluginPath?: string; active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
   const chinese = language === 'zh-CN';
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
@@ -105,12 +113,9 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
       <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? (chinese ? '图片' : 'Image') : format.toUpperCase()}</span>
       <div className="document-preview__actions">
         {actions}
-        {format !== 'pdf' && format !== 'image' && <button className="reader-icon-button" type="button" aria-pressed={showSource} onClick={() => setShowSource((value) => !value)}
-          aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')}
-          title={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')}>
-          <AchbitShellIcon name="code" />
-        </button>}
-        <a className="reader-icon-button" href={download || undefined} download={filename.split(/[\\/]/).at(-1)} aria-label={chinese ? '下载文档' : 'Download'} title={chinese ? '下载文档' : 'Download'}>
+        {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={() => setShowSource((value) => !value)}
+          aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')} />}
+        <a className="ac-button ac-icon-button" href={download || undefined} download={filename.split(/[\\/]/).at(-1)} aria-label={chinese ? '下载文档' : 'Download'} title={chinese ? '下载文档' : 'Download'}>
           <AchbitShellIcon name="download" />
         </a>
       </div>
@@ -118,7 +123,7 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
     {error ? <p role="alert" className="local-agent__resource-error" title={error}>{localizedError(language, error)}</p>
       : showSource ? (content === null ? loading : <SourceFileView content={content} filename={filename} viewKey={`${readingKey ?? filename}:source`} wrap />)
         : format === 'image' ? <ImageReview source={download || undefined} alt={filename} imageClassName="document-preview__image"
-              onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
+              onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
           {format === 'pdf' ? <InterfaceLoadBoundary><Suspense fallback={loading}><PdfDocumentPreview blob={blob} language={language} readingKey={readingKey} /></Suspense></InterfaceLoadBoundary>
             : content === null ? loading
             : format === 'html' ? <HtmlDocumentFrame content={content} title={filename} />

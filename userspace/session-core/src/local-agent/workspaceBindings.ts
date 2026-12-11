@@ -22,6 +22,15 @@ export function appendResourceBindings(
   return result;
 }
 
+/** Project assignments are recorded as system messages and bound to a specific Run by inputMessageId. */
+export function inputReferenceMessages(events: readonly SessionEvent[]): Array<Extract<SessionEvent, { type: 'message.committed' }>> {
+  const projectInputs = new Set(events.flatMap(e => e.type === 'run.started' && e.payload.runtimeSnapshot?.projectAssignment
+    ? [e.payload.inputMessageId] : []));
+  return events.filter((e): e is Extract<SessionEvent, { type: 'message.committed' }> => e.type === 'message.committed'
+    && (e.payload.role === 'user' || e.payload.role === 'system' && projectInputs.has(e.payload.messageId))
+    && !!e.payload.filesystemReferences?.length);
+}
+
 export function requestResourceBindings(
   bindings: readonly WorkspaceBindingDisplay[],
   events: readonly SessionEvent[],
@@ -29,8 +38,8 @@ export function requestResourceBindings(
 ): WorkspaceBindingDisplay[] {
   const visible = events.filter(event => event.sequence <= throughSequence);
   const start = visible.findLast(event => event.type === 'run.started');
-  const references = visible.flatMap(event => event.type === 'message.committed' && event.payload.role === 'user'
-    ? event.payload.filesystemReferences ?? [] : []);
+  const inputs = new Set(inputReferenceMessages(visible));
+  const references = [...inputs].flatMap(event => event.payload.filesystemReferences ?? []);
   const available = new Set([...bindings, ...references].map(binding => binding.workspaceId));
   const result = (start?.payload.workspaceBindings ?? bindings).map(binding => ({ ...binding }));
   const known = new Set(result.map(binding => binding.workspaceId));
@@ -43,7 +52,7 @@ export function requestResourceBindings(
   // Retain first-seen address order as formal bindings grow, so existing handles
   // do not move when a queued directory becomes a project. Calls retain their receipt.
   for (const event of visible) {
-    if (event.type === 'message.committed' && event.payload.role === 'user') {
+    if (event.type === 'message.committed' && inputs.has(event)) {
       for (const reference of event.payload.filesystemReferences ?? []) append(reference);
     } else if (event.type === 'session.directory-index.attached' && event.sequence > (start?.sequence ?? 0)) {
       append(event.payload.workspaceBinding);

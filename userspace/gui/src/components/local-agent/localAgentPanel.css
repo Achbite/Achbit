@@ -59,7 +59,7 @@
 }
 
 .local-agent__heading strong,
-.local-agent__heading span {
+.local-agent__heading > div > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -72,7 +72,7 @@
   font-weight: var(--ac-weight-semibold);
 }
 
-.local-agent__heading span {
+.local-agent__heading > div > span {
   color: var(--ac-faint);
   font-size: var(--ac-font-micro);
 }
@@ -562,7 +562,7 @@
 .local-agent__provider-stage--releaseFailed > .local-agent__stage-dot { color: var(--ac-danger); background: currentColor; }
 .local-agent__input-rejection { font-size: calc(12px * var(--ac-ui-font-scale, 1)); overflow-wrap: anywhere; }
 .local-agent__input-rejection > div { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }
-.local-agent__tool-entry--rejected .local-agent__tool-entry-heading { color: var(--ac-warning); }
+.local-agent__tool-entry--rejected:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading { color: var(--ac-warning); }
 
 .local-agent__run-spinner {
   box-sizing: border-box;
@@ -814,11 +814,21 @@
   color: var(--ac-faint);
 }
 
-.local-agent__tool-entry--failed .local-agent__tool-entry-heading span,
-.local-agent__tool-entry--denied .local-agent__tool-entry-heading span,
-.local-agent__tool-entry--indeterminate .local-agent__tool-entry-heading span {
+.local-agent__tool-entry--failed:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading span,
+.local-agent__tool-entry--denied:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading span,
+.local-agent__tool-entry--indeterminate:not(.local-agent__tool-entry--shell) .local-agent__tool-entry-heading span {
   color: var(--ac-danger);
 }
+
+.local-agent__tool-entry--shell .local-agent__tool-entry-heading[aria-expanded='true'] strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.local-agent__tool-entry-heading [data-shell-status] { white-space: nowrap; }
+.local-agent__tool-entry-heading .local-agent__shell-approval { color: var(--ac-warning); }
+.local-agent__shell-diagnostics > summary { cursor: pointer; color: var(--ac-muted); }
 
 .local-agent__tool-entry-chevron {
   display: grid;
@@ -1338,54 +1348,49 @@
 }
 .local-agent__interaction-document-scroll::-webkit-scrollbar { display: none; }
 
+.local-agent__message--answer .local-agent__message-content {
+  width: min(620px, 88%);
+  flex-direction: column;
+  gap: 4px;
+}
+
 .conversation-answered-question {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 24px;
-  column-gap: 8px;
+  align-self: stretch;
   min-width: 0;
-  margin-bottom: 10px;
   color: var(--ac-muted);
 }
 
 .local-agent .conversation-answered-question-toggle {
-  grid-column: 1 / -1;
-  grid-row: 1;
   display: flex;
+  width: 100%;
   min-width: 0;
-  min-height: 24px;
-  align-items: center;
-  align-self: start;
-  justify-content: center;
+  min-height: 28px;
+  align-items: baseline;
   gap: 8px;
-  padding: 0;
+  padding: 2px 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: inherit;
   font: inherit;
+  font-size: var(--ac-font-body);
   text-align: start;
   cursor: pointer;
-  font-size: var(--ac-font-body);
 }
-
-.conversation-answered-question-toggle > span {
-  flex: 1;
-  min-width: 0;
+.conversation-answered-question-toggle:hover,
+.conversation-answered-question-toggle:focus-visible { color: var(--ac-foreground); }
+.conversation-answered-question-toggle > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.conversation-answered-question-toggle[aria-expanded='false'] > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.conversation-answered-question-toggle br { display: none; }
-.conversation-answered-question-toggle > svg { width: 12px; height: 12px; flex: none; }
-.conversation-answered-question-toggle[aria-expanded='true'] { grid-column: 2; }
-.conversation-answered-question-toggle[aria-expanded='true'] > svg { transform: rotate(180deg); }
+.conversation-answered-question-toggle > svg { flex: none; }
+.conversation-answered-question-toggle[aria-expanded='true'] > svg:last-child { transform: rotate(180deg); }
 .conversation-answered-question-body {
-  grid-column: 1;
-  grid-row: 1;
+  padding-inline-start: 22px;
   min-width: 0;
-  max-height: 280px;
-  overflow: auto;
-  overscroll-behavior-x: contain;
+  overflow-wrap: anywhere;
 }
 
 .local-agent__interaction-options {

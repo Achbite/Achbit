@@ -6,7 +6,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const toggle = '.achbit-gui-navigation-toggle', gear = '[data-ui-action="navigation.sidebar.settings"]';
   const back = '[data-ui-action="navigation.toolbar.back"]', forward = '[data-ui-action="navigation.toolbar.forward"]';
   const fresh = '[data-ui-action="navigation.sidebar.new-chat"][data-ui-target*=primary]';
-  const project = '[data-ui-action="navigation.sidebar.toggle-project"]', independent = '.achbit-gui-standalone-toggle';
+  const project = '[data-ui-action="navigation.sidebar.toggle-project"]', independent = '[data-ui-action="navigation.sidebar.toggle-standalone"]';
   const other = '[data-ui-action="navigation.sidebar.open-session"][data-ui-target*=other]', input = '[data-ui-action="composer.controls.input"]';
   const settings = '.achbit-gui-settings-panel', read = '[data-ui-action="reader.controls.toggle"]';
   const at = async ({x,y}) => {
@@ -19,24 +19,99 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const opened = () => evaluate(q(toggle)+`.getAttribute('aria-expanded')==='true'`);
   const hit = s => evaluate(`(()=>{const e=${q(s)},r=e.getBoundingClientRect();return !!r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
   const checkCycle = async n => {
+    const settled = () => until("document.querySelector('.achbit-gui-workbench').getAnimations().length === 0");
+    await settled();
     const before = await anchors(), start = await opened();
+    await evaluate(`void(window.railNode=${q(toggle)})`);
     for (let i=0;i<n;i++) {
       await at(before[0]); assert.equal(await opened(), i%2===0?!start:start);
+      await settled();
       assert.equal(await evaluate(`window.railNode===${q(toggle)}&&window.gearNode===${q(gear)}`),true);
       assert.deepEqual(await anchors(),before);
     }
     return before;
   };
   await metrics(1420); await navigate('send-echo',{scene:'navigation'}); await until(q(input));
-  await evaluate(`void(window.railNode=${q(toggle)},window.gearNode=${q(gear)})`);
+  await evaluate(`void(window.gearNode=${q(gear)})`);
   assert.equal(await evaluate(q(project)+`.getAttribute('aria-expanded')`),'true');
   const directory = '#achbit-navigation-content';
   const decorations = '.achbit-gui-sidebar-count,.achbit-gui-project-count,.achbit-gui-sidebar-footer small,.achbit-gui-session-row [data-ui-icon="session"],.achbit-gui-sidebar-workspace';
   assert.equal(await evaluate(q(decorations)),null);
   await click(project); assert.equal(await evaluate(q(project)+`.getAttribute('aria-expanded')`),'false'); assert.equal(await evaluate(q(decorations)),null); await click(project);
   assert.equal(await evaluate(q(independent)+'.textContent.trim()'),'对话');
+  for (const selector of [
+    '[data-ui-action="navigation.sidebar.project-create-menu"]',
+    '.achbit-gui-project-archive-group__actions [data-ui-action="navigation.sidebar.new-chat"]',
+    '[data-ui-action="navigation.sidebar.project-menu"]',
+    '[data-ui-action="navigation.sidebar.new-chat"][data-ui-target*=standalone]',
+    '[data-ui-action="navigation.sidebar.session-menu"]',
+  ]) {
+    assert.equal(await evaluate(q(selector) + ".matches('button[data-ui-component=IconButton][aria-label]')"), true, selector);
+  }
+  const groups = '[data-ui-action="navigation.sidebar.toggle-projects"]';
+  const pointer = (x, y) => cmd('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+  const readFold = selector => evaluate(`(() => {
+    const button = ${q(selector)}, branch = document.getElementById(button.getAttribute('aria-controls'));
+    const arrow = button.querySelector('.achbit-gui-sidebar-chevron');
+    const folder = button.querySelector('.achbit-gui-project-folder');
+    const range = document.createRange(); range.selectNodeContents(button.querySelector('.achbit-gui-project-name') ?? button.firstChild);
+    return { visible: getComputedStyle(arrow).opacity, direction: arrow.dataset.uiIcon, folder: folder && getComputedStyle(folder).opacity,
+      expanded: button.getAttribute('aria-expanded') === 'true', hidden: branch.hidden, textX: range.getBoundingClientRect().left };
+  })()`);
+  for (const selector of [groups, project, independent]) {
+    await evaluate(q(selector) + '.scrollIntoView({block:"nearest"})');
+    await pointer(600, 20); await frame();
+    const resting = await readFold(selector);
+    assert.equal(resting.visible, '0'); assert.equal(resting.hidden, !resting.expanded);
+    if (selector === project) assert.equal(resting.folder, '1');
+    const p = await point(selector); await pointer(p.x, p.y); await frame();
+    const hovered = await readFold(selector);
+    assert.equal(hovered.visible, '1'); assert.equal(hovered.textX, resting.textX);
+    if (selector === project) assert.equal(hovered.folder, '0');
+    await click(selector);
+    const folded = await readFold(selector);
+    assert.equal(folded.hidden, resting.expanded); assert.equal(folded.expanded, !resting.expanded);
+    assert.equal(folded.direction, folded.expanded ? 'chevronDown' : 'chevronRight');
+    await pointer(600, 20); await key('Tab'); await evaluate(q(selector) + '.focus()');
+    const focused = await readFold(selector);
+    assert.equal(focused.visible, '1'); assert.equal(focused.textX, resting.textX);
+    await key('Enter'); assert.equal((await readFold(selector)).expanded, resting.expanded);
+    await evaluate(q(selector) + '.blur()');
+  }
+  await evaluate(q(directory)+'.scrollTop=0'); await frame();
+  const background = selector => evaluate(`getComputedStyle(${q(selector)}).backgroundColor`);
+  const windowFill = await background('.achbit-gui-workbench');
+  assert.equal(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
+  assert.equal(await background(fresh), 'rgba(0, 0, 0, 0)');
+  assert.ok(await evaluate(`parseFloat(getComputedStyle(${q(fresh)}).borderRadius) > 0`));
+  const mainFill = await background('.achbit-gui-session-main');
+  const cards = '.achbit-gui-context-panel .achbit-gui-task-list-card';
+  await until(q(cards + '.achbit-gui-output-card'));
+  const frames = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(cards)}), card => {
+    const style = getComputedStyle(card);
+    return { title: card.querySelector('h2').textContent, fill: style.backgroundColor,
+      widths: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+      radii: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius] };
+  })`);
+  assert.deepEqual(frames.map(card => card.title), ['任务', '产出']);
+  await record('workbench-context-cards', frames, await background('.achbit-gui-context-panel') === mainFill &&
+    frames.every(card => card.fill === mainFill && card.widths.every(width => width === '1px') &&
+      card.radii.every(radius => parseFloat(radius) > 0)));
   const heading = '.achbit-gui-titlebar .local-agent__heading';
-  assert.equal(await evaluate(q(heading)+'.innerText.trim()'),'左侧导航与设置入口');
+  const modes = '.achbit-gui-sidebar-brand .project-collaboration-control [role="radiogroup"]';
+  assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
+  assert.deepEqual(await evaluate(`Array.from(${q(modes)}.querySelectorAll('input'), e => e.value)`), ['standard','planner']);
+  const radioFace = modes + ' [data-ui-component="RadioSegment"]:checked + span';
+  const selectedSkin = await evaluate(`(() => {
+    const face = ${q(radioFace)}, sample = document.createElement('i');
+    sample.style.backgroundColor = 'var(--ac-selection)';
+    face.parentElement.append(sample);
+    const shared = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return { fill: getComputedStyle(face).backgroundColor, shared, shadow: getComputedStyle(face).boxShadow };
+  })()`);
+  assert.equal(selectedSkin.fill, selectedSkin.shared);
+  assert.equal(selectedSkin.shadow, 'none');
   assert.equal(await evaluate(q(heading)+`.querySelectorAll('svg,i,small').length`),0);
   assert.equal(await evaluate(`getComputedStyle(${q(heading+' strong')}).fontWeight`),'600');
   await click(independent); assert.equal(await evaluate(q(independent)+`.getAttribute('aria-expanded')`),'false'); await click(independent);
@@ -54,6 +129,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const footerLine=await evaluate(`getComputedStyle(${q('.achbit-gui-sidebar-footer__row')}).borderTopWidth`);
   await record('navigation-expanded',{points,expandedPill,footerLine,decorations:await evaluate(`document.querySelectorAll(${JSON.stringify(decorations)}).length`),sameNode:true},footerLine==='0px'&&await hit(toggle)&&await hit(gear));
   await at(points[0]);
+  await until(q('.achbit-gui-navigation-body') + '.clientWidth === 46');
   const foldedPill=await pill();
   assert.deepEqual([foldedPill.x,foldedPill.y,foldedPill.width,foldedPill.height],[expandedPill.x,expandedPill.y,expandedPill.height,expandedPill.height]);
   assert.ok(!foldedPill.labelInButton && foldedPill.edgeHit);
@@ -61,11 +137,12 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   assert.equal(await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),46);
   await at(points[3]); await until(q('.settings-nav-item')); assert.equal(await evaluate(q(settings)+`.contains(${q('.settings-nav')})`),true);
   const close='.achbit-local-agent-settings__close', nav='.settings-navigation-slot';
-  const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
-  assert.ok(await fullSettings()); await at(points[0]); assert.equal(await evaluate(q(nav)+'.hidden'),true); await at(points[0]); assert.equal(await evaluate(q(nav)+'.hidden'),false);
+  assert.equal(await background(nav + ' .settings-nav'), windowFill);
+  const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&!${q(toggle)}&&${q(nav)}.getBoundingClientRect().height>0&&${q(back)}&&${q(forward)}&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
+  assert.ok(await fullSettings());
   await at(points[3]); assert.equal(await evaluate(`!!${q(settings)}`),true); await click(close); await until('!'+q(settings)); assert.equal(await opened(),false);
   await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-item')); await key('Escape'); await until('!'+q(settings));
-  assert.equal(await evaluate(`document.activeElement===window.gearNode && window.railNode===${q(toggle)}`),true); await at(points[0]);
+  assert.equal(await evaluate(`document.activeElement===window.gearNode && ${q(toggle)}.getAttribute('aria-controls')==='achbit-navigation-content'`),true); await at(points[0]);
   await click(other); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
   await click(back); await until(`window.echoFixture.selected()==='session:echo' && !${q(forward)}.disabled`);
   await click(forward); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
@@ -83,23 +160,132 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await metrics(390,730); assert.equal(await opened(),false); await evaluate(q(toggle)+'.focus()'); await key('Enter');
   assert.equal(await evaluate(q('.achbit-gui-shell')+'.inert'),true); await key('Escape'); assert.equal(await opened(),false);
   await click(toggle); await click('.achbit-gui-navigation-backdrop'); assert.equal(await opened(),false);
-  await click(toggle); await record('navigation-drawer',{readerAnchors,width:await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),backgroundInert:await evaluate(q('.achbit-gui-shell')+'.inert')},await hit(gear)&&await hit(toggle));
+  await click(toggle); assert.notEqual(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
+  await record('navigation-drawer',{readerAnchors,width:await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),backgroundInert:await evaluate(q('.achbit-gui-shell')+'.inert')},await hit(gear)&&await hit(toggle));
   await click(other); await until(`window.echoFixture.selected()==='session:other'`); assert.equal(await opened(),false);
   await click(gear); await until(q('.settings-nav-item')); assert.ok(await evaluate(q('.settings-body')+'.getBoundingClientRect().width')>275);
   assert.ok(await fullSettings()); await click(close); await until('!'+q(settings)); await click(fresh); await until('window.echoFixture.selected()===null');
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`),true);
   await metrics(1420); assert.equal(await opened(),false); // a drawer never changes the desktop choice
   await click(toggle);
+  const projectChat = '.achbit-gui-project-archive-group__compose';
+  const namedChat = '[data-ui-action="navigation.sidebar.open-session"][data-ui-target*="session:echo"]';
+  const title = heading + ' strong';
+  assert.equal(await evaluate(q(title)), null);
+  assert.ok(await hit(modes));
+  const row = await point(project); await pointer(row.x, row.y); await frame();
+  await click(projectChat); await until(q(modes));
+  assert.equal(await evaluate(q(title)), null);
+  await click(namedChat); await until(q(title) + '?.textContent === "左侧导航与设置入口"');
+  await navigate('send-echo', {scene: 'new'}); await until(q(input));
+  await type(input, '尚未发送的草稿');
+  await record('new-chat-empty-heading', { title: await evaluate(q(title)), draft: await evaluate(q(input) + '.value') },
+    await evaluate(q(title) + ' === null') && await hit(fresh) && await evaluate(q(input) + '.value') === '尚未发送的草稿');
 
-  // Compare the custom titlebar with the native leading inset; actual macOS window loading is a separate check.
-  for (const width of [550,390,335]) {
-    await metrics(width,720); await navigate('reader-workbench'); await until(q('.reader-tab--active [role=tab]'));
-    for (const chrome of ['custom','nativeOverlay']) {
-      await evaluate(`document.documentElement.dataset.achbitWindowChrome=${JSON.stringify(chrome)};document.querySelector('.window-controls').style.display=${chrome==='custom' ? "''" : "'none'"}`); await frame();
-      const selectors=[toggle,gear,'.reader-tab--active [role=tab]',read,'[data-ui-action="reader.controls.toggle-tree"]','[data-ui-action="reader.controls.toggle-expanded"]',...(chrome==='custom'?['.window-control--close']:[])];
-      const misses=[]; for (const selector of selectors) if (!await hit(selector)) misses.push(selector);
-      await record(`navigation-reader-${width}-${chrome}`,{width,chrome,misses,tabList:await evaluate(q('.reader-tabs__list')+'.clientWidth'),overflow:await evaluate('document.documentElement.scrollWidth-innerWidth')},!misses.length&&await evaluate(q('.reader-tabs__list')+'.clientWidth>0 && document.documentElement.scrollWidth===innerWidth'));
+  await checkSidebarMode({ navigate, cmd, evaluate, until, click, frame, record });
+  await metrics(1200,900);
+}
+
+// These measurements run in the browser against the composed workbench.
+function sidebarModeLayout() {
+  const find = selector => document.querySelector(selector);
+  const bounds = element => element?.getBoundingClientRect();
+  const hit = element => {
+    const rect = bounds(element);
+    return !!rect?.width && !!rect.height && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  };
+  const brand = find('.achbit-gui-sidebar-brand .achbit-gui-brand');
+  const mark = bounds(brand?.querySelector('svg'));
+  const group = find('.achbit-gui-sidebar-brand [role="radiogroup"]');
+  const brandRect = bounds(brand), groupRect = bounds(group);
+  const rail = bounds(find('.achbit-gui-navigation-body'));
+  const toggle = find('.achbit-gui-navigation-toggle');
+  const readerTab = find('.reader-tab--active [role=tab]');
+  const title = find('.achbit-gui-titlebar .local-agent__heading strong');
+  const windowBox = bounds(find('.window-controls'));
+  const toolbar = bounds(find('.achbit-gui-navigation-controls'));
+  const titleBox = bounds(title);
+  const overlaps = (a, b) => a && b && Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+    Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+  return {
+    opened: toggle.getAttribute('aria-expanded') === 'true', gap: brandRect && groupRect ? groupRect.left - brandRect.right : null,
+    markWidth: mark?.width ?? 0, markHeight: mark?.height ?? 0,
+    markFits: !!(mark && brandRect && mark.left >= brandRect.left && mark.right <= brandRect.right),
+    railCenterOffset: mark && rail ? Math.abs(mark.left + mark.width / 2 - rail.left - rail.width / 2) : null,
+    groupHeight: groupRect?.height ?? 0,
+    centerOffset: mark && groupRect ? Math.abs(mark.y + mark.height / 2 - groupRect.y - groupRect.height / 2) : null,
+    sameRow: !!(brandRect && groupRect && Math.min(brandRect.bottom, groupRect.bottom) > Math.max(brandRect.top, groupRect.top)),
+    labels: group ? Array.from(group.querySelectorAll('label'), l => l.textContent.trim()) : [],
+    optionsHit: !!group && [...group.querySelectorAll('input')].every(hit),
+    groupsVisible: [...document.querySelectorAll('.project-collaboration-control [role=radiogroup]')].filter(g => !!bounds(g)?.width).length,
+    topbarModes: document.querySelectorAll('.achbit-gui-navigation-controls .project-collaboration-control,.achbit-gui-titlebar .project-collaboration-control').length,
+    toolbarHit: hit(toggle) && ['back','forward'].every(action => hit(find('[data-ui-action="navigation.toolbar.' + action + '"]'))),
+    windowHit: !windowBox?.width || hit(find('.window-control--close')),
+    readerHit: !!readerTab && [readerTab, ...['toggle','toggle-tree','toggle-expanded'].map(action => find('[data-ui-action="reader.controls.' + action + '"]'))].every(hit),
+    readerTabWidth: bounds(readerTab)?.width ?? 0, titleWidth: titleBox?.width ?? 0,
+    titleClipped: !!title && title.scrollWidth > title.clientWidth,
+    titleOverlapsControls: !!(overlaps(titleBox, toolbar) || overlaps(titleBox, windowBox)),
+    overflow: document.documentElement.scrollWidth - innerWidth,
+  };
+}
+
+export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, frame, record }) {
+  const toggle = '.achbit-gui-navigation-toggle';
+  const group = '.achbit-gui-sidebar-brand [role=radiogroup]';
+  const currentSelection = role => `document.querySelector('${group} input:checked')?.value === '${role}'`;
+  const isOpen = () => evaluate(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'true'`);
+  const setOpen = async open => {
+    if (await isOpen() !== open) await click(toggle);
+    await frame();
+    await evaluate("Promise.all(document.querySelector('.achbit-gui-workbench').getAnimations().map(animation => animation.finished)).then(() => true)");
+  };
+  const geometry = () => evaluate(`(${sidebarModeLayout.toString()})()`);
+  for (const language of ['zh-CN','en-US']) {
+    const labels = language === 'zh-CN' ? ['对话','协作'] : ['Chat','Team'];
+    const title = (language === 'zh-CN' ? '长期项目中的会话标题与导航布局' : 'Long conversation title and project navigation ').repeat(10);
+    for (const width of [335,390,755,1420]) {
+      await cmd('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+      for (const scene of ['chat','reader']) {
+        if (scene === 'chat') {
+          await navigate('send-echo',{scene:'navigation',language,title});
+          await until(`document.querySelector('.achbit-gui-titlebar .local-agent__heading strong')?.textContent === ${JSON.stringify(title.trim())} || document.querySelector('.achbit-gui-titlebar .local-agent__heading strong')?.textContent === ${JSON.stringify(title)}`);
+        } else {
+          await navigate('reader-workbench',{language});
+          await until("document.querySelector('.reader-tab--active [role=tab]')");
+        }
+        for (const chrome of ['custom','nativeOverlay']) {
+          await evaluate(`document.documentElement.dataset.achbitWindowChrome=${JSON.stringify(chrome)};document.querySelector('.window-controls').style.display=${chrome === 'custom' ? "''" : "'none'"}`);
+          await setOpen(false);
+          const folded = await geometry();
+          if (width > 744) {
+            assert.equal(folded.markWidth, 29);
+            assert.ok(folded.markFits && folded.railCenterOffset <= 0.5, JSON.stringify(folded));
+          }
+          assert.equal(folded.groupsVisible,0,JSON.stringify({width,scene,language,chrome,folded}));
+          assert.ok(folded.toolbarHit && folded.windowHit && !folded.overflow && !folded.topbarModes, JSON.stringify(folded));
+          if (scene === 'reader') assert.ok(folded.readerHit && folded.readerTabWidth>0,JSON.stringify({width,chrome,folded}));
+          else assert.ok(folded.titleWidth>=80 && folded.titleClipped && !folded.titleOverlapsControls,JSON.stringify({width,chrome,folded}));
+          await setOpen(true);
+          const expanded = await geometry();
+          assert.equal(expanded.groupsVisible,1);
+          assert.deepEqual(expanded.labels,labels);
+          assert.equal(expanded.markHeight,29);
+          assert.equal(expanded.groupHeight,expanded.markHeight);
+          assert.ok(expanded.centerOffset <= 0.5,JSON.stringify(expanded));
+          assert.ok(expanded.sameRow && expanded.gap>=0 && expanded.optionsHit && !expanded.overflow && !expanded.topbarModes,JSON.stringify(expanded));
+          if (width>744 && scene==='reader') assert.ok(expanded.readerHit,JSON.stringify(expanded));
+          if (width>744 && scene==='chat') assert.ok(expanded.titleWidth>0 && !expanded.titleOverlapsControls,JSON.stringify(expanded));
+          if (scene === 'chat') {
+            for (const role of ['planner','standard']) {
+              await click(group + ' input[value=' + role + ']');
+              await until(currentSelection(role));
+            }
+            const commands = await evaluate("window.echoFixture.attempts().slice(-2).map(c=>[c.sessionId,c.type,c.role])");
+            assert.deepEqual(commands,[['session:echo','session.collaboration.set','planner'],['session:echo','session.collaboration.set','standard']]);
+          }
+          await record(`sidebar-mode-${language}-${width}-${scene}-${chrome}`,{language,width,scene,chrome,folded,expanded},true);
+        }
+      }
     }
   }
-  await metrics(1200,900);
 }

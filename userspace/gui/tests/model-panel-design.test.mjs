@@ -33,7 +33,8 @@ test('reasoning style persists via canonical settings, preserves the model and r
   await store.getState().loadUserSettings();
   Object.assign(store.getInitialState(), store.getState());
   let page = capture(Settings, { language: 'en-US' });
-  findReactElement(page.tree, node => node.props.role === 'radio' && node.key === 'slider').props.onClick();
+  assert.match(page.html, /type="radio"[^>]*name="[^"]+"/);
+  findReactElement(page.tree, node => node.type?.name === 'RadioSegment' && node.key === 'slider').props.onChange();
   await flush(); await flush();
   assert.deepEqual(writes, [{ [style.REASONING_CONTROL_SETTING]: 'slider' }]);
   assert.equal(store.getState().effectiveSettings[style.REASONING_CONTROL_SETTING], 'slider');
@@ -42,7 +43,7 @@ test('reasoning style persists via canonical settings, preserves the model and r
   fail = true;
   Object.assign(store.getInitialState(), store.getState());
   page = capture(Settings, { language: 'en-US' });
-  findReactElement(page.tree, node => node.props.role === 'radio' && node.key === 'segments').props.onClick();
+  findReactElement(page.tree, node => node.type?.name === 'RadioSegment' && node.key === 'segments').props.onChange();
   await flush(); await flush();
   assert.equal(store.getState().effectiveSettings[style.REASONING_CONTROL_SETTING], 'slider');
   assert.equal(store.getState().errorMessage, 'fixture setting write failed');

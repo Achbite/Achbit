@@ -233,6 +233,16 @@ export class HttpCommandJournal extends LocalAgentHttpPort implements CommandJou
     if (checked !== true) throw new Error('session_delete_check_invalid');
   }
 
+  async prepareFamilyDeletion(rootSessionId: string, sessionIds: readonly string[]): Promise<string[]> {
+    const result = await this.json('/api/local-agent/journal/check-deletion', {
+      method: 'POST', body: JSON.stringify({ rootSessionId, sessionIds }),
+    });
+    if (!Array.isArray(result) || result.some(id => typeof id !== 'string' || !id)) {
+      throw new Error('session_delete_check_invalid');
+    }
+    return result as string[];
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     await this.publication(`/api/local-agent/journal/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
@@ -364,6 +374,10 @@ export class HttpCommandJournal extends LocalAgentHttpPort implements CommandJou
 }
 
 export class HttpAgentHostPort extends LocalAgentHttpPort implements AgentHostPort {
+  collaboration(action: string, args: JsonObject, signal?: AbortSignal): Promise<JsonObject> {
+    return this.json('/api/local-agent/collaboration', { method: 'POST', body: JSON.stringify({ action, ...args }), signal });
+  }
+
   async settings(): Promise<AgentSettings> {
     return decodeAgentSettings(await this.json('/api/local-agent/agents/settings'));
   }
@@ -564,8 +578,17 @@ export class HttpProviderPort extends LocalAgentHttpPort implements ProviderPort
     request: ProviderRequest,
     signal: AbortSignal,
   ): AsyncIterable<ProviderEvent> {
+    yield* this.providerStream('/api/local-agent/provider/stream', request, request.requestId, signal, request.providerAttemptId);
+  }
+
+  streamEvidence(ticket: JsonObject, signal: AbortSignal): AsyncIterable<ProviderEvent> {
+    const body = { projectId: ticket.projectId, approvalId: ticket.id, token: ticket.token };
+    return this.providerStream('/api/local-agent/evidence-review/stream', body, 'evidence-review-' + ticket.id, signal);
+  }
+
+  private async *providerStream(path: string, body: unknown, requestId: string, signal: AbortSignal, attemptId?: string): AsyncIterable<ProviderEvent> {
     try {
-      const response = await this.postStream('/api/local-agent/provider/stream', request, signal);
+      const response = await this.postStream(path, body, signal);
       if (!response.ok || !response.body) {
         await response.body?.cancel();
         throw new Error(`provider_http_failed:${response.status}`);
@@ -574,7 +597,7 @@ export class HttpProviderPort extends LocalAgentHttpPort implements ProviderPort
         await response.body.cancel();
         throw new LoopFailure('provider_content_type_invalid', 'Provider 本地流响应 Content-Type 无效。');
       }
-      yield* decodeProviderEvents(response.body, request.requestId, signal, request.providerAttemptId);
+      yield* decodeProviderEvents(response.body, requestId, signal, attemptId);
     } catch (error) {
       if (signal.aborted && (error === signal.reason
         || error instanceof Error && error.name === 'AbortError' && error.cause === signal.reason)) throw signal.reason;
@@ -649,7 +672,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       'environment',
       'agentCapabilities',
       'contextManagement',
-    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt', 'mode', 'subagentSettings', 'skillReferences'])) throw new Error('run_runtime_prepared_invalid');
+    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt', 'collaborationRole', 'mode', 'subagentSettings', 'skillReferences'])) throw new Error('run_runtime_prepared_invalid');
     if (
       value.schemaVersion !== LOCAL_AGENT_PROTOCOL_VERSION
       || value.type !== 'run.runtime.prepared'
@@ -664,6 +687,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       kernelCatalogSnapshotRef: value.kernelCatalogSnapshotRef,
     };
     try {
+      if (value.collaborationRole !== undefined && value.collaborationRole !== 'planner' && value.collaborationRole !== 'standard') throw new Error('session_role_invalid');
       if (value.mode !== undefined && value.mode !== 'minimal' && value.mode !== 'full') throw new Error('session_mode_invalid');
       const agentCapabilities = decodeAgentCapabilities(value.agentCapabilities);
       const subagentSettings = value.subagentSettings === undefined ? undefined : decodeAgentSettings(value.subagentSettings);
@@ -716,6 +740,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
         ?? [...this.#instructions, ...userPrompt, ...(this.#environmentInstructions?.(environment) ?? []), ...project];
       return {
         runtimeSnapshot: Object.freeze({
+          ...(value.collaborationRole ? { collaborationRole: value.collaborationRole } : {}),
           ...(value.mode ? { mode: value.mode as 'minimal' | 'full' } : {}),
           ...(shared ? { coreToolInterface: 'shared' as const } : {}),
           ...(coding ? { codingTools: true as const } : {}),
@@ -813,7 +838,8 @@ function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
       'maxOutputTokens',
       'apiSurface',
       'hostedWebSearch',
-    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey'])
+    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey', 'model'])
+    || value.model !== undefined && !isNonEmptyText(value.model)
     || !isNonEmptyText(value.providerRuntimeRef)
     || value.inputTokenCalibrationKey !== undefined && (typeof value.inputTokenCalibrationKey !== 'string'
       || value.inputTokenCalibrationKey.length < 1 || value.inputTokenCalibrationKey.length > 128
@@ -838,6 +864,7 @@ function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
   ) throw new Error('provider_runtime_snapshot_invalid');
   return Object.freeze({
     providerRuntimeRef: value.providerRuntimeRef,
+    ...(typeof value.model === 'string' ? {model:value.model} : {}),
     ...(value.inputTokenCalibrationKey !== undefined ? { inputTokenCalibrationKey: value.inputTokenCalibrationKey as string } : {}),
     ...(value.continuationKey !== undefined ? { continuationKey: value.continuationKey as string } : {}),
     profileId: value.profileId,
@@ -938,12 +965,16 @@ function decodeSelectedPluginSnapshot(
     };
   });
   const requested = request.pluginSelections ?? [];
-  const admitted = new Set([...requested, ...(request.inheritedPluginSelections ?? [])].map(selection => selection.uri));
+  const admitted = [...requested, ...(request.inheritedPluginSelections ?? [])];
+  const matches = (selection: (typeof admitted)[number], plugin: (typeof plugins)[number]) =>
+    selection.previousMcpRegistration === undefined ? selection.uri === plugin.uri
+      : plugin.uri.endsWith('@mcp') && plugin.capabilityRefs.filter(ref => ref.startsWith('mcp-server:')).length === 1
+        && plugin.capabilityRefs.includes(`mcp-server:${selection.previousMcpRegistration}`);
   if (
-    (admitted.size > 0 || request.restoreEnvironment)
+    (admitted.length > 0 || request.restoreEnvironment)
     && (
-      (!request.refreshPlugins && requested.some(selection => !seen.has(selection.uri)))
-      || plugins.some(plugin => !admitted.has(plugin.uri))
+      (!request.refreshPlugins && requested.some(selection => !plugins.some(plugin => matches(selection, plugin))))
+      || plugins.some(plugin => !admitted.some(selection => matches(selection, plugin)))
     )
   ) throw new Error('selected_plugin_snapshot_identity_mismatch');
   return {

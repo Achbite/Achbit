@@ -8,15 +8,24 @@ import { resolve, join, extname, relative, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { checkNavigationRail } from './navigation-rail-check.mjs';
+import { checkScrollbars } from './scrollbar-check.mjs';
+import { checkWorkbenchScrollbarOwners } from './scrollbar-separator-check.mjs';
+import { checkNavigationRail, checkSidebarMode } from './navigation-rail-check.mjs';
+import { checkReadingRail } from './reading-rail-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
+import { checkCollaborationEditors } from './collaboration-editor-check.mjs';
 import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
+import { checkReviewStabilization } from './review-stabilization-check.mjs';
+import { checkPaneMotion } from './pane-motion-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
 import { checkSendEcho } from './send-echo-check.mjs';
 import { checkComposerPluginMentions } from './composer-plugin-mentions-check.mjs';
+import { checkProjectQuestions } from './project-questions-check.mjs';
+import { checkMemberRichScale } from './member-rich-scale-check.mjs';
+import { checkAnsweredMemberReading } from './answered-member-reading-check.mjs';
 import { checkQuestionReplySizing } from './question-reply-sizing-check.mjs';
 import { checkApprovalMessages } from './approval-message-check.mjs';
 import { checkPreviewDesign } from './preview-design-check.mjs';
@@ -26,8 +35,10 @@ import { checkArtifactOpening } from './artifact-opening-check.mjs';
 import { checkRichFormatBoundaries } from './rich-format-boundary-check.mjs';
 import { checkFileAttachmentCards } from './file-attachment-cards-check.mjs';
 import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
+import { checkDisplayPlugins } from './display-plugin-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
+import { checkReleaseHighlights } from './release-highlights-check.mjs';
 import { checkCompletionSeal } from './completion-seal-check.mjs';
 import { checkUnappliedReminders } from './unapplied-reminders-check.mjs';
 import { checkFlatCompletion } from './completion-flat-check.mjs';
@@ -158,11 +169,25 @@ try {
     await checkFlatCompletion({ ...controls, navigateEntry });
     await checkCompletionWindow({ ...controls, navigateEntry });
     await checkCompletionSeal({ ...controls, navigateEntry });
+    await checkReleaseHighlights(controls);
   }
-  if (process.argv.includes('--approval-message')) {
+  if (process.argv.includes('--member-rich-scale')) {
+    await checkMemberRichScale(controls);
+  } else if (process.argv.includes('--reading-rail')) {
+    await checkReadingRail(controls);
+  } else if (process.argv.includes('--approval-message')) {
     await checkApprovalMessages({...controls,type});
+  } else if (process.argv.includes('--external-account')) {
+    await navigate('external-account');
+    await until('document.querySelector("#outcome")?.textContent');
+    assert.equal(await evaluate('document.querySelector("#outcome").textContent'), 'passed');
+  } else if (process.argv.includes('--collaboration-editors')) {
+    await checkCollaborationEditors({ ...controls, type });
+  } else if (process.argv.includes('--project-questions')) {
+    await checkProjectQuestions({...controls,type});
   } else if (process.argv.includes('--question-reply-sizing')) {
     await checkQuestionReplySizing(controls);
+    await checkAnsweredMemberReading(controls);
   } else if (process.argv.includes('--reasoning-slider')) {
     await checkReasoningSliderReopen();
   } else if (process.argv.includes('--settings-hover')) {
@@ -171,11 +196,22 @@ try {
     await checkComposerAccessories({ ...controls, type }, process.argv.includes('--baseline'));
   } else if (process.argv.includes('--reader-details')) {
     await checkReaderLocationAndSize(controls);
+  } else if (process.argv.includes('--display-plugins')) {
+    await checkDisplayPlugins(controls);
   } else if (process.argv.includes('--workbench-edges')) {
     await checkWorkbenchEdges({ ...controls, type });
+  } else if (process.argv.includes('--scrollbars')) {
+    await checkWorkbenchScrollbarOwners(controls);
+    if (process.env.UI_PRODUCT_ROOT) await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/index.html');
+    await checkScrollbars({ ...controls, navigateEntry }, '/built-reminder/completion.html');
+  } else if (process.argv.includes('--answered-member-reading')) {
+    await checkAnsweredMemberReading(controls);
+  } else if (process.argv.includes('--sidebar-mode')) {
+    await checkSidebarMode(controls);
   } else if (process.argv.includes('--navigation-checks')) {
     await checkNavigationRail({ ...controls, type });
     await checkReaderSplit(controls);
+    await checkPaneMotion(controls);
     await checkSendEcho({ ...controls, type });
   } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
@@ -190,12 +226,20 @@ try {
     await checkPreviewDesign(controls);
   } else if (process.argv.includes('--preview-checks')) {
     await checkPreviewLayout(controls);
+  } else if (process.argv.includes('--review-stabilization')) {
+    await checkReviewStabilization(controls);
+  } else if (process.argv.includes('--pane-motion')) {
+    await checkPaneMotion(controls);
+  } else if (process.argv.includes('--release-highlights')) {
+    await checkReleaseHighlights(controls);
   } else if (process.argv.includes('--completion-checks')) {
     await completionChecks();
   } else {
     await checkViewportFollow(controls);
     await checkFileAttachmentCards(controls);
     await checkQuestionReplySizing(controls);
+    await checkAnsweredMemberReading(controls);
+    await checkProjectQuestions({...controls,type});
     await checkApprovalMessages({...controls,type});
     if (process.argv.includes('--composer-checks')) {
       await checkComposerOverlays(controls);
@@ -204,21 +248,26 @@ try {
     await checkSendEcho({ ...controls, type });
   }
   async function fullSuite() {
-  await checkNavigationRail({ ...controls, type });
-  await checkWorkbenchEdges({ ...controls, type });
-  await checkComposerAccessories({ ...controls, type });
-  await checkReaderLocationAndSize(controls);
-  await checkArtifactOpening(controls);
-  await checkLiveWindows(controls);
-  await completionChecks();
-  await checkUnappliedReminders(controls);
-  await checkSettingsPages(controls);
-  await checkComposerPluginMentions({ navigate, evaluate, cmd, frame, click, key, type, record });
-  await checkReaderFileMenu({ navigate, evaluate, until, click, key, record });
-  await checkReaderSplit({ navigate, evaluate, cmd, until, frame, click, record });
-  await checkComposerOverlays({ navigate, evaluate, cmd, until, frame, click, key, record });
-  await checkAttachmentThumbnails({ navigate, evaluate, cmd, until, frame, click, key, record });
-  await navigate('ui-components');
+  // Each check can run alone with a fresh test profile and the standard workbench viewport.
+  // Keep preferences within a check, including across its reloads.
+  const resetFixture = async () => {
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cmd('Emulation.setEmulatedMedia', { features: [] });
+    await navigate('ui-components');
+    await evaluate('localStorage.clear(); sessionStorage.clear(); true');
+  };
+  const workbenchControls = { ...controls, type, navigateEntry };
+  for (const check of [
+    checkWorkbenchScrollbarOwners, checkDisplayPlugins, checkReviewStabilization,
+    c => checkScrollbars(c, '/built-reminder/completion.html'),
+    checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
+    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkCollaborationEditors,
+    checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
+  ]) {
+    await resetFixture();
+    await check(workbenchControls);
+  }
+  await resetFixture();
   const closeButton = '[aria-label="紧凑关闭"]';
   await evaluate(`document.querySelector('${closeButton}').focus()`); await key('Enter');
   assert.equal(await evaluate('document.querySelector("#events").textContent'), 'compact-close');

@@ -1,7 +1,6 @@
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useState } from 'react';
-import { DisclosureSummary, ModalDialog } from '../../ui-components';
-import AchbitShellIcon from '../../components/shared/AchbitShellIcon';
+import { IconButton, DisclosureSummary, ModalDialog } from '../../ui-components';
 import { t, type UiLanguage } from '../../i18n';
 import useAppStatusStore from '../../state/appStatusStore';
 import { isRemoteHost, remoteHostLabel } from '../../services/hostTarget';
@@ -35,10 +34,8 @@ export default function SshConnection({ language }: { language: UiLanguage }) {
     }).catch(reason => setError(String(reason)));
   };
   return <>
-    <button type="button" {...identity.action('open', 'click')} className="reader-icon-button ssh-connection-button" data-connected={connected} title={connectionLabel}
-      aria-label={remote ? `${connectionLabel} · ${text('details')}` : connectionLabel} aria-haspopup="dialog" aria-expanded={open} onClick={showConnection}>
-      <AchbitShellIcon name="link" />
-    </button>
+    <IconButton icon="link" {...identity.action('open', 'click')} className="reader-icon-button ssh-connection-button" data-connected={connected} title={connectionLabel}
+      aria-label={remote ? `${connectionLabel} · ${text('details')}` : connectionLabel} aria-haspopup="dialog" aria-expanded={open} onClick={showConnection} />
     {open && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={text('connect')} busy={busy} onClose={() => setOpen(false)}>
       <form className="ssh-connection-dialog" onSubmit={event => {
         event.preventDefault(); setBusy(true); setError('');

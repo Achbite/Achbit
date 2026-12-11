@@ -1,3 +1,5 @@
+import { runEvidenceReviewer } from './local-agent/evidenceReviewer.js';
+import { runProjectWorker } from './local-agent/projectWorker.js';
 import { SessionNotifications } from './sessionNotifications.js';
 import type { SessionObservationSink } from './local-agent/observation.js';
 import { LoopFailure } from './local-agent/loopFailure.js';
@@ -93,12 +95,13 @@ export async function startSessionServiceBridge(extensionFactory?: (send: (value
   const controlTimeoutMs = deadline === undefined ? undefined : Number(deadline);
   const kernel = new HttpKernelPort({ apiBase, serviceToken, controlTimeoutMs });
   const provider = new HttpProviderPort({ apiBase, serviceToken });
+  const agentHost = new HttpAgentHostPort({ apiBase, serviceToken });
   const factory = await loadSessionServiceFactory();
   const candidate: unknown = await factory({
     journal,
     observation,
     configurations: new SessionConfigurationRegistry(undefined, achbitProductComponents),
-    agentHost: new HttpAgentHostPort({ apiBase, serviceToken }),
+    agentHost,
     compositions: {
       create: async ({ promptContributions, environmentInstructions, codingTools }) => ({
         composition: {
@@ -127,6 +130,10 @@ export async function startSessionServiceBridge(extensionFactory?: (send: (value
     throw error;
   }
 
+  const projectController = new AbortController();
+  const projectWorker = service.submitProject && service.recoverProjectRun && runProjectWorker(agentHost,
+    service.submitProject.bind(service), service.submit.bind(service), service.recoverProjectRun.bind(service), projectController.signal);
+  const evidenceWorker = runEvidenceReviewer(agentHost.collaboration.bind(agentHost), provider.streamEvidence.bind(provider), projectController.signal);
   let shutdownRequest: BridgeRequest | undefined;
   const pending = new Set<Promise<void>>();
   try {
@@ -155,6 +162,8 @@ export async function startSessionServiceBridge(extensionFactory?: (send: (value
       void task.finally(() => pending.delete(task)).catch(() => undefined);
     }
   } finally {
+    projectController.abort();
+    await Promise.all([projectWorker,evidenceWorker]);
     extension?.dispose();
     await Promise.allSettled(pending);
     try {
@@ -194,10 +203,11 @@ async function dispatch(
           : {}),
       });
     case 'deleteSession': {
-      const { unstartedOnly } = request.data;
+      const { unstartedOnly, trackCleanup } = request.data;
+      if (trackCleanup !== undefined && typeof trackCleanup !== 'boolean') throw new Error('session_delete_options_invalid');
       if (unstartedOnly !== undefined && typeof unstartedOnly !== 'boolean') throw new Error('session_delete_options_invalid');
       return { deleted: true, ...await service.deleteSession(requiredString(request.data, 'sessionId'),
-        unstartedOnly === undefined ? undefined : { unstartedOnly }) };
+        { ...(unstartedOnly === undefined ? {} : { unstartedOnly }), ...(trackCleanup === true ? { trackCleanup } : {}) }) };
     }
     case 'submit': {
       return await service.submit(decodeCommand(request.data.command));
@@ -264,6 +274,11 @@ function decodeCommand(value: unknown): ConversationCommand {
     || !validId(value.sessionId)
   ) throw new Error('conversation_command_invalid');
   switch (value.type) {
+    case 'session.collaboration.set':
+      if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'role'])
+        || value.role !== 'standard' && value.role !== 'planner') throw new Error('conversation_command_invalid');
+      return { schemaVersion: CONVERSATION_COMMAND_VERSION, type: value.type,
+        commandId: value.commandId as string, sessionId: value.sessionId as string, role: value.role };
     case 'session.mode.set':
       if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'mode'])
         || value.mode !== 'minimal' && value.mode !== 'full') throw new Error('conversation_command_invalid');
@@ -284,7 +299,7 @@ function decodeCommand(value: unknown): ConversationCommand {
       if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'settings'])
         || !isRecord(value.settings)
         || !hasExactKeys(value.settings, ['profileId', 'reasoningEffortOverride'])
-        || !validId(value.settings.profileId)
+        || !validModelProfileId(value.settings.profileId)
         || !validReasoningOverride(value.settings.reasoningEffortOverride)) {
         throw new Error('conversation_command_invalid');
       }
@@ -324,7 +339,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         || typeof value.text !== 'string'
         || (value.filesystemReferences !== undefined
           && !isFilesystemReferenceArray(value.filesystemReferences))
-        || (value.profileId !== undefined && !validId(value.profileId))
+        || (value.profileId !== undefined && !validModelProfileId(value.profileId))
         || (value.reasoningEffortOverride !== undefined && !validReasoningOverride(value.reasoningEffortOverride))
         || !validPluginSelections(value.pluginSelections)
         || !validGuidanceReferences(value.guidanceReferences)
@@ -344,7 +359,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         || !value.task.trim()
         || (value.filesystemReferences !== undefined
           && !isFilesystemReferenceArray(value.filesystemReferences))
-        || (value.profileId !== undefined && !validId(value.profileId))
+        || (value.profileId !== undefined && !validModelProfileId(value.profileId))
         || (value.reasoningEffortOverride !== undefined && !validReasoningOverride(value.reasoningEffortOverride))
         || !validPluginSelections(value.pluginSelections)
         || !validGuidanceReferences(value.guidanceReferences)
@@ -531,10 +546,13 @@ function validPluginSelections(value: unknown): boolean {
   });
 }
 
+function validModelProfileId(value: unknown): value is string {
+  return validId(value) && value.length <= 128;
+}
+
 function validId(value: unknown): value is string {
   return typeof value === 'string'
     && value.length > 0
-    && value.length <= 128
     && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 

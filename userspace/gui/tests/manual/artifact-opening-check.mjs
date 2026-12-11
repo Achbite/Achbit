@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 export async function checkArtifactOpening({ navigate, click, key, cmd, evaluate, frame, frameContent, until, record }, actualSample = false) {
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await navigate('reader-workbench', { artifactOpening: actualSample ? 'sample' : 'versions' });
-  const link = id => `.local-agent__transcript a[href="artifact://artifact:${id}"]`;
+  const link = id => `.local-agent__transcript a[data-artifact-link="artifact://artifact:${id}"]`;
   const visible = '.reader-pane:not([hidden])', active = visible + ' .interactive-preview', iframe = active + ' iframe', passive = visible + ' iframe.document-preview__html';
   const waitForVersion = async id => {
     await until(`document.querySelector(${JSON.stringify(visible+' iframe')})`);
@@ -66,21 +66,51 @@ export async function checkArtifactOpening({ navigate, click, key, cmd, evaluate
   assert.equal(await evaluate('window.artifactOpening.fileReads.length'),beforeFailure);
   const evidence=await evaluate(`({archiveReads:window.artifactOpening.reads,fileReads:window.artifactOpening.fileReads,tabs:document.querySelectorAll('.reader-tab').length})`);
   await record('artifact-delivery-versions-and-file',{...evidence,isolation,retainedV1Count:1,failedArchiveHadNoFileFallback:true},true);
-  for (const mode of ['binary','mac-installer']) await checkBinaryOpening({navigate,click,until,evaluate,record,cmd}, mode);
+  await navigate('reader-workbench',{artifactOpening:'scope-zip'});
+  const unscoped = '[data-unscoped-artifact]';
+  await until(`document.querySelector('${unscoped}')?.textContent.includes('无来源')`);
+  assert.equal(await evaluate(`document.querySelector('${unscoped} a, ${unscoped} [role=link]') === null`),true);
+  await until(`document.querySelector(${JSON.stringify(link('session:qa:attempt:zip:bn'))})?.textContent.includes('新到的归档')`);
+  // Tab order and Enter must work even though application references deliberately have no native href.
+  await evaluate(`document.querySelector(${JSON.stringify(link('Neighbour'))}).focus()`);
+  await key('Tab','Tab',8);
+  assert.equal(await evaluate(`document.activeElement === document.querySelector(${JSON.stringify(link('session:qa:attempt:zip:bn'))})`),true);
+  await key('Enter');
+  await until('window.readerWorkbench.folders.length === 1');
+  await click(link('Neighbour'));
+  await until("document.body.textContent.includes('此引用的产物不可用')");
+  const boundary = await evaluate('({paths:window.readerWorkbench.folders,canonical:window.artifactOpening.canonical,reads:window.artifactOpening.reads,external:window.readerWorkbench.external,lookups:window.artifactOpening.refreshes})');
+  assert.deepEqual(boundary.paths,[boundary.canonical]);
+  assert.deepEqual(boundary.external,[]); assert.deepEqual(boundary.reads,[]);
+  assert.deepEqual(boundary.lookups,Array(2).fill('/api/conversation/sessions/session%3Areader-workbench/projection'));
+  await evaluate('window.artifactOpening.delayNextRefresh()');
+  await click(link('session:qa:attempt:zip:bn'));
+  await until('window.artifactOpening.refreshes.length === 3');
+  await evaluate('window.artifactOpening.switchAway()');
+  await until(`!document.querySelector(${JSON.stringify(link('session:qa:attempt:zip:bn'))})?.getBoundingClientRect().width`);
+  await evaluate('window.artifactOpening.finishRefresh()'); await frame();
+  assert.deepEqual(await evaluate('window.readerWorkbench.folders'),[boundary.canonical]);
+  assert.deepEqual(await evaluate('window.readerWorkbench.external'),[]);
+  await record('artifact-link-owned-refresh-and-missing',{unscopedInert:true,shiftTabEnter:true,sameSessionRefreshes:3,foreignPathOpened:false,lateResponseIgnored:true},true);
+  for (const mode of ['binary','mac-installer','windows-zip','mac-zip','linux-zip']) await checkBinaryOpening({navigate,click,until,evaluate,record,cmd}, mode);
 }
 
 async function checkBinaryOpening({navigate,click,until,evaluate,record,cmd}, mode) {
-  const installer = mode === 'mac-installer', name = installer ? 'Achbit.pkg' : 'game.APK', id = installer ? 'installer' : 'apk';
+  const installer = mode === 'mac-installer', zip = mode.endsWith('-zip');
+  const name = installer ? 'Achbit.pkg' : zip ? 'T-052 PC0.zip' : 'game.APK';
+  const id = installer ? 'installer' : zip ? 'session:qa:attempt:zip:bn' : 'apk';
   await navigate('reader-workbench',{artifactOpening:mode});
-  const anchor = id => `.local-agent__transcript a[href="artifact://artifact:${id}"]`;
+  const anchor = id => `.local-agent__transcript a[data-artifact-link="artifact://artifact:${id}"]`;
   const output = '.achbit-gui-context-panel [data-ui-action="conversation.artifacts.open"]';
   const clicks = 'window.readerWorkbench.folders', reads = 'window.artifactOpening';
   const tabs = 'document.querySelectorAll(".reader-tab").length';
   await until(`document.querySelector(${JSON.stringify(anchor(id))})`);
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(anchor(id))}).hasAttribute('href')`), false);
   await click(anchor(id)); await until(`${clicks}.length===1`);
   await until(`document.querySelector(${JSON.stringify(output)})?.getBoundingClientRect().width > 0`);
   await click(output); await until(`${clicks}.length===2`);
   assert.equal(await evaluate(tabs),0);
+  assert.deepEqual(await evaluate('window.readerWorkbench.external'), [], 'an artifact URI is never opened by the browser or OS');
   await click('[data-ui-action="reader.controls.toggle"]');
   await click('[data-ui-action="reader.controls.toggle-tree"]');
   const row = `.resource-tree:not([hidden]) button[title="build/含 空格 #1/${name}"]`;
@@ -111,12 +141,14 @@ async function checkBinaryOpening({navigate,click,until,evaluate,record,cmd}, mo
       try { bytes = await readFile(join(downloads,name)); }
       catch (e) { if (e.code !== 'ENOENT') throw e; await delay(40); }
     }
-    assert.deepEqual(bytes,Buffer.from(installer ? [120,97,114,33,0,0xff] : [0x50,0x4b,3,4,0,0xff]),'the named download contains the fixed archive bytes');
+    const expectedBytes = zip ? await readFile(new URL('./artifact-download.fixture', import.meta.url))
+      : Buffer.from(installer ? [120,97,114,33,0,0xff] : [0x50,0x4b,3,4,0,0xff]);
+    assert.deepEqual(bytes,expectedBytes,'the named download contains the exact fixed archive bytes');
   } finally {
     await cmd('Browser.setDownloadBehavior',{behavior:'default'});
     await rm(downloads,{recursive:true,force:true});
   }
   assert.equal(await evaluate(`${clicks}.length`),4,'an archive download does not locate a cached copy');
-  await record(installer ? 'mac-installer-click-reveals-original' : 'binary-click-reveals-original',
+  await record(mode + '-click-reveals-original',
     {entries:['reply','delivery','tree'],path:expected,contentReads:0,tabs:0,archiveRead:'artifact:deleted',downloadName:name},true);
 }

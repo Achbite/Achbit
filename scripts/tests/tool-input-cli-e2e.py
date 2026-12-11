@@ -202,10 +202,15 @@ class ProviderHandler(fixture.MockProviderHandler):
                 content = next(message["content"] for message in reversed(body["messages"]) if message["role"] == "user" and isinstance(message["content"], str) and "notes.txt" in message["content"])
                 references = json.loads(content[content.index('[{"referenceId"'):])
                 reference = next(item for item in references if item["path"] == "notes.txt")
+                state.attachment_workspace = reference["workspace"]
                 self._send_tool_calls([("queued-file-read", read_name, {"workspace": reference["workspace"], "path": reference["path"]})])
             elif ordinal == 3:
                 result = next(message["content"] for message in body["messages"] if message.get("tool_call_id") == "queued-file-read")
                 require(result == "queued notes\n", "Kernel 未读取本轮新接纳的原文件")
+                self._send_tool_calls([("unselected-neighbor", read_name, {"workspace": state.attachment_workspace, "path": "other-notes.txt"})])
+            elif ordinal == 4:
+                result = next(message["content"] for message in body["messages"] if message.get("tool_call_id") == "unselected-neighbor")
+                require(result == "unselected notes\n", "单次授权没有读取对应邻文件")
                 self._send_text("queued-attachments-complete")
             else:
                 raise AssertionError(f"多余附件请求：{ordinal}")
@@ -269,6 +274,17 @@ class ProviderHandler(fixture.MockProviderHandler):
 
 
 
+def wait_for_approvals(daemon, session_id, count):
+    # The CLI can expose an individual approval before the aggregate waiting fact is committed.
+    def settled():
+        current = fixture.projection(daemon, session_id)
+        if (current['run']['status'] == 'waiting' and current['run'].get('waitingReason') == 'approval'
+                and len(current['pendingApprovals']) == count):
+            return current
+        return None
+    return fixture.wait_until(settled, 20, f'Expected {count} pending approvals and the matching run waiting fact')
+
+
 def require_unexecuted_approval(daemon, projection):
     approval = projection["pendingApproval"]
     require(approval is not None and projection["run"]["status"] == "waiting"
@@ -292,6 +308,8 @@ def verify_queued_attachments(daemon, state, root, workspace) -> None:
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
     (root / "screen.png").write_bytes(png)
     (root / "notes.txt").write_text("queued notes\n")
+    neighbor = root / "other-notes.txt"
+    neighbor.write_text("unselected notes\n")
     state.attachment_image_url = "data:image/png;base64," + base64.b64encode(png).decode()
     session_id = fixture.create_session(daemon, workspace)["sessionId"]
     endpoint = f"/api/conversation/sessions/{session_id}"
@@ -313,14 +331,25 @@ def verify_queued_attachments(daemon, state, root, workspace) -> None:
         queued = fixture.projection(daemon, session_id)
         require(len(queued["queuedInputs"]) == 2, "附件未留在同一任务队列")
         state.attachment_release.set()
-        fixture.wait_until(lambda: fixture.projection(daemon, session_id).get("pendingApproval"), 20, "外部原文件读取未请求批准")
-        pending = fixture.projection(daemon, session_id)["pendingApproval"]
-        require(pending["preview"]["fileAccess"]["read"] == [str((root / "notes.txt").resolve())], "外部读取批准目标不符")
+        waiting = wait_for_approvals(daemon, session_id, 1)
+        pending = require_unexecuted_approval(daemon, waiting)
+        access = pending["preview"]["fileAccess"]
+        require(len(access["read"]) == 1 and neighbor.samefile(access["read"][0]) and access["write"] == [],
+                "用户所选文件应直接可读；仅未选中的相邻文件需要只读批准")
+        runtime = daemon.config_root / "data/agent-runtime/session.sqlite3"
+        with closing(fixture.sqlite_read_only(runtime)) as connection:
+            rows = connection.execute(
+                "SELECT event_type,call_id,payload_json FROM session_events WHERE session_id=? AND run_id=? ORDER BY sequence",
+                (session_id, run_id)).fetchall()
+        calls = {json.loads(payload)["providerCallId"]: call_id for event, call_id, payload in rows if event == "tool.requested"}
+        selected_events = [event for event, call_id, _ in rows if call_id == calls["queued-file-read"]]
+        require("tool.completed" in selected_events and "approval.requested" not in selected_events, "所选文件没有按单文件读取授权完成")
+        require(calls["unselected-neighbor"] == pending["callId"], "批准没有关联到相邻文件的原始调用")
         fixture.cli(daemon, session_id, "/reply 1")
         completed = fixture.wait_completed(daemon, state, session_id, "queued-attachments-complete")
         require(completed["run"]["runId"] == run_id and not completed["queuedInputs"], "附件另起任务或未消费")
-        require(len(state.attachment_requests) == 3, "附件链路请求次数不符")
-        print("[attachment-e2e] PASS: same-run image-only and file-only input, real PNG Provider encoding, immutable old prefix and approved original-file read")
+        require(len(state.attachment_requests) == 4, "附件链路请求次数不符")
+        print("[attachment-e2e] PASS: same-run image-only and file-only input, real PNG Provider encoding, immutable old prefix, selected-file read and approval limited to its unselected neighbor")
     finally:
         state.attachment_release.set()
 
@@ -356,7 +385,7 @@ def main() -> None:
             session_id = session["sessionId"]
             fixture.cli(daemon, session_id, "读取 probe.txt，检查工具反馈并按 Plan 修复。", expected=5)
             state.assert_healthy()
-            shell_waiting = fixture.projection(daemon, session_id)
+            shell_waiting = wait_for_approvals(daemon, session_id, 1)
             shell_approval = require_unexecuted_approval(daemon, shell_waiting)
             require(SCRIPT in shell_approval["preview"]["summary"] and shell_waiting["pendingPlan"] is None,
                     "未声明 Shell 应先请求该调用审批")
@@ -382,7 +411,7 @@ def main() -> None:
             require(not (workspace / "extra/new.txt").exists(), "范围补充确认前发生写入")
             fixture.cli(daemon, session_id, "/reply 确认", expected=5)
             state.assert_healthy()
-            pipeline_waiting = fixture.projection(daemon, session_id)
+            pipeline_waiting = wait_for_approvals(daemon, session_id, 2)
             host_approvals = pipeline_waiting["pendingApprovals"]
             require(len(host_approvals) == 2, "两条独立 Host 命令必须各自请求审批")
             expected_commands = {

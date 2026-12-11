@@ -143,6 +143,9 @@ export function projectionItems(projection: TranscriptContent | null, reasoning?
       }
     }
   });
+  const answeredInTimeline = new Set(items.flatMap(item =>
+    item.type === 'message' && item.value.role === 'user' && item.value.replyToInteraction
+      ? [item.value.replyToInteraction.interactionId] : []));
   const grouped: ProjectionItem[] = [];
   let displayItems = items.flatMap((item): ProjectionItem[] => {
     if (item.type === 'narrative' && !(item.value.displayContent ?? item.value.content).trim()
@@ -152,6 +155,7 @@ export function projectionItems(projection: TranscriptContent | null, reasoning?
     for (const activity of item.values) {
       if (activity.kind === 'interaction') {
         const interaction = requiredProjectionValue(interactions.get(activity.callId!), 'conversation_interaction_missing');
+        if (interaction.status === 'answered' && answeredInTimeline.has(interaction.interactionId)) continue;
         rows.push({ type: 'interaction', sequence: interaction.sequence, value: interaction });
       }
       else {
@@ -240,6 +244,11 @@ function requiredProjectionValue<Value>(
 }
 
 export type ConversationRow = { key: string; item?: ProjectionItem; draft?: AssistantDraftItem; local?: LocalInput };
+export function isConversationProcessRow(row: ConversationRow) {
+  if (row.local) return false;
+  if (row.item) return row.item.type !== 'message';
+  return row.draft?.type !== 'text' || row.draft.block.kind === 'narrative';
+}
 export interface ConversationRound { key: string; runId: string; rows: ConversationRow[] }
 
 /** React mount identity is not the canonical reading anchor or the persisted message identity. */

@@ -37,6 +37,7 @@ impl LocalAgentStoreError {
 
 #[derive(Clone)]
 pub(crate) struct LocalAgentJournal {
+    path: Arc<Path>,
     connection_id: Arc<str>,
     pub(crate) reader: SessionCatalogReader,
     permissions: Arc<RwLock<KernelPermissionModel>>,
@@ -456,6 +457,7 @@ impl LocalAgentJournal {
         permissions.finish_restore();
         Ok(Self {
             connection_id: random_id("journal")?.into(),
+            path: path.into(),
             reader: SessionCatalogReader(Arc::new(Mutex::new(connection))),
             permissions: Arc::new(RwLock::new(permissions)),
         })
@@ -571,6 +573,16 @@ impl LocalAgentJournal {
             .map_err(|error| LocalAgentStoreError::new("agent_recipe_invalid", error))
     }
 
+    pub(crate) fn has_archive(&self, id: &str) -> Result<bool, LocalAgentStoreError> {
+        self.lock()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(sql_error("session_archive_read_failed"))
+    }
+
     pub(crate) fn agent_context(
         &self,
         session_id: &str,
@@ -610,6 +622,36 @@ impl LocalAgentJournal {
                 Ok(value)
             })
             .transpose()
+    }
+
+    pub(crate) fn run_restricts_execution(
+        &self,
+        session: &str,
+        run: &str,
+    ) -> Result<bool, LocalAgentStoreError> {
+        Ok(self
+            .permission_model()?
+            .run_restricts_execution(session, run))
+    }
+
+    pub(crate) fn collaboration_role_for_run(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<String, LocalAgentStoreError> {
+        let connection = self.lock()?;
+        // Even a legacy run whose snapshot has no role keeps its original standard role.
+        let role: Option<String> = connection.query_row(
+            "SELECT role FROM (
+                SELECT 0 AS priority, sequence, COALESCE(json_extract(payload_json,'$.runtimeSnapshot.collaborationRole'),'standard') AS role
+                FROM session_events WHERE session_id=?1 AND run_id=?2 AND event_type='run.started'
+                UNION ALL
+                SELECT 1, sequence, json_extract(payload_json,'$.role') FROM session_events
+                WHERE session_id=?1 AND event_type='session.collaboration.updated'
+             ) ORDER BY priority, sequence DESC LIMIT 1",
+            params![session_id,run_id], |row| row.get(0),
+        ).optional().map_err(sql_error("session_role_read_failed"))?;
+        Ok(role.unwrap_or_else(|| "standard".into()))
     }
 
     /// A started run retains its selection after a later Session mode command.
@@ -767,6 +809,7 @@ impl LocalAgentJournal {
             matches!(
                 kind,
                 "session.created"
+                    | "run.started"
                     | "conversation.revised"
                     | "message.committed"
                     | "narrative.committed"
@@ -1284,6 +1327,17 @@ impl LocalAgentJournal {
         run_id: &str,
         through_sequence: i64,
     ) -> Result<Vec<String>, LocalAgentStoreError> {
+        Ok(self
+            .run_workspace_scopes(session_id, run_id, through_sequence)?
+            .0)
+    }
+
+    pub(crate) fn run_workspace_scopes(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        through_sequence: i64,
+    ) -> Result<(Vec<String>, Vec<String>), LocalAgentStoreError> {
         let (started, mut bindings) = self.run_workspace_start(session_id, run_id)?;
         let connection = self.lock()?;
         let base: String = connection.query_row(
@@ -1353,7 +1407,39 @@ impl LocalAgentJournal {
                 }
             }
         }
-        Ok(bindings)
+        Ok((bindings, base_ids))
+    }
+
+    /// File effects use only references selected for a user or delegated input. A private
+    /// snapshot must also match the immutable reference recorded by its owner.
+    pub(crate) fn attached_read_paths(
+        &self,
+        session: &str,
+        workspace: &str,
+        private_owner: Option<&str>,
+    ) -> Result<Vec<String>, LocalAgentStoreError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT r.value->>'$.logicalPath' FROM session_events e, json_each(e.payload_json,'$.filesystemReferences') r
+             WHERE e.session_id=?1 AND e.event_type='message.committed' AND r.value->>'$.workspaceId'=?2
+             AND ((e.payload_json->>'$.role'='user' AND (?3 IS NULL OR e.payload_json->>'$.assignmentTaskId' IS NOT NULL))
+               OR (e.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events run
+                 WHERE run.session_id=e.session_id AND run.event_type='run.started'
+                 AND run.payload_json->>'$.inputMessageId'=e.payload_json->>'$.messageId'
+                 AND run.payload_json->>'$.runtimeSnapshot.projectAssignment'=1)))
+             AND NOT EXISTS (SELECT 1 FROM session_events revision WHERE revision.session_id=e.session_id
+                 AND revision.event_type='conversation.revised' AND e.sequence BETWEEN revision.payload_json->>'$.fromSequence' AND revision.payload_json->>'$.throughSequence')
+             AND (?3 IS NULL OR (r.value->>'$.kind'='file' AND EXISTS (SELECT 1 FROM session_events owner,
+                 json_each(owner.payload_json,'$.filesystemReferences') original WHERE owner.session_id=?3
+                 AND owner.event_type='message.committed' AND owner.payload_json->>'$.role'='user'
+                 AND original.value->>'$.referenceId'=r.value->>'$.referenceId' AND original.value->>'$.workspaceId'=?2
+                 AND original.value->>'$.logicalPath'=r.value->>'$.logicalPath' AND original.value->>'$.kind'='file')))"
+        ).map_err(sql_error("delegated_reference_read_failed"))?;
+        let rows = statement
+            .query_map(params![session, workspace, private_owner], |row| row.get(0))
+            .map_err(sql_error("delegated_reference_read_failed"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error("delegated_reference_read_failed"))
     }
 
     /// Validate the exact address view at the original Provider request boundary.
@@ -1389,7 +1475,11 @@ impl LocalAgentJournal {
                 "SELECT input.event_type, input.payload_json FROM session_events input
              WHERE input.session_id=?1 AND input.sequence<?2 AND (
                (input.event_type IN ('session.directory-index.attached','session.workspaces.updated') AND input.sequence>?3)
-               OR (input.event_type='message.committed' AND json_extract(input.payload_json, '$.role')='user'
+               OR (input.event_type='message.committed' AND (input.payload_json->>'$.role'='user'
+                 OR (input.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events assignment
+                   WHERE assignment.session_id=input.session_id AND assignment.event_type='run.started' AND assignment.sequence<?2
+                   AND assignment.payload_json->>'$.inputMessageId'=input.payload_json->>'$.messageId'
+                   AND assignment.payload_json->>'$.runtimeSnapshot.projectAssignment'=1)))
                  AND NOT EXISTS (SELECT 1 FROM session_events revision
                    WHERE revision.session_id=input.session_id AND revision.event_type='conversation.revised'
                    AND revision.sequence<?2
@@ -1447,6 +1537,56 @@ impl LocalAgentJournal {
             ));
         }
         Ok(actual)
+    }
+
+    /// Saved message references survive replay. A directory index survives only
+    /// until its matching detach. Read just the addresses, never message bodies.
+    pub(crate) fn visit_directory_references(
+        &self,
+        family: &std::collections::HashSet<String>,
+        mut visit: impl FnMut(&str, &str, &str),
+    ) -> Result<(), LocalAgentStoreError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "WITH family(id) AS (SELECT value FROM json_each(?1)), indexed AS (
+               SELECT session_id,event_type,
+                 COALESCE(json_extract(payload_json,'$.workspaceBinding.workspaceId'),
+                          json_extract(payload_json,'$.workspaceId')) AS workspace_id,
+                 row_number() OVER (PARTITION BY session_id, COALESCE(
+                     json_extract(payload_json,'$.workspaceBinding.workspaceId'),
+                     json_extract(payload_json,'$.workspaceId')) ORDER BY sequence DESC) AS latest
+               FROM session_events
+               WHERE session_id NOT IN (SELECT id FROM family) AND event_type IN ('session.directory-index.attached','session.directory-index.detached')
+             ), bases AS (
+               SELECT session_id, max(sequence) AS sequence FROM session_events
+               WHERE session_id NOT IN (SELECT id FROM family) AND event_type IN ('session.created','session.workspaces.updated') GROUP BY session_id
+             )
+             SELECT b.session_id, json_extract(w.value,'$.workspaceId'), '.'
+             FROM bases b JOIN session_events e USING(session_id, sequence),
+               json_each(COALESCE(json_extract(e.payload_json,'$.baseBindings'),
+                                  json_extract(e.payload_json,'$.workspaceBindings'))) w
+             UNION
+             SELECT session_id,workspace_id,'.' FROM indexed
+               WHERE latest=1 AND event_type='session.directory-index.attached'
+             UNION
+             SELECT e.session_id,json_extract(r.value,'$.workspaceId'), json_extract(r.value,'$.logicalPath')
+               FROM session_events e, json_each(e.payload_json,'$.filesystemReferences') r
+               WHERE e.session_id NOT IN (SELECT id FROM family) AND e.event_type IN ('message.committed','input.queued')"
+        ).map_err(sql_error("session_directory_reference_read_failed"))?;
+        let mut rows = statement
+            .query([json!(family).to_string()])
+            .map_err(sql_error("session_directory_reference_read_failed"))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(sql_error("session_directory_reference_read_failed"))?
+        {
+            let read = |col| {
+                row.get::<_, String>(col)
+                    .map_err(sql_error("session_directory_reference_read_failed"))
+            };
+            visit(&read(0)?, &read(1)?, &read(2)?);
+        }
+        Ok(())
     }
 
     pub(crate) fn latest_workspace_addresses(
@@ -1702,7 +1842,9 @@ impl LocalAgentJournal {
         code: &'static str,
     ) -> Result<(), LocalAgentStoreError> {
         if !events.iter().any(KernelPermissionModel::observes) {
-            return transaction.commit().map_err(sql_error(code));
+            transaction.commit().map_err(sql_error(code))?;
+            crate::collaboration::journal_committed(&self.path, events);
+            return Ok(());
         }
         // Lock order is journal connection -> model. Admission reads only the model.
         // Keep readers out until both the durable facts and their projection agree.
@@ -1732,6 +1874,7 @@ impl LocalAgentJournal {
         }
         transaction.commit().map_err(sql_error(code))?;
         *model = next;
+        crate::collaboration::journal_committed(&self.path, events);
         Ok(())
     }
 
@@ -2016,6 +2159,7 @@ fn validate_new_event(
         "session.created",
         "session.model-settings.updated",
         "session.mode.updated",
+        "session.collaboration.updated",
         "session.permissions.updated",
         "session.workspaces.updated",
         "session.directory-index.attached",
@@ -2096,6 +2240,7 @@ fn validate_new_event(
             | "conversation.revised"
             | "session.model-settings.updated"
             | "session.mode.updated"
+            | "session.collaboration.updated"
             | "session.subagent-settings.updated"
             | "session.permissions.updated"
             | "session.workspaces.updated"
@@ -2306,11 +2451,69 @@ fn validate_new_event(
         }
         "agent.message.received" => {
             let payload = &event["payload"];
-            exact_object(payload, &["sourceSessionId", "text"], &[])?;
-            validate_id(
-                "sourceSessionId",
-                required_string(payload, "sourceSessionId")?,
-            )?;
+            if payload.get("deliveryId").is_some() {
+                exact_object(
+                    payload,
+                    &["sourceMemberId", "text", "deliveryId", "messageId"],
+                    &[
+                        "sourceMemberName",
+                        "senderAwaitingReply",
+                        "replyTo",
+                        "messageType",
+                        "resultRef",
+                        "outcome",
+                        "replyMessageId",
+                        "tags",
+                    ],
+                )?;
+                if payload
+                    .get("senderAwaitingReply")
+                    .is_some_and(|value| value != true)
+                {
+                    return Err(LocalAgentStoreError::new(
+                        "project_message_wait_invalid",
+                        "A project delivery can only mark a waiting sender with true.",
+                    ));
+                }
+                if let Some(reference) = payload.get("resultRef") {
+                    exact_object(reference, &["taskId", "attemptId"], &[])?;
+                    for field in ["taskId", "attemptId"] {
+                        validate_id(field, required_string(reference, field)?)?;
+                    }
+                }
+                for field in ["sourceMemberName", "messageType", "outcome"] {
+                    if payload.get(field).is_some() {
+                        required_string(payload, field)?;
+                    }
+                }
+                if payload.get("tags").is_some_and(|tags| {
+                    !tags
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_string))
+                }) {
+                    return Err(LocalAgentStoreError::new(
+                        "project_message_tags_invalid",
+                        "Invalid message tags",
+                    ));
+                }
+                for key in [
+                    "sourceMemberId",
+                    "deliveryId",
+                    "messageId",
+                    "replyTo",
+                    "replyMessageId",
+                ] {
+                    if let Some(value) = payload.get(key) {
+                        validate_id(key, value.as_str().unwrap_or(""))?;
+                    }
+                }
+            } else {
+                exact_object(payload, &["sourceSessionId", "text"], &[])?;
+                validate_id(
+                    "sourceSessionId",
+                    required_string(payload, "sourceSessionId")?,
+                )?;
+            }
             required_string(payload, "text")?;
         }
         "wake.scheduled" | "wake.cancelled" | "wake.triggered" => {
@@ -2571,6 +2774,12 @@ fn validate_new_event(
                 ));
             }
         }
+        "session.collaboration.updated" => {
+            let payload = &event["payload"];
+            exact_object(payload, &["commandId", "role"], &[])?;
+            validate_id("commandId", required_string(payload, "commandId")?)?;
+            validate_collaboration_role(&payload["role"])?;
+        }
         "session.mode.updated" => {
             let payload = &event["payload"];
             exact_object(payload, &["commandId", "mode"], &[])?;
@@ -2787,6 +2996,7 @@ fn validate_new_event(
                     "pluginSelections",
                     "guidanceReferences",
                     "providerRequestId",
+                    "assignmentTaskId",
                 ],
             )?;
             validate_id("messageId", required_string(payload, "messageId")?)?;
@@ -2796,6 +3006,18 @@ fn validate_new_event(
                     "session_event_invalid",
                     "message.committed role 无效。",
                 ));
+            }
+            if payload.get("assignmentTaskId").is_some() {
+                validate_id(
+                    "assignmentTaskId",
+                    required_string(payload, "assignmentTaskId")?,
+                )?;
+                if role != "user" {
+                    return Err(LocalAgentStoreError::new(
+                        "session_event_invalid",
+                        "assignmentTaskId 只能标记派给子代理的输入。",
+                    ));
+                }
             }
             if role == "assistant" {
                 validate_id("runId", required_string(event, "runId")?)?;
@@ -3334,6 +3556,7 @@ fn validate_new_event(
         }
         "context.composed" => {
             let payload = event.get("payload").expect("validated payload");
+            validate_output_audience(payload)?;
             exact_object(
                 payload,
                 &[
@@ -3346,7 +3569,12 @@ fn validate_new_event(
                     "tools",
                     "partitions",
                 ],
-                &["kernelCatalogSnapshotRef", "modelView", "reviewInput"],
+                &[
+                    "kernelCatalogSnapshotRef",
+                    "modelView",
+                    "reviewInput",
+                    "outputAudience",
+                ],
             )?;
             validate_id(
                 "providerRequestId",
@@ -3399,6 +3627,7 @@ fn validate_new_event(
         }
         "provider.turn.settled" => {
             let payload = event.get("payload").expect("validated payload");
+            validate_output_audience(payload)?;
             validate_runtime_identity(
                 "providerRequestId",
                 required_string(payload, "providerRequestId")?,
@@ -3435,6 +3664,7 @@ fn validate_new_event(
                             "orderedOutputBlocks",
                             "toolCallInputs",
                             "processResults",
+                            "outputAudience",
                         ],
                     )?;
                     if let Some(results) = payload.get("processResults") {
@@ -3715,7 +3945,7 @@ fn validate_new_event(
                             "providerRuntimeRef",
                             "outcome",
                         ],
-                        &[],
+                        &["outputAudience"],
                     )?;
                 }
                 "failed" | "indeterminate" => {
@@ -3728,7 +3958,7 @@ fn validate_new_event(
                             "outcome",
                             "error",
                         ],
-                        &["toolCallInputs"],
+                        &["toolCallInputs", "outputAudience"],
                     )?;
                     validate_local_agent_error(payload.get("error").expect("validated error"))?;
                     if payload.get("toolCallInputs").is_some() {
@@ -4055,6 +4285,16 @@ pub(crate) fn validate_subagent_settings(value: &Value) -> Result<(), LocalAgent
     Ok(())
 }
 
+fn validate_collaboration_role(value: &Value) -> Result<&str, LocalAgentStoreError> {
+    match value.as_str() {
+        Some(role @ ("standard" | "planner")) => Ok(role),
+        _ => Err(LocalAgentStoreError::new(
+            "session_role_invalid",
+            "Invalid collaboration role.",
+        )),
+    }
+}
+
 fn validate_session_mode(value: &Value) -> Result<&str, LocalAgentStoreError> {
     match value.as_str() {
         Some(mode @ ("minimal" | "full")) => Ok(mode),
@@ -4084,6 +4324,7 @@ fn validate_command(command: &Value) -> Result<(), LocalAgentStoreError> {
     if ![
         "session.model-settings.set",
         "session.mode.set",
+        "session.collaboration.set",
         "session.subagent-settings.set",
         "session.permissions.set",
         "approval.revoke",
@@ -4108,6 +4349,14 @@ fn validate_command(command: &Value) -> Result<(), LocalAgentStoreError> {
             "session_command_type_invalid",
             format!("当前 Session 合同不接受命令：{command_type}"),
         ));
+    }
+    if command_type == "session.collaboration.set" {
+        exact_object(
+            command,
+            &["schemaVersion", "type", "commandId", "sessionId", "role"],
+            &[],
+        )?;
+        validate_collaboration_role(&command["role"])?;
     }
     if command_type == "session.mode.set" {
         exact_object(
@@ -4772,6 +5021,23 @@ fn validate_todo_items(value: &Value) -> Result<(), LocalAgentStoreError> {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
                 "Todo text 或 status 无效。",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_output_audience(payload: &Value) -> Result<(), LocalAgentStoreError> {
+    if let Some(audience) = payload.get("outputAudience") {
+        if payload["purpose"] != "agent"
+            || !matches!(
+                audience.as_str(),
+                Some("user" | "internal" | "progress" | "acceptance")
+            )
+        {
+            return Err(LocalAgentStoreError::new(
+                "session_event_invalid",
+                "Invalid publication audience for this agent turn.",
             ));
         }
     }
@@ -5792,11 +6058,44 @@ fn validate_run_runtime_snapshot(
             "coreToolInterface",
             "codingTools",
             "mode",
+            "collaborationRole",
+            "projectAssignment",
+            "dutyReadOnly",
+            "projectOpinion",
             "subagentSettings",
             "skillReferences",
         ],
     )?;
     validate_skill_references(value)?;
+    if value
+        .get("projectAssignment")
+        .is_some_and(|assigned| assigned.as_bool() != Some(true))
+    {
+        return Err(LocalAgentStoreError::new(
+            "project_assignment_invalid",
+            "Invalid project assignment.",
+        ));
+    }
+    if value
+        .get("projectOpinion")
+        .is_some_and(|flag| flag.as_bool() != Some(true) || value["dutyReadOnly"] != true)
+    {
+        return Err(LocalAgentStoreError::new(
+            "project_opinion_authority_invalid",
+            "Independent opinions require read-only project scope.",
+        ));
+    }
+    if value.get("dutyReadOnly").is_some_and(|flag| {
+        flag.as_bool() != Some(true) || value["projectAssignment"].as_bool() != Some(true)
+    }) {
+        return Err(LocalAgentStoreError::new(
+            "duty_authority_invalid",
+            "Invalid duty assignment.",
+        ));
+    }
+    if let Some(role) = value.get("collaborationRole") {
+        validate_collaboration_role(role)?;
+    }
     if let Some(mode) = value.get("mode") {
         validate_session_mode(mode)?;
     }
@@ -6390,10 +6689,14 @@ fn validate_provider_runtime_snapshot(
             "reasoningEffortOverride",
             "thinking",
             "fileInputMediaTypes",
+            "model",
             "inputTokenCalibrationKey",
             "continuationKey",
         ],
     )?;
+    if provider.get("model").is_some() {
+        required_string(provider, "model")?;
+    }
     for field in ["inputTokenCalibrationKey", "continuationKey"] {
         if provider.get(field).is_some() {
             let key = required_string(provider, field)?;
@@ -6705,7 +7008,11 @@ fn validate_display_title(value: &str) -> Result<(), LocalAgentStoreError> {
 }
 
 fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentStoreError> {
-    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+    let bounded_name = matches!(
+        field,
+        "canonicalName" | "wireName" | "windowLabel" | "toolName" | "toolPromptCanonicalName"
+    );
+    if !achbit_kernel_abi::valid_session_identity(value) || (bounded_name && value.len() > 128) {
         return Err(LocalAgentStoreError::new(
             "local_agent_identity_invalid",
             format!("{field} 不是有效标识。"),
@@ -6753,6 +7060,68 @@ fn sql_error(code: &'static str) -> impl FnOnce(rusqlite::Error) -> LocalAgentSt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_identities_round_trip_setup_and_unicode_through_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite3");
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        let setup = "session:agent-setup:7d0e880e-2e67-4528-b531-126be2b850c9";
+        let unicode = "资料员🧪".repeat(384);
+        for session in [setup, unicode.as_str()] {
+            let run = format!("{session}:run:mq21yoj1:2");
+            let runtime_ref = format!("run-runtime:{session}:{run}");
+            if session == setup {
+                assert_eq!(runtime_ref.len(), 140);
+            }
+            journal
+                .create_session(session, "Setup", &json!([]), None, None)
+                .unwrap();
+            let mut runtime = runtime_snapshot();
+            runtime["runRuntimeSnapshotRef"] = json!(runtime_ref);
+            journal.append(&json!({"type":"run.started","sessionId":session,"runId":run,
+                "payload":{"inputMessageId":"message:setup","workspaceBindings":[],"runtimeSnapshot":runtime}})).unwrap();
+            let command = format!("command:{session}");
+            let mut batch = settings_commit(&command);
+            batch["command"]["sessionId"] = json!(session);
+            batch["events"][0]["sessionId"] = json!(session);
+            batch["reply"]["sessionId"] = json!(session);
+            journal.commit_command(&batch).unwrap();
+            assert_eq!(
+                journal.commit_command(&batch).unwrap_err().code,
+                "session_command_already_recorded"
+            );
+        }
+        drop(journal);
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        for session in [setup, unicode.as_str()] {
+            let run = format!("{session}:run:mq21yoj1:2");
+            let events = journal.read_events(session, 0).unwrap();
+            assert_eq!(events.len(), 3);
+            assert_eq!(events[1]["sessionId"], session);
+            assert_eq!(events[1]["runId"], run);
+            assert_eq!(
+                events[1]["payload"]["runtimeSnapshot"]["runRuntimeSnapshotRef"],
+                format!("run-runtime:{session}:{run}")
+            );
+            let command = format!("command:{session}");
+            let record = journal.read_command(session, &command).unwrap().unwrap();
+            assert_eq!(record["reply"]["commandId"], command);
+            assert_eq!(record["command"]["sessionId"], session);
+        }
+        for invalid in ["", "bad\u{0085}id", "bad\0id"] {
+            assert_eq!(
+                journal.read_events(invalid, 0).unwrap_err().code,
+                "local_agent_identity_invalid"
+            );
+        }
+        let mut runtime = runtime_snapshot();
+        runtime["runRuntimeSnapshotRef"] = json!(" trailing ");
+        assert_eq!(
+            validate_run_runtime_snapshot(&runtime).unwrap_err().code,
+            "local_agent_identity_invalid"
+        );
+    }
 
     #[test]
     fn lifecycle_batch_preserves_individual_revisions_duplicates_cursors_and_missing_errors() {
@@ -7062,7 +7431,7 @@ mod tests {
         );
     }
 
-    fn runtime_snapshot() -> Value {
+    pub(super) fn runtime_snapshot() -> Value {
         json!({
             "agentCapabilities": {"messaging":true,"continuation":true,"delegation":true},
             "permissions": crate::settings_api::permission_settings(&json!({})),
@@ -7341,6 +7710,20 @@ mod tests {
             validate_new_event(&event, false).unwrap_err().code,
             "tool_not_executed_invalid"
         );
+    }
+
+    #[test]
+    fn coordinator_output_audience_survives_journal_validation() {
+        let mut event = json!({"type":"provider.turn.settled","sessionId":"session:main","runId":"run:background",
+            "payload":{"providerRequestId":"request:one","purpose":"agent","providerRuntimeRef":"runtime:one",
+                "outcome":"completed","orderedCallIds":[],"outputAudience":"internal"}});
+        validate_new_event(&event, false).unwrap();
+        for audience in ["user", "progress", "acceptance"] {
+            event["payload"]["outputAudience"] = json!(audience);
+            validate_new_event(&event, false).unwrap();
+        }
+        event["payload"]["outputAudience"] = json!("unknown");
+        assert!(validate_new_event(&event, false).is_err());
     }
 
     #[test]
@@ -8059,6 +8442,34 @@ mod tests {
     }
 
     #[test]
+    fn journal_preserves_addressed_member_name_in_review_delivery() {
+        let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
+        journal
+            .create_session("session:lead", "Lead", &json!([]), None, None)
+            .unwrap();
+        journal.append(&json!({"type":"run.started","sessionId":"session:lead","runId":"run:review",
+            "payload":{"inputMessageId":"message:review","workspaceBindings":[],"runtimeSnapshot":runtime_snapshot()}})).unwrap();
+        let mut event = json!({"type":"agent.message.received","sessionId":"session:lead","runId":"run:review",
+            "payload":{"sourceMemberId":"pi","sourceMemberName":"Pi 复核员","deliveryId":"d1","messageId":"m1","text":"Ready for review"}});
+        let saved = journal.append(&event).unwrap();
+        assert_eq!(saved["payload"]["sourceMemberName"], "Pi 复核员");
+        event["payload"]["messageType"] = json!("ready");
+        event["payload"]["senderAwaitingReply"] = json!(true);
+        let saved = journal.append(&event).unwrap();
+        assert_eq!(saved["payload"]["senderAwaitingReply"], true);
+        for invalid in [json!(false), json!("true")] {
+            event["payload"]["senderAwaitingReply"] = invalid;
+            assert!(journal.append(&event).is_err());
+        }
+        event["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("senderAwaitingReply");
+        event["payload"]["sourceMemberName"] = json!("");
+        assert!(journal.append(&event).is_err());
+    }
+
+    #[test]
     fn journal_records_explicit_gui_rebind_with_its_tool_view() {
         let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
         journal
@@ -8135,6 +8546,52 @@ mod tests {
         validate_plugin_selection_list(&json!(selections)).unwrap();
         journal.append(&json!({"type":"session.plugins.activated", "sessionId":"session:delivery", "runId":"run:delivery", "callId":"call:plugins",
             "payload":{"providerCallId":"provider:plugins","kernelCatalogSnapshotRef":"catalog:plugins","pluginUris":selections.iter().map(|item|item["uri"].clone()).collect::<Vec<_>>()}})).unwrap();
+    }
+
+    #[test]
+    fn kernel_retains_only_the_frozen_read_only_run_restriction_after_reopen() {
+        let store = Store::new();
+        let cases = [
+            ("standard", "minimal", false, false, false),
+            ("planner", "full", false, false, false),
+            ("planner", "full", true, false, true),
+            ("standard", "full", true, true, true),
+            ("standard", "full", true, false, false),
+            ("standard", "full", false, false, false),
+        ];
+        {
+            let journal = LocalAgentJournal::open(&store.path()).unwrap();
+            for (i, (role, mode, assigned, duty, restricted)) in cases.iter().enumerate() {
+                let s = format!("session:{i}");
+                journal
+                    .create_session(&s, "Run", &json!([]), None, None)
+                    .unwrap();
+                let mut runtime = runtime_snapshot();
+                runtime["mode"] = json!(mode);
+                runtime["collaborationRole"] = json!(role);
+                if *assigned {
+                    runtime["projectAssignment"] = json!(true);
+                }
+                if *duty {
+                    runtime["dutyReadOnly"] = json!(true);
+                }
+                journal.append(&json!({"type":"run.started","sessionId":s,"runId":"run:one",
+                    "payload":{"inputMessageId":"message:one","workspaceBindings":[],"runtimeSnapshot":runtime}})).unwrap();
+                assert_eq!(
+                    journal.run_restricts_execution(&s, "run:one").unwrap(),
+                    *restricted
+                );
+            }
+        }
+        let reopened = LocalAgentJournal::open(&store.path()).unwrap();
+        for (i, (_, _, _, _, restricted)) in cases.iter().enumerate() {
+            assert_eq!(
+                reopened
+                    .run_restricts_execution(&format!("session:{i}"), "run:one")
+                    .unwrap(),
+                *restricted
+            );
+        }
     }
 
     #[test]

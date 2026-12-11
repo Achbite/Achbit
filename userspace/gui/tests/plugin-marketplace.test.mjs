@@ -127,7 +127,7 @@ test('a pinned ZIP can install in-app while older directory entries remain downl
   for (const broken of [{ ...install, sha256: 'bad' }, { ...install, manifestId: '' }]) {
     assert.throws(() => decodePluginMarketplace(index({ ...listed, install: broken })));
   }
-  const saved = { plugin: { kind: 'guidance', id: 'Text Echo', path: '/managed/echo/SKILL.md' },
+  const saved = { plugin: { kind: 'guidance', id: 'Text Echo', path: '/managed/echo/SKILL.md', registrationId: 'guidance:chosen:mount' },
     application: { status: 'failed', error: 'activation error from Host' } };
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(new URL(url).pathname, '/api/host/plugins/install');
@@ -145,15 +145,18 @@ test('a pinned ZIP can install in-app while older directory entries remain downl
 
 test('marketplace inventory uses installed manifest identities and skips unresolved Skill identities', async t => {
   const { fetchInstalledMarketplacePlugins } = await loadGuiModule(t, '/src/services/pluginMarketplace.ts');
-  const saved = { id: 'Text Echo', kind: 'guidance', path: '/managed/echo/SKILL.md' };
+  const saved = { id: 'Text Echo', kind: 'guidance', path: '/managed/echo/SKILL.md', registrationId: 'guidance:chosen:mount' };
+  const legacy = { id: 'Old theme', kind: 'ui', path: '/managed/theme' };
   const mock = t.mock.method(globalThis, 'fetch', async (url) => {
     assert.equal(new URL(url).pathname, '/api/host/plugins');
     return Response.json({ ok: true, data: { plugins: [
-      { ...saved, enabled: false }, { kind: 'ui', id: null, error: 'manifest missing', path: '/bad' },
+      { ...saved, enabled: false }, legacy, { kind: 'ui', id: null, error: 'manifest missing', path: '/bad' },
       { kind: 'guidance', id: 'mount-id', error: 'Skill missing', path: '/bad-skill' },
     ] } });
   });
-  assert.deepEqual(await fetchInstalledMarketplacePlugins(), [saved]);
+  assert.deepEqual(await fetchInstalledMarketplacePlugins(), [saved, legacy]);
+  mock.mock.mockImplementation(() => Response.json({ok:true,data:{plugins:[{...saved,registrationId:''}]}}));
+  await assert.rejects(fetchInstalledMarketplacePlugins(), /Invalid installed plugin identity/);
   mock.mock.mockImplementation(() => Response.json({ ok: false, message: 'Host is starting' }));
   await assert.rejects(fetchInstalledMarketplacePlugins(), /Host is starting/);
 });

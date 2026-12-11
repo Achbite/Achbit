@@ -1,10 +1,12 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
 
-export async function manageLocalPlugin(action: 'enable' | 'disable' | 'remove', target: string): Promise<void> {
+export function manageLocalPlugin(action: 'enable' | 'disable' | 'remove', target: string): Promise<void>;
+export function manageLocalPlugin(action: 'update', target: string, path: string): Promise<void>;
+export async function manageLocalPlugin(action: 'enable' | 'disable' | 'remove' | 'update', target: string, path?: string): Promise<void> {
   const response = await fetch(`${getKernelApiBase()}/host/plugins/manage`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...getHostConnectionHeaders() },
-    body: JSON.stringify({ action, target }),
+    body: JSON.stringify({ action, target, path }),
   });
   const result = await response.json();
   if (!response.ok || !result.ok) throw new Error(result.message ?? `Plugin management: ${response.status}`);

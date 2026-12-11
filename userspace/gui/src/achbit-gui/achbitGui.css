@@ -111,6 +111,28 @@ textarea {
   to { opacity: 1; transform: none; }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  [data-pane-motion] {
+    opacity: 1;
+    transition: opacity var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+  [data-pane-motion][hidden][data-pane-leaving] {
+    display: flex;
+    opacity: 0;
+    pointer-events: none;
+  }
+  @starting-style {
+    [data-pane-motion]:not([hidden]) { opacity: .3; }
+  }
+}
+/* Menus and dialogs give focus back immediately. Animate only their arrival. */
+@media (prefers-reduced-motion: no-preference) {
+  :where([data-ui-component='ContextMenu'], .app-modal[open] > :first-child) {
+    animation: ac-panel-appear var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+}
+@keyframes ac-panel-appear { from { opacity: .72; } to { opacity: 1; } }
+
 @keyframes ac-content-reveal {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -227,10 +249,6 @@ textarea {
 .achbit-gui-titlebar .reader-tabs { height: 100%; min-height: 30px; padding: 0; background: transparent; }
 .achbit-gui-titlebar .reader-tabs__list { box-sizing: border-box; padding-top: 8px; }
 .achbit-gui-titlebar .reader-tab button[role=tab] { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 5px 6px; border: 0; background: transparent; color: inherit; font: inherit; font-size: calc(12px * var(--ac-ui-font-scale, 1)); cursor: pointer; }
-.achbit-gui-titlebar .reader-icon-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; padding: 5px; border: 0; border-radius: 6px; color: var(--ac-muted); background: transparent; cursor: pointer; }
-.achbit-gui-titlebar .reader-icon-button:hover { color: var(--ac-foreground); background: var(--ac-surface-hover); }
-.achbit-gui-titlebar .reader-icon-button[aria-pressed=true] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
-.achbit-gui-titlebar .reader-icon-button svg { width: 17px; height: 17px; }
 .achbit-gui-titlebar .local-agent__header--expanded { grid-template-columns: minmax(0, 1fr); }
 .achbit-gui-titlebar .local-agent__header--expanded .local-agent__header-conversation { display: none; }
 .achbit-gui-titlebar .local-agent__header--expanded .local-agent__header-preview { grid-column: 1; }
@@ -272,15 +290,58 @@ textarea {
 .achbit-gui-brand__mark svg { width: 21px; height: 21px; display: block; }
 
 .achbit-gui-sidebar-brand {
-  display: flex;
+  --brand-mark-size: 29px;
+  container: sidebar-brand / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 4px 6px;
   flex: 0 0 auto;
   min-height: 32px;
   padding: 0 3px;
 }
-.achbit-gui-sidebar-brand .achbit-gui-brand { font-size: calc(25px * var(--ac-ui-font-scale, 1)); }
+.achbit-gui-sidebar-brand .achbit-gui-brand { justify-self: start; max-width: 100%; font-size: calc(25px * var(--ac-ui-font-scale, 1)); }
 .achbit-gui-sidebar-brand .achbit-gui-brand__mark { color: var(--ac-foreground-strong); background: transparent; border-radius: 0; }
-.achbit-gui-sidebar-brand .achbit-gui-brand__mark svg { width: 29px; height: 29px; }
+.achbit-gui-sidebar-brand .achbit-gui-brand__mark,
+.achbit-gui-sidebar-brand .achbit-gui-brand__mark svg {
+  width: var(--brand-mark-size);
+  height: var(--brand-mark-size);
+  flex-basis: var(--brand-mark-size);
+}
+.achbit-gui-sidebar-brand > .project-collaboration-control { display: contents; }
+.achbit-gui-sidebar-brand .ac-segmented-control {
+  --ac-selection: color-mix(in srgb, var(--ac-foreground-strong) 10%, transparent);
+  --ac-surface-hover: transparent;
+  background: transparent;
+  --ac-control-padding: 6px;
+  --ac-control-size-compact: calc(var(--brand-mark-size) - 4px);
+  grid-column: 2;
+  justify-self: end;
+  flex-wrap: nowrap;
+}
+@media (hover: hover) {
+  .achbit-gui-sidebar-brand .ac-radio-segment > input:hover:not(:checked):not(:disabled) + .ac-radio-segment__label {
+    color: var(--ac-foreground-strong);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .achbit-gui-sidebar-brand .ac-radio-segment__label {
+    transition: background-color var(--ac-motion-feedback) var(--ac-ease-out), color var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+}
+.achbit-gui-sidebar-brand .project-collaboration-control > :is(small, .project-error-notice) {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+@container sidebar-brand (max-width: 185px) {
+  .achbit-gui-brand:has(+ .project-collaboration-control) > span:last-child {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+.achbit-gui-left-rail[data-collapsed] .project-collaboration-control { display: none; }
 .achbit-gui-left-rail[data-collapsed] .achbit-gui-brand > span:not(.achbit-gui-brand__mark) { display: none; }

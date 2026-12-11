@@ -12,6 +12,7 @@ import TotalCacheUsage from './TotalCacheUsage';
 import { ComposerDecisionPanels, ComposerQuestionPrompt } from './ComposerDecisionPanels';
 import { BlockingShellPrompt } from './BlockingShellPrompt';
 import type { BlockingShell } from './shellProgress';
+import { ProjectWorkMenuItem } from '../collaboration/CollaborationControl';
 import { ComposerPermissionControl } from './ComposerPermissionControl';
 import { AgentPlanReview } from './AgentPlanReview';
 import { useLocalAgentStore } from '../../state/localAgentStore';
@@ -35,9 +36,11 @@ interface ConversationComposerProps {
   foregroundShells?: readonly BlockingShell[];
   showChildDecisions?: boolean;
   changeBar?: React.ReactNode;
+  projectQuestions?: React.ReactNode;
   onAccessoryDock?(dock: HTMLElement | null): void;
   conversationBodyRef?: React.RefObject<HTMLDivElement | null>;
   readerExpanded?: boolean;
+  inspection?: string;
   language: UiLanguage;
   composer: AgentComposer;
   uiActionError: string | null;
@@ -47,9 +50,10 @@ interface ConversationComposerProps {
 }
 
 export function ConversationComposer({
-  foregroundShells, showChildDecisions = false, changeBar, onAccessoryDock,
+  foregroundShells, showChildDecisions = false, changeBar, projectQuestions, onAccessoryDock,
   conversationBodyRef,
   readerExpanded = false,
+  inspection,
   language,
   composer,
   uiActionError,
@@ -82,14 +86,19 @@ export function ConversationComposer({
   const decisionContentId = useId();
   const inputId = useId();
   const [readerInputExpanded, setReaderInputExpanded] = useState(false);
+  const [expandedInspection, setExpandedInspection] = useState<string>();
+  useLayoutEffect(() => setExpandedInspection(undefined), [inspection]);
   useLayoutEffect(() => setReaderInputExpanded(false), [readerExpanded, composer.conversationKey]);
   const lastModelRequest = useRef(composer.modelPanelRequest);
   useLayoutEffect(() => {
     if (lastModelRequest.current !== composer.modelPanelRequest) {
       lastModelRequest.current = composer.modelPanelRequest;
-      if (readerExpanded && composer.modelPanelRequest) setReaderInputExpanded(true);
+      if (composer.modelPanelRequest) {
+        if (inspection) setExpandedInspection(inspection);
+        else if (readerExpanded) setReaderInputExpanded(true);
+      }
     }
-  }, [readerExpanded, composer.modelPanelRequest]);
+  }, [readerExpanded, inspection, composer.modelPanelRequest]);
   const {
     pendingPlan,
     pendingInteraction,
@@ -204,8 +213,8 @@ export function ConversationComposer({
   const inputMode = pendingApproval ? 'approval' : pendingPlan ? 'plan' : pendingInteraction ? 'interaction' : 'message';
   const compactInput = inputMode !== 'message';
   // Decisions and message edits stay complete; attachments do not expand a reading draft.
-  const canCollapseInput = readerExpanded && !childInline && !compactInput && !composer.editingMessage;
-  const readerInputCollapsed = canCollapseInput && !readerInputExpanded;
+  const canCollapseInput = (readerExpanded || Boolean(inspection)) && !childInline && !compactInput && !composer.editingMessage;
+  const readerInputCollapsed = canCollapseInput && (inspection ? expandedInspection !== inspection : !readerInputExpanded);
   const [readerAttachmentsOpen, setReaderAttachmentsOpen] = useState(false);
   const attachmentSummary = useRef<HTMLButtonElement>(null);
   const attachmentListId = useId();
@@ -255,6 +264,7 @@ export function ConversationComposer({
     <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} className={`local-agent__composer-shell${pendingPlan || pendingInteraction || pendingApproval || childInline
       ? ' local-agent__composer-shell--decision'
       : ''}${canCollapseInput ? ' local-agent__composer-shell--reader' : ''}${readerInputCollapsed ? ' local-agent__composer-shell--collapsed' : ''}`} onKeyDown={(event) => {
+          if (event.target instanceof Element && event.target.closest('.project-questions')) return;
           if (childInline) return; // A child's keys must never cancel or submit the parent's decision or edit.
           if (composer.editingMessage && event.key === 'Escape' && !event.repeat
             && !event.nativeEvent.isComposing && !event.defaultPrevented) {
@@ -280,6 +290,7 @@ export function ConversationComposer({
           {language === 'zh-CN' ? '撤销恢复' : 'Undo recovery'}
         </Button>
       </div>}
+      {projectQuestions}
       <HostRebind run={current?.run ?? null} />
       {composer.failedDrafts.map((failed, index) => <details className="local-agent__failed-draft" key={index}>
         <DisclosureSummary>{language === 'zh-CN' ? '未发送草稿已保留' : 'Unsent draft saved'}</DisclosureSummary>
@@ -308,7 +319,8 @@ export function ConversationComposer({
           onClick={() => {
             setAttachmentMenuOpen(false);
             setPermissionMenuOpen(false);
-            setReaderInputExpanded(value => !value);
+            if (inspection) setExpandedInspection(value => value === inspection ? undefined : inspection);
+            else setReaderInputExpanded(value => !value);
           }}
         />}
       </div>
@@ -615,6 +627,7 @@ export function ConversationComposer({
                       <small>{t(language, 'agent.plugin.menuDescription')}</small>
                     </span>
                   </button>
+                  <ProjectWorkMenuItem language={language} onOpen={() => setAttachmentMenuOpen(false)} />
                   <button
                     {...identity.action('focus-command', 'click')}
                     type="button"

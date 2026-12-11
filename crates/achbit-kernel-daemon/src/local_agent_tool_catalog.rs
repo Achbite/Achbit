@@ -88,6 +88,27 @@ struct PendingToolContribution {
     binding: ToolExecutorBinding,
 }
 
+fn tool_name_priority(tool: &PendingToolContribution) -> (u8, &str, &str) {
+    match &tool.binding {
+        ToolExecutorBinding::Mcp(binding) => {
+            let fixed = binding.plugin_uri.ends_with("@first-party")
+                || binding.plugin_uri.ends_with("@builtin");
+            (
+                if fixed {
+                    1
+                } else if binding.previous_catalog_name.is_some() {
+                    2
+                } else {
+                    3
+                },
+                &binding.plugin_uri,
+                &binding.remote_name,
+            )
+        }
+        _ => (0, "", ""),
+    }
+}
+
 type ExactDisposer = Box<dyn FnOnce() -> Result<(), ToolCatalogError> + Send>;
 
 #[derive(Debug, Clone)]
@@ -719,27 +740,42 @@ impl ToolCatalogSnapshot {
         providers: Vec<Box<dyn ToolProvider>>,
         selection: &ToolSelection,
     ) -> Result<Arc<Self>, ToolCatalogError> {
-        let mut contributions = BTreeMap::new();
+        let mut pending = Vec::new();
         let mut disposers = Vec::new();
         for provider in providers {
             let installed = match provider.install() {
                 Ok(installed) => installed,
-                Err(error) => {
-                    return Err(rollback_installation(error, disposers));
-                }
+                Err(error) => return Err(rollback_installation(error, disposers)),
             };
             disposers.push(installed.dispose);
-            for contribution in installed.tools {
-                if contribution.origin == "coreBuiltin"
-                    && !selection.allows_kernel(&contribution.name)
-                    || contribution.origin == "extension" && !selection.plugins
-                {
-                    continue;
+            pending.extend(
+                installed
+                    .tools
+                    .into_iter()
+                    .filter(|tool| match tool.origin {
+                        "coreBuiltin" => selection.allows_kernel(&tool.name),
+                        "extension" => selection.plugins,
+                        _ => true,
+                    }),
+            );
+        }
+        // Keep every advertised name when possible. Fixed Kernel and first-party names
+        // have callers in recipes and tool prompts. Other ties use the registration
+        // URI and the exact declared remote name, independent of discovery order.
+        pending.sort_by(|a, b| tool_name_priority(a).cmp(&tool_name_priority(b)));
+        let declared: std::collections::BTreeSet<_> =
+            pending.iter().map(|tool| tool.name.clone()).collect();
+        let mut contributions = BTreeMap::new();
+        for mut contribution in pending {
+            if let ToolExecutorBinding::Mcp(tool) = &contribution.binding {
+                if let Some(old) = &tool.previous_catalog_name {
+                    if !declared.contains(old) && !contributions.contains_key(old) {
+                        contribution.name.clone_from(old);
+                    }
                 }
-                if contributions
-                    .insert(contribution.name.clone(), contribution)
-                    .is_some()
-                {
+            }
+            if contributions.contains_key(&contribution.name) {
+                let ToolExecutorBinding::Mcp(tool) = &contribution.binding else {
                     return Err(rollback_installation(
                         ToolCatalogError::new(
                             "tool_catalog_name_conflict",
@@ -747,8 +783,27 @@ impl ToolCatalogSnapshot {
                         ),
                         disposers,
                     ));
+                };
+                use sha2::{Digest, Sha256};
+                let identity = serde_json::to_vec(&(&tool.plugin_uri, &tool.remote_name))
+                    .expect("tool identity serializes");
+                let hash = format!("{:x}", Sha256::digest(identity));
+                for attempt in 0_u32.. {
+                    let suffix = if attempt == 0 {
+                        format!("__{}", &hash[..16])
+                    } else {
+                        format!("__{}_{attempt}", &hash[..16])
+                    };
+                    let prefix =
+                        &contribution.name[..contribution.name.len().min(128 - suffix.len())];
+                    let candidate = format!("{prefix}{suffix}");
+                    if !declared.contains(&candidate) && !contributions.contains_key(&candidate) {
+                        contribution.name = candidate;
+                        break;
+                    }
                 }
             }
+            contributions.insert(contribution.name.clone(), contribution);
         }
 
         let process_targets: Vec<String> = contributions
@@ -834,6 +889,15 @@ impl ToolCatalogSnapshot {
 
     pub(crate) fn snapshot_ref(&self) -> &str {
         &self.snapshot_ref
+    }
+
+    pub(crate) fn mcp_tool_names(&self) -> impl Iterator<Item = (&McpTool, &str)> {
+        self.tools
+            .values()
+            .filter_map(|entry| match &entry.binding {
+                ToolExecutorBinding::Mcp(tool) => Some((tool.as_ref(), entry.name.as_str())),
+                _ => None,
+            })
     }
 
     pub(crate) fn provider_view(&self) -> Value {
@@ -1741,6 +1805,7 @@ fn validate_ref(field: &str, value: &str) -> Result<(), ToolCatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_agent_mcp::{quoted_path_arg, FIXTURE_PYTHON};
     use achbit_kernel_runtime::executors::EmptySecretProvider;
 
     #[test]
@@ -1838,10 +1903,8 @@ mod tests {
 
     #[test]
     fn process_start_declares_only_installed_execution_targets() {
-        for names in [
-            vec!["process".into()],
-            vec!["process".into(), "bash".into()],
-        ] {
+        let shell = if cfg!(windows) { "powershell" } else { "bash" };
+        for names in [vec!["process".into()], vec!["process".into(), shell.into()]] {
             let selection = ToolSelection {
                 kernel: Some(names.clone()),
                 plugins: false,
@@ -1873,7 +1936,7 @@ mod tests {
                 assert!(properties.get("tool").is_none());
                 assert!(!process["description"].as_str().unwrap().contains("start"));
             } else {
-                assert_eq!(properties["tool"]["enum"], json!(["bash"]));
+                assert_eq!(properties["tool"]["enum"], json!([shell]));
             }
             catalog.dispose().unwrap();
         }
@@ -1894,8 +1957,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':out}),flush=True)
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
-            "id":"background", "name":"Background", "transport":"stdio", "command":"python3",
-            "args":script, "enabled":true
+            "id":"background", "name":"Background", "transport":"stdio", "command":FIXTURE_PYTHON,
+            "args":quoted_path_arg(&script), "enabled":true
         }])).unwrap()});
         let runtime = McpRuntime::from_selected_sources(
             &crate::local_agent_mcp::available_server_sources(&settings).unwrap(),
@@ -2015,8 +2078,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
-            "id":"cancel", "name":"Cancel", "transport":"stdio", "command":"python3",
-            "args":format!("{} {}", script.display(), ready.port()), "enabled":true
+            "id":"cancel", "name":"Cancel", "transport":"stdio", "command":FIXTURE_PYTHON,
+            "args":format!("{} {}", quoted_path_arg(&script), ready.port()), "enabled":true
         }])).unwrap()});
         let runtime = McpRuntime::from_selected_sources(
             &crate::local_agent_mcp::available_server_sources(&settings).unwrap(),

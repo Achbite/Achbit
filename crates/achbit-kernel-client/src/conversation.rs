@@ -294,10 +294,18 @@ pub struct PluginSelectionInput {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CollaborationRole {
+    Standard,
+    Planner,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionProjection {
     pub mode: Option<String>,
+    pub collaboration_role: Option<CollaborationRole>,
     #[serde(default)]
     pub recipe: Option<Value>,
     pub schema_version: String,
@@ -811,6 +819,10 @@ impl SessionProjection {
                 || message.feedback.is_some() && message.role != "assistant"
                 || message
                     .command_id
+                    .as_deref()
+                    .is_some_and(|id| message.role != "user" || id.is_empty() || id.trim() != id)
+                || message
+                    .assignment_task_id
                     .as_deref()
                     .is_some_and(|id| message.role != "user" || id.is_empty() || id.trim() != id)
                 || message.reply_to_interaction.as_ref().is_some_and(|reply| {
@@ -1660,6 +1672,7 @@ pub struct WorkspaceBindingDisplay {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectionMessage {
     pub guidance_references: Option<Vec<GuidanceReference>>,
+    pub assignment_task_id: Option<String>,
     pub message_id: String,
     pub command_id: Option<String>,
     pub run_id: Option<String>,
@@ -2344,6 +2357,7 @@ pub struct ContextCompositionTool {
 #[serde(rename_all = "camelCase")]
 pub struct RunProjection {
     pub mode: Option<String>,
+    pub collaboration_role: Option<CollaborationRole>,
     pub run_id: String,
     pub host_binding: Option<HostWindowBinding>,
     pub profile_id: String,
@@ -3320,6 +3334,34 @@ mod tests {
         assert!(decode(&value).is_err());
     }
 
+    #[test]
+    fn assigned_input_remains_decodable_and_user_scoped() {
+        let mut value = projection_value();
+        let decode =
+            |data: &Value| crate::decode_projection(json!({"ok": true, "data": data}), None);
+        assert!(decode(&value).is_ok());
+        value["messages"][0]["assignmentTaskId"] = json!("task:assigned");
+        assert_eq!(
+            decode(&value).unwrap().messages[0]
+                .assignment_task_id
+                .as_deref(),
+            Some("task:assigned")
+        );
+        for invalid in ["", " task:assigned", "task:assigned "] {
+            value["messages"][0]["assignmentTaskId"] = json!(invalid);
+            assert!(decode(&value).is_err());
+        }
+        value["messages"][0]["assignmentTaskId"] = json!("task:assigned");
+        value["messages"][1]["assignmentTaskId"] = json!("task:assigned");
+        assert!(decode(&value).is_err());
+        value["messages"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("assignmentTaskId");
+        value["messages"][0]["unknownAssignmentField"] = json!(true);
+        assert!(decode(&value).is_err());
+    }
+
     fn projection_value() -> Value {
         let mut value = json!({
             "schemaVersion": SESSION_PROJECTION_VERSION, "permissionOverrides":{}, "effectivePermissions":null, "shellAuthorizations":[],
@@ -3995,6 +4037,28 @@ mod tests {
         let invalid_projection: SessionProjection =
             serde_json::from_value(value).expect("invalid shell projection still decodes");
         assert!(invalid_projection.validate().is_err());
+    }
+
+    #[test]
+    fn project_role_decodes_independently_for_session_and_frozen_run() {
+        let mut input = projection_value();
+        assert!(serde_json::from_value::<SessionProjection>(input.clone())
+            .unwrap()
+            .collaboration_role
+            .is_none());
+        input["collaborationRole"] = json!("standard");
+        input["run"] = json!({"runId":"run:role","profileId":"profile:test","status":"completed","workspaceBindings":[], "collaborationRole":"planner"});
+        let projection: SessionProjection = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(
+            projection.collaboration_role,
+            Some(CollaborationRole::Standard)
+        );
+        assert_eq!(
+            projection.run.unwrap().collaboration_role,
+            Some(CollaborationRole::Planner)
+        );
+        input["collaborationRole"] = json!("other");
+        assert!(serde_json::from_value::<SessionProjection>(input).is_err());
     }
 
     fn reported_reasoning_projection_value() -> Value {

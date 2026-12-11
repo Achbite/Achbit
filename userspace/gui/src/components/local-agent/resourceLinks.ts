@@ -1,5 +1,10 @@
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 
+// Artifact identifiers are opaque and case-sensitive after the URI scheme, never hostnames or filesystem paths.
+export function artifactLinkId(href: string): string | null {
+  return /^artifact:\/\/(.+)$/iu.exec(href)?.[1] ?? null;
+}
+
 export interface SourcePosition { line?: number; column?: number; fragment?: string }
 export interface LocalTarget extends SourcePosition { path: string; absolute: boolean }
 
@@ -171,11 +176,29 @@ export function readableResourceLinks(tree: Root): Root {
   const visit = (node: RootContent): RootContent[] => {
     if (node.type === 'text') {
       const expression =
-        /(?<![\w:/])(?:file:\/\/\/|\/(?=[^/\s]+\/)|[A-Za-z]:[\\/])[^\s<>"`，。；）)]+/gu;
+        /(?<![\w:/])(?:file:\/\/\/|\/(?=[^/\s]+\/)|[A-Za-z]:[\\/])[^\s<>"`，。；：、（）「」『』【】“”‘’)]+/gu;
       const result: RootContent[] = [];
       let start = 0;
-      for (const match of node.value.matchAll(expression)) {
-        const path = match[0].replace(/[.,;]+$/u, '');
+      // An unquoted interior folder can contain spaces ("Application Support/").
+      // A quote or inline code also identifies the end of a final filename with spaces.
+      const continuation = /(?: +[^\s/\\<>"“”‘’「」『』【】，。；：、（）(),;:]+)+[/\\][^\s<>"“”，。；：、（）「」『』【】“”‘’)]*/uy;
+      for (let match; (match = expression.exec(node.value));) {
+        let end = expression.lastIndex;
+        const opening = node.value[match.index - 1];
+        const closer = opening === '“' ? '”' : opening === '‘' ? '’' : opening === '"' || opening === "'" ? opening : undefined;
+        const quotedEnd = closer ? node.value.indexOf(closer, match.index) : -1;
+        if (quotedEnd >= 0 && !/[\r\n]/u.test(node.value.slice(match.index, quotedEnd))) {
+          end = quotedEnd;
+        } else if (!/^file:\/\//iu.test(match[0])) {
+          while (end < node.value.length && !/[\\/.,;]/u.test(node.value[end - 1])) {
+            continuation.lastIndex = end;
+            if (!continuation.test(node.value)) break;
+            end = continuation.lastIndex;
+          }
+        }
+        const raw = node.value.slice(match.index, end);
+        const path = quotedEnd === end ? raw : raw.replace(/[.,;]+$/u, '');
+        expression.lastIndex = end;
         if (match.index! > start)
           result.push({ type: 'text', value: node.value.slice(start, match.index) });
         result.push(shortLink(path) ?? { type: 'text', value: path });

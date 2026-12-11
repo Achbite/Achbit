@@ -247,7 +247,6 @@ function isExactRecord(value: unknown, keys: readonly string[]): value is Record
 
 function isIdentifier(value: unknown): value is string {
   return typeof value === 'string'
-    && value.length <= 128
     && value.trim() === value
     && IDENTIFIER_PATTERN.test(value);
 }

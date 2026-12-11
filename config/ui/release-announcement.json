@@ -1,0 +1,16 @@
+{
+  "version": "0.8.1",
+  "announcement": {
+    "type": "whats-new",
+    "locales": {
+      "zh-CN": {
+        "title": "协作模式（实验性）",
+        "summary": "在同一个对话里给 Codex、DSH 和 Pi 分工。打开会话总线，查看交接记录、成员提问和最终签收。"
+      },
+      "en-US": {
+        "title": "Experimental collaboration mode",
+        "summary": "Give Codex, DSH, and Pi roles in one conversation. Open the conversation bus to follow handoffs, member questions, and final sign-off."
+      }
+    }
+  }
+}

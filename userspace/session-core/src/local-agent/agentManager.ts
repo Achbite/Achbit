@@ -1,7 +1,7 @@
 import { CONVERSATION_COMMAND_VERSION, inheritAgentRecipe } from '@achbit/protocol';
 import type {
   AgentChildProjection, AgentHostPort, AgentOperation, AgentTaskProjection,
-  CommandReply, JsonObject, SessionProjection,
+  CommandReply, JsonObject, SessionEvent, SessionProjection,
 } from '@achbit/protocol';
 import type { SessionActor } from './actor.js';
 import type { AgentTaskSummary, AgentLifecycleState } from './agentLifecycle.js';
@@ -9,16 +9,19 @@ import { agentOperationDefinitions } from './sessionControls.js';
 import { capacityInputId, capacityNeeds, CapacityNeeded, CapacityStartUnknown, coversCapacity, delegatedCapacity,
   type CapacityGrant, type CapacityQuote, type CapacityReservation } from './agentCapacity.js';
 import { errorFact, LoopFailure } from './loopFailure.js';
+import { actionableProjectMessage, matchesProjectReply, openProjectInbox, projectContext, projectOperation, type ConfirmedProjectReply } from './projectMailbox.js';
 import type { ControlWait } from './sessionWake.js';
 import { agentPresets, helperPresets, type AgentPreset, agentPermissionPatches, allowedAgentProfiles, canSpawnAgent, resolveAgentCapabilities } from './agentConfiguration.js';
 import { SessionConfigurationRegistry } from './sessionConfiguration.js';
 import { AgentLoopRegistry } from './loopRegistry.js';
 
-export interface AgentWait extends ControlWait { taskIds?: string[] }
+export interface AgentWait extends ControlWait { taskIds?: string[]; project?: { callId: string; replyTo: string } }
 
 export interface AgentSessionRuntime {
+  parkRecovered?(runId: string, replyTo: string, checkpoint: string): Promise<JsonObject>;
+  mailbox?(runId: string, planner: boolean, receive: Parameters<typeof openProjectInbox>[4], signal: AbortSignal): ReturnType<typeof openProjectInbox>;
   execute(runId: string, callId: string, operation: AgentOperation, signal: AbortSignal, grant?: CapacityGrant): Promise<JsonObject>;
-  wait(runId: string, signal: AbortSignal, acceptedWait?: AgentWait): Promise<void>;
+  wait(runId: string, signal: AbortSignal, acceptedWait?: AgentWait): Promise<ConfirmedProjectReply | void>;
   reconcileCapacityStart(reservation: CapacityReservation): Promise<string | null>;
   capacityEvidence(quote: CapacityQuote): Promise<readonly {content:string}[]>;
   /** Restore result delivery, without joining children or changing an inbox wait's wake conditions. */
@@ -63,8 +66,15 @@ export class AgentManager {
 
   forSession(sessionId: string): AgentSessionRuntime {
     return {
+      ...(this.host.collaboration ? {
+        parkRecovered: (runId: string, replyTo: string, checkpoint: string) =>
+          this.host.collaboration!('native.parkRecovered', { sessionId, runId, replyTo, checkpoint }),
+        mailbox: (runId: string, planner: boolean, receive: Parameters<typeof openProjectInbox>[4], signal: AbortSignal) =>
+          openProjectInbox(this.host.collaboration!.bind(this.host), sessionId, runId, planner, receive, signal) } : {}),
       execute: (runId, callId, operation, signal, grant) => this.execute(sessionId, runId, callId, operation, signal, grant),
-      wait: (runId, signal, acceptedWait) => this.wait(sessionId, runId, acceptedWait?.taskIds, signal, acceptedWait),
+      wait: (runId, signal, acceptedWait) => acceptedWait?.project
+        ? this.waitForProjectReply(sessionId, runId, signal, acceptedWait, acceptedWait.project)
+        : this.wait(sessionId, runId, acceptedWait?.taskIds, signal, acceptedWait),
       reattach: (runId, tasks) => {
         for (const task of tasks) {
           if (task.parentRunId === runId && task.status === 'running' && task.childRunId) this.track(sessionId, task);
@@ -90,11 +100,36 @@ export class AgentManager {
     if (this.#closing) throw new Error('agent_manager_stopped');
     const caller = await this.snapshot(sessionId);
     if (caller.run?.runId !== runId || caller.run.status !== 'running') throw new Error('agent_caller_run_not_active');
-    const capabilities = await this.sessions.withActor(sessionId, actor => actor.agentCapabilities(runId));
-    const allowed = operation.action === 'models' || operation.action === 'send' ? capabilities.messaging || capabilities.delegation
+    const { capabilities, project: projectEnabled, planner, projectAssignment } = await this.sessions.withActor(sessionId, actor => actor.agentRunAccess(runId));
+    const allowed = operation.action === 'projectPublish' ? planner && projectEnabled && !caller.agentContext : operation.action === 'projectSend' || operation.action === 'projectWait' ? capabilities.messaging
+      : operation.action === 'models' || operation.action === 'send' || operation.action === 'projectMembers' || operation.action === 'projectInspect' ? capabilities.messaging || capabilities.delegation
       : capabilities.delegation;
     if (!allowed) throw new Error('agent_capability_unavailable');
+    const project = async () => projectEnabled && this.host.collaboration
+      ? projectContext(this.host.collaboration.bind(this.host), sessionId, runId, planner, signal)
+      : undefined;
     switch (operation.action) {
+      case 'projectPublish':
+        if (operation.kind !== 'acceptance') return {audience:'user',kind:'progress'};
+        // Final publication is authorized by the Host in the assignment transaction domain.
+      case 'projectSetFailureReviewer':
+      case 'projectConnectMembers':
+      case 'projectCreateMember':
+        if (!planner || !projectEnabled || caller.agentContext) throw new Error('project_coordinator_required');
+        // Fall through to the same scoped transport as other coordinator operations.
+      case 'projectMembers':
+      case 'projectAssign':
+      case 'projectInspect':
+      case 'projectRetry':
+      case 'projectReview':
+      case 'projectConfigureModel':
+      case 'projectRequestOpinion':
+      case 'projectSend':
+      case 'projectWait': {
+        const context = await project();
+        if (!context || !this.host.collaboration) throw new Error('project_collaboration_unavailable');
+        return projectOperation(this.host.collaboration.bind(this.host), context, sessionId, runId, callId, operation, signal);
+      }
       case 'models': {
         if (!caller.subagentSettings) throw new Error('agent_settings_missing');
         const settings = caller.subagentSettings;
@@ -111,7 +146,11 @@ export class AgentManager {
         const profileIds = menu ? [...new Set(presets.map(p => p.profileId || defaultProfileId).filter((id): id is string => Boolean(id)))]
           : allowedAgentProfiles(settings, presets, owner.run?.profileId);
         const canSpawn = canSpawnAgent(settings, capabilities, !!caller.agentContext) && presets.length > 0;
-        const operations = agentOperationDefinitions(capabilities, { fullConfiguration, helperMenu:menu !== undefined, canSpawn, coordinator: !caller.agentContext,
+        const context = await project();
+        const operations = agentOperationDefinitions(capabilities, { project: Boolean(context?.memberId), projectCoordinator: Boolean(context?.memberId) && planner && !caller.agentContext,
+          allowCustomMembers:context?.allowCustomMembers === true, projectPlanner: Boolean(context?.memberId) && planner && !projectAssignment && !caller.agentContext,
+          opinionReviewerIds: Array.isArray(context?.opinionReviewerIds) ? context.opinionReviewerIds.filter((id): id is string => typeof id === 'string') : undefined,
+          fullConfiguration, helperMenu:menu !== undefined, canSpawn, coordinator: !caller.agentContext,
           allowChildDelegation: settings.allowMemberAnalysis,
           presetIds: presets.map(preset => preset.id), productComponentIds: this.configurations.productComponents().map(item => item.id as string),
           ...(!fullConfiguration ? { profileIds } : {}) });
@@ -133,7 +172,7 @@ export class AgentManager {
               status: target?.run?.status ?? 'idle', acceptsMessages: Boolean(active),
               acceptsTasks: !caller.agentContext && canSpawn && child.capabilities.continuation && (!target?.run || terminal(target.run.status)) };
           });
-        return { operations, coordinatorAgentId: ownerId,
+        return { operations, coordinatorAgentId: ownerId, ...(context?.memberId ? { project: context } : {}),
           capacity: {
             concurrentTasks: { used: family.flatMap(item => item.agentTasks ?? []).filter(task => task.status === 'running').length, limit: settings.maxConcurrent },
             openMembers: { used: family.flatMap(item => item.agentChildren ?? []).filter(child => !child.closed).length, limit: settings.maxMembersPerSession },
@@ -191,7 +230,7 @@ export class AgentManager {
           const target = family.find(item => item.sessionId === operation.agentId);
           if (!target || target.run && !terminal(target.run.status)) throw new Error('agent_child_not_idle');
           const task = await this.start(caller, runId, callId, { action: 'spawn', name: child.displayName,
-            task: operation.task, delivery: 'async', requestCapacity: operation.requestCapacity }, signal, child, grant);
+            task: operation.task, delivery: 'async', requestCapacity: operation.requestCapacity, referenceIds: operation.referenceIds }, signal, child, grant);
           return { taskId: task.taskId, agentId: task.agentSessionId };
         }), signal);
       }
@@ -235,6 +274,8 @@ export class AgentManager {
     caller = await this.snapshot(caller.sessionId);
     if (caller.run?.runId !== runId || caller.run.status !== 'running') throw new Error('agent_caller_run_not_active');
     if (!caller.subagentSettings) throw new Error('agent_settings_missing');
+    const references = operation.referenceIds?.length
+      ? await this.sessions.withActor(caller.sessionId, actor => actor.resolveAgentReferences(operation.referenceIds!)) : [];
     const settings = caller.subagentSettings;
     if (!settings.enabled) throw new Error('agent_disabled');
     const customConfiguration = [operation.capabilities, operation.permissions, operation.runner,
@@ -351,7 +392,7 @@ export class AgentManager {
       if (!existingChild) {
         await this.host.createSession({ sessionId: task.agentSessionId, displayTitle: task.displayName,
           subagentSettings: structuredClone(settings),
-          workspaceBindings: caller.run!.workspaceBindings, profileId: modelSelection!.profileId, recipe,
+          workspaceBindings: caller.workspaceBindings, profileId: modelSelection!.profileId, recipe,
           agentContext: { capabilities, model: instanceModel, ...(operation.peerGroup ? {peerGroup:operation.peerGroup} : {}),
             ...(helpers ? {helpers:structuredClone(helpers)} : {}), ownerSessionId: ownerId, parentSessionId: caller.sessionId,
             parentRunId: runId, parentCallId: callId } });
@@ -365,11 +406,11 @@ export class AgentManager {
         accepted(await child.submit({ schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'message.submit',
           sessionId: task.agentSessionId, commandId: grant ? capacityInputId(task.taskId) : id('agent-input'),
           text: `Task from agent ${caller.sessionId}:\n${task.text}`,
-          ...modelSelection }, async childRunId => {
+          ...(references.length ? { filesystemReferences: references } : {}), ...modelSelection }, {taskId:task.taskId, beforeRunStart:async childRunId => {
             await this.sessions.withActor(caller.sessionId, parent => parent.recordAgentEvents([{ type: 'agent.task.started', sessionId: caller.sessionId, runId,
               payload: { taskId: task.taskId, childRunId } }]));
             task.childRunId = childRunId;
-          }));
+          }}));
         const started = await child.agentSnapshot();
         if (!started.run || started.run.runId === previousChildRunId) throw new Error('agent_child_run_missing');
         if (task.childRunId !== started.run.runId) throw new Error('agent_task_start_identity_mismatch');
@@ -512,6 +553,38 @@ export class AgentManager {
       if (!lease.cancellation && this.#leases.get(task.taskId) === lease) this.#leases.delete(task.taskId);
     }, () => undefined);
     return lease;
+  }
+
+  private async waitForProjectReply(sessionId: string, runId: string, signal: AbortSignal, wait: ControlWait,
+    {callId, replyTo}: {callId: string; replyTo: string}): Promise<ConfirmedProjectReply | void> {
+    let checkedThrough = wait.afterSequence;
+    let confirmed: ConfirmedProjectReply | undefined;
+    const hasInput = async (events: readonly SessionEvent[]) => {
+      const mail = events.filter((item): item is Extract<SessionEvent, {type: 'agent.message.received'}> =>
+        item.type === 'agent.message.received' && item.runId === runId);
+      const candidate = mail.findLast(item => item.sequence > checkedThrough && item.payload.resultRef?.taskId === replyTo);
+      if (candidate) {
+        checkedThrough = candidate.sequence;
+        // The mailbox also accepts old results. Reuse the original Host request so only its current attempt can resolve the wait.
+        const receipt = await this.execute(sessionId, runId, callId, {action:'projectWait', replyTo}, signal);
+        if (receipt.replyTo !== replyTo || typeof receipt.ready !== 'boolean') throw new Error('project_wait_receipt_invalid');
+        if (receipt.ready) {
+          const delivery = receipt.delivery;
+          if (!delivery || typeof delivery !== 'object' || !('messageId' in delivery)
+            || typeof delivery.messageId !== 'string' || !delivery.messageId) throw new Error('project_wait_receipt_invalid');
+          const match = mail.findLast(item => item.payload.resultRef?.taskId === replyTo
+            && item.payload.messageId === delivery.messageId && item.sequence > wait.afterSequence);
+          if (match?.payload.messageId) {
+            confirmed = {callId, messageId: match.payload.messageId, sourceSequence: match.sequence};
+            return true;
+          }
+        }
+      }
+      return mail.some(item => matchesProjectReply(item.payload, replyTo) || item.sequence > wait.afterSequence
+        && actionableProjectMessage(item.payload.messageType, item.payload.senderAwaitingReply));
+    };
+    await this.sessions.withActor(sessionId, actor => actor.waitForInput(runId, signal, undefined, undefined, wait, hasInput));
+    return confirmed;
   }
 
   private async wait(sessionId: string, runId: string, ids?: string[], signal?: AbortSignal, acceptedWait?: ControlWait): Promise<void> {

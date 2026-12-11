@@ -7,7 +7,6 @@ import { t, type UiLanguage } from '../../i18n';
 import { useConversationHost } from './ConversationHost';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import type { PresentedCommittedContent } from '../../presentation/PresentationRuntime';
-import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { useAutoDismiss } from '../shared/useAutoDismiss';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
@@ -15,22 +14,22 @@ import { FileChanges, roundChangeActivities } from './FileChanges';
 import { ReasoningDetails, useReasoningHistory } from './ReasoningDetails';
 import { PlanPreviewCard } from './PlanPreviewCard';
 import ProviderStageStatus from './ProviderStageStatus';
-import { RunTiming } from './RunTiming';
+import { ConversationProcessToggle } from './ConversationProcess';
 import { SourceReferences } from './SourceReferences';
-import { BufferedMarkdown, MarkdownContent, MarkdownInline } from './BufferedMarkdown';
+import { BufferedMarkdown, MarkdownContent } from './BufferedMarkdown';
 import PlanCard from './PlanCard';
 import { ToolActivityGroup } from './ToolActivityDetails';
 import type { BlockingShell } from './shellProgress';
 import { openingRows } from './openingRows';
 import type { LocalInput } from '../../state/localInputs';
-import { appendLocalInputs, rowMountKey, conversationRounds, projectionItems, type ProjectionItem, type AssistantDraftItem, type ConversationRow, type ConversationRound } from './conversationItems';
+import { appendLocalInputs, rowMountKey, conversationRounds, projectionItems, isConversationProcessRow, type ProjectionItem, type AssistantDraftItem, type ConversationRow, type ConversationRound } from './conversationItems';
 import type { ConversationViewport } from './useConversationViewport';
 import { ConversationNavigation } from './ConversationNavigation';
 import { ReadingBodyActive } from './ConversationBodies';
 import { useConversationSessionId } from './ConversationSessionScope';
 import { conversationNavigation } from './conversationWindow';
 import { ConversationLayoutCache, ConversationVirtualizer } from './conversationVirtualizer';
-import { ConversationVirtualRow, useConversationRowState } from './ConversationVirtualRow';
+import { ConversationVirtualRow } from './ConversationVirtualRow';
 import { MessageActions } from './MessageActions';
 import { MessageAttachments } from './MessageAttachments';
 import { retainedAttachment } from './attachmentPreview';
@@ -43,6 +42,8 @@ import { messageDisplayText } from './interactionPresentation';
 import { isAutomaticApproval } from './composerDecisions';
 import { PreviewArtifactsScope } from './InteractivePreview';
 import { RichContentScope } from './RichContentIdentity';
+import { InteractionReplyQuote } from './InteractionReplyQuote';
+export { InteractionReplyQuote } from './InteractionReplyQuote';
 
 // Session switching preserves message objects. Bind their operations once per visible state.
 const TranscriptMessageActions = React.memo(function TranscriptMessageActions({ message, onCopy, onFeedback, onEdit, ...state }:
@@ -64,6 +65,7 @@ interface ConversationTranscriptProps {
   showReasoning?: boolean;
   automaticReview?: React.ReactNode;
   foregroundShells?: readonly BlockingShell[];
+  separatePendingQuestions?: boolean;
   foregroundInteractionId?: string | null;
   onFocusInteraction?: () => void;
   readInteractionDraft?: (interactionId: string) => string;
@@ -92,6 +94,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   showReasoning = false,
   automaticReview,
   foregroundShells = [],
+  separatePendingQuestions,
   foregroundInteractionId,
   onFocusInteraction,
   readInteractionDraft,
@@ -211,12 +214,14 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   ) : item.type === 'message' ? (
         <article
           data-message-id={item.value.messageId}
-          className={`local-agent__message local-agent__message--${item.value.role}`}
+          className={`local-agent__message local-agent__message--${item.value.role}${item.value.replyToInteraction ? ' local-agent__message--answer' : ''}`}
         >
           <div className="local-agent__message-content">
+            {item.value.publicationKind && <small>{t(language, `collaboration.publication.${item.value.publicationKind}`)}</small>}
+            {item.value.replyToInteraction && <InteractionReplyQuote sessionId={sessionKey} interactionId={item.value.replyToInteraction.interactionId}
+              prompt={item.value.replyToInteraction.prompt} language={language} onToggle={viewport.anchorDisclosure} />}
             {(item.value.content.trim() || item.value.replyToInteraction) && (
               <div className="local-agent__message-text">
-                {item.value.replyToInteraction && <InteractionReplyQuote sessionId={sessionKey} interactionId={item.value.replyToInteraction.interactionId} prompt={item.value.replyToInteraction.prompt} language={language} />}
                 {item.value.role === 'assistant'
                   ? committedProviderContent(
                       item.streamId,
@@ -261,7 +266,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
           language={language}
           onToggle={onPlanToggle}
         />
-      ) : (
+      ) : separatePendingQuestions && item.value.status==='pending' && item.value.runId===projection?.run?.runId ? null : (
         <InteractionCard interaction={item.value} language={language}
           answerInComposer={item.value.interactionId === foregroundInteractionId}
           onFocusComposer={onFocusInteraction} draft={readInteractionDraft?.(item.value.interactionId)}
@@ -377,7 +382,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     const timing = timingsByRun.get(round.runId);
     const rows: React.ComponentProps<typeof ConversationRoundView>['rows'] = round.rows.map((row) => ({
       key: row.key, mountKey: rowMountKey(row), transient: !!row.local, sequence: row.item?.sequence,
-      process: row.local ? false : row.item ? row.item.type !== 'message' : row.draft?.type !== 'text' || row.draft.block.kind === 'narrative',
+      process: isConversationProcessRow(row),
       required: row.item?.type === 'plan' && samePlanReference(runView?.pendingPlan, row.item.value)
         || row.item?.type === 'interaction' && row.item.value.status === 'pending',
       live: Boolean(row.draft) || (current && !displaySettled && row.item?.type === 'message' && row.item.value.role === 'assistant'),
@@ -460,7 +465,6 @@ function ConversationRoundView({ sessionId, language, roundKey, virtualizer, eag
   rows: Array<{ key: string; mountKey?: string; transient?: boolean; sequence?: number; process: boolean; required: boolean; live: boolean; content(): React.ReactNode }>;
   children: React.ReactNode;
 }) {
-  const identity = useUiOwner('conversation.round', undefined, { sessionId, roundKey });
   const [disclosure, updateDisclosure] = useState(() =>
     (virtualizer.layout(`${roundKey}:disclosure`).state.get('process') as { displaySettled: boolean; open: boolean } | undefined)
       ?? { displaySettled, open: false });
@@ -474,14 +478,11 @@ function ConversationRoundView({ sessionId, language, roundKey, virtualizer, eag
   const firstProcess = rows.find(row => row.process)?.key;
   return <section className="conversation-round" data-transcript-sequence={rows.find(row => row.sequence)?.sequence}>
     {rows.map(row => <React.Fragment key={row.mountKey ?? row.key}>
-      {displaySettled && row.key === firstProcess && <div className="conversation-process-heading"><button {...identity.action('toggle-process', 'click')} className="conversation-process-toggle" type="button"
-        data-conversation-anchor={`${roundKey}:disclosure`} data-transcript-sequence={row.sequence} aria-expanded={expanded} onClick={(event) => {
-        onToggleProcess(event.currentTarget);
+      {displaySettled && row.key === firstProcess && <ConversationProcessToggle sessionId={sessionId} roundKey={roundKey}
+        language={language} expanded={expanded} elapsedMs={timing?.responseElapsedMs} sequence={row.sequence} onToggle={node => {
+        onToggleProcess(node);
         setDisclosure({ displaySettled, open: !expanded });
-      }}>
-        <AchbitShellIcon name="tool" /><span>{t(language, expanded ? 'agent.process.expanded' : 'agent.process.open')}</span>
-        <AchbitShellIcon name="chevronDown" className="conversation-disclosure-chevron" />
-      </button><RunTiming timing={timing} language={language} /></div>}
+      }}/>}
       <ConversationVirtualRow rowKey={row.key} sequence={row.sequence} transient={row.transient} virtualizer={virtualizer} virtualize={row.process && !row.required} hidden={row.process && !expanded && !row.required}
         eager={eagerRows.has(row.key)} live={row.live || row.required}>{row.content}</ConversationVirtualRow>
     </React.Fragment>)}
@@ -494,23 +495,4 @@ function ConversationRoundView({ sessionId, language, roundKey, virtualizer, eag
 function CommittedPresentation({ identity, text, onDisplayed, children }: { identity: string; text: string; onDisplayed(identity: string, text: string): void; children: React.ReactNode }) {
   useLayoutEffect(() => onDisplayed(identity, text), [identity, text, onDisplayed]);
   return <>{children}</>;
-}
-
-export function InteractionReplyQuote({ sessionId, interactionId, prompt, language }: {
-  sessionId: string | undefined; interactionId: string; prompt: string; language: UiLanguage;
-}) {
-  const contentTarget = useContext(RichContentScope);
-  const identity = useUiOwner('conversation.answered-question', undefined, { sessionId, interactionId });
-  const [expanded, setExpanded] = useConversationRowState('interaction-reply:expanded', false);
-  const toggleLabel = language === 'zh-CN'
-    ? (expanded ? '收起问题' : '展开问题')
-    : (expanded ? 'Collapse question' : 'Expand question');
-  return <div className="conversation-answered-question">
-    <button type="button" {...identity.action('toggle', 'click')} className="conversation-answered-question-toggle" aria-expanded={expanded}
-      aria-label={toggleLabel} title={toggleLabel} onClick={() => setExpanded((value) => !value)}>
-      {!expanded && <span><MarkdownInline>{prompt.split(/\n\s*\n/)[0]!}</MarkdownInline></span>}
-      <AchbitShellIcon name="chevronDown" />
-    </button>
-    {expanded && <div className="conversation-answered-question-body"><RichContentScope.Provider value={contentTarget ? { ...contentTarget, contentKey: 'interaction-reply' } : null}><MarkdownContent>{prompt}</MarkdownContent></RichContentScope.Provider></div>}
-  </div>;
 }

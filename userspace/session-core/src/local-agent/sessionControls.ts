@@ -30,6 +30,7 @@ import {
 } from '@achbit/protocol';
 
 import type { SessionToolStage } from './plugins.js';
+import { usesProjectInbox } from './sessionMode.js';
 import { canSpawnAgent } from './agentConfiguration.js';
 
 /** Resolve Session controls for this stage before their schemas and instructions are exposed. */
@@ -42,7 +43,7 @@ export function activeSessionControls(
   const supportsAgent = runtime.agentToolsEnabled === true && (!selected || selected.includes(SESSION_CONTROL_AGENT))
     && (!stage?.controls || stage.controls.includes(SESSION_CONTROL_AGENT));
   const { hasAgent, canDelegate } = supportsAgent ? agentControlAccess(runtime, events) : { hasAgent: false, canDelegate: false };
-  return sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate).filter(({ name }) => {
+  return sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate, runtime.collaborationRole === 'planner').filter(({ name }) => {
     if (selected && !selected.includes(name) || stage?.controls && !stage.controls.includes(name)) return false;
     if (optional && optionalControlNames.has(name) && !optional.includes(name)) return false;
     if (name === SESSION_CONTROL_AGENT) return hasAgent;
@@ -64,7 +65,8 @@ function agentControlAccess(runtime: RunRuntimeSnapshot, events: readonly Sessio
     if (event.type === 'agent.closed') children.delete(event.payload.agentSessionId);
   }
   const canDelegate = canSpawnAgent(settings, runtime.agentCapabilities, isChild);
-  const hasAgent = canDelegate || (isChild || children.size > 0) && (runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation);
+  const projectContact = usesProjectInbox(runtime);
+  const hasAgent = canDelegate || (projectContact || isChild || children.size > 0) && (runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation);
   return { hasAgent, canDelegate };
 }
 
@@ -176,7 +178,7 @@ const PLAN_SCHEMA: JsonObject = {
         additionalProperties: false,
         required: ['stepId', 'title', 'details'],
         properties: {
-          stepId: { type: 'string', minLength: 1, maxLength: 128 },
+          stepId: { type: 'string', minLength: 1 },
           title: PLAN_TITLE_SCHEMA,
           details: { type: 'string', minLength: 1 },
           verification: {
@@ -231,6 +233,7 @@ export interface PlanScopeExtension {
 
 const agentTurnPolicies = {
   models: 'tools',
+  projectCreateMember: 'exclusive', projectConnectMembers: 'exclusive', projectPublish: 'exclusive', projectMembers: 'tools', projectSend: 'tools', projectAssign: 'agents', projectInspect: 'tools', projectRetry: 'agents', projectReview: 'agents', projectRequestOpinion: 'agents', projectConfigureModel: 'exclusive', projectSetFailureReviewer: 'exclusive', projectWait: 'tools',
   spawn: 'agents',
   assign: 'agents',
   send: 'tools',
@@ -246,21 +249,74 @@ export function agentTurnPolicy(input: Record<string, unknown>): 'tools' | 'agen
   return agentTurnPolicies[input.action as AgentOperation['action']];
 }
 
+const delegatedReferenceIdsSchema = { type: 'array', maxItems: 8, uniqueItems: true, items: { type: 'string', minLength: 1 },
+  description: 'Select attached file or directory referenceIds from your input to share with this assignee for reading.' };
+
+function selectedReferenceIds(input: Record<string, unknown>): { referenceIds?: string[] } {
+  if (input.referenceIds === undefined) return {};
+  if (!Array.isArray(input.referenceIds) || input.referenceIds.length > 8 || new Set(input.referenceIds).size !== input.referenceIds.length) {
+    throw new SessionControlError('agent_reference_ids_invalid', 'Select up to eight distinct attachment referenceIds.', '$.referenceIds');
+  }
+  return { referenceIds: input.referenceIds.map(id => requiredIdentifier(id, 'referenceIds')) };
+}
+
 /** Detailed contracts are returned by discovery, leaving the provider tool prefix stable. */
 export function agentOperationDefinitions({ messaging, delegation, continuation }: AgentCapabilities,
-  options: { fullConfiguration?: boolean; helperMenu?: boolean; presetIds?: string[]; profileIds?: string[]; productComponentIds?: string[]; canSpawn?: boolean; allowChildDelegation?: boolean; coordinator?: boolean } = {}): JsonObject[] {
-  const operation = (action: string, description: string, properties: JsonObject = {}, required: string[] = []): JsonObject => ({
+  options: { fullConfiguration?: boolean; helperMenu?: boolean; presetIds?: string[]; profileIds?: string[]; productComponentIds?: string[]; canSpawn?: boolean; project?: boolean; projectPlanner?: boolean; projectCoordinator?: boolean; allowCustomMembers?: boolean; opinionReviewerIds?: string[]; allowChildDelegation?: boolean; coordinator?: boolean } = {}): JsonObject[] {
+  const operation = (action: string, description: string, properties: JsonObject = {}, required: string[] = [], constraints?: JsonObject): JsonObject => ({
     action, description, turn: action === 'spawn' ? { async: 'agentCalls', wait: 'singleCall' }
       : agentTurnPolicies[action as AgentOperation['action']] === 'tools' ? 'independentTools'
         : agentTurnPolicies[action as AgentOperation['action']] === 'agents' ? 'agentCalls' : 'singleCall', inputSchema: { type: 'object', additionalProperties: false,
-      required: ['action', ...required], properties: { action: { type: 'string', const: action }, ...properties } },
+      required: ['action', ...required], properties: { action: { type: 'string', const: action }, ...properties }, ...constraints },
   });
   const id = { type: 'string', minLength: 1 };
+  const selection = {model:id, effort:{...id, description:'A reasoning effort supported by the selected executor.'}};
+  const routes = {type:'array', maxItems:512, items:id};
+  const customExecutor = {type:'object',additionalProperties:false,required:['name','kind','executable','transport'],properties:{
+    name:id,kind:{const:'custom'},executable:id,transport:{const:'oneshot-stdio'},
+    args:{type:'array',items:{type:'string'},description:'Executable arguments, including optional {model} and {effort} placeholders.'},
+    ...selection,timeoutMs:{type:'integer',minimum:1},
+  }};
+  const vendorExecutor = {type:'object', additionalProperties:false, required:['name','kind','executable','transport'],
+    properties:{name:id,kind:{enum:['pi','codex','dsh']},executable:{...id,description:'The installed CLI name matching kind. Use registrationId for a custom installation path.'},transport:{const:'native-protocol'},...selection}};
   const requestCapacity = { ...id, maxLength: 1024, description: 'If this dispatch exceeds subagent capacity, explain why waiting or reusing a member will not suffice. Approval covers this dispatch only.' };
   return [
     operation('models', 'Discover available operations and model profiles.'),
+    ...(options.project ? [
+      ...(options.projectCoordinator ? [operation('projectPublish', 'Publish a progress report at any point. For final acceptance select acceptance after inspecting and signing all required deliveries. The Host returns the remaining obligations or an acceptance receipt.', {kind:{type:'string',enum:['progress','acceptance']}})] : []),
+      ...(delegation && options.projectCoordinator ? [operation('projectSetFailureReviewer',
+        'Choose the specialist for failures in this conversation. Check projectMembers for the user’s team and fixed assignment first. Reuse an existing member by ID, or use one available template role when creating members is enabled. The specialist retains the investigation context. An explicit user assignment takes precedence.',
+        {reviewerId:id, templateId:id, roleId:id}, [], {oneOf:[{required:['reviewerId'],not:{anyOf:[{required:['templateId']},{required:['roleId']}]}},{required:['templateId','roleId'],not:{required:['reviewerId']}}]})] : []),
+      ...(delegation && options.projectCoordinator && options.allowCustomMembers ? [operation('projectCreateMember',
+        'Create a member in this conversation using a registered executor or supply a conversation-private CLI. Templates and defaults are optional.',
+        {name:id,registrationId:id,executor:{oneOf:[customExecutor,vendorExecutor]},...selection, firstWork:{type:'string',enum:['assignment','inbox'],description:'Omit for everyone who will receive a formal task, including someone whose dispatch must follow a readiness letter. Choose inbox only for a standing mailbox contact with no formal assignment planned.'}, roleDescription:id, canDelegate:{type:'boolean'},
+          canBroadcast:{type:'boolean'}, contacts:{...routes,description:'Existing contacts by display name or ID. Listed teammates you appointed receive a reciprocal link for direct messages.'}, subscriptions:routes, sendTypes:routes, receiveTypes:routes}, ['name'], {oneOf:[{required:['registrationId']},{required:['executor']}]}),
+        operation('projectConnectMembers', 'Enable direct mailbox delivery between two existing teammates you appointed in this conversation. Connect the pairs needed for handoffs before dispatch. Use their display names or member IDs.',
+          {member:id, peer:id}, ['member','peer'])] : []),
+      operation('projectMembers', 'Read your authorized project contacts and current tasks. For coordinators, availableExecutors includes the managed CLI adapters, their protocols and supported inTurnRequests.'),
+      operation('projectInspect', 'Read the original evidence and error for an authorized task attempt. For an interactive CLI, vendorInputStatus counts pending questions, answers awaiting return, answers already returned, and closed requests. recentReturnedVendorInputs identifies up to 16 recent returned cards by their original vendor session, turn, request ID and conversation bus request sequence. Use projectWait for an outstanding execution result. Await a later business handoff with session action=wait.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']),
+      ...(delegation && options.projectPlanner ? [operation('projectConfigureModel',
+        'Apply a direct user instruction in this planner run to change one member’s model or reasoning effort for future assignments. Use the member name and the requested model ID or profile name. Set a field to inherit to restore its default. Example: 把 Pi 复核员的模型切换为 deepseek-v4-pro. The Host checks the actual user input.',
+        { member: id, model: id, effort: { type: 'string', enum: ['low','medium','high','xhigh','max','inherit'] } }, ['member'])] : []),
+      ...(delegation && options.opinionReviewerIds?.length !== 0 ? [operation('projectRequestOpinion', 'Request independent advice. Send a proposal, or name a pending delivery by task and attempt. The project supplies the original request and evidence.',
+        { taskId: id, attemptId: id, reviewerId: options.opinionReviewerIds ? { ...id, enum: options.opinionReviewerIds } : id, proposal: id, question: id }, ['reviewerId'],
+        { oneOf: [
+          { required: ['taskId', 'attemptId'] },
+          { required: ['proposal'], not: { anyOf: [{ required: ['taskId'] }, { required: ['attemptId'] }] } },
+        ] })] : []),
+      ...(delegation ? [operation('projectReview', 'As responsible coordinator, inspect the current successful attempt with projectInspect. Compare its evidence with the user request, explain your decision, and accept or return it for revision. Ask the user through the interaction control if a material decision belongs to them.',
+        { taskId: id, attemptId: id, decisionId: id, decision: { type: 'string', enum: ['accept', 'revise'] }, note: id },
+        ['taskId', 'attemptId', 'decisionId', 'decision', 'note'])] : []),
+      ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id, ...selection, requiredForAcceptance:{type:'boolean',description:'Defaults to true. Use false only for optional work whose result is outside the acceptance criteria.'}, referenceIds:delegatedReferenceIdsSchema, reviewerId:{...id,description:'Optional registered native reviewer for this delivery.'}, failureReviewerId:{...id,description:'Optional specialist for failures on this task. The user’s team assignment takes precedence.'}, consult:{type:'array',maxItems:8,
+          items:{type:'object',additionalProperties:false,required:['member','topic'],properties:{member:id,topic:id}},
+          description:'Optional authorized contacts and the specific question each can answer.'} }, ['member', 'task'])] : []),
+      ...(messaging ? [
+        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. For a reply, set replyTo to the original message ID. To return a decision across a failure.escalated route, send type "answer" to its reporting member.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] to reply to a delivered question by replyTo, or for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
+        operation('projectWait', 'Wait for one replyTo returned by send, assignment or retry. After the ticket resolves, use session action=wait for later independent mail. Independent tool calls in the same turn run before the wait.', { replyTo: id }, ['replyTo']),
+      ] : []),
+    ] : []),
     ...(delegation && options.canSpawn !== false ? [operation('spawn', 'Create a child agent. Async overlaps work; wait pauses for a result or message. A final answer ends the child task and releases execution; continuation retains history, not an active wait. Permissions and configuration inherit from the parent. Select a template using the returned fields. model-services.md in productDocsPath has examples.', {
-      requestCapacity, task: { ...id, description: 'Give the child necessary context, a bounded goal, scope and expected evidence. It receives this task, not the parent conversation.' }, name: id, delivery: { type: 'string', enum: ['wait', 'async'], description: 'Use async to overlap independent work; wait when the next step depends on the result.' },
+      requestCapacity, referenceIds: delegatedReferenceIdsSchema, task: { ...id, description: 'Give the child necessary context, a bounded goal, scope and expected evidence. It receives this task, not the parent conversation.' }, name: id, delivery: { type: 'string', enum: ['wait', 'async'], description: 'Use async to overlap independent work; wait when the next step depends on the result.' },
       preset: { type: options.fullConfiguration ? ['string','null'] : 'string', enum: [...(options.presetIds ?? ['analysis', 'collaboration']), ...(options.fullConfiguration ? [null] : [])], description: 'Select an available template. In full configuration, null creates a fresh instance from inherited components, without a template.' },
       ...(options.fullConfiguration && options.coordinator !== false ? {
         peerGroup: {type:'string',pattern:teamKeyPattern,description:'Optional direct-peer group for sibling workers created in this root run. Both peers must have team messaging and the same group. Does not include their assistants.'},
@@ -298,12 +354,12 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
     ...(messaging || delegation ? [operation('send', 'Send a message to an active permitted contact. Independent sends and ordinary tools may share a turn. Delivery records the message, not agreement. Does not start tasks; ask the coordinator to assign an idle member.', { agentId: id, text: id }, ['agentId', 'text'])] : []),
     ...(delegation && options.coordinator !== false && options.canSpawn !== false ? [
       operation('assign', 'Coordinator only: asynchronously assign a new task to an idle retained agent, preserving its Session, model and configuration. Use send for an active task.',
-        { agentId: id, requestCapacity, task: { ...id, description: 'Necessary context, scope and expected evidence for the new task.' } }, ['agentId', 'task']),
+        { agentId: id, requestCapacity, referenceIds: delegatedReferenceIdsSchema, task: { ...id, description: 'Necessary context, scope and expected evidence for the new task.' } }, ['agentId', 'task']),
     ] : []),
     ...(delegation ? [
       operation('compact', 'Request child context compaction at its next safe model boundary, or before its next task if idle. Does not start work or interrupt tools.',
         { agentId: id, focus: { ...id, description: 'Optional focus for preserving relevant existing facts.' } }, ['agentId']),
-      operation('wait', 'Pause for child results or incoming messages. Returns completed task IDs; result content is delivered separately once.', {
+      operation('wait', 'Pause for child results or incoming messages.' + (options.project ? ' Use projectWait for project assignment receipts.' : '') + ' Returns completed task IDs; result content is delivered separately once.', {
         taskIds: { type: 'array', minItems: 1, uniqueItems: true, items: id, description: 'Omit to wait for current tasks.' },
       }),
       operation('cancel', 'Cancel a task owned by your current run or its active descendants; not a peer or ancestor task.', { taskId: id }, ['taskId']),
@@ -317,18 +373,22 @@ export const soloControls: ReadonlySet<string> = new Set([
   SESSION_CONTROL_SESSION, SESSION_CONTROL_ARTIFACT_PRESENT, SESSION_CONTROL_INTERACTION_REQUEST, SESSION_CONTROL_PLAN_PUBLISH,
 ]);
 
-export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, canDelegate = true): readonly ProviderToolDefinition[] {
+export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, canDelegate = true, projectCoordinator = false): readonly ProviderToolDefinition[] {
   const definitions: ProviderToolDefinition[] = [
     {
       name: SESSION_CONTROL_SESSION,
-      description: 'Schedule a follow-up or wait in this task; action=describe lists operations. A statement about later work does not schedule it.',
+      description: projectCoordinator
+        ? 'Use action=wait without a timeout to await the next project delivery or user input. The bus wakes this run. Use action=describe for other operations.'
+        : 'Schedule a follow-up or wait in this task; action=describe lists operations. A statement about later work does not schedule it.',
       inputSchema: { type: 'object', additionalProperties: true, required: ['action'], properties: {
         action: { type: 'string', minLength: 1 },
       } },
     },
     {
       name: SESSION_CONTROL_AGENT,
-      description: capabilities && (!capabilities.delegation || !canDelegate)
+      description: projectCoordinator
+        ? 'Work directly or collaborate with available project members. Call action=models for members and supported operations.'
+        : capabilities && (!capabilities.delegation || !canDelegate)
         ? capabilities.messaging === 'parent'
           ? 'Contact your task owner with findings, questions or scope needs. Return a final answer with evidence when the task is complete. Call action=models for contacts and operations.'
           : 'Coordinate with available teammates, agree on shared interfaces and one writer per shared file. Return a final answer with evidence when the task is complete. Call action=models for contacts and operations.'
@@ -362,7 +422,7 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
     },
     {
       name: SESSION_CONTROL_PLAN_PUBLISH,
-      description: 'Plan the goal, phases, verification and write scope. Execute after approval. A full revision replaces the plan and manifest. Plan confirmation, execution permission and engineering decisions remain separate.',
+      description: 'Publish a plan for the user to approve when requested, or request new workspace write scope before making file or directory changes. Include phases and verification. Execute the proposed scope after approval. A full revision replaces the plan and manifest. Plan confirmation, execution permission and engineering decisions remain separate.',
       inputSchema: structuredClone(PLAN_SCHEMA) as JsonObject,
     },
     {
@@ -475,6 +535,35 @@ export function decodeSessionControlCall(
   };
 }
 
+function decodeProjectExecutor(value: JsonObject[string]): NonNullable<Extract<AgentOperation,{action:'projectCreateMember'}>['executor']> {
+  if (!isRecord(value)) throw new SessionControlError('project_executor_invalid','Supply the private CLI definition.');
+  if (value.transport==='native-protocol') {
+    assertExactKeys(value,['name','kind','executable','transport','model','effort'],['model','effort']);
+    if ((value.kind!=='pi' && value.kind!=='codex' && value.kind!=='dsh') || value.executable!==value.kind)
+      throw new SessionControlError('project_executor_invalid','Choose pi, codex or dsh by its installed name, or use a registration for another path.');
+    return {kind:value.kind,executable:value.kind,name:requiredText(value.name,'name'),transport:value.transport as 'native-protocol',
+      ...(value.model!==undefined && {model:requiredText(value.model,'model')}),...(value.effort!==undefined && {effort:requiredText(value.effort,'effort')})};
+  }
+  const optional=['args','model','effort','timeoutMs'];
+  assertExactKeys(value,['name','kind','executable','transport',...optional],optional);
+  if (value.kind!=='custom' || value.transport!=='oneshot-stdio') throw new SessionControlError('project_executor_invalid','Use the custom oneshot-stdio transport.');
+  const executor:Extract<AgentOperation,{action:'projectCreateMember';executor:unknown}>['executor']={
+    name:requiredText(value.name,'name'), kind:value.kind, executable:requiredText(value.executable,'executable'), transport:value.transport,
+  };
+  if(value.args!==undefined) {
+    if(!Array.isArray(value.args) || !value.args.every((arg):arg is string=>typeof arg==='string')) throw new SessionControlError('project_executor_invalid','CLI args must be strings.');
+    executor.args=value.args;
+  }
+  if(value.timeoutMs!==undefined) {
+    if(typeof value.timeoutMs!=='number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs<1)
+      throw new SessionControlError('project_executor_invalid','Specify a positive timeoutMs.');
+    executor.timeoutMs=value.timeoutMs;
+  }
+  if(value.model!==undefined) executor.model=requiredText(value.model,'model');
+  if(value.effort!==undefined) executor.effort=requiredText(value.effort,'effort');
+  return executor;
+}
+
 function capacityReason(input: JsonObject): {requestCapacity?: string} {
   if (input.requestCapacity === undefined) return {};
   const reason = requiredText(input.requestCapacity, 'requestCapacity');
@@ -487,9 +576,128 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
     case 'models':
       assertExactKeys(input, ['action']);
       return { action: 'models' };
+    case 'projectPublish':
+      assertExactKeys(input,['action','kind'],['kind']);
+      if (input.kind === undefined) return {action:'projectPublish'};
+      if (input.kind !== 'progress' && input.kind !== 'acceptance') throw new SessionControlError('project_publication_invalid','Choose progress or acceptance.');
+      return {action:'projectPublish',kind:input.kind};
+    case 'projectMembers':
+      assertExactKeys(input, ['action']);
+      return { action: input.action };
+    case 'projectConnectMembers':
+      assertExactKeys(input, ['action','member','peer']);
+      return {action:input.action, member:requiredText(input.member,'member'), peer:requiredText(input.peer,'peer')};
+    case 'projectCreateMember':
+    case 'projectAssign': {
+      const optional=['model','effort'];
+      const selected={
+        ...(input.model===undefined ? {} : {model:requiredText(input.model,'model')}),
+        ...(input.effort===undefined ? {} : {effort:requiredText(input.effort,'effort')}),
+      };
+      if (input.action==='projectCreateMember') {
+        const lists=['contacts','subscriptions','sendTypes','receiveTypes'] as const;
+        const flags=['canDelegate','canBroadcast'] as const;
+        const config=[...optional,'firstWork','roleDescription',...flags,...lists];
+        const privateCli=input.executor!==undefined;
+        assertExactKeys(input,['action','name',privateCli?'executor':'registrationId',...config],config);
+        const member:Extract<AgentOperation,{action:'projectCreateMember'}>={
+          action:input.action, name:requiredText(input.name,'name'), ...selected,
+          ...(privateCli ? {executor:decodeProjectExecutor(input.executor!)} : {registrationId:requiredIdentifier(input.registrationId,'registrationId')}),
+        };
+        if (input.firstWork !== undefined) {
+          if (input.firstWork !== 'assignment' && input.firstWork !== 'inbox') throw new SessionControlError('project_first_work_invalid','Choose assignment or inbox.');
+          member.firstWork = input.firstWork;
+        }
+        if(input.roleDescription!==undefined) member.roleDescription=requiredText(input.roleDescription,'roleDescription');
+        for(const key of flags) {
+          if(input[key]===undefined) continue;
+          if(typeof input[key]!=='boolean') throw new SessionControlError('project_member_flag_invalid',key+' must be boolean.');
+          member[key]=input[key];
+        }
+        for(const key of lists) {
+          const list=input[key];
+          if(list===undefined) continue;
+          if(!Array.isArray(list) || list.length>512) throw new SessionControlError('project_member_routes_invalid',key+' must be a list of at most 512 entries.');
+          member[key]=list.map(value=>requiredText(value,key));
+        }
+        return member;
+      }
+      const address=input.member===undefined?'memberId':'member';
+      assertExactKeys(input,['action',address,'task','requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional],['requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional]);
+      if (input.requiredForAcceptance !== undefined && typeof input.requiredForAcceptance !== 'boolean')
+        throw new SessionControlError('project_acceptance_requirement_invalid','requiredForAcceptance must be boolean.');
+      const consult=input.consult;
+      if (consult!==undefined && (!Array.isArray(consult) || consult.length>8))
+        throw new SessionControlError('project_consult_invalid','Supply up to eight contacts.');
+      const contacts=Array.isArray(consult) ? consult.map(item=>{
+        if (!item || typeof item!=='object' || Array.isArray(item)) throw new SessionControlError('project_consult_invalid','Specify the member and question.');
+        assertExactKeys(item,['member','topic']);
+        return {member:requiredText(item.member,'member'), topic:requiredText(item.topic,'topic')};
+      }) : undefined;
+      return {action:input.action,task:requiredText(input.task,'task'),...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
+        ...(address==='member'?{member:requiredText(input.member,'member')}:{memberId:requiredIdentifier(input.memberId,'memberId')})};
+    }
+    case 'projectSend': {
+      const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast'];
+      assertExactKeys(input, ['action', 'to', 'text', ...optional], optional);
+      if (!Array.isArray(input.to) || input.to.length > 32 || !(input.to.length || input.subscribers === true || input.broadcast === true || (input.type === 'answer' && typeof input.replyTo === 'string'))) {
+        throw new SessionControlError('agent_contacts_invalid', 'Choose authorized recipients, a subscription or a broadcast route.');
+      }
+      if (input.tags !== undefined && (!Array.isArray(input.tags) || input.tags.length > 32)) {
+        throw new SessionControlError('agent_message_tags_invalid', 'Choose at most 32 message tags.');
+      }
+      for (const flag of ['subscribers', 'broadcast']) {
+        if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw new SessionControlError('agent_message_route_invalid', flag + ' must be boolean.');
+      }
+      return { action: input.action, to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
+        ...(input.replyTo === undefined ? {} : { replyTo: requiredIdentifier(input.replyTo, 'replyTo') }),
+        ...(input.type === undefined ? {} : { type: requiredIdentifier(input.type, 'type', 128) }),
+        ...(Array.isArray(input.tags) ? { tags: input.tags.map(tag => requiredIdentifier(tag, 'tags', 128)) } : {}),
+        ...(typeof input.broadcast === 'boolean' ? { broadcast: input.broadcast } : {}),
+        ...(typeof input.subscribers === 'boolean' ? { subscribers: input.subscribers } : {}) };
+    }
+    case 'projectInspect':
+    case 'projectRetry':
+      assertExactKeys(input, ['action', 'taskId', 'attemptId']);
+      return { action: input.action, taskId: requiredIdentifier(input.taskId, 'taskId'), attemptId: requiredIdentifier(input.attemptId, 'attemptId') };
+    case 'projectWait':
+      assertExactKeys(input, ['action','replyTo']);
+      return { action: input.action, replyTo: requiredIdentifier(input.replyTo,'replyTo') };
+    case 'projectSetFailureReviewer': {
+      if (input.reviewerId !== undefined) {
+        assertExactKeys(input,['action','reviewerId']);
+        return {action:input.action,reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')};
+      }
+      assertExactKeys(input,['action','templateId','roleId']);
+      return {action:input.action,templateId:requiredIdentifier(input.templateId,'templateId'),roleId:requiredIdentifier(input.roleId,'roleId')};
+    }
+    case 'projectConfigureModel': {
+      assertExactKeys(input, ['action','member','model','effort'], ['model','effort']);
+      if (input.model === undefined && input.effort === undefined)
+        throw new SessionControlError('project_model_override_missing', 'Specify the model or reasoning effort.');
+      if (input.effort !== undefined && input.effort !== 'inherit' && !isLlmReasoningEffort(input.effort))
+        throw new SessionControlError('project_model_effort_invalid', 'Choose a supported reasoning effort or inherit.');
+      return { action:input.action, member:requiredText(input.member,'member'),
+        ...(input.model === undefined ? {} : {model:requiredText(input.model,'model')}),
+        ...(input.effort === undefined ? {} : {effort:input.effort}) };
+    }
+    case 'projectRequestOpinion': {
+      assertExactKeys(input, ['action','taskId','attemptId','reviewerId','proposal','question'], ['taskId','attemptId','proposal','question']);
+      const common = { action: input.action, reviewerId: requiredIdentifier(input.reviewerId,'reviewerId'),
+        ...(input.question != null ? { question: requiredText(input.question,'question') } : {}) } as const;
+      if (input.taskId == null && input.attemptId == null) return { ...common, proposal: requiredText(input.proposal,'proposal') };
+      return { ...common, taskId: requiredIdentifier(input.taskId,'taskId'), attemptId: requiredIdentifier(input.attemptId,'attemptId'),
+        ...(input.proposal != null ? { proposal: requiredText(input.proposal,'proposal') } : {}) };
+    }
+    case 'projectReview':
+      assertExactKeys(input, ['action', 'taskId', 'attemptId', 'decisionId', 'decision', 'note']);
+      if (input.decision !== 'accept' && input.decision !== 'revise')
+        throw new SessionControlError('project_review_decision_invalid', 'Choose accept or revise.', '$.decision');
+      return { action: input.action, taskId: requiredIdentifier(input.taskId, 'taskId'), attemptId: requiredIdentifier(input.attemptId, 'attemptId'),
+        decisionId: requiredIdentifier(input.decisionId, 'decisionId'), decision: input.decision, note: requiredText(input.note, 'note') };
     case 'spawn': {
-      assertExactKeys(input, ['action', 'task', 'name', 'delivery', 'requestCapacity', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope'],
-        ['requestCapacity', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope']);
+      assertExactKeys(input, ['action', 'task', 'name', 'delivery', 'requestCapacity', 'referenceIds', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope'],
+        ['requestCapacity', 'referenceIds', 'profileId', 'reasoningEffort', 'preset', 'capabilities', 'loop', 'context', 'permissions', 'runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'peerGroup', 'helpers', 'fileScope']);
       if (input.preset !== undefined && input.preset !== null) requiredText(input.preset, 'preset');
       if (input.capabilities !== undefined && ((!input.capabilities || typeof input.capabilities !== 'object' || Array.isArray(input.capabilities))
         || Object.entries(input.capabilities).some(([key, value]) => !['messaging', 'continuation', 'delegation'].includes(key)
@@ -513,7 +721,7 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       const components = decodeAgentRecipe(Object.fromEntries(['runner', 'permissionPolicy', 'workspaceSandbox', 'tools', 'productComponents', 'fileScope']
         .filter(key => input[key] !== undefined).map(key => [key, input[key]])));
       return { action: input.action, task: requiredText(input.task, 'task'), name: requiredText(input.name, 'name'), delivery: input.delivery,
-        ...components, ...capacityReason(input),
+        ...components, ...capacityReason(input), ...selectedReferenceIds(input),
         ...(input.preset !== undefined ? { preset: input.preset as string | null } : {}),
         ...(input.peerGroup !== undefined ? {peerGroup:teamKey(input.peerGroup)} : {}),
         ...(input.helpers !== undefined ? {helpers:decodeAgentHelpers(input.helpers)} : {}),
@@ -532,8 +740,8 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       return { action: 'compact', agentId: requiredIdentifier(input.agentId, 'agentId'),
         ...(input.focus !== undefined ? { focus: requiredText(input.focus, 'focus') } : {}) };
     case 'assign':
-      assertExactKeys(input, ['action', 'agentId', 'task', 'requestCapacity'], ['requestCapacity']);
-      return { action: 'assign', agentId: requiredIdentifier(input.agentId, 'agentId'), task: requiredText(input.task, 'task'), ...capacityReason(input) };
+      assertExactKeys(input, ['action', 'agentId', 'task', 'requestCapacity', 'referenceIds'], ['requestCapacity', 'referenceIds']);
+      return { action: 'assign', agentId: requiredIdentifier(input.agentId, 'agentId'), task: requiredText(input.task, 'task'), ...capacityReason(input), ...selectedReferenceIds(input) };
     case 'wait': {
       assertExactKeys(input, ['action', 'taskIds'], ['taskIds']);
       if (input.taskIds === undefined) return { action: 'wait' };
@@ -812,9 +1020,9 @@ function requiredText(value: unknown, field: string): string {
   return value;
 }
 
-function requiredIdentifier(value: unknown, field: string): string {
+function requiredIdentifier(value: unknown, field: string, maxLength?: number): string {
   const id = requiredText(value, field);
-  if (id.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(id)) {
+  if (maxLength !== undefined && id.length > maxLength || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(id)) {
     throw new SessionControlError(
       'session_control_identifier_invalid',
       `Session control 字段 ${field} 不是有效标识。`,

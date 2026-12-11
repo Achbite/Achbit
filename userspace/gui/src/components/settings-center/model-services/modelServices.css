@@ -72,7 +72,6 @@
 .model-usage-view [data-series="unknown"] { --series-color: var(--ac-faint); }
 .model-usage-view [data-series="output"] { --series-color: var(--ac-usage-output); }
 .model-chart-swatch { width: 9px; height: 9px; flex: none; border-radius: 2px; background: var(--series-color); }
-.model-segments { display: flex; flex-wrap: wrap; gap: 4px; font-size: var(--ac-font-caption); }
 .model-chart-region { position: relative; margin-top: 24px; }
 .model-chart { height: 240px; position: relative; padding: 0 0 24px 48px; }
 .model-chart-grid { position: absolute; inset: 0 0 24px; display: flex; flex-direction: column; justify-content: space-between; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--text-muted); font-size: var(--ac-font-caption, 12px); font-variant-numeric: tabular-nums; }

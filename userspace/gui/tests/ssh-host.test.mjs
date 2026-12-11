@@ -40,6 +40,7 @@ test('SSH GUI uses the remote Host for browsing, defaults and selected-file prev
   const renderReader = () => renderToStaticMarkup(createElement(ResourcePreview, { language: 'en-US', preview: {
     sessionId: 'session:remote', tabs: [{ id: 'remote-file', target: { kind: 'file', path: '/remote/remote.txt' } }],
     activeId: 'remote-file', visible: true, expanded: false, treeVisible: false, width: 55, error: null,
+    pane: { ref: { current: null }, displayed: 'split', leaving: false },
     selectTab() {}, closeTab() {}, newPage() {}, expand() {}, resize() {}, openTarget() {},
   } }));
   assert.doesNotMatch(renderReader(), /Open file with|Open in VS Code|Show in folder/,

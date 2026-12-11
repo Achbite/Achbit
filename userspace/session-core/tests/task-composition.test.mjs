@@ -128,9 +128,10 @@ test('the main request only offers referenced history or actual image evidence, 
   const ordinary = await project([msg('Repair the ledger.')]);
   assert.ok(!ordinary.request.tools.some(tool => tool.name === 'session_read'));
   assert.ok(!ordinary.receipt.messages.some(message => message.contributionId === 'session:images'));
-  const referenced = await project([msg('Read `session:saved` and sessionId="custom-archive".')]);
+  const archive = '会话'.repeat(80);
+  const referenced = await project([msg(`Read session:saved and sessionId="${archive}".`)]);
   const history = referenced.request.tools.find(tool => tool.name === 'session_read');
-  assert.deepEqual(history.inputSchema.properties.sessionId.enum, ['session:saved', 'custom-archive']);
+  assert.deepEqual(history.inputSchema.properties.sessionId.enum, ['session:saved', archive]);
   assert.ok(sessionReadAllowed(referenced.toolCodec.sessionReadScope, { sessionId: 'session:saved', view: 'context' }));
   assert.ok(!sessionReadAllowed(referenced.toolCodec.sessionReadScope, { sessionId: input.sessionId, view: 'context' }));
   const withImage = msg('Compare this to session:saved.', {filesystemReferences: [{kind: 'file', mediaType: 'image/png',

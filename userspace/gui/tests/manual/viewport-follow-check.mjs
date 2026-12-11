@@ -2,14 +2,21 @@
 export async function checkViewportFollow({ navigate, evaluate, cmd, until, click, record }) {
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
   await navigate('viewport');
-  const state = `(()=>{ const body=document.querySelector('.local-agent__body'), r=body.getBoundingClientRect();
+  const state = `(()=>{ const body=document.querySelector('.local-agent__body');
     return {range:body.scrollHeight-body.clientHeight, top:body.scrollTop, gap:body.scrollHeight-body.clientHeight-body.scrollTop,
-      following:document.querySelector('.fixture-main').dataset.following==='true', arrow:!!document.querySelector('.local-agent__jump-latest'),
-      x:r.left+r.width*.8, y:r.top+r.height*.65}; })()`;
+      following:document.querySelector('.fixture-main').dataset.following==='true', arrow:!!document.querySelector('.local-agent__jump-latest')}; })()`;
   const atTail = `s.following && !s.arrow && Math.abs(s.gap)<=2`;
   const wait = condition => until(`(s=>${condition})(${state})`);
   const wheel = async deltaY => {
-    const {x,y} = await evaluate(state);
+    const {x,y} = await evaluate(`(() => {
+      const body = document.querySelector('.local-agent__body'), r = body.getBoundingClientRect();
+      // The composer overlaps part of the compact transcript. Wheel over visible conversation content.
+      for (const fraction of [.3, .15, .5, .7]) {
+        const x = r.left + r.width * .8, y = r.top + r.height * fraction;
+        if (body.contains(document.elementFromPoint(x, y))) return {x, y};
+      }
+      throw Error('No visible transcript surface for wheel input');
+    })()`);
     await cmd('Input.dispatchMouseEvent', {type:'mouseWheel',x,y,deltaX:0,deltaY});
   };
   const button = n => `.fixture-toolbar button:nth-of-type(${n})`;
@@ -21,6 +28,9 @@ export async function checkViewportFollow({ navigate, evaluate, cmd, until, clic
   const history = await evaluate(state);
   await click(button(1)); // new output below a reader in history
   await wait(`!s.following && s.arrow && s.range>${history.range+40} && Math.abs(s.top-${history.top})<=3`);
+  // The fixture appends four buffered paragraphs. Test the wheel against the rendered end of that output.
+  await until(`document.querySelector('[data-conversation-anchor="latest"] p:last-child')?.textContent.includes('执行进度 4')
+    && document.querySelector('[data-conversation-anchor="latest"]').textContent.endsWith('保留阅读位置。')`);
   await wheel(10000); await wait(atTail);
   const reached = await evaluate(state);
   await wheel(-100); await wait('!s.following && s.arrow && s.gap>40 && s.gap<180');

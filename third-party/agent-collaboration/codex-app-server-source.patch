@@ -1,0 +1,349 @@
+--- a/codex-rs/app-server-transport/Cargo.toml
++++ b/codex-rs/app-server-transport/Cargo.toml
+@@ -57,6 +57,9 @@
+ uuid = { workspace = true, features = ["serde", "v7"] }
+ zstd = { workspace = true }
+ 
++[target.'cfg(windows)'.dependencies]
++winapi-util = { workspace = true }
++
+ [target.'cfg(unix)'.dependencies]
+ libc = { workspace = true }
+ signal-hook = { workspace = true }
+--- a/codex-rs/app-server-transport/src/transport/remote_control/controller.rs
++++ b/codex-rs/app-server-transport/src/transport/remote_control/controller.rs
+@@ -78,7 +78,7 @@
+         let desired_state_tx = Arc::new(desired_state_tx);
+         let current_enrollment =
+             Arc::new(RemoteControlEnrollmentState::new(/*enrollment*/ None));
+-        let server_name = gethostname().to_string_lossy().trim().to_string();
++        let server_name = self.status.borrow().server_name.clone();
+         let (status_tx, _) = watch::channel(RemoteControlStatusChangedNotification {
+             status: if desired.is_enabled() {
+                 RemoteControlConnectionStatus::Connecting
+@@ -287,9 +287,15 @@
+                 }
+             }
+         };
++    #[cfg(windows)]
++    let hostname = winapi_util::sysinfo::get_computer_name(
++        winapi_util::sysinfo::ComputerNameKind::PhysicalDnsHostname,
++    )?;
++    #[cfg(not(windows))]
++    let hostname = gethostname::gethostname();
+     let (status, _) = watch::channel(RemoteControlStatusChangedNotification {
+         status: RemoteControlConnectionStatus::Disabled,
+-        server_name: gethostname().to_string_lossy().trim().to_string(),
++        server_name: hostname.to_string_lossy().trim().to_string(),
+         installation_id: config.installation_id.clone(),
+         environment_id: None,
+     });
+--- a/codex-rs/app-server-transport/src/transport/remote_control/mod.rs
++++ b/codex-rs/app-server-transport/src/transport/remote_control/mod.rs
+@@ -47,7 +47,6 @@
+ use codex_login::AuthManager;
+ use codex_runtime_agent_instance::RuntimeAuthSlot;
+ use codex_state::StateRuntime;
+-use gethostname::gethostname;
+ use std::error::Error;
+ use std::fmt;
+ use std::io;
+--- a/codex-rs/app-server/src/lib.rs
++++ b/codex-rs/app-server/src/lib.rs
+@@ -905,7 +905,7 @@
+         ));
+     }
+ 
+-    let (remote_control_accept_handle, remote_control_handle) = start_remote_control(
++    let remote_control = start_remote_control(
+         RemoteControlStartConfig {
+             runtime_auth: runtime_auth_slot
+                 .clone()
+@@ -921,11 +921,31 @@
+         app_server_client_name_rx,
+         remote_control_startup_mode,
+     )
+-    .await?;
++    .await;
++    let remote_control_handle = match remote_control {
++        Ok((accept, handle)) => {
++            transport_accept_handles.push(accept);
++            Some(handle)
++        }
++        // A low-privilege AppContainer may deny the physical DNS hostname.
++        // Local stdio is independent. An explicitly requested relay must still fail.
++        #[cfg(windows)]
++        Err(error)
++            if error.raw_os_error() == Some(5)
++                && !no_local_transport
++                && !remote_control_explicitly_requested =>
++        {
++            warn!("remote control unavailable: Windows denied the computer name");
++            None
++        }
++        Err(error) => return Err(error),
++    };
+     if no_local_transport
+         && remote_control_startup_mode == RemoteControlStartupMode::ResolvePersisted
+     {
+         let persisted_enabled = match remote_control_handle
++            .as_ref()
++            .expect("remote-only startup owns a relay handle")
+             .resolve_persisted_preference(/*app_server_client_name*/ None)
+             .await
+         {
+@@ -937,7 +957,9 @@
+         };
+         if !persisted_enabled {
+             transport_shutdown_token.cancel();
+-            let _ = remote_control_accept_handle.await;
++            for accept in transport_accept_handles {
++                let _ = accept.await;
++            }
+             return Err(std::io::Error::new(
+                 ErrorKind::InvalidInput,
+                 if remote_control_policy == RemoteControlPolicy::DisabledByRequirements {
+@@ -948,7 +970,6 @@
+             ));
+         }
+     }
+-    transport_accept_handles.push(remote_control_accept_handle);
+ 
+     // Only the standalone server measures its local home, not embedded/cloud runtimes.
+     if let Some(metrics) = otel.as_ref().and_then(codex_otel::OtelProvider::metrics) {
+@@ -1054,7 +1075,7 @@
+             installation_id,
+             code_mode_session_provider,
+             rpc_transport: analytics_rpc_transport(&transport),
+-            remote_control_handle: Some(remote_control_handle.clone()),
++            remote_control_handle: remote_control_handle.clone(),
+             plugin_startup_tasks: matches!(
+                 runtime_options.plugin_startup_tasks,
+                 PluginStartupTasks::Start
+@@ -1069,8 +1090,11 @@
+         let mut connections = HashMap::<ConnectionId, ConnectionState>::new();
+         let mut connection_cleanup_tasks = ConnectionCleanupTasks::new();
+         let mut thread_listener_tasks = tokio::task::JoinSet::new();
+-        let mut remote_control_status_rx = remote_control_handle.status_receiver();
+-        let mut remote_control_status = remote_control_status_rx.borrow().clone();
++        let mut remote_control_status_rx =
++            remote_control_handle.as_ref().map(|h| h.status_receiver());
++        let mut remote_control_status = remote_control_status_rx
++            .as_ref()
++            .map(|rx| rx.borrow().clone());
+         let transport_shutdown_token = transport_shutdown_token.clone();
+         async move {
+             let recovery_task = if managed_daemon {
+@@ -1293,14 +1317,14 @@
+                                                     connection_id,
+                                                 )
+                                                 .await;
+-                                            initialize_notification_sender
+-                                                .send_server_notification_to_connections(
+-                                                    &[connection_id],
+-                                                    ServerNotification::RemoteControlStatusChanged(
+-                                                        remote_control_status.clone(),
+-                                                    ),
+-                                                )
+-                                                .await;
++                                            if let Some(status) = &remote_control_status {
++                                                initialize_notification_sender
++                                                    .send_server_notification_to_connections(
++                                                        &[connection_id],
++                                                        ServerNotification::RemoteControlStatusChanged(status.clone()),
++                                                    )
++                                                    .await;
++                                            }
+                                             processor
+                                                 .connection_initialized(
+                                                     connection_id,
+@@ -1336,15 +1360,19 @@
+                             warn!("thread listener attachment failed: {err}");
+                         }
+                     }
+-                    changed = remote_control_status_rx.changed() => {
+-                        if changed.is_err() {
++                    status = async {
++                        let rx = remote_control_status_rx.as_mut()?;
++                        rx.changed().await.ok()?;
++                        Some(rx.borrow_and_update().clone())
++                    }, if remote_control_status_rx.is_some() => {
++                        let Some(status) = status else {
++                            remote_control_status_rx = None;
++                            continue;
++                        };
++                        if remote_control_status.as_ref() == Some(&status) {
+                             continue;
+                         }
+-                        let status = remote_control_status_rx.borrow().clone();
+-                        if remote_control_status == status {
+-                            continue;
+-                        }
+-                        remote_control_status = status.clone();
++                        remote_control_status = Some(status.clone());
+                         let notification = ServerNotification::RemoteControlStatusChanged(status);
+                         initialize_notification_sender
+                             .send_server_notification(notification)
+--- a/codex-rs/utils/home-dir/Cargo.toml
++++ b/codex-rs/utils/home-dir/Cargo.toml
+@@ -11,6 +11,9 @@
+ codex-utils-absolute-path = { workspace = true }
+ dirs = { workspace = true }
+ 
++[target.'cfg(windows)'.dependencies]
++windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security"] }
++
+ [dev-dependencies]
+ pretty_assertions = { workspace = true }
+ tempfile = { workspace = true }
+--- a/codex-rs/utils/home-dir/src/lib.rs
++++ b/codex-rs/utils/home-dir/src/lib.rs
+@@ -1,6 +1,9 @@
+ use codex_utils_absolute_path::AbsolutePathBuf;
+ use dirs::home_dir;
+ use std::path::PathBuf;
++
++#[cfg(windows)]
++mod windows;
+ 
+ /// Returns the path to the Codex configuration directory, which can be
+ /// specified by the `CODEX_HOME` environment variable. If not set, defaults to
+@@ -40,7 +43,10 @@
+                     format!("CODEX_HOME points to {val:?}, but that path is not a directory"),
+                 ))
+             } else {
+-                let canonical = path.canonicalize().map_err(|err| {
++                let canonical = path.canonicalize();
++                #[cfg(windows)]
++                let canonical = windows::config_directory(&path, canonical);
++                let canonical = canonical.map_err(|err| {
+                     std::io::Error::new(
+                         err.kind(),
+                         format!("failed to canonicalize CODEX_HOME {val:?}: {err}"),
+--- /dev/null
++++ b/codex-rs/utils/home-dir/src/windows.rs
+@@ -0,0 +1,124 @@
++use std::fs::File;
++use std::io;
++use std::mem::size_of;
++use std::os::windows::fs::OpenOptionsExt;
++use std::os::windows::io::AsRawHandle;
++use std::path::{Component, Path, PathBuf};
++
++use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
++use windows_sys::Win32::Storage::FileSystem::{
++    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
++    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
++    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetFileInformationByHandleEx,
++};
++
++/// Resolve an existing configuration directory when a lowbox cannot query
++/// its DOS drive name. The returned path is only a configuration locator.
++pub(super) fn config_directory(path: &Path, canonical: io::Result<PathBuf>) -> io::Result<PathBuf> {
++    let error = match canonical {
++        Ok(path) => return Ok(path),
++        Err(error) => error,
++    };
++    if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32)
++        || !path.is_absolute()
++        || path
++            .components()
++            .any(|part| matches!(part, Component::ParentDir))
++    {
++        return Err(error);
++    }
++
++    // Walk from the volume root, opening each entry itself and keeping all
++    // ancestors pinned against rename until the inspection is complete.
++    let mut pins = Vec::new();
++    let mut current = PathBuf::new();
++    for part in path.components() {
++        current.push(part);
++        if matches!(part, Component::Prefix(_)) {
++            continue;
++        }
++        let file = File::options()
++            .access_mode(FILE_READ_ATTRIBUTES)
++            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
++            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
++            .open(&current)?;
++        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
++        if unsafe {
++            GetFileInformationByHandleEx(
++                file.as_raw_handle(),
++                FileAttributeTagInfo,
++                (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
++                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
++            )
++        } == 0
++        {
++            return Err(io::Error::last_os_error());
++        }
++        if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
++            || tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
++        {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "CODEX_HOME fallback needs a directory chain without reparse points",
++            ));
++        }
++        pins.push(file);
++    }
++    std::path::absolute(path)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::process::Command;
++
++    fn denied() -> io::Result<PathBuf> {
++        Err(io::Error::from_raw_os_error(5))
++    }
++
++    #[test]
++    fn fallback_only_handles_access_denied_for_existing_absolute_directories() -> io::Result<()> {
++        let fixture = tempfile::tempdir()?;
++        let dir = fixture.path();
++        let normal = dir.canonicalize()?;
++        assert_eq!(config_directory(dir, Ok(normal.clone()))?, normal);
++        assert_eq!(config_directory(dir, denied())?, std::path::absolute(dir)?);
++        assert_eq!(
++            config_directory(Path::new("relative"), denied())
++                .unwrap_err()
++                .raw_os_error(),
++            Some(5)
++        );
++        assert_eq!(
++            config_directory(dir, Err(io::Error::from_raw_os_error(32)))
++                .unwrap_err()
++                .raw_os_error(),
++            Some(32)
++        );
++        assert!(config_directory(&dir.join("missing"), denied()).is_err());
++        let file = dir.join("plain-file");
++        File::create(&file)?;
++        assert!(config_directory(&file, denied()).is_err());
++        Ok(())
++    }
++
++    #[test]
++    fn fallback_rejects_junction_at_leaf_or_ancestor() -> io::Result<()> {
++        let fixture = tempfile::tempdir()?;
++        let dir = fixture.path();
++        std::fs::create_dir(dir.join("target"))?;
++        std::fs::create_dir(dir.join("target").join("child"))?;
++        let created = Command::new("cmd.exe")
++            .current_dir(dir)
++            .args(["/d", "/c", "mklink", "/j", "junction", "target"])
++            .output()?;
++        assert!(created.status.success(), "fixture junction creation failed");
++        for path in [dir.join("junction"), dir.join("junction").join("child")] {
++            assert_eq!(
++                config_directory(&path, denied()).unwrap_err().kind(),
++                io::ErrorKind::InvalidInput
++            );
++        }
++        Ok(())
++    }
++}

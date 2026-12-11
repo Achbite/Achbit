@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "achbit-gui-tauri-shell"
-version = "0.7.93"
+version = "0.8.1"
 dependencies = [
  "achbit-host-connection",
  "achbit-kernel-abi",
@@ -12,8 +12,12 @@ dependencies = [
  "block2",
  "dunce",
  "flate2",
+ "fs2",
  "getrandom 0.3.4",
  "gtk",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "image",
  "keyring",
  "libc",
@@ -41,11 +45,12 @@ dependencies = [
 
 [[package]]
 name = "achbit-host-connection"
-version = "0.7.93"
+version = "0.8.1"
 dependencies = [
  "achbit-kernel-abi",
  "base64 0.22.1",
  "fs2",
+ "getrandom 0.3.4",
  "libc",
  "serde",
  "serde_json",
@@ -58,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "achbit-kernel-abi"
-version = "0.7.93"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",

@@ -246,7 +246,7 @@ def check_web_read_policy(network_mode='allow'):
             configure_review(daemon, server, 'e2e-reviewer')
             settings_file = daemon.config_root / 'config/user/local/settings/user-settings.json'
             settings = json.loads(settings_file.read_text(encoding='utf-8'))
-            settings.update({'agent.web.search.endpointTemplate':
+            settings.update({'agent.permissions.workspaceMutation': 'plan', 'agent.web.search.endpointTemplate':
                 f'http://127.0.0.1:{server.server_port}/search?q={{query}}&limit={{limit}}'})
             settings_file.write_text(json.dumps(settings), encoding='utf-8')
             daemon.start()

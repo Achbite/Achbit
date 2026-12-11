@@ -52,7 +52,7 @@
   position: relative;
   grid-column: 1;
   grid-row: 1 / -1;
-  padding-block-start: var(--ac-titlebar-height);
+  padding-block-start: var(--ac-navigation-top, var(--ac-titlebar-height));
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -60,7 +60,10 @@
   background: transparent;
 }
 
-.achbit-gui-navigation-box > .achbit-gui-navigation-resize { position:absolute; inset-block:var(--ac-titlebar-height) 0; right:0; transform:translateX(50%); }
+/* Reserve the separator's lane. A native scrollbar must receive the original press,
+   even when its thumb is transparent; a captured resize cannot hand it back. */
+.achbit-gui-navigation-body:has(+ .achbit-gui-navigation-resize) { padding-inline-end: var(--ac-resize-hit-width, 15px); }
+.achbit-gui-navigation-box > .achbit-gui-navigation-resize { position:absolute; inset-block:var(--ac-titlebar-height) 0; inset-inline-end:0; }
 
 .achbit-gui-navigation-box__titlebar {
   display: flex;
@@ -75,7 +78,7 @@
 
 .achbit-gui-session-navigation:not([hidden]) { display: contents; }
 .achbit-gui-navigation-chrome { grid-area: 1 / 1; align-self: start; height: var(--ac-navigation-controls-height); }
-.achbit-gui-navigation-body { display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; background: var(--ac-sidebar); border-radius: var(--ac-radius-inner) var(--ac-radius-inner) 0 0; }
+.achbit-gui-navigation-body { display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; }
 .achbit-gui-navigation-body > .achbit-gui-left-rail { height: 100%; }
 
 .achbit-gui-titlebar, .achbit-gui-session-main { container: reader-row / inline-size; }
@@ -84,6 +87,8 @@
   grid-column: 2;
   grid-row: 1;
   display: grid;
+  /* A two-line reader tab strip must fit the titlebar's allocated row. */
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
@@ -91,7 +96,7 @@
   background: transparent;
 }
 
-.achbit-gui-titlebar .local-agent__header { background: transparent; }
+.achbit-gui-titlebar .local-agent__header { grid-template-rows: minmax(0, 1fr); background: transparent; }
 /* The native window owns the outer edge. The workbench meets the right and bottom directly. */
 .achbit-gui-shell { border-radius: var(--ac-radius-inner) 0 0 0; }
 
@@ -122,6 +127,17 @@
 .achbit-gui-shell:has(.local-agent--reading) .achbit-gui-session-main { border-radius: var(--ac-radius-inner) 0 0 0; }
 .achbit-gui-shell:has(.local-agent--reading:not(.local-agent--expanded)) .achbit-gui-session-main { border-radius: 0; background: transparent; }
 .achbit-gui-shell:has(.local-agent--reading) .achbit-gui-context-panel { display: none; }
+
+/* Keep the transcript and its reading anchor mounted when another reading surface claims space. */
+.achbit-gui-main-surfaces:has(> .project-rail-expanded) > .achbit-gui-session-main .conversation-navigation,
+.achbit-gui-session-main .local-agent--reading > .local-agent__chat-surface .conversation-navigation {
+  display: none;
+}
+@media (min-width: 1121px) {
+  .achbit-gui-main-surfaces:has(> .achbit-gui-context-panel :is(
+    .achbit-gui-task-item, .achbit-gui-output-item, .achbit-gui-agent-member, .project-summary-status, [role="alert"]
+  )) > .achbit-gui-session-main .conversation-navigation { display: none; }
+}
 
 .achbit-gui-settings-panel {
   grid-column: 1 / -1;
@@ -167,17 +183,70 @@
 .achbit-gui-workbench .achbit-gui-titlebar .local-agent__header-conversation,
 .achbit-gui-workbench .local-agent__header--expanded .local-agent__header-preview,
 .achbit-gui-workbench .achbit-gui-settings-header { padding-inline-start: var(--ac-title-inset); }
-.achbit-gui-workbench--drawer .achbit-gui-navigation-body { position: relative; z-index: var(--ac-workbench-layer-navigation); width: var(--ac-drawer-width); box-shadow: var(--ac-shadow-panel); }
+.achbit-gui-workbench--drawer .achbit-gui-navigation-body { position: relative; z-index: var(--ac-workbench-layer-navigation); width: var(--ac-drawer-width); background: var(--ac-sidebar); border-radius: var(--ac-radius-inner) var(--ac-radius-inner) 0 0; box-shadow: var(--ac-shadow-panel); }
 .achbit-gui-navigation-backdrop { position: absolute; inset: var(--ac-titlebar-height) 0 0 var(--ac-drawer-width); z-index: var(--ac-workbench-layer-titlebar); border: 0; padding: 0; background: color-mix(in srgb, var(--ac-foreground) 7%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  /* Reader changes the main area. Only toggling the session directory changes this track. */
+  .achbit-gui-workbench { transition: grid-template-columns var(--ac-motion-feedback) var(--ac-ease-out); }
+  body.pane-resizing .achbit-gui-workbench,
+  .achbit-gui-workbench:has(.achbit-gui-navigation-resize:focus-visible) { transition: none; }
+  .achbit-gui-navigation-backdrop { animation: ac-panel-appear var(--ac-motion-feedback) var(--ac-ease-out); }
+  .achbit-gui-context-panel {
+    animation: ac-panel-appear var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+}
+@media (max-width: 744px) and (prefers-reduced-motion: no-preference) {
+  .achbit-gui-navigation-body {
+    width: var(--ac-rail-width);
+    overflow: clip;
+    transition: width var(--ac-motion-feedback) var(--ac-ease-out);
+  }
+}
 /* Settings replaces both workbench columns, without resizing the mounted conversation behind it. */
 .achbit-gui-settings-panel .achbit-local-agent-settings { border-radius: 0; }
+.achbit-gui-settings-panel .settings-center { background: var(--ac-background); }
+.achbit-gui-settings-panel .settings-body { border-top-left-radius: var(--ac-radius-inner); }
 .settings-navigation-slot { flex: 0 0 var(--ac-navigation-width); display: flex; min-height: 0; min-width: 0; }
-.settings-navigation-slot[hidden] { display: none; }
-.settings-navigation-slot .settings-nav { width: 100%; border-right: 0; background: var(--ac-sidebar); }
+.settings-navigation-slot .settings-nav { width: 100%; border-right: 0; background: var(--ac-background); }
 .achbit-gui-workbench--settings .achbit-gui-settings-header { padding-inline-start: max(8px, calc(var(--ac-navigation-leading) - var(--ac-sidebar-width))); }
+/* Keep tabs aligned with their document pane. When the strip has too little
+   room for both a file tab and its actions, use the two halves of the header. */
+.achbit-gui-titlebar .reader-header-tabs { container: reader-strip / inline-size; }
+@container reader-strip (max-width: 235px) {
+  .achbit-gui-titlebar .reader-tabs {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 0 4px;
+  }
+  .achbit-gui-titlebar .reader-tabs__list { grid-column: 1 / -1; padding-block-start: 0; }
+  .achbit-gui-titlebar .reader-tab { max-width: min(240px, calc(100% - 20px)); padding-block-end: 0; }
+  .achbit-gui-titlebar .reader-tabs > .reader-icon-button,
+  .achbit-gui-titlebar .reader-external-open summary { min-height: 0; height: 24px; }
+  .achbit-gui-titlebar .reader-tabs__actions { justify-self: start; margin: 0; }
+}
+/* An empty rail and a named conversation each keep their own top edge while Reader chrome changes. */
+@media (max-width: 520px) {
+  .achbit-gui-workbench:has(.achbit-gui-session-header:not([hidden]) .local-agent__heading strong) {
+    --ac-navigation-top: calc(2 * var(--ac-titlebar-height));
+  }
+}
+/* A named conversation gets the full second row beside its own actions when
+   the navigation and window controls would leave room for only an ellipsis. */
+@media (max-width: 520px) {
+  .achbit-gui-workbench:has(.achbit-gui-session-header:not([hidden]) .local-agent__header:not(.local-agent__header--reading) .local-agent__heading strong) {
+    --ac-occupied-header: calc(2 * var(--ac-titlebar-height));
+    grid-template-rows: var(--ac-occupied-header) minmax(0, 1fr);
+    .achbit-gui-titlebar { grid-column: 1 / -1; grid-template-rows: repeat(2, var(--ac-titlebar-height)); }
+    .achbit-gui-session-header { grid-area: 2 / 1 / 3 / -1; }
+    .window-controls { grid-area: 1 / 2; }
+    .achbit-gui-titlebar .local-agent__header-conversation { padding-inline-start: 8px; }
+    .achbit-gui-navigation-backdrop { inset-block-start: var(--ac-occupied-header); }
+  }
+}
 /* Give a stacked Reader its own chrome row instead of hiding its tabs or covering window controls. */
 @media (max-width: 520px) {
-  .achbit-gui-workbench:has(.local-agent__header--reading):not(.achbit-gui-workbench--settings) { grid-template-rows: calc(2 * var(--ac-titlebar-height)) minmax(0, 1fr); --reader-stacked-leading: 4px; }
+  .achbit-gui-workbench:has(.local-agent__header--reading):not(.achbit-gui-workbench--settings) { --ac-occupied-header: calc(2 * var(--ac-titlebar-height)); grid-template-rows: var(--ac-occupied-header) minmax(0, 1fr); --reader-stacked-leading: 4px; }
   .achbit-gui-titlebar:has(.achbit-gui-session-header:not([hidden]) .local-agent__header--reading) { grid-template-rows: repeat(2, var(--ac-titlebar-height)); }
   .achbit-gui-titlebar .window-controls { grid-area: 1 / 2; }
   /* The permanent SSH and Reader controls keep their normal first-row anchors. Only tabs and contextual tools move. */
@@ -203,6 +272,5 @@
 
 .achbit-gui-session-header[hidden] { display: none; }
 .achbit-gui-settings-header { display: flex; align-items: center; gap: 16px; padding: 0 16px; min-width: 0; }
-.achbit-gui-settings-header > strong { font-size: calc(13px * var(--ac-ui-font-scale, 1)); font-weight: 600; }
 .achbit-gui-settings-header > button { margin-left: auto; }
 .achbit-gui-titlebar { position: relative; z-index: var(--ac-workbench-layer-titlebar); }

@@ -157,8 +157,15 @@ pub(crate) fn resolve_llm_profile(
             .as_str()
             .expect("validated connection ID"),
     )?;
-    let secret = crate::model_connections::read_secret(gui, &connection)?;
-    if connection.credential_ref.is_some() && secret.is_none() {
+    let secret = if connection.credential_kind == "none" {
+        None
+    } else {
+        crate::model_connections::read_secret(gui, &connection)?
+    };
+    if connection.credential_kind != "none"
+        && connection.credential_ref.is_some()
+        && secret.is_none()
+    {
         return Err("连接的本地凭据不存在。".into());
     }
     let (api_key, account_id) = if connection.credential_kind == "oauth" {
@@ -3776,9 +3783,8 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .push(preset.clone());
-            let mut secrets = crate::model_connections::secrets(&gui).unwrap();
-            secrets[&id] = json!("fixture-plan-or-api-key");
-            crate::model_connections::store(&mut gui, document, Some(secrets)).unwrap();
+            let changes = [(id.clone(), Some("fixture-plan-or-api-key".into()))].into();
+            crate::model_connections::store(&mut gui, document, Some(changes)).unwrap();
             let resolved = resolve_llm_profile(&gui, Some(&id)).unwrap();
             assert_eq!(resolved.model, model_id);
             assert!(

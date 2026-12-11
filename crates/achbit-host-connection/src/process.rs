@@ -195,14 +195,105 @@ pub fn spawn_owned_host_process(command: &mut Command) -> std::io::Result<OwnedH
     #[cfg(windows)]
     {
         let job = WindowsKillOnCloseJob::new()?;
-        command.creation_flags(0x0800_0200);
+        use windows_sys::Win32::System::Threading::{
+            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        };
+        // An npm launcher can start the provider immediately. Bind the launcher to
+        // its kill-on-close job before the first instruction runs.
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED);
         let mut child = command.spawn()?;
-        if let Err(error) = job.assign(&child) {
+        if let Err(error) = job.assign(&child).and_then(|()| resume_new_child(&child)) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
         }
         return Ok(OwnedHostProcess { child, job });
+    }
+}
+
+#[cfg(windows)]
+fn resume_new_child(child: &Child) -> std::io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
+            Threading::{
+                GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
+                THREAD_SUSPEND_RESUME,
+            },
+        },
+    };
+
+    // Stable std returns a process handle. The suspended process still owns
+    // exactly one thread, which can be opened from its ID.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
+    while more != 0 {
+        if entry.th32OwnerProcessID == child.id() {
+            let thread = unsafe {
+                OpenThread(
+                    THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
+                    0,
+                    entry.th32ThreadID,
+                )
+            };
+            if thread.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            if unsafe { GetProcessIdOfThread(thread.as_raw_handle()) } != child.id() {
+                return Err(std::io::Error::other("Host child thread owner changed"));
+            }
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(());
+        }
+        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
+    }
+    Err(std::io::Error::last_os_error())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn owned_windows_job_contains_the_launchers_descendant() {
+    const MODE: &str = "ACHBIT_HOST_JOB_TEST_STAGE";
+    const NAME: &str = "process::owned_windows_job_contains_the_launchers_descendant";
+    fn subprocess(stage: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", NAME])
+            .env(MODE, stage)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd
+    }
+    match std::env::var(MODE).as_deref() {
+        Ok("launcher") => {
+            // The official CLI launcher can exit as soon as it spawns the provider.
+            drop(subprocess("worker").spawn().unwrap());
+        }
+        Ok("worker") => std::thread::sleep(Duration::from_secs(30)),
+        _ => {
+            let mut owned = spawn_owned_host_process(&mut subprocess("launcher")).unwrap();
+            assert!(wait_for_child_exit(&mut owned, 400));
+            assert!(owned.child.wait().unwrap().success());
+            assert!(!owned.job.is_empty().unwrap());
+            terminate_owned_process_tree_until(&mut owned, Instant::now() + Duration::from_secs(5))
+                .unwrap();
+            assert!(owned.job.is_empty().unwrap());
+        }
     }
 }
 

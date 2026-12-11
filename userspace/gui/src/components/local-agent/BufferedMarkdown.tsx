@@ -11,7 +11,7 @@ import { scopeFootnotes } from './markdownFootnotes';
 import { parseMarkdownDocument } from './markdownParseQueue';
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 import './richContent.css';
-import { parseLocalTarget, readableResourceLinks } from './resourceLinks';
+import { artifactLinkId, parseLocalTarget, readableResourceLinks } from './resourceLinks';
 import { ConversationBodyLinkScope } from './useConversationBodyLinks';
 import { defaultUrlTransform } from 'react-markdown';
 import 'katex/dist/katex.min.css';
@@ -69,6 +69,16 @@ const COMPONENTS = {
 
 function ScopedMarkdownLink({ href, children, node: _node, ...attributes }: React.ComponentPropsWithoutRef<'a'> & { node?: Element }) {
   const open = useContext(ConversationBodyLinkScope);
+  // An artifact URI is a conversation-scoped identifier, not a desktop URL.
+  if (href && artifactLinkId(href) !== null) {
+    if (!open) return <span>{children}</span>;
+    return <a {...attributes} role="link" tabIndex={0} data-artifact-link={href} onClick={open} onAuxClick={open}
+      onKeyDown={event => {
+        if (event.key !== 'Enter' || event.repeat) return;
+        event.preventDefault();
+        event.currentTarget.click();
+      }}>{children}</a>;
+  }
   const target = !open && href && parseLocalTarget(href) ? defaultUrlTransform(href) : href;
   return <a {...attributes} href={target} onClick={open ?? undefined} onAuxClick={open ?? undefined}>{children}</a>;
 }
@@ -163,16 +173,34 @@ export const MarkdownContent = memo(function MarkdownContent({ children: text, s
   </div></FootnoteScope.Provider>;
 });
 
-// An opening page carries text, not resource or action authority. Use the same
-// parsed blocks without mounting link handlers, plugins, viewers or image requests.
+// Reading surfaces share the grammar. Only a scoped conversation can open a
+// resource; static opening-page text mounts neither links nor image requests.
+const READER_COMPONENTS = {
+  pre: function ReaderCode({node,children}:{node?:Element;children?:React.ReactNode}) {
+    const child=React.Children.toArray(children)[0];
+    if (React.isValidElement<{className?:string;children?:React.ReactNode}>(child) &&
+      child.props.className?.split(/\s+/).includes('language-mermaid')) {
+      return <MarkdownNodeScope node={node}><MermaidContent source={String(child.props.children ?? '')}/></MarkdownNodeScope>;
+    }
+    // Keep executor/archived previews inert; only render the same local diagrams and table geometry as the conversation.
+    return <pre>{children}</pre>;
+  },
+  table: COMPONENTS.table,
+  img: ({alt}:{alt?:string}) => <span>{alt}</span>,
+  input: ({checked}:{checked?:boolean}) => <span>{checked ? '☑' : '☐'}</span>,
+};
+
 export const ReadingMarkdown = memo(function ReadingMarkdown({ text }: { text: string }) {
   const scope = useFootnoteScope(text);
+  const open = useContext(ConversationBodyLinkScope);
   const blocks = useMemo(() => new StreamingMarkdownParser().update(text, false), [text]);
-  return <div className="conversation-markdown">{blocks.map(block => <Fragment key={block.key}>
-    {toJsxRuntime(scopeFootnotes(block.tree, scope), { Fragment, jsx, jsxs, components: {
-      a: ({ children }) => <span>{children}</span>, img: ({ alt }) => <span>{alt}</span>,
-      input: ({ checked }) => <span>{checked ? '☑' : '☐'}</span>,
-    } })}</Fragment>)}</div>;
+  return <div className="conversation-markdown">{blocks.map(block =>
+    <MarkdownBlockScope.Provider key={block.key} value={{key:block.key,start:block.tree.children[0]?.position?.start.offset,
+      streaming:false,copyPending:false}}>
+      {toJsxRuntime(open ? readableResourceLinks(scopeFootnotes(block.tree, scope)) : scopeFootnotes(block.tree, scope), { Fragment, jsx, jsxs, passNode:true, components: {
+        ...READER_COMPONENTS, a: open ? ScopedMarkdownLink : ({ children }) => <span>{children}</span>,
+      } })}
+    </MarkdownBlockScope.Provider>)}</div>;
 });
 
 /** Inline fields share the Markdown grammar, without nested links or block layout in buttons/headings. */

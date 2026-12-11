@@ -1,8 +1,9 @@
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { CloseButton, ResizeHandle } from '../../ui-components';
+import { IconButton, CloseButton, ResizeHandle } from '../../ui-components';
 import { usePaneWidth } from '../shared/usePaneWidth';
 import { PANE_GEOMETRY, boundedPaneWidth } from '../shared/paneGeometry';
 import { UiRegion } from '../../ui-plugins/UiRegion';
+import { ProjectWorkspace } from '../collaboration/ProjectWorkspace';
 import { AgentConversationPage } from './AgentTasksPanel';
 import SshConnection from '../../achbit-gui/layout/SshConnection';
 import { ResourceTree } from './ResourceTree';
@@ -13,6 +14,7 @@ import { restoredInterfaceView, takeRestoredInterfaceView, useInterfaceReloadVie
 import type { BrowserAnnotation, BrowserAnnotationDraft, BrowserReviewEdit } from './browserReview';
 import { nextEnabledIndex } from '../shared/keyboardNavigation';
 import { returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
+import { usePanePresence } from '../shared/usePanePresence';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
@@ -83,7 +85,7 @@ export function readerPageName(url: string): string {
 }
 function tabName(tab: ReaderTab, language: UiLanguage): string {
   if (tab.page) return tab.page.navigation?.title.trim() || readerPageName(tab.page.url);
-  if (tab.target.kind === 'agent') return t(language, 'agent.page.title');
+  if (tab.target.kind === 'agent') return t(language, tab.target.project ? 'collaboration.project' : 'agent.page.title');
   if (tab.target.kind === 'diff') return readerFilename(tab.target.file.path) + ' · diff';
   if (tab.target.kind === 'resource') return tab.target.name;
   if (tab.target.kind === 'file') return readerFilename(tab.target.path);
@@ -110,6 +112,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const [reviewEdit, setReviewEdit] = useState<(BrowserReviewEdit & { sessionId: string | null }) | null>(null);
   const bindings = useRef(new Map<string, NativeHostBinding>());
   const stateRef = useRef(state);
+  const agentOpener = useRef<{element:HTMLElement; sessionId:string; member?:string} | null>(null);
   stateRef.current = state;
   const openSequence = useRef(0);
   const openLifetime = useRef({});
@@ -138,7 +141,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     },
     [sessionId],
   );
-  const openTarget = useCallback((target: ReaderTarget) => {
+  const openTarget = useCallback((target: ReaderTarget, startReview = false) => {
     if (!sessionId) {
       if (target.kind === 'file' && !target.sourceSessionId) selectTarget(target);
       return;
@@ -173,8 +176,11 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
       if (!binding) throw new Error('Native browser requires the desktop GUI Host.');
       const page = await nativeBrowserCommand<NativePage>({ ...binding, sessionId }, target.selfPreview
         ? { action: 'openSelf', viewport: { mode: 'adaptive' } }
-        : { action: 'open', viewport: { mode: 'adaptive' }, ...(target.filePath ? { filePath: target.filePath } : nativeNavigationInput(target.url ?? '')) });
-      if (currentSession.current === sessionId) selectTarget({ kind: 'browser', previewId: page.previewId });
+        : { action: 'open', viewport: { mode: 'adaptive' }, ...(target.filePath ? { filePath: target.filePath, ...(startReview ? { documentReview: true } : {}) } : nativeNavigationInput(target.url ?? '')) });
+      if (currentSession.current !== sessionId || openLifetime.current !== lifetime) return;
+      const activate = openSequence.current === sequence;
+      selectTarget({ kind: 'browser', previewId: page.previewId }, activate);
+      if (activate && startReview) setReviewEdit({ sessionId, previewId: page.previewId, requestId: crypto.randomUUID() });
     };
     void open().catch((reason) => { if (currentSession.current === sessionId) setError(browserAddressError(reason, language)); });
   }, [sessionId, selectTarget, language, host]);
@@ -188,6 +194,10 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     if (restored?.sessionId === sessionId) setState(restored);
     const listener = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId: string; target: ReaderTarget }>).detail;
+      if (detail.sessionId === sessionId && agentOpener.current?.sessionId !== sessionId && detail.target.kind === 'agent'
+          && (detail.target.agentSessionId || detail.target.project?.memberId) && document.activeElement instanceof HTMLElement) {
+        agentOpener.current = {element:document.activeElement, sessionId, member:detail.target.agentSessionId || detail.target.project?.memberId};
+      }
       if (detail.sessionId === sessionId) openTarget(detail.target);
       // A child result opens in the main view, retaining its own file/archive identity.
       else if (detail.target.kind !== 'browser') openTarget({ ...detail.target, sourceSessionId: detail.sessionId });
@@ -209,6 +219,26 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     setState(old => ({ ...old, sessionId, activeId: target ? old.activeId : null, visible, expanded }));
   }, [request, sessionId, selectTarget]);
   const selectedTarget = live.tabs.find(tab => tab.id === live.activeId)?.target ?? null;
+  const inspectingMember = live.visible && selectedTarget?.kind === 'agent' &&
+    (selectedTarget.agentSessionId || selectedTarget.project?.memberId);
+  const [splitMember,setSplitMember] = useState<string>();
+  useLayoutEffect(() => setSplitMember(undefined), [inspectingMember,sessionId]);
+  const expanded = inspectingMember ? splitMember !== inspectingMember : live.expanded;
+  const pane = usePanePresence<HTMLElement>(live.visible ? expanded ? 'expanded' : 'split' : null, sessionId);
+  const wasInspectingMember = useRef(false);
+  useLayoutEffect(() => {
+    if (wasInspectingMember.current && !inspectingMember) {
+      const opener = agentOpener.current;
+      agentOpener.current = null;
+      if (opener?.sessionId === sessionId) {
+        const fallback = Array.from(document.querySelectorAll<HTMLElement>('[data-history-member]'))
+          .find(row => row.dataset.historyMember === opener.member && row.getClientRects().length);
+        const element = opener.element.isConnected && opener.element !== document.body && opener.element.getClientRects().length ? opener.element : fallback;
+        element?.focus({preventScroll:true});
+      }
+    }
+    wasInspectingMember.current = Boolean(inspectingMember);
+  }, [inspectingMember, sessionId]);
   useEffect(() => {
     if (selectedTarget && sessionId && state.sessionId === sessionId) saveViewState(sessionId + ':selection', selectedTarget);
   }, [selectedTarget, sessionId, state.sessionId]);
@@ -264,7 +294,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     try { await openFilesystemAttachment(host, source, kind, openTarget, current, mediaType); }
     catch (reason) { if (current()) throw reason; }
   }, [host, openTarget, sessionId]);
-  const removeTab = (id: string, selectRemaining = false) => {
+  const removeTab = (id: string, selectRemaining = false, restoreConversation = false) => {
     openLifetime.current = {};
     navigation?.onTabClosed(sessionId, id);
     bindings.current.delete(id);
@@ -275,7 +305,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
         sessionId + ':selection',
         next.tabs.find(tab => tab.id === next.activeId)?.target ?? null,
       );
-      return next;
+      return restoreConversation ? { ...next, visible:false, expanded:false } : next;
     });
   };
   const closeTab = async (id: string) => {
@@ -287,7 +317,8 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
         if (!binding) throw new Error('Native browser requires the desktop GUI Host.');
         await nativeBrowserCommand({ ...binding, sessionId }, { action: 'close', previewId: tab.target.previewId });
       }
-      if (currentSession.current === sessionId) removeTab(id, active && sequence === openSequence.current);
+      const restoreConversation = active && tab?.target.kind === 'agent' && (tab.target.returnToConversation || tab.target.project?.returnToRail);
+      if (currentSession.current === sessionId) removeTab(id, active && sequence === openSequence.current, restoreConversation);
     } catch (reason) {
       if (currentSession.current === sessionId) setError(String(reason));
     }
@@ -306,7 +337,10 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   };
   const toggle = () =>
     setState((old) => ({ ...old, sessionId, visible: !old.visible, expanded: false }));
-  const expand = () => setState((old) => ({ ...old, expanded: !old.expanded }));
+  const expand = () => {
+    if (inspectingMember) setSplitMember(expanded ? inspectingMember : undefined);
+    else setState((old) => ({ ...old, expanded: !old.expanded }));
+  };
   const selectTab = (id: string) => {
     openSequence.current++;
     setState((old) => {
@@ -323,6 +357,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   };
   return {
     ...live,
+    expanded, pane,
     width,
     treeVisible,
     toggleTree() { setTreeVisible(value => { saveViewState('file-tree', !value); return !value; }); },
@@ -368,6 +403,8 @@ export function ResourcePreview({
   const sourceSessionId = (target?: ReaderTarget) =>
     target && target.kind !== 'browser' ? target.sourceSessionId ?? preview.sessionId : preview.sessionId;
   const activeSessionId = sourceSessionId(activeTarget);
+  const showTree = preview.visible && preview.treeVisible;
+  const treePane = usePanePresence<HTMLDivElement>(showTree ? 'tree' : null, activeSessionId);
   const openFileTarget = (sessionId: string | null, target: ReaderTarget) => preview.openTarget(
     sessionId && sessionId !== preview.sessionId && target.kind !== 'browser' ? { ...target, sourceSessionId: sessionId } : target,
   );
@@ -435,15 +472,11 @@ export function ResourcePreview({
               </div>
             ))}
           </div>
-          {preview.sessionId && <button
+          {preview.sessionId && <IconButton icon="plus"
             className="reader-icon-button"
-            type="button"
             onClick={preview.newPage}
             aria-label={chinese ? '打开预览' : 'Open preview'}
-            title={chinese ? '打开预览' : 'Open preview'}
-          >
-            <AchbitShellIcon name="plus" />
-          </button>}
+           />}
           <div className="reader-tabs__actions">
             <UiRegion slot="reader.toolbar" data={readerData} actions={readerActions}>
               {ready && <ReaderFileActions sessionId={activeSessionId} target={activeTarget} language={language} />}
@@ -460,7 +493,8 @@ export function ResourcePreview({
       )}
       <aside
         className="local-agent__reader"
-        hidden={!preview.visible}
+        ref={preview.pane.ref} hidden={!preview.visible} inert={!preview.visible} aria-hidden={!preview.visible || undefined}
+        data-pane-motion="" data-pane-leaving={preview.pane.leaving || undefined}
         aria-label={t(language, 'agent.resource.preview')}
       >
         {tabsTarget ? createPortal(tabs, tabsTarget) : tabs}
@@ -489,9 +523,13 @@ export function ResourcePreview({
                   onReview={onReview}
                   reviewEdit={preview.reviewEdit?.previewId === (tab.page?.previewId ?? tab.target.previewId) ? preview.reviewEdit : null}
                 />
+              ) : tab.target.kind === 'agent' && tab.target.project ? (
+                preview.sessionId && <ProjectWorkspace key={tab.target.project.projectId} project={tab.target.project}
+                  parentSessionId={tab.target.project.memberId ? preview.sessionId : tab.target.parentSessionId}
+                  language={language} active={preview.visible && preview.activeId === tab.id} onClose={() => void preview.closeTab(tab.id)} />
               ) : tab.target.kind === 'agent' ? (
                 <AgentConversationPage key={tab.target.parentSessionId} target={tab.target} language={language}
-                  active={preview.visible && preview.activeId === tab.id} />
+                  active={preview.visible && preview.activeId === tab.id} onReturnToConversation={() => void preview.closeTab(tab.id)} />
               ) : tab.target.kind === 'diff' && preview.sessionId ? (
                 <FileChangePreview sessionId={sourceSessionId(tab.target)!} file={tab.target.file} />
               ) : tab.target.kind === 'artifact' && tab.target.interactive && preview.sessionId ? (
@@ -504,7 +542,8 @@ export function ResourcePreview({
                     sessionId={sourceSessionId(tab.target)}
                     target={tab.target as Exclude<ReaderTarget, { kind: 'browser' | 'diff' | 'agent' }>}
                     language={language}
-                    openTarget={target => openFileTarget(sourceSessionId(tab.target), target)}
+                    openBrowser={(filePath, startReview) => preview.openTarget({ kind: 'browser', filePath }, startReview)}
+                    canReview={!!onReview}
                   />
                 )
               )}
@@ -518,7 +557,8 @@ export function ResourcePreview({
             />
           )}
         </div>
-        {ready && activeSessionId && activeTarget?.kind !== 'agent' && <div className="reader-tree-panel" hidden={!preview.visible || !preview.treeVisible} style={{ width: treeWidth.width }}>
+        {ready && activeSessionId && activeTarget?.kind !== 'agent' && <div className="reader-tree-panel" ref={treePane.ref} hidden={!showTree} inert={!showTree} aria-hidden={!showTree || undefined}
+          data-pane-motion="" data-pane-leaving={treePane.leaving && preview.visible || undefined} style={{ width: treeWidth.width }}>
           {preview.visible && preview.treeVisible && <ResizeHandle className="reader-tree-resize" label={chinese ? '调整文件树宽度' : 'Resize file tree'}
             value={treeWidth.width} min={treeWidth.min} max={treeWidth.max} step={PANE_GEOMETRY.fileTree.step}
             direction={-1} onResize={treeWidth.setWidth} />}
@@ -541,14 +581,10 @@ export function ReaderControls({ sessionId, language, preview, disabled }: {
   const expandLabel = preview.expanded ? (chinese ? '返回并排' : 'Restore split view') : (chinese ? '铺满工作区' : 'Expand preview');
   const sidebarLabel = t(language, 'agent.resource.preview');
   return <>
-    {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <button type="button" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={chinese ? '文件树' : 'File tree'} title={chinese ? '文件树' : 'File tree'} aria-pressed={preview.treeVisible} onClick={preview.toggleTree}><AchbitShellIcon name="folder" /></button>}
-    {preview.visible && <button type="button" {...identity.action('toggle-expanded', 'click')} className="reader-icon-button" onClick={preview.expand} aria-label={expandLabel} title={expandLabel}>
-      <AchbitShellIcon name={preview.expanded ? 'collapse' : 'expand'} />
-    </button>}
+    {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <IconButton icon="folder" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={chinese ? '文件树' : 'File tree'} aria-pressed={preview.treeVisible} onClick={preview.toggleTree} />}
+    {preview.visible && <IconButton icon={preview.expanded ? 'collapse' : 'expand'} {...identity.action('toggle-expanded', 'click')} className="reader-icon-button" onClick={preview.expand} aria-label={expandLabel} />}
     <SshConnection language={language} />
-    <button type="button" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} title={sidebarLabel} aria-pressed={preview.visible} onClick={preview.toggle}>
-      <AchbitShellIcon name="sidebar" />
-    </button>
+    <IconButton icon="sidebar" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} aria-pressed={preview.visible} onClick={preview.toggle} />
   </>;
 }
 
@@ -670,13 +706,15 @@ function ReaderDocument({
   sessionId,
   target,
   language,
-  openTarget,
+  openBrowser,
+  canReview,
 }: {
   active: boolean;
   sessionId: string | null;
   target: Exclude<ReaderTarget, { kind: 'browser' | 'diff' | 'agent' }>;
   language: UiLanguage;
-  openTarget(target: ReaderTarget): void;
+  openBrowser(filePath: string, startReview: boolean): void;
+  canReview: boolean;
 }) {
   const host = useConversationHost(),
     chinese = language === 'zh-CN';
@@ -685,6 +723,8 @@ function ReaderDocument({
     [startByte, setStartByte] = useState<number>();
   const [locationError, setLocationError] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const stillActive = useRef(active);
+  useLayoutEffect(() => { stillActive.current = active; return () => { stillActive.current = false; }; }, [active]);
   const path = target.kind === 'resource' ? (target.resource.logicalPath || target.name) : target.kind === 'workspace' ? target.logicalPath : target.kind === 'file' ? target.path : target.artifact.label,
     key = sessionId + ':' + targetKey(target) + (target.kind === 'workspace' && target.line ? `:${target.line}:${target.column ?? 1}` : '');
   const sourceLine = target.kind === 'workspace' ? target.line : undefined;
@@ -787,6 +827,10 @@ function ReaderDocument({
     if (!sessionId) throw new Error('conversation_session_required');
     return (await host.resources.resolveResourceReference(sessionId, reference!)).path;
   };
+  const openHtml = async (startReview: boolean) => {
+    try { const filePath = await resolve(); if (stillActive.current) openBrowser(filePath, startReview); }
+    catch (reason) { if (stillActive.current) setLocationError(String(reason)); }
+  };
   const actions = <>
         {(state.status === 'source' || state.status === 'text') && <button
           className="reader-wrap-button" type="button" aria-pressed={wrap}
@@ -795,28 +839,22 @@ function ReaderDocument({
         >{chinese ? '自动换行' : 'Word wrap'}</button>}
         <ReaderFileLocation key={key} active={active} chinese={chinese} resolve={resolve} copy={host.copyText} />
         {sessionId && target.kind !== 'artifact' && hasNativeBrowser() && /\.html?$/i.test(path) && (
-          <button
-            className="settings-button"
-            onClick={() =>
-              void resolve()
-                .then((filePath) => openTarget({ kind: 'browser', filePath }))
-                .catch((reason) => setLocationError(String(reason)))
-            }
-          >
-            {chinese ? '在浏览器中打开' : 'Open in browser'}
-          </button>
+          <>
+            {canReview && <button type="button" className="settings-button" title={chinese ? '在内置浏览器中标注' : 'Annotate in the built-in browser'}
+              onClick={() => void openHtml(true)}>{t(language, 'reader.annotation.annotation')}</button>}
+            <button type="button" className="settings-button" onClick={() => void openHtml(false)}>
+              {chinese ? '在浏览器中打开' : 'Open in browser'}
+            </button>
+          </>
         )}
-        <button
+        <IconButton icon="refresh"
           className="reader-icon-button"
           onClick={() => {
             if (reference) { setWatchReady(false); setWatchAttempt(value => value + 1); }
             else setRevision(value => value + 1);
           }}
           aria-label={chinese ? '重新读取' : 'Reload'}
-          title={chinese ? '重新读取' : 'Reload'}
-        >
-          <AchbitShellIcon name="refresh" />
-        </button>
+         />
     </>;
   return (
     <>

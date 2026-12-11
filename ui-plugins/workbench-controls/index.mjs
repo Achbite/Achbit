@@ -23,6 +23,26 @@ export default {
       const value = element('button'); value.type = 'button'; value.textContent = label;
       value.onclick = action; return value;
     };
+    // Keep the active DOM button and its keyboard position across input updates.
+    const updateButtons = (parent, records, edit, fallback) => {
+      const before = Array.from(parent.children);
+      const active = document.activeElement;
+      const oldIndex = before.indexOf(active);
+      const existing = new Map(before.map(row => [row.dataset.itemId, row]));
+      records.forEach((record, index) => {
+        const row = existing.get(record.id) ?? button('', null);
+        existing.delete(record.id);
+        row.dataset.itemId = record.id;
+        edit(row, record);
+        if (parent.children[index] !== row) parent.insertBefore(row, parent.children[index] ?? null);
+      });
+      for (const row of existing.values()) row.remove();
+      if (oldIndex >= 0 && (!active.isConnected || active.disabled || document.activeElement === document.body)) {
+        const available = Array.from(parent.children).filter(row => !row.disabled);
+        const next = active.isConnected && !active.disabled ? active : available[Math.min(oldIndex, available.length - 1)] ?? fallback;
+        next.focus({ preventScroll: true });
+      }
+    };
     context.register('conversation.header', (container, input, scope) => {
       container.style.display = 'contents';
       const heading = element('div', 'local-agent__header-conversation example-header');
@@ -54,11 +74,12 @@ export default {
         search.value = data.searchQuery;
         search.placeholder = next.locale === 'zh-CN' ? '搜索设置' : 'Search settings';
         search.setAttribute('aria-label', search.placeholder);
-        pages.replaceChildren(...data.pages.map(page => {
-          const item = button(page.label, () => scope.actions.selectSettingsPage(page.id));
+        updateButtons(pages, data.pages, (item, page) => {
+          item.textContent = page.label;
+          item.onclick = () => scope.actions.selectSettingsPage(page.id);
           if (!data.searchQuery.trim() && page.id === data.activePage) item.setAttribute('aria-current', 'page');
-          return item;
-        }));
+          else item.removeAttribute('aria-current');
+        }, search);
       };
       update(input);
       return { update, dispose() { root.remove(); } };
@@ -84,11 +105,12 @@ export default {
         runtime.checked = data.showRuntime;
         runtimeText.textContent = next.locale === 'zh-CN' ? '显示运行环境文件' : 'Show runtime files';
         error.textContent = data.watchError; error.hidden = !data.watchError;
-        items.replaceChildren(...data.items.map(item => {
-          const row = button(`${item.kind === 'directory' ? (item.expanded ? '▾ ' : '▸ ') : ''}${item.name}`, () => {
+        updateButtons(items, data.items, (row, item) => {
+          row.textContent = `${item.kind === 'directory' ? (item.expanded ? '▾ ' : '▸ ') : ''}${item.name}`;
+          row.onclick = () => {
             if (item.kind === 'directory') scope.actions.setTreeItemExpanded(item.id, !item.expanded);
             else scope.actions.openTreeItem(item.id);
-          });
+          };
           const openMenu = event => {
             if (!scope.actions.openTreeItemMenu) return;
             event.preventDefault(); event.stopPropagation(); row.focus();
@@ -100,8 +122,8 @@ export default {
           row.disabled = item.kind === 'unavailable';
           row.title = item.error ?? item.name;
           if (item.selected) row.setAttribute('aria-current', 'true');
-          return row;
-        }));
+          else row.removeAttribute('aria-current');
+        }, filter);
       };
       update(input);
       return { update, dispose() { root.remove(); } };

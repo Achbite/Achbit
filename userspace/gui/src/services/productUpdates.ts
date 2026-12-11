@@ -38,13 +38,22 @@ export function requestProductUpdate() {
   return state.phase === 'waiting' ? invoke<void>('achbit_update_install') : checkProductUpdate();
 }
 
-export async function restoreAfterProductUpdate(): Promise<void> {
-  if (!window.__TAURI__?.core?.invoke) return;
+export type ClaimRestoredUpdate = () => Promise<string | null>;
+
+export async function restoreAfterProductUpdate(): Promise<ClaimRestoredUpdate | null> {
+  if (!window.__TAURI__?.core?.invoke) return null;
   const storage = await invoke<Record<string, string> | null>('achbit_update_restore');
-  if (!storage) return;
+  if (!storage) return null;
   for (const [key, value] of Object.entries(storage)) sessionStorage.setItem(key, value);
   restoreInterfaceViews();
-  await invoke('achbit_update_restored');
+  let claim: Promise<string | null> | undefined;
+  return () => {
+    claim ??= invoke<string | null>('achbit_update_restored').catch(error => {
+      claim = undefined;
+      throw error;
+    });
+    return claim;
+  };
 }
 
 export function snapshotForProductUpdate(): Record<string, string> {

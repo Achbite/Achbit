@@ -276,6 +276,7 @@ pub(super) fn spawn(
         trace.os_error("win32", error.raw_os_error());
         return Err(format!("Start LPAC Shell: {error}"));
     }
+    trace.process_reaped = Some(false);
     let process = Handle(info.hProcess);
     let thread = Handle(info.hThread);
     trace.at(Phase::Launch, "job");
@@ -376,4 +377,249 @@ pub(super) fn probe(profile: &Profile, capabilities: &Capabilities) -> Result<()
         std::thread::sleep(Duration::from_millis(10));
     })();
     finish(result, child.stop())
+}
+
+// Exercises the same token, Job and anonymous-pipe path as a managed
+// non-terminal process. No external executable/configuration is accepted.
+#[cfg(feature = "debug-git-verifier")]
+pub(super) fn probe_stdio(profile: &Profile, capabilities: &Capabilities) -> Result<(), String> {
+    use base64::Engine;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::mpsc::{channel, Receiver};
+
+    fn expect(lines: &Receiver<Result<String, std::io::Error>>, value: &str) -> Result<(), String> {
+        let line = lines
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|error| format!("Read stdio probe: {error}"))?
+            .map_err(|error| format!("Read stdio probe: {error}"))?;
+        if line != value {
+            return Err(format!("Unexpected stdio reply: {line:?}"));
+        }
+        Ok(())
+    }
+
+    let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is missing")?;
+    let directory = std::path::PathBuf::from(&system).join("System32");
+    let mut command = Command::new(directory.join("WindowsPowerShell/v1.0/powershell.exe"));
+    let source = r#"
+        [Console]::Error.WriteLine('diagnostic')
+        [Console]::Error.WriteLine(('d' * 131072))
+        [Console]::WriteLine('ready')
+        if ($env:ACHBIT_DEBUG_STDIO_MODE -eq 'write') {
+            Start-Sleep -Seconds 60
+            exit 2
+        }
+        while ($null -ne ($line = [Console]::ReadLine())) {
+            [Console]::Write('{"reply":"')
+            [Console]::Out.Flush()
+            Start-Sleep -Milliseconds 20
+            [Console]::WriteLine($line + '"}')
+        }
+        [Console]::WriteLine('eof')
+    "#;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(
+        source
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    command
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .current_dir(&directory)
+        .env_clear()
+        .env("SystemRoot", &system)
+        .env(
+            "LOCALAPPDATA",
+            std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is missing")?,
+        );
+    for mode in ["eof", "read", "write"] {
+        command.env("ACHBIT_DEBUG_STDIO_MODE", mode);
+        let mut child = spawn(
+            &command,
+            false,
+            profile,
+            capabilities,
+            &mut super::Trace::native(false),
+            |_, _| Ok(()),
+        )?;
+        let mut input = child.stdin.take().ok_or("LPAC stdin missing")?;
+        let output = child.stdout.take().ok_or("LPAC stdout missing")?;
+        let diagnostic = child.stderr.take().ok_or("LPAC stderr missing")?;
+        let (out_tx, out_rx) = channel();
+        let (err_tx, err_rx) = channel();
+        let read = |file, tx: std::sync::mpsc::Sender<_>| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(file).lines() {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        let stdout_reader = read(output, out_tx);
+        let stderr_reader = read(diagnostic, err_tx);
+        let result = (|| {
+            expect(&err_rx, "diagnostic")?;
+            expect(&err_rx, &"d".repeat(131072))?;
+            expect(&out_rx, "ready")?;
+            if mode == "write" {
+                let (started_tx, started_rx) = channel();
+                let (done_tx, done_rx) = channel();
+                let writer = std::thread::spawn(move || {
+                    let payload = vec![b'x'; 1024 * 1024];
+                    let _ = started_tx.send(());
+                    let _ = done_tx.send(input.write_all(&payload));
+                });
+                // The acknowledged child does not read stdin at all. Confirm
+                // the large write has not completed before stopping its Job.
+                let pending = started_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+                    && matches!(
+                        done_rx.recv_timeout(Duration::from_millis(250)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    );
+                child.stop()?;
+                let outcome = done_rx.recv_timeout(Duration::from_secs(5));
+                if outcome.is_ok() {
+                    writer.join().map_err(|_| "Stdio probe writer panicked")?;
+                }
+                return if pending && matches!(outcome, Ok(Err(_))) && child.poll()?.is_some() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Blocked write cancellation did not complete as expected: pending={pending}, outcome={outcome:?}"
+                    ))
+                };
+            }
+            for frame in ["windows-one", "windows-two"] {
+                writeln!(input, "{frame}").map_err(|error| error.to_string())?;
+                input.flush().map_err(|error| error.to_string())?;
+                expect(&out_rx, &format!(r#"{{"reply":"{frame}"}}"#))?;
+            }
+            if mode == "read" {
+                // Leave stdin open: cancellation must stop a child waiting for
+                // its next frame, not rely on closing the input first.
+                child.stop()?;
+                if child.poll()?.is_none() {
+                    return Err("Cancelled stdio child was not reaped".into());
+                }
+                return Ok(());
+            }
+            drop(input);
+            expect(&out_rx, "eof")?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match child.poll()? {
+                    Some(0) => return Ok(()),
+                    Some(code) => return Err(format!("Stdio probe exited {code}")),
+                    None if Instant::now() >= deadline => {
+                        return Err("Stdio child did not exit after stdin EOF".into());
+                    }
+                    None => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        })();
+        let stop = child.stop();
+        if stop.is_ok() {
+            stdout_reader
+                .join()
+                .map_err(|_| "Stdio stdout reader panicked")?;
+            stderr_reader
+                .join()
+                .map_err(|_| "Stdio stderr reader panicked")?;
+        }
+        finish(result, stop)?;
+        eprintln!("LPAC stdio probe passed: {mode}");
+    }
+    probe_bridge(&mut command, profile, capabilities)
+}
+
+#[cfg(feature = "debug-git-verifier")]
+fn probe_bridge(
+    command: &mut Command,
+    profile: &Profile,
+    capabilities: &Capabilities,
+) -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .build()
+        .map_err(|e| e.to_string())?;
+    for mode in ["eof", "read", "write"] {
+        command.env("ACHBIT_DEBUG_STDIO_MODE", mode);
+        let mut child = spawn(
+            command,
+            false,
+            profile,
+            capabilities,
+            &mut super::Trace::native(false),
+            |_, _| Ok(()),
+        )?;
+        let (stream, bridge) = super::member_bridge::Bridge::open(&mut child, runtime.handle());
+        let mut wire = BufReader::new(stream);
+        let outcome = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(12), async {
+                let mut line = String::new();
+                wire.read_line(&mut line).await.map_err(|e| e.to_string())?;
+                if line.trim_end() != "ready" {
+                    return Err("LPAC async bridge readiness not observed".into());
+                }
+                if mode == "write" {
+                    let payload = vec![b'x'; 1024 * 1024];
+                    let result = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        wire.get_mut().write_all(&payload),
+                    )
+                    .await;
+                    return if result.is_err() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Expected pending bridge write, observed {result:?}"
+                        ))
+                    };
+                }
+                for frame in ["windows-one", "windows-two"] {
+                    wire.get_mut()
+                        .write_all(format!("{frame}\n").as_bytes())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    line.clear();
+                    wire.read_line(&mut line).await.map_err(|e| e.to_string())?;
+                    if line.trim_end() != format!(r#"{{"reply":"{frame}"}}"#) {
+                        return Err(format!("Malformed async bridge reply: {line:?}"));
+                    }
+                }
+                if mode == "eof" {
+                    wire.get_mut().shutdown().await.map_err(|e| e.to_string())?;
+                    line.clear();
+                    wire.read_line(&mut line).await.map_err(|e| e.to_string())?;
+                    if line.trim_end() != "eof" {
+                        return Err(format!("Missing async bridge EOF final: {line:?}"));
+                    }
+                    line.clear();
+                    if wire.read_line(&mut line).await.map_err(|e| e.to_string())? != 0 {
+                        return Err("Unexpected data after async bridge EOF final".into());
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| "LPAC async bridge test timed out".to_owned())?
+        });
+        // Keep Wire alive to prove the owner can close blocked pumps even when
+        // a caller still retains the async endpoint.
+        finish(outcome, bridge.close(&mut child))?;
+        if child.poll()?.is_none() {
+            return Err("LPAC async bridge Job was not reaped".into());
+        }
+        eprintln!("LPAC async bridge probe passed: {mode}");
+    }
+    Ok(())
 }

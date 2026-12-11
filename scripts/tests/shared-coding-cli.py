@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import tempfile
 import threading
-from urllib.parse import quote
 
 spec = importlib.util.spec_from_file_location('support', Path(__file__).with_name('support.py'))
 h = importlib.util.module_from_spec(spec)
@@ -47,7 +46,15 @@ class Provider(h.MockProviderHandler):
                     'a default Full prose component leaked into the shared prefix')
             if state.baseline is None:
                 state.baseline = defs[:4]
-            require(defs[:4] == state.baseline, 'the same bindings must not change definitions after mode/activation')
+            expected = state.baseline
+            if state.lane == 'default' and state.product_docs:
+                # The default product component advertises the installed guide on the read tool.
+                # Compare all four schemas and every other description byte for byte.
+                guide = str(Path(state.product_docs) / 'external-agent-setup.md')
+                require(Path(guide).is_file(), 'Declared product setup guide does not exist')
+                hint = 'To set up an external Agent CLI, read the installed guide at ' + json.dumps(guide, ensure_ascii=False) + '.'
+                expected = [{**expected[0], 'description': expected[0]['description'] + '\n' + hint}, *expected[1:]]
+            require(defs[:4] == expected, 'core tool definitions changed beyond the selected installed-guide hint')
             if state.turn == 1 and state.capture:
                 (state.capture / (state.lane + '-first.json')).write_text(json.dumps(body, ensure_ascii=False, indent=2) + '\n')
             results = {m['tool_call_id']: h.tool_content(m['content']) for m in body['messages'] if m['role'] == 'tool'}
@@ -124,6 +131,8 @@ def main():
                     'agent.permissions.shellAccess':'workspace', 'agent.permissions.networkRead':'deny',
                     'agent.permissions.external':'deny','agent.subagents.enabled':False})
                 daemon.start()
+                settings = h.api_json(daemon.base_url, '/api/user-settings', token=daemon.token)
+                state.product_docs = settings['environment'].get('productDocsPath')
                 for lane in ('minimal', 'bare', 'default', 'selected'):
                     state.lane, state.turn = lane, 0
                     recipe = {'permissionPolicy':{'id':'workspace-only'}}
@@ -136,16 +145,22 @@ def main():
                                          body={'workspacePaths':[str(project)], 'recipe':recipe})
                     sid = session['sessionId']
                     if lane == 'minimal':
-                        command = {'schemaVersion':h.COMMAND_VERSION, 'commandId':'mode:fixture', 'type':'session.mode.set','mode':'minimal','sessionId':sid}
-                        ack = h.api_json(daemon.base_url, '/api/conversation/sessions/'+quote(sid,safe='')+'/commands', method='POST', token=daemon.token, body=command)
-                        require(ack['status'] == 'accepted', ack)
+                        for text, mode in (('/SimLoop', 'minimal'), ('/FullLoop', 'full'),
+                                           ('/FullLoop', 'full'), ('/SimLoop', 'minimal')):
+                            result = h.cli(daemon, sid, text, run_timeout_seconds=3)
+                            view = h.projection(daemon, sid)
+                            require(mode in result.stdout and view['mode'] == mode, result.stdout)
+                            require(view.get('run') is None and state.turn == 0 and not state.title_requests,
+                                    'saving a mode created a run or contacted the Provider')
                     try:
                         h.cli(daemon, sid, 'Check the synthetic fixtures.', run_timeout_seconds=25)
                     finally:
                         state.assert_healthy()
                     with closing(h.sqlite_read_only(daemon.config_root/'data/agent-runtime/session.sqlite3')) as db:
                         rows = [(kind,json.loads(data)) for kind,data in db.execute('SELECT event_type,payload_json FROM session_events WHERE session_id=? ORDER BY sequence',(sid,))]
-                    rt = next(payload['runtimeSnapshot'] for kind,payload in rows if kind == 'run.started')
+                    started = [payload for kind, payload in rows if kind == 'run.started']
+                    require(len(started) == 1, 'expected a single run for the ordinary question')
+                    rt = started[0]['runtimeSnapshot']
                     require(rt['mode'] == ('minimal' if lane == 'minimal' else 'full') and rt['coreToolInterface'] == 'shared', 'recorded interface/mode')
                     require(any(kind == 'run.runtime.released' for kind,_ in rows), 'runtime not released')
                     if lane != 'default':

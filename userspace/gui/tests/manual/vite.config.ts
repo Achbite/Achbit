@@ -20,6 +20,7 @@ export default defineConfig({
       reader: fileURLToPath(new URL('./reader.html', import.meta.url)),
       approvalModel: fileURLToPath(new URL('./approval-model.html', import.meta.url)),
       contextSettings: fileURLToPath(new URL('./context-settings.html', import.meta.url)),
+      externalAccount: fileURLToPath(new URL('./external-account.html', import.meta.url)),
       settingsLayout: fileURLToPath(new URL('./settings-layout.html', import.meta.url)),
       composer: fileURLToPath(new URL('./composer.html', import.meta.url)),
       permissions: fileURLToPath(new URL('./permissions.html', import.meta.url)),

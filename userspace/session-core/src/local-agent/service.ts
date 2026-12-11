@@ -63,6 +63,8 @@ export interface SessionServicePort extends ConversationPort {
   /** Optional: replacement services must explicitly opt in before a Host advertises this view. */
   readonly readingWindowVersion?: 1;
   createSession: SessionService['createSession'];
+  submitProject?: SessionService['submitProject'];
+  recoverProjectRun?: SessionService['recoverProjectRun'];
   deleteSession: SessionService['deleteSession'];
   snapshot: SessionService['snapshot'];
   desktopSnapshot?: SessionService['desktopSnapshot'];
@@ -186,12 +188,13 @@ export class SessionService implements ConversationPort {
     }
   }
 
-  async deleteSession(sessionId: string, options?: { unstartedOnly?: boolean }): Promise<{ deletedSessionIds: string[] }> {
+  async deleteSession(sessionId: string, options?: { unstartedOnly?: boolean; trackCleanup?: boolean }): Promise<{ deletedSessionIds: string[] }> {
     this.assertOpen();
     if (this.#deletingSessionIds.has(sessionId)) throw new Error('session_delete_in_progress');
     const claimed = new Set<string>([sessionId]);
     this.#deletingSessionIds.add(sessionId);
-    let releaseOwner: (() => void) | undefined;
+    const releaseOwners: (() => void)[] = [];
+    const blockedOwners = new Set<string>();
     const deletedSessionIds: string[] = [];
     const deletionOrder: string[] = [];
     const readStored = async (id: string, required: boolean): Promise<SessionProjection | undefined> => {
@@ -204,6 +207,14 @@ export class SessionService implements ConversationPort {
       return projectSession(recoverSession(id, events));
     };
     try {
+      const prepare = async () => {
+        if (options?.trackCleanup) {
+          if (!this.journal.prepareFamilyDeletion) throw new Error('session_delete_cleanup_unsupported');
+          return this.journal.prepareFamilyDeletion(sessionId, deletionOrder);
+        }
+        await this.journal.assertSessionsDeletable(deletionOrder);
+        return [];
+      };
       if (options?.unstartedOnly) {
         await Promise.allSettled(this.#submissions.get(sessionId) ?? []);
         const events = await readSessionEvents(this.journal, sessionId);
@@ -212,18 +223,22 @@ export class SessionService implements ConversationPort {
           throw new Error('session_rollback_already_started');
         }
         deletionOrder.push(sessionId);
+        if ((await prepare()).length) throw new Error('session_rollback_already_started');
       } else {
-        const initial = (await readStored(sessionId, true))!;
-        const ownerId = initial.agentContext?.ownerSessionId ?? sessionId;
-        releaseOwner = await this.#agents?.blockOwner(ownerId);
         const visited = new Set<string>();
-        const visit = async (id: string, parentId?: string): Promise<void> => {
+        const visit = async (id: string, parentId?: string, expectedOwner?: string): Promise<void> => {
           if (visited.has(id)) return;
-          const projection = await readStored(id, id === sessionId);
+          const projection = await readStored(id, !parentId);
           // A failed creation can leave a task fact without ever creating a child Session.
           if (!projection) return;
-          if (parentId && (projection.agentContext?.parentSessionId !== parentId
-            || projection.agentContext.ownerSessionId !== ownerId)) return;
+          const ownerId = projection.agentContext?.ownerSessionId ?? id;
+          if (parentId && (projection.agentContext?.parentSessionId !== parentId || ownerId !== expectedOwner)) return;
+          if (!blockedOwners.has(ownerId) && this.#agents) {
+            releaseOwners.push(await this.#agents.blockOwner(ownerId));
+            blockedOwners.add(ownerId);
+            // Admission may have committed another child while we waited for the owner.
+            return visit(id, parentId, expectedOwner);
+          }
           visited.add(id);
           if (!claimed.has(id)) {
             if (this.#deletingSessionIds.has(id)) throw new Error('session_delete_in_progress');
@@ -234,18 +249,22 @@ export class SessionService implements ConversationPort {
           // now rather than waiting for that retry and then deleting underneath its caller.
           if (this.#submissions.has(id)) await this.assertDeletableRun(projection);
           const children = new Set((projection.agentChildren ?? []).map(child => child.agentSessionId));
-          for (const childId of children) await visit(childId, id);
+          for (const childId of children) await visit(childId, id, ownerId);
           deletionOrder.push(id);
         };
         await visit(sessionId);
-        await Promise.allSettled(deletionOrder.flatMap(id => [...(this.#submissions.get(id) ?? [])]));
-        for (const id of deletionOrder) {
-          await this.assertDeletableRun((await readStored(id, true))!);
+        for (;;) {
+          await Promise.allSettled(deletionOrder.flatMap(id => [...(this.#submissions.get(id) ?? [])]));
+          for (const id of deletionOrder) await this.assertDeletableRun((await readStored(id, true))!);
+          const extra = await prepare();
+          if (!extra.length) break;
+          if (!extra.some(id => !visited.has(id))) throw new Error('session_delete_check_invalid');
+          // The requested root is always removed last, including when it owns another independent tree.
+          deletionOrder.pop();
+          for (const id of extra) await visit(id);
+          deletionOrder.push(sessionId);
         }
       }
-      // Check physical owners for the entire tree before disposing even its first child.
-      // An unfinished journal can outlive its Host; physical ownership is checked even for cold archives.
-      await this.journal.assertSessionsDeletable(deletionOrder);
       for (const id of deletionOrder) {
         const actorPromise = this.#actors.get(id);
         if (actorPromise) {
@@ -273,7 +292,7 @@ export class SessionService implements ConversationPort {
       const remainingSessionIds = deletionOrder.filter(id => !deletedSessionIds.includes(id));
       throw new SessionDeletionError(error, deletedSessionIds, remainingSessionIds);
     } finally {
-      releaseOwner?.();
+      for (const release of releaseOwners.reverse()) release();
       for (const id of claimed) this.#deletingSessionIds.delete(id);
     }
   }
@@ -288,29 +307,43 @@ export class SessionService implements ConversationPort {
     throw new Error(`session_delete_active_run:${sessionId}`);
   }
 
+  async recoverProjectRun(sessionId: string, runId: string): Promise<void> {
+    const state = await this.agentManagement(sessionId);
+    if (state.run?.runId !== runId || !['running', 'waiting', 'releasing', 'releaseFailed'].includes(state.run.status)) return;
+    // The ordinary actor recovery gate owns decisions about replaying an interrupted provider or tool.
+    await this.withActor(sessionId, async () => undefined);
+  }
+
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, workspaceBindings?: readonly WorkspaceBindingDisplay[]): Promise<CommandReply> {
+    return this.withActor(command.sessionId, actor => this.submitWhileOpen(command.sessionId,
+      () => actor.submitProject(command, runId, dutyReadOnly, requiresPlanner, projectOpinion, workspaceBindings)));
+  }
+
+  private async submitWhileOpen(sessionId: string, submit: () => Promise<CommandReply>): Promise<CommandReply> {
+    if (this.#deletingSessionIds.has(sessionId)) throw new Error('session_delete_in_progress');
+    const pending = submit();
+    let submissions = this.#submissions.get(sessionId);
+    if (!submissions) {
+      submissions = new Set();
+      this.#submissions.set(sessionId, submissions);
+    }
+    submissions.add(pending);
+    try { return await pending; }
+    finally {
+      submissions.delete(pending);
+      if (!submissions.size) this.#submissions.delete(sessionId);
+    }
+  }
+
   async submit(command: ConversationCommand): Promise<CommandReply> {
     if (this.#deletingSessionIds.has(command.sessionId)) throw new Error('session_delete_in_progress');
     const submit = async (actor: SessionActor) => {
       this.assertOpen();
       const projection = await actor.agentSnapshot();
-      if (projection.agentContext && ['message.submit', 'message.edit', 'context.focus', 'session.model-settings.set', 'session.subagent-settings.set', 'session.mode.set', 'run.host.rebind', 'provider.continue'].includes(command.type)) {
+      if (projection.agentContext && ['message.submit', 'message.edit', 'context.focus', 'session.model-settings.set', 'session.subagent-settings.set', 'session.mode.set', 'session.collaboration.set', 'run.host.rebind', 'provider.continue'].includes(command.type)) {
         throw new Error('agent_session_requires_managed_task');
       }
-      if (this.#deletingSessionIds.has(command.sessionId)) throw new Error('session_delete_in_progress');
-      const pending = actor.submit(command);
-      let submissions = this.#submissions.get(command.sessionId);
-      if (!submissions) {
-        submissions = new Set();
-        this.#submissions.set(command.sessionId, submissions);
-      }
-      submissions.add(pending);
-      try {
-        return await pending;
-      }
-      finally {
-        submissions.delete(pending);
-        if (!submissions.size) this.#submissions.delete(command.sessionId);
-      }
+      return this.submitWhileOpen(command.sessionId, () => actor.submit(command));
     };
     return command.type === 'run.cancel'
       ? this.withStopActor(command.sessionId, submit)
@@ -367,14 +400,16 @@ export class SessionService implements ConversationPort {
   private async completeSnapshot(sessionId: string, projection: SessionProjection): Promise<SessionProjection> {
     const ownerSessionId = projection.agentContext?.ownerSessionId ?? sessionId;
     const seen = new Set<string>([sessionId]);
+    const activeChildren = new Map<string, AgentManagementSnapshot & RunLifecycleState>();
+    const pendingAgentDecisions = await this.agentDecisionRoutes(projection, activeChildren);
     let totalTokenUsage = projection.tokenUsage;
     const visit = async (parent: { sessionId: string; agentChildren?: AgentManagementSnapshot['agentChildren'];
       agentTasks?: AgentManagementSnapshot['agentTasks'] }): Promise<void> => {
       for (const member of parent.agentChildren ?? []) {
         if (seen.has(member.agentSessionId)) continue;
         seen.add(member.agentSessionId);
-        let child: AgentManagementSnapshot;
-        try { child = await this.agentManagement(member.agentSessionId); }
+        let child: AgentManagementSnapshot & RunLifecycleState;
+        try { child = activeChildren.get(member.agentSessionId) ?? await this.agentManagement(member.agentSessionId); }
         catch (error) {
           // A task reservation precedes child creation; failed creation can leave no Session.
           const started = parent.agentTasks?.some(task => task.agentSessionId === member.agentSessionId && task.childRunId);
@@ -392,7 +427,6 @@ export class SessionService implements ConversationPort {
       }
     };
     await visit(projection);
-    const pendingAgentDecisions = await this.agentDecisionRoutes(projection);
     return { ...projection, totalTokenUsage, ...(pendingAgentDecisions.length ? { pendingAgentDecisions } : {}) };
   }
 
@@ -479,7 +513,8 @@ export class SessionService implements ConversationPort {
     } catch { /* A runtime log cannot change the result of a reading request. */ }
   }
 
-  private async agentDecisionRoutes(parent: Pick<SessionProjection, 'sessionId' | 'agentContext' | 'agentTasks'>): Promise<PendingAgentDecision[]> {
+  private async agentDecisionRoutes(parent: Pick<SessionProjection, 'sessionId' | 'agentContext' | 'agentTasks'>,
+    activeChildren?: Map<string, AgentManagementSnapshot & RunLifecycleState>): Promise<PendingAgentDecision[]> {
     const decisions: PendingAgentDecision[] = [];
     const ownerSessionId = parent.agentContext?.ownerSessionId ?? parent.sessionId;
     const seen = new Set<string>([parent.sessionId]);
@@ -488,6 +523,7 @@ export class SessionService implements ConversationPort {
         if (task.status !== 'running' || !task.childRunId || seen.has(task.agentSessionId)) continue;
         seen.add(task.agentSessionId);
         const child = await this.agentManagement(task.agentSessionId);
+        activeChildren?.set(child.sessionId, child);
         if (child.agentContext?.ownerSessionId !== ownerSessionId) throw new Error('agent_lineage_mismatch');
         // A continuation can be assigned by an ancestor other than the creating parent.
         // The current task/run owns its decision route; the creation tree still owns archival.

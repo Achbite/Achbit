@@ -11,6 +11,7 @@ description = "Achbit Kernel daemon that owns runtime, provider transport, and l
 debug-control = ["achbit-host-connection/debug-control", "achbit-kernel-runtime/debug-git-verifier"]
 
 [dependencies]
+parking_lot = "0.12"
 tempfile = "3"
 axum.workspace = true
 achbit-kernel-abi.workspace = true
@@ -20,7 +21,7 @@ achbit-kernel-runtime.workspace = true
 achbit-kernel-tools.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-tokio = { workspace = true, features = ["process", "io-util", "fs"] }
+tokio = { workspace = true, features = ["process", "io-util", "fs", "signal"] }
 tower-http.workspace = true
 reqwest.workspace = true
 hyper.workspace = true
@@ -28,7 +29,7 @@ async-stream.workspace = true
 bytes.workspace = true
 getrandom = "0.3"
 regex.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 base64.workspace = true
 sha2.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -44,5 +45,18 @@ rustix = { version = "1", features = ["fs"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+ring = "0.17"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security_Authorization", "Win32_System_Com", "Win32_UI_Shell"] }
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+
+windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ring = "0.17"
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+security-framework = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }

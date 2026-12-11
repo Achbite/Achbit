@@ -3,6 +3,7 @@ use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_until, OwnedHostProcess,
 };
 use achbit_kernel_abi::{valid_service_plugin_id, ServicePluginManifest, SERVICE_PLUGIN_PROTOCOL};
+use achbit_kernel_runtime::file_access::process_visible_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -71,12 +72,13 @@ fn loopback_url(value: &str) -> Result<(), String> {
 
 #[derive(Default)]
 struct InstanceState {
+    starting: bool,
     ready: Option<Ready>,
     error: Option<String>,
 }
 
 struct Supervisor {
-    stop: mpsc::Sender<mpsc::SyncSender<Result<(), String>>>,
+    stop: mpsc::Sender<mpsc::SyncSender<Result<bool, String>>>,
     thread: std::thread::JoinHandle<Result<(), String>>,
 }
 
@@ -119,32 +121,47 @@ impl Drop for ServiceProcess {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Activation {
+    HostStartup,
+    SettingsChange,
+}
+
 impl Instance {
     fn start(
         &mut self,
         data: &Path,
         node: Result<PathBuf, String>,
         changes: tokio::sync::watch::Sender<()>,
+        activation: Activation,
     ) -> Result<(), String> {
         let source = self.source.clone();
         let data = data.to_owned();
         let state = Arc::clone(&self.state);
-        let (stop, commands) = mpsc::channel::<mpsc::SyncSender<Result<(), String>>>();
+        *state.lock().expect("service state lock") = InstanceState {
+            starting: true,
+            ..InstanceState::default()
+        };
+        let (stop, commands) = mpsc::channel::<mpsc::SyncSender<Result<bool, String>>>();
         let (started, startup) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("achbit-plugin-service".into())
             .spawn(move || {
                 let mut process = ServiceProcess::default();
-                let startup = start_service(&source, &data, node, &mut process);
+                let startup = start_service(&source, &data, node, &mut process, &state);
                 let mut active = startup.is_ok();
                 let result = match startup {
                     Ok(ready) => {
-                        state.lock().expect("service state lock").ready = Some(ready);
+                        let mut state = state.lock().expect("service state lock");
+                        state.starting = false;
+                        state.ready = Some(ready);
                         Ok(())
                     }
                     Err(error) => {
                         let error = with_cleanup_error(error, process.stop(false));
-                        state.lock().expect("service state lock").error = Some(error.clone());
+                        let mut state = state.lock().expect("service state lock");
+                        state.starting = false;
+                        state.error = Some(error.clone());
                         Err(error)
                     }
                 };
@@ -161,6 +178,7 @@ impl Instance {
                     };
                     match command {
                         Ok(reply) => {
+                            let was_running = active;
                             let result = process.stop(true);
                             active = false;
                             {
@@ -174,7 +192,7 @@ impl Instance {
                                 }
                             }
                             changes.send_replace(());
-                            let _ = reply.send(result);
+                            let _ = reply.send(result.map(|()| was_running));
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -203,21 +221,27 @@ impl Instance {
             })
             .map_err(|error| error.to_string())?;
         self.supervisor = Some(Supervisor { stop, thread });
-        startup
-            .recv()
-            .map_err(|error| format!("Service supervisor startup: {error}"))?
+        match activation {
+            Activation::HostStartup => Ok(()),
+            Activation::SettingsChange => startup
+                .recv()
+                .map_err(|error| format!("Service supervisor startup: {error}"))?,
+        }
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<bool, String> {
         let Some(supervisor) = &self.supervisor else {
-            return Ok(());
+            return Ok(false);
         };
+        let was_starting =
+            std::mem::take(&mut self.state.lock().expect("service state lock").starting);
         let (reply, stopped) = mpsc::sync_channel(1);
+        let mut was_running = false;
         if supervisor.stop.send(reply).is_ok() {
             // An independently observed exit can finish between send and receive.
             // Joining below proves cleanup; a missing reply is not assumed success.
             if let Ok(result) = stopped.recv() {
-                result?;
+                was_running = result?;
             }
         }
         let supervisor = self.supervisor.take().expect("owned supervisor");
@@ -226,7 +250,7 @@ impl Instance {
             .join()
             .map_err(|_| "Service supervisor panicked".to_owned())??;
         self.state.lock().expect("service state lock").ready = None;
-        Ok(())
+        Ok(was_running || was_starting)
     }
 }
 
@@ -242,6 +266,7 @@ fn start_service(
     data: &Path,
     node: Result<PathBuf, String>,
     owned: &mut ServiceProcess,
+    state: &Mutex<InstanceState>,
 ) -> Result<Ready, String> {
     let (manifest, entry) = ServicePluginManifest::read(&source.path)?;
     if manifest.id != source.id {
@@ -263,8 +288,9 @@ fn start_service(
         .open(data.join("runtime.log"))
         .map_err(|error| error.to_string())?;
     let mut command = Command::new(node?);
+    // The manifest validates the canonical entry; Node's main-module loader needs its Win32 spelling.
     command
-        .arg(entry)
+        .arg(process_visible_path(&entry))
         .args(manifest.args)
         .current_dir(&source.path)
         .stdin(Stdio::piped())
@@ -312,9 +338,22 @@ fn start_service(
     )
     .map_err(|error| error.to_string())?;
     stdin.flush().map_err(|error| error.to_string())?;
-    let ready = rx
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(|error| format!("Service startup handshake: {error}; see runtime.log"))??;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ready = loop {
+        if !state.lock().expect("service state lock").starting {
+            return Err("Service startup cancelled".into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(ready) => break ready?,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Service startup handshake: {error}; see runtime.log"
+                ))
+            }
+        }
+    };
     if ready.protocol != SERVICE_PLUGIN_PROTOCOL {
         return Err("Service startup protocol mismatch".into());
     }
@@ -333,6 +372,10 @@ fn start_service(
     }
     Ok(ready)
 }
+
+/// Removed supervisors are kept until the settings publication commits.
+#[derive(Default)]
+pub(crate) struct StoppedServices(Vec<(Instance, bool)>);
 
 pub(crate) struct ServicePlugins {
     entries: BTreeMap<String, Instance>,
@@ -355,7 +398,11 @@ impl std::fmt::Debug for ServicePlugins {
 }
 impl ServicePlugins {
     /// Stop before publishing a disable/removal. A cleanup failure retains ownership.
-    pub(crate) fn prepare(&mut self, desired: &[Source]) -> Result<(), String> {
+    pub(crate) fn prepare(
+        &mut self,
+        desired: &[Source],
+        stopped: &mut StoppedServices,
+    ) -> Result<(), String> {
         if self.closed {
             return Err("Host is shutting down".into());
         }
@@ -370,19 +417,50 @@ impl ServicePlugins {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in removing {
-            self.entries
+            let was_running = self
+                .entries
                 .get_mut(&id)
                 .expect("known instance")
                 .stop()
                 .map_err(|e| format!("{id}: {e}"))?;
-            self.entries.remove(&id);
+            stopped.0.push((
+                self.entries.remove(&id).expect("stopped instance"),
+                was_running,
+            ));
             self.changes.send_replace(());
         }
         Ok(())
     }
 
-    pub(crate) fn activate(&mut self, desired: &[Source], data: &Path) {
-        self.activate_with_node(desired, data, || {
+    /// Restore only instances whose startup or running process was stopped by the rejected transaction.
+    pub(crate) fn restore(
+        &mut self,
+        stopped: StoppedServices,
+        data: &Path,
+        mut error: String,
+    ) -> String {
+        for (mut item, was_running) in stopped.0 {
+            let id = item.source.id.clone();
+            if was_running {
+                let node = crate::session_service::resolve_node().map_err(|e| e.message);
+                if let Err(restart) = item.start(
+                    &data.join("service-plugins").join(&id),
+                    node,
+                    self.changes.clone(),
+                    Activation::SettingsChange,
+                ) {
+                    item.state.lock().expect("service state lock").error = Some(restart.clone());
+                    error.push_str(&format!("; restore {id}: {restart}"));
+                }
+            }
+            self.entries.insert(id, item);
+            self.changes.send_replace(());
+        }
+        error
+    }
+
+    pub(crate) fn activate(&mut self, desired: &[Source], data: &Path, activation: Activation) {
+        self.activate_with_node(desired, data, activation, || {
             crate::session_service::resolve_node().map_err(|e| e.message)
         });
     }
@@ -391,6 +469,7 @@ impl ServicePlugins {
         &mut self,
         desired: &[Source],
         data: &Path,
+        activation: Activation,
         node: impl Fn() -> Result<PathBuf, String>,
     ) {
         for source in desired.iter().filter(|source| source.enabled) {
@@ -406,6 +485,7 @@ impl ServicePlugins {
                 &data.join("service-plugins").join(&source.id),
                 node(),
                 self.changes.clone(),
+                activation,
             ) {
                 item.state.lock().expect("service state lock").error = Some(error);
             }
@@ -424,7 +504,7 @@ impl ServicePlugins {
             let metadata = ServicePluginManifest::read(&source.path).map(|(manifest, _)| manifest);
             let state = self.entries.get(&source.id).map(|item| item.state.lock().expect("service state lock"));
             let (status, ready, error) = match state.as_deref() {
-                Some(state) => (if state.error.is_some() { "failed" } else if state.ready.is_some() { "running" } else { "stopped" }, state.ready.as_ref(), state.error.as_deref()),
+                Some(state) => (if state.error.is_some() { "failed" } else if state.ready.is_some() { "running" } else if state.starting { "starting" } else { "stopped" }, state.ready.as_ref(), state.error.as_deref()),
                 None => ("stopped", None, None),
             };
             json!({"id":source.id,"path":source.path,"enabled":source.enabled,
@@ -516,7 +596,7 @@ mod tests {
     impl Fixture {
         fn new(script: &str, debug_only: bool) -> Self {
             let root = std::env::temp_dir().join(format!(
-                "achbit-service-test-{}-{}",
+                "achbit service test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -528,7 +608,7 @@ mod tests {
         fn source(&self, enabled: bool) -> Vec<Source> {
             vec![Source {
                 id: "sample".into(),
-                path: self.0.clone(),
+                path: self.0.canonicalize().unwrap(),
                 enabled,
             }]
         }
@@ -557,6 +637,98 @@ readline.createInterface({input:process.stdin}).once('line', line => {
 });
 "#;
 
+    const GATED_SERVER: &str = r#"
+const fs = require('node:fs');
+const server = require('node:net').createServer();
+require('node:readline').createInterface({input:process.stdin}).once('line', line => {
+  const init = JSON.parse(line);
+  server.listen(0, '127.0.0.1', () => {
+    const address = '127.0.0.1:' + server.address().port;
+    fs.writeFileSync('address', address);
+    const gate = setInterval(() => {
+      if (!fs.existsSync('release')) return;
+      clearInterval(gate);
+      console.log(JSON.stringify({protocol:init.protocol,baseUrl:'http://' + address}));
+    }, 10);
+    process.stdin.once('end', () => { clearInterval(gate); server.close(); });
+  });
+});
+"#;
+
+    #[test]
+    fn cold_start_publishes_the_service_without_waiting_for_its_handshake() {
+        let fixture = Fixture::new(GATED_SERVER, false);
+        let desired = fixture.source(true);
+        let timeout = Duration::from_secs(3);
+        let mut registry = std::thread::scope(|threads| {
+            let (registered, registration) = mpsc::channel();
+            let fixture_ref = &fixture;
+            let desired_ref = &desired;
+            threads.spawn(move || {
+                let mut registry = ServicePlugins::default();
+                registry.activate_with_node(
+                    desired_ref,
+                    &fixture_ref.0,
+                    Activation::HostStartup,
+                    || Ok("node".into()),
+                );
+                let _ = registered.send(registry);
+            });
+            let registry = registration.recv_timeout(timeout);
+            let before_handshake = registry
+                .as_ref()
+                .ok()
+                .map(|r| r.snapshot(&desired, &fixture.0));
+            std::fs::write(fixture.0.join("release"), "").unwrap();
+            assert_eq!(
+                before_handshake.expect("cold startup blocked behind the optional handshake")
+                    ["services"][0]["status"],
+                "starting"
+            );
+            registry.unwrap()
+        });
+        let deadline = Instant::now() + timeout;
+        while registry.snapshot(&desired, &fixture.0)["services"][0]["status"] != "running" {
+            assert!(
+                Instant::now() < deadline,
+                "the service did not publish its ready event"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        registry.shutdown().unwrap();
+        assert!(TcpStream::connect(fixture.address()).is_err());
+    }
+
+    #[test]
+    fn withdrawing_a_starting_service_releases_its_child_and_preserves_rollback_ownership() {
+        let fixture = Fixture::new(GATED_SERVER, false);
+        let desired = fixture.source(true);
+        let mut registry = ServicePlugins::default();
+        registry.activate_with_node(&desired, &fixture.0, Activation::HostStartup, || {
+            Ok("node".into())
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !fixture.0.join("address").is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not bind its listener"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let address = fixture.address();
+        let mut stopped = StoppedServices::default();
+        registry.prepare(&[], &mut stopped).unwrap();
+        assert!(
+            Instant::now() < deadline,
+            "stop blocked on the unfinished handshake"
+        );
+        assert!(registry.entries.is_empty() && TcpStream::connect(address).is_err());
+        assert!(
+            stopped.0[0].1,
+            "a rejected settings transaction must be able to restore interrupted startup"
+        );
+    }
+
     #[test]
     fn service_lifecycle_starts_once_and_releases_on_disable_remove_shutdown() {
         let fixture = Fixture::new(SERVER, false);
@@ -564,7 +736,9 @@ readline.createInterface({input:process.stdin}).once('line', line => {
         let mut changes = registry.subscribe();
         for removal in [false, true, false] {
             let desired = fixture.source(true);
-            registry.activate_with_node(&desired, &fixture.0, || Ok("node".into()));
+            registry.activate_with_node(&desired, &fixture.0, Activation::SettingsChange, || {
+                Ok("node".into())
+            });
             assert!(
                 changes.has_changed().unwrap(),
                 "startup publishes a service change"
@@ -575,7 +749,9 @@ readline.createInterface({input:process.stdin}).once('line', line => {
             let address = fixture.address();
             assert!(TcpStream::connect(address).is_ok());
             let starts = std::fs::read_to_string(fixture.0.join("starts")).unwrap();
-            registry.activate_with_node(&desired, &fixture.0, || panic!("must not relaunch"));
+            registry.activate_with_node(&desired, &fixture.0, Activation::SettingsChange, || {
+                panic!("must not relaunch")
+            });
             assert_eq!(
                 std::fs::read_to_string(fixture.0.join("starts")).unwrap(),
                 starts
@@ -585,11 +761,14 @@ readline.createInterface({input:process.stdin}).once('line', line => {
                 registry.shutdown().unwrap();
             } else {
                 registry
-                    .prepare(&if removal {
-                        vec![]
-                    } else {
-                        fixture.source(false)
-                    })
+                    .prepare(
+                        &if removal {
+                            vec![]
+                        } else {
+                            fixture.source(false)
+                        },
+                        &mut StoppedServices::default(),
+                    )
                     .unwrap();
             }
             assert!(
@@ -606,7 +785,7 @@ readline.createInterface({input:process.stdin}).once('line', line => {
             );
         }
         assert!(registry
-            .prepare(&fixture.source(true))
+            .prepare(&fixture.source(true), &mut StoppedServices::default())
             .unwrap_err()
             .contains("shutting down"));
     }
@@ -617,7 +796,9 @@ readline.createInterface({input:process.stdin}).once('line', line => {
         let desired = fixture.source(true);
         let mut registry = ServicePlugins::default();
         let mut changes = registry.subscribe();
-        registry.activate_with_node(&desired, &fixture.0, || Ok("node".into()));
+        registry.activate_with_node(&desired, &fixture.0, Activation::SettingsChange, || {
+            Ok("node".into())
+        });
         changes.borrow_and_update();
         let mut socket = TcpStream::connect(fixture.address()).unwrap();
         socket
@@ -649,18 +830,24 @@ readline.createInterface({input:process.stdin}).once('line', line => {
             TcpStream::connect(fixture.address()).is_err(),
             "exit notification follows process cleanup"
         );
-        registry.activate_with_node(&desired, &fixture.0, || panic!("no automatic restart"));
+        registry.activate_with_node(&desired, &fixture.0, Activation::SettingsChange, || {
+            panic!("no automatic restart")
+        });
         assert_eq!(
             std::fs::read_to_string(fixture.0.join("starts")).unwrap(),
             "1"
         );
-        registry.prepare(&fixture.source(false)).unwrap();
+        registry
+            .prepare(&fixture.source(false), &mut StoppedServices::default())
+            .unwrap();
         std::fs::write(
             fixture.0.join("entry.cjs"),
             "process.stderr.write('fixture startup failure');process.exit(3)",
         )
         .unwrap();
-        registry.activate_with_node(&desired, &fixture.0, || Ok("node".into()));
+        registry.activate_with_node(&desired, &fixture.0, Activation::SettingsChange, || {
+            Ok("node".into())
+        });
         let value = registry.snapshot(&desired, &fixture.0);
         assert_eq!(value["services"][0]["status"], "failed");
         assert!(value["services"][0]["error"]
@@ -705,7 +892,9 @@ readline.createInterface({input:process.stdin}).once('line', line => {
         let fixture = Fixture::new(SERVER, true);
         let desired = fixture.source(true);
         let mut registry = ServicePlugins::default();
-        registry.activate_with_node(&desired, &fixture.0, || Ok("node".into()));
+        registry.activate_with_node(&desired, &fixture.0, Activation::SettingsChange, || {
+            Ok("node".into())
+        });
         let value = registry.snapshot(&desired, &fixture.0);
         assert_eq!(
             value["services"][0]["status"],

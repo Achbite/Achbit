@@ -25,6 +25,9 @@ export default function ResizeHandle({ className, label, value, min, max, step, 
     if (handle.current?.hasPointerCapture(current.id)) handle.current.releasePointerCapture(current.id);
     document.body.classList.remove('pane-resizing');
   };
+  const endPointer = (event: React.PointerEvent) => {
+    if (event.pointerId === drag.current?.id) end();
+  };
   useEffect(() => {
     window.addEventListener('blur', end);
     return () => { window.removeEventListener('blur', end); end(); };
@@ -32,7 +35,7 @@ export default function ResizeHandle({ className, label, value, min, max, step, 
   return <div ref={handle} className={`pane-resize ${className}`} role="separator" tabIndex={0}
     aria-label={label} aria-orientation="vertical" aria-valuemin={min} aria-valuemax={max} aria-valuenow={Math.round(value)}
     onPointerDown={event => {
-      if (event.button !== 0 || drag.current) return;
+      if (!event.isPrimary || event.button !== 0 || drag.current) return;
       event.preventDefault();
       document.getSelection()?.removeAllRanges();
       drag.current = { id: event.pointerId, startX: event.clientX, value, scale: pixelsPerUnit?.(event.currentTarget) ?? 1 };
@@ -44,7 +47,7 @@ export default function ResizeHandle({ className, label, value, min, max, step, 
       if (!current || event.pointerId !== current.id) return;
       onResize(resizedPaneWidth(current.value, event.clientX - current.startX, direction, current.scale, min, max));
     }}
-    onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
+    onPointerUp={endPointer} onPointerCancel={endPointer} onLostPointerCapture={endPointer}
     onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();

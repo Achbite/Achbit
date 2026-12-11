@@ -1,4 +1,4 @@
-import { KERNEL_REQUEST_VERSION, KERNEL_REPLY_VERSION } from '@achbit/protocol';
+import { KERNEL_REQUEST_VERSION, KERNEL_REPLY_VERSION, providerRuntimeForPurpose } from '@achbit/protocol';
 import type {
   SessionEvent, PlanAuthority, ToolExecutionRequest, LocalAgentError, NewSessionEvent, ToolExecutionReply,
   ToolExecutionRecord, ToolInputRejection, RunSettlement, RunRuntimeSnapshot, PreparedToolDescriptor,
@@ -6,7 +6,7 @@ import type {
 import type { LoopSnapshot, AgentLoopDeps, LoopResult, LoopCommand, ExpectedToolRecordIdentity } from './loopTypes.js';
 import type { SessionState } from './reducer.js';
 import {
-  runRuntimeSnapshot, providerTurnSettledEvent, orderedProviderCallFacts, hasSettlement, settlementResult,
+  runRuntimeSnapshot, providerTurnSettledEvent, failedProviderTurnFacts, orderedProviderCallFacts, hasSettlement, settlementResult,
   finishingResult, localAgentError,
 } from './loopFacts.js';
 import { preparePlanReview } from './planReview.js';
@@ -107,9 +107,8 @@ export async function reviewPendingPlan(deps: AgentLoopDeps, plan: NonNullable<S
     if (signal.aborted) throw error;
     reviewError = errorFact(error);
     snapshot = await deps.readSnapshot();
-    if (review && !snapshot.state.providerTurns[requestId]) snapshot = await deps.commit({ type: 'provider.turn.settled',
-      sessionId: snapshot.state.sessionId, runId: plan.runId, payload: { providerRequestId: requestId,
-        purpose: 'approvalReview', providerRuntimeRef: review.request.providerRuntimeRef, outcome: 'failed', error: reviewError } });
+    if (review && !snapshot.state.providerTurns[requestId]) snapshot = await deps.commit(failedProviderTurnFacts(
+      snapshot.state.sessionId, plan.runId, review.receipt, providerRuntimeForPurpose(runtime, 'approvalReview'), error, reviewError));
     verdict = { decision: reviewError.code === 'plan_workspace_binding_invalid' ? 'deny' : 'ask',
       reason: `计划审批未完成。${reviewError.code}：${reviewError.message}` };
   }
@@ -300,9 +299,8 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
             if (signal.aborted || reviewScope.signal.aborted) throw error;
             const fact = errorFact(error);
             reviewFailure = fact;
-            if (review && !snapshot.state.providerTurns[review.request.requestId]) await commit({ type: 'provider.turn.settled',
-              sessionId: snapshot.state.sessionId, runId, payload: { providerRequestId: review.request.requestId,
-                purpose: 'approvalReview', providerRuntimeRef: review.request.providerRuntimeRef, outcome: 'failed', error: fact } });
+            if (review && !snapshot.state.providerTurns[review.request.requestId]) await commit(failedProviderTurnFacts(
+              snapshot.state.sessionId, runId, review.receipt, providerRuntimeForPurpose(runtime, 'approvalReview'), error, fact));
             verdict = { decision: 'ask', reason: `自动审查无法完成，需要你决定是否执行。\n${fact.code}：${fact.message}` };
             const retryFormat = !formatRetried && error instanceof ApprovalReviewFormatFailure
               && JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides) === baseline

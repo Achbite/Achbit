@@ -5,7 +5,7 @@ import { buildContextCompositionReceipt } from './contextComposer.js';
 import { estimateContextInput } from './contextBudget.js';
 import { createApprovalReviewScope, latestApproval } from './loopTools.js';
 import { errorFact, LoopFailure } from './loopFailure.js';
-import { providerTurnSettledEvent, runRuntimeSnapshot, runWorkspaceContext } from './loopFacts.js';
+import { failedProviderTurnFacts, providerTurnSettledEvent, runRuntimeSnapshot, runWorkspaceContext } from './loopFacts.js';
 import { consumeTextProvider } from './loopProvider.js';
 import type { AgentLoopDeps, LoopResult, LoopSnapshot } from './loopTypes.js';
 import type { ContextMessageContribution } from './plugins.js';
@@ -72,8 +72,8 @@ async function review(call: CapacityCall, ticket: CapacityTicket, s: LoopSnapsho
       signal.throwIfAborted();
       error=errorFact(cause);
       const current=await deps.readSnapshot();
-      if (composed && !current.state.providerTurns[requestId]) await deps.commit({type:'provider.turn.settled',sessionId:call.sessionId,runId:call.runId,
-        payload:{providerRequestId:requestId,providerRuntimeRef:providerRuntimeForPurpose(runtime,'approvalReview').providerRuntimeRef,purpose:'approvalReview',outcome:'failed',error}});
+      if (composed && !current.state.providerTurns[requestId]) await deps.commit(failedProviderTurnFacts(call.sessionId, call.runId,
+        {providerRequestId:requestId, purpose:'approvalReview'}, providerRuntimeForPurpose(runtime,'approvalReview'), cause, error));
       verdict={decision:'ask',reason:`子代理额度审批未能形成可执行决定，请人工确认。${error.code}：${error.message}`};
     }
     await deps.commit(current=>{

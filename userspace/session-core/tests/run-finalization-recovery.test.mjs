@@ -401,3 +401,32 @@ test('cold stop preserves both command and Actor disposal errors', async t => {
     || error instanceof AggregateError && error.errors.some(part => contains(part, expected));
   await assert.rejects(service.submit(cmd), error => contains(error, commandError) && contains(error, disposeError));
 });
+
+test('deletion registers exclusive review sessions and their own children before removing any archive', async t => {
+  const journal = new InMemoryCommandJournal();
+  const root = 'session:project-center', opinion = 'session:exclusive-opinion', nested = 'session:opinion-child';
+  await createSession(journal, root);
+  const capabilities = { messaging: false, continuation: false, delegation: false };
+  await finishingRun(journal, opinion, 'run:review', async () => {
+    await journal.createSession({ sessionId: nested, displayTitle: 'Review assistant', workspaceBindings: [],
+      agentContext: { ownerSessionId: opinion, parentSessionId: opinion, parentRunId: 'run:review', parentCallId: 'call:nested', capabilities } });
+    await journal.append({ type: 'agent.task.created', sessionId: opinion, runId: 'run:review', callId: 'call:nested',
+      payload: { taskId: 'task:nested', agentSessionId: nested, capabilities, createsAgent: true, displayName: 'Review assistant', text: 'Review', delivery: 'async' } });
+  });
+  const service = new SessionService(journal, { async create() { assert.fail('Deletion must not restore execution'); } });
+  t.after(() => service.dispose());
+  let busy = true;
+  const checks = [];
+  journal.prepareFamilyDeletion = async (requestedRoot, ids) => {
+    assert.equal(requestedRoot, root);
+    checks.push([...ids]);
+    if (!ids.includes(opinion)) return [opinion];
+    if (busy) throw new Error('session_delete_active_run');
+    return [];
+  };
+  await assert.rejects(service.deleteSession(root, { trackCleanup: true }), /session_delete_active_run/);
+  for (const id of [root, opinion, nested]) assert.ok((await readEvents(journal, id)).length);
+  busy = false;
+  assert.deepEqual(await service.deleteSession(root, { trackCleanup: true }), { deletedSessionIds: [nested, opinion, root] });
+  assert.deepEqual(checks, [[root], [nested, opinion, root], [root], [nested, opinion, root]]);
+});

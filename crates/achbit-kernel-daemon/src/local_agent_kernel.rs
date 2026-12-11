@@ -101,6 +101,15 @@ pub(crate) struct ResolvedWorkspace {
 
 pub(crate) trait WorkspaceResolverPort: Send + Sync {
     fn resolve(&self, workspace_id: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError>;
+    fn reads_assignment_workdir(
+        &self,
+        _session: &str,
+        _run: &str,
+        _workspace: &str,
+        _owner: &str,
+    ) -> Result<bool, LocalAgentKernelError> {
+        Ok(false)
+    }
 }
 
 #[derive(Clone)]
@@ -115,6 +124,32 @@ impl HostWorkspaceResolver {
 }
 
 impl WorkspaceResolverPort for HostWorkspaceResolver {
+    fn reads_assignment_workdir(
+        &self,
+        session: &str,
+        run: &str,
+        workspace: &str,
+        owner: &str,
+    ) -> Result<bool, LocalAgentKernelError> {
+        let catalog = self
+            .gui
+            .lock()
+            .map_err(|_| {
+                LocalAgentKernelError::new(
+                    "workspace_catalog_lock_failed",
+                    "Workspace Catalog 锁已损坏。",
+                )
+            })?
+            .paths
+            .catalog_store_path
+            .clone();
+        rusqlite::Connection::open_with_flags(catalog, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| {
+                file_permissions::reads_assignment_workdir(&db, session, run, workspace, owner)
+            })
+            .map_err(|e| LocalAgentKernelError::new("workspace_catalog_unavailable", e.to_string()))
+    }
+
     fn resolve(&self, workspace_id: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
         validate_id("workspaceId", workspace_id)?;
         let gui = self.gui.lock().map_err(|_| {
@@ -464,6 +499,12 @@ struct KernelClock {
 #[derive(Clone)]
 pub(crate) struct PreparedKernelGeneration {
     generation: Arc<KernelGeneration>,
+}
+
+impl PreparedKernelGeneration {
+    pub(crate) fn catalog(&self) -> &ToolCatalogSnapshot {
+        &self.generation.catalog
+    }
 }
 
 struct KernelGeneration {
@@ -1550,6 +1591,20 @@ impl LocalAgentKernel {
             .catalog
             .binding(&request.tool_binding_ref, &request.tool_name)
             .map_err(catalog_error)?;
+        if (binding.origin() != "coreBuiltin"
+            || !matches!(
+                request.tool_name.as_str(),
+                "fs.read" | "session.read" | "skill.read"
+            ))
+            && self
+                .journal
+                .run_restricts_execution(&request.session_id, &request.run_id)?
+        {
+            return Err(LocalAgentKernelError::new(
+                "planner_tool_forbidden",
+                "当前运行只允许读取已授权的证据。",
+            ));
+        }
         if binding.availability() == ToolAvailability::Blocked {
             return Err(LocalAgentKernelError::new(
                 "tool_blocked",
@@ -1614,9 +1669,23 @@ impl LocalAgentKernel {
             generation,
             binding,
             permissions,
-            |id| self.resolve_owned_workspace(&request.session_id, id),
+            |id| self.resolve_tool_workspace(request, id),
             |root| self.workspace_policy(request, root),
         )?;
+        if let Some(root) = prepared.assignment_workdir_root(&request.session_id) {
+            if prepared
+                .private_resolved_targets
+                .iter()
+                .any(|target| !Path::new(target).starts_with(root))
+            {
+                return Err(LocalAgentKernelError::input(
+                    "$.path",
+                    "assignmentWorkdir",
+                    "请选择此次派单工作目录内的读取目标。",
+                    None,
+                ));
+            }
+        }
         if !include_permissions {
             return Ok(prepared);
         }
@@ -1680,12 +1749,54 @@ impl LocalAgentKernel {
         Ok(roots)
     }
 
+    fn resolve_tool_workspace(
+        &self,
+        request: &LocalToolExecutionRequest,
+        workspace: &str,
+    ) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
+        let resolved = self.resolver.resolve(workspace)?;
+        if let WorkspaceAccess::SessionInput(owner) = &resolved.access {
+            if owner != &request.session_id && request.tool_name == "fs.read" {
+                if let Some(path) = request.input["path"].as_str() {
+                    if self
+                        .journal
+                        .attached_read_paths(&request.session_id, workspace, Some(owner))?
+                        .iter()
+                        .any(|reference| reference == path)
+                    {
+                        return Ok(resolved);
+                    }
+                }
+            }
+        }
+        if let WorkspaceAccess::SessionWorkdir(owner) = &resolved.access {
+            if owner != &request.session_id
+                && request.tool_name == "fs.read"
+                && self.resolver.reads_assignment_workdir(
+                    &request.session_id,
+                    &request.run_id,
+                    workspace,
+                    owner,
+                )?
+            {
+                return Ok(resolved);
+            }
+        }
+        Self::check_workspace_owner(resolved, &request.session_id)
+    }
+
     fn resolve_owned_workspace(
         &self,
         session_id: &str,
         workspace_id: &str,
     ) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-        let resolved = self.resolver.resolve(workspace_id)?;
+        Self::check_workspace_owner(self.resolver.resolve(workspace_id)?, session_id)
+    }
+
+    fn check_workspace_owner(
+        resolved: ResolvedWorkspace,
+        session_id: &str,
+    ) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
         if resolved
             .access
             .owner_session_id()
@@ -1710,15 +1821,21 @@ impl LocalAgentKernel {
         selected_root: &Path,
     ) -> Result<Option<WorkspacePolicy>, LocalAgentKernelError> {
         let mut policy: Option<WorkspacePolicy> = None;
-        for id in self
-            .journal
-            .run_workspace_binding_ids(&request.session_id, &request.run_id)?
-        {
+        let (addresses, formal) =
+            self.journal
+                .run_workspace_scopes(&request.session_id, &request.run_id, i64::MAX)?;
+        for id in addresses {
             if !request.workspace_bindings.contains(&id) {
                 continue;
             }
             let binding = self.resolver.resolve(&id)?;
-            if binding.access.read_only() {
+            if binding.access.read_only()
+                || binding
+                    .access
+                    .owner_session_id()
+                    .is_some_and(|owner| owner != request.session_id)
+                || matches!(binding.access, WorkspaceAccess::Project) && !formal.contains(&id)
+            {
                 continue;
             }
             let root = std::fs::canonicalize(&binding.root).map_err(|error| {
@@ -2770,20 +2887,6 @@ impl LocalAgentKernel {
         self.output_root.join(output_directory_key(session_id))
     }
 
-    pub(crate) fn delete_session_outputs(
-        &self,
-        session_id: &str,
-    ) -> Result<(), LocalAgentKernelError> {
-        match std::fs::remove_dir_all(self.session_output_directory(session_id)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(LocalAgentKernelError::new(
-                "tool_output_cleanup_failed",
-                error.to_string(),
-            )),
-        }
-    }
-
     fn bound_generation(
         &self,
         request: &LocalToolExecutionRequest,
@@ -3766,7 +3869,9 @@ fn validate_request(request: &LocalToolExecutionRequest) -> Result<(), LocalAgen
 }
 
 fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentKernelError> {
-    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+    if !achbit_kernel_abi::valid_session_identity(value)
+        || (field == "toolName" && value.len() > 128)
+    {
         return Err(LocalAgentKernelError::new(
             "kernel_request_identity_invalid",
             format!("{field} 不是有效标识。"),
@@ -3958,14 +4063,13 @@ fn permission_mode(
 fn workspace_mutation_mode(
     settings: &Value,
 ) -> Result<WorkspaceMutationMode, LocalAgentKernelError> {
-    match settings
-        .get("agent.permissions.workspaceMutation")
-        .and_then(Value::as_str)
-        .unwrap_or("plan")
-    {
-        "plan" => Ok(WorkspaceMutationMode::Plan),
-        "review" => Ok(WorkspaceMutationMode::Review),
-        "allow" => Ok(WorkspaceMutationMode::Allow),
+    let Some(mode) = settings.get("agent.permissions.workspaceMutation") else {
+        return Ok(WorkspaceMutationMode::Allow);
+    };
+    match mode.as_str() {
+        Some("plan") => Ok(WorkspaceMutationMode::Plan),
+        Some("review") => Ok(WorkspaceMutationMode::Review),
+        Some("allow") => Ok(WorkspaceMutationMode::Allow),
         _ => Err(LocalAgentKernelError::new(
             "agent_permission_setting_invalid",
             "agent.permissions.workspaceMutation 必须是 plan、review 或 allow。",
@@ -4372,6 +4476,16 @@ mod attempt_control_tests {
         )
     }
 
+    pub(super) fn enable_manual_plan(
+        kernel: &LocalAgentKernel,
+        request: &LocalToolExecutionRequest,
+    ) {
+        kernel.journal.append(&json!({
+            "type": "session.permissions.updated", "sessionId": request.session_id,
+            "payload": {"commandId":"explicit-manual-plan","patches":{"agent.permissions.workspaceMutation":"plan"}}
+        })).unwrap();
+    }
+
     fn kernel_with_product_tools(
         resolver: Arc<dyn WorkspaceResolverPort>,
         tool_name: &str,
@@ -4770,6 +4884,7 @@ mod attempt_control_tests {
                 {"workspaceId":"workspace:project","displayName":"Project"},
                 {"workspaceId":"workspace:other","displayName":"Other"}]),
         );
+        enable_manual_plan(&kernel, &request);
         let admission = |manifest| {
             kernel.plan_admission(PlanAdmissionRequest {
                 session_id: request.session_id.clone(),
@@ -5300,6 +5415,7 @@ mod attempt_control_tests {
             "fs.write",
             json!({"workspaceId":"workspace:test", "path":"outside-plan.txt", "content":"new content"}),
         );
+        enable_manual_plan(&kernel, &request);
         let mut effect = kernel.prepare_tool(&request).unwrap();
         assert!(matches!(
             kernel.admit(&request, &effect).unwrap(),
@@ -5397,6 +5513,7 @@ mod attempt_control_tests {
             "fs.write",
             json!({"workspaceId":"workspace:test","path":"result.txt","content":"result"}),
         );
+        enable_manual_plan(&kernel, &request);
         let manifest =
             json!([{"workspaceId":"workspace:added","operation":"fs.write","target":"result.txt"}]);
         let admission = || {
@@ -7470,6 +7587,30 @@ esac
 
 #[cfg(test)]
 mod output_directory_tests {
+    #[test]
+    fn session_identities_use_full_values_for_tool_execution_and_portable_directory_names() {
+        use super::*;
+        let long = "会话资料".repeat(512);
+        let mut request: LocalToolExecutionRequest = serde_json::from_value(json!({
+            "schemaVersion": KERNEL_REQUEST_VERSION, "type":"tool.execute",
+            "requestId":long,"sessionId":long,"runId":long,"extensionGenerationRef":long,
+            "kernelCatalogSnapshotRef":long,"toolBindingRef":long,"callId":long,
+            "attemptId":long,"toolName":"read","input":{},"workspaceBindings":[long]
+        }))
+        .unwrap();
+        validate_request(&request).unwrap();
+        assert!(output_directory_key(&long).len() < 255);
+        assert_ne!(
+            output_directory_key(&long),
+            output_directory_key(&format!("{long}x"))
+        );
+        request.tool_name = long.clone();
+        assert!(validate_request(&request).is_err());
+        request.tool_name = "read".into();
+        request.call_id.push('\0');
+        assert!(validate_request(&request).is_err());
+    }
+
     #[test]
     fn output_names_are_portable_components() {
         let identity = "session:record/with/path";

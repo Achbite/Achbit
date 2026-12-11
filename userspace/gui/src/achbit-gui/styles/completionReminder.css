@@ -6,27 +6,30 @@
   background: var(--ac-surface-raised);
 }
 #open, #dismiss { grid-area: 1 / 1; }
-#open { justify-content: start; gap: 12px; min-height: 0; padding: 10px 16px; text-align: start; border-radius: 0; }
-#dismiss { place-self: start end; margin: 6px; }
+#open { min-height: 0; padding: 10px 20px; text-align: start; border-radius: 0; }
+#open:hover:not(:disabled, :active, :focus-visible) { background: color-mix(in srgb, var(--ac-foreground) 4%, transparent); }
+#dismiss { place-self: start end; margin: 6px; color: var(--ac-muted); }
+#dismiss:hover:not(:active, :focus-visible) { color: var(--ac-foreground-strong); background: transparent; }
 .reminder-mark {
   position: relative; isolation: isolate; display: grid; place-items: center; flex: none;
-  width: 29px; height: 29px; border-radius: 50%; background: var(--reminder-stamp-paper, var(--ac-surface-raised));
+  width: 20px; height: 20px; border-radius: 50%; background: var(--reminder-stamp-paper, var(--ac-surface-raised));
   color: var(--reminder-stamp-ink, var(--ac-surface-raised));
 }
 .reminder-stamp-fill { position: absolute; inset: 0; border-radius: inherit; background: var(--ac-success); }
 .reminder-mark svg { position: relative; stroke-width: 2.45; }
 .reminder-mark path { stroke-dasharray: 26; stroke-dashoffset: 0; }
-.reminder-copy { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.reminder-heading { min-width: 0; display: flex; align-items: center; gap: 4px; padding-inline-end: 18px; color: var(--ac-muted); }
+.reminder-copy { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.reminder-heading { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ac-muted); }
+.reminder-heading svg { flex: none; }
 #body {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
-  color: var(--ac-foreground-strong); font: var(--ac-weight-semibold) var(--ac-font-body-large)/var(--ac-line-tight) var(--ac-font-ui);
+  color: var(--ac-foreground-strong); font: var(--ac-weight-semibold) var(--ac-font-title)/var(--ac-line-tight) var(--ac-font-ui);
 }
-.reminder-context { min-width: 0; display: flex; align-items: baseline; gap: 5px; white-space: nowrap; color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: var(--ac-line-tight); }
+.reminder-context { min-width: 0; display: grid; grid-template-columns: auto auto auto auto minmax(0, 1fr); align-items: center; gap: 5px; padding-inline-end: 16px; white-space: nowrap; color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: var(--ac-line-tight); }
 /* Small status text stays legible even with a very pale custom success color. */
 #title { color: var(--ac-foreground-strong); color: color-mix(in srgb, var(--ac-foreground-strong) 75%, var(--ac-success)); }
 /* Leave the distinguishing end of a long identity visible, with the full value on hover and for AT. */
-#id { min-width: 0; max-width: 10ch; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; font: var(--ac-font-micro)/var(--ac-line-tight) var(--ac-font-mono); }
+#id { min-width: 0; max-width: min(100%, 10ch); justify-self: end; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; font: var(--ac-font-micro)/var(--ac-line-tight) var(--ac-font-mono); }
 #open:focus-visible, #dismiss:focus-visible, #error:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 #error { grid-area: 2 / 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; margin: 0 8px 3px; color: var(--ac-danger); font-size: var(--ac-font-caption); line-height: var(--ac-line-tight); }
 #error:empty { display: none; }
@@ -35,11 +38,11 @@
 
 /* Default declarations above are the finished seal. No timers or animation events drive an action. */
 @media (prefers-reduced-motion: no-preference) {
-  .reminder-mark, .reminder-copy { animation: reminder-seat 245ms var(--ac-ease-out) backwards; }
-  .reminder-stamp-fill { animation: reminder-imprint 275ms cubic-bezier(.16,.86,.3,1) 25ms backwards; }
-  .reminder-mark path { animation: reminder-sign 235ms cubic-bezier(.22,.08,.32,1) 160ms backwards; }
-  @keyframes reminder-seat { from { transform: translateY(5px); } }
-  @keyframes reminder-imprint { from { transform: scale(.16); } 78% { transform: scale(1.045); } to { transform: scale(1); } }
+  [data-reminder-entrance] .reminder-copy { animation: reminder-seat 150ms var(--ac-ease-out) backwards; }
+  [data-reminder-entrance] .reminder-stamp-fill { animation: reminder-imprint 125ms ease-out backwards; }
+  [data-reminder-entrance] .reminder-mark path { animation: reminder-sign 320ms ease-in-out 90ms backwards; }
+  @keyframes reminder-seat { from { transform: translateY(2px); } }
+  @keyframes reminder-imprint { from { transform: scale(.85); } to { transform: scale(1); } }
   @keyframes reminder-sign { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
 }
 @media (forced-colors: active) {

@@ -4,6 +4,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Security::{Authorization::ConvertSidToStringSidW, Isolation::*, *};
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 
+const PROFILE_BUSY: i32 = 0x8000_FFFF_u32 as i32; // E_UNEXPECTED from Userenv
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
 const NOT_FOUND: [i32; 2] = [0x8007_0002_u32 as i32, 0x8007_0490_u32 as i32];
 
@@ -25,15 +26,31 @@ impl Profile {
     pub(super) fn open_traced(name: &str, trace: &mut super::Trace<'_>) -> Result<Self, String> {
         let wide_name = wide(name);
         let mut sid = null_mut();
-        let result = unsafe {
-            CreateAppContainerProfile(
-                wide_name.as_ptr(),
-                wide_name.as_ptr(),
-                wide_name.as_ptr(),
-                std::ptr::null(),
-                0,
-                &mut sid,
-            )
+        // Userenv can report E_UNEXPECTED while another process is using the
+        // profile. A short retry here is safe: no Shell process has started.
+        // Do not retry other errors or any subsequent process launch.
+        let mut delays = [15, 35, 75].into_iter();
+        let result = loop {
+            let result = {
+                let _lock = super::acl::AclLock::acquire()?;
+                unsafe {
+                    CreateAppContainerProfile(
+                        wide_name.as_ptr(),
+                        wide_name.as_ptr(),
+                        wide_name.as_ptr(),
+                        std::ptr::null(),
+                        0,
+                        &mut sid,
+                    )
+                }
+            };
+            if result != PROFILE_BUSY {
+                break result;
+            }
+            let Some(delay) = delays.next() else {
+                break result;
+            };
+            std::thread::sleep(std::time::Duration::from_millis(delay));
         };
         if result == ALREADY_EXISTS {
             let derived =

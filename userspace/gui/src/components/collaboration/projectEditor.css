@@ -1,0 +1,84 @@
+dialog.app-modal.project-editor-layer[open] {
+  --project-editor-gutter: clamp(8px, 2.5vmin, 24px);
+  inset: var(--ac-titlebar-height) 0 0;
+  width: auto;
+  height: auto;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: var(--project-editor-gutter);
+  background: var(--ac-modal-scrim);
+  overflow: visible;
+}
+
+.project-editor-window-controls {
+  position: fixed;
+  inset: 0 8px auto auto;
+  height: var(--ac-titlebar-height);
+}
+body:has(dialog.project-editor-layer[open]) .achbit-gui-titlebar > .window-controls { visibility: hidden; }
+
+.project-dialog.project-editor-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  width: min(35rem, 100%);
+  max-height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: var(--ac-radius-inner);
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+}
+.project-editor-panel > .ac-panel-header,
+.project-editor-footer {
+  padding: 10px clamp(12px, 3vw, 20px);
+}
+.project-editor-panel > .ac-panel-header { border-bottom: 1px solid var(--ac-border); }
+.project-editor-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px clamp(12px, 3vw, 20px);
+  scroll-padding-block: 16px;
+}
+.project-editor-fields {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.project-editor-fields textarea { min-height: 4.5em; resize: vertical; }
+.project-editor-footer { border-top: 1px solid var(--ac-border); }
+.project-editor-footer .project-actions { justify-content: flex-end; }
+.project-editor-footer p[role='alert'] { max-height: 15dvh; overflow: auto; }
+.project-editor-group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--ac-border);
+}
+.project-editor-group > legend {
+  padding: 0 8px 0 0;
+  color: var(--ac-foreground-strong);
+  font-weight: var(--ac-weight-semibold);
+}
+.project-editor-switches { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.project-registration-paths,
+.project-probe-details { padding-block: 8px; border-top: 1px solid var(--ac-border); }
+.project-registration-paths > summary,
+.project-probe-details > summary { width: fit-content; color: var(--ac-muted); }
+.project-registration-paths[open] > summary,
+.project-probe-details[open] > summary { margin-bottom: 8px; }
+.project-registration-paths > .project-fields { margin-bottom: 0; }
+.project-registration-path-inputs { display: grid; gap: 10px; }
+.project-registration-paths :is(code, pre),
+.project-probe-details pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

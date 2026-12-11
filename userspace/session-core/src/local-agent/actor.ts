@@ -1,15 +1,15 @@
 import { RunTiming } from './runTiming.js';
 import { skillScopeInputs } from './skillDiscovery.js';
-import { recipeForMode } from './sessionMode.js';
+import { recipeForMode, usesProjectInbox } from './sessionMode.js';
 import { capturedPresentation } from './codingPrompt.js';
-import type { SessionMode } from '@achbit/protocol';
+import type { SessionMode, WorkspaceBindingDisplay } from '@achbit/protocol';
 import { providerNeedsContinuation, type ProviderContinuation } from '@achbit/protocol';
 import { sameModelContext } from './modelContext.js';
 import type { SessionObservationInput, SessionObservationSink } from './observation.js';
 import { decodeAgentCapabilities, decodeAgentSettings, isLlmReasoningEffort } from '@achbit/protocol';
 import { agentPresets, DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import type { SessionOperation, JsonObject } from '@achbit/protocol';
-import { inputAfter, pendingWakeups, type ControlWait } from './sessionWake.js';
+import { inputAfter, pendingControlWait, pendingWakeups, type ControlWait } from './sessionWake.js';
 import { activeProcessWait, PROCESS_WAIT_REVIEW_MS } from './processWait.js';
 import { ManagedProcesses } from './managedProcesses.js';
 import { createProcessActivity } from './processActivity.js';
@@ -22,11 +22,11 @@ import { errorFact, LoopFailure } from './loopFailure.js';
 import { LiveReasoning } from './reasoningRead.js';
 import { LiveToolOutput } from './liveToolOutput.js';
 import type { AgentSessionRuntime } from './agentManager.js';
-import { interruptedActivation, linkedReaderUris, preparedToolView } from './pluginActivation.js';
+import { continuingPluginSelection, interruptedActivation, legacySkillEntries, linkedReaderUris, preparedToolView } from './pluginActivation.js';
 import { savedSessionEnvironment } from './sessionEnvironment.js';
 import { capacityTicket, terminalCapacityEvents, type CapacityReservation } from './agentCapacity.js';
 import { reviewInputs } from './reviewInputs.js';
-import { appendResourceBindings, directoryBindingEvents, validLogicalPath } from './workspaceBindings.js';
+import { appendResourceBindings, directoryBindingEvents, inputReferenceMessages, validLogicalPath } from './workspaceBindings.js';
 import type {
   AssistantDraftProjection,
   AgentTaskResult,
@@ -35,6 +35,7 @@ import type {
   ConversationCommand,
   InteractionProjection,
   NewSessionEvent,
+  PreparedPluginSelection,
   RunSettlement,
   SessionEvent,
   SessionProjection,
@@ -50,6 +51,7 @@ import {
   runAgentLoop,
   terminalToolEvents,
   uncompletedProviderComposition,
+  pendingToolRequests,
   providerTurnTerminalEvent,
   type LoopCommand,
   type LoopSnapshot,
@@ -91,6 +93,11 @@ export function humanApprovalRoutes(snapshot: LoopSnapshot, runId: string): { ap
     routes.push({ approvalId: approval.approvalId, callId: approval.callId });
   }
   return routes;
+}
+
+interface AgentAssignmentStart {
+  taskId: string;
+  beforeRunStart(runId: string): Promise<void>;
 }
 
 export class SessionActor {
@@ -198,10 +205,33 @@ export class SessionActor {
     });
   }
 
-  async submit(command: ConversationCommand, beforeRunStart?: (runId: string) => Promise<void>): Promise<CommandReply> {
+  async submit(command: ConversationCommand, assignment?: AgentAssignmentStart): Promise<CommandReply> {
     return await this.enqueue(async () => {
       this.assertOperational();
-      return await this.handleCommand(command, beforeRunStart);
+      return await this.handleCommand(command, assignment);
+    });
+  }
+
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[]): Promise<CommandReply> {
+    return this.enqueue(async () => {
+      this.assertOperational();
+      const stored = await this.#journal.readCommand(this.sessionId, command.commandId);
+      if (stored) {
+        if (canonicalJson(stored.command) !== canonicalJson(command)) throw new Error('project_command_id_conflict');
+        return stored.reply;
+      }
+      const { state, events } = await this.loadSnapshot();
+      if (projectOpinion && (!dutyReadOnly || events.some(event =>
+          event.type === 'message.committed' || event.type === 'run.started'))) {
+        return this.recordRejection(command, 'project_opinion_session_not_fresh', 'Independent review requires a fresh read-only Session.');
+      }
+      // A dispatch can race the user switching to minimal after native.next. Retain
+      // the claim for retry without writing a terminal receipt for this command ID.
+      if (state.mode === 'minimal') throw new Error('project_session_minimal');
+      if (requiresPlanner && state.collaborationRole !== 'planner') {
+        return this.recordRejection(command, 'project_planner_mandate_changed', 'The resumed planning session no longer has its planner mandate.');
+      }
+      return this.handleRunInput(command, command.text, null, undefined, undefined, undefined, runId, dutyReadOnly, projectOpinion, projectWorkspaceBindings);
     });
   }
 
@@ -219,10 +249,16 @@ export class SessionActor {
       && e.runId === runId && e.callId === reservation.callId && capacityTicket(e.payload.result))) return reservation;
   }
 
-  async agentCapabilities(runId: string): Promise<import('@achbit/protocol').AgentCapabilities> {
+  async agentRunAccess(runId: string) {
     const runtime = (await this.loadSnapshot()).state.runRuntimeSnapshots[runId];
     if (!runtime) throw new Error('run_runtime_snapshot_missing');
-    return decodeAgentCapabilities(runtime.agentCapabilities);
+    return { capabilities: decodeAgentCapabilities(runtime.agentCapabilities),
+      project: usesProjectInbox(runtime),
+      planner: runtime.collaborationRole === 'planner', projectAssignment: runtime.projectAssignment === true };
+  }
+
+  async agentCapabilities(runId: string) {
+    return (await this.agentRunAccess(runId)).capabilities;
   }
 
   /** Freeze inherited context rules from the caller's actual run, not later global defaults. */
@@ -285,10 +321,30 @@ export class SessionActor {
     return humanApprovalRoutes(await this.loadSnapshot(), runId);
   }
 
+  async resolveAgentReferences(referenceIds: readonly string[]) {
+    const requested = new Set(referenceIds);
+    const matches = new Map<string, import('@achbit/protocol').FilesystemReference>();
+    for (const event of inputReferenceMessages((await this.loadSnapshot()).events)) {
+      for (const ref of event.payload.filesystemReferences ?? []) {
+        if (!requested.has(ref.referenceId)) continue;
+        const previous = matches.get(ref.referenceId);
+        if (previous && (previous.workspaceId !== ref.workspaceId || previous.logicalPath !== ref.logicalPath || previous.kind !== ref.kind)) {
+          throw new LoopFailure('agent_reference_ambiguous', 'An attachment referenceId identifies different objects in this conversation.');
+        }
+        matches.set(ref.referenceId, ref);
+      }
+    }
+    return referenceIds.map(id => {
+      const ref = matches.get(id);
+      if (!ref) throw new LoopFailure('agent_reference_unknown', `The attachment referenceId ${id} is unavailable in this conversation.`);
+      return { ...ref };
+    });
+  }
+
   /** Coordination reads never construct transcript, activity or file-change projections. */
-  async agentSnapshot(): Promise<Pick<SessionProjection, 'sessionId' | 'recipe' | 'subagentSettings' | 'agentContext' | 'agentTasks' | 'agentChildren' | 'run'> & { environment?: import('@achbit/protocol').JsonObject; permissions: import('@achbit/protocol').UserSettings }> {
+  async agentSnapshot(): Promise<Pick<SessionProjection, 'sessionId' | 'recipe' | 'subagentSettings' | 'agentContext' | 'agentTasks' | 'agentChildren' | 'run' | 'workspaceBindings'> & { environment?: import('@achbit/protocol').JsonObject; permissions: import('@achbit/protocol').UserSettings }> {
     const state = (await this.loadSnapshot()).state;
-    return structuredClone({ sessionId: state.sessionId, recipe: state.recipe,
+    return structuredClone({ sessionId: state.sessionId, recipe: state.recipe, workspaceBindings: state.creationWorkspaceBindings,
       subagentSettings: state.run ? state.runRuntimeSnapshots[state.run.runId]?.subagentSettings : undefined, agentContext: state.agentContext,
       agentTasks: state.agentTasks, agentChildren: state.agentChildren, run: state.run,
       permissions: state.publishedPermissions ?? { ...(state.run ? state.runRuntimeSnapshots[state.run.runId]?.permissions : {}), ...state.permissionOverrides },
@@ -318,7 +374,8 @@ export class SessionActor {
   }
 
   async waitForInput(runId: string, signal?: AbortSignal, timeoutSeconds?: number,
-    done?: (snapshot: LoopSnapshot) => boolean, acceptedWait?: ControlWait): Promise<JsonObject> {
+    done?: (snapshot: LoopSnapshot) => boolean, acceptedWait?: ControlWait,
+    projectInput?: (events: readonly SessionEvent[]) => Promise<boolean>): Promise<JsonObject> {
     const initial = await this.loadSnapshot();
     const composition = initial.events.findLast(event => event.type === 'context.composed'
       && event.runId === runId && event.payload.purpose === 'agent');
@@ -350,7 +407,8 @@ export class SessionActor {
           // A request can observe queued facts during tool-view preparation without
           // consuming their input. The journal watermark is not a consumption cursor.
           if (snapshot.state.queuedInputs.some(input => input.runId === runId && input.status === 'queued')
-            || inputAfter(snapshot.events, runId, boundary) || done?.(snapshot)) return {};
+            || (projectInput ? await projectInput(snapshot.events) : inputAfter(snapshot.events, runId, boundary))
+            || done?.(snapshot)) return {};
           if (now >= deadline) return { timedOut: true };
           if (Number.isFinite(deadline)) timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
           await changed;
@@ -611,7 +669,7 @@ export class SessionActor {
     }], acceptedReply(command));
   }
 
-  private async handleCommand(command: ConversationCommand, beforeRunStart?: (runId: string) => Promise<void>): Promise<CommandReply> {
+  private async handleCommand(command: ConversationCommand, assignment?: AgentAssignmentStart): Promise<CommandReply> {
     if (this.#disposed || this.#disposeTask) throw new Error('session_actor_disposed');
     if (command.sessionId !== this.sessionId) {
       return this.reject(command, 'session_identity_mismatch', '命令不属于当前会话。');
@@ -632,6 +690,19 @@ export class SessionActor {
     }
 
     switch (command.type) {
+      case 'session.collaboration.set': {
+        const { state } = await this.loadSnapshot();
+        if (state.agentContext) return this.recordRejection(command, 'agent_session_requires_managed_task', '子代理配置由所属任务管理。');
+        const events: NewSessionEvent[] = [];
+        if (command.role === 'planner' && state.mode === 'minimal') {
+          if (!this.#createComposition) return this.recordRejection(command, 'session_mode_unavailable', '当前 Session 实现不支持模式切换。');
+          events.push({ type: 'session.mode.updated', sessionId: this.sessionId,
+            payload: { commandId: command.commandId, mode: 'full' } });
+        }
+        if (state.collaborationRole !== command.role) events.push({ type: 'session.collaboration.updated',
+          sessionId: this.sessionId, payload: { commandId: command.commandId, role: command.role } });
+        return this.commitCommand(command, events, acceptedReply(command));
+      }
       case 'session.mode.set':
         return await this.handleMode(command);
       case 'run.host.rebind':
@@ -651,7 +722,7 @@ export class SessionActor {
       case 'session.directory-index.detach':
         return await this.handleDirectoryIndexDetach(command);
       case 'message.submit':
-        return await this.handleMessage(command, beforeRunStart);
+        return await this.handleMessage(command, assignment);
       case 'message.edit':
         return await this.handleMessageEdit(command);
       case 'context.focus':
@@ -661,7 +732,7 @@ export class SessionActor {
       case 'tool.cancel':
         return await this.handleToolCancel(command);
       case 'provider.continue':
-        return this.handleProviderContinuation(command, beforeRunStart);
+        return this.handleProviderContinuation(command);
       case 'run.cancel':
         return await this.handleCancel(command);
       case 'interaction.respond':
@@ -694,6 +765,7 @@ export class SessionActor {
         environment: runtime.environment,
         ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
         pluginSelections: viewPluginSelections(snapshot, command.runId, snapshot.state.runToolViews[command.runId] ?? runtime),
+        ...legacySkillEntries(snapshot.state.runToolViews[command.runId] ?? runtime),
         refreshPlugins: true,
         workspaceBindingIds: run.workspaceBindings.map(binding => binding.workspaceId),
         previousProviderToolAliases: (snapshot.state.runToolViews[command.runId] ?? runtime).providerToolAliases,
@@ -861,7 +933,7 @@ export class SessionActor {
   private async handleDirectoryIndexDetach(
     command: Extract<ConversationCommand, { type: 'session.directory-index.detach' }>,
   ): Promise<CommandReply> {
-    if (!validProfileId(command.workspaceId)) {
+    if (!validSessionIdentity(command.workspaceId)) {
       return await this.recordRejection(
         command,
         'session_directory_index_invalid',
@@ -914,7 +986,6 @@ export class SessionActor {
 
   private async handleProviderContinuation(
     command: Extract<ConversationCommand, { type: 'provider.continue' }>,
-    beforeRunStart?: (runId: string) => Promise<void>,
   ): Promise<CommandReply> {
     const { state, events } = await this.loadSnapshot();
     const alreadyAccepted = events.some(event => event.type === 'run.started' && event.payload.continuation?.runId === command.runId);
@@ -930,7 +1001,8 @@ export class SessionActor {
     }
     const runtime = state.runRuntimeSnapshots[command.runId]!;
     const messageId = started.payload.inputMessageId;
-    const original = state.messages.find(message => message.messageId === messageId && message.role === 'user');
+    const original = state.messages.find(message => message.messageId === messageId
+      && (message.role === 'user' || message.role === 'system' && (runtime.projectAssignment || started.payload.continuation)));
     if (!original) throw new Error('run_input_message_missing');
     const continuation = { runId: command.runId, providerRequestId: turn.providerRequestId,
       retryAt: failure.error.diagnostics?.providerError?.retryAt ?? 0 };
@@ -938,14 +1010,14 @@ export class SessionActor {
       profileId: runtime.provider.profileId, reasoningEffortOverride: runtime.provider.reasoningEffortOverride ?? null,
       ...(runtime.planMode ? { planMode: runtime.planMode } : {}),
       ...(run.hostBinding ? { hostBinding: run.hostBinding } : {}),
-    }, original.content, null, undefined, beforeRunStart, { command, messageId, continuation });
+    }, original.content, null, undefined, undefined, { command, messageId, continuation });
   }
 
   private async handleMessage(
     command: Extract<ConversationCommand, { type: 'message.submit' }>,
-    beforeRunStart?: (runId: string) => Promise<void>,
+    assignment?: AgentAssignmentStart,
   ): Promise<CommandReply> {
-    return await this.handleRunInput(command, command.text, null, undefined, beforeRunStart);
+    return await this.handleRunInput(command, command.text, null, undefined, assignment);
   }
 
   private async handleFocus(
@@ -991,8 +1063,12 @@ export class SessionActor {
     submittedText: string,
     focusTask: string | null,
     edit?: { command: Extract<ConversationCommand, { type: 'message.edit' }>; revised: Extract<NewSessionEvent, { type: 'conversation.revised' }> },
-    beforeRunStart?: (runId: string) => Promise<void>,
+    assignment?: AgentAssignmentStart,
     continuation?: { command: Extract<ConversationCommand, { type: 'provider.continue' }>; messageId: string; continuation: ProviderContinuation },
+    projectRunId?: string,
+    dutyReadOnly = false,
+    projectOpinion = false,
+    projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[],
   ): Promise<CommandReply> {
     const journalCommand = continuation?.command ?? edit?.command ?? command;
     const manualPlan = command.type === 'message.submit' && command.planMode === 'manual';
@@ -1034,6 +1110,10 @@ export class SessionActor {
         });
       }
       if (!run || !['running', 'waiting'].includes(run.status)) return null;
+      if (projectRunId) throw new Error('project_member_busy');
+      if (assignment) return this.commitCommandWithinWrite(command, [], {
+        ...acceptedReply(command), status: 'rejected', error: {code:'agent_busy', message:'Agent is already running a different assignment.'},
+      });
       if (manualPlan) {
         return await this.commitCommandWithinWrite(command, [], {
           ...acceptedReply(command), status: 'rejected',
@@ -1092,14 +1172,22 @@ export class SessionActor {
     }
     await this.configureMode(before.state.mode);
     const messageId = continuation?.messageId ?? this.#nextId('message');
-    const runId = this.#nextId('run');
+    const runId = projectRunId ?? this.#nextId('run');
     const profileId = command.profileId ?? before.state.modelSettings?.profileId ?? this.#profileId;
     const reasoningEffortOverride = command.reasoningEffortOverride !== undefined
       ? command.reasoningEffortOverride
       : before.state.modelSettings && profileId === before.state.modelSettings.profileId
         ? before.state.modelSettings.reasoningEffortOverride : null;
-    const directoryReferences = command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
-    const runWorkspaceBindings = appendResourceBindings(before.state.workspaceBindings, directoryReferences);
+    // The originating assignment owns the scope, including an explicitly empty list.
+    // Recover it by input identity even when an older continuation copied the Session defaults.
+    const original = continuation && before.events.find(event => event.type === 'run.started'
+      && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot?.projectAssignment);
+    const assignmentStart = original?.type === 'run.started' ? original.payload : undefined;
+    const continuedAssignment = assignmentStart?.runtimeSnapshot;
+    const assignedBindings = projectWorkspaceBindings ?? assignmentStart?.workspaceBindings;
+    // A delegated resource is a readable address, not a new working directory.
+    const directoryReferences = assignment || projectRunId ? [] : command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
+    const runWorkspaceBindings = appendResourceBindings(assignedBindings ?? before.state.workspaceBindings, directoryReferences);
     const previousRun = before.state.run?.runId;
     const previousView = previousRun ? before.state.runToolViews[previousRun] ?? before.state.runRuntimeSnapshots[previousRun] : undefined;
     const pluginRun = before.events.findLast(event => event.type === 'run.started'
@@ -1113,13 +1201,16 @@ export class SessionActor {
       sessionId: this.sessionId,
       runId,
       workspaceBindingIds: runWorkspaceBindings.map(binding => binding.workspaceId),
-      projectInstructionBindingIds: before.state.creationWorkspaceBindings.map(binding => binding.workspaceId),
+      projectInstructionBindingIds: (assignedBindings ?? before.state.creationWorkspaceBindings).map(binding => binding.workspaceId),
       ...skillScopeInputs(before.events, before.state.creationWorkspaceBindings),
       previousProviderToolAliases: previousView?.providerToolAliases,
+      ...legacySkillEntries(pluginView),
       ...(readerSelections.length ? {
-        inheritedPluginSelections: readerSelections.map(uri => ({
-          selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160),
-        })),
+        inheritedPluginSelections: readerSelections.flatMap(uri => {
+          const selection = { selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160) };
+          const previous = pluginView?.selectedPlugins.plugins.find(plugin => plugin.uri === uri);
+          return previous ? continuingPluginSelection(previous, selection) : [selection];
+        }),
       } : {}),
       environment: savedSessionEnvironment(before.events),
       ...(command.hostBinding ? { hostBinding: { ...command.hostBinding } } : {}),
@@ -1135,6 +1226,10 @@ export class SessionActor {
       return this.recordRejection(journalCommand, 'session_mode_preparation_mismatch', '运行模式与已保存的会话选择不一致。');
     }
     const runtimeSnapshot = { ...prepared.runtimeSnapshot, mode: before.state.mode,
+      collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,
+      ...(projectRunId || continuedAssignment ? { projectAssignment: true as const } : {}),
+      ...(dutyReadOnly || continuedAssignment?.dutyReadOnly ? { dutyReadOnly: true as const } : {}),
+      ...(projectOpinion || continuedAssignment?.projectOpinion ? { projectOpinion: true as const } : {}),
       ...(manualPlan ? { planMode: 'manual' as const } : {}),
       ...(!this.#agents && prepared.runtimeSnapshot.agentToolsEnabled ? { agentToolsEnabled: false } : {}),
     };
@@ -1178,7 +1273,8 @@ export class SessionActor {
         sessionId: this.sessionId,
         payload: {
           messageId,
-          role: 'user',
+          role: projectRunId ? 'system' : 'user',
+          ...(assignment ? { assignmentTaskId: assignment.taskId } : {}),
           content: submittedText,
           ...(command.guidanceReferences?.length ? {guidanceReferences:structuredClone(command.guidanceReferences)} : {}),
           ...(command.filesystemReferences?.length
@@ -1244,7 +1340,7 @@ export class SessionActor {
       }
       throw error;
     }
-    await beforeRunStart?.(runId);
+    await assignment?.beforeRunStart(runId);
     this.startLoop({ type: 'start', runId });
     return reply;
   }
@@ -1252,7 +1348,7 @@ export class SessionActor {
   private async handleMessageFeedback(
     command: Extract<ConversationCommand, { type: 'message.feedback.set' }>,
   ): Promise<CommandReply> {
-    if (!validProfileId(command.messageId)) {
+    if (!validSessionIdentity(command.messageId)) {
       return await this.recordRejection(
         command,
         'message_feedback_target_invalid',
@@ -1540,6 +1636,7 @@ export class SessionActor {
         this.#loopFailure = await this.containLoopFailure(command.runId, error);
       })
       .finally(() => {
+        controller.abort();
         if (this.#active === active) this.#active = undefined;
         this.#onLoopFinished?.();
         this.notifyActivityChanged();
@@ -1560,6 +1657,15 @@ export class SessionActor {
     });
     const snapshot = await this.loadSnapshot();
     const view = snapshot.state.runToolViews[command.runId] ?? snapshot.state.runRuntimeSnapshots[command.runId];
+    const runtime = snapshot.state.runRuntimeSnapshots[command.runId];
+    const inbox = command.type !== 'cancel' && runtime && usesProjectInbox(runtime) && this.#agents?.mailbox
+      ? this.#agents.mailbox(command.runId, runtime.collaborationRole === 'planner', payload => this.withWrite(async () => {
+        const current = await this.loadSnapshot();
+        if (current.events.some(event => event.type === 'agent.message.received' && event.payload.deliveryId === payload.deliveryId)) return;
+        if (current.state.run?.runId !== command.runId || isTerminal(current.state.run.status)) throw new Error('project_recipient_run_finished');
+        await this.appendEvents([{ type: 'agent.message.received', sessionId: this.sessionId, runId: command.runId, payload }], current);
+      }), signal) : undefined;
+    void inbox?.listen();
     const hasProcessActivity = view?.tools.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'process' && tool.availability === 'callable')
       || Object.values(snapshot.state.processes).some(job => job.runId === command.runId);
     if (hasProcessActivity) await this.ensureProcesses(command.runId);
@@ -1601,6 +1707,7 @@ export class SessionActor {
         }),
         takeQueuedInputs: async (runId) => {
           signal.throwIfAborted();
+          await inbox?.drain();
           // A newly admitted job must publish completion while tool preparation waits.
           await this.ensureProcesses(runId);
           const captured = await this.withWrite(async () => {
@@ -1614,7 +1721,8 @@ export class SessionActor {
             const explicit = queued.flatMap(input => input.pluginSelections);
             // A previously selected project can disappear when the user changes directories,
             // even while another new selection is required by a queued input.
-            const optional = initialSelections.filter(s => explicit.length && (s.uri.endsWith('@project') || s.uri.endsWith('@user')) && !explicit.some(e => e.uri === s.uri));
+            const optional = initialSelections.filter(s => explicit.length && (s.previousMcpRegistration !== undefined
+              || (s.uri.endsWith('@project') || s.uri.endsWith('@user')) && !explicit.some(e => e.uri === s.uri)));
             const selections = [...new Map([...initialSelections.filter(s => !optional.includes(s)), ...explicit]
               .map((selection) => [selection.uri, selection])).values()];
             const recipe = recipeForMode(current.state.recipe, current.state.mode);
@@ -1638,6 +1746,7 @@ export class SessionActor {
               workspaceBindingIds,
               ...captured.discovery,
               pluginSelections: selections,
+              ...legacySkillEntries(activeView),
               inheritedPluginSelections: [...captured.optional, ...linked.map(uri => ({
                 selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160),
               }))],
@@ -1787,7 +1896,7 @@ export class SessionActor {
           restoreEnvironment: true, ...(view !== runtime ? { restoreToolViewRef: view.kernelCatalogSnapshotRef } : {}),
           existingPresentation: capturedPresentation(runtime), previousProviderToolAliases: view.providerToolAliases,
           ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
-          pluginSelections: viewPluginSelections(snapshot, runId, view),
+          pluginSelections: viewPluginSelections(snapshot, runId, view, true),
         });
         if (restored.provider.providerRuntimeRef !== runtime.provider.providerRuntimeRef
           || providerRuntimeForPurpose(restored, 'approvalReview').providerRuntimeRef !== providerRuntimeForPurpose(runtime, 'approvalReview').providerRuntimeRef
@@ -1799,10 +1908,33 @@ export class SessionActor {
       }
       return true;
     } catch (error) {
+      if (error instanceof LoopFailure && error.code === 'provider_runtime_unavailable'
+        && await this.parkLostProjectWait(snapshot, runId)) return false;
       // A restore does not create a binding to roll back. The original run owns final release.
       await this.settleRecoveryFailure(runId, error);
       return false;
     }
+  }
+
+  private async parkLostProjectWait(snapshot: LoopSnapshot, runId: string): Promise<boolean> {
+    const { state, events } = snapshot;
+    const waiting = pendingControlWait(events, runId);
+    if (!this.#agents?.parkRecovered || waiting?.type !== 'agent.control.completed'
+      || waiting.payload.operation.action !== 'projectWait' || typeof waiting.payload.operation.replyTo !== 'string'
+      || uncompletedProviderComposition(snapshot, runId) || pendingToolRequests(events, runId).length
+      || state.pendingApprovals.length || state.pendingPlan || state.pendingPluginActivation
+      || state.interactions.some(item => item.runId === runId && item.status === 'pending')
+      || Object.values(state.processes).some(job => job.runId === runId && job.status === 'active')
+      || state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')
+      || pendingWakeups(events, runId).size) return false;
+    const replyTo = waiting.payload.operation.replyTo;
+    const receipt = await this.#agents.parkRecovered(runId, replyTo, 'Resume the outstanding evidence request ' + replyTo);
+    if (!receipt.parked) return false;
+    if (typeof receipt.attemptId !== 'string') throw new Error('invalid_parked_attempt_identity');
+    const command = { schemaVersion: 'achbit.command.v3' as const, type: 'run.cancel' as const,
+      sessionId: this.sessionId, runId, commandId: 'recover-wait-' + receipt.attemptId };
+    await this.handleCancel(command);
+    return true;
   }
 
   private async settleRecoveryFailure(runId: string, error: unknown): Promise<void> {
@@ -2210,7 +2342,7 @@ function validWorkspaceBinding(value: unknown): value is {
   const binding = value as Record<string, unknown>;
   return Object.keys(binding).every((key) => ['workspaceId', 'displayName'].includes(key))
     && typeof binding.workspaceId === 'string'
-    && validProfileId(binding.workspaceId)
+    && validSessionIdentity(binding.workspaceId)
     && typeof binding.displayName === 'string'
     && Boolean(binding.displayName.trim())
     && binding.displayName.length <= 160
@@ -2254,7 +2386,8 @@ function viewPluginSelections(
   snapshot: LoopSnapshot,
   runId: string,
   view: Pick<LoopSnapshot['state']['runRuntimeSnapshots'][string], 'selectedPlugins'>,
-) {
+  restoreBoundView = false,
+): PreparedPluginSelection[] {
   const started = snapshot.events.find((event): event is Extract<
     SessionEvent,
     { type: 'run.started' }
@@ -2267,10 +2400,11 @@ function viewPluginSelections(
     event.type === 'input.accepted'
     && event.payload.messageId === started.payload.inputMessageId
   ));
-  return view.selectedPlugins.plugins.map((plugin, index) => (
-    input?.payload.pluginSelections?.find(selection => selection.uri === plugin.uri)
-    ?? { selectionId: `plugin-selection:${runId}:${index}`, uri: plugin.uri, label: plugin.uri.slice(0, 160) }
-  ));
+  return view.selectedPlugins.plugins.flatMap((plugin, index) => {
+    const selection = input?.payload.pluginSelections?.find(item => item.uri === plugin.uri)
+      ?? { selectionId: `plugin-selection:${runId}:${index}`, uri: plugin.uri, label: plugin.uri.slice(0, 160) };
+    return restoreBoundView ? [selection] : continuingPluginSelection(plugin, selection);
+  });
 }
 
 function closesAssistantDraft(
@@ -2294,8 +2428,11 @@ function closesAssistantDraft(
 }
 
 function validProfileId(value: string): boolean {
+  return validSessionIdentity(value) && value.length <= 128;
+}
+
+function validSessionIdentity(value: string): boolean {
   return typeof value === 'string' && value.length > 0
-    && value.length <= 128
     && value.trim() === value
     && !/[\u0000-\u001f\u007f]/u.test(value);
 }
@@ -2318,7 +2455,7 @@ function validateFilesystemReferences(
       !reference
       || typeof reference !== 'object'
       || typeof reference.referenceId !== 'string'
-      || !validProfileId(reference.referenceId)
+      || !validSessionIdentity(reference.referenceId)
       || referenceIds.has(reference.referenceId)
       || !validWorkspaceBinding({
         workspaceId: reference.workspaceId,

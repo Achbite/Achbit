@@ -77,11 +77,15 @@
     const rect = element.getBoundingClientRect();
     const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
     return { mode: 'element', rect: { x, y, width: Math.max(0, Math.min(innerWidth, rect.right) - x), height: Math.max(0, Math.min(innerHeight, rect.bottom) - y) }, selector: selector(element),
-      text: (element.innerText ?? element.getAttribute('aria-label') ?? '').trim().slice(0, 1600), tag: element.localName };
+      text: (element.innerText?.trim() || element.getAttribute('aria-label') || '').trim().slice(0, 1600), tag: element.localName };
   }
   function targetAt(x, y) {
     host.style.visibility = 'hidden';
-    try { return elementTarget(document.elementFromPoint(x, y)); }
+    try {
+      const hit = document.elementFromPoint(x, y);
+      const control = hit?.closest('button, a[href], summary, label, [role="button"], [role="tab"], [role="menuitem"]');
+      return elementTarget(control ?? hit);
+    }
     finally { host.style.visibility = ''; }
   }
   function region(x, y) {

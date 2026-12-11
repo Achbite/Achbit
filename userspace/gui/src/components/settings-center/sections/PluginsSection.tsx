@@ -1,9 +1,10 @@
 import PluginMarketplace from './PluginMarketplace';
 import GitHubPluginAccount from './GitHubPluginAccount';
 import { manageLocalPlugin } from '../../../services/pluginManagement';
+import type { InstalledPluginIdentity } from '../../../services/pluginMarketplace';
 import { watchServicePlugins, type ServicePluginStatus } from '../../../services/servicePlugins';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
-import { Button, DisclosureSummary, IconButton, ModalDialog, ToggleSwitch } from '../../../ui-components';
+import { Button, DisclosureSummary, IconButton, SegmentedControl, ModalDialog, ToggleSwitch } from '../../../ui-components';
 import { localizePlugin, uiPluginText } from '../../../pluginLocalization';
 import { useUiLanguage } from '../../../useUiLanguage';
 import { useSettingsSearchEntries } from '../settingsSearch';
@@ -17,7 +18,7 @@ import { useSettingsStore } from '../../../state/settingsStore';
 import { useUiPlugins } from '../../../ui-plugins/UiPlugins';
 import { inspectLocalPlugin, installLocalPlugin, type LocalPluginInspection } from '../../../ui-plugins/source';
 import { UiPluginShowcase } from '../../../ui-plugins/UiPluginShowcase';
-import { errorText } from '../../../ui-plugins/runtime';
+import { errorText, type UiPluginEntry } from '../../../ui-plugins/runtime';
 import AchbitShellIcon from '../../shared/AchbitShellIcon';
 import ProjectFolderDialog from '../../workspace-open-dialog/ProjectFolderDialog';
 import { captureFocusReturn, returnInteractionFocus, useInteractionFocus, type FocusReturn } from '../../shared/interactionFocus';
@@ -40,9 +41,11 @@ type Item = {
   key: string;
   sourceId: string;
   path?: string;
+  managementTarget?: string;
   error?: string;
   status: string;
   kind: 'ui' | 'tool' | 'guidance' | 'service';
+  display?: UiPluginEntry;
   service?: ServicePluginStatus;
   source?: Source;
 };
@@ -53,6 +56,9 @@ function sourceList(value: unknown): Source[] {
   return decoded;
 }
 const filename = (path: string) => path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
+const registrationTarget = (kind: LocalPluginInspection['kind'], id: string | undefined, path: string | undefined) =>
+  id ? `${kind}:${id}` : path;
+const managedSettings = { guidance: 'skills.mounts', cli: 'plugins.sources', service: 'plugins.services', ui: 'workbench.uiPlugins' };
 
 /** Inventory reads the existing settings owners and live display registry; saving does not invent runtime state. */
 export interface PluginsView { tab: 'all' | 'enabled' | 'discover'; search: string }
@@ -73,7 +79,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     [itemErrors, setItemErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false),
     [revision, setRevision] = useState(0);
-  const [managePath, setManagePath] = useState<string | null>(null);
+  const [manageTarget, setManageTarget] = useState<InstalledPluginIdentity | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null),
     [choosing, setChoosing] = useState(false);
   const [candidate, setCandidate] = useState<LocalPluginInspection | null>(null);
@@ -167,6 +173,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         key: owner.key,
         sourceId: owner.id,
         path: owner.path,
+        managementTarget: owner.key === 'skills.mounts' ? registrationTarget('guidance', owner.id, owner.path)
+          : owner.key === 'plugins.sources' ? registrationTarget('cli', owner.id, owner.path) : undefined,
         error: plugin.error ? `${plugin.error.code}: ${plugin.error.message}` : undefined,
         status: plugin.enabled ? (plugin.available ? t(language, 'settings.plugins.chooseReady') : t(language, 'settings.plugins.unavailable')) : t(language, 'settings.plugins.disabled'),
         kind: plugin.contributionKind === 'skill' ? 'guidance' : 'tool',
@@ -186,6 +194,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
       key: 'workbench.uiPlugins',
       sourceId: path,
       path,
+      managementTarget: registrationTarget('ui', source.id, path),
       error: entry?.error ?? metadataErrors[path],
       status:
         entry?.status === 'error'
@@ -198,6 +207,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                 ? t(language, 'settings.plugins.updating')
                 : t(language, 'settings.plugins.waiting'),
       kind: 'ui',
+      display: entry,
       source,
     });
   }
@@ -205,11 +215,20 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     items.push({
       id: `service:${service.id}`, name: service.name, description: service.description,
       enabled: service.enabled, key: 'plugins.services', sourceId: service.id, path: service.path,
+      managementTarget: registrationTarget('service', service.id, service.path),
       error: service.error ?? undefined, kind: 'service', service,
-      status: service.status === 'running' ? (chinese ? '运行中' : 'Running')
+      status: service.status === 'starting' ? (chinese ? '启动中' : 'Starting')
+        : service.status === 'running' ? (chinese ? '运行中' : 'Running')
         : service.status === 'failed' ? t(language, 'settings.plugins.failed')
         : service.enabled ? (chinese ? '已停止' : 'Stopped') : t(language, 'settings.plugins.disabled'),
     });
+  }
+  const mountIds = new Map<string, Set<string>>();
+  for (const item of items) {
+    if (item.key !== 'skills.mounts' || !item.path) continue;
+    const ids = mountIds.get(item.path) ?? new Set<string>();
+    ids.add(item.sourceId);
+    mountIds.set(item.path, ids);
   }
   useSettingsSearchEntries('plugins', [
     { id: 'plugin-marketplace', title: t(language, 'settings.plugins.market.discover'), category: 'plugins' },
@@ -218,18 +237,24 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
   const shown = items.filter(
     (item) =>
       (tab !== 'enabled' || item.enabled) &&
-      `${item.name} ${item.description}`
+      `${item.name} ${item.description} ${item.sourceId}`
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
   useEffect(() => {
-    if (tab !== 'all' || !managePath) return;
-    const item = items.find(item => item.path === managePath);
-    if (!item) return;
-    setExpanded(item.id);
-    setManagePath(null);
-    document.getElementById('setting-plugin-' + item.id)?.scrollIntoView({ block: 'nearest' });
-  }, [tab, managePath, items]);
+    if (tab !== 'all' || !manageTarget) return;
+    const family = items.filter(item => item.key === managedSettings[manageTarget.kind]);
+    const exact = manageTarget.registrationId ? family.filter(item => item.managementTarget === manageTarget.registrationId) : [];
+    const matches = exact.length ? exact : family.filter(item => item.path === manageTarget.path
+      && (!manageTarget.registrationId || item.managementTarget === item.path));
+    if (!matches.length) return;
+    if (new Set(matches.map(item => item.managementTarget)).size === 1) {
+      const item = matches[0]!;
+      setExpanded(item.id);
+      document.getElementById('setting-plugin-' + item.id)?.scrollIntoView({ block: 'nearest' });
+    }
+    setManageTarget(null);
+  }, [tab, manageTarget, items]);
   const refreshInstallation = async () => {
     await useSettingsStore.getState().loadUserSettings();
     setRevision(value => value + 1);
@@ -243,8 +268,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
       return next;
     });
     try {
-      if (item.path && ['plugins.sources', 'plugins.services', 'workbench.uiPlugins', 'skills.mounts'].includes(item.key) && !replacement) {
-        await manageLocalPlugin(remove ? 'remove' : enabled ? 'enable' : 'disable', item.path);
+      if (item.managementTarget && !replacement) {
+        await manageLocalPlugin(remove ? 'remove' : enabled ? 'enable' : 'disable', item.managementTarget);
         await useSettingsStore.getState().loadUserSettings();
         if (remove) setExpanded(null);
         setRevision(value => value + 1);
@@ -301,7 +326,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     setBusy(true);
     setError(null);
     try {
-      await installLocalPlugin(candidate.manifestPath, updating?.path);
+      if (updating?.managementTarget) await manageLocalPlugin('update', updating.managementTarget, candidate.manifestPath);
+      else await installLocalPlugin(candidate.manifestPath);
       await refreshInstallation();
       setUpdating(null);
       setCandidate(null);
@@ -345,7 +371,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         </Button>}
       </header>
       <div className="plugin-manager__toolbar">
-        <div className="plugin-manager__nav" role="group" aria-label={t(language, 'settings.plugins.market.sections')}>
+        <SegmentedControl className="plugin-manager__nav" aria-label={t(language, 'settings.plugins.market.sections')}>
           {(['all', 'enabled'] as const).map(key => (
             <Button key={key} aria-pressed={tab === key} onClick={() => setView({ tab: key, search })}>
               {t(language, 'settings.plugins.views.' + key)}{' '}
@@ -355,7 +381,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
           <Button id="setting-plugin-marketplace" aria-pressed={tab === 'discover'} onClick={() => setView({ tab: 'discover', search })}>
             {t(language, 'settings.plugins.market.discover')}
           </Button>
-        </div>
+        </SegmentedControl>
         {tab !== 'discover' && <div className="plugin-manager__tools">
           <label>
             <AchbitShellIcon name="search" />
@@ -376,8 +402,9 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
           />
         </div>}
       </div>
-      <PluginMarketplace active={tab === 'discover'} language={language} onInstalled={() => void refreshInstallation()} onManage={path => {
-        setManagePath(path);
+      <PluginMarketplace active={tab === 'discover'} language={language} onInstalled={() => void refreshInstallation()} onManage={target => {
+        setExpanded(null);
+        setManageTarget(target);
         setView({ tab: 'all', search: '' });
       }} />
       <div hidden={tab === 'discover'}>
@@ -407,7 +434,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                 onClick={() => setExpanded(expanded === item.id ? null : item.id)}
               >
                 <strong>{item.name}</strong>
-                <span>{item.description}</span>
+                <span>{item.description}{item.key === 'skills.mounts' && item.path && (mountIds.get(item.path)?.size ?? 0) > 1 ? ' · ' + item.sourceId : ''}</span>
               </button>
               <span
                 className={
@@ -427,14 +454,12 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                   disabled={busy}
                   onChange={(event) => void save(item, event.target.checked)}
               />
-              <button
+              <IconButton icon={expanded === item.id ? 'chevronDown' : 'chevronRight'}
                 className="reader-icon-button"
                 aria-label={t(language, 'settings.plugins.details', { name: item.name })}
                 aria-expanded={expanded === item.id}
                 onClick={() => setExpanded(expanded === item.id ? null : item.id)}
-              >
-                <AchbitShellIcon name={expanded === item.id ? 'chevronDown' : 'chevronRight'} />
-              </button>
+               />
             </div>
             {(item.error || itemErrors[item.id]) && (
               <p role="alert" className="settings-error">
@@ -486,7 +511,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                   />
                 )}
                 <div className="settings-actions">
-                  {item.path && ['workbench.uiPlugins', 'plugins.services', 'plugins.sources', 'skills.mounts'].includes(item.key) && (
+                  {item.managementTarget && (
                     <button className="settings-button" disabled={busy}
                       onClick={() => { setUpdating(item); setChoosing(true); }}>
                       {chinese ? '更新…' : 'Update…'}
@@ -511,10 +536,10 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                     </button>
                   )}
                 </div>
-                {item.kind === 'ui' && item.enabled && (
+                {item.display?.manifest && item.enabled && (
                   <details className="settings-disclosure">
                     <DisclosureSummary>{t(language, 'settings.plugins.showcase')}</DisclosureSummary>
-                    <UiPluginShowcase language={language} />
+                    <UiPluginShowcase key={item.display.path} language={language} entry={item.display} />
                   </details>
                 )}
               </div>

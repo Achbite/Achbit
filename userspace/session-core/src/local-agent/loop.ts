@@ -2,7 +2,7 @@ import type { LoopSnapshot, LoopCommand, AgentLoopDeps, LoopResult } from './loo
 import { providerRuntimeForPurpose } from '@achbit/protocol';
 import type { NewSessionEvent, RunSettlement } from '@achbit/protocol';
 import {
-  hasSettlement, settlementResult, uncompletedProviderComposition, providerTurnTerminalEvent,
+  hasSettlement, settlementResult, uncompletedProviderComposition, providerTurnTerminalEvent, failedProviderTurnFacts,
   runRuntimeSnapshot, finishingResult, throwIfAborted, latestAgentEvidenceSequence, runWorkspaceContext,
   localAgentError,
 } from './loopFacts.js';
@@ -13,6 +13,7 @@ import {
 import {
   acquireCapabilities, ToolViewRetirementFailure, releaseCapabilities, CapabilityReleaseFailure,
 } from './loopCapabilities.js';
+import type { ConfirmedProjectReply } from './projectMailbox.js';
 import { prepareControlTurn, settleProviderTurn } from './loopTurn.js';
 import { continueCompaction, pendingContextCompaction } from './compaction.js';
 import { performContextCompaction, prepareTurnBudget } from './loopContext.js';
@@ -20,6 +21,7 @@ import { LoopFailure, ProviderReportedFailure, ProviderCompletedFailure } from '
 import { waitForRetryAt } from './providerAttempts.js';
 import { modelContextEvents } from './modelContext.js';
 import { stageForRequest } from './sessionCapabilities.js';
+import { coordinatorAudience, usesProjectInbox } from './sessionMode.js';
 import { consumeProvider } from './loopProvider.js';
 import { capacityTicket, CapacityStartUnknown } from './agentCapacity.js';
 import { TruncatedToolOutput } from './truncatedOutput.js';
@@ -147,14 +149,16 @@ export async function runAgentLoop(
       try {
         const capabilities = lease.implementation;
         snapshot = await deps.readSnapshot();
+        let projectReply: ConfirmedProjectReply | undefined;
         if (capabilities.controls) {
-          const prepared = await prepareControlTurn(snapshot, deps, runId, signal);
+          const prepared = await prepareControlTurn(snapshot, deps, runId, signal, restoreApprovals);
           if ('status' in prepared) return prepared;
           snapshot = prepared;
+          projectReply = prepared.projectReply;
         }
         const pendingCompaction = !snapshot.state.pendingPluginActivation && capabilities.compaction && pendingContextCompaction(snapshot.events, runId);
         if (pendingCompaction) {
-          await performContextCompaction(snapshot, pendingCompaction, runId, deps, signal, commit);
+          await performContextCompaction(snapshot, pendingCompaction, runId, deps, signal, commit, projectReply);
           continue;
         }
         const waitingForTools = await dispatchPendingTools(snapshot, deps, runId, signal, restoreApprovals);
@@ -194,12 +198,14 @@ export async function runAgentLoop(
         }
         deps.activity?.checkpoint(snapshot);
         const agentEvidenceRevision = capabilities.controls ? latestAgentEvidenceSequence(snapshot.events, runId) : 0;
+        const audience=coordinatorAudience(runtime, snapshot.events, runId);
         const preparedProviderRequest = await capabilities.context.prepare({
           sessionId: snapshot.state.sessionId,
           runId,
           runtime,
           events: modelContextEvents(snapshot.events),
           historyEvents: snapshot.events,
+          projectReply,
           responseConstraint: 'normal',
           toolGuidance: deps.composition.toolGuidance,
           toolStage: stageForRequest(capabilities, runtime, snapshot.state),
@@ -222,23 +228,26 @@ export async function runAgentLoop(
           directoriesChanged = run?.runId === runId && (run.workspaceBindings.length !== requestDirectoryIds.length
             || run.workspaceBindings.some((binding, i) => binding.workspaceId !== requestDirectoryIds[i]));
           return directoriesChanged ? [] : [{ type: 'context.composed', sessionId: current.state.sessionId,
-            runId, payload: preparedProviderRequest.receipt }];
+            runId, payload: {...preparedProviderRequest.receipt, ...(audience ? {outputAudience:audience} : {})} }];
         });
         if (directoriesChanged) continue;
         let turn;
         try {
           turn = await consumeProvider(preparedProviderRequest.request, preparedProviderRequest.toolCodec,
-            runId, deps, signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')));
+            runId, audience==='internal' ? {...deps, updateAssistantDraft:()=>{}, updateReasoning:()=>{}, recordVisibleResponse:undefined} : deps,
+            signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
+            usesProjectInbox(runtime));
         } catch (error) {
           if (!(error instanceof TruncatedToolOutput) || signal.aborted) throw error;
           await commit({ type: 'provider.turn.settled', sessionId: snapshot.state.sessionId, runId,
             payload: { providerRequestId: preparedProviderRequest.request.requestId, purpose: 'agent',
-              providerRuntimeRef: runtime.provider.providerRuntimeRef, outcome: 'failed',
+              providerRuntimeRef: runtime.provider.providerRuntimeRef, outcome: 'failed', ...(audience ? {outputAudience:audience} : {}),
               error: error.failure, toolCallInputs: error.calls } });
           continue;
         }
         // A composed request or a failed transport is not acknowledgement. Only after the
         // matching main response completes, attribute the carriers selected for that request.
+        if (audience) turn.completion.outputAudience=audience;
         turn.completion.processResults = deliveredByRequest(snapshot.events, runId, preparedProviderRequest.receipt.messages);
         const result = await settleProviderTurn(snapshot, turn, preparedProviderRequest.receipt, runtime,
           capabilities, lease, agentEvidenceRevision, runId, requestDirectoryIds, deps, signal);
@@ -268,13 +277,8 @@ export async function runAgentLoop(
       if (!hasSettlement(snapshot.events, runId)) {
         await commit([
           ...(pendingProvider
-            ? [providerTurnTerminalEvent(
-                snapshot.state.sessionId,
-                runId,
-                pendingProvider,
-                providerRuntimeForPurpose(runRuntimeSnapshot(snapshot, runId), pendingProvider.purpose).providerRuntimeRef,
-                { outcome: 'failed', error: failure },
-              )]
+            ? failedProviderTurnFacts(snapshot.state.sessionId, runId, pendingProvider,
+                providerRuntimeForPurpose(runRuntimeSnapshot(snapshot, runId), pendingProvider.purpose), requestError, failure)
             : []),
           {
             type: 'run.finishing',

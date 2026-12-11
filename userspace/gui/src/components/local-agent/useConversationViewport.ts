@@ -32,35 +32,48 @@ interface ConversationViewportInput {
   timelineExtentKey: string;
 }
 
-export function useConversationViewport({
+export function useConversationViewport({ projection, ...input }: ConversationViewportInput) {
+  return useReadingViewport({ ...input, surface: !!projection && projection.sessionId === input.sessionId,
+    contentRevision: projection, initialPosition: 'saved' });
+}
+
+type ReadingViewportInput = Pick<ConversationViewportInput, 'sessionId' | 'loading'> &
+  Partial<Omit<ConversationViewportInput, 'sessionId' | 'loading' | 'projection'>> & {
+    surface: boolean; contentRevision?: unknown; initialPosition: 'saved' | 'latest' | 'addressed';
+  };
+
+export function useReadingViewport({
   sessionId,
   loading,
-  projection,
+  surface,
+  contentRevision,
+  initialPosition,
   createdAt,
   rememberAnchor,
   presentationLayoutKey,
   assistantDraftLayoutKey,
   localTail,
   timelineExtentKey,
-}: ConversationViewportInput) {
+}: ReadingViewportInput) {
   const [followingLatest, setFollowingLatest] = useState(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const messageEndRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const activeViewRef = useRef<string | null>(sessionId);
-  const sessionViewportsRef = useRef(new Map<string, SessionViewport>(restoredInterfaceView<[string, SessionViewport][]>('conversationViewports', [])));
+  const rememberView = initialPosition === 'saved';
+  const sessionViewportsRef = useRef(new Map<string, SessionViewport>(rememberView
+    ? restoredInterfaceView<[string, SessionViewport][]>('conversationViewports', []) : []));
   const pendingViewportRestoreRef = useRef<string | null>(null);
   // Explicit navigation and disk restoration retain their row until the next reader gesture.
   const placedFor = useRef<string | null>(null);
-  if (sessionId && !sessionViewportsRef.current.has(sessionId)) {
+  if (rememberView && sessionId && !sessionViewportsRef.current.has(sessionId)) {
     const anchor = readPosition(sessionId, createdAt);
     if (anchor) {
       placedFor.current = sessionId;
       sessionViewportsRef.current.set(sessionId, { mode: 'detached', scrollTop: 0, anchor });
     }
   }
-  const surface = !!projection && projection.sessionId === sessionId;
   const followingLatestRef = useRef(true);
   const gesture = useRef<{ direction: 'up' | 'down'; edge: number } | null>(null);
   const measureJump = useCallback(() => {
@@ -85,7 +98,7 @@ export function useConversationViewport({
     return { scrollTop: body.scrollTop, ...(node && bounds
       ? { anchor: { key: node.dataset.conversationAnchor!, offset: bounds.top - top } } : {}) };
   }, [anchors]);
-  useEffect(() => registerInterfaceReloadView('conversationViewports', () => {
+  useEffect(() => rememberView ? registerInterfaceReloadView('conversationViewports', () => {
     const id = activeViewRef.current;
     const body = bodyRef.current;
     // Don't replace a known reading position with placeholder geometry on
@@ -94,7 +107,7 @@ export function useConversationViewport({
       sessionViewportsRef.current.set(id, { mode: followingLatestRef.current ? 'following' : 'detached', ...capturePosition() });
     }
     return [...sessionViewportsRef.current];
-  }), [anchors, capturePosition]);
+  }) : undefined, [rememberView, anchors, capturePosition]);
   const writeScrollTop = useCallback((top: number) => {
     const body = bodyRef.current;
     if (!body) return;
@@ -153,11 +166,11 @@ export function useConversationViewport({
     if (!reachedGestureEdge && tailDistance(body) > LATEST_TOLERANCE) return false;
     // Preserve a deliberately addressed row through temporary scroll clamping.
     // An outer reader gesture releases it; a transcript that fits has no history below.
-    if (placedFor.current !== null && scrollRange(body) > LATEST_TOLERANCE) return false;
+    if (placedFor.current !== null && (initialPosition === 'addressed' || scrollRange(body) > LATEST_TOLERANCE)) return false;
     setLatestFollowMode(true);
     if (reachedGestureEdge) writeScrollTop(body.scrollHeight);
     return true;
-  }, [setLatestFollowMode, writeScrollTop]);
+  }, [setLatestFollowMode, writeScrollTop, initialPosition]);
 
   const readerLeftTail = useCallback(() => {
     const body = bodyRef.current, start = gesture.current;
@@ -224,6 +237,7 @@ export function useConversationViewport({
     if (placedFor.current && placedFor.current === activeViewRef.current) {
       const saved = sessionViewportsRef.current.get(placedFor.current);
       if (saved) restorePosition(saved);
+      else measureJump();
       return;
     }
     if (scrollFrameRef.current !== null) return;
@@ -237,7 +251,7 @@ export function useConversationViewport({
       const saved = activeViewRef.current ? sessionViewportsRef.current.get(activeViewRef.current) : undefined;
       if (saved?.mode === 'detached') { restorePosition(saved); resumeAtTail(); }
     });
-  }, [placeFollowing, restorePosition, resumeAtTail, sampleReaderPosition, sessionId]);
+  }, [placeFollowing, restorePosition, resumeAtTail, sampleReaderPosition, sessionId, measureJump]);
   const scheduleScrollToLatest = useCallback(() => {
     if (followingLatestRef.current && pendingViewportRestoreRef.current === null) preserveReadingPosition();
   }, [preserveReadingPosition]);
@@ -271,22 +285,26 @@ export function useConversationViewport({
     if (!sessionId || !surface) return;
     const body = bodyRef.current;
     if (!body) return;
+    if (!rememberView) {
+      sessionViewportsRef.current.delete(sessionId);
+      placedFor.current = initialPosition === 'addressed' ? sessionId : null;
+    }
     const saved = sessionViewportsRef.current.get(sessionId);
-    const following = saved?.mode !== 'detached';
+    const following = initialPosition !== 'addressed' && saved?.mode !== 'detached';
     applyLatestFollowMode(following);
     // Position the available rows once. Later virtual-row and rich-content
     // resizes use the ordinary anchor owner, which yields to reader input.
     pendingViewportRestoreRef.current = null;
     anchors.invalidate();
     if (following) placeFollowing();
-    else { restorePosition(saved!); resumeAtTail(); }
-  }, [sessionId, surface, applyLatestFollowMode, anchors, restorePosition, placeFollowing, resumeAtTail]);
+    else if (saved) { restorePosition(saved); resumeAtTail(); }
+  }, [sessionId, surface, initialPosition, rememberView, applyLatestFollowMode, anchors, restorePosition, placeFollowing, resumeAtTail]);
 
   // New output follows the tail only while the reader is following.
   useLayoutEffect(() => {
     if ((surface || (!sessionId && localTail)) && pendingViewportRestoreRef.current === null
       && (followingLatestRef.current || resumeAtTail())) placeFollowing();
-  }, [projection, surface, sessionId, localTail, assistantDraftLayoutKey, presentationLayoutKey, followingLatest, placeFollowing, resumeAtTail, timelineExtentKey]);
+  }, [contentRevision, surface, sessionId, localTail, assistantDraftLayoutKey, presentationLayoutKey, followingLatest, placeFollowing, resumeAtTail, timelineExtentKey]);
 
   useEffect(() => {
     const body = bodyRef.current;

@@ -83,7 +83,12 @@ export async function listenNativeActivation(listener: (page: NativePage) => voi
   if (!window.__TAURI__?.event) throw new Error('Native browser page events are unavailable.');
   return window.__TAURI__.event.listen<NativePage>('achbit:browser-activate', ({ payload }) => listener(payload));
 }
-export interface NativeBrowserChromeEvent { previewId: string; action?: string; error?: string | null }
+export interface NativeBrowserChromeEvent { previewId: string; menuRequest?: string; action?: string; error?: string | null }
+export function popupNativeBrowserTools(page: NativePage, requestId: string, anchor: [number,number], language: string, busy: boolean) {
+  const { hostInstanceId, windowLabel, sessionId, previewId } = page;
+  return window.__TAURI__!.core!.invoke!<void>('achbit_browser_tools_menu',
+    { binding:{hostInstanceId,windowLabel,sessionId}, previewId, requestId, anchor, language, busy });
+}
 export async function listenNativeBrowserChrome(listener: (event: NativeBrowserChromeEvent) => void): Promise<() => void> {
   if (!hasNativeBrowser()) return () => {};
   if (!window.__TAURI__?.event) throw new Error('Native browser page events are unavailable.');

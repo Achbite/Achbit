@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { continuingPluginSelection } from '../dist/local-agent/pluginActivation.js';
 import { createProviderToolAliases } from '../dist/local-agent/providerToolCodec.js';
 import { sessionControlToolDefinitions } from '../dist/index.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
@@ -86,4 +87,14 @@ test('activated plugins survive completed Loops and journal reload, merge explic
   assert.equal(new Set(preparation.released.map(release => release.runId)).size, 4);
   assert.notEqual(starts[1].payload.runtimeSnapshot.tools.find(tool => tool.name === 'browser.observe').toolBindingRef,
     starts[2].payload.runtimeSnapshot.tools.find(tool => tool.name === 'browser.observe').toolBindingRef);
+});
+
+test('historical MCP selection requires exactly one original registration capability', () => {
+  const uri = 'plugin://scout@mcp';
+  const selection = { selectionId: 'sel:old', uri, label: 'Scout' };
+  const restore = capabilityRefs => continuingPluginSelection({ uri, capabilityRefs }, selection);
+  assert.deepEqual(restore(['mcp-server:Scout']), [{ ...selection, previousMcpRegistration: 'Scout' }]);
+  assert.deepEqual(restore([]), []);
+  assert.deepEqual(restore(['mcp-server:']), []);
+  assert.deepEqual(restore(['mcp-server:Scout', 'mcp-server:scout']), []);
 });

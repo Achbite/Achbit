@@ -161,11 +161,14 @@ test('a running Shell stays folded until explicit disclosure, retaining live out
   assert.doesNotMatch(quiet,/sleep 120|尚无输出|120 秒|<pre>|local-agent__tool-stop/);
   layout.state.set('tool-group:expanded',true);
   const entries = render(activity);
-  assert.match(entries,/sleep 120/); assert.match(entries,/120 秒/);
+  assert.match(entries,/sleep 120/);
+  assert.match(entries,/data-shell-status="agent.run.status.running">运行中</);
+  assert.doesNotMatch(entries,/120 秒|已送入主模型请求/);
   assert.match(entries,/local-agent__tool-stop/,'the expanded list retains per-command cancellation without opening details');
   assert.doesNotMatch(entries,/尚无输出|<pre>/,'opening the group only reveals entries');
   layout.state.set(`tool:${activity.activityId}:expanded`,true);
   const emptyDetails = render(activity);
+  assert.match(emptyDetails,/120 秒/,'elapsed time follows the disclosed execution');
   assert.match(emptyDetails,/尚无输出/);
   assert.doesNotMatch(emptyDetails,/退出码/,'a quiet active command has no fabricated final result');
   layout.state.set('tool-group:expanded',false);
@@ -657,6 +660,7 @@ test('Reader restores its selected tab before runtime but mounts no content or t
   const [{ResourcePreview}]=await loadGuiModules(t,['/src/components/local-agent/ResourcePreview.tsx']);
   const preview={sessionId:'session:reader-pending',tabs:[{id:'readme',target:{kind:'workspace',workspaceId:'workspace:one',logicalPath:'README.md'}}],
     activeId:'readme',visible:true,expanded:false,width:55,error:null,treeVisible:true,
+    pane: { ref: { current: null }, displayed: 'split', leaving: false },
     selectTab(){},closeTab(){},newPage(){},expand(){},resize(){},openTarget(){}};
   const pending=renderToStaticMarkup(createElement(ResourcePreview,{ready:false,language:'en-US',preview}));
   assert.match(pending,/README.md/);assert.match(pending,/aria-selected="true"/);assert.match(pending,/aria-busy="true"/);

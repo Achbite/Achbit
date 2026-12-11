@@ -48,6 +48,8 @@ For automatic updates, download the `.AppImage` for your architecture, place it 
 
 Once the terminal commands below are available, run `achbit-cli connections` to list saved profiles. Start a CLI conversation with `achbit-cli --model <profile-id> chat -C .` from the project folder, using the ID from that list. In the TUI, use `/model` to choose a profile and `/sessions` to resume a conversation.
 
+**Experimental in 0.8.1.** In the GUI, choose **Collaboration** to give registered agents such as Codex, DeepSeek Harness (DSH), and Pi roles in one conversation. Open the conversation bus to follow handoffs and review the delivery. To let the coordinator assemble the team, enable full member configuration for that conversation under **Settings → Agent management → Collaboration settings**.
+
 ### Terminal command registration
 
 - **macOS and Linux:** Registration is opt-in and applies to the selected shell. On Linux, start with `./achbit-cli path install --shell bash` from the archive or `./Achbit.AppImage --cli path install --shell bash` (substitute the actual AppImage filename). `achbit path status --shell bash` distinguishes the entry saved in that shell's profile from the PATH inherited by this process. `achbit path remove --shell bash` removes only Achbit's marked entry; open a new terminal after install or remove. Use `zsh` or `fish` for those shells instead. Wrappers in `~/.local/share/achbit/commands` may serve multiple shells and are retained on removal. Unrelated launchers and symlinked profiles are not overwritten.
@@ -146,6 +148,8 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 3. 在会话中查看回答和工具结果。点击引用的文件或浏览器预览可在旁边查看。之后可以从导航栏回到项目并继续这段会话。
 
 注册好下文的终端命令后，运行 `achbit-cli connections` 查看已保存的模型配置。从项目目录执行 `achbit-cli --model <profile-id> chat -C .` 即可开始 CLI 会话，请将 `<profile-id>` 换成列表中的配置 ID。在 TUI 中，`/model` 用于选择模型，`/sessions` 用于继续已有会话。
+
+**0.8.1 实验功能。** 在 GUI 选择「协作」，可以让已注册的 Codex、DeepSeek Harness（DSH）和 Pi 在同一个对话中分工。打开会话总线可以追踪交接、查看交付复核。需要由中心自行组队时，在「设置 → Agent 管理 → 协作设置」中为当前对话开启完全配置。
 
 ### 注册终端命令
 

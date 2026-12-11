@@ -64,7 +64,7 @@ For an explicitly requested validated automation or artifact-publication workflo
 | `mode` | Effects after `--confirm` |
 | --- | --- |
 | `local` | Grouped local commits, optional version commit, `test.sh required`, `build.sh --stage code`; no remote access |
-| `pr` | Local flow, push to `origin`, create/update the matching open PR; no merge |
+| `pr` | Local flow, push to `origin`, create a PR or verify and reuse a matching open PR; no merge |
 | `merge` | PR flow, merge commit, fast-forward the selected local source branch; no tag or Release |
 | `release` | Merge flow, package explicit platforms from the merged commit, sign/feed, tag, draft/upload, publish and verify |
 
@@ -87,7 +87,9 @@ A minimal local input is:
 
 `branch` must be the current non-protected branch. Each `paths` item is an exact repository-relative file, not a directory, glob or hunk. Groups must cover all current non-ignored changes exactly once; an existing staged index or unlisted change is rejected rather than silently included. Renames are represented by old and new paths. Use `"commits": []` for already committed, clean source. Optional `version` and `version_message` delegate synchronization to `version.py` and produce a separate version commit only if its owned files change.
 
-For `pr`, `merge` or `release`, supply `base` and the English PR title and body. The CLI sends the supplied body directly to GitHub. Use the [PR template](../.github/pull_request_template.md) and [reporting guide](contributing/agent-report.md). The script checks for content under all three required headings before printing the plan or carrying out any action. It accepts level-two or level-three headings. A specific account of a skipped check and the remaining gap is valid verification information.
+For `pr`, `merge` or `release`, supply `base` and the English PR title and body. The CLI uses the supplied text to create a new PR. For an existing PR it reads the live title and body; it never replaces them with the manifest. Use the [PR template](../.github/pull_request_template.md) and [reporting guide](contributing/agent-report.md). The script checks for content under all three required headings before printing the plan or carrying out any action. It accepts level-two or level-three headings. A specific account of a skipped check and the remaining gap is valid verification information.
+
+If the existing title or body differs, the command stops before merging and writes `PR-text.diff` (live text → manifest) in its local output directory. The source branch may already have been pushed. Review the diff privately. If the live text is right, copy it to the manifest; if a passage needs an update, reconcile it with the author or maintainer, edit just that passage on GitHub, and align the manifest with the newly read text. Do not drop qualifications or media to make the comparison pass. A merge activation rechecks the text immediately before its request; `--match-head-commit` pins the source commit, not the description. Follow the interrupted-run procedure below rather than replaying remote effects blindly.
 
 For example, a documentation PR with a pending check can use this fragment.
 
@@ -211,6 +213,8 @@ Get-AuthenticodeSignature -FilePath $files.FullName | Select-Object Path, Status
 ## Automatic application updates
 
 The native GUI uses `tauri-plugin-updater` with a static GitHub Releases feed. The public verification key is compiled into `shells/achbit-gui/src-tauri/tauri.conf.json`; its production endpoint is `https://github.com/Achbite/Achbit/releases/latest/download/latest.json`. No application server is required. The first updater-enabled version must be installed manually by clients running 0.6.62 or earlier.
+
+To announce highlights after an upgrade, match the release version in `config/ui/release-announcement.json` and set its announcement type to `whats-new`. Supply an English and Simplified Chinese title and summary, and place the bilingual notes in `docs/releases/<version>.md` under the `## English` and `## 简体中文` headings. The feed generator opts in only the matching release. A different version or an omitted declaration produces a quiet update. The desktop presents the matching packaged text once after a successful update and its first visible launch.
 
 Package stages retain the normal archives/installers and add the updater's installation units:
 
@@ -341,6 +345,8 @@ bash ./test.sh full       # Complete registered suite, including shared shells a
 
 `bash ./test.sh static` checks version consistency, shell syntax and Git whitespace and can run on the host. A container snapshot without accessible host-owned Git metadata reports that diff check as skipped; run it on the host separately. Skipped checks are not passing checks.
 
+`required` and the profiles above it also compile the Windows native package set (`x86_64-pc-windows-gnu`) when the GNU cross toolchain and Rust target are installed, so a POSIX-only module cannot break the Windows runtime without failing the standard checks. A container without that toolchain reports the cross-build as skipped. The check compiles the Kernel, Host, CLI and TUI; the Tauri shell is compiled by the Windows package stages.
+
 On Windows, `node --test scripts/tests/windows-installer.test.mjs` executes the replacement script with Windows PowerShell 5.1 against disposable installations. It covers fresh installation, upgrades, ownership preservation, and rollback. The cross-volume case requires the checkout and TEMP to be on different volumes; otherwise that case reports a skip.
 
 The end-to-end suite uses local fixture providers; its results do not establish real-provider connectivity or native desktop behavior. For explicitly requested standard-package/installer acceptance, use the target package for a real CLI conversation and TUI/GUI startup. A Debug test package alone does not require those checks. Documentation-only changes use static and content/link checks without rebuilding the runtime.
@@ -348,6 +354,10 @@ The end-to-end suite uses local fixture providers; its results do not establish 
 The native GUI has a separate Cargo workspace at `shells/achbit-gui/src-tauri/Cargo.toml`. Windows dedicated-console font verification requires an interactive Windows desktop: set `ACHBIT_TEST_TUI_FONTS` to the extracted terminal TTF directory and `ACHBIT_TEST_TUI_RESULT` to a new receipt path, then run `cargo test -p achbit-tui windows_terminal::tests -- --include-ignored --test-threads=1`. It creates its own console and checks the bundled families and system font; ignored tests or an earlier receipt do not establish a new result.
 
 ### Plugin checks
+
+For a plugin change, start with the kind and public identity in the active checkout's `docs/plugins/README.md`. For CLI tools and MCP, follow discovery, conversation selection, the binding prepared for a model request and the actual tool call. For a Skill, follow selection and the guidance available to that request. For a hosted service, follow registration to the supervised process and its reported startup or failure. For a display plugin, follow Host registration to the window that applied the module and the view that used it.
+
+If a registration change can affect active consumers, trace one existing consumer and one new operation against their respective identities. Check which request or view still owns work, which subsequent binding sees the change, and who releases the old resource. Where behavior depends on stable identity, exercise the addition or removal of an unrelated plugin. Where a change spans persistence and a live process, inspect both after failure. A permission decision belongs to the execution boundary. Report what the saved settings, runtime and consumer each observed before proposing a change to a public contract.
 
 Build the plugin entry with its own dependencies, then import its directory or manifest into an isolated Debug instance using the [plugin interfaces](plugins/README.md). Exercise discovery, the affected invocation or service handshake, and owned-resource cleanup. For service lifecycle changes, check port release and the intended persistent state across restart. Use [Debug control](debug-control.md) for direct tool/UI operations; a plugin using an existing protocol does not require unrelated platform checks.
 

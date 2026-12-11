@@ -2,7 +2,7 @@
 """Opt-in Windows Debug smoke, no production root, credentials, remote model or system-wide cleanup.
 
   python windows-host-gui-receipts-debug.py --artifact PACKAGE --commit FULL_SOURCE_SHA
-  Default: --phase p0. Use --phase combined only on a build with delivery-state UI.
+  Default: --phase p0. Use --phase combined to verify delivery facts alongside Shell rows.
   Optional: --work-root NEW_DISPOSABLE_DIR --cases bg-locked-0,fg-locked-7
 
 One real GUI, one loopback fixture, one fresh Session and one exact one-shot approval per command.
@@ -35,7 +35,9 @@ from urllib.parse import urlsplit
 
 
 MODES = [f'{mode}-{cleanup}-{code}' for mode in ('fg', 'bg') for cleanup in ('locked', 'clean') for code in (0, 7)] + ['cancel', 'denied']
-DELIVERY = {'running': '运行中', 'pending': '已结束，待送主模型', 'sent': '已送入主模型请求'}
+SHELL_RUNNING = '[data-shell-status="agent.run.status.running"]'
+SHELL_UNFINISHED = '[data-shell-status="agent.tool.shell.incomplete"]'
+QUIET_HEADING = '.local-agent__tool-entry-heading:not(:has([data-process-delivery], [data-shell-status]))'
 TERMINAL = ('completed', 'failed', 'cancelled', 'indeterminate', 'denied')
 
 def check(condition, fact):
@@ -411,6 +413,17 @@ def open_card(c):
     ctl.action('wait', {'waitFor':{'selector':selector,'attribute':'aria-expanded','equals':'true'}})
 
 
+def check_delivery(c, expected):
+    def state():
+        for activity in c.ctl.proj(c.sid)['activities']:
+            if activity.get('callId') == c.call_id and activity.get('kind') == 'tool':
+                process = activity.get('tool', {}).get('process', {})
+                return process.get('jobId') == c.job and process.get('delivery') == expected
+        return False
+
+    until(state, 8, f'Missing {expected} delivery fact for {c.job}')
+
+
 def capture(c, label, test, text, full=True):
     sel = c.card + ' ' + test if test else c.card
     args = {'waitFor':{'selector':sel,'visible':True,'text':text,'timeoutMs':8500}}
@@ -488,23 +501,30 @@ def run_case(ctl, server, c):
     if c.bg:
         c.wait(c.active, 'No active receipt on actual provider input'); c.wait(c.os_ready,'No owned native process')
         if c.delivery:
-            open_card(c); capture(c,'running','[data-process-delivery="running"]',DELIVERY['running'])
+            open_card(c)
+            check_delivery(c, 'running')
+            capture(c, 'running', SHELL_RUNNING, '运行中')
         if c.label == 'cancel': c.allow_cancel.set()
         else: c.release.set()
     c.wait(c.http, 'No matching terminal input reached loopback model', 65)
     if c.delivery:
-        capture(c,'pending','[data-process-delivery="pending"]',DELIVERY['pending']); c.return_model.set()
+        check_delivery(c, 'pending')
+        capture(c, 'pending', SHELL_UNFINISHED, '未完成')
+        c.return_model.set()
     if c.watch:
         c.watch.join(15); check(not c.watch.is_alive() and not c.error, repr(c.error))
     final = f.wait_completed(ctl.endpoint,c.fstate,c.sid,'actual post-result continuation'); c.fstate.assert_healthy()
     check(any(m.get('content')=='fixture-finished-'+c.label for m in final['messages']), 'Model did not finish after receipt')
     open_card(c)
-    if c.delivery: capture(c,'sent','[data-process-delivery="sent"]',DELIVERY['sent'])
+    if c.delivery:
+        check_delivery(c, 'sent')
+    if c.locked or c.exit or c.label in ('cancel', 'denied'):
+        capture(c, 'unfinished', SHELL_UNFINISHED, '未完成')
+    else:
+        capture(c, 'completed', QUIET_HEADING, c.input['command'])
     if c.label not in ('denied','cancel'):
         capture(c,'exit','.local-agent__tool-entry-details',f'退出码 {c.exit}',full=not c.locked)
         if c.locked: capture(c,'cleanup','.local-agent__tool-entry-details','临时目录清理失败')
-    elif c.label == 'cancel': capture(c,'cancelled','.local-agent__tool-entry-heading','已停止')
-    else: capture(c,'denied','.local-agent__tool-entry-heading','拒绝')
     return validate(c,final)
 
 

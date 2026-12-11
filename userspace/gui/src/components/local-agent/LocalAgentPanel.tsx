@@ -8,11 +8,15 @@ import { stillLocal } from '../../state/localInputs';
 import useAppStatusStore from '../../state/appStatusStore';
 import { usePresentedCommittedContent } from '../../presentation/PresentationRuntime';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
+import { JumpToLatest } from './JumpToLatest';
 import ProjectFolderDialog from '../workspace-open-dialog/ProjectFolderDialog';
 import { projectionItems, assistantDraftItems } from './conversationItems';
 import { useConversationViewport } from './useConversationViewport';
 import { useConversationUpdates, useProfilesUpdated } from './useConversationUpdates';
 import { DismissibleError } from './DismissibleError';
+import { ProjectQuestions } from '../collaboration/ProjectQuestions';
+import { usesProjectQuestionCards } from '../collaboration/projectView';
+import { CollaborationControl } from '../collaboration/CollaborationControl';
 import { useAgentComposer } from './useAgentComposer';
 import { FileChanges, roundChangeActivities } from './FileChanges';
 import { useDisplayedConversation } from './ConversationDisplayProvider';
@@ -27,7 +31,8 @@ import { ReaderControls, ResourcePreview, useResourcePreview } from './ResourceP
 import { ArtifactLinks, ArtifactShortcuts } from './ArtifactLinks';
 import './localAgentPanel.css';
 import { AgentNavigationScope, requestAgentOverview } from './agentNavigation';
-import type { ReaderNavigation } from './readerState';
+import { requestReader, type ReaderNavigation } from './readerState';
+import { ConversationSurface } from './ConversationSurface';
 
 export interface ConversationReaderLayout {
   visible: boolean;
@@ -40,14 +45,16 @@ interface LocalAgentPanelProps {
   headerTarget?: HTMLElement | null;
   onReaderLayoutChange?: (layout: ConversationReaderLayout) => void;
   readerNavigation?: ReaderNavigation;
+  inspectedAttempt?: string;
 }
 
-const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', headerTarget, onReaderLayoutChange, readerNavigation }) => {
+const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', headerTarget, onReaderLayoutChange, readerNavigation, inspectedAttempt }) => {
   const effectiveSettings = useSettingsStore((state) => state.effectiveSettings);
   const showReasoning = effectiveSettings['gui.showReasoning'] === true;
   const language = normalizeUiLanguage(effectiveSettings['workbench.language']);
   const sessionId = useLocalAgentStore((state) => state.sessionId);
   const draftProjectId = useLocalAgentStore((state) => state.draftProjectId);
+  const preparedFromProjectId = useLocalAgentStore(state => state.preparedFromProjectId);
   const catalog = useLocalAgentStore((state) => state.catalog);
   const projection = useLocalAgentStore((state) => state.projection);
   const current = projection;
@@ -68,11 +75,12 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const presentation = usePresentedCommittedContent(projection, language);
   const activeSummary = catalog.sessions.find((session) => session.id === sessionId);
   const activeProject = catalog.projects.find((project) => (
-    project.id === (activeSummary?.projectId ?? draftProjectId)
+    project.id === (activeSummary?.projectId ?? draftProjectId ?? preparedFromProjectId)
   ));
-  const title = activeSummary?.title.trim()
-    || projection?.display.creationTitle.trim()
-    || t(language, 'agent.session.newTitle');
+  const storedTitle = activeSummary?.title.trim()
+    || (projection && projection.sessionId === sessionId ? projection.display.creationTitle.trim() : '');
+  const emptyPreparedChat = preparedFromProjectId && !projection?.run && !projection?.messages.length;
+  const title = emptyPreparedChat && storedTitle === t('zh-CN', 'agent.session.newTitle') ? '' : storedTitle;
   const conversationItems = projectionItems(content);
   const foregroundShells = useMemo(() => current && content && current.sessionId === sessionId ? blockingShells({run: current.run, activities: content.activities}) : [], [sessionId, current, content]);
   const assistantDraft = current?.assistantDraft ?? null;
@@ -111,6 +119,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const { bodyRef, showJumpToLatest, scrollToLatest } = viewport;
   const [accessoryDock, setAccessoryDock] = useState<HTMLElement | null>(null);
   const composer = useAgentComposer(language, viewport.setLatestFollowMode);
+  const projectQuestions = usesProjectQuestionCards(current);
   const hasQuestionDraft = current?.interactions.some(question => question.status === 'pending');
   const hasUnappliedInput = current?.queuedInputs.some(input => input.status === 'notApplied');
   const automaticApproval = isAutomaticApproval(current?.pendingApproval ?? null, current?.run) ? current!.pendingApproval : null;
@@ -122,6 +131,17 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const readerAvailable = !!sessionId || resourcePreview.tabs.length > 0;
   const activeReader = resourcePreview.tabs.find(tab => tab.id === resourcePreview.activeId)?.target;
   const activeAgent = resourcePreview.visible && activeReader?.kind === 'agent' ? activeReader : null;
+  const memberView = resourcePreview.expanded && activeAgent && (activeAgent.agentSessionId || activeAgent.project?.memberId)
+    ? JSON.stringify([sessionId, activeAgent.project?.projectId, activeAgent.project?.memberId, activeAgent.agentSessionId]) : null;
+  function leaveMember() {
+    if (!activeAgent) return;
+    if ((activeAgent.returnToConversation || activeAgent.project?.returnToRail) && resourcePreview.activeId) {
+      void resourcePreview.closeTab(resourcePreview.activeId);
+    } else if (activeAgent.project) {
+      requestReader(activeAgent.parentSessionId, { kind: 'agent', parentSessionId: activeAgent.parentSessionId,
+        project: { projectId: activeAgent.project.projectId } });
+    } else requestAgentOverview(activeAgent.parentSessionId);
+  }
   const [readerHeader, setReaderHeader] = useState<HTMLDivElement | null>(null);
   const [conversationBounds, setConversationBounds] = useState<HTMLDivElement | null>(null);
   const [readerTreeWidth, setReaderTreeWidth] = useState(0);
@@ -131,7 +151,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   }, [onReaderLayoutChange, resourcePreview.visible, resourcePreview.expanded, conversationBounds]);
 
   const header = (
-      <header key={`header:${sessionId}`} className={`local-agent__header${resourcePreview.visible ? ' local-agent__header--reading' : ''}${resourcePreview.expanded ? ' local-agent__header--expanded' : ''}`} style={readerLayout}>
+      <header key={`header:${sessionId}`} className={`local-agent__header${resourcePreview.pane.displayed ? ' local-agent__header--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent__header--expanded' : ''}`} style={readerLayout}>
         <UiRegion slot="conversation.header" data={{
           kind: 'conversationHeader', sessionId, title,
           project: activeProject ? { id: activeProject.id, title: activeProject.title } : null,
@@ -148,10 +168,11 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         }} regions={{ heading: <div className="local-agent__header-conversation">
         <div className="local-agent__heading">
           {!headerTarget && <span className="local-agent__heading-mark"><AchbitShellIcon name="session" /></span>}
-          <div>
-            <strong>{title}</strong>
+          {(title || (!headerTarget && activeProject)) && <div>
+            {title && <strong>{title}</strong>}
             {!headerTarget && activeProject && <span>{activeProject.title}</span>}
-          </div>
+          </div>}
+          {mode!=='workbench' && <CollaborationControl language={language} disabled={loading || composer.submitting} />}
         </div>
         </div>, reader: <div className="local-agent__header-preview">
           {resourcePreview.visible && <div className="reader-header-tabs" ref={setReaderHeader} />}
@@ -163,13 +184,13 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   );
 
   // The transcript still owns following and the action, even if a layout plugin replaces the editor.
-  const jump = showJumpToLatest && hasConversationContent && !resourcePreview.expanded &&
-    <button type="button" className="local-agent__jump-latest" onClick={scrollToLatest}
-      aria-label={t(language, 'agent.jumpLatest')} title={t(language, 'agent.jumpLatest')}><AchbitShellIcon name="chevronDown" /></button>;
+  const jump = showJumpToLatest && hasConversationContent && (!resourcePreview.expanded || memberView) &&
+    <JumpToLatest language={language} onClick={scrollToLatest}/>;
 
   return (
-    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.visible ? ' local-agent--reading' : ''}${resourcePreview.expanded ? ' local-agent--expanded' : ''}`} style={readerLayout}>
+    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
       {headerTarget ? createPortal(header, headerTarget) : header}
+      <ConversationSurface memberView={memberView} title={title || t(language, 'agent.conversation.main')} language={language} input={composer.textareaRef} leaveMember={leaveMember}>
       <div className="local-agent__viewport">
       <ConversationBodies sessionId={sessionId} createdAt={activeSummary?.createdAt} projection={projection} viewport={viewport} draftCommand={localInputs[0]?.commandId}>
         <ConversationTranscript
@@ -195,6 +216,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           unappliedRecovery={hasUnappliedInput ? composer.unappliedRecovery : undefined}
           automaticReview={automaticReview}
           foregroundShells={foregroundShells}
+          separatePendingQuestions={projectQuestions}
           foregroundInteractionId={composer.foregroundInteractionId}
           onFocusInteraction={hasQuestionDraft ? composer.focusInteraction : undefined}
           readInteractionDraft={hasQuestionDraft ? composer.readInteractionDraft : undefined}
@@ -212,10 +234,13 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         <button type="button" onClick={updates.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>
       </DismissibleError>}
       <ConversationComposer key={`composer:${sessionId}`}
+        projectQuestions={projectQuestions && current && <ProjectQuestions key={current.sessionId} source={current} language={language}
+          drafts={{read:composer.readInteractionDraft,write:composer.updateInteractionDraft}}/>}
         showChildDecisions={hostReady && current?.sessionId === sessionId}
         foregroundShells={foregroundShells}
         conversationBodyRef={bodyRef} onAccessoryDock={setAccessoryDock}
-        readerExpanded={resourcePreview.visible}
+        readerExpanded={resourcePreview.pane.displayed !== null}
+        inspection={activeAgent?.agentSessionId ?? activeAgent?.project?.memberId ?? activeAgent?.project?.attempt?.attemptId ?? inspectedAttempt}
         onEditBrowserReview={resourcePreview.editBrowserReview}
         onOpenAttachment={async (...args) => {
           try { setUiActionError(null); await resourcePreview.openAttachment(...args); }
@@ -227,6 +252,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         uiActionError={uiActionError}
         onDismissUiActionError={() => setUiActionError(null)}
       />
+      </ConversationSurface>
       <ResourcePreview key={`reader:${sessionId}`} ready={runtimeReady} language={language} preview={resourcePreview} tabsTarget={readerHeader} onReview={composer.appendBrowserReview}
         onTreeWidthChange={setReaderTreeWidth}
         onAttach={async selections => {

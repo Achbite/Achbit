@@ -111,6 +111,10 @@ export interface LocalAgentState {
   welcomeIndex: number;
   sessionId: string | null;
   draftProjectId: string | null;
+  independentDraftSessionId: string | null;
+  /** Origin of a draft promoted by team setup before its first message. */
+  preparedFromProjectId: string | null;
+  draftCollaborationRole: 'standard' | 'planner';
   selectedProfileId: string | null;
   reasoningEffortOverride: LlmReasoningEffort | null;
   modelSettingsBusy: boolean;
@@ -152,6 +156,8 @@ export interface LocalAgentState {
   activateSession(sessionId: string): Promise<void>;
   selectModel(profileId: string, effort: LlmReasoningEffort | null): Promise<boolean>;
   setSubagentSettings(patches: Partial<AgentSettings>): Promise<void>;
+  setCollaborationRole(role: 'standard' | 'planner'): Promise<void>;
+  prepareDraftCollaboration(): Promise<void>;
   setMode(mode: 'minimal' | 'full'): Promise<CommandReply>;
   refresh(): Promise<void>;
   sendMessage(
@@ -229,6 +235,8 @@ async function waitForExecution(signal?: AbortSignal): Promise<void> {
   finally { signal.removeEventListener('abort', abort); }
 }
 let generation = 0;
+let draftPreparationId: string | undefined;
+let draftPreparation: Promise<void> | null = null;
 let catalogVersion = 0;
 let viewReadController = new AbortController();
 const childOutputs = new ChildDeliveryIndex();
@@ -247,6 +255,8 @@ function observationAtRead() {
   return observationGap && !childOutputs.connected ? null : observationGap;
 }
 function advanceView(): number {
+  draftPreparationId = undefined;
+  draftPreparation = null;
   agentFailures.reset();
   viewReadController.abort();
   viewReadController = new AbortController();
@@ -518,6 +528,9 @@ const store = create<LocalAgentState>((set, get) => ({
   welcomeIndex: Math.floor(Math.random() * 4),
   sessionId: null,
   draftProjectId: null,
+  independentDraftSessionId: null,
+  preparedFromProjectId: null,
+  draftCollaborationRole: 'standard',
   selectedProfileId: null,
   reasoningEffortOverride: null,
   modelSettingsBusy: false,
@@ -727,6 +740,9 @@ const store = create<LocalAgentState>((set, get) => ({
       projection: null,
       contextWindowReading: null,
       draftProjectId: projectId,
+      independentDraftSessionId:null,
+      preparedFromProjectId: null,
+      draftCollaborationRole: 'standard',
       draftSubagentSettings: defaults.storePath && !defaults.errorMessage ? subagentDefaults(defaults.effectiveSettings) : null,
       subagentSettingsBusy: false,
       modelSettingsBusy: false,
@@ -791,7 +807,7 @@ const store = create<LocalAgentState>((set, get) => ({
     set({
       sessionId, projection: null, contextWindowReading: null, ...cached,
       localInputs: get().localInputs.filter(input => input.sessionId !== null),
-      messageSubmission: null, draftProjectId: null, selectedProfileId: summary.profileId ?? get().defaultProfileId, reasoningEffortOverride: null,
+      messageSubmission: null, draftProjectId: null, independentDraftSessionId:null, preparedFromProjectId: null, draftCollaborationRole: 'standard', selectedProfileId: summary.profileId ?? get().defaultProfileId, reasoningEffortOverride: null,
       ...projectModelSettings(cached?.projection ?? null),
       submitting: false, modelSettingsBusy: false, subagentSettingsBusy: false, loading: !cached, loadingPurpose: cached ? null : 'session',
       error: null, errorSource: null,
@@ -812,6 +828,56 @@ const store = create<LocalAgentState>((set, get) => ({
     try { await flight.promise; } catch (error) {
       if (owner === generation) set({ loading: false, loadingPurpose: null, error: errorMessage(error), errorSource: 'projection' });
     } finally { if (openingFlight === flight) openingFlight = null; }
+  },
+
+  prepareDraftCollaboration: async () => {
+    if (draftPreparation) return draftPreparation;
+    const state = get();
+    const projectId = state.draftProjectId;
+    if (state.sessionId || state.draftCollaborationRole !== 'planner' || state.submitting
+      || state.modelSettingsBusy || state.subagentSettingsBusy) throw new Error('collaboration_project_draft_unavailable');
+    const owner = beginSubmission(set);
+    const sessionId = draftPreparationId ??= state.independentDraftSessionId ?? nextId('session');
+    const signal = viewReadController.signal;
+    const prepare = async () => {
+      const observedAt = observationAtRead();
+      const profile = state.profiles.find(item => item.id === state.selectedProfileId);
+      const effort = state.reasoningEffortOverride ?? (profile?.thinking !== 'disabled' ? profile?.reasoningEffort : undefined);
+      let projection = await createDraftSession(state, state.selectedProfileId, effort, sessionId);
+      signal.throwIfAborted();
+      if (projection.collaborationRole !== 'planner' || projection.mode === 'minimal') {
+        const reply = await submitLocalAgentCommand({ schemaVersion: CONVERSATION_COMMAND_VERSION,
+          type: 'session.collaboration.set', sessionId, commandId: `command:prepare:${sessionId}`, role: 'planner' });
+        if (reply.status === 'rejected') throw new Error(commandRejectionMessage(reply));
+        projection = await getDesktopSessionProjection(sessionId, signal);
+      }
+      signal.throwIfAborted();
+      const view = cacheProjection(projection, observedAt, sessionId);
+      set({ ...view, sessionId, draftProjectId: null, preparedFromProjectId: projectId,
+        draftCollaborationRole: 'standard', draftSubagentSettings: null });
+      void get().refreshCatalog();
+    };
+    draftPreparation = prepare().finally(() => {
+      if (generation === owner) draftPreparation = null;
+      endSubmission(set, owner);
+    });
+    return draftPreparation;
+  },
+
+  setCollaborationRole: async (role) => {
+    const { sessionId, draftProjectId, independentDraftSessionId, submitting } = get();
+    if (!sessionId) {
+      if (submitting) throw new Error('collaboration_project_draft_unavailable');
+      // Reserve an identity locally so setup and the first message can share one Session.
+      set({ draftCollaborationRole: role, independentDraftSessionId: !draftProjectId && role==='planner'
+        ? independentDraftSessionId ?? nextId('session') : independentDraftSessionId });
+      return;
+    }
+    await submitCommandAndReconcile(set, get, {
+      schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'session.collaboration.set',
+      sessionId, commandId: nextId('command'), role,
+    });
+    if (get().sessionId === sessionId) set({ draftCollaborationRole: 'standard' });
   },
 
   setMode: async (mode) => {
@@ -1284,6 +1350,22 @@ async function submitPlanResponse(
   );
 }
 
+async function createDraftSession(state: LocalAgentState, profileId: string | null,
+  reasoningEffort: LlmReasoningEffort | null | undefined, sessionId?: string) {
+  try {
+    return await createLocalAgentSession({
+      ...(sessionId ? { sessionId } : {}),
+      ...(profileId ? { profileId } : {}),
+      ...(reasoningEffort ? { recipe: { reasoningEffort } } : {}),
+      ...(state.draftProjectId ? { projectId: state.draftProjectId } : {}),
+      ...(state.draftSubagentSettings ? { subagentSettings: state.draftSubagentSettings } : {}),
+    });
+  } catch (cause) {
+    if (!sessionId || !(cause instanceof ConversationRequestError) || cause.code !== 'conversation_session_exists') throw cause;
+    return getDesktopSessionProjection(sessionId);
+  }
+}
+
 async function submitNewRun(
   set: StoreSet,
   get: StoreGet,
@@ -1297,6 +1379,13 @@ async function submitNewRun(
   planMode?: 'manual',
   retained: RetainedMessageResources = {},
 ): Promise<CommandReply> {
+  if (draftPreparation) {
+    const owner = generation;
+    await draftPreparation;
+    const sessionId = get().sessionId;
+    if (owner !== generation || !sessionId) throw new Error('conversation_session_changed');
+    onSessionCreated?.(sessionId);
+  }
   const initial = get();
   const commandId = nextId('command');
   const local: LocalInput | undefined = type === 'message.submit' && !planMode && retained.submissionId ? {
@@ -1361,16 +1450,12 @@ async function submitNewRun(
       }
     }
     let { sessionId } = get();
+    let intendedRole: 'planner' | 'standard' | null = get().draftCollaborationRole === 'planner' ? 'planner' : null;
     if (!sessionId) {
-      const { draftProjectId, draftSubagentSettings } = get();
       // Materialize the visible draft, not a newer profile from another window before the first message.
       const observedAt = observationAtRead();
-      const created = await createLocalAgentSession({
-        profileId: messageProfileId!,
-        ...(reasoningEffortOverride ? { recipe: { reasoningEffort: reasoningEffortOverride } } : {}),
-        ...(draftProjectId ? { projectId: draftProjectId } : {}),
-        ...(draftSubagentSettings ? { subagentSettings: draftSubagentSettings } : {}),
-      });
+      const created = await createDraftSession(get(), messageProfileId, reasoningEffortOverride, draftPreparationId ?? get().independentDraftSessionId ?? undefined);
+      if (created.collaborationRole === 'planner' && !intendedRole) intendedRole = 'standard';
       if (generation !== submissionGeneration) throw new Error('conversation_session_changed');
       sessionId = created.sessionId;
       onSessionCreated?.(sessionId);
@@ -1378,6 +1463,12 @@ async function submitNewRun(
       set(state => ({ sessionId, ...view, draftProjectId: null, draftSubagentSettings: null,
         localInputs: state.localInputs.map(input => input.commandId === commandId ? { ...input, sessionId } : input) }));
       void get().refreshCatalog();
+    }
+    // A new project draft chooses its Session role before its first runnable message.
+    // Keep the intent through a failed command so a retry cannot execute as a standard run.
+    if (intendedRole) {
+      await get().setCollaborationRole(intendedRole);
+      if (generation !== submissionGeneration || get().sessionId !== sessionId) throw new Error('conversation_session_changed');
     }
     const filesystemReferences = [...(retained.filesystemReferences ?? []), ...(filesystemPaths.length
       ? await resolveConversationFilesystemReferences(sessionId, filesystemPaths)

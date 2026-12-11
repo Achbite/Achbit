@@ -52,15 +52,53 @@
   padding: 0;
   color: var(--ac-muted);
 }
+.ac-segmented-control {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: var(--ac-radius-control, 8px);
+  background: var(--ac-surface-subtle);
+  font-size: var(--ac-font-caption);
+}
+.ac-radio-segment { position: relative; display: inline-grid; }
+.ac-radio-segment > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.ac-radio-segment > .ac-radio-segment__label {
+  display: grid;
+  place-items: center;
+  min-height: var(--ac-control-size-compact, 24px);
+  padding-inline: var(--ac-control-padding, 10px);
+  border-radius: var(--ac-radius-control, 8px);
+  color: var(--ac-muted);
+  font: inherit;
+  line-height: var(--ac-line-tight, 1.35);
+}
+.ac-radio-segment > input:where(:hover:not(:disabled)) + span { background: var(--ac-surface-hover); }
+.ac-radio-segment > input:focus-visible + span { outline: 2px solid currentColor; outline-offset: -2px; }
+.ac-radio-segment > input:disabled { cursor: default; }
+.ac-radio-segment > input:disabled + span { opacity: .45; }
 /* Selection persists under the pointer. Use the same flat surface for switches of view and list choices. */
-.ac-button[data-variant='ghost']:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true']) {
+.ac-button[data-variant='ghost']:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true']),
+.ac-radio-segment > input:checked + .ac-radio-segment__label {
   background: var(--ac-selection);
   color: var(--ac-foreground-strong);
 }
 .ac-button:focus-visible:not(:disabled) { text-decoration: underline; text-underline-offset: .2em; }
 .ac-icon-button:focus-visible:not(:disabled) > svg { stroke-width: 2.5; }
 @media (forced-colors: active) {
-  .ac-button[data-variant='ghost']:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true']) {
+  .ac-button[data-variant='ghost']:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true']),
+  .ac-radio-segment > input:checked + .ac-radio-segment__label {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
@@ -74,8 +112,12 @@
 .ac-panel-header { display: flex; align-items: center; justify-content: space-between; gap: var(--ac-panel-header-gap, 8px); min-width: 0; }
 .ac-panel-header > :is(h1, h2, h3, strong, span) { min-width: 0; }
 .ac-disclosure-summary { display: flex; align-items: center; gap: var(--ac-control-gap, 6px); min-width: 0; list-style: none; cursor: pointer; overflow-wrap: anywhere; }
-.ac-disclosure-summary::-webkit-details-marker { display: none; }
-.ac-disclosure-summary::marker { content: ''; }
+/* GUI disclosures own their glyph. Keep author content in rendered documents independent. */
+:where(#root) summary:not(:where(.conversation-markdown summary)) { list-style: none; }
+.ac-disclosure-summary::-webkit-details-marker,
+:where(#root) summary:not(:where(.conversation-markdown summary))::-webkit-details-marker { display: none; }
+.ac-disclosure-summary::marker,
+:where(#root) summary:not(:where(.conversation-markdown summary))::marker { content: ''; }
 .ac-disclosure-summary > .ac-disclosure-summary__chevron { flex: none; width: var(--ac-disclosure-icon-size, 12px); height: var(--ac-disclosure-icon-size, 12px); transition: transform var(--ac-motion-reveal, 200ms) var(--ac-ease-out, ease-out); }
 .ac-disclosure-summary[data-chevron-position='leading'] > .ac-disclosure-summary__chevron { order: -1; }
 details[open] > .ac-disclosure-summary > .ac-disclosure-summary__chevron { transform: rotate(90deg); }

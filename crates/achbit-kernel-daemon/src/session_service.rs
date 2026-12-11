@@ -50,6 +50,16 @@ impl std::fmt::Debug for SessionServiceProcess {
     }
 }
 
+// The Session service authenticates to its dedicated local-agent routes.
+fn session_environment(command: &mut Command, api_base: &str, service_token: &str, log_dir: &Path) {
+    command
+        .env_remove(achbit_kernel_abi::HOST_SHELL_TOKEN_ENV)
+        .env_remove(achbit_kernel_abi::HOST_UI_TOKEN_ENV)
+        .env("ACHBIT_LOG_DIR", log_dir)
+        .env("ACHBIT_LOCAL_AGENT_API_BASE", api_base)
+        .env("ACHBIT_LOCAL_AGENT_TOKEN", service_token);
+}
+
 impl SessionServiceProcess {
     pub(crate) fn spawn(
         api_base: &str,
@@ -59,11 +69,9 @@ impl SessionServiceProcess {
         let bridge = resolve_bridge()?;
         let node = resolve_node()?;
         let mut command = Command::new(node);
+        session_environment(&mut command, api_base, service_token, log_dir);
         command
             .arg(bridge)
-            .env("ACHBIT_LOG_DIR", log_dir)
-            .env("ACHBIT_LOCAL_AGENT_API_BASE", api_base)
-            .env("ACHBIT_LOCAL_AGENT_TOKEN", service_token)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1047,6 +1055,26 @@ fn decode_notification(value: Value) -> Result<SessionNotification, SessionServi
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn session_child_receives_only_its_dedicated_transport_credential() {
+        let mut command = Command::new("node");
+        for key in [
+            achbit_kernel_abi::HOST_SHELL_TOKEN_ENV,
+            achbit_kernel_abi::HOST_UI_TOKEN_ENV,
+            "ACHBIT_LOCAL_AGENT_TOKEN",
+        ] {
+            command.env(key, "synthetic-ambient-marker");
+        }
+        session_environment(
+            &mut command,
+            "http://localhost",
+            "synthetic-session-only",
+            Path::new("."),
+        );
+        command.arg("-e").arg("process.exit(process.env.ACHBIT_HOST_SHELL_TOKEN === undefined && process.env.ACHBIT_HOST_UI_TOKEN === undefined && process.env.ACHBIT_LOCAL_AGENT_TOKEN === 'synthetic-session-only' ? 0 : 1)");
+        assert!(command.status().unwrap().success());
+    }
 
     #[test]
     fn ordinary_session_notifications_share_ipc_and_disconnect_independently() {

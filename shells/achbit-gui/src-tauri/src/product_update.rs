@@ -11,7 +11,7 @@ use serde_json::json;
 use std::{
     collections::BTreeMap,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -37,6 +37,9 @@ pub struct Status {
 #[derive(Serialize, Deserialize)]
 struct Restart {
     version: String,
+    // Updaters predating release notices only saved the target version.
+    #[serde(default)]
+    show_release_highlights: Option<bool>,
     storage: BTreeMap<String, String>,
     error: Option<String>,
 }
@@ -255,10 +258,32 @@ pub fn achbit_update_restore() -> Result<Option<BTreeMap<String, String>>, Strin
     }
 }
 #[tauri::command]
-pub fn achbit_update_restored() -> Result<(), String> {
-    match std::fs::remove_file(restart_path()) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+pub fn achbit_update_restored(app: AppHandle) -> Result<Option<String>, String> {
+    consume_restart(&restart_path(), &app.package_info().version.to_string())
+}
+
+fn consume_restart(path: &Path, current: &str) -> Result<Option<String>, String> {
+    // Separate WebViews and processes can acknowledge the same restored snapshot.
+    // Keep the lock inode stable while the receipt itself is consumed.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(|error| error.to_string())?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|error| error.to_string())?;
+    let restart: Restart = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok((restart.error.is_none()
+            && restart.version == current
+            && restart.show_release_highlights.unwrap_or(true))
+        .then_some(restart.version)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -491,6 +516,13 @@ fn install(
     let mut can_restart = true;
     let mut restart = Restart {
         version: update.version.clone(),
+        show_release_highlights: Some(
+            update
+                .raw_json
+                .pointer("/announcement/type")
+                .and_then(|kind| kind.as_str())
+                == Some("whats-new"),
+        ),
         storage: preparation.storage,
         error: None,
     };
@@ -639,6 +671,44 @@ fn recover_preparation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_window_claims_a_successful_matching_release_including_legacy_receipts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("restart.json");
+        for flag in [None, Some(true), Some(false)] {
+            let mut receipt = json!({"version": "0.8.1", "storage": {}, "error": null});
+            if let Some(value) = flag {
+                receipt["show_release_highlights"] = json!(value);
+            }
+            std::fs::write(&path, receipt.to_string()).unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            let claims = std::thread::scope(|scope| {
+                let first = scope.spawn(|| {
+                    barrier.wait();
+                    consume_restart(&path, "0.8.1").unwrap()
+                });
+                barrier.wait();
+                let second = consume_restart(&path, "0.8.1").unwrap();
+                [first.join().unwrap(), second]
+            });
+            let versions: Vec<_> = claims.into_iter().flatten().collect();
+            if flag == Some(false) {
+                assert!(versions.is_empty());
+            } else {
+                assert_eq!(versions, ["0.8.1"]);
+            }
+            assert_eq!(consume_restart(&path, "0.8.1").unwrap(), None);
+        }
+        for (version, error) in [("0.8.0", None), ("0.8.1", Some("install failed"))] {
+            let receipt = json!({"version": version, "storage": {}, "error": error});
+            std::fs::write(&path, receipt.to_string()).unwrap();
+            assert_eq!(consume_restart(&path, "0.8.1").unwrap(), None);
+        }
+        std::fs::write(&path, "invalid restart receipt").unwrap();
+        assert!(consume_restart(&path, "0.8.1").is_err());
+        assert!(path.is_file());
+    }
 
     #[test]
     fn failed_update_preparation_attempts_both_recoveries_and_preserves_the_cause() {

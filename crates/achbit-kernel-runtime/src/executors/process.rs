@@ -1,5 +1,12 @@
 use super::*;
+mod cargo_config;
 mod exit_wait;
+#[cfg(target_os = "macos")]
+mod shell_guardian;
+#[cfg(target_os = "macos")]
+pub use exit_wait::wait_for_child_or_owner;
+#[cfg(target_os = "macos")]
+pub use shell_guardian::initialize_workspace_shell_owner;
 mod host_receipt;
 use crate::workspace_sandbox::diagnostics::{Phase, Trace};
 #[cfg(target_os = "macos")]
@@ -243,7 +250,7 @@ pub(crate) fn probe_workspace_shell(
             context,
             Some(shell),
             Some(execution_path),
-            &scope,
+            &temporary,
             root,
             // Windows certifies startup with its ordinary LPAC environment,
             // including runtime variables required by the selected dialect.
@@ -316,7 +323,7 @@ fn invoke_shell(
         context,
         selected,
         execution_path,
-        &process_scope_id,
+        &temporary,
         temporary.path(),
         LaunchPurpose::Command,
         &mut trace,
@@ -349,11 +356,12 @@ fn invoke_shell_in_temp(
     context: KernelToolExecutionContext,
     selected: Option<&ShellProgram>,
     execution_path: Option<&str>,
-    process_scope_id: &str,
+    owner_root: &AgentShellTempDir,
     temporary: &Path,
     purpose: LaunchPurpose,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
+    let process_scope_id = owner_root.scope.as_str();
     let execution_path = execution_path
         .ok_or_else(|| KernelError::InvalidCommand("Prepared execution PATH is missing".into()))?;
     let tool_name = invocation.input.tool_id().as_str();
@@ -442,7 +450,7 @@ fn invoke_shell_in_temp(
             shell,
             execution_path,
             context,
-            process_scope_id,
+            owner_root,
             temporary,
             trace,
         );
@@ -463,6 +471,9 @@ fn invoke_shell_in_temp(
         terminal_stdin.as_deref(),
         &context.file_access,
     )?;
+    #[cfg(target_os = "macos")]
+    let (prepared_command, launch_receipt) =
+        shell_guardian::wrap(prepared_command, &execution_scope, temporary, owner_root)?;
     trace.at(Phase::Launch, "prepare");
     (|| {
         let mut process = Command::new(&prepared_command.program);
@@ -481,10 +492,8 @@ fn invoke_shell_in_temp(
         if purpose == LaunchPurpose::HealthCheck {
             environment.retain_probe_environment();
         }
-        if environment.clear {
-            process.env_clear();
-        }
-        process.envs(environment.values).current_dir(&cwd);
+        environment.apply_to_command(&mut process);
+        process.current_dir(&cwd);
         #[cfg(windows)]
         let mut result = if execution_scope == "workspace" {
             windows_workspace::execute(
@@ -518,6 +527,8 @@ fn invoke_shell_in_temp(
             tool_name,
             &context,
             (execution_scope == "workspace").then_some(process_scope_id),
+            #[cfg(target_os = "macos")]
+            launch_receipt.as_ref(),
             trace,
         )?;
         let metadata = serde_json::json!({
@@ -604,10 +615,11 @@ fn invoke_terminal_shell(
     shell: ShellProgram,
     execution_path: &str,
     context: KernelToolExecutionContext,
-    process_scope_id: &str,
+    owner_root: &AgentShellTempDir,
     temporary: &Path,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
+    let process_scope_id = owner_root.scope.as_str();
     let tool_name = shell.tool.clone();
     let bash_program = shell.executable.clone();
     let write_scope = shell_write_scope(&execution_scope);
@@ -634,6 +646,9 @@ fn invoke_terminal_shell(
         Some(&terminal_stdin),
         &context.file_access,
     )?;
+    #[cfg(target_os = "macos")]
+    let (prepared_command, launch_receipt) =
+        shell_guardian::wrap(prepared_command, &execution_scope, temporary, owner_root)?;
     trace.at(Phase::Launch, "prepare");
     (|| {
         let mut command = CommandBuilder::new(&prepared_command.program);
@@ -647,12 +662,7 @@ fn invoke_terminal_shell(
             temporary,
             &context.file_access,
         )?;
-        if environment.clear {
-            command.env_clear();
-        }
-        for (key, value) in environment.values {
-            command.env(key, value);
-        }
+        environment.apply_to_terminal(&mut command);
         command.cwd(&cwd);
 
         let archive = ShellOutputArchive::create(&context)?;
@@ -673,8 +683,6 @@ fn invoke_terminal_shell(
         let spawned_child = pty.slave.spawn_command(command).map_err(|error| {
             KernelError::Other(format!("spawn bash pty in {}: {error}", cwd.display()))
         })?;
-        trace.launched();
-        context.progress.started();
         let mut spawned_child = spawned_child;
         #[cfg(windows)]
         let process_job = match spawned_child
@@ -710,6 +718,18 @@ fn invoke_terminal_shell(
         #[cfg(target_os = "macos")]
         let mut process_scope_guard = (execution_scope == "workspace")
             .then(|| ProcessScopeGuard::new(process_id, process_scope_id.to_owned()));
+        #[cfg(target_os = "macos")]
+        if let Some(receipt) = launch_receipt.as_ref() {
+            if let Err(e) = receipt.confirm(process_id) {
+                return combine_shell_results(
+                    Err(KernelError::Other(format!("workspace Shell launch: {e}"))),
+                    child.terminate_and_wait(),
+                )
+                .map(|(v, _)| v);
+            }
+        }
+        trace.launched();
+        context.progress.started();
         drop(pty.slave);
 
         let stop_capture = Arc::new(AtomicBool::new(false));
@@ -735,6 +755,8 @@ fn invoke_terminal_shell(
                 &context.cancellation,
             )
         });
+        #[cfg(target_os = "macos")]
+        let wait_result = shell_guardian::Receipt::completed(launch_receipt.as_ref(), wait_result);
         if let Ok((status, timed_out, cancelled)) = &wait_result {
             trace.observe_exit(
                 i32::try_from(status.exit_code()).ok(),
@@ -883,7 +905,37 @@ struct AgentShellEnvironment {
     values: Vec<(OsString, OsString)>,
 }
 
+// Host-scope Shell inherits ordinary user settings; its explicit management
+// CLI resolves a private connection from --host-data-dir after Host approval.
+const PRIVATE_HOST_ENV: [&str; 3] = [
+    achbit_kernel_abi::HOST_SHELL_TOKEN_ENV,
+    achbit_kernel_abi::HOST_UI_TOKEN_ENV,
+    "ACHBIT_LOCAL_AGENT_TOKEN",
+];
+
 impl AgentShellEnvironment {
+    fn apply_to_command(self, command: &mut Command) {
+        if self.clear {
+            command.env_clear();
+        }
+        command.envs(self.values);
+        for key in PRIVATE_HOST_ENV {
+            command.env_remove(key);
+        }
+    }
+
+    fn apply_to_terminal(self, command: &mut CommandBuilder) {
+        if self.clear {
+            command.env_clear();
+        }
+        for (key, value) in self.values {
+            command.env(key, value);
+        }
+        for key in PRIVATE_HOST_ENV {
+            command.env_remove(key);
+        }
+    }
+
     /// The offline support fixture needs no proxy credentials, compiler flags or
     /// real user HOME. Keep only the constructed fixture paths and OS startup inputs.
     fn retain_probe_environment(&mut self) {
@@ -1051,20 +1103,11 @@ fn shared_cache_environment(cache: &Path) -> KernelResult<Vec<(&'static str, Pat
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .map(|home| PathBuf::from(home).join(".cargo"))
         });
-    if let Some(user_cargo) = user_cargo {
-        for name in ["config.toml", "config"] {
-            let (source, target) = (user_cargo.join(name), cache.join("cargo").join(name));
-            let newer = |path: &Path| {
-                fs::metadata(path)
-                    .and_then(|metadata| metadata.modified())
-                    .ok()
-            };
-            if source.is_file() && newer(&source) > newer(&target) {
-                // Best effort: an unreadable user configuration leaves cargo defaults.
-                let _ = fs::copy(&source, &target);
-            }
-        }
-    }
+    cargo_config::refresh(user_cargo.as_deref(), &cache.join("cargo")).map_err(|error| {
+        KernelError::Other(format!(
+            "Prepare workspace Cargo registry settings: {error}"
+        ))
+    })?;
     Ok(entries.into_iter().collect())
 }
 
@@ -1169,7 +1212,7 @@ impl Drop for PtyChildGuard {
     }
 }
 
-fn new_process_scope_id() -> String {
+pub fn new_process_scope_id() -> String {
     let sequence = NEXT_PROCESS_SCOPE_ID.fetch_add(1, AtomicOrdering::Relaxed);
     let unix_nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1183,6 +1226,9 @@ fn new_process_scope_id() -> String {
 
 struct AgentShellTempDir {
     path: PathBuf,
+    scope: String,
+    #[cfg(target_os = "macos")]
+    identity: (u64, u64),
     active: bool,
 }
 
@@ -1204,7 +1250,20 @@ impl AgentShellTempDir {
                 path.display()
             ))
         })?;
-        let mut temporary = Self { path, active: true };
+        #[cfg(target_os = "macos")]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| KernelError::Other(format!("read Shell scratch identity: {e}")))?;
+            (meta.dev(), meta.ino())
+        };
+        let mut temporary = Self {
+            path,
+            scope: process_scope_id.to_owned(),
+            active: true,
+            #[cfg(target_os = "macos")]
+            identity,
+        };
         let initialized = (|| {
             #[cfg(unix)]
             fs::set_permissions(&temporary.path, fs::Permissions::from_mode(0o700)).map_err(
@@ -1235,7 +1294,16 @@ impl AgentShellTempDir {
 
     fn remove(&mut self) -> std::io::Result<()> {
         if self.active {
-            fs::remove_dir_all(&self.path)?;
+            #[cfg(target_os = "macos")]
+            let removed =
+                shell_guardian::remove_owned(&self.path, self.identity.0, self.identity.1);
+            #[cfg(not(target_os = "macos"))]
+            let removed = fs::remove_dir_all(&self.path);
+            match removed {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
             self.active = false;
         }
         Ok(())
@@ -1586,6 +1654,34 @@ fn macos_sandbox_path(path: &Path, label: &str) -> KernelResult<String> {
 #[cfg(test)]
 mod plan_scope_tests {
     use super::*;
+
+    #[test]
+    fn model_shells_drop_ambient_host_credentials_and_retain_other_host_environment() {
+        use std::ffi::OsStr;
+        let host = || AgentShellEnvironment {
+            clear: false,
+            values: Vec::new(),
+        };
+        let mut piped = Command::new("node");
+        let mut terminal = CommandBuilder::new("node");
+        for name in PRIVATE_HOST_ENV {
+            piped.env(name, "synthetic-marker");
+            terminal.env(name, "synthetic-marker");
+        }
+        let marker = "ACHBIT_TEST_ORDINARY_VARIABLE";
+        piped.env(marker, "present");
+        terminal.env(marker, "present");
+        host().apply_to_command(&mut piped);
+        host().apply_to_terminal(&mut terminal);
+        // Inspect the real child environment without echoing any values.
+        piped.arg("-e").arg("process.exit(process.argv.slice(1).every(k => process.env[k] === undefined) && process.env.ACHBIT_TEST_ORDINARY_VARIABLE === 'present' ? 0 : 1)")
+            .args(PRIVATE_HOST_ENV);
+        assert!(piped.status().unwrap().success());
+        for name in PRIVATE_HOST_ENV {
+            assert!(terminal.get_env(name).is_none());
+        }
+        assert_eq!(terminal.get_env(marker), Some(OsStr::new("present")));
+    }
 
     #[test]
     fn workspace_shell_environment_is_shared_and_uses_program_visible_paths() {
@@ -2411,7 +2507,7 @@ impl Drop for ProcessScopeGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn terminate_process_scope(scope_id: &str) -> KernelResult<()> {
+pub fn terminate_process_scope(scope_id: &str) -> KernelResult<()> {
     let scope = CString::new(scope_id)
         .map_err(|_| KernelError::Other("bash scope identity contains a NUL byte".to_string()))?;
     let control = CString::new(format!("{scope_id}.control")).map_err(|_| {
@@ -2710,6 +2806,8 @@ pub fn execute_cli_command(
         tool_name,
         context,
         process_scope_id,
+        #[cfg(target_os = "macos")]
+        None,
         &mut Trace::native(false),
     )
 }
@@ -2721,6 +2819,7 @@ fn execute_traced_cli_command(
     tool_name: &str,
     context: &KernelToolExecutionContext,
     process_scope_id: Option<&str>,
+    #[cfg(target_os = "macos")] launch_receipt: Option<&shell_guardian::Receipt>,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     #[cfg(not(target_os = "macos"))]
@@ -2764,8 +2863,6 @@ fn execute_traced_cli_command(
                 .map(|(result, _)| result);
         }
     };
-    trace.launched();
-    context.progress.started();
     #[cfg(unix)]
     let child_id = child.id();
     #[cfg(target_os = "macos")]
@@ -2787,6 +2884,18 @@ fn execute_traced_cli_command(
         let descendants = Ok(());
         combine_shell_results(reaped, descendants).map(|_| ())
     };
+    #[cfg(target_os = "macos")]
+    if let Some(receipt) = launch_receipt {
+        if let Err(e) = receipt.confirm(child_id) {
+            return combine_shell_results(
+                Err(KernelError::Other(format!("workspace Shell launch: {e}"))),
+                stop_process(&mut child),
+            )
+            .map(|(v, _)| v);
+        }
+    }
+    trace.launched();
+    context.progress.started();
     let pipes = (|| {
         let stdout = child
             .stdout
@@ -2832,6 +2941,8 @@ fn execute_traced_cli_command(
         timeout_seconds.map(Duration::from_secs),
         &context.cancellation,
     );
+    #[cfg(target_os = "macos")]
+    let wait_result = shell_guardian::Receipt::completed(launch_receipt, wait_result);
     if let Ok((status, timed_out, cancelled)) = &wait_result {
         trace.observe_exit(status.code(), *timed_out, *cancelled, started.elapsed());
     }
@@ -2941,4 +3052,113 @@ fn complete_shell_output(
             shell_exit_message(tool_name, exit_code),
         ))
     }
+}
+
+/// Interactive CLI transports retain stdin/stdout while using the same workspace
+/// file and network policy as workspace Shell. A host process is never a fallback.
+#[cfg(unix)]
+pub fn workspace_agent_command(
+    program: &Path,
+    args: &[String],
+    workspace: &Path,
+    scratch: &Path,
+    process_scope_id: &str,
+    files: &crate::file_access::FileAccessScope,
+) -> KernelResult<std::process::Command> {
+    let shell = ShellProgram {
+        tool: "external-agent".into(),
+        executable: program.into(),
+        dialect: String::new(),
+    };
+    let spec = prepare_shell_command(
+        args,
+        &shell,
+        workspace,
+        "read",
+        "workspace",
+        None,
+        scratch,
+        process_scope_id,
+        None,
+        files,
+    )?;
+    let mut command = std::process::Command::new(spec.program);
+    command
+        .args(spec.arguments)
+        .current_dir(workspace)
+        .env_clear();
+    Ok(command)
+}
+
+/// Launch a trusted vendor controller which atomically replaces one explicitly
+/// selected file. Its random temporary files are immediate children of that
+/// file's directory; adjacent files and nested directories stay outside the grant.
+#[cfg(target_os = "macos")]
+pub fn workspace_atomic_writer_command(
+    program: &Path,
+    args: &[String],
+    workspace: &Path,
+    scratch: &Path,
+    scope: &str,
+    files: &crate::file_access::FileAccessScope,
+    target: &Path,
+    prefix: &str,
+) -> KernelResult<std::process::Command> {
+    use std::fmt::Write as _;
+    if prefix.is_empty()
+        || !prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        || !files.write.iter().any(|w| !w.directory && w.path == target)
+    {
+        return Err(KernelError::InvalidCommand(
+            "invalid atomic file write grant".into(),
+        ));
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| KernelError::InvalidCommand("missing atomic file parent".into()))?;
+    let path = parent.join(prefix);
+    let text = path
+        .to_str()
+        .ok_or_else(|| KernelError::InvalidCommand("invalid atomic file path".into()))?;
+    // Escape the literal POSIX path for the regex and then for the SBPL string.
+    let mut regex = String::from("^");
+    for c in text.chars() {
+        if c.is_control() {
+            return Err(KernelError::InvalidCommand(
+                "invalid atomic file path".into(),
+            ));
+        }
+        if r"\.^$|?*+()[]{}".contains(c) {
+            regex.push('\\');
+        }
+        regex.push(c);
+    }
+    regex.push_str("[A-Za-z0-9]+$");
+    // SBPL regex literals preserve backslashes, unlike ordinary strings.
+    let quoted = regex.replace('"', "\\\"");
+    let mut policy = macos_workspace_profile(
+        workspace,
+        scratch,
+        scope,
+        "read",
+        None,
+        files,
+        Some(&macos_user_temporary_directory()?),
+    )?;
+    write!(
+        &mut policy,
+        "\n(allow file-read* file-write* (regex #\"{quoted}\"))"
+    )
+    .expect("string writes cannot fail");
+    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    command
+        .arg("-p")
+        .arg(policy)
+        .arg(program)
+        .args(args)
+        .current_dir(workspace)
+        .env_clear();
+    Ok(command)
 }

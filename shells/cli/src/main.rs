@@ -8,6 +8,7 @@ mod gui_attach;
 #[allow(dead_code)]
 #[path = "../../shared/i18n.rs"]
 mod i18n;
+mod member;
 mod model_services;
 mod path_env;
 mod plugins;
@@ -72,6 +73,13 @@ fn print_help() {
 
 #[tokio::main]
 async fn main() {
+    if env::args().nth(1).as_deref() == Some("member") {
+        if let Err(e) = member::run(env::args().skip(2).collect()).await {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()));
@@ -546,6 +554,23 @@ impl Args {
                 }
             }
         };
+        if matches!(
+            command,
+            Command::Configure(
+                model_services::ConfigCommand::Executors
+                    | model_services::ConfigCommand::RegisterExecutor { .. }
+                    | model_services::ConfigCommand::VerifyExecutor(_)
+            )
+        ) && (workspace.is_some()
+            || session_id.is_some()
+            || !files.is_empty()
+            || !directories.is_empty()
+            || profile_id.is_some()
+            || !plugins.is_empty()
+            || plain)
+        {
+            return Err(language().text("cli.executorUsage").into());
+        }
         if minimal
             && (session_id.is_some()
                 || recipe.is_some()
@@ -1039,6 +1064,10 @@ async fn submit_input_and_wait(
         plugin_binding,
     )?;
     submit_checked(client, &target.session_id, &command).await?;
+    if let Some(notice) = saved_mode_notice(&command) {
+        println!("{notice}");
+        return Ok(Outcome::Done);
+    }
     if matches!(
         command["type"].as_str(),
         Some("session.permissions.set" | "approval.revoke")
@@ -1047,6 +1076,13 @@ async fn submit_input_and_wait(
         return Ok(Outcome::Done);
     }
     wait_for_projection(client, before, plain).await
+}
+
+fn saved_mode_notice(command: &Value) -> Option<String> {
+    if command["type"] != "session.mode.set" {
+        return None;
+    }
+    Some(language().format("cli.nextMode", &[command["mode"].as_str()?.into()]))
 }
 
 fn contextual_input_command(
@@ -1644,14 +1680,8 @@ async fn run_chat(
                     }
                     editor.editor.draft.extra_plugins.clear();
                 }
-                if command["type"] == "session.mode.set" {
-                    println!(
-                        "{}",
-                        crate::language().format(
-                            "cli.nextMode",
-                            &[(command["mode"].as_str().unwrap_or_default()).to_string()]
-                        )
-                    );
+                if let Some(notice) = saved_mode_notice(&command) {
+                    println!("{notice}");
                 }
                 projection = refresh_projection(client, &projection.session_id).await?;
             }

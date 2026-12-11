@@ -220,6 +220,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             get(local_agent_tool_record),
         )
         .route(
+            "/api/local-agent/evidence-review/stream",
+            post(evidence_reviewer_stream).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
             "/api/local-agent/provider/stream",
             post(local_agent_provider_stream)
                 .layer(DefaultBodyLimit::max(LARGE_JSON_BODY_LIMIT_BYTES)),
@@ -231,6 +235,22 @@ pub(crate) fn build_app(state: HostState) -> Router {
         .route(
             "/api/conversation/events",
             get(crate::session_events::conversation_events),
+        )
+        .route(
+            "/api/conversation/collaboration",
+            post(crate::collaboration::user_command),
+        )
+        .route(
+            "/api/local-agent/collaboration/session",
+            post(crate::collaboration::create_session),
+        )
+        .route(
+            "/api/local-agent/collaboration",
+            post(crate::collaboration::session_command),
+        )
+        .route(
+            "/api/external-agent/member",
+            post(crate::collaboration::paired_command),
         )
         .route("/api/conversation/catalog", get(conversation_catalog_get))
         .route(

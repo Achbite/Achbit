@@ -15,19 +15,18 @@ In GitHub's title field, name the affected entry point and the observed or reque
 
 ```markdown
 ### Problem and impact
-Who is affected? What are they trying to do? What happens today?
-Link an existing public issue, PR, or discussion when relevant.
+Who is affected, what are they trying to do, and what happens today?
+Give a standalone problem or use Refs #N for related or partial work. Use Fixes #N only for a complete fix targeting the default branch.
 
 ### Reproduction or change
 Bug: give the shortest reproduction and describe actual and expected behavior.
 Proposal: describe the desired behavior and observable acceptance criteria.
-PR: describe the behavior before and after the change and explain the approach.
+PR: describe the before/after behavior and the reason. If a result crosses Kernel, Session, Host or a client, name its producer, its consumer and any changed interface or dependency.
 
 ### Verification and results
 For a proposed feature, give an observable acceptance example.
-For a bug or PR, name the entry point, input, and observed result. Include a useful error code
-or a short redacted excerpt. Identify any relevant check that was blocked or
-skipped, why, and what remains unverified.
+For a bug or PR, give the entry point or command, input, observed result and source of evidence. Identify relevant checks that were blocked or skipped, why, and what remains unverified.
+If an agent materially implemented or verified the change, say in one English sentence what it did and which decisions remain with a maintainer.
 
 ### Maintainer decision (if needed)
 Identify the decision, the responsible role, your recommendation, and its impact.
@@ -40,6 +39,18 @@ Identify the decision, the responsible role, your recommendation, and its impact
 | Pull request | Linked issue or standalone problem statement, behavior before and after, reason for the approach, and actual verification results or gaps. Include compatibility or migration details and redacted visual evidence when relevant. Identify remaining work for a partial fix. |
 | Review or re-review | Place each finding on the relevant line where possible. Give the repository-relative path, triggering input, observable consequence, supporting evidence, and a way to verify it. Frame hypotheses as questions. Update the original thread with the outcome. |
 | Progress or closure report | Add new facts to the existing issue or PR. Identify any open decision and the next owner. Distinguish a proposed fix, an implemented change, verified behavior, a merge, and a release. Give the reason for any skipped review. |
+
+### Match the evidence to the change
+
+- **Behavior:** name the trigger and before/after result (or say which side was not observed). Distinguish a local fixture, a CI job, a native device run and another person's report. A build is not an on-device test.
+- **Performance:** give the workload, environment, run count and comparable measurements. **Refactoring:** name the unchanged output or behavior you compared.
+- **Documentation:** follow the affected link or run the changed example. A proposal may instead describe a future acceptance check; do not report it as passed.
+
+For example: “The agent reproduced and verified the fix with a local CLI fixture; the requester reported the Windows result, and the maintainer still decides whether to merge.” Keep the evidence with the result. A short redacted excerpt is usually enough.
+
+### Update an existing PR
+
+Read the current title and body from GitHub, including any edits made since the manifest was written. Start from that version and change only outdated passages. Preserve qualifications, links, media and reviewer-supplied evidence. If edits conflict, compare them locally and ask the maintainer which wording to use. Do not paste a private diff into the PR. After an authorized edit, read it back. The [submission workflow](../development.md#automated-submission-and-release) stops on text differences rather than overwriting the PR.
 
 ## Redact before sharing
 

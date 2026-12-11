@@ -60,7 +60,7 @@ pub(crate) async fn install(
 pub(crate) fn install_locked(
     state: &AppState,
     request: InstallRequest,
-    registered_key: Option<&str>,
+    registered: Option<(&str, &str)>,
     downloaded: Option<&marketplace::Download>,
 ) -> Json<ApiResponse> {
     let (settings, data) = {
@@ -78,7 +78,7 @@ pub(crate) fn install_locked(
         }
         let kind = candidate["kind"].as_str().ok_or("Plugin kind missing")?;
         let key = settings_key(kind)?;
-        if registered_key.is_some_and(|registered| key != registered) {
+        if registered.is_some_and(|(registered_key, _)| key != registered_key) {
             return Err("The update must have the same plugin kind and id".into());
         }
         let id = candidate["id"].as_str().ok_or("Plugin ID missing")?;
@@ -87,7 +87,15 @@ pub(crate) fn install_locked(
             Some(path) => {
                 let index = sources
                     .iter()
-                    .position(|source| source["path"].as_str() == Some(path.as_str()))
+                    .position(|source| {
+                        source["path"].as_str() == Some(path.as_str())
+                            && registered.is_none_or(|(_, registration)| {
+                                source["id"].as_str().is_none()
+                                    || crate::plugin_management::registration_id(
+                                        kind, source, candidate,
+                                    ) == registration
+                            })
+                    })
                     .ok_or("The plugin to update is no longer installed")?;
                 if installed_plugin_id(kind, &sources[index])? != id {
                     return Err("The update must have the same plugin kind and id".into());
@@ -95,9 +103,11 @@ pub(crate) fn install_locked(
                 Some(index)
             }
             None => {
-                if sources.iter().any(|source| {
-                    installed_plugin_id(kind, source).is_ok_and(|installed| installed == id)
-                }) {
+                if kind != "guidance"
+                    && sources.iter().any(|source| {
+                        installed_plugin_id(kind, source).is_ok_and(|installed| installed == id)
+                    })
+                {
                     return Err("Plugin is already installed; use Update".into());
                 }
                 None
@@ -111,8 +121,7 @@ pub(crate) fn install_locked(
         } else {
             None
         };
-        // Skill discovery uses the artifact's leaf directory in its logical URI.
-        // Keep that leaf across updates; only the enclosing installation changes.
+        // Preserve the package leaf so older Skill references can still identify it after an update.
         let source_path = FsPath::new(
             replacement
                 .map(|index| sources[index]["path"].as_str().unwrap())
@@ -127,7 +136,7 @@ pub(crate) fn install_locked(
             .file_name()
             .ok_or("Plugin directory name missing")?;
         fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        let installed = match copy_plugin(candidate, &directory.join(leaf)) {
+        let mut installed = match copy_plugin(candidate, &directory.join(leaf)) {
             Ok(installed) => installed,
             Err(error) => {
                 if let Err(cleanup) = fs::remove_dir_all(&directory) {
@@ -156,6 +165,9 @@ pub(crate) fn install_locked(
                 source
             }
         };
+        installed["registrationId"] = json!(crate::plugin_management::registration_id(
+            kind, &source, &installed
+        ));
         if let Some(index) = replacement {
             sources[index] = source;
         } else {
@@ -226,7 +238,14 @@ pub(crate) fn source_list(settings: &Value, key: &str) -> Result<Vec<Value>, Str
             .as_str()
             .ok_or("Plugin sources must be a JSON array string")
     })?;
-    let list: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut list: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if matches!(key, "skills.mounts" | "plugins.sources") {
+        for source in &mut list {
+            if let Some(fields) = source.as_object_mut() {
+                fields.entry("enabled").or_insert(json!(true));
+            }
+        }
+    }
     if list
         .iter()
         .any(|source| source["path"].as_str().is_none() || source["enabled"].as_bool().is_none())

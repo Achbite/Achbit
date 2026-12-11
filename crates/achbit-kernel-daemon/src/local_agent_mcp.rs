@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
+#[cfg(all(test, unix))]
+use std::sync::mpsc::Receiver;
 #[cfg(test)]
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -75,6 +77,7 @@ impl McpRuntimeError {
 #[derive(Debug, Clone)]
 pub(crate) struct McpTool {
     pub(crate) public_name: String,
+    pub(crate) previous_catalog_name: Option<String>,
     pub(crate) remote_name: String,
     pub(crate) description: String,
     pub(crate) input_schema: Value,
@@ -187,7 +190,7 @@ impl McpTool {
 
 #[derive(Clone)]
 pub(crate) struct McpRuntime {
-    tools: Arc<BTreeMap<String, McpTool>>,
+    tools: Arc<BTreeMap<(String, String), McpTool>>,
     view: Arc<McpView>,
     listed_revisions: Arc<BTreeMap<String, usize>>,
     // Frozen with the run, including before Chrome is activated in a later view.
@@ -269,7 +272,7 @@ impl Default for McpRuntime {
 
 impl McpRuntime {
     fn from_parts(
-        tools: BTreeMap<String, McpTool>,
+        tools: BTreeMap<(String, String), McpTool>,
         instances: BTreeMap<String, Arc<ToolInstance>>,
         listed_revisions: BTreeMap<String, usize>,
         session_workdir: Option<PathBuf>,
@@ -347,12 +350,23 @@ impl McpRuntime {
             // received during the request remains pending for the next boundary.
             listed_revisions.insert(id, revision);
         }
-        for (name, tool) in added.tools.iter() {
-            if tools.insert(name.clone(), tool.clone()).is_some() {
-                return Err(McpRuntimeError::new(
-                    "plugin_tool_duplicate",
-                    format!("工具名称重复：{name}"),
-                ));
+        // Additions and retained registrations have disjoint plugin URIs.
+        tools.extend(
+            added
+                .tools
+                .iter()
+                .map(|(id, tool)| (id.clone(), tool.clone())),
+        );
+        if tools.len() > MAX_MCP_TOOLS {
+            return Err(McpRuntimeError::new(
+                "mcp_tool_limit_exceeded",
+                format!("MCP 工具数量超过上限 {MAX_MCP_TOOLS}"),
+            ));
+        }
+        for (identity, tool) in &mut tools {
+            if let Some(old) = self.tools.get(identity) {
+                tool.previous_catalog_name
+                    .clone_from(&old.previous_catalog_name);
             }
         }
         let instances = self
@@ -417,21 +431,21 @@ impl McpRuntime {
         selected_plugin_instances: &BTreeMap<String, String>,
         session_workdir: Option<PathBuf>,
     ) -> Result<Self, McpRuntimeError> {
-        let mut servers_by_id = BTreeMap::new();
+        let mut sources_by_uri = BTreeMap::new();
         for server in servers {
             validate_server(&server.setting)?;
-            let server_id = server.setting.id.clone();
-            if servers_by_id.insert(server_id.clone(), server).is_some() {
+            let uri = server.descriptor.uri.clone();
+            if sources_by_uri.insert(uri.clone(), server).is_some() {
                 return Err(McpRuntimeError::new(
                     "mcp_server_duplicate",
-                    format!("MCP Server id 重复：{server_id}"),
+                    format!("MCP-backed plugin URI 重复：{uri}"),
                 ));
             }
         }
         let mut tools = BTreeMap::new();
         let mut instances = BTreeMap::new();
         let mut listed_revisions = BTreeMap::new();
-        for (_, server) in servers_by_id {
+        for (_, server) in sources_by_uri {
             let (client, definitions, revision) = if server.setting.transport == "cli" {
                 let (definitions, args) = match &server.contract {
                     McpServerContract::FirstParty(tools) => (
@@ -513,13 +527,27 @@ impl McpRuntime {
         self.tools.values()
     }
 
+    pub(crate) fn remember_catalog_names<'a>(
+        &mut self,
+        names: impl Iterator<Item = (&'a McpTool, &'a str)>,
+    ) {
+        let tools = Arc::make_mut(&mut self.tools);
+        for (bound, name) in names {
+            if let Some(tool) =
+                tools.get_mut(&(bound.plugin_uri.clone(), bound.remote_name.clone()))
+            {
+                tool.previous_catalog_name = Some(name.to_owned());
+            }
+        }
+    }
+
     pub(crate) fn shutdown(&self) -> Result<(), McpRuntimeError> {
         self.view.shutdown()
     }
 }
 
 fn append_tools(
-    tools: &mut BTreeMap<String, McpTool>,
+    tools: &mut BTreeMap<(String, String), McpTool>,
     server: &McpServerSource,
     plugin_instance_ref: &str,
     instance: &Arc<ToolInstance>,
@@ -536,7 +564,8 @@ fn append_tools(
         }
         let public_name = contract.public_name;
         let tool = McpTool {
-            public_name: public_name.clone(),
+            public_name,
+            previous_catalog_name: None,
             remote_name: definition.name.clone(),
             description: contract.description,
             input_schema: contract.input_schema,
@@ -551,10 +580,19 @@ fn append_tools(
             binding_requirement: contract.binding_requirement,
             instance: Arc::clone(instance),
         };
-        if tools.insert(public_name.clone(), tool).is_some() {
+        if tools
+            .insert(
+                (server.descriptor.uri.clone(), definition.name.clone()),
+                tool,
+            )
+            .is_some()
+        {
             return Err(McpRuntimeError::new(
                 "mcp_tool_duplicate",
-                format!("MCP 工具名称重复：{public_name}"),
+                format!(
+                    "{} 重复声明了工具 {}",
+                    server.descriptor.uri, definition.name
+                ),
             ));
         }
         if tools.len() > MAX_MCP_TOOLS {
@@ -638,28 +676,28 @@ pub(crate) fn available_server_sources(
     for source in local {
         sources.push(local_cli_source(source));
     }
-    let mut ids = BTreeSet::new();
-    let mut uris = BTreeSet::new();
-    for source in &mut sources {
+    let mut registrations = BTreeMap::new();
+    for mut source in sources {
         if source.setting.enabled && source.descriptor.error.is_none() {
             source.descriptor.error = validate_server(&source.setting)
                 .and_then(|()| split_args(&source.setting.args).map(|_| ()))
                 .err();
         }
-        if !ids.insert(source.setting.id.clone()) {
-            return Err(McpRuntimeError::new(
-                "mcp_server_duplicate",
-                format!("MCP Server id 重复：{}", source.setting.id),
-            ));
-        }
-        if !uris.insert(source.descriptor.uri.clone()) {
-            return Err(McpRuntimeError::new(
-                "plugin_uri_duplicate",
-                format!("MCP-backed plugin URI 重复：{}", source.descriptor.uri),
-            ));
+        let uri = source.descriptor.uri.clone();
+        match registrations.entry(uri.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(source);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                // An invalid repeated registration affects only its own address.
+                entry.get_mut().descriptor.error = Some(McpRuntimeError::new(
+                    "plugin_uri_duplicate",
+                    format!("Plugin URI 重复：{uri}"),
+                ));
+            }
         }
     }
-    Ok(sources)
+    Ok(registrations.into_values().collect())
 }
 
 fn external_server_source(setting: McpServerSetting) -> Result<McpServerSource, McpRuntimeError> {
@@ -741,14 +779,7 @@ fn chrome_devtools_source_at(
     )
     .map_err(|e| McpRuntimeError::new("plugin_config_invalid", e.to_string()))?;
     let uri = "plugin://chrome-devtools@builtin";
-    // split_args parses quotes without invoking a shell.
-    let quoted_entry = format!(
-        "\"{}\"",
-        entry
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    );
+    let quoted_entry = quoted_path_arg(&entry);
     let mut source = external_server_source(McpServerSetting {
         id: "achbit-chrome".into(), name: "Chrome".into(),
         description: "Control existing Chrome browser pages and tabs by pageId: inspect, click, fill, navigate and capture screenshots. 浏览器 Chrome 页面和标签页控制。".into(),
@@ -899,7 +930,20 @@ fn tool_contract(
     }
 }
 
-fn mcp_plugin_uri(server_id: &str) -> String {
+/// The URI depends only on the registration's exact ID. Historical URI authorities
+/// were lowercase, so uppercase M reserves a disjoint namespace for other IDs.
+pub(crate) fn mcp_plugin_uri(server_id: &str) -> String {
+    let old = legacy_mcp_plugin_uri(server_id);
+    if server_id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && old == format!("plugin://{server_id}@mcp")
+    {
+        return old;
+    }
+    use sha2::{Digest, Sha256};
+    format!("plugin://M.{:x}@mcp", Sha256::digest(server_id.as_bytes()))
+}
+
+pub(crate) fn legacy_mcp_plugin_uri(server_id: &str) -> String {
     let slug = server_id
         .chars()
         .map(|character| {
@@ -1109,6 +1153,8 @@ impl McpClient {
         let reader_transport = Arc::clone(&transport);
         let tools_revision = Arc::new(AtomicUsize::new(0));
         let reader_revision = Arc::clone(&tools_revision);
+        let list_changes = Arc::new(AtomicBool::new(false));
+        let reader_list_changes = Arc::clone(&list_changes);
         let reader_server_id = server.id.clone();
         let stdout_reader = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -1139,7 +1185,9 @@ impl McpClient {
                     .and_then(Value::as_str)
                     .filter(|_| value.get("id").is_none())
                 {
-                    if method == "notifications/tools/list_changed" {
+                    if method == "notifications/tools/list_changed"
+                        && reader_list_changes.load(Ordering::Acquire)
+                    {
                         reader_revision.fetch_add(1, Ordering::AcqRel);
                     }
                     // Notifications never occupy a request response slot.
@@ -1220,7 +1268,7 @@ impl McpClient {
                 stop_error: None,
             })),
         };
-        client.request(
+        let initialized = client.request(
             "initialize",
             json!({
                 "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -1229,6 +1277,43 @@ impl McpClient {
             }),
             None,
         )?;
+        // These stdio revisions share the tool-list and tool-call contracts this adapter uses.
+        match initialized.get("protocolVersion").and_then(Value::as_str) {
+            Some(MCP_PROTOCOL_VERSION | "2025-03-26" | "2024-11-05") => {}
+            _ => {
+                return Err(McpRuntimeError::new(
+                    "mcp_protocol_version_unsupported",
+                    format!(
+                        "MCP Server {} returned an unsupported or missing protocol version",
+                        server.id
+                    ),
+                ))
+            }
+        }
+        let tools = initialized
+            .pointer("/capabilities/tools")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                McpRuntimeError::new(
+                    "mcp_tools_unsupported",
+                    format!(
+                        "MCP Server {} did not advertise the tools capability",
+                        server.id
+                    ),
+                )
+            })?;
+        if let Some(changed) = tools.get("listChanged") {
+            let enabled = changed.as_bool().ok_or_else(|| {
+                McpRuntimeError::new(
+                    "mcp_tools_unsupported",
+                    format!(
+                        "MCP Server {} returned a non-boolean tools.listChanged capability",
+                        server.id
+                    ),
+                )
+            })?;
+            list_changes.store(enabled, Ordering::Release);
+        }
         client.notify("notifications/initialized", json!({}))?;
         Ok(client)
     }
@@ -1878,6 +1963,17 @@ fn normalized_name(value: &str) -> String {
         .collect()
 }
 
+/// Encode one literal path for split_args; no shell is involved.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn quoted_path_arg(path: &Path) -> String {
+    format!(
+        "\"{}\"",
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    )
+}
+
 fn split_args(value: &str) -> Result<Vec<String>, McpRuntimeError> {
     let mut args = Vec::new();
     let mut current = String::new();
@@ -1943,6 +2039,9 @@ fn default_transport() -> String {
 const fn enabled_by_default() -> bool {
     true
 }
+
+#[cfg(test)]
+pub(crate) const FIXTURE_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 #[cfg(test)]
 mod tests {
@@ -2045,25 +2144,110 @@ mod tests {
     impl TestDirectory {
         fn new() -> Self {
             let id = crate::utils::new_runtime_ref("mcp-io-test").unwrap();
-            let path = std::env::temp_dir().join(id.replace(':', "-"));
+            let path = std::env::temp_dir().join(format!("MCP fixtures {}", id.replace(':', "-")));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
 
         fn server(&self, behavior: &str) -> McpClient {
+            self.handshake(&json!({"protocolVersion":MCP_PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":{"name":"fixture","version":"1"}}), behavior).unwrap()
+        }
+
+        fn handshake(
+            &self,
+            initialize: &Value,
+            behavior: &str,
+        ) -> Result<McpClient, McpRuntimeError> {
             let script = self.0.join("server.py");
-            std::fs::write(&script, format!("import json,os,sys,time,subprocess\nfrom pathlib import Path\nfor line in sys.stdin:\n    request=json.loads(line)\n    if request['method']=='initialize':\n        print(json.dumps({{'jsonrpc':'2.0','id':request['id'],'result':{{}}}}),flush=True)\n    else:\n{behavior}\n")).unwrap();
+            let response = serde_json::to_string(&initialize.to_string()).unwrap();
+            std::fs::write(&script, format!("import json,os,sys,time,subprocess\nfrom pathlib import Path\nfor line in sys.stdin:\n    request=json.loads(line)\n    if request['method']=='initialize':\n        print(json.dumps({{'jsonrpc':'2.0','id':request['id'],'result':json.loads({response})}}),flush=True)\n    else:\n{behavior}\n")).unwrap();
             McpClient::start(&serde_json::from_value(json!({
                 "id":"io-test", "name":"I/O test", "transport":"stdio",
-                "command":"python3", "args":format!("{} {}", script.display(), self.0.display()),
+                "command":FIXTURE_PYTHON, "args":format!("{} {}", quoted_path_arg(&script), quoted_path_arg(&self.0)),
                 "enabled":true
-            })).unwrap(), None).unwrap()
+            })).unwrap(), None)
         }
     }
 
     impl Drop for TestDirectory {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn initialization_agrees_on_a_supported_version_and_tool_capability_before_discovery() {
+        let behavior = "        with Path(sys.argv[1],'methods').open('a') as log: print(request['method'],file=log)\n        if 'id' in request:\n            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'tools':[]}}),flush=True)";
+        let mut accepted_invalid = Vec::new();
+        for (version, capabilities, error) in [
+            (
+                "unrecognized-version",
+                json!({"tools":{}}),
+                "mcp_protocol_version_unsupported",
+            ),
+            (MCP_PROTOCOL_VERSION, json!({}), "mcp_tools_unsupported"),
+            (
+                MCP_PROTOCOL_VERSION,
+                json!({"tools":false}),
+                "mcp_tools_unsupported",
+            ),
+        ] {
+            let directory = TestDirectory::new();
+            let init = json!({"protocolVersion":version,"capabilities":capabilities,"serverInfo":{"name":"fixture","version":"1"}});
+            match directory.handshake(&init, behavior) {
+                Ok(client) => {
+                    client.list_tools().unwrap();
+                    client.shutdown().unwrap();
+                    accepted_invalid.push((
+                        version.to_owned(),
+                        capabilities,
+                        std::fs::read_to_string(directory.0.join("methods")).unwrap(),
+                    ));
+                }
+                Err(rejected) => {
+                    assert_eq!(rejected.code, error);
+                    assert!(
+                        !directory.0.join("methods").exists(),
+                        "a rejected handshake must not initialize or list tools"
+                    );
+                }
+            }
+        }
+        assert!(
+            accepted_invalid.is_empty(),
+            "invalid negotiations were admitted: {accepted_invalid:?}"
+        );
+        for version in [MCP_PROTOCOL_VERSION, "2025-03-26", "2024-11-05"] {
+            let directory = TestDirectory::new();
+            let client = directory.handshake(&json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}), behavior).unwrap();
+            assert!(client.list_tools().unwrap().is_empty());
+            client.shutdown().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(directory.0.join("methods"))
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                ["notifications/initialized", "tools/list"]
+            );
+        }
+    }
+
+    #[test]
+    fn tool_catalog_changes_require_the_negotiated_capability() {
+        let behavior = "        if request['method']=='tools/list':\n            print(json.dumps({'jsonrpc':'2.0','method':'notifications/tools/list_changed'}),flush=True)\n            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'tools':[]}}),flush=True)";
+        for (tools, expected_revision) in [
+            (json!({}), 0),
+            (json!({"listChanged":false}), 0),
+            (json!({"listChanged":true}), 1),
+        ] {
+            let directory = TestDirectory::new();
+            let client=directory.handshake(&json!({"protocolVersion":MCP_PROTOCOL_VERSION,"capabilities":{"tools":tools},"serverInfo":{"name":"fixture","version":"1"}}),behavior).unwrap();
+            client.list_tools().unwrap();
+            assert_eq!(
+                client.tools_revision.load(Ordering::Acquire),
+                expected_revision
+            );
+            client.shutdown().unwrap();
         }
     }
 
@@ -2142,7 +2326,7 @@ for line in sys.stdin:
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
             "id":"chrome-workspace", "name":"Chrome workspace", "transport":"stdio",
-            "command":"python3", "args":script, "enabled":true
+            "command":FIXTURE_PYTHON, "args":quoted_path_arg(&script), "enabled":true
         }])).unwrap()});
         let mut sources = available_server_sources(&settings).unwrap();
         let source = sources
@@ -2208,7 +2392,8 @@ for line in sys.stdin:
             (&two, &second_root),
         ] {
             let root = root.canonicalize().unwrap();
-            assert_eq!(receipt["cwd"], json!(root));
+            let cwd = Path::new(receipt["cwd"].as_str().unwrap());
+            assert_eq!(cwd.canonicalize().unwrap(), root);
             assert_eq!(receipt["args"], json!(["--workspace", root]));
         }
         assert_eq!(
@@ -2248,7 +2433,7 @@ for line in sys.stdin:
         std::fs::write(&script, "import sys\nsys.stderr.write('Required config is missing: settings.json\\n')\nsys.exit(7)\n").unwrap();
         let error = McpClient::start(
             &serde_json::from_value(json!({
-                "id":"missing-config", "command":"python3", "args":script.to_string_lossy(),
+                "id":"missing-config", "command":FIXTURE_PYTHON, "args":quoted_path_arg(&script),
                 "enabled":true
             }))
             .unwrap(),
@@ -2267,7 +2452,11 @@ for line in sys.stdin:
             error.message
         );
         assert!(
-            error.message.contains("exit status: 7"),
+            error.message.contains(if cfg!(windows) {
+                "exit code: 7"
+            } else {
+                "exit status: 7"
+            }),
             "{}",
             error.message
         );
@@ -2615,10 +2804,10 @@ for line in sys.stdin:
         result={'content':[{'type':'text','text':str(os.getpid())+':'+request['params']['name']}],'isError':False}
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
-        let args = format!("\"{}\"", script.to_string_lossy().replace('\\', "\\\\"));
+        let args = quoted_path_arg(&script);
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
             "id":"changing", "name":"Changing", "transport":"stdio",
-            "command":"python3", "args":args, "enabled":true,
+            "command":FIXTURE_PYTHON, "args":args, "enabled":true,
         }])).unwrap()});
         let sources = available_server_sources(&settings).unwrap();
         let selected = BTreeMap::from([(mcp_plugin_uri("changing"), "instance:changing".into())]);
@@ -2761,7 +2950,7 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
         let settings = json!({"mcp.servers":serde_json::to_string(&json!([{
-            "id":"views", "name":"Views", "transport":"stdio", "command":"python3", "args":script, "enabled":true
+            "id":"views", "name":"Views", "transport":"stdio", "command":FIXTURE_PYTHON, "args":quoted_path_arg(&script), "enabled":true
         }])).unwrap()});
         let sources = available_server_sources(&settings).unwrap();
         let selected = BTreeMap::from([(mcp_plugin_uri("views"), "instance:views".into())]);
@@ -2834,7 +3023,7 @@ for line in sys.stdin:
             "back\\slash",
             ""
         ]);
-        std::fs::write(root.0.join("achbit-tool.json"),serde_json::to_vec(&json!({"id":"sample","name":"Sample","description":"Report implementation","command":"python3","entry":"main.py","args":args,"tools":[{"name":"version","description":"Read implementation","inputSchema":{"type":"object"}}]})).unwrap()).unwrap();
+        std::fs::write(root.0.join("achbit-tool.json"),serde_json::to_vec(&json!({"id":"sample","name":"Sample","description":"Report implementation","command":FIXTURE_PYTHON,"entry":"main.py","args":args,"tools":[{"name":"version","description":"Read implementation","inputSchema":{"type":"object"}}]})).unwrap()).unwrap();
         let write = |version: &str| {
             std::fs::write(root.0.join("main.py"),format!("import json,sys\njson.load(sys.stdin)\njson.dump({{\"version\":\"{version}\",\"args\":sys.argv[1:]}},sys.stdout)\n")).unwrap()
         };
@@ -2923,18 +3112,21 @@ for line in sys.stdin:
 
     #[test]
     fn cancelled_tool_call_stops_and_reclaims_the_stdio_server() {
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/skill-mcp-smoke/mcp/mcp-text-tools/server.py")
-            .canonicalize()
-            .expect("fixture server");
+        let directory = TestDirectory::new();
+        let script = directory.0.join("server.py");
+        std::fs::write(
+            &script,
+            include_str!("../../../fixtures/skill-mcp-smoke/mcp/mcp-text-tools/server.py"),
+        )
+        .unwrap();
         let settings = json!({
             "mcp.autoLoad": true,
             "mcp.servers": serde_json::to_string(&json!([{
                 "id": "fixture.mcp.cancelled",
                 "name": "Fixture MCP Cancellation",
                 "transport": "stdio",
-                "command": "python3",
-                "args": script.to_string_lossy(),
+                "command": FIXTURE_PYTHON,
+                "args": quoted_path_arg(&script),
                 "enabled": true,
             }])).expect("settings"),
         });

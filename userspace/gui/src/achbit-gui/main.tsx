@@ -6,9 +6,10 @@ import GuiTypography from '../theme/GuiTypography';
 import PaletteOverrides from '../theme/PaletteOverrides';
 import { installPaletteDefaults } from '../theme/palette';
 import { installInterfaceUpdateMonitor } from '../services/interfaceUpdates';
+import { ReleaseHighlights } from '../components/shared/ReleaseHighlights';
 import { InterfaceUpdateNotice } from '../components/shared/InterfaceUpdateNotice';
 import React from 'react';
-import '../theme/nativeControls.css';
+import { installScrollbarActivity } from '../theme/scrollbarActivity';
 import ReactDOM from 'react-dom/client';
 import AchbitGuiApp from './AchbitGuiApp';
 import { installNativeContextMenuGuard } from '../utils/nativeContextMenuGuard';
@@ -117,12 +118,13 @@ installNativeContextMenuGuard();
 
 async function mountProduct(rootEl: HTMLElement) {
   // A restarted window consumes its saved views and drafts before React reads them.
-  await restoreAfterProductUpdate();
+  const claimRestoredUpdate = await restoreAfterProductUpdate();
   const stopProductUpdates = installProductUpdateMonitor();
   const stopReloadShortcut = installInterfaceReloadShortcut();
   const stopUpdateMonitor = installInterfaceUpdateMonitor();
   const interaction = createInteractionFocus();
   const stopInteractionFocus = installInteractionFocus(document, interaction);
+  const stopScrollbarActivity = installScrollbarActivity(document);
   const root = ReactDOM.createRoot(rootEl);
   let compositionDisposed = false;
   const disposeComposition = () => {
@@ -134,6 +136,7 @@ async function mountProduct(rootEl: HTMLElement) {
     stopReloadShortcut();
     root.unmount();
     stopInteractionFocus();
+    stopScrollbarActivity();
     removePaletteDefaults();
   };
   const handlePageHide = (event: PageTransitionEvent) => {
@@ -146,6 +149,7 @@ async function mountProduct(rootEl: HTMLElement) {
     reactRootCreated = true;
     root.render(
       <InteractionFocusContext.Provider value={interaction}><React.StrictMode>
+        <ReleaseHighlights claim={claimRestoredUpdate} />
         <InterfaceUpdateNotice />
         <InterfaceReloadDialog />
         <ErrorBoundary>

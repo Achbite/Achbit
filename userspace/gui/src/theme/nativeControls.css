@@ -3,12 +3,65 @@
   --ac-control-background: transparent;
   --ac-control-foreground: var(--ac-foreground);
   --ac-control-border: var(--ac-border-strong);
-  --ac-scroll-size: 6px;
+  /* A slim painted thumb inside a wider, native hit target on either axis. */
+  --ac-scroll-size: 10px;
   --ac-scroll-thumb: color-mix(in srgb, var(--ac-muted) 27%, transparent);
   --ac-scroll-hover: color-mix(in srgb, var(--ac-muted) 45%, transparent);
 }
-:root[data-product='achbit-gui'] * { scrollbar-width: thin; scrollbar-color: var(--ac-scroll-thumb) transparent; }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar { width: var(--ac-scroll-size); height: var(--ac-scroll-size); }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar-track, :root[data-product='achbit-gui'] ::-webkit-scrollbar-corner { background: transparent; }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar-thumb { border-radius: 9px; background: var(--ac-scroll-thumb); }
-:root[data-product='achbit-gui'] ::-webkit-scrollbar-thumb:hover { background: var(--ac-scroll-hover); }
+
+/* WebKit repaints the native thumb when a style on the scrolling element changes.
+   Each element resets the paint so a nested pane never borrows its parent's thumb. */
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *) {
+  --ac-scroll-paint: transparent;
+  --ac-scroll-highlight: transparent;
+}
+/* Scrolling reveals the thumb. A vertical rail never reveals a resting thumb on hover;
+   a horizontal rail keeps its hover affordance, which is how wide tables announce
+   that they scroll sideways. A press emphasizes either rail. */
+[data-ac-scrolling] {
+  --ac-scroll-paint: var(--ac-scroll-thumb);
+  --ac-scroll-highlight: var(--ac-scroll-hover);
+}
+
+/* Keep native hit targets and gutter geometry stable while the thumb is transparent. */
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar {
+  width: var(--ac-scroll-size);
+  height: var(--ac-scroll-size);
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-track,
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 9px;
+  background-clip: padding-box;
+  background-color: var(--ac-scroll-paint);
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:vertical:hover {
+  border-width: 1px;
+  background-color: var(--ac-scroll-highlight);
+}
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:horizontal:hover {
+  border-width: 1px;
+  background-color: var(--ac-scroll-hover);
+}
+/* A press owns the thumb even while it rests invisibly, so the grab stays visible. */
+:where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
+  background-color: var(--ac-scroll-hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+    transition: background-color 100ms ease-out;
+  }
+}
+@media (forced-colors: active) {
+  :root[data-product='achbit-gui'] {
+    --ac-scroll-thumb: ButtonText;
+    --ac-scroll-hover: Highlight;
+  }
+  :where([data-product='achbit-gui'], [data-product='achbit-gui'] *)::-webkit-scrollbar-thumb {
+    forced-color-adjust: none;
+  }
+}

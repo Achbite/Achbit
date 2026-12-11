@@ -9,7 +9,11 @@ import { AgentOverview } from '../../components/local-agent/AgentOverview';
 import { ArtifactLinks } from '../../components/local-agent/ArtifactLinks';
 import { MarkdownInline } from '../../components/local-agent/BufferedMarkdown';
 import { requestWorkspacePreview } from '../../components/local-agent/readerState';
+import { DraftProjectWorkspace, ProjectWorkspace, type ProjectSetupAction } from '../../components/collaboration/ProjectWorkspace';
+import type { ProjectWorkTarget } from '../../components/local-agent/readerState';
+import { ProjectWorkSummary } from '../../components/collaboration/CollaborationControl';
 import { TaskProgressCard, OutputListCard } from './WorkbenchContextCards';
+import { ProjectRail } from './ProjectRail';
 
 export function ConversationTasks({ language, items, ended }: {
   language: UiLanguage; items: NonNullable<SessionProjection['todoList']>['items']; ended: boolean;
@@ -21,28 +25,46 @@ export function ConversationTasks({ language, items, ended }: {
   })} note={ended && items.some(item => item.status !== 'completed') ? t(language, 'achbitGui.tasks.endedRemaining') : undefined} />;
 }
 
-export default function AchbitTaskPanel({ language, projection }: { language: UiLanguage; projection: SessionProjection | null }) {
+export default function AchbitTaskPanel({ active, language, projection, collaborationProjectId = null, showContextRail = true, onInspect }: {
+  active: boolean; language: UiLanguage; projection: SessionProjection | null;
+  collaborationProjectId?: string | null; showContextRail?: boolean; onInspect?(key: string | undefined): void;
+}) {
   const display = useDisplayedConversation();
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
-  const childDeliveries = useAgentDeliveries(projection);
+  const childDeliveries = useAgentDeliveries(active ? projection : null);
   const sessionId = useLocalAgentStore(s => s.sessionId);
-  useEffect(() => { setShowAllArtifacts(false); }, [sessionId]);
+  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(() => collaborationProjectId ? { projectId: collaborationProjectId } : null);
+  const [setupAction, setSetupAction] = useState<ProjectSetupAction>();
+  const [focusOnOpen, setFocusOnOpen] = useState(false);
+  const inspected = expanded?.attempt?.attemptId;
+  useEffect(() => { onInspect?.(inspected); return () => onInspect?.(undefined); }, [inspected, onInspect]);
   // Preserve the Session's delivery versions, ordering and originating file identities.
   const artifacts = [...new Map([...display.artifacts, ...childDeliveries.artifacts].map(artifact => [artifact.artifactId, artifact])).values()];
   const waitingForChildren = !!projection?.agentTasks?.some(task => task.childRunId) && childDeliveries.sessionId !== sessionId;
   const todoList = projection?.todoList;
   const todoRun = projection?.tokenUsageHistory.find(run => run.runId === todoList?.runId);
+  function closeProject() {
+    setExpanded(null);
+    setSetupAction(undefined);
+    requestAnimationFrame(() => document.getElementById('project-work-open')?.focus());
+  }
+  if (expanded) return <ProjectRail language={language}>
+    {sessionId ? <ProjectWorkspace project={expanded} parentSessionId={sessionId} language={language} active={active}
+      initialSetup={setupAction} focusOnOpen={!!setupAction || focusOnOpen} onClose={closeProject} onNavigate={setExpanded} />
+      : <DraftProjectWorkspace projectId={expanded.projectId} language={language} onSetup={setSetupAction} onClose={closeProject} />}
+  </ProjectRail>;
   return <aside className="achbit-gui-context-panel">
-    <UiRegion slot="task.panel" data={{ kind: 'tasks', todoList: todoList ?? null, run: todoRun ?? null }}>
+    {showContextRail && <UiRegion slot="task.panel" data={{ kind: 'tasks', todoList: todoList ?? null, run: todoRun ?? null }}>
       <ConversationTasks language={language} items={todoList?.items ?? []} ended={Boolean(todoRun?.outcome)} />
-    </UiRegion>
-    <UiRegion slot="artifact.panel" data={{ kind: 'artifacts', artifacts, expanded: showAllArtifacts }} actions={{ setExpanded: setShowAllArtifacts }}>
+    </UiRegion>}
+    <ProjectWorkSummary active={active} language={language} onOpen={projectId => { setFocusOnOpen(true); setExpanded({ projectId }); }} />
+    {showContextRail && <><UiRegion slot="artifact.panel" data={{ kind: 'artifacts', artifacts, expanded: showAllArtifacts }} actions={{ setExpanded: setShowAllArtifacts }}>
       <ConversationOutputs key={sessionId} artifacts={artifacts} language={language}
         loading={waitingForChildren} expanded={showAllArtifacts} onExpandedChange={setShowAllArtifacts}
         onOpen={(workspaceId, path) => requestWorkspacePreview(sessionId!, workspaceId, path)} />
     </UiRegion>
     {childDeliveries.error && <p role="alert" className="local-agent__resource-error">{childDeliveries.error}</p>}
-    {projection && <AgentOverview projection={projection} language={language} />}
+    {projection && <AgentOverview projection={projection} language={language} />}</>}
   </aside>;
 }
 

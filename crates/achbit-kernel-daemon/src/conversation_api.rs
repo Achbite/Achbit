@@ -172,12 +172,39 @@ async fn visible_session_ids(
     })?
 }
 
+// Only the Host's provisioning receipt makes a native collaboration Session private to
+// its team. Reusing an existing user Session in an attempt keeps its sidebar entry.
+fn sidebar_member_sessions(catalog: &StdPath) -> Result<HashSet<String>, String> {
+    let db = crate::conversation_catalog::catalog_connection(catalog)?;
+    let initialized: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='collab_attempts' AND type='table')",
+        [], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if !initialized {
+        return Ok(HashSet::new());
+    }
+    let mut query = db
+        .prepare(
+            "SELECT DISTINCT a.data->>'$.provisionedSessionId' FROM collab_attempts a
+         JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+         WHERE json_type(a.data,'$.provisionedSessionId')='text'
+           AND json_type(t.data,'$.ownerSessionId')='text'
+           AND a.data->>'$.provisionedSessionId' != t.data->>'$.ownerSessionId'",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map([], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())
+}
+
 async fn visible_catalog_response(
     gui: &Mutex<crate::GuiState>,
     reader: &crate::local_agent_store::SessionCatalogReader,
     management: bool,
 ) -> Json<ApiResponse> {
-    let (mut value, ids) = {
+    let (mut value, ids, catalog_path) = {
         let gui = gui.lock().expect("gui state lock");
         if let Some(error) = gui.conversation_catalog_error.as_deref() {
             return ApiResponse::error("conversation_catalog_unavailable", error);
@@ -194,12 +221,37 @@ async fn visible_catalog_response(
                 .sessions
                 .iter()
                 .map(|session| session.id.clone())
-                .collect(),
+                .collect::<Vec<_>>(),
+            gui.paths.catalog_store_path.clone(),
         )
     };
-    let visible = match visible_session_ids(reader.clone(), ids).await {
-        Ok(ids) => ids.into_iter().collect::<HashSet<_>>(),
-        Err(error) => return ApiResponse::error(error.code, error.message),
+    let reader = reader.clone();
+    let visible =
+        tokio::task::spawn_blocking(move || -> Result<HashSet<String>, (&'static str, String)> {
+            let pending = crate::session_deletion::pending_members(&catalog_path)
+                .map_err(|error| ("conversation_delete_cleanup_failed", error))?;
+            let private = sidebar_member_sessions(&catalog_path)
+                .map_err(|error| ("conversation_catalog_unavailable", error))?;
+            let candidates: Vec<_> = ids
+                .iter()
+                .filter(|id| !private.contains(*id) && !pending.contains_key(*id))
+                .map(String::as_str)
+                .collect();
+            let mut visible: HashSet<_> = reader
+                .visible_sessions(&candidates)
+                .map_err(|error| (error.code, error.message))?
+                .into_iter()
+                .collect();
+            visible.extend(pending.into_values().filter(|id| !private.contains(id)));
+            Ok(visible)
+        })
+        .await;
+    let visible = match visible {
+        Ok(Ok(ids)) => ids,
+        Ok(Err((code, message))) => return ApiResponse::error(code, message),
+        Err(error) => {
+            return ApiResponse::error("conversation_catalog_unavailable", error.to_string())
+        }
     };
     value["sessions"]
         .as_array_mut()
@@ -846,6 +898,9 @@ pub(crate) async fn conversation_filesystem_references_resolve(
             return ApiResponse::error("conversation_session_not_found", "对话不存在。");
         }
         let mut workspaces = Vec::new();
+        if let Err(error) = check_session_write(&gui, &session_id) {
+            return session_service_error(error);
+        }
         let references = match resolve_filesystem_references(
             &gui.conversation_catalog,
             &mut workspaces,
@@ -886,6 +941,9 @@ pub(crate) async fn conversation_directory_index_attach(
             return ApiResponse::error("conversation_session_not_found", "对话不存在。");
         }
         let mut workspaces = Vec::new();
+        if let Err(error) = check_session_write(&gui, &session_id) {
+            return session_service_error(error);
+        }
         let workspace_ids = match prepare_roots(
             &gui.conversation_catalog,
             &mut workspaces,
@@ -1177,25 +1235,29 @@ async fn sync_project_workspaces(
     project_id: &str,
     only_session: Option<&str>,
 ) -> Result<(), SessionServiceError> {
-    let (bindings, sessions) = {
+    let sessions = {
         let gui = state.gui.lock().expect("gui state lock");
-        let bindings = gui
-            .conversation_catalog
-            .project_binding_snapshot(project_id)
-            .map_err(|code| SessionServiceError::new(code, "项目不存在。"))?;
-        let sessions = gui
-            .conversation_catalog
+        let db = crate::conversation_catalog::catalog_connection(&gui.paths.catalog_store_path)
+            .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?;
+        gui.conversation_catalog
             .sessions
             .iter()
             .filter(|session| {
                 session.project_id.as_deref() == Some(project_id)
                     && only_session.is_none_or(|id| session.id == id)
             })
-            .map(|session| session.id.clone())
-            .collect::<Vec<_>>();
-        (bindings, sessions)
+            .map(|session| {
+                crate::collaboration::scope_domain::base_bindings(
+                    &db,
+                    &session.id,
+                    Some(project_id),
+                )
+                .map(|bindings| (session.id.clone(), bindings))
+                .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))
+            })
+            .collect::<Result<Vec<_>, _>>()?
     };
-    for session_id in sessions {
+    for (session_id, bindings) in sessions {
         let reply = request_service(state.session_service.clone(), "submit", json!({"command":{
             "schemaVersion":"achbit.command.v3", "type":"session.workspaces.set",
             "sessionId":session_id, "commandId":random_id("workspace-sync")?, "workspaceBindings":bindings,
@@ -1322,6 +1384,9 @@ pub(crate) async fn conversation_session_create(
         }
         if gui.conversation_catalog.session(&session_id).is_some() {
             return ApiResponse::error("conversation_session_exists", "对话已经存在。");
+        }
+        if let Err(error) = check_session_write(&gui, &session_id) {
+            return session_service_error(error);
         }
         let profile_id = match selected_profile_id(&gui, body.profile_id.as_deref()) {
             Ok(value) => value,
@@ -1552,6 +1617,11 @@ pub(crate) async fn create_agent_session(
         if let Some(error) = gui.conversation_catalog_error.as_deref() {
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
+        for id in [parent_id, owner_id, &body.session_id] {
+            if let Err(error) = check_session_write(&gui, id) {
+                return session_service_error(error);
+            }
+        }
         if gui.conversation_catalog.session(&body.session_id).is_some() {
             return ApiResponse::error("conversation_session_exists", "对话已经存在。");
         }
@@ -1716,6 +1786,9 @@ pub(crate) async fn conversation_session_update(
         if let Some(error) = gui.conversation_catalog_error.as_deref() {
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
+        if let Err(error) = check_session_write(&gui, &session_id) {
+            return session_service_error(error);
+        }
         let Some(mut session) = gui.conversation_catalog.session(&session_id).cloned() else {
             return ApiResponse::error("conversation_session_not_found", "对话不存在。");
         };
@@ -1758,109 +1831,175 @@ async fn delete_conversation_session(
     session_id: String,
     unstarted_only: bool,
 ) -> Json<ApiResponse> {
-    {
+    let (catalog_path, pending) = {
         let gui = state.gui.lock().expect("gui state lock");
-        if let Some(error) = gui.conversation_catalog_error.as_deref() {
+        if let Some(error) = &gui.conversation_catalog_error {
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
-        let Some(_) = gui.conversation_catalog.session(&session_id) else {
+        let path = gui.paths.catalog_store_path.clone();
+        let pending = match crate::session_deletion::pending_root(&path, &session_id) {
+            Ok(root) => root,
+            Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
+        };
+        if pending.is_none() && gui.conversation_catalog.session(&session_id).is_none() {
             return ApiResponse::error("conversation_session_not_found", "对话不存在。");
-        };
-    }
-    let mut deletion = json!({ "sessionId": session_id });
-    if unstarted_only {
-        deletion["unstartedOnly"] = json!(true);
-    }
-    let (receipt, mut partial_error) =
-        match request_service(state.session_service.clone(), "deleteSession", deletion).await {
-            Ok(receipt) => (receipt, None),
-            Err(error) if error.code == "session_delete_partial" => {
-                (error.details.clone().unwrap_or(Value::Null), Some(error))
-            }
-            Err(error) => {
-                if error.code == "session_delete_active_run" {
-                    return ApiResponse::error("conversation_session_active", error.message);
-                }
-                if error.code == "session_not_found" {
-                    return ApiResponse::error("conversation_session_not_found", error.message);
-                }
-                return session_service_error(error);
-            }
-        };
-    let deleted_ids = match deletion_cleanup_ids(&receipt, &session_id, partial_error.is_some()) {
-        Ok(ids) => ids,
-        Err(message) => {
-            if let Some(mut error) = partial_error {
-                error
-                    .message
-                    .push_str(&format!(" [Host cleanup skipped] {message}"));
-                return session_service_error(error);
-            }
-            return ApiResponse::error("conversation_delete_receipt_invalid", message);
         }
+        (path, pending)
     };
-    let mut cleanup_errors = Vec::new();
-    let mut cleaned_ids = Vec::new();
-    for deleted_id in &deleted_ids {
-        let errors_before = cleanup_errors.len();
-        let owned_roots = {
+    // A request for a member cannot widen into deletion of the enclosing family.
+    if pending.as_ref().is_some_and(|root| root != &session_id) {
+        return ApiResponse::error("session_delete_in_progress", "该会话所属家族正在删除。");
+    }
+    let Some(_claim) = crate::session_deletion::ActiveDeletion::claim(&catalog_path, &session_id)
+    else {
+        return ApiResponse::error("session_delete_in_progress", "该会话正在删除。");
+    };
+    if pending.is_none() {
+        let result = request_service(
+            state.session_service.clone(),
+            "deleteSession",
+            json!({
+                "sessionId":session_id, "unstartedOnly":unstarted_only, "trackCleanup":true
+            }),
+        )
+        .await;
+        match result {
+            Ok(receipt) => {
+                if let Err(error) = deletion_cleanup_ids(&receipt, &session_id, false) {
+                    return ApiResponse::error("conversation_delete_receipt_invalid", error);
+                }
+            }
+            Err(error) if error.code == "session_delete_partial" => {
+                if let Some(details) = error.details.as_ref() {
+                    if deletion_cleanup_ids(details, &session_id, true).is_ok() {
+                        return partial_deletion_response(error, &[], &[]);
+                    }
+                }
+                return session_service_error(error);
+            }
+            Err(error) => return deletion_error(error),
+        };
+    }
+    let members = match crate::session_deletion::members(&catalog_path, &session_id) {
+        Ok(members) if !members.is_empty() => members,
+        Ok(_) => {
+            return ApiResponse::error(
+                "conversation_delete_receipt_invalid",
+                "Host 删除清单不存在。",
+            )
+        }
+        Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
+    };
+    let family: HashSet<&str> = members.iter().map(|member| member.id.as_str()).collect();
+    // A native CLI must still see its own private history to acknowledge release.
+    for member in &members {
+        if let Err(error) =
+            crate::external_agent::release_member_accounts_in_scope(&catalog_path, &member.id).await
+        {
+            return ApiResponse::error("conversation_delete_cleanup_failed", error);
+        }
+        if let Err(error) =
+            crate::session_deletion::release_vendor_threads(&catalog_path, &member.id).await
+        {
+            return ApiResponse::error("conversation_delete_cleanup_failed", error);
+        }
+    }
+    // An interrupted deletion may have committed only a prefix of the archives.
+    // Re-enter Session ownership checks for every archive that still exists.
+    for member in &members {
+        match state.local_agent.journal.has_archive(&member.id) {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(error) => return ApiResponse::error(error.code, error.message),
+        }
+        let receipt = match request_service(
+            state.session_service.clone(),
+            "deleteSession",
+            json!({"sessionId":member.id}),
+        )
+        .await
+        {
+            Ok(receipt) => receipt,
+            Err(error) => return deletion_error(error),
+        };
+        match deletion_cleanup_ids(&receipt, &member.id, false) {
+            Ok(ids) if ids.iter().all(|id| family.contains(id.as_str())) => {}
+            Ok(_) => {
+                return ApiResponse::error(
+                    "conversation_delete_receipt_invalid",
+                    "Session 删除回执超出已登记的家族。",
+                )
+            }
+            Err(error) => return ApiResponse::error("conversation_delete_receipt_invalid", error),
+        }
+    }
+    // The durable fence remains until the directories and catalog are both gone.
+    for member in &members {
+        {
             let mut gui = state.gui.lock().expect("gui state lock");
-            if let Some(task) = gui.conversation_title_tasks.remove(deleted_id) {
+            if let Some(task) = gui.conversation_title_tasks.remove(&member.id) {
                 task.abort();
             }
-            let mut roots = vec![session_attachment_root(
-                &gui.paths.attachment_store_root,
-                deleted_id,
-            )];
-            if let Some(workdir) = gui.conversation_catalog.session_workdir(deleted_id) {
-                match registered_workdir_root(&gui.paths.session_workdir_root, workdir) {
-                    Ok(root) => roots.push(root),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => cleanup_errors.push(format!("{deleted_id} [workdir] {error}")),
+            match crate::session_deletion::member(&state, &gui, &member.id) {
+                Ok(current) if current == *member => {}
+                Ok(_) => {
+                    return ApiResponse::error(
+                        "conversation_delete_cleanup_failed",
+                        "私有目录归属与删除清单不一致。",
+                    )
                 }
-            }
-            roots
-        };
-        if let Err(error) = state.local_agent.kernel.delete_session_outputs(deleted_id) {
-            cleanup_errors.push(format!(
-                "{deleted_id} [outputs] {}: {}",
-                error.code, error.message
-            ));
-        }
-        for root in owned_roots {
-            if let Err(error) = fs::remove_dir_all(&root) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    cleanup_errors.push(format!(
-                        "{deleted_id} [private directory {}] {error}",
-                        root.display()
-                    ));
-                }
+                Err(error) => return ApiResponse::error(error.code, error.message),
             }
         }
-        if errors_before == cleanup_errors.len() {
-            let mut gui = state.gui.lock().expect("gui state lock");
-            let path = gui.paths.catalog_store_path.clone();
-            match gui.conversation_catalog.remove_session(&path, deleted_id) {
-                Ok(()) => cleaned_ids.push(deleted_id.clone()),
-                Err(error) => cleanup_errors.push(format!("{deleted_id} [catalog] {error}")),
-            }
+        if let Err(error) = crate::session_deletion::remove_roots(&catalog_path, member) {
+            return ApiResponse::error("conversation_delete_cleanup_failed", error);
         }
     }
-    if let Some(error) = partial_error.take() {
-        return partial_deletion_response(error, &cleaned_ids, &cleanup_errors);
-    }
-    if !cleanup_errors.is_empty() {
-        return ApiResponse::error(
-            "conversation_delete_cleanup_failed",
-            format!(
-                "deletedSessionIds={}; hostCleanedSessionIds={}; {}",
-                json!(deleted_ids),
-                json!(cleaned_ids),
-                cleanup_errors.join("; "),
-            ),
-        );
+    {
+        let mut gui = state.gui.lock().expect("gui state lock");
+        let ids = members
+            .into_iter()
+            .map(|member| member.id)
+            .collect::<Vec<_>>();
+        if let Err(error) =
+            gui.conversation_catalog
+                .finish_session_deletion(&catalog_path, &ids, Some(&session_id))
+        {
+            return ApiResponse::error("conversation_delete_cleanup_failed", error);
+        }
     }
     visible_catalog_response(&state.gui, &state.catalog_reader, false).await
+}
+
+fn deletion_error(error: SessionServiceError) -> Json<ApiResponse> {
+    match error.code.as_str() {
+        "session_delete_active_run" => {
+            ApiResponse::error("conversation_session_active", error.message)
+        }
+        "session_not_found" => ApiResponse::error("conversation_session_not_found", error.message),
+        _ => session_service_error(error),
+    }
+}
+
+pub(crate) async fn recover_session_deletions(state: AppState) {
+    let roots = {
+        let gui = state.gui.lock().expect("gui state lock");
+        crate::session_deletion::pending_roots(&gui.paths.catalog_store_path)
+    };
+    match roots {
+        Ok(roots) => {
+            for root in roots {
+                let reply = delete_conversation_session(state.clone(), root.clone(), false).await;
+                if !reply.0.ok {
+                    eprintln!(
+                        "Resume session deletion {root}: {:?} {:?}",
+                        reply.0.error, reply.0.message
+                    );
+                }
+            }
+        }
+        Err(error) => eprintln!("Read pending session deletions: {error}"),
+    }
 }
 
 fn deletion_cleanup_ids(
@@ -1921,6 +2060,18 @@ fn partial_deletion_response(
 }
 
 const INPUT_FILE_THRESHOLD: usize = 32 * 1024;
+
+fn check_session_write(gui: &crate::GuiState, session_id: &str) -> Result<(), SessionServiceError> {
+    let pending = crate::session_deletion::pending_root(&gui.paths.catalog_store_path, session_id)
+        .map_err(|error| SessionServiceError::new("conversation_catalog_unavailable", error))?;
+    if let Some(root) = pending {
+        return Err(SessionServiceError::new(
+            "session_delete_in_progress",
+            format!("会话正在清理。可通过原会话 {root} 重试删除。"),
+        ));
+    }
+    Ok(())
+}
 
 fn save_input_resource(
     state: &AppState,
@@ -1995,6 +2146,7 @@ fn save_input_bytes(
     if let Some(error) = &gui.conversation_catalog_error {
         return Err(error.clone());
     }
+    check_session_write(&gui, session_id).map_err(|error| error.message)?;
     if gui.conversation_catalog.session(session_id).is_none() {
         return Err("conversation_session_not_found".into());
     }
@@ -2111,6 +2263,10 @@ pub(crate) async fn conversation_command_submit(
 ) -> Json<ApiResponse> {
     if command.get("sessionId").and_then(Value::as_str) != Some(&session_id) {
         return ApiResponse::error("session_identity_mismatch", "命令 sessionId 与路径不一致。");
+    }
+    if let Err(error) = check_session_write(&state.gui.lock().expect("gui state lock"), &session_id)
+    {
+        return session_service_error(error);
     }
     let input_field = match command["type"].as_str() {
         Some("message.submit") => Some("text"),
@@ -2674,6 +2830,67 @@ pub(crate) async fn shutdown_conversation_titles(state: &AppState) {
     }
 }
 
+fn register_workdir(
+    gui: &mut crate::GuiState,
+    session_id: &str,
+) -> Result<WorkspaceBindingDisplayRecord, SessionServiceError> {
+    if let Some(error) = &gui.conversation_catalog_error {
+        return Err(SessionServiceError::new(
+            "conversation_catalog_unavailable",
+            error,
+        ));
+    }
+    check_session_write(gui, session_id)?;
+    let (binding, workspace) = prepare_session_workdir(
+        &gui.conversation_catalog,
+        &gui.paths.session_workdir_root,
+        session_id,
+    )?;
+    if let Some(workspace) = workspace {
+        let new_directory = workspace.canonical_root.clone();
+        if let Err(mut error) = persist_catalog_rows(gui, vec![workspace], None, None) {
+            // Only this call created the directory; it has not been bound to a run.
+            if let Err(cleanup) = fs::remove_dir(&new_directory) {
+                error.push_str(&format!(" [workdir cleanup: {cleanup}]"));
+            }
+            return Err(SessionServiceError::new(
+                "conversation_catalog_write_failed",
+                error,
+            ));
+        }
+    }
+    Ok(binding)
+}
+
+// GUI task creation can precede the first model turn. Provision the same
+// catalog-owned directory that message admission would provision, without
+// changing bindings on a running Session.
+pub(crate) fn prepare_dispatch_default(
+    gui: &mut crate::GuiState,
+    session_id: &str,
+    project_id: Option<&str>,
+) -> Result<(), SessionServiceError> {
+    let catalog = &gui.conversation_catalog;
+    let Some(s) = catalog.session(session_id) else {
+        return Ok(());
+    };
+    if project_id
+        .is_some_and(|requested| s.project_id.as_deref().unwrap_or(session_id) != requested)
+    {
+        return Ok(());
+    }
+    let has_default = match s.project_id.as_deref() {
+        Some(p) => catalog
+            .project(p)
+            .is_some_and(|project| !project.workspace_ids.is_empty()),
+        None => !s.workspace_bindings.is_empty(),
+    };
+    if !has_default && catalog.session_workdir(session_id).is_none() {
+        register_workdir(gui, session_id)?;
+    }
+    Ok(())
+}
+
 /// Register and bind the Host-owned working directory before the next run freezes
 /// its workspace list. A directory-index event leaves any active run unchanged.
 async fn ensure_session_workdir(
@@ -2682,54 +2899,52 @@ async fn ensure_session_workdir(
 ) -> Result<(), SessionServiceError> {
     let binding = {
         let mut gui = state.gui.lock().expect("gui state lock");
-        if let Some(error) = &gui.conversation_catalog_error {
-            return Err(SessionServiceError::new(
-                "conversation_catalog_unavailable",
-                error,
-            ));
-        }
-        let (binding, workspace) = prepare_session_workdir(
-            &gui.conversation_catalog,
-            &gui.paths.session_workdir_root,
-            session_id,
-        )?;
-        if let Some(workspace) = workspace {
-            let new_directory = workspace.canonical_root.clone();
-            if let Err(mut error) = persist_catalog_rows(&mut gui, vec![workspace], None, None) {
-                // Only this call created the directory; it has not been bound to a run.
-                if let Err(cleanup) = fs::remove_dir(&new_directory) {
-                    error.push_str(&format!(" [workdir cleanup: {cleanup}]"));
-                }
-                return Err(SessionServiceError::new(
-                    "conversation_catalog_write_failed",
-                    error,
-                ));
-            }
-        }
-        binding
+        register_workdir(&mut gui, session_id)?
     };
     let mut snapshot = session_workspace_snapshot(state, session_id).await?;
-    let project_to_sync = {
+    let (expected, project, stale) = {
         let gui = state.gui.lock().expect("gui state lock");
-        let catalog = &gui.conversation_catalog;
-        let session = catalog.session(session_id).ok_or_else(|| {
-            SessionServiceError::new("conversation_session_not_found", "对话不存在。")
-        })?;
-        if let Some(project_id) = &session.project_id {
-            let bindings = catalog
-                .project_binding_snapshot(project_id)
-                .map_err(|code| SessionServiceError::new(code, "项目不存在。"))?;
-            (session.workspace_bindings != bindings
-                || snapshot["baseWorkspaceBindings"] != json!(bindings))
-            .then(|| project_id.clone())
+        let session = gui
+            .conversation_catalog
+            .session(session_id)
+            .ok_or_else(|| {
+                SessionServiceError::new("conversation_session_not_found", "对话不存在。")
+            })?;
+        let expected = if let Some(p) = session.project_id.as_deref() {
+            let db = crate::conversation_catalog::catalog_connection(&gui.paths.catalog_store_path)
+                .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?;
+            crate::collaboration::scope_domain::base_bindings(&db, session_id, Some(p))
+                .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?
         } else {
-            None
-        }
+            session.workspace_bindings.clone()
+        };
+        let stale = session.workspace_bindings != expected;
+        (expected, session.project_id.clone(), stale)
     };
-    if let Some(project_id) = project_to_sync {
-        sync_project_workspaces(state, &project_id, Some(session_id)).await?;
-        // A changed project may add or remove a binding for the managed directory.
-        snapshot = session_workspace_snapshot(state, session_id).await?;
+    if stale || snapshot["baseWorkspaceBindings"] != json!(expected) {
+        // A move updates defaults for a future admission. A live run and its
+        // pending plan still own the bindings in their run.started receipt.
+        let view = request_service(
+            state.session_service.clone(),
+            "snapshot",
+            json!({"sessionId":session_id}),
+        )
+        .await?;
+        if !matches!(
+            view["run"]["status"].as_str(),
+            Some("running" | "waiting" | "finishing")
+        ) {
+            if let Some(p) = project {
+                sync_project_workspaces(state, &p, Some(session_id)).await?;
+            } else {
+                let reply=request_service(state.session_service.clone(),"submit",json!({"command":{
+                    "schemaVersion":"achbit.command.v3","type":"session.workspaces.set","sessionId":session_id,
+                    "commandId":random_id("workspace-sync")?,"workspaceBindings":expected
+                }})).await?;
+                require_workspace_command(&reply)?;
+            }
+            snapshot = session_workspace_snapshot(state, session_id).await?;
+        }
     }
     let bindings = snapshot["workspaceBindings"].as_array().ok_or_else(|| {
         SessionServiceError::new(
@@ -3134,12 +3349,16 @@ fn cleanup_created_snapshot_roots(roots: &[PathBuf]) {
 
 /// A registered workdir, including one allocated by an earlier version, is a direct
 /// child of the private store. Never broaden Session cleanup to a project directory.
-fn registered_workdir_root(
+pub(crate) fn registered_workdir_root(
     store: &FsPath,
     workspace: &ConversationWorkspaceRecord,
 ) -> std::io::Result<PathBuf> {
     let root = FsPath::new(&workspace.canonical_root);
-    if root.parent() != Some(fs::canonicalize(store)?.as_path()) {
+    let location = store.parent().zip(store.file_name()).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid private store")
+    })?;
+    let expected_store = fs::canonicalize(location.0)?.join(location.1);
+    if root.parent() != Some(expected_store.as_path()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "registered Session workdir is outside its store",
@@ -3148,7 +3367,7 @@ fn registered_workdir_root(
     Ok(root.to_owned())
 }
 
-fn session_attachment_root(root: &FsPath, session_id: &str) -> PathBuf {
+pub(crate) fn session_attachment_root(root: &FsPath, session_id: &str) -> PathBuf {
     root.join(reference_storage_segment(session_id))
 }
 
@@ -3203,6 +3422,14 @@ fn prepare_roots(
 ) -> Result<Vec<String>, SessionServiceError> {
     let mut workspace_ids = Vec::with_capacity(roots.len());
     for root in roots {
+        // Some callers resolve user paths before taking the Catalog lock. A family
+        // deletion may have completed before this registration acquired that lock.
+        if !FsPath::new(&root).is_dir() {
+            return Err(SessionServiceError::new(
+                "conversation_workspace_unavailable",
+                format!("工作区已不存在：{root}"),
+            ));
+        }
         if let Some(workspace) = catalog.workspace_by_root(&root).or_else(|| {
             workspaces
                 .iter()
@@ -3625,9 +3852,7 @@ fn selected_profile_id(
     Ok(selected.to_string())
 }
 
-pub(crate) fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
-}
+pub(crate) use achbit_kernel_abi::valid_session_identity as valid_id;
 
 fn random_id(prefix: &str) -> Result<String, SessionServiceError> {
     let mut entropy = [0_u8; 16];
@@ -3667,6 +3892,72 @@ mod tests {
         assert!(gui.try_lock().is_ok());
         lock.execute_batch("COMMIT").unwrap();
         assert!(response.await.0.ok);
+    }
+
+    #[tokio::test]
+    async fn sidebar_catalog_hides_provisioned_workers_and_reviewers_before_bind() {
+        let tree = TemporaryTree::new("sidebar-owned-members");
+        let mut gui = crate::GuiState::open_at(&tree.0).unwrap();
+        let path = gui.paths.catalog_store_path.clone();
+        assert!(sidebar_member_sessions(&path).unwrap().is_empty());
+        let db = crate::conversation_catalog::catalog_connection(&path).unwrap();
+        db.execute_batch(include_str!(
+            "../../../contracts/agent-runtime/collaboration.sql"
+        ))
+        .unwrap();
+        db.execute(
+            "INSERT INTO projects VALUES ('p','Project','now','now')",
+            [],
+        )
+        .unwrap();
+        let journal_path = tree.0.join("journal.sqlite3");
+        let journal = crate::local_agent_store::LocalAgentJournal::open(&journal_path).unwrap();
+        for id in ["center", "worker", "reviewer", "manual", "ordinary"] {
+            journal
+                .create_session(id, "New chat", &json!([]), None, None)
+                .unwrap();
+            db.execute(
+                "INSERT INTO session_catalog VALUES (?1,'New chat','p','[]',NULL,'now','now')",
+                [id],
+            )
+            .unwrap();
+        }
+        for (task, session, owner, provisioned) in [
+            ("work", "worker", Some("center"), Some("worker")),
+            ("review", "reviewer", Some("center"), Some("reviewer")),
+            ("reuse", "manual", Some("center"), None),
+            ("legacy", "ordinary", None, Some("ordinary")),
+        ] {
+            db.execute("INSERT INTO collab_tasks VALUES ('p',?1,'member','running',json_object('ownerSessionId',?2))",rusqlite::params![task,owner]).unwrap();
+            // The worker has a lease but has not yet bound its run. The reviewer has a recorded Session.
+            db.execute("INSERT INTO collab_attempts VALUES ('p',?1,?1,?2,NULL,'running',json_object('provisionedSessionId',?3))",
+                rusqlite::params![task,(task != "work").then_some(session),provisioned]).unwrap();
+        }
+        gui.conversation_catalog = ConversationCatalog::load(&path).unwrap();
+        assert!(gui.conversation_catalog.session("worker").is_some());
+        let gui = Mutex::new(gui);
+        let reader = crate::local_agent_store::SessionCatalogReader::open(&journal_path).unwrap();
+        for management in [false, true] {
+            let value = visible_catalog_response(&gui, &reader, management)
+                .await
+                .0
+                .data
+                .unwrap();
+            let ids: HashSet<_> = value["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, HashSet::from(["center", "manual", "ordinary"]));
+        }
+        // The member plan/approval readers still subscribe to the real source Session by ID.
+        assert_eq!(
+            visible_session_ids(reader, vec!["worker".into()])
+                .await
+                .unwrap(),
+            vec!["worker"]
+        );
     }
 
     #[test]

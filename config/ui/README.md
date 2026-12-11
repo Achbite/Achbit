@@ -8,7 +8,7 @@
 
 Interface variables and saved palette keys use the `--ac-*` prefix. Reading and saving validate the same keys and retain errors for unknown keys or invalid colors.
 
-The default Achbit theme retains its light appearance. Dark mode distinguishes the background, sidebar, content surfaces, and overlays by brightness. Catppuccin, Gruvbox, and Nord palettes are adaptations to Achbit's interface roles, not official ports. References: [Catppuccin](https://github.com/catppuccin/catppuccin#-palette), [Gruvbox](https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim), and [Nord](https://www.nordtheme.com/docs/colors-and-palettes/).
+The default Achbit theme retains its light appearance. The session directory and expanded collaboration pane use the sidebar color. The ordinary task and output cards share the conversation surface, while the settings navigation uses the window background. Catppuccin, Gruvbox, and Nord palettes are adaptations to Achbit's interface roles, not official ports. References: [Catppuccin](https://github.com/catppuccin/catppuccin#-palette), [Gruvbox](https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim), and [Nord](https://www.nordtheme.com/docs/colors-and-palettes/).
 
 Supporting text (`muted` and `faint`) in the built-in palettes is checked against the background, sidebar, content, secondary and raised resting surfaces. This is a text-pair check, not a claim about arbitrary imported colors, state overlays or all product screens. Shadows are controlled by theme-specific `shadow-small`, `shadow-panel` and `shadow-inset` tokens; feature CSS chooses the surface rather than inventing a shadow ramp.
 

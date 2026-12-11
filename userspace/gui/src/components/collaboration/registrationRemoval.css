@@ -1,0 +1,19 @@
+.registration-removal-references {
+  display: grid;
+  gap: .6rem;
+  max-height: 30vh;
+  overflow: auto;
+  padding-block: .25rem;
+}
+.registration-removal-references strong { margin-inline-end: .35rem; }
+.registration-removal-references summary { display: flex; gap: .5rem; justify-content: space-between; }
+.registration-removal-references dl { display: grid; gap: .25rem; color: var(--ac-muted); }
+.registration-removal-references dl div { display: flex; flex-wrap: wrap; gap: .5rem; }
+.registration-removal-references dd { margin: 0; overflow-wrap: anywhere; }
+.registration-removal-reader, .registration-removal-attempt {
+  width: min(42rem, 95vw);
+  max-height: 78vh;
+  overflow: auto;
+}
+.registration-removal-reader { display: grid; background: var(--ac-surface); border-radius: var(--ac-radius-outer); }
+.registration-removal-reader .project-member-page { position: static; min-height: 12rem; max-height: 78vh; }

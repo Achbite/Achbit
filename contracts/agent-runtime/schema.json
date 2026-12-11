@@ -47,6 +47,18 @@
     "ScopePaths": {"description":"Paths are relative and limited to 1024 UTF-8 bytes each. Control characters are excluded.","type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":1024}},
     "AgentOperation": {
       "oneOf": [
+        {"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"const":"projectMembers"}}},
+        {"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"const":"projectPublish"},"kind":{"enum":["progress","acceptance"]}}},
+        {"type":"object","additionalProperties":false,"required":["action","name"],"properties":{"action":{"const":"projectCreateMember"},"firstWork":{"enum":["assignment","inbox"]},"name":{"type":"string","minLength":1},"registrationId":{"$ref":"#/$defs/Id"},"model":{"type":"string","minLength":1},"effort":{"type":"string","minLength":1},"roleDescription":{"type":"string","minLength":1},"canDelegate":{"type":"boolean"},"canBroadcast":{"type":"boolean"},"contacts":{"type":"array","maxItems":512,"items":{"type":"string","minLength":1}},"subscriptions":{"type":"array","maxItems":512,"items":{"type":"string","minLength":1}},"sendTypes":{"type":"array","maxItems":512,"items":{"type":"string","minLength":1}},"receiveTypes":{"type":"array","maxItems":512,"items":{"type":"string","minLength":1}},"executor":{"type":"object","additionalProperties":false,"required":["name","kind","executable","transport"],"properties":{"name":{"type":"string","minLength":1},"kind":{"const":"custom"},"executable":{"type":"string","minLength":1},"transport":{"const":"oneshot-stdio"},"args":{"type":"array","items":{"type":"string"}},"model":{"type":"string","minLength":1},"effort":{"type":"string","minLength":1},"timeoutMs":{"type":"integer","minimum":1}}}},"oneOf":[{"required":["registrationId"]},{"required":["executor"]}]},
+        {"type":"object","additionalProperties":false,"required":["action","memberId","task"],"properties":{"action":{"const":"projectAssign"},"requiredForAcceptance":{"type":"boolean"},"memberId":{"$ref":"#/$defs/Id"},"task":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"effort":{"type":"string","minLength":1},"referenceIds":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/Id"}},"consult":{"type":"array","maxItems":8,"items":{"type":"object","required":["member","topic"],"additionalProperties":false,"properties":{"member":{"type":"string","minLength":1},"topic":{"type":"string","minLength":1}}}},"failureReviewerId":{"$ref":"#/$defs/Id"},"reviewerId":{"$ref":"#/$defs/Id"}}},
+        {"type":"object","additionalProperties":false,"required":["action","member","task"],"properties":{"action":{"const":"projectAssign"},"requiredForAcceptance":{"type":"boolean"},"member":{"type":"string","minLength":1},"task":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"effort":{"type":"string","minLength":1},"referenceIds":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/Id"}},"consult":{"type":"array","maxItems":8,"items":{"type":"object","required":["member","topic"],"additionalProperties":false,"properties":{"member":{"type":"string","minLength":1},"topic":{"type":"string","minLength":1}}}},"failureReviewerId":{"$ref":"#/$defs/Id"},"reviewerId":{"$ref":"#/$defs/Id"}}},
+        {"type":"object","additionalProperties":false,"required":["action","to","text"],"properties":{"action":{"const":"projectSend"},"to":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/Id"}},"text":{"type":"string","minLength":1},"replyTo":{"$ref":"#/$defs/Id"},"type":{"$ref":"#/$defs/Id"},"tags":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/Id"}},"broadcast":{"type":"boolean"},"subscribers":{"type":"boolean"}},"anyOf":[{"properties":{"to":{"minItems":1}}},{"required":["broadcast"],"properties":{"broadcast":{"const":true}}},{"required":["subscribers"],"properties":{"subscribers":{"const":true}}}]},
+        {"type":"object","additionalProperties":false,"required":["action","taskId","attemptId"],"properties":{"action":{"enum":["projectInspect","projectRetry"]},"taskId":{"$ref":"#/$defs/Id"},"attemptId":{"$ref":"#/$defs/Id"}}},
+        {"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"const":"projectSetFailureReviewer"},"reviewerId":{"$ref":"#/$defs/Id"},"templateId":{"$ref":"#/$defs/Id"},"roleId":{"$ref":"#/$defs/Id"}},"oneOf":[{"required":["reviewerId"],"not":{"anyOf":[{"required":["templateId"]},{"required":["roleId"]}]}},{"required":["templateId","roleId"],"not":{"required":["reviewerId"]}}]},
+        {"type":"object","additionalProperties":false,"required":["action","member"],"anyOf":[{"required":["model"]},{"required":["effort"]}],"properties":{"action":{"const":"projectConfigureModel"},"member":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"effort":{"enum":["low","medium","high","xhigh","max","inherit"]}}},
+        {"type":"object","additionalProperties":false,"required":["action","reviewerId"],"oneOf":[{"required":["taskId","attemptId"]},{"required":["proposal"],"not":{"anyOf":[{"required":["taskId"]},{"required":["attemptId"]}]}}],"properties":{"action":{"const":"projectRequestOpinion"},"taskId":{"$ref":"#/$defs/Id"},"attemptId":{"$ref":"#/$defs/Id"},"reviewerId":{"$ref":"#/$defs/Id"},"proposal":{"type":"string","minLength":1},"question":{"type":"string","minLength":1}}},
+        {"type":"object","additionalProperties":false,"required":["action","taskId","attemptId","decisionId","decision","note"],"properties":{"action":{"const":"projectReview"},"taskId":{"$ref":"#/$defs/Id"},"attemptId":{"$ref":"#/$defs/Id"},"decisionId":{"$ref":"#/$defs/Id"},"decision":{"enum":["accept","revise"]},"note":{"type":"string","minLength":1}}},
+        {"type":"object","additionalProperties":false,"required":["action","replyTo"],"properties":{"action":{"const":"projectWait"},"replyTo":{"$ref":"#/$defs/Id"}}},
         {
           "type": "object", "additionalProperties": false, "required": ["action"],
           "properties": {"action": {"const": "models"}}
@@ -56,6 +68,7 @@
           "required": ["action", "task", "name", "delivery"],
           "properties": {
             "action": {"const": "spawn"},
+            "referenceIds":{"type":"array","maxItems":8,"uniqueItems":true,"items":{"$ref":"#/$defs/Id"}},
             "requestCapacity": {"type":"string","minLength":1,"maxLength":1024},
             "preset": {"type": ["string","null"], "minLength": 1},
             "peerGroup":{"$ref":"#/$defs/TeamKey"},"helpers":{"$ref":"#/$defs/AgentHelpers"},"fileScope":{"$ref":"#/$defs/AgentFileScope"},
@@ -91,7 +104,7 @@
         },
         {
           "type": "object", "additionalProperties": false, "required": ["action", "agentId", "task"],
-          "properties": {"action": {"const": "assign"}, "agentId": {"$ref": "#/$defs/Id"}, "task": {"type": "string", "minLength": 1}, "requestCapacity":{"type":"string","minLength":1,"maxLength":1024}}
+          "properties": {"action": {"const": "assign"}, "referenceIds":{"type":"array","maxItems":8,"uniqueItems":true,"items":{"$ref":"#/$defs/Id"}}, "agentId": {"$ref": "#/$defs/Id"}, "task": {"type": "string", "minLength": 1}, "requestCapacity":{"type":"string","minLength":1,"maxLength":1024}}
         },
         {
           "type": "object", "additionalProperties": false, "required": ["action"],
@@ -627,6 +640,7 @@
       "required": ["providerRuntimeRef", "profileId", "contextWindowTokens", "maxOutputTokens", "apiSurface", "hostedWebSearch"],
       "properties": {
         "providerRuntimeRef": {"$ref": "#/$defs/Id"},
+        "model": {"type":"string","minLength":1},
         "inputTokenCalibrationKey": {"type": "string", "minLength": 1, "maxLength": 128, "not": {"pattern": "[^!-~]"}},
         "continuationKey": {"type": "string", "minLength": 1, "maxLength": 128, "not": {"pattern": "[^!-~]"}},
         "profileId": {"$ref": "#/$defs/Id"},
@@ -704,7 +718,7 @@
       "additionalProperties": false,
       "required": ["contributionRef", "canonicalToolName", "usageGuidelines"],
       "properties": {
-        "contributionRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contributionRef": { "$ref": "#/$defs/Id" },
         "canonicalToolName": {
           "type": "string",
           "minLength": 1,
@@ -741,8 +755,8 @@
         "usageGuidelines"
       ],
       "properties": {
-        "contributionRef": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "preparedToolBindingRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contributionRef": { "$ref": "#/$defs/Id" },
+        "preparedToolBindingRef": { "$ref": "#/$defs/Id" },
         "canonicalToolName": {
           "type": "string",
           "minLength": 1,
@@ -789,6 +803,7 @@
     },
     "RunRuntimeSnapshot": {
       "type": "object",
+      "dependentRequired": {"projectOpinion":["dutyReadOnly"],"dutyReadOnly":["projectAssignment"]},
       "additionalProperties": false,
       "required": [
         "runRuntimeSnapshotRef",
@@ -808,6 +823,10 @@
       ],
       "properties": {
         "mode": {"enum": ["minimal", "full"]},
+        "collaborationRole": {"enum": ["standard", "planner"]},
+        "projectAssignment": {"const": true},
+        "dutyReadOnly": {"const": true},
+        "projectOpinion": {"const": true},
         "coreToolInterface": {"const": "shared"},
         "codingTools": {"const": true},
         "toolSelection": {"$ref": "#/$defs/AgentToolSelection"},
@@ -1418,6 +1437,7 @@
         "runId": {"$ref": "#/$defs/Id"},
         "purpose": {"enum": ["agent", "contextCompaction", "approvalReview"]},
         "responseConstraint": {"enum": ["normal", "answerOnly"]},
+        "outputAudience": {"enum": ["user","internal","progress","acceptance"]},
         "dynamicInstructionBytes": {"type": "integer", "minimum": 0},
         "messages": {"type": "array", "items": {"$ref": "#/$defs/ContextCompositionMessage"}},
         "workspaceBindings": {"type": "array", "items": {"$ref": "#/$defs/ContextCompositionItem"}},
@@ -1738,6 +1758,7 @@
       "required": ["messageId", "role", "content"],
       "properties": {
         "messageId": {"$ref": "#/$defs/Id"},
+        "assignmentTaskId": {"$ref": "#/$defs/Id"},
         "role": {"enum": ["user", "assistant", "tool", "system"]},
         "content": {"type": "string"},
         "filesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
@@ -1746,6 +1767,7 @@
         "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}}
       },
       "allOf": [
+        {"if": {"required": ["assignmentTaskId"]}, "then": {"properties": {"role": {"const": "user"}}}},
         {
           "if": {"properties": {"role": {"const": "assistant"}}},
           "then": {"required": ["providerRequestId"]},
@@ -1890,6 +1912,7 @@
           "required": ["providerRequestId", "purpose", "providerRuntimeRef", "outcome"],
           "properties": {
             "providerRequestId": {"$ref": "#/$defs/Id"},
+            "outputAudience": {"enum": ["user","internal","progress","acceptance"]},
             "purpose": {"enum": ["agent", "contextCompaction", "approvalReview"]},
             "providerRuntimeRef": {"$ref": "#/$defs/Id"},
             "outcome": {"const": "cancelled"}
@@ -1901,6 +1924,7 @@
           "required": ["providerRequestId", "purpose", "providerRuntimeRef", "outcome", "orderedCallIds"],
           "properties": {
             "providerRequestId": {"$ref": "#/$defs/Id"},
+            "outputAudience": {"enum": ["user","internal","progress","acceptance"]},
             "purpose": {"enum": ["agent", "contextCompaction", "approvalReview"]},
             "providerRuntimeRef": {"$ref": "#/$defs/Id"},
             "outcome": {"const": "completed"},
@@ -1926,6 +1950,7 @@
           "required": ["providerRequestId", "purpose", "providerRuntimeRef", "outcome", "error"],
           "properties": {
             "providerRequestId": {"$ref": "#/$defs/Id"},
+            "outputAudience": {"enum": ["user","internal","progress","acceptance"]},
             "purpose": {"enum": ["agent", "contextCompaction", "approvalReview"]},
             "providerRuntimeRef": {"$ref": "#/$defs/Id"},
             "outcome": {"enum": ["failed", "indeterminate"]},
@@ -1981,6 +2006,8 @@
         "commandId": {"$ref": "#/$defs/Id"},
         "runId": {"$ref": "#/$defs/Id"},
         "providerRequestId": {"$ref": "#/$defs/Id"},
+        "publicationKind": {"enum":["progress","acceptance"]},
+        "assignmentTaskId": {"$ref": "#/$defs/Id"},
         "role": {"enum": ["user", "assistant", "tool", "system"]},
         "content": {"type": "string"},
         "displayContent": {"type": "string"},
@@ -1999,6 +2026,7 @@
         }
       },
       "allOf": [
+        {"if": {"required": ["assignmentTaskId"]}, "then": {"properties": {"role": {"const": "user"}}}},
         {"if": {"required": ["commandId"]}, "then": {"properties": {"role": {"const": "user"}}}},
         {
           "if": {"properties": {"role": {"const": "assistant"}}},
@@ -2035,6 +2063,7 @@
     "ConversationCommand": {
       "oneOf": [
         {"$ref": "#/$defs/SessionModeCommand"},
+        {"$ref": "#/$defs/SessionCollaborationCommand"},
         {"type": "object", "additionalProperties": false,
           "required": ["schemaVersion", "type", "commandId", "sessionId", "runId", "expectedHostBinding", "hostBinding"],
           "properties": {
@@ -2321,6 +2350,15 @@
         }
       ]
     },
+    "SessionCollaborationCommand": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "type", "commandId", "sessionId", "role"],
+      "properties": {
+        "schemaVersion": {"const": "achbit.command.v3"}, "type": {"const": "session.collaboration.set"},
+        "commandId": {"$ref": "#/$defs/Id"}, "sessionId": {"$ref": "#/$defs/Id"},
+        "role": {"enum": ["standard", "planner"]}
+      }
+    },
     "SessionModeCommand": {
       "type": "object", "additionalProperties": false,
       "required": ["schemaVersion", "type", "commandId", "sessionId", "mode"],
@@ -2351,6 +2389,7 @@
             "session.permissions.updated",
             "session.model-settings.updated",
             "session.mode.updated",
+            "session.collaboration.updated",
             "conversation.revised",
             "input.accepted",
             "input.queued",
@@ -2657,14 +2696,24 @@
               "payload": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "sourceSessionId",
-                  "text"
+                "required": ["text"],
+                "oneOf": [
+                  {"required":["sourceSessionId"], "propertyNames":{"enum":["sourceSessionId","text"]}},
+                  {"required":["sourceMemberId","deliveryId","messageId"], "not":{"required":["sourceSessionId"]}}
                 ],
                 "properties": {
-                  "sourceSessionId": {
-                    "$ref": "#/$defs/Id"
-                  },
+                  "sourceSessionId": {"$ref": "#/$defs/Id"},
+                  "sourceMemberId": {"$ref": "#/$defs/Id"},
+                  "sourceMemberName": {"type":"string","minLength":1},
+                  "messageId": {"$ref": "#/$defs/Id"},
+                  "deliveryId": {"$ref": "#/$defs/Id"},
+                  "messageType": {"type": "string", "minLength": 1},
+                  "resultRef": {"type": "object", "additionalProperties": false, "required":["taskId","attemptId"], "properties":{"taskId":{"$ref":"#/$defs/Id"},"attemptId":{"$ref":"#/$defs/Id"}}},
+                  "outcome": {"type": "string", "minLength": 1},
+                  "replyMessageId": {"$ref":"#/$defs/Id"},
+                  "senderAwaitingReply": {"const":true},
+                  "tags": {"type": "array", "items":{"type":"string"}},
+                  "replyTo": {"$ref": "#/$defs/Id"},
                   "text": {
                     "type": "string",
                     "minLength": 1
@@ -2746,6 +2795,16 @@
                 "properties": {"commandId": {"$ref": "#/$defs/Id"}, "patches": {"$ref": "#/$defs/PermissionSettings"}}
               }
             },
+            "not": {"anyOf": [{"required": ["runId"]}, {"required": ["callId"]}]}
+          }
+        },
+        {
+          "if": {"properties": {"type": {"const": "session.collaboration.updated"}}},
+          "then": {
+            "properties": {"payload": {
+              "type": "object", "additionalProperties": false, "required": ["commandId", "role"],
+              "properties": {"commandId": {"$ref": "#/$defs/Id"}, "role": {"enum": ["standard", "planner"]}}
+            }},
             "not": {"anyOf": [{"required": ["runId"]}, {"required": ["callId"]}]}
           }
         },
@@ -3696,6 +3755,7 @@
         },
         "queuedInputs": {"type": "array", "items": {"$ref": "#/$defs/QueuedInputProjection"}},
         "mode": {"enum": ["minimal", "full"]},
+        "collaborationRole": {"enum": ["standard", "planner"]},
         "modelSettings": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/SessionModelSettings"}]},
         "providerAttempts": {"type": "array", "items": {"$ref": "#/$defs/ProviderAttemptProjection"}},
         "failureSnapshot": {"$ref": "#/$defs/RunFailureSnapshot"},
@@ -3721,6 +3781,7 @@
       "required": ["runId", "profileId", "status", "workspaceBindings"],
       "properties": {
         "mode": {"enum": ["minimal", "full"]},
+        "collaborationRole": {"enum": ["standard", "planner"]},
         "continuation": {"$ref": "#/$defs/ProviderContinuation"},
         "hostBinding": {"$ref": "#/$defs/HostWindowBinding"},
         "runId": {"$ref": "#/$defs/Id"},
@@ -4339,6 +4400,7 @@
       ],
       "properties": {
         "providerRequestId": {"$ref": "#/$defs/Id"},
+        "outputAudience": {"enum": ["user","internal","progress","acceptance"]},
         "purpose": {"enum": ["agent", "contextCompaction", "approvalReview"]},
         "responseConstraint": {"enum": ["normal", "answerOnly"]},
         "dynamicInstructionBytes": {"type": "integer", "minimum": 0},

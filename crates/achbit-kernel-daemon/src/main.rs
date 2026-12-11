@@ -3,6 +3,7 @@
 mod api_response;
 mod artifact_resources;
 mod attachment_image;
+mod collaboration;
 mod command_denylist;
 mod config_root_lease;
 mod config_setup;
@@ -10,12 +11,14 @@ mod container_tools;
 mod conversation_api;
 mod conversation_catalog;
 mod conversation_resources;
+mod credential_vault;
 #[cfg(feature = "debug-control")]
 mod debug_control;
 #[cfg(all(feature = "debug-control", any(unix, windows)))]
 mod debug_git_fetch;
 #[cfg(feature = "debug-control")]
 mod debug_tools;
+mod external_agent;
 mod github_plugin_account;
 mod host_connection;
 mod host_inspection;
@@ -59,6 +62,7 @@ mod project_instructions;
 mod provider_transport;
 mod routes;
 mod service_plugins;
+mod session_deletion;
 mod session_environment;
 mod session_events;
 mod session_service;
@@ -66,6 +70,8 @@ mod settings_api;
 mod state;
 mod tool_images;
 mod utils;
+#[cfg(windows)]
+mod windows_publish;
 mod workspace_api;
 
 use crate::prelude::*;
@@ -93,8 +99,30 @@ pub(crate) use utils::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = achbit_kernel_runtime::executors::initialize_workspace_shell_owner() {
+        eprintln!("workspace_shell_owner: {error}");
+        std::process::exit(125);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--external-agent-guardian"))
+    {
+        let status = external_agent::guardian::entry().unwrap_or_else(|e| {
+            eprintln!("external_agent_guardian: {e}");
+            125
+        });
+        std::process::exit(status);
+    }
     #[cfg(all(feature = "debug-control", target_os = "macos"))]
     if debug_git_fetch::worker_entry() {
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--collaboration-member") {
+        if let Err(error) = external_agent::member_entry() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return;
     }
     achbit_host_connection::startup::timing("kernel.entry");
@@ -111,6 +139,26 @@ async fn run() {
         if let Err(error) = kernel_tool_worker::run() {
             eprintln!("{error}");
             std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-windows-member-frame") {
+        let mut args = std::env::args_os().skip(2);
+        let (Some(scratch), Some(id)) = (args.next(), args.next()) else {
+            std::process::exit(2)
+        };
+        let expected = args.next().and_then(|s| s.into_string().ok());
+        match external_agent::inspect_windows_mailbox_frame(
+            std::path::Path::new(&scratch),
+            &id.to_string_lossy(),
+            expected.as_deref(),
+        ) {
+            Ok(frame) => println!("{frame}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -149,6 +197,91 @@ async fn run() {
         println!(
             "{}",
             serde_json::to_string(&user_directories).expect("user directories")
+        );
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-windows-codex-lpac") {
+        let mut args = std::env::args_os().skip(2);
+        let Some(program) = args.next().map(std::path::PathBuf::from) else {
+            std::process::exit(2)
+        };
+        let Some(scratch) = args.next().map(std::path::PathBuf::from) else {
+            std::process::exit(2)
+        };
+        let script = args.next().map(std::path::PathBuf::from);
+        let handle = tokio::runtime::Handle::current();
+        let result = tokio::task::spawn_blocking(move || {
+            achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run(
+                &program,
+                &scratch,
+                handle,
+                script.as_deref(),
+                |stream, workspace, instructions| {
+                    external_agent::windows_vendor_workspace_probe(
+                        stream,
+                        workspace,
+                        instructions,
+                        script.is_some(),
+                    )
+                },
+            )
+        })
+        .await;
+        if let Err(error) = result.map_err(|e| e.to_string()).and_then(|r| r) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-windows-dsh-entry") {
+        let mut args = std::env::args_os().skip(2);
+        let (Some(node), Some(scratch), Some(carrier), Some(entry)) = (
+            args.next().map(std::path::PathBuf::from),
+            args.next().map(std::path::PathBuf::from),
+            args.next().map(std::path::PathBuf::from),
+            args.next().map(std::path::PathBuf::from),
+        ) else {
+            std::process::exit(2)
+        };
+        let handle = tokio::runtime::Handle::current();
+        let result = tokio::task::spawn_blocking(move || {
+            achbit_kernel_runtime::workspace_sandbox::windows::codex_probe::run_dsh_entry(
+                &node,
+                &scratch,
+                handle,
+                &carrier,
+                &entry,
+                |stream, workspace, instructions| {
+                    external_agent::windows_vendor_workspace_probe(
+                        stream,
+                        workspace,
+                        instructions,
+                        true,
+                    )
+                },
+            )
+        })
+        .await;
+        if let Err(error) = result.map_err(|e| e.to_string()).and_then(|r| r) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(windows, feature = "debug-control"))]
+    if std::env::args().nth(1).as_deref() == Some("--debug-workspace-stdio-probe") {
+        let result = tokio::task::spawn_blocking(
+            achbit_kernel_runtime::workspace_sandbox::windows::request_stdio_probe,
+        )
+        .await;
+        if let Err(error) = result.map_err(|e| e.to_string()).and_then(|r| r) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!(
+            "LPAC stdio: split frames, stderr backpressure, EOF, and blocked-read/write cancellation"
         );
         return;
     }
@@ -208,9 +341,11 @@ async fn run() {
     .inspect_err(|error| eprintln!("host_force_quit_job_unavailable: {error}"))
     .ok();
     match service_plugins::sources(&user_settings) {
-        Ok(sources) => gui_state
-            .service_plugins
-            .activate(&sources, &user_directories.data_dir),
+        Ok(sources) => gui_state.service_plugins.activate(
+            &sources,
+            &user_directories.data_dir,
+            service_plugins::Activation::HostStartup,
+        ),
         Err(error) => eprintln!("Service plugin settings invalid: {error}"),
     }
     let gui = Arc::new(Mutex::new(gui_state));
@@ -305,6 +440,14 @@ async fn run() {
             eprintln!("{}: {}", error.code, error.message);
         }
         execution.publish(result);
+        if let Ok(services) = execution.admit(false) {
+            let ready = AppState {
+                local_agent: services.local_agent,
+                session_service: services.session_service,
+                host: reading_host,
+            };
+            conversation_api::recover_session_deletions(ready).await;
+        }
         achbit_host_connection::startup::timing("kernel.execution_finished");
     });
     achbit_host_connection::startup::timing("kernel.execution_spawned");
@@ -326,9 +469,14 @@ async fn run() {
     .expect("发布共享 Host 本地连接");
     achbit_host_connection::startup::timing("kernel.published");
     println!("Achbit local Agent daemon listening on http://{addr}");
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(wait_for_host_shutdown())
-        .await;
+    let external_workers = external_agent::start_workers(&state, &user_directories.data_dir);
+    let result = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(wait_for_host_shutdown())
+    .await;
+    external_workers.shutdown().await;
     lifetime_monitor.abort();
     power_monitor.abort();
     let _ = power_monitor.await;
@@ -370,18 +518,16 @@ pub(crate) fn runtime_tool_configuration(
             None => Ok(""),
         }
     };
-    let secret_store = match read_optional_json_file(&gui.paths.llm_secrets_path)? {
-        Some(value) if llm_secret_store_is_current(&value) => value,
-        Some(_) => return Err("本地 LLM secret 文件不是当前字符串映射格式。".to_string()),
-        None => json!({}),
-    };
-    let secret_values: HashMap<String, String> = secret_store
-        .as_object()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(key, value)| value.as_str().map(|secret| (key, secret.to_string())))
-        .collect();
+    let search_ref = setting("agent.web.search.authSecretRef")?;
+    let key = search_ref
+        .strip_prefix("local-secret:")
+        .unwrap_or(search_ref);
+    let mut secret_values = HashMap::new();
+    if !key.is_empty() {
+        if let Some(secret) = credential_vault::read(&gui.paths, key)? {
+            secret_values.insert(key.to_owned(), secret);
+        }
+    }
     Ok((
         achbit_kernel_runtime::executors::KernelExecutorConfig {
             temporary_root: Some(gui.paths.temporary_root.clone()),

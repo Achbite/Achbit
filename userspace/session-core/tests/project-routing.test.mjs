@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Ajv2020 from 'ajv/dist/2020.js';
+import { agentOperationDefinitions, decodeAgentOperation } from '../dist/local-agent/sessionControls.js';
+import { projectOperation } from '../dist/local-agent/projectMailbox.js';
+
+test('project tools accept member names without choosing queue or request identities and validate the reviewed delivery', async () => {
+  const definitions = agentOperationDefinitions({ messaging:true, delegation:true, continuation:false }, { project:true });
+  assert.deepEqual(definitions.find(op => op.action === 'projectAssign').inputSchema.required, ['action','member','task']);
+  const send = decodeAgentOperation({ action:'projectSend', to:['开发 / 审查'], text:'已生成数据', type:'evidence', tags:['csv'] });
+  const assign = decodeAgentOperation({ action:'projectAssign', member:'开发 / 审查', task:'验证数据' });
+  const legacy = decodeAgentOperation({ action:'projectAssign', memberId:'member-7', task:'验证数据' });
+  const review = decodeAgentOperation({ action:'projectReview', taskId:'t', attemptId:'a', decisionId:'d', decision:'revise', note:'需要原始 CSV' });
+  assert.throws(() => decodeAgentOperation({...review,decision:'maybe'}));
+  const run = (operation, rpc) => projectOperation(rpc,{projectId:'p',memberId:'lead'},'session','run','tool-call',operation,new AbortController().signal);
+  for (const [operation, expected] of [[assign,{member:'开发 / 审查'}],[legacy,{memberId:'member-7'}]]) {
+    await run(operation, async (action,args) => {
+      assert.equal(action,'task.create');
+      assert.deepEqual(args,{sessionId:'session',runId:'run',projectId:'p',requestId:'tool-call',title:'验证数据',...expected});
+      return {id:'t',attempts:[{id:'a'}],status:'queued'};
+    });
+  }
+  await run(send,async (action,args) => {
+    assert.equal(action,'message.send'); assert.deepEqual(args.to,['开发 / 审查']);
+    assert.equal(args.type,'evidence'); assert.deepEqual(args.tags,['csv']); assert.equal(args.requestId,'tool-call');
+    return {messageId:'m'};
+  });
+  const reply = decodeAgentOperation({action:'projectSend',to:['specialist'],text:'Use the approved scope',type:'answer',replyTo:'escalation-1'});
+  await run(reply,async(action,args)=>{
+    assert.equal(action,'message.send');
+    assert.equal(args.type,'answer');assert.equal(args.replyTo,'escalation-1');assert.deepEqual(args.to,['specialist']);
+    return {messageId:'answer-1'};
+  });
+  const decision = {decisionId:'d',status:'revisionRequested',decidedBy:'lead'};
+  assert.deepEqual(await run(review,async (action,args) => {
+    assert.equal(action,'task.review'); assert.equal(args.note,'需要原始 CSV'); assert.equal(args.requestId,'tool-call');
+    return {id:'t',attempts:[{id:'a',review:decision}]};
+  }),{taskId:'t',attemptId:'a',review:decision});
+  assert.deepEqual(await run(review,async()=>({id:'t',attempts:[{id:'a',review:decision},{id:'a2',revisionOf:'a'}]})),
+    {taskId:'t',attemptId:'a',review:decision,nextAttemptId:'a2',replyTo:'a2'});
+  await assert.rejects(run(review,async () => ({id:'other',attempts:[{id:'a',review:decision}]})),/receipt_invalid/);
+});
+
+test('isolated reviewer is scoped to read-only evidence and returns a correlated plan or delivery receipt', async () => {
+  const { stageForRequest } = await import('../dist/local-agent/sessionCapabilities.js');
+  const writable = ['fs.read','session.read','shell.exec','fs.patch'].map(name=>({name}));
+  const stage = stageForRequest({}, {projectOpinion:true,dutyReadOnly:true,tools:writable,webSearch:{owner:'local'}}, {});
+  assert.deepEqual(stage.tools.map(t=>t.name),['fs.read']);
+  assert.deepEqual(stage.controls,[]);
+  assert.equal(stage.webSearch.owner,'unavailable');
+  const request = { action:'projectRequestOpinion',reviewerId:'independent' };
+  const discover = ids => agentOperationDefinitions({messaging:true, delegation:true, continuation:false},
+    {project:true, opinionReviewerIds:ids}).find(item=>item.action==='projectRequestOpinion');
+  assert.equal(discover([]),undefined);
+  const validate = new Ajv2020({strict:false}).compile(discover(['independent']).inputSchema);
+  assert.equal(validate(request),false);
+  assert.equal(validate({...request,taskId:'partial',proposal:'scope'}),false);
+  assert.equal(validate({...request,reviewerId:'external',proposal:'scope'}),false);
+  assert.throws(()=>decodeAgentOperation(request));
+  assert.throws(()=>decodeAgentOperation({...request,taskId:'no-attempt',proposal:'scope'}));
+  for (const [subject, source] of [[{proposal:'Preserve old clients'},{sessionId:'s',runId:'r'}],[{taskId:'t',attemptId:'a'},{taskId:'t',attemptId:'a'}]]) {
+    const op=decodeAgentOperation({...request,...subject});
+    assert.equal(validate({...request,...subject}),true);
+    const reply=await projectOperation(async (action,args)=>{
+      assert.equal(action,'task.opinion'); assert.equal(args.reviewerId,'independent');
+      return {id:'opinion',attempts:[{id:'opinion-run'}],status:'queued',memberId:'independent',opinionFor:source};
+    },{projectId:'p',memberId:'lead'},'s','r','call',op,new AbortController().signal);
+    assert.equal(reply.replyTo,'opinion');
+  }
+});
+
+test('planner model defaults accept only member overrides and verify the Host receipt', async () => {
+  const capabilities={messaging:true,delegation:true,continuation:false};
+  const discover=projectPlanner=>agentOperationDefinitions(capabilities,{project:true,projectPlanner}).some(op=>op.action==='projectConfigureModel');
+  assert.equal(discover(true),true); assert.equal(discover(false),false);
+  const input={action:'projectConfigureModel',member:'Pi 复核员'};
+  for (const extra of [{},{effort:'extreme'},{model:'x',executable:'/bin/tool'}])
+    assert.throws(()=>decodeAgentOperation({...input,...extra}));
+  const op=decodeAgentOperation({...input,model:'inherit',effort:'high'});
+  const source={sessionId:'s',runId:'r',messageId:'user'};
+  const before={revision:3,model:'previous',effort:null}, after={revision:4,model:null,effort:'high'};
+  const receipt={memberId:'pi',name:input.member,actorId:'lead',source,before,after};
+  const run=(answer)=>projectOperation(async (action,args)=>{
+    assert.equal(action,'member.configureModel');
+    assert.deepEqual(args,{sessionId:'s',runId:'r',requestId:'call',projectId:'p',member:input.member,model:'inherit',effort:'high'});
+    return answer;
+  },{projectId:'p',memberId:'lead'},'s','r','call',op,new AbortController().signal);
+  assert.deepEqual(await run(receipt),{memberId:'pi',name:input.member,source,before,after});
+  for (const override of [{source:{...source,runId:'old'}},{name:'Different'},{after:{...after,revision:3}}])
+    await assert.rejects(run({...receipt,...override}),/receipt_invalid/);
+});
+
+
+test('discovery scopes custom members to the authorized coordinator while per-assignment options remain independent',async()=>{
+  const cap={messaging:true,delegation:true,continuation:false};
+  const names=opts=>agentOperationDefinitions(cap,opts).map(op=>op.action);
+  assert.ok(!names({project:false,projectCoordinator:true,allowCustomMembers:true}).includes('projectPublish'));
+  assert.ok(!names({project:true,projectCoordinator:false,allowCustomMembers:true}).includes('projectCreateMember'));
+  assert.ok(!names({project:true,projectCoordinator:true,allowCustomMembers:false}).includes('projectCreateMember'));
+  assert.ok(names({project:true,projectCoordinator:true,allowCustomMembers:true}).includes('projectCreateMember'));
+  const raw={action:'projectAssign',member:'A',task:'verify',model:'m',effort:'vendor-mode',referenceIds:['attachment-x'],reviewerId:'B',consult:[{member:'X',topic:'data shape'}]};
+  const actual=decodeAgentOperation(raw);
+  let address;
+  await projectOperation(async(method,p)=>{address=p;assert.equal(method,'task.create');return {id:'T',status:'queued',attempts:[{id:'A1'}]};},
+    {projectId:'P',memberId:'C'},'S','R','M',actual,new AbortController().signal);
+  for(const key of ['model','effort','reviewerId','consult','referenceIds']) assert.deepEqual(address[key],raw[key]);
+  assert.throws(()=>decodeAgentOperation({...raw,consult:[{member:'A'}]}));
+  assert.throws(()=>decodeAgentOperation({...raw,consult:Array(9).fill(raw.consult[0])}));
+  const options={name:'Lab',registrationId:'cli',model:'choice',effort:'vendor-high',roleDescription:'Review evidence',canDelegate:false,canBroadcast:false,
+    contacts:['B'],subscriptions:['review'],sendTypes:['question'],receiveTypes:['answer']};
+  const create=decodeAgentOperation({action:'projectCreateMember',...options});
+  const context={projectId:'P',memberId:'C',allowCustomMembers:true};
+  const created=await projectOperation(async(method,p)=>{
+    assert.equal(method,'member.createForSession');
+    assert.deepEqual(p,{sessionId:'S',runId:'R',projectId:'P',requestId:'M',...options});
+    return {id:'A',...options};
+  }, context,'S','R','M',create,new AbortController().signal);
+  assert.equal(created.id,'A');
+  assert.ok(names({project:true,projectCoordinator:true,allowCustomMembers:true}).includes('projectConnectMembers'));
+  assert.ok(!names({project:true,projectCoordinator:true,allowCustomMembers:false}).includes('projectConnectMembers'));
+  assert.ok(!names({project:true,projectCoordinator:false,allowCustomMembers:true}).includes('projectConnectMembers'));
+  const connect = decodeAgentOperation({action:'projectConnectMembers',member:'编辑',peer:'文案'});
+  await projectOperation(async (method,params) => {
+    assert.equal(method,'member.connectForSession');
+    assert.deepEqual(params,{sessionId:'S',runId:'R',projectId:'P',requestId:'L',member:'编辑',peer:'文案'});
+    return {memberId:'A',peerId:'B'};
+  },context,'S','R','L',connect,new AbortController().signal);
+  await assert.rejects(projectOperation(async()=>({memberId:'A',peerId:'A'}),context,'S','R','L',connect,new AbortController().signal),/receipt_invalid/);
+  assert.throws(()=>decodeAgentOperation({action:'projectConnectMembers',member:'编辑'}));
+  const executor={kind:'custom',name:'Private CLI',executable:'my-agent',transport:'oneshot-stdio',args:['--model','{model}'],timeoutMs:45000};
+  const alternative=decodeAgentOperation({action:'projectCreateMember',name:'A',executor});
+  assert.deepEqual(alternative.executor,executor);
+  for (const kind of ['pi','codex','dsh']) {
+    const native={kind,name:kind,executable:kind,transport:'native-protocol'};
+    assert.deepEqual(decodeAgentOperation({action:'projectCreateMember',name:'worker',executor:native}).executor,native);
+    assert.throws(()=>decodeAgentOperation({action:'projectCreateMember',name:'worker',executor:{...native,executable:'/tmp/other'}}));
+  }
+  assert.throws(()=>decodeAgentOperation({...alternative,registrationId:'also'}));
+  assert.throws(()=>decodeAgentOperation({...alternative,executor:{...executor,transport:'other'}}));
+  assert.equal((await projectOperation(async(method,p)=>{assert.deepEqual(p.executor,executor);return {id:'A',name:'A',registrationId:'private-ref'};},
+    context,'S','R','M2',alternative,new AbortController().signal)).registrationId,'private-ref');
+  assert.throws(()=>decodeAgentOperation({...create,canDelegate:'yes'}));
+  assert.throws(()=>decodeAgentOperation({...create,subscriptions:[1]}));
+  await assert.rejects(projectOperation(async()=>({id:'wrong',name:'someone else'}),context,'S','R','M',create,new AbortController().signal),/receipt_invalid/);
+  await assert.rejects(projectOperation(()=>{throw Error('unexpected transport');},{projectId:'P',memberId:'C'},'S','R','M',create,new AbortController().signal),/not_allowed/);
+});
+
+test('failure reviewer configuration belongs to the coordinator and returns the applicable assignment',async()=>{
+  const caps={messaging:true,delegation:true,continuation:false};
+  const tool=options=>agentOperationDefinitions(caps,options).find(op=>op.action==='projectSetFailureReviewer');
+  assert.equal(tool({project:false}),undefined);
+  assert.equal(tool({project:true,projectCoordinator:false}),undefined);
+  const validate=new Ajv2020({strict:false}).compile(tool({project:true,projectCoordinator:true}).inputSchema);
+  const name={action:'projectSetFailureReviewer'}, template={...name,templateId:'my-team',roleId:'review'};
+  for(const candidate of [{...name,reviewerId:'R'},template]){
+    assert.equal(validate(candidate),true);
+    assert.deepEqual(decodeAgentOperation(candidate),candidate);
+  }
+  for(const candidate of [name,{...template,reviewerId:'R'},{...name,reviewerId:'R',roleId:'review'}]){
+    assert.equal(validate(candidate),false);
+    assert.throws(()=>decodeAgentOperation(candidate));
+  }
+  const select=receipt=>projectOperation(async (op,data)=>{
+    assert.equal(op,'team.setFailureReviewer');
+    assert.deepEqual(data,{sessionId:'S',runId:'R',projectId:'P',requestId:'M',templateId:'my-team',roleId:'review'});
+    return receipt;
+  },{projectId:'P',memberId:'center'},'S','R','M',template,new AbortController().signal);
+  const chosen={scopeSessionId:'S',source:'user',reviewerId:'pinned'};
+  assert.deepEqual(await select(chosen),chosen);
+  await assert.rejects(select({...chosen,scopeSessionId:'other'}),/receipt_invalid/);
+});
+
+test('cluster progress stays available and only a successful Host acceptance permits final publication', async () => {
+  const progress=decodeAgentOperation({action:'projectPublish',kind:'progress'});
+  const acceptance=decodeAgentOperation({action:'projectPublish',kind:'acceptance'});
+  const rpc=async action=>{assert.equal(action,'project.accept');return {accepted:false,pending:[{taskId:'slow',status:'running'}],requiredCount:1};};
+  const run=(op,port)=>projectOperation(port,{projectId:'p',memberId:'C'},'s','r','request',op,new AbortController().signal);
+  assert.deepEqual(await run(progress,()=>assert.fail('progress queried the acceptance barrier')),{audience:'user',kind:'progress'});
+  const blocked=await run(acceptance,rpc);
+  assert.equal(blocked.accepted,false);
+  assert.equal(blocked.audience,undefined);
+  const done=await run(acceptance,async()=>({accepted:true,requiredCount:1,acceptanceSequence:17}));
+  assert.equal(done.kind,'acceptance');
+  assert.equal(done.audience,'user');
+  await assert.rejects(run(acceptance,async()=>({accepted:true})),/receipt_invalid/);
+  assert.throws(()=>decodeAgentOperation({action:'projectPublish',kind:'pretend'}));
+});

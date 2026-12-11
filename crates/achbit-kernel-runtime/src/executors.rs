@@ -8,6 +8,14 @@ use achbit_kernel_tools::ToolAvailability;
 pub(crate) use process::invoke_workspace_shell as execute_workspace_shell;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use process::probe_workspace_shell;
+#[cfg(target_os = "macos")]
+pub use process::workspace_atomic_writer_command;
+#[cfg(target_os = "macos")]
+pub use process::{
+    initialize_workspace_shell_owner, terminate_process_scope, wait_for_child_or_owner,
+};
+#[cfg(unix)]
+pub use process::{new_process_scope_id, workspace_agent_command};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -424,6 +432,7 @@ mod filesystem;
 mod process;
 pub use process::execute_cli_command;
 pub(crate) mod web;
+pub use web::public_read;
 
 use filesystem::*;
 #[cfg(test)]

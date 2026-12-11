@@ -35,8 +35,23 @@ export function createControlCapability(): NonNullable<SessionCapabilities['cont
 }
 
 export function stageForRequest(capabilities: SessionCapabilities, runtime: RunRuntimeSnapshot, state: SessionState): SessionToolStage | undefined {
-  const stage = capabilities.controls ? capabilities.controls.toolStage?.(runtime, state)
+  let stage = capabilities.controls ? capabilities.controls.toolStage?.(runtime, state)
     : { tools: runtime.tools, webSearch: runtime.webSearch, controls: [] };
+  if (runtime.projectOpinion) {
+    return { tools: (stage?.tools ?? runtime.tools).filter(tool => tool.name === 'fs.read'),
+      webSearch: { owner: 'unavailable' }, controls: [], instruction: 'Read the provided original request and evidence, then return your independent advice to the coordinator.' };
+  }
+  const coordinator = runtime.mode !== 'minimal' && runtime.collaborationRole === 'planner';
+  if (runtime.dutyReadOnly || (coordinator && runtime.projectAssignment)) {
+    const readers = ['fs.read', 'session.read', 'skill.read'];
+    const controls = runtime.dutyReadOnly ? ['interaction.request', 'todo.update', 'artifact.present'] : ['interaction.request', 'agent', 'plan.publish', 'todo.update', 'artifact.present', 'session'];
+    stage = {
+      tools: (stage?.tools ?? runtime.tools).filter(tool => readers.includes(tool.name)),
+      webSearch: { owner: 'unavailable' },
+      controls: stage?.controls?.filter(name => controls.includes(name)) ?? controls,
+      instruction: [stage?.instruction, runtime.dutyReadOnly ? 'Read and report evidence for this unattended duty assignment.' : 'Handle this project notification using the available evidence and project operations.'].filter(Boolean).join(' '),
+    };
+  }
   if (state.contextHandoff?.status !== 'reading') return stage;
   const tools = (stage?.tools ?? runtime.tools).filter(tool => tool.name === 'session.read' && tool.availability === 'callable');
   if (!tools.length) throw new LoopFailure('model_handoff_reader_unavailable', '当前 Agent 的工具范围不支持读取会话历史，不能接手。');

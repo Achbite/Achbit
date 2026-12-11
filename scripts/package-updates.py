@@ -118,6 +118,26 @@ def sign(artifact):
     print(f'Signed {artifact.name}')
 
 
+def release_announcement(version):
+    declaration = ROOT / 'config/ui/release-announcement.json'
+    if not declaration.is_file():
+        return None
+    release = json.loads(declaration.read_text(encoding='utf-8'))
+    if release.get('version') != version or release.get('announcement') is None:
+        return None
+    announcement = release['announcement']
+    if announcement.get('type') != 'whats-new':
+        raise ValueError('Unsupported release announcement type')
+    for language in ('en-US', 'zh-CN'):
+        copy = announcement.get('locales', {}).get(language, {})
+        if not all(isinstance(copy.get(key), str) and copy[key].strip() for key in ('title', 'summary')):
+            raise ValueError(f'Incomplete release announcement for {language}')
+    notes = (ROOT / 'docs/releases' / (version + '.md')).read_text(encoding='utf-8')
+    if not all(heading in notes.splitlines() for heading in ('## English', '## 简体中文')):
+        raise ValueError('Release notes need both language sections')
+    return {'type': announcement['type']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -151,8 +171,13 @@ def main():
             if not signature: raise ValueError(f'Empty signature: {artifact}')
             entries[target] = {'url': args.base_url.rstrip('/') + '/' + quote(artifact.name),
                                'signature': signature}
+        target_version = args.version if args.version is not None else project_version(ROOT)
+        manifest = {'version': target_version, 'platforms': entries}
+        announcement = release_announcement(target_version)
+        if announcement:
+            manifest['announcement'] = announcement
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps({'version': args.version if args.version is not None else project_version(ROOT), 'platforms': entries}, indent=2) + '\n')
+        args.output.write_text(json.dumps(manifest, indent=2) + '\n')
         print(f'Update manifest {args.output}')
 
 

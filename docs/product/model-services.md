@@ -6,6 +6,8 @@ Settings → Models & services contains API connections and Coding Plans. A conn
 
 Choose a model and reasoning effort in the conversation picker. Each root conversation remembers its own settings. Explicitly changing its model, effort or subagent settings makes that conversation’s complete selection the default for new conversations. Reading or sending a message in an older conversation, including `/focus`, does not change this default. The execution approval model has separate settings; an empty selection uses the run's model in an independent review context. It reviews an execution request, not a Plan or user question.
 
+In a project planning conversation, the coordinator can update a member’s defaults for subsequent assignments. For example, send `把 Pi 复核员的模型切换为 deepseek-v4-pro` or `Set Pi Reviewer model to deepseek-v4-pro and effort to high`. Use `Set Pi Reviewer model to default` to inherit the template or executor model. Each field can also be changed in the member’s section of the project panel. A queued or running attempt keeps its original selection.
+
 Codex Coding Plan supports browser or device authentication through the Host, without requiring an installed Codex CLI. Credentials stay in the local secret store. Login is a user action; do not copy credentials between ordinary and Debug instances without authorization.
 
 ```sh
@@ -42,6 +44,25 @@ achbit-cli models probe PROFILE_ID
 `profile.json` contains one full profile object, for example `{ "id": "local-web-chat", "connectionId": "local-web", "name": "Local Web Chat", "model": "MODEL_ID_FROM_SERVICE", "kind": "openaiCompatible", "providerFlavor": "openai", "enabled": true, "contextWindowTokens": 128000, "maxOutputTokens": 16000, "imageInput": false }`. Choose protocol, limits and capabilities supported by the service; the numbers here are examples, not detected limits. `models set` creates or replaces that profile by ID. `connections remove ID` and `models remove ID` use the same validation and reference rules as the GUI.
 
 `--input -` reads JSON from a pipe. `--api-key-file -` reads a key from a pipe without echoing it; JSON and key cannot both consume stdin. Keys are stored by the Host, never printed. Saving a key only establishes local configuration. `models probe` makes the same real request as the GUI Test button, prints the original result and exits nonzero on failure. Settings take effect for new runs; an active run retains its snapshot. Do not edit live settings/secrets files to bypass this update path.
+
+## External CLI accounts
+
+To obtain a CLI and register its executable, follow [external Agent setup](external-agent-setup.md).
+
+Open **Settings → Agent management**, select a registered Codex or DeepSeek Harness executable, and select **Check sign-in**. **Sign in** starts the vendor's login flow. Complete authorization in the browser on the CLI host. For a remote host, use **Copy sign-in link** and open it there. Returning to the panel shows the account state. The panel reads account information when you ask and polls an in-progress sign-in.
+
+| Registered CLI | Account source | Information from the CLI |
+| --- | --- | --- |
+| Codex | Select the local official CLI profile to reuse an existing sign-in, or select a dedicated registration profile. Older registrations default to their dedicated profile. | The official app server reports account type, any supplied plan, usage windows and reset times, and available credit fields. Signing out of the local profile also signs out its other CLI users. |
+| DeepSeek Harness | The registration uses a dedicated profile by default. Select the local official profile to use the CLI’s existing sign-in. Its Web Host owns browser authorization and credential storage. Signing out of that shared profile also signs out its other CLI users. | The Host checks the profile and returns recharge and bonus wallet balances by currency. Each amount is displayed as returned. |
+
+Member task execution has a separate permission boundary. A successful account check applies to the registered CLI profile. The member session keeps its own execution history and sandbox.
+
+**Models & services** configures the connections used directly by Achbit, including its own Codex Coding Plan login. On macOS, the Host encrypts its API keys and subscription credentials with AES-256-GCM. The encrypted files live under `config/user/local/secrets/encrypted-credentials/`. The random key lives separately at `data/model-credentials.key` with owner-only permissions. To restore these credentials from a backup, restore the configuration and its matching key. A process with access to both can decrypt them.
+
+An existing macOS Keychain credential moves on first use of its connection. macOS may ask for access to the old item during that step. Achbit reads the encrypted replacement back before removing the old item. If migration fails, the original remains available for retry. New credentials, normal model requests and token refreshes use the local encrypted files. External CLI accounts use the vendor's own credential store.
+
+Windows uses Credential Manager and Linux uses Secret Service. On Windows, saving, migrating or rotating a key makes its new entry persistent for the current user on this device. Existing Windows entries retain their original persistence until rotated. Older plaintext configurations on all platforms are removed once every imported value is verified. The connection list reports configured references, and a model request verifies access.
 
 ## API and Coding Plan selection
 
@@ -171,6 +192,14 @@ Full subagent configuration is off by default. The model selects a template and 
 The default limits are four active tasks and four open members across the family, and sixteen dispatches per calling run. `agent` → `models` reports current usage and limits. An `assign` reuses a retained member, so it costs a dispatch and an execution slot but not a new member slot. A `requestCapacity` reason on the actual `spawn` or `assign` can request a one-dispatch exception. See [temporary subagent capacity and human decisions](operations.md#agent-delegation-and-reader).
 
 The team view follows the member’s current assignment. When a failed assignment has finished and the member can take more work, it appears idle. Reassignment shows the new task as running. The conversation retains the earlier failure and its reason. Opening history lets you review the failure without replaying its temporary notification.
+
+### Project collaboration
+
+The conversation title selects **Chat** or **Collaboration** for the next run. In Collaboration, the main conversation can use its authorized tools directly or assign work to project members. You can name the member and task in your message. Project-triggered coordinator runs retain their evidence-reading and coordination scope. Open the project panel to see assignments, contacts, messages and evidence. **Settings → Agent management** contains local registrations and reusable team templates. Project members retain the selected defaults until an authorized change adopts a new revision.
+
+Use the `agent` tool's `models` action for the available operations. Use `projectMembers` to discover current project contacts. A successful `projectAssign` or `projectSend` returns a durable receipt. Continue independent work and use `projectWait` with the receipt's dependency identifier when an answer is needed. For a direct question use the returned message ID. Reply with `projectSend` using the original message ID in `replyTo`. An idle member can take an assigned task or an enabled duty. An informational message can remain in its inbox until the next run.
+
+The assigned supervisor can use `projectInspect` with the task and attempt IDs to read the failure and its original evidence. A recoverable cause can be retried with `projectRetry` against that attempt. Wait using the dependency identifier returned by the retry. Earlier attempts keep their own outcome. Conflicting or uncertain effects need an explicit decision. Local registration probes, receipt of a message, and approval of a finished attempt each have separate evidence.
 
 ### Task-local teams
 

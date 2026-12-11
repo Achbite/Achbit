@@ -2,7 +2,7 @@
 
 [package]
 name = "achbit-gui-tauri-shell"
-version = "0.7.93"
+version = "0.8.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.86"
@@ -21,6 +21,7 @@ tauri-build = { version = "2.5", features = [] }
 [dependencies]
 achbit-kernel-abi = { path = "../../../crates/achbit-kernel-abi" }
 achbit-host-connection = { path = "../../../crates/achbit-host-connection" }
+fs2 = "0.4"
 getrandom = "0.3"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -50,6 +51,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 objc2 = "0.6"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGImage", "CGGeometry"], optional = true }

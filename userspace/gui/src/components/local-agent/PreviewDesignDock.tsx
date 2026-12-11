@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { t, type UiLanguage } from '../../i18n';
-import { Button, CloseButton, IconButton, NativeSelect, ToggleSwitch, UiIcon } from '../../ui-components';
+import { Button, CloseButton, IconButton, SegmentedControl, NativeSelect, ToggleSwitch, UiIcon } from '../../ui-components';
 import type { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { focusOpenedPanel, returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
@@ -19,8 +19,8 @@ function DesignField({ field, value, change, identity }: { field: PreviewControl
     <input {...identity.action('adjust', 'type', target)} id={id} type="range" min={field.min} max={field.max} step={field.step}
       value={Number(value)} onChange={event => change(event.currentTarget.valueAsNumber)} /></div>;
   if (field.type === 'choice' && field.options.length <= 3) return <div className="preview-design__field"><span id={id}>{field.label}</span>
-    <div className="preview-design__segments" role="group" aria-labelledby={id}>{field.options.map(option => <Button key={option} size="compact"
-      {...identity.action('choose', 'click', { ...target, option })} aria-pressed={value === option} onClick={() => change(option)}>{option}</Button>)}</div></div>;
+    <SegmentedControl className="preview-design__segments" aria-labelledby={id}>{field.options.map(option => <Button key={option} size="compact"
+      {...identity.action('choose', 'click', { ...target, option })} aria-pressed={value === option} onClick={() => change(option)}>{option}</Button>)}</SegmentedControl></div>;
   return <div className="preview-design__field preview-design__field--row">{label}{field.type === 'toggle'
     ? <ToggleSwitch {...identity.action('adjust', 'click', target)} id={id} checked={value === true} onChange={event => change(event.currentTarget.checked)} />
     : field.type === 'color' ? <input {...identity.action('adjust', 'type', target)} id={id} type="color" value={String(value)} onChange={event => change(event.currentTarget.value)} />
@@ -57,9 +57,9 @@ export function PreviewDesignDock({ design, frame, visible, language, identity, 
   const toggle = (next: PreviewPanel) => { setPanel(panel === next ? null : next); retain(); };
   if (pages.length < 2 && !design.controls.length) return null;
   return <footer className="preview-design" hidden={!visible} aria-label={names('tools')}>
-    {pages.length > 1 && (design.navigation === 'segments' ? <div className="preview-design__nav preview-design__segments" role="group" aria-label={names('scenes')}>
+    {pages.length > 1 && (design.navigation === 'segments' ? <SegmentedControl className="preview-design__nav preview-design__segments" aria-label={names('scenes')}>
       {pages.map((p, i) => <Button {...identity.action('scene', 'click', { pageId: p.id })} size="compact" key={p.id} aria-pressed={i === index} onClick={() => go(i)}>{p.label}</Button>)}
-    </div> : <nav className="preview-design__nav" aria-label={names('scenes')}>
+    </SegmentedControl> : <nav className="preview-design__nav" aria-label={names('scenes')}>
       <IconButton {...identity.action('previous', 'click')} size="compact" icon="chevronLeft" aria-label={names('previous')} disabled={index <= 0} onClick={() => go(index - 1)} />
       <Button {...identity.action('contents', 'click')} ref={contents} size="compact" className="preview-design__current"
         aria-label={`${names('contents')}: ${index + 1} / ${pages.length} · ${pages[index]?.label}`} title={names('contents')}

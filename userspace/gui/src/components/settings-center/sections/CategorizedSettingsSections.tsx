@@ -1,3 +1,4 @@
+import { ReleaseNotesButton } from '../../shared/ReleaseHighlights';
 import { Button } from '../../../ui-components';
 import CommandRuleSettings from './CommandRuleSettings';
 import { requestInterfaceReload } from '../../../services/interfaceReload';
@@ -177,6 +178,7 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
                 <QuitAchbitAction language={language} />
               </div> : reloadAction}
             </div>
+            <ReleaseNotesButton language={language} version={update.currentVersion || undefined} />
             {update.phase === 'current' && <p role="status">{t(language, 'productUpdate.current')}</p>}
             {(updateError || update.error) && <div className="settings-error" role="alert">{updateError || update.error}</div>}
           </div>

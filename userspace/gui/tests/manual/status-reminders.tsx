@@ -3,6 +3,8 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { QueuedInputProjection } from '@achbit/protocol';
 import type { UiLanguage } from '../../src/i18n';
+import { ReleaseHighlights, ReleaseNotesButton } from '../../src/components/shared/ReleaseHighlights';
+import { restoreAfterProductUpdate } from '../../src/services/productUpdates';
 import { Button, UiIcon, UI_ICON_NAMES } from '../../src/ui-components';
 import ProviderStageStatus from '../../src/components/local-agent/ProviderStageStatus';
 import { SessionRunStatus } from '../../src/components/local-agent/SessionRunStatus';
@@ -81,4 +83,12 @@ function Preview() {
     </div>
   </>;
 }
-createRoot(document.getElementById('root')!).render(<Preview />);
+const root = createRoot(document.getElementById('root')!);
+if (new URL(location.href).searchParams.has('release')) {
+  void restoreAfterProductUpdate().then(claim => root.render(<React.StrictMode>
+    <main data-release-mounted><ReleaseNotesButton language="zh-CN" /></main>
+    <ReleaseHighlights claim={claim} />
+  </React.StrictMode>));
+} else {
+  root.render(<Preview />);
+}

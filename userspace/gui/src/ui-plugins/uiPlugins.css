@@ -2,3 +2,14 @@
 .ui-plugin-error { padding: 12px; color: var(--color-error, var(--ac-danger)); background: var(--color-surface, transparent); border: 1px solid currentColor; border-radius: 8px; }
 .ui-plugin-error pre { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
 .ui-plugin-loading { color: var(--text-muted); padding: 8px 0; }
+
+.achbit-gui-workbench > :is(.ui-plugin-error, .ui-plugin-loading)[data-ui-owner="region.workbench.layout"] {
+  position: absolute;
+  inset-inline-end: 12px;
+  inset-block-end: 12px;
+  max-inline-size: min(32rem, calc(100% - 24px));
+  max-block-size: 35%;
+  overflow: auto;
+  z-index: 2;
+  background: var(--ac-surface-raised);
+}

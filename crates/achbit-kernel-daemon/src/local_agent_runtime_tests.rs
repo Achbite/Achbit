@@ -38,7 +38,7 @@ impl Fixture {
         crate::model_connections::store(
             &mut gui,
             profiles,
-            Some(json!({"fixture-key":"fixture-key"})),
+            Some([("fixture-key".into(), Some("fixture-key".into()))].into()),
         )
         .unwrap();
         let gui = Arc::new(Mutex::new(gui));

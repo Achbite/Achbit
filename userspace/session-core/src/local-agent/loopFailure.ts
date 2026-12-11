@@ -1,4 +1,4 @@
-import type { ErrorDiagnostics, LocalAgentError } from '@achbit/protocol';
+import type { ErrorDiagnostics, LocalAgentError, ProviderTokenUsage } from '@achbit/protocol';
 
 export class LoopFailure extends Error {
   constructor(readonly code: string, message: string, readonly diagnostics?: ErrorDiagnostics) {
@@ -11,6 +11,13 @@ export class ProviderReportedFailure extends LoopFailure {
   constructor(code: string, message: string, diagnostics?: ErrorDiagnostics) {
     super(code, message, diagnostics);
     this.name = 'ProviderReportedFailure';
+  }
+}
+
+/** The provider reported valid counters for a completed response outside the configured single-step window. */
+export class ProviderUsageWindowFailure extends LoopFailure {
+  constructor(readonly usage: ProviderTokenUsage) {
+    super('provider_usage_invalid', `单步 inputTokens=${usage.inputTokens} 与 outputTokens=${usage.outputTokens} 之和超过 contextWindowTokens=${usage.contextWindowTokens}。`);
   }
 }
 

@@ -15,6 +15,7 @@ export const UI_ICON_GLYPHS = {
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7" r="1" fill="currentColor" stroke="none"/></>,
   close: <><path d="m6 6 12 12M18 6 6 18" strokeWidth="2" /></>,
   terminal: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3M13 15h4" /></>,
+  message: <path d="M20.5 11.3a8 8 0 0 1-8.3 8.1c-1.5 0-2.8-.3-4-.9l-4.3 1 1.1-4a7.8 7.8 0 0 1-1.1-4.2 8.3 8.3 0 0 1 16.6 0Z"/>,
   compose: <><path d="M4 20h4l11-11-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></>,
   folder: <><path d="M3 7.5h7l2-2h9v13H3v-11Z" /></>,
   browser: <><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></>,

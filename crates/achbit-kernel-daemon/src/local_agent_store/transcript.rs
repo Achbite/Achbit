@@ -34,7 +34,7 @@ const TRANSCRIPT_EVENTS_SQL: &str = "WITH selected AS (
           SELECT json_extract(m.payload_json,'$.messageId') FROM session_events m WHERE m.session_id=?1
           AND m.sequence BETWEEN ?2 AND ?3 AND m.event_type='message.committed' AND json_extract(m.payload_json,'$.role')='user'))
       OR (sequence<?2 AND event_type='run.settled' AND run_id IN (SELECT value FROM json_each(?5)))
-      OR (sequence<?2 AND event_type IN ('session.workspaces.updated','session.directory-index.attached','session.directory-index.detached','session.model-settings.updated','session.subagent-settings.updated','session.mode.updated')))),
+      OR (sequence<?2 AND event_type IN ('session.workspaces.updated','session.directory-index.attached','session.directory-index.detached','session.model-settings.updated','session.subagent-settings.updated','session.mode.updated','session.collaboration.updated')))),
  legacy_turns AS (
     SELECT json_extract(payload_json,'$.providerRequestId') AS request_id FROM session_events
     WHERE session_id=?1 AND sequence BETWEEN ?2 AND ?3 AND event_type='provider.turn.settled'
@@ -118,22 +118,33 @@ impl SessionCatalogReader {
         let mut navigation = Vec::new();
         let mut starts = vec![1_i64];
         {
-            let mut q = tx.prepare("SELECT sequence,run_id,json_extract(payload_json,'$.messageId'),
-                       coalesce(nullif(substr(trim(json_extract(payload_json,'$.content')),1,180),''),json_extract(payload_json,'$.filesystemReferences[0].displayName'),'')
-                    FROM session_events WHERE session_id=?1 AND event_type='message.committed'
-                    AND json_extract(payload_json,'$.role')='user' ORDER BY sequence").map_err(&error)?;
+            let mut q = tx.prepare("WITH project_inputs(id) AS MATERIALIZED (
+                       SELECT DISTINCT json_extract(payload_json,'$.inputMessageId') FROM session_events
+                       WHERE session_id=?1 AND event_type='run.started' AND json_extract(payload_json,'$.runtimeSnapshot.projectAssignment')=1)
+                    SELECT m.sequence,m.run_id,json_extract(m.payload_json,'$.messageId'),
+                       coalesce(nullif(substr(trim(json_extract(m.payload_json,'$.content')),1,180),''),json_extract(m.payload_json,'$.filesystemReferences[0].displayName'),''),
+                       p.id IS NOT NULL
+                    FROM session_events m LEFT JOIN project_inputs p ON p.id=json_extract(m.payload_json,'$.messageId')
+                    WHERE m.session_id=?1 AND m.event_type='message.committed'
+                    AND (json_extract(m.payload_json,'$.role')='user' OR (p.id IS NOT NULL AND json_extract(m.payload_json,'$.role')='system'))
+                    ORDER BY m.sequence").map_err(&error)?;
             let mut rows = q.query([id]).map_err(&error)?;
+            let mut has_start = false;
             while let Some(r) = rows.next().map_err(&error)? {
                 let seq = r.get(0).map_err(&error)?;
                 if !active(seq) {
                     continue;
                 }
                 if r.get::<_, Option<String>>(1).map_err(&error)?.is_none() {
-                    if navigation.is_empty() {
+                    if !has_start {
                         starts[0] = seq;
+                        has_start = true;
                     } else {
                         starts.push(seq);
                     }
+                }
+                if r.get::<_, bool>(4).map_err(&error)? {
+                    continue;
                 }
                 navigation.push(Navigation {
                     sequence: seq,
@@ -253,7 +264,8 @@ impl SessionCatalogReader {
                    SELECT json_group_array(json_object('displayName',json_extract(value,'$.displayName')))
                    FROM json_each(m.payload_json,'$.filesystemReferences'))))
                  FROM session_events r JOIN session_events m ON m.session_id=r.session_id AND m.sequence<r.sequence
-                   AND m.event_type='message.committed' AND json_extract(m.payload_json,'$.role')='user'
+                   AND m.event_type='message.committed' AND (json_extract(m.payload_json,'$.role')='user'
+                     OR (json_extract(m.payload_json,'$.role')='system' AND json_extract(r.payload_json,'$.runtimeSnapshot.projectAssignment')=1))
                    AND json_extract(m.payload_json,'$.messageId')=json_extract(r.payload_json,'$.inputMessageId')
                  WHERE r.session_id=?1 AND r.sequence=?2 AND r.event_type='run.started'
                  ORDER BY m.sequence DESC LIMIT 1",params![id,sequence],|row|row.get(0)).optional().map_err(error)?;
@@ -324,6 +336,60 @@ impl SessionCatalogReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_wakes_keep_their_turn_boundary_and_only_the_typed_message_is_navigable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("origin.sqlite");
+        let id = "session:wake-origin";
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        journal
+            .create_session(id, "Origin", &json!([]), None, None)
+            .unwrap();
+        for (role, message, project) in [
+            ("user", "typed", false),
+            ("user", "legacy", true),
+            ("system", "wake", true),
+        ] {
+            let mut runtime = super::super::tests::runtime_snapshot();
+            if project {
+                runtime["projectAssignment"] = json!(true);
+            }
+            journal
+                .append(
+                    &json!({"type":"message.committed","sessionId":id,"payload":{
+                "messageId":message,"role":role,"content":"identical text"}}),
+                )
+                .unwrap();
+            journal
+                .append(
+                    &json!({"type":"run.started","sessionId":id,"runId":message,"payload":{
+                "inputMessageId":message,"workspaceBindings":[],"runtimeSnapshot":runtime}}),
+                )
+                .unwrap();
+        }
+        let reader = SessionCatalogReader::open(&path).unwrap();
+        for sequence in [3, 5, 7] {
+            let facts = reader
+                .transcript_facts(id, Some(sequence), None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(facts.navigation.len(), 1);
+            assert_eq!(facts.navigation[0].key, "typed");
+            assert_eq!(facts.end, sequence);
+            let input = reader.overview_facts(id, None, Some(sequence)).unwrap();
+            assert_eq!(input["content"], "identical text");
+        }
+        let history = journal.read_message_history(id).unwrap();
+        assert_eq!(
+            history
+                .value
+                .iter()
+                .filter(|e| e.event_type == "run.started")
+                .count(),
+            3
+        );
+    }
 
     #[test]
     fn legacy_completed_turn_exposes_only_selected_terminal_process_ids() {

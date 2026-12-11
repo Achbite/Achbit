@@ -347,10 +347,11 @@ test('sidebar actions preserve project scope and identify the correct session af
   }
   function click(tree, action, target) {
     const button = findReactElement(tree, node => {
-      if (node.type !== 'button' || node.props['data-ui-action'] !== `navigation.sidebar.${action}`) return false;
+      if (node.props['data-ui-action'] !== `navigation.sidebar.${action}`) return false;
       const actual = JSON.parse(node.props['data-ui-target']);
       return Object.entries(target).every(([key, value]) => actual[key] === value);
     });
+    assert.match(renderToStaticMarkup(button), /^<button\b/);
     button.props.onClick({ stopPropagation() {} });
   }
   const tree = render(sessions);

@@ -45,6 +45,12 @@ export function AgentOverview({ projection, language }: { projection: Pick<Sessi
       {counts.has('completed') && <span>{counts.get('completed')} {t(language, agentMemberStatusKey('completed'))}</span>}
       <AchbitShellIcon name="chevronRight" />
     </button>
+    <div className="achbit-gui-agent-members">{members.map(member =>
+      <button type="button" key={member.sessionId} className="achbit-gui-agent-member" data-history-member={member.sessionId}
+        onClick={() => requestAgentConversation(projection.sessionId, member.sessionId, 'overview:' + member.sessionId, true)}>
+        <AchbitShellIcon name="subagents"/><span>{member.name}</span><small>{t(language, agentMemberStatusKey(member.status))}</small>
+        <AchbitShellIcon name="chevronRight"/>
+      </button>)}</div>
   </section>;
 }
 
@@ -59,7 +65,7 @@ export function AgentOverviewList({ projection, language }: { projection: Pick<S
       return <section key={status} aria-label={t(language, agentMemberStatusKey(status))}>
         <h3>{t(language, agentMemberStatusKey(status))}<span>{group.length}</span></h3>
         <div className="achbit-gui-agent-members">
-          {group.map(member => <button type="button" key={member.sessionId} className={`achbit-gui-agent-member achbit-gui-agent-member--${member.status}`}
+          {group.map(member => <button type="button" key={member.sessionId} data-history-member={member.sessionId} className={`achbit-gui-agent-member achbit-gui-agent-member--${member.status}`}
             onClick={() => requestAgentConversation(projection.sessionId, member.sessionId, `overview:${member.sessionId}`)}>
             <AchbitShellIcon name="subagents" /><span><strong>{member.name}</strong>
               {member.description && <small>{member.description}</small>}</span><AchbitShellIcon name="chevronRight" />

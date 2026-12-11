@@ -5,8 +5,8 @@ export type DisplayFacts = Pick<SessionProjection, 'sessionId' | 'run' | 'timeli
 /** UI delivery order only. Execution and artifact facts remain in Session. */
 export function conversationDisplay(
   projection: DisplayFacts | null,
-  liveRuns: ReadonlySet<string>,
-  displayed: ReadonlyMap<string, string>,
+  liveRuns: ReadonlySet<string> = new Set(),
+  displayed: ReadonlyMap<string, string> = new Map(),
 ) {
   const streams = new Map(projection?.timeline.flatMap((item) => item.kind === 'message'
     ? [[item.messageId, item.streamId] as const] : []) ?? []);

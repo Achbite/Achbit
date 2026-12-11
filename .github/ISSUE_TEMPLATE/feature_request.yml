@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Write the title and proposal in English. Issues that do not meet the contribution requirements will be rejected and closed immediately. See `CONTRIBUTING.md`.
+        Write the title and proposal in English. Issues that do not meet the [contribution requirements](https://github.com/Achbite/Achbit/blob/main/CONTRIBUTING.md) will be rejected and closed immediately.
         Use public or synthetic examples. Remove private information from text, links and attachments before submitting.
   - type: textarea
     id: problem
@@ -24,7 +24,7 @@ body:
     id: verification
     attributes:
       label: Verification and results
-      description: Give an observable acceptance criterion. If you tried a workaround or prototype, include its actual result. A new proposal can describe an untested acceptance example.
+      description: Say how someone could tell the proposal succeeded. If you tried a workaround or prototype, identify where it ran and what you observed. Label an untested example as expected behavior, not a result.
     validations:
       required: true
   - type: textarea

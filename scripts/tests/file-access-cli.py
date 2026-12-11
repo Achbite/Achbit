@@ -215,6 +215,20 @@ def check_queued_reference_targets(daemon, state, root, workspace):
         expected = {binding['workspaceId'] for binding in before['run']['workspaceBindings']} | {reference['workspaceId'] for reference in references if reference['kind'] == 'directory'}
         require({binding['workspaceId'] for binding in waiting['run']['workspaceBindings']} == expected, 'Consumed directories were not formally bound to the same run')
         require(target.read_text() == 'original-reference' and not (inside / 'result.txt').exists(), 'Directory binding bypassed Plan confirmation')
+        # A confirmed Plan describes scope; it does not authorize a referenced file outside the project.
+        fixture.cli(daemon, session, '/reply 1', expected=5)
+        def external_file_approval():
+            snapshot = fixture.projection(daemon, session)
+            if snapshot.get('pendingPlan') or not snapshot.get('pendingApproval'):
+                return None
+            return snapshot
+        grant = fixture.wait_until(external_file_approval, 20, 'Expected a distinct approval after the Plan settled')
+        require(grant['run']['runId'] == run_id, 'The per-file grant belongs to a different run')
+        preview = grant['pendingApproval']['preview']
+        require(preview.get('operation', {}).get('toolName') == 'fs.write'
+                and preview.get('reviewPolicy', {}).get('reviewGrant') == 'thisCallOnly'
+                and [Path(path).resolve() for path in preview.get('fileAccess', {}).get('write', [])] == [target.resolve()]
+                and target.read_text() == 'original-reference', 'Only the exact, still unchanged outside file may be approved')
         fixture.cli(daemon, session, '/reply 1')
         completed = fixture.wait_completed(daemon, state, session, 'reference-targets-complete')
         require(completed['run']['runId'] == run_id, 'Adding directories replaced the active Run')

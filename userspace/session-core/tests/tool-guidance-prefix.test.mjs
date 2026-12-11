@@ -44,6 +44,8 @@ test('Skill reads, activation and subsequent Loops retain core tool definitions 
     const requests = [];
     const provider = { async *stream(request) {
       const step = requests.length;
+      const reader = request.tools.find(tool => tool.name === 'fs_read');
+      assert.ok(reader?.description.includes('/fixture/docs/external-agent-setup.md'));
       assert.ok(step < 6, 'the two completed Loops and explicit selection need six requests');
       if (step > 0) {
         assert.deepEqual(request.tools, requests[0].tools, 'Skill metadata must keep every tool declaration stable');

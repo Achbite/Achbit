@@ -172,6 +172,11 @@ pub async fn usage(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigCommand {
     Plugins(crate::plugins::PluginCommand),
+    Executors,
+    RegisterExecutor {
+        input: String,
+    },
+    VerifyExecutor(String),
     Instance,
     Services,
     Connections,
@@ -201,6 +206,16 @@ impl ConfigCommand {
                 Some(Self::Plugins(crate::plugins::PluginCommand::parse(rest)?))
             }
             ["instance"] => Some(Self::Instance),
+            ["executors", "list"] => Some(Self::Executors),
+            ["executors", "register"] => Some(Self::RegisterExecutor {
+                input: input
+                    .clone()
+                    .ok_or(crate::language().text("cli.executorUsage"))?,
+            }),
+            ["executors", "verify", id] if !id.trim().is_empty() => {
+                Some(Self::VerifyExecutor((*id).into()))
+            }
+            ["executors", ..] => return Err(crate::language().text("cli.executorUsage").into()),
             ["services"] => Some(Self::Services),
             ["connections", "list"] => Some(Self::Connections),
             ["connections", "set"] => Some(Self::ConnectionSet {
@@ -224,7 +239,11 @@ impl ConfigCommand {
         if input.is_some()
             && !matches!(
                 command,
-                Some(Self::ConnectionSet { .. } | Self::ProfileSet { .. })
+                Some(
+                    Self::ConnectionSet { .. }
+                        | Self::ProfileSet { .. }
+                        | Self::RegisterExecutor { .. }
+                )
             )
         {
             return Err(crate::language().text("cli.inputOption").into());
@@ -284,6 +303,21 @@ pub async fn configure(
     );
     let result = match command {
         ConfigCommand::Plugins(_) => unreachable!("handled above"),
+        ConfigCommand::Executors => client.executors().await.map(|inventory| json!(inventory)),
+        ConfigCommand::RegisterExecutor { input } => {
+            let edit = serde_json::from_value::<achbit_kernel_client::ExecutorEdit>(
+                read_config_json(&input)?,
+            )
+            .map_err(|_| crate::language().text("cli.executorInput"))?;
+            client
+                .register_executor(edit)
+                .await
+                .map(|entry| json!(entry))
+        }
+        ConfigCommand::VerifyExecutor(id) => client
+            .verify_executor(&id)
+            .await
+            .map(|receipt| json!(receipt)),
         ConfigCommand::Instance => client.host_instance().await.map(|mut value| {
             value["apiUrl"] = json!(client.base_url());
             value
@@ -346,6 +380,44 @@ pub async fn configure(
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn executor_commands_accept_only_the_catalog_operations_and_scoped_options() {
+        let args = |words: &[&str]| words.iter().map(|word| (*word).into()).collect();
+        for (words, command) in [
+            (vec!["executors", "list"], ConfigCommand::Executors),
+            (
+                vec!["executors", "register", "--input", "-"],
+                ConfigCommand::RegisterExecutor { input: "-".into() },
+            ),
+            (
+                vec!["executors", "register", "--input", "profile.json"],
+                ConfigCommand::RegisterExecutor {
+                    input: "profile.json".into(),
+                },
+            ),
+            (
+                vec!["executors", "verify", "local"],
+                ConfigCommand::VerifyExecutor("local".into()),
+            ),
+        ] {
+            assert_eq!(
+                Args::parse(args(&words)).unwrap().command,
+                Command::Configure(command)
+            );
+        }
+        for words in [
+            vec!["executors", "register"],
+            vec!["executors", "verify"],
+            vec!["executors", "delete", "id"],
+            vec!["executors", "verify", "x", "extra"],
+            vec!["executors", "list", "--input", "-"],
+            vec!["executors", "list", "--api-key-file", "private"],
+            vec!["executors", "list", "--session", "foreign"],
+        ] {
+            assert!(Args::parse(args(&words)).is_err());
+        }
+    }
 
     #[test]
     fn configuration_arguments_keep_secret_input_and_operation_scope_explicit() {

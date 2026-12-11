@@ -17,6 +17,18 @@ test('browser shortcuts select the DOM input before requesting native chrome foc
   assert.deepEqual(errors, ['Error: original focus failure']);
 });
 
+test('native tools popup passes its window, Session and preview without copying document data', async t => {
+  const [{popupNativeBrowserTools}] = await loadGuiModules(t, ['/src/services/nativeBrowser.ts']);
+  const previous = Object.getOwnPropertyDescriptor(globalThis,'window'), calls=[];
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{__TAURI__:{core:{invoke:async (name,args)=>calls.push([name,args])}}}});
+  t.after(()=>previous ? Object.defineProperty(globalThis,'window',previous) : Reflect.deleteProperty(globalThis,'window'));
+  const page = {hostInstanceId:'host:a',windowLabel:'main',sessionId:'session:a',previewId:'page-3',
+    url:'file:///private/example.html', navigation:{title:'private document'}, zoom:1.1};
+  await popupNativeBrowserTools(page,'open-7',[325,64],'zh-CN',false);
+  assert.deepEqual(calls,[['achbit_browser_tools_menu',{binding:{hostInstanceId:'host:a',windowLabel:'main',sessionId:'session:a'},
+    previewId:'page-3',requestId:'open-7',anchor:[325,64],language:'zh-CN',busy:false}]]);
+});
+
 test('browser addresses normalize user navigation without turning text or unsupported schemes into requests', async t => {
   const [{ nativeNavigationInput }] = await loadGuiModules(t, ['/src/services/nativeBrowser.ts']);
   for (const [input, expected] of [

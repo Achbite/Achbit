@@ -59,6 +59,31 @@ test('Button preserves refs, native submission, events and owner identity withou
   assert.match(disabled, /form="save"/);
 });
 
+test('segmented choices preserve the native control, owner action and selection semantics', async t => {
+  const { SegmentedControl, RadioSegment, Button } = await loadGuiModule(t, '/src/ui-components/index.ts');
+  const ref = { current: null };
+  const onChange = () => {};
+  const radio = RadioSegment({ children: '协作', name: 'mode', value: 'planner', checked: true, disabled: true,
+    ref, onChange, 'data-ui-action': 'collaboration.mode.select' });
+  const input = radio.props.children[0];
+  assert.equal(input.type, 'input');
+  assert.equal(input.props.ref, ref);
+  assert.equal(input.props.onChange, onChange);
+  assert.equal(input.props['data-ui-action'], 'collaboration.mode.select');
+  const group = renderToStaticMarkup(createElement(SegmentedControl, { role: 'radiogroup', 'aria-label': '会话模式' }, radio));
+  assert.match(group, /role="radiogroup"/);
+  assert.match(group, /aria-label="会话模式"/);
+  assert.match(group, /<input[^>]+type="radio"/);
+  assert.match(group, /name="mode"/);
+  assert.match(group, /value="planner"/);
+  assert.match(group, /checked=""/);
+  assert.match(group, /disabled=""/);
+  const filters = renderToStaticMarkup(createElement(SegmentedControl, { 'aria-label': '事件类型' },
+    createElement(Button, { 'aria-pressed': true }, '通信')));
+  assert.match(filters, /role="group"/);
+  assert.match(filters, /<button[^>]+aria-pressed="true"/);
+});
+
 test('CloseButton exposes one native action with its accessible name, icon and owner', async t => {
   const { CloseButton, IconButton } = await loadGuiModule(t, '/src/ui-components/index.ts');
   const ref = { current: null };
@@ -145,9 +170,10 @@ test('region declarations drive built-ins while external selection replaces only
   const file = { path: 'fixture:navigation', enabled: true,
     manifest: { id: 'fixture.navigation', name: 'Navigation', entry: 'index.js', slots: ['navigation'] }, source: '', error: null };
   const selected = withBuiltinRegions([file], false);
-  assert.equal(selected[1], file);
-  assert.deepEqual(selected[0].manifest.slots, regionSlots.filter(slot => slot !== 'navigation'));
-  assert.deepEqual(withBuiltinRegions([{ ...file, enabled: false }], false)[0].manifest.slots, regionSlots);
+  const owner = (files, slot) => files.find(candidate => candidate.enabled && candidate.manifest.slots.includes(slot));
+  assert.equal(owner(selected, 'navigation'), file);
+  assert.deepEqual(owner(selected, 'workbench.layout'), builtin[0]);
+  assert.deepEqual(owner(withBuiltinRegions([{ ...file, enabled: false }], false), 'navigation'), builtin[0]);
   const usage = withBuiltinRegions([]).find(file => file.path === 'builtin:usage');
   assert.deepEqual(usage.manifest.slots, ['usage.widget']);
 });

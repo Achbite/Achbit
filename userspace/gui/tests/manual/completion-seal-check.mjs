@@ -61,6 +61,30 @@ export async function checkCompletionSeal({ navigate, navigateEntry, evaluate, c
     assert.equal(await evaluate('document.activeElement.id'), 'dismiss');
     assert.equal(await evaluate('document.getAnimations().filter(a=>a instanceof CSSAnimation).length'), 0, 'focus does not replay the seal');
 
+    // A desktop shell can construct a hidden window and present it afterwards.
+    const hiddenWindow = await cmd('Page.addScriptToEvaluateOnNewDocument', { source:
+      "Object.defineProperty(document, 'visibilityState', {configurable:true, get:()=>window.noticeVisibility ?? 'hidden'})" });
+    try {
+      await navigateEntry(entry, notice);
+      const sealState = () => evaluate(`(() => {
+        const check = document.querySelector('[data-ui-icon="check"] path');
+        return { dash: parseFloat(getComputedStyle(check).strokeDashoffset), motion: check.getAnimations().length };
+      })()`);
+      const present = async visibility => {
+        await evaluate(`window.noticeVisibility=${JSON.stringify(visibility)};document.dispatchEvent(new Event('visibilitychange'))`);
+        return sealState();
+      };
+      const hidden = await sealState();
+      const shown = await present('visible');
+      const covered = await present('hidden');
+      const reopened = await present('visible');
+      await record('completion-seal-first-visible', { hidden, shown, covered, reopened },
+        hidden.dash === 0 && hidden.motion === 0 && shown.motion === 1 &&
+        covered.dash === 0 && covered.motion === 0 && reopened.dash === 0 && reopened.motion === 0);
+    } finally {
+      await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier: hiddenWindow.identifier });
+    }
+
     // Resolve the source appearance with the real settings document, token aliases and capture
     // function. Each navigation below is a separate receiving document, just as in the shell.
     await navigate('settings-layout');

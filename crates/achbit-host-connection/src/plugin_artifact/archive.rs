@@ -135,8 +135,9 @@ mod tests {
                 ],
             );
             let preview = inspect_plugin(path.to_str().unwrap()).unwrap();
-            assert_eq!(preview["manifestPath"], path.to_str().unwrap());
-            assert_eq!(preview["path"], path.to_str().unwrap());
+            let archive = path.canonicalize().unwrap();
+            assert_eq!(preview["manifestPath"], archive.to_str().unwrap());
+            assert_eq!(preview["path"], archive.to_str().unwrap());
             let prepared = prepare_plugin(path.to_str().unwrap()).unwrap();
             let extracted = PathBuf::from(prepared.inspection["path"].as_str().unwrap());
             let installed = copy_plugin(

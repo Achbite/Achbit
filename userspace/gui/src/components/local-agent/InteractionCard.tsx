@@ -1,5 +1,5 @@
 import type { InteractionProjection } from '@achbit/protocol';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
@@ -15,11 +15,12 @@ import { useConversationSessionId } from './ConversationSessionScope';
 
 /** Answers identify the journal question, even while another Provider turn runs. */
 export function InteractionCard({ interaction, language, onRespond, disabled = false,
-  answerInComposer = false, onFocusComposer, draft, onDraftChange }: {
+  answerInComposer = false, onFocusComposer, draft, onDraftChange, renderError }: {
   interaction: InteractionProjection; language: UiLanguage;
   onRespond?: (response: string, interactionId: string) => Promise<unknown>;
   disabled?: boolean;
   answerInComposer?: boolean;
+  renderError?(error: string): ReactNode;
   onFocusComposer?: () => void;
   draft?: string;
   onDraftChange?: (interactionId: string, text: string) => void;
@@ -60,8 +61,8 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       </Button>
     </header> : <header>
       <span>{t(language, pending ? interaction.kind === 'confirmation' ? 'agent.interaction.confirmation' : 'agent.interaction.question' : `agent.question.${interaction.status}`)}</span>
-      {pending && interaction.allowFreeform && <button {...identity.action('skip', 'click')} className="local-agent__question-skip" type="button" disabled={sending || disabled}
-        onClick={() => { void answer(t(language, 'agent.interaction.skip')); }}>{t(language, 'agent.interaction.skip')}</button>}
+      {pending && interaction.allowFreeform && <Button size="compact" {...identity.action('skip', 'click')} className="local-agent__question-skip" type="button" disabled={sending || disabled}
+        onClick={() => { void answer(t(language, 'agent.interaction.skip')); }}>{t(language, 'agent.interaction.skip')}</Button>}
     </header>}
     {!foreground && <div className="local-agent__question-details">
       <MarkdownContent decisionProse>{interaction.prompt}</MarkdownContent>
@@ -72,10 +73,10 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
         <span className="local-agent__question-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>
         <textarea {...identity.action('input', 'type')} ref={textareaRef} aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')} value={text} disabled={sending || disabled}
           onChange={event => setText(event.target.value)} onKeyDown={submitReplyOnEnter} rows={1} />
-        <button {...identity.action('submit', 'click')} type="submit" disabled={sending || disabled || !text.trim()}>{t(language, 'agent.question.answer')}</button>
+        <Button size="compact" {...identity.action('submit', 'click')} type="submit" disabled={sending || disabled || !text.trim()}>{t(language, 'agent.question.answer')}</Button>
       </form>}
     </>}
     {interaction.status === 'answered' && <p className="local-agent__question-answer">{interactionResponseLabel(interaction, interaction.response ?? '')}</p>}
-    {error && <p role="alert">{localizedError(language, error)}</p>}
+    {error && (renderError ? renderError(error) : <p role="alert">{localizedError(language, error)}</p>)}
   </article>;
 }

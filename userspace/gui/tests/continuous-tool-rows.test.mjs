@@ -78,7 +78,8 @@ test('child notices fold across independent tools, with chronological Reader act
     {key:row.key, rowKey:row.key, eager:true, virtualizer, children:() => createElement(ToolActivityGroup, {activities:row.item.values, language:'zh-CN', onExpand(){},onOpenWorkspaceResource(){}})}))));
   const closed = render(final);
   assert.equal((closed.match(/class="agent-tasks__fold"/g) ?? []).length, 1);
-  assert.match(closed, /2 个子代理/); assert.match(closed, />已完成</); assert.doesNotMatch(closed, /Reviewer/);
+  assert.match(closed, /2 个子代理/); assert.match(closed, />已完成</); assert.match(closed, /class="agent-tasks__names"[^>]*>Reviewer和Reviewer</);
+  assert.doesNotMatch(closed, /data-agent-entry=/);
   assert.equal((closed.match(/class="local-agent__tool-group-summary"/g) ?? []).length, 2, 'both tool disclosures still render');
   assert.match(render(rows(activities.slice(1,3))), /1 个子代理/);
   assert.doesNotMatch(render(rows([notice(3,a,'updated'),notice(6,a,'updated')])), /已完成/, 'delivery is not task completion');
@@ -106,6 +107,27 @@ test('child notices fold across independent tools, with chronological Reader act
   assert.deepEqual(opened.map(x => x.agentSessionId),[a,a,b,a,a,b]);
   assert.ok(opened.every(x => x.parentSessionId === 'session:parent'));
   assert.equal(new Set(opened.map(x => x.entryId)).size,6, 'retained child still has a distinct Reader entry for each event');
+});
+
+test('only a delivered outbound receipt names the recipient and each send stays in the same disclosure', async t => {
+  const { AgentActivityDisclosure } = await loadGuiModule(t, '/src/components/local-agent/agentNavigation.tsx');
+  const row = (sequence, activityId, callId) => ({
+    sequence, activityId, runId, callId, label: 'Setup guide', kind:'agent', status:'completed',
+    agent:{phase:'updated', agentSessionId:'session:setup'},
+  });
+  const events = [row(1,'agent:message:1'), row(2,'agent:sent:2','send:2'), row(3,'agent:sent:3','send:3'),
+    row(4,'agent:sent:4'), row(5,'legacy:update','call:other')];
+  const render = (expanded, language) => renderToStaticMarkup(createElement(AgentActivityDisclosure,
+    {activities:events, expanded, language, onChange() {}}));
+  const folded = render(false, 'zh-CN');
+  assert.match(folded, /Setup guide/);
+  assert.doesNotMatch(folded, /data-agent-entry=|已向 Setup guide/);
+  const open = render(true, 'zh-CN');
+  assert.equal(open.match(/<details/g)?.length, 1);
+  assert.equal(open.match(/aria-label="已向 Setup guide 发送消息"/g)?.length, 2);
+  assert.equal(open.match(/aria-label="Setup guide · 已更新"/g)?.length, 3);
+  assert.deepEqual([...open.matchAll(/data-agent-entry="([^"]+)"/g)].map(m => m[1]), events.map(v => v.activityId));
+  assert.equal(render(true, 'en-US').match(/aria-label="Sent a message to Setup guide"/g)?.length, 2);
 });
 
 test('child folds do not move notices across a user message, pending approval, interaction or parent run', async t => {
@@ -217,4 +239,36 @@ test('the shared disclosure keeps an opened search and the real command error wh
     assert.equal((html.match(/<code>ws_A<\/code>/g)??[]).length,1);
     assert.ok(html.indexOf('command failed')<html.indexOf('<code>ws_A</code>'));
   }
+});
+
+test('Shell rows keep one command and state; approval belongs to the pending user decision', async t => {
+  const [{ ToolActivityGroup }, { ConversationVirtualRow }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ToolActivityDetails.tsx', '/src/components/local-agent/ConversationVirtualRow.tsx']);
+  const layout = { state: new Map([['tool-group:expanded', true]]) };
+  const command = 'Get-ChildItem -Path .\nGet-Location';
+  const item = { ...local, activityId: 'tool:windows', callId:'call:windows', label:'powershell',
+    tool:{operation:'powershell', resources:[], process:{command, delivery:'sent', result:{exitCode:0,durationMs:8}, output:{stdout:'tree-output'}}} };
+  const render = (entry, language = 'zh-CN', props = {}) => renderToStaticMarkup(createElement(ConversationVirtualRow,
+    { rowKey:'shell', eager:true, virtualizer:{layout:()=>layout}, children:()=>createElement(ToolActivityGroup,
+      { activities:[entry], language, onOpenWorkspaceResource(){}, onExpand(){}, ...props }) }));
+  assert.match(render(item), /<strong>Get-ChildItem -Path .\nGet-Location<\/strong>/u);
+  assert.doesNotMatch(render(item), /data-shell-status|data-process-delivery|送入|tree-output/);
+  for (const [state, key] of [['active','agent.run.status.running'],['waiting','agent.tool.status.waiting'],['requested','agent.tool.status.requested'],
+    ['failed','agent.tool.shell.incomplete'],['denied','agent.tool.shell.incomplete'],['cancelled','agent.tool.shell.incomplete']]) {
+    assert.ok(render({...item, status:state}).includes('data-shell-status="' + key + '"'));
+  }
+  const nonzero = {...item, tool:{...item.tool,process:{...item.tool.process,result:{exitCode:7,durationMs:8}}}};
+  assert.match(render(nonzero), />未完成</u);
+  assert.match(render(nonzero, 'en-US'), />Unfinished</u);
+  const pendingApproval = {runId,callId:item.callId};
+  const pending = {...item,status:'waiting'};
+  assert.match(render(pending,'zh-CN',{pendingApproval}), /local-agent__shell-approval/u);
+  assert.doesNotMatch(render(pending,'zh-CN',{pendingApproval,reviewingApproval:true}), /local-agent__shell-approval/u);
+  assert.doesNotMatch(render(pending,'zh-CN',{pendingApproval:{...pendingApproval,callId:'other'}}), /local-agent__shell-approval/u);
+  layout.state.set('tool:tool:windows:expanded',true);
+  const expanded = render(nonzero);
+  assert.match(expanded,/tree-output/);
+  assert.match(expanded,/退出码[^<]*7/u);
+  assert.match(expanded,/执行详情/u);
+  assert.equal(expanded.split(command).length-1,1);
 });

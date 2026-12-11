@@ -1,4 +1,4 @@
-import { appendResourceBindings, requestResourceBindings } from './workspaceBindings.js';
+import { appendResourceBindings, inputReferenceMessages, requestResourceBindings } from './workspaceBindings.js';
 import type {
   ContextCompositionMessage,
   ContextCompositionMetadata,
@@ -29,12 +29,13 @@ import { LoopFailure } from './loopFailure.js';
 import { managedJobFromRecord, processResult, rejectionContent, toolError, toolResultContent, type ReadSurface } from './modelToolResult.js';
 import { primaryWorkingDirectory } from './sessionEnvironment.js';
 import { stableCoreInstructions } from './coreInstructions.js';
+import { projectCoordinatorInstruction } from './productInstructions.js';
 import { codingPromptInstructions } from './codingPrompt.js';
 import { mountedSkillEntries } from './skillPlugins.js';
 import { appendSkillReferences, scopedCheckpoint, skillSurface, type SkillSurface } from './skillDiscovery.js';
 import { cancelledPlanResult, confirmedPlanResult } from './planStage.js';
 import { workspacePermissionInstruction } from './workspaceInstructions.js';
-import { journalModelViews } from './modelView.js';
+import { journalModelViews, projectInputForModel, projectInputLabel } from './modelView.js';
 import { processDeliveryIndex, deliveryKey } from './processDelivery.js';
 import { modelContextStart } from './modelContext.js';
 import type {
@@ -53,6 +54,7 @@ import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionCont
 import { applyToolGuidance, hostedToolGuidance, type ToolGuidanceContributor } from './toolPromptContributions.js';
 import { visualContextMessages } from './visualContext.js';
 import { controlWait, type WaitingControl } from './sessionWake.js';
+import { matchesProjectReply, type ConfirmedProjectReply } from './projectMailbox.js';
 import { settledCapacityCall, type CapacitySettlement } from './agentCapacity.js';
 
 
@@ -74,6 +76,7 @@ type ConversationRequestInput = {
   events: readonly SessionEvent[];
   /** Full Session facts for read scope and explicitly requested archive images; never native message replay. */
   historyEvents?: readonly SessionEvent[];
+  projectReply?: ConfirmedProjectReply;
   /** Compaction selects a prefix but reuses views already recorded by later receipts. */
   modelViewEvents?: readonly SessionEvent[];
   workspaceBindings: readonly WorkspaceBindingDisplay[];
@@ -176,7 +179,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const discovery = skillSurface(input.runtime, runtimeTools, controlTools, input.workspaceBindings);
   const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
-    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery);
+    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply);
   const controlAliases = new Map(controlTools.map(tool => [tool.name, toolCodec.wireByCanonical.get(tool.name)!]));
   const policy = workspacePermissionInstruction(input.runtime, runtimeTools, controlAliases);
   const primaryId = input.workspaceBindings[0]?.workspaceId;
@@ -218,6 +221,11 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       content: RESPONSE_PHASE_INSTRUCTION,
     },
   });
+  if (input.runtime.mode !== 'minimal' && input.runtime.collaborationRole==='planner' && !input.runtime.dutyReadOnly
+      && !input.runtime.projectOpinion && controlTools.some(tool=>tool.name==='agent')) instructions.push({
+    contributionId:'instruction:'+projectCoordinatorInstruction.id, contributionKind:'instructions',
+    label:projectCoordinatorInstruction.id, message:{role:'system',content:projectCoordinatorInstruction.text},
+  });
   if (input.toolStage?.instruction) instructions.push({
     contributionId: 'session:tool-stage',
     contributionKind: 'sessionControls',
@@ -251,11 +259,10 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   // Files belong to the original user input. Reattach only messages still selected by
   // normal context/compaction, using this run's frozen Provider capabilities.
   const fileTypes = new Set(input.runtime.provider.fileInputMediaTypes ?? []);
-  const filesByMessage = new Map<string, NonNullable<ModelMessage['files']>>(input.events.flatMap(event => event.type === 'message.committed' && event.payload.role === 'user'
-    ? [[`message:${event.payload.messageId}`, (event.payload.filesystemReferences ?? []).flatMap(reference =>
+  const filesByMessage = new Map<string, NonNullable<ModelMessage['files']>>(inputReferenceMessages(input.events).map(event => [`message:${event.payload.messageId}`, (event.payload.filesystemReferences ?? []).flatMap(reference =>
       reference.kind === 'file' && fileTypes.has(reference.mediaType)
         ? [{ workspaceId: reference.workspaceId, logicalPath: reference.logicalPath,
-          mediaType: reference.mediaType, displayName: reference.displayName }] : [])] as const] : []));
+          mediaType: reference.mediaType, displayName: reference.displayName }] : [])] as const));
   const request: ProviderRequest = {
     protocolVersion: LOCAL_AGENT_PROTOCOL_VERSION,
     requestId: input.providerRequestId,
@@ -331,6 +338,7 @@ export function messagesFromJournal(
   fixed = journalModelViews(modelViewEvents),
   reader?: ReadSurface,
   skills?: SkillSurface,
+  projectReply?: ConfirmedProjectReply,
 ): ContextMessageContribution[] {
   const handles = workspaceHandleMap(workspaceBindings);
   const resultHandles = (callId: string) => callCodecs?.get(callId)?.workspaceHandleById ?? handles;
@@ -420,7 +428,7 @@ export function messagesFromJournal(
     return [[event.callId, firstView
       ? { result: JSON.parse(firstView.message.content) as JsonObject, sourceSequence: firstView.sourceSequence }
       : controlResultForModel(event.type === 'agent.control.completed' && capacityResults.has(event.callId)
-        ? settledCapacityCall(event, capacityResults.get(event.callId)!) : event, events)] as const];
+        ? settledCapacityCall(event, capacityResults.get(event.callId)!) : event, events, projectReply)] as const];
   }));
   const returnedAgentResults = new Set(modelViewEvents.flatMap(event => event.type === 'agent.control.completed'
     && event.payload.operation.action === 'spawn' && event.payload.operation.delivery === 'wait'
@@ -433,6 +441,8 @@ export function messagesFromJournal(
   const retainedRunInputId = runInputMessageEvent(events, runId)?.payload.messageId;
   const runs = events.filter((event): event is Extract<SessionEvent, { type: 'run.started' }> => event.type === 'run.started');
   const runForInput = new Map(runs.map((event) => [event.payload.inputMessageId, event]));
+  const projectInputs = new Set(runs.filter(event => event.payload.runtimeSnapshot?.projectAssignment)
+    .map(event => `message:${event.payload.inputMessageId}`));
   const bindingsByRun = new Map(runs.map(event => [event.runId,
     requestResourceBindings(event.payload.workspaceBindings, events, event.sequence)]));
   const checkpoint = [...events]
@@ -453,6 +463,8 @@ export function messagesFromJournal(
   }
   for (const contribution of fixed.contributions.values()) {
     // Old diagnostic notices are unpaired messages; the current declarations carry the tool contract.
+    // Reattach closed questions to their original call, including views saved by earlier versions.
+    if (contribution.contributionId.startsWith('interaction-closed:')) continue;
     if (contribution.contributionId.startsWith('agent-delegation:') || contribution.contributionId.startsWith('tool-view:')
       || contribution.contributionId.startsWith('todo-state:')) continue;
     if (contribution.contributionId.startsWith('context-checkpoint:')
@@ -481,7 +493,7 @@ export function messagesFromJournal(
       const inputRun = runForInput.get(event.payload.messageId);
       const ownerRunId = inputRun?.runId ?? event.runId;
       const before = (ownerRunId ? bindingsByRun.get(ownerRunId) : undefined) ?? workspaceBindings;
-      messageBindings = event.payload.role === 'user'
+      messageBindings = event.payload.role === 'user' || inputRun?.payload.runtimeSnapshot?.projectAssignment
         ? appendResourceBindings(before, event.payload.filesystemReferences) : before;
       const previousRun = inputRun ? runs[runs.indexOf(inputRun) - 1] : undefined;
       const previous = inputRun
@@ -515,11 +527,13 @@ export function messagesFromJournal(
             content: `Current workspace and resource handles (primary is the default; addresses, not access grants): ${JSON.stringify(currentHandles)}` },
         });
       }
+      const contributionId = `message:${event.payload.messageId}`;
+      const projectInput = projectInputs.has(contributionId);
       messages.push({
-        contributionId: `message:${event.payload.messageId}`,
+        contributionId,
         contributionKind: 'journalMessages',
-        label: event.payload.role === 'user' ? '用户消息' : 'Assistant 消息',
-        message: {
+        label: projectInput ? projectInputLabel : event.payload.role === 'user' ? '用户消息' : 'Assistant 消息',
+        message: projectInput ? projectInputForModel(event.payload.content, providerFilesystemReferences(event.payload.filesystemReferences ?? [], messageBindings)) : {
           role: event.payload.role,
           content: (() => {
             const reply = repliesByMessage.get(event.payload.messageId);
@@ -743,7 +757,18 @@ export function messagesFromJournal(
     } else if (event.type === 'agent.message.received') {
       pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
         sourceSequence: event.sequence,
-        message: { role: 'user', content: JSON.stringify({ type: 'agent.message', agentId: event.payload.sourceSessionId, text: event.payload.text }) } });
+        message: { role: 'user', content: JSON.stringify(event.payload.sourceMemberId ? {
+          messageType: event.payload.messageType, text: event.payload.text, replyTo: event.payload.replyTo,
+          resultRef: event.payload.resultRef, outcome: event.payload.outcome, replyMessageId: event.payload.replyMessageId,
+          ...(event.payload.messageType === 'question' && event.payload.messageId ? {
+            replyInstruction: 'To answer this question, call agent with replyWith and add your answer in text.',
+            replyWith: { action: 'projectSend', to: [], type: 'answer', replyTo: event.payload.messageId },
+          } : event.payload.senderAwaitingReply && event.payload.messageId ? {
+            replyWith: { replyTo: event.payload.messageId },
+          } : {}),
+        } : { type: 'agent.message', agentId: event.payload.sourceSessionId, fromName: event.payload.sourceMemberName, messageId: event.payload.messageId,
+          replyTo: event.payload.replyTo, messageType: event.payload.messageType, resultRef:event.payload.resultRef, outcome:event.payload.outcome,
+          replyMessageId:event.payload.replyMessageId, tags:event.payload.tags, text: event.payload.text }) } });
     } else if (event.type === 'session.control.rejected') {
       if (!orderedProviderCallIds.has(event.callId)) {
         attachToolCall(messages, {
@@ -951,6 +976,34 @@ export function messagesFromJournal(
     positions.forEach((position, index) => { messages[position] = sorted[index]!; });
   }
   const result = [...retained, ...messages];
+  const closedRuns = new Map(events.flatMap(event => event.type === 'run.settled'
+    && (event.payload.outcome === 'cancelled' || event.payload.outcome === 'failed')
+    ? [[event.runId, event] as const] : []));
+  const answeredCalls = new Set(result.flatMap(item => item.message.role === 'tool' ? [item.message.toolCallId] : []));
+  const closedQuestions = new Map<string, ContextMessageContribution>();
+  for (const question of interactions.values()) {
+    const closed = closedRuns.get(question.runId);
+    if (!closed || question.payload.mode === 'continue' || answeredCalls.has(question.callId)) continue;
+    closedQuestions.set(question.callId, {
+      contributionId: `interaction-closed:${question.payload.interactionId}`, contributionKind: 'journalMessages',
+      sourceSequence: closed.sequence, label: 'Question closed', message: { role: 'tool',
+        toolCallId: question.callId, providerCallId: question.payload.providerCallId,
+        content: JSON.stringify({ interactionId: question.payload.interactionId, status: closed.payload.outcome }) },
+    });
+  }
+  if (closedQuestions.size) {
+    for (let i = result.length - 1; i >= 0; i--) {
+      const message = result[i]!.message;
+      if (message.role !== 'assistant') continue;
+      const results = contextCompositionBlocks(message).flatMap(block =>
+        block.kind === 'toolCall' && closedQuestions.has(block.callId) ? [closedQuestions.get(block.callId)!] : []);
+      if (results.length) {
+        let end = i + 1;
+        while (result[end]?.message.role === 'tool') end++;
+        result.splice(end, 0, ...results);
+      }
+    }
+  }
   // A compaction checkpoint or an unsent composed view can cover a terminal even
   // though the main request never carried it. Restore only a missing current-run
   // result, never an unpaired tool message, and never replay the command.
@@ -974,8 +1027,9 @@ export function messagesFromJournal(
 }
 
 /** Form one normal result at its first request boundary, then journal modelView freezes it. */
-function controlResultForModel(event: WaitingControl, events: readonly SessionEvent[]): { result: JsonObject; sourceSequence: number } {
-  if (!controlWait(event.payload.result)) return { result: event.payload.result, sourceSequence: event.sequence };
+function controlResultForModel(event: WaitingControl, events: readonly SessionEvent[], projectReply?: ConfirmedProjectReply): { result: JsonObject; sourceSequence: number } {
+  const wait = controlWait(event.payload.result);
+  if (!wait) return { result: event.payload.result, sourceSequence: event.sequence };
   const { wait: _wait, ...result } = event.payload.result;
   if (event.type === 'agent.control.completed') {
     if (event.payload.operation.action === 'spawn') {
@@ -983,6 +1037,17 @@ function controlResultForModel(event: WaitingControl, events: readonly SessionEv
         && item.payload.taskId === result.taskId);
       if (completed?.type === 'agent.task.completed') return {
         result: { ...result, ...completed.payload.result }, sourceSequence: Math.max(event.sequence, completed.sequence),
+      };
+    } else if (event.payload.operation.action === 'projectWait' && typeof result.replyTo === 'string') {
+      if (projectReply?.callId === event.callId) return {
+        result: {...result, ready: true, messageId: projectReply.messageId}, sourceSequence: Math.max(event.sequence, projectReply.sourceSequence),
+      };
+      const ticket = result.replyTo;
+      const delivery = events.findLast(item => item.type === 'agent.message.received' && item.runId === event.runId
+        && matchesProjectReply(item.payload, ticket));
+      if (delivery?.type === 'agent.message.received') return {
+        result: { ...result, ready: true, messageId: delivery.payload.messageId },
+        sourceSequence: Math.max(event.sequence, delivery.sequence),
       };
     } else if (event.payload.operation.action === 'wait') {
       const taskIds = event.payload.operation.taskIds as string[] | undefined;

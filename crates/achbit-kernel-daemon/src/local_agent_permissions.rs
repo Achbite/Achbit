@@ -24,6 +24,7 @@ struct SessionPermissions {
     pending_reviews: BTreeSet<String>,
     cancelled_reviews: BTreeSet<String>,
     manual_plan_run: Option<String>,
+    read_only_runs: BTreeSet<String>,
     automatic_plans: BTreeSet<String>,
     reviewed_plans: BTreeSet<String>,
     plan_reviews: BTreeMap<(String, String, u64), PlanReviewPermission>,
@@ -63,6 +64,11 @@ impl KernelPermissionModel {
     pub(crate) fn observes(event: &Value) -> bool {
         Self::observes_permissions(event)
             || crate::local_agent_authorities::KernelAuthorityModel::observes(event)
+    }
+    pub(crate) fn run_restricts_execution(&self, session: &str, run: &str) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|permissions| permissions.read_only_runs.contains(run))
     }
     fn observes_permissions(event: &Value) -> bool {
         event["type"]
@@ -154,6 +160,7 @@ impl KernelPermissionModel {
                     pending_reviews: BTreeSet::new(),
                     cancelled_reviews: BTreeSet::new(),
                     manual_plan_run: None,
+                    read_only_runs: BTreeSet::new(),
                     automatic_plans: BTreeSet::new(),
                     reviewed_plans: BTreeSet::new(),
                     plan_reviews: BTreeMap::new(),
@@ -167,6 +174,18 @@ impl KernelPermissionModel {
                 .ok_or_else(invalid_model)?;
             match event["type"].as_str() {
                 Some("run.started") => {
+                    let runtime = &payload["runtimeSnapshot"];
+                    if runtime["dutyReadOnly"] == true
+                        || (runtime["collaborationRole"] == "planner"
+                            && runtime["projectAssignment"] == true)
+                    {
+                        session.read_only_runs.insert(
+                            event["runId"]
+                                .as_str()
+                                .ok_or_else(invalid_model)?
+                                .to_owned(),
+                        );
+                    }
                     session.manual_plan_run = if payload["runtimeSnapshot"]["planMode"] == "manual"
                     {
                         Some(

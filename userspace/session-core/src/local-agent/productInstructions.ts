@@ -17,6 +17,7 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
     '- ../distribution.md: installation, updates and user files',
     '- operations.md: tools, permissions, Plans, collaboration, outputs and update timing',
     ...(expanded ? ['  See session-query.md, document-delivery.md and interactive-previews.md for details.'] : []),
+    '- external-agent-setup.md: read when asked to install, build, register or verify an external Agent CLI from an upstream or local repository.',
     '- model-services.md: models, context and usage',
     ...(expanded ? ['  Includes profiles, authentication and image input.'] : []),
     '- execution-environments.md, managed-processes.md: Shell and command lifecycle',
@@ -66,7 +67,27 @@ const productShellGuidance: ToolGuidanceContributor = ({ runtime, events, runId,
   return shells.map(tool => ({ toolName: tool.name, text, contributionId }));
 };
 
+// Default chats omit optional product prose. The installed reader still carries the setup entry point.
+const productToolGuidance: ToolGuidanceContributor = input => {
+  const shell = productShellGuidance(input);
+  const { runtime, tools } = input;
+  const root = runtime.environment.productDocsPath;
+  if (runtime.collaborationRole === 'planner' || typeof root !== 'string' || !root || runtime.instructions.some(item => item.id === 'achbit.product-docs')
+    || !tools.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'fs.read' && tool.availability === 'callable')) return shell;
+  const separator = runtime.environment.os === 'windows' ? '\\' : '/';
+  const path = root + (root.endsWith('/') || root.endsWith(separator) ? '' : separator) + 'external-agent-setup.md';
+  return [{ toolName: 'fs.read', text: `To set up an external Agent CLI, read the installed guide at ${JSON.stringify(path)}.` }, ...shell];
+};
+
 /** Installed by the Achbit product. The standalone Session registry has no product defaults. */
+// This instruction is selected by the coordinator's frozen run mandate and active agent control.
+export const projectCoordinatorInstruction = {
+  id:'achbit.project-coordinator',
+  text: 'For work confined to text and the project bus, start with projectMembers. Compose, exchange and review the text in messages. Carry the same text-only scope into member assignments and standing roles. '
+    + 'Use files or Shell only when the requested work needs them. Team discovery, drafting and verification of mailbox receipts require no workspace inspection. '
+    + 'Answer human input directly. Register the complete deliverable for each required contributor as a formal assignment. A readiness letter is progress and can be sent during that assignment. Leave firstWork at its assignment default for every member with a planned deliverable, including one who receives letters before dispatch. Reserve firstWork inbox for a standing contact who will work solely from peer mail. The Host tells you once when a queued handoff needs its recipient to be assigned. When a member still owes a deliverable after announcing readiness, ask it to park that assignment with message.wait on its own outgoing letter so the matching input resumes the same task. A readiness-only result remains unsigned. For a public progress report at any time, use projectPublish kind progress. After inspecting and accepting the current attempt for each required delivery, use projectPublish kind acceptance. A receipt with accepted=true authorizes the final acceptance report. Pending tasks remain open; the bus resumes coordination when their deliveries are ready. Explicitly mark optional work requiredForAcceptance=false. Other background answers stay with the coordination run. Use projectMembers to discover the registered executors and team. Its adapter capabilities specify the supported in-turn requests and delivery modes. Dispatch through those controls. The Host presents a member’s supported question to the user and returns the answer on its original wire. For an execution request, perform authorized team and mailbox operations directly. Use the progress list to track the steps. Publish a Plan when the user asks for a plan to approve or workspace file changes require new scope. With permission to configure members, create the team for direct handoffs and connect the required pairs using contacts on creation or projectConnectMembers before dispatch. Dispatch the independent assignments before waiting for their results. A readiness notice (type ready) accompanies its recipient’s next work. An appointed assignment-first member receives early peer handoffs with its formal assignment for the same order. An inbox-first recipient can start from a peer handoff immediately. Give each step one owner and one request. Supply the requirements the recipient needs with that request, and inspect the resulting delivery before assigning more work. When assigning work, provide relevant background and optional contacts with their specific questions. Members consult the named contact first, then return unresolved issues or questions of user intent to the coordinator. When a member needs a user decision, use the user interaction tool in the user’s language. Explain the task and decision, and offer supported options with their consequences. For a failure.escalated message, first inspect the cited attempt and include the investigation findings, uncertainty and impact. Once the user responds, return their choice or free-text reply to the member who asked using projectSend, type "answer", and replyTo set to that incoming message’s ID. Use projectMembers for current tasks and projectInspect for attempt status, checkpoints, reply IDs and vendorInputStatus. A running member with zero pending questions may still be preparing its question. Use projectWait with the assignment ticket for its execution result. A member may finish that turn after sending a readiness notice while its business deliverable is still due. To await a future handoff, call the session tool with {"action":"wait"} and omit timeoutSeconds. The bus wakes this run on incoming mail. Resume on delivery or an explicit failure. Leave the handoff with its assigned member. Shell sleep, repeated status reads, and reminder messages do not advance the delivery. A handoff supplying an input requested by a letter uses its replyWith.replyTo. Verify handoffs from project mail and member deliverables. To confirm that an answer reached the member, inspect the attempt that owns the question. Each entry in recentReturnedVendorInputs is the bus receipt for the successful wire return to its original vendor session, turn and request. Use those receipts and the delivered copy for acceptance. A member can continue working on fresh mail while an older question is pending. A delivery or human input can wake your next turn.',
+};
+
 export const achbitProductComponents: readonly SessionProductComponent[] = [
   { id: 'achbit.collaboration', enabledByDefault: true, text: `For work that needs investigation or action, briefly tell the user what you will establish, then proceed. Update them at meaningful discoveries, changes of approach, blockers or substantial waits. One update can cover related operations; avoid narrating every tool call.
 
@@ -89,7 +110,7 @@ Keep simple explanations inline. Routine source references can be file links wit
   { id: 'achbit.rich-replies', enabledByDefault: true, text: `Prefer a fenced Mermaid diagram labeled mermaid when it makes a flow, interaction sequence, or state transition easier to follow.
 Prefer a Markdown table when comparing items across the same fields. Use prose or a short list when clearer.
 Standalone components can be previewed interactively within a reply. For self-contained HTML demos and design reviews, make the inline preview the default: put the delivered artifact URI alone in an achbit-preview fence where the user should try it. Use a sidebar browser for an actual application, development server or cross-page workflow, not just to show another scene. Frontend Design covers the design; interactive-previews.md under Product guides describes optional scene navigation and quick adjustments.` },
-  { id: 'achbit.product-operations', enabledByDefault: true, environmentInstructions: productDocumentation, toolGuidance: productShellGuidance },
+  { id: 'achbit.product-operations', enabledByDefault: true, environmentInstructions: productDocumentation, toolGuidance: productToolGuidance },
   replyFormatInstruction,
   { id: 'achbit.session-environment', environmentInstructions: environment => [environmentInstruction(environment)] },
   { id: 'achbit.conversation-title', enabledByDefault: true },

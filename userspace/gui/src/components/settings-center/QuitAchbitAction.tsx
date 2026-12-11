@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { interfaceReloadGuards } from '../../services/interfaceReload';
 import { canQuitAchbit, quitAchbit, type QuitAchbitReply } from '../../services/runtimeAdapter';
-import { Button, ModalDialog } from '../../ui-components';
+import { Button, DisclosureSummary, ModalDialog } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useSettingsSearchTarget } from './settingsSearch';
 import { useSettingsHelp } from './SettingsHelp';
@@ -65,7 +65,7 @@ export function QuitAchbitControls({ language, state, action }: {
         <p className="achbit-gui-text-dialog__message">{t(language, prompt.desktopOnly ? 'settings.quit.desktopOnly' : 'settings.quit.scope')}</p>
         {prompt.forceReason && <>
           {!prompt.desktopOnly && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.forceWarning')}</p>}
-          <details><summary>{t(language, 'settings.quit.errorDetails')}</summary><p>{prompt.forceReason}</p></details>
+          <details><DisclosureSummary>{t(language, 'settings.quit.errorDetails')}</DisclosureSummary><p>{prompt.forceReason}</p></details>
         </>}
         {prompt.active && !prompt.forceReason && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.active')}</p>}
         {prompt.unsaved.length > 0 && <div className="achbit-gui-text-dialog__message">

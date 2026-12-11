@@ -53,6 +53,7 @@ impl Project {
 fn selection(uri: &str) -> PluginSelectionInput {
     PluginSelectionInput {
         selection_id: "select:test".into(),
+        previous_mcp_registration: None,
         label: "Select".into(),
         uri: uri.into(),
     }
@@ -263,7 +264,16 @@ fn localized_identity_survives_reordering_edits_and_an_ascii_lookalike() {
         .into_iter()
         .find(|p| p["displayName"] == "发布")
         .unwrap();
-    assert_eq!(entry["uri"], "plugin://stable-skills-1@skill");
+    assert!(entry["uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("plugin://mount."));
+    assert_eq!(
+        p.resolve(&mounted, "plugin://stable-skills-1@skill")
+            .unwrap()
+            .project_reads(),
+        [SkillReadScope::Entry(path.clone())]
+    );
     assert!(p.resolve(&mounted, &original["发布"]).is_err());
     assert_eq!(
         p.resolve(&mounted, entry["uri"].as_str().unwrap())
@@ -279,7 +289,17 @@ fn explicit_mount_owns_the_file_even_when_disabled_and_manual_mounts_need_a_user
     let entry = p.put("bundle/SKILL.md", TEXT);
     let settings = |enabled| json!({"skills.mounts": json!([{"id":"stable", "path":entry.parent().unwrap(), "enabled":enabled}]).to_string()});
     let uri = "plugin://stable-bundle-1@skill";
-    assert_eq!(p.catalog(&settings(true))[0]["uri"], uri);
+    let current = p.catalog(&settings(true))[0]["uri"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(current, uri);
+    assert_eq!(
+        p.resolve(&settings(true), &current)
+            .unwrap()
+            .project_reads(),
+        p.resolve(&settings(true), uri).unwrap().project_reads()
+    );
     assert_eq!(p.catalog(&settings(true)).len(), 1);
     assert!(p.resolve(&settings(true), PROJECT).is_err());
     assert!(p.resolve(&settings(true), uri).is_ok());
@@ -379,4 +399,71 @@ fn project_discovery_ignores_linked_collections_packages_and_entries() {
     fs::rename(real.parent().unwrap(), collection.join("former")).unwrap();
     symlink(other.join("skills/package"), collection.join("good")).unwrap();
     assert_eq!(scopes[0].current_path(), None);
+}
+
+#[test]
+fn ambiguous_legacy_ordinal_uses_only_the_recorded_entry_and_withdraws_a_removed_sibling() {
+    let p = Project::new();
+    check_legacy_sibling_ownership(&p, &p.root.join(".agents/skills"));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_legacy_mount_withdraws_the_exact_removed_skill() {
+    let p = Project::new();
+    let alias = p.root.join("mounted-through-link");
+    std::os::unix::fs::symlink(p.root.join(".agents/skills"), &alias).unwrap();
+    check_legacy_sibling_ownership(&p, &alias);
+}
+
+fn check_legacy_sibling_ownership(p: &Project, registered: &Path) {
+    let left = p.put("left/same/SKILL.md", TEXT);
+    let right = p.put("right/same/SKILL.md", TEXT);
+    let settings =
+        json!({"skills.mounts":json!([{"id":"collection","path":registered}]).to_string()});
+    let legacy = "plugin://collection-same-2@skill";
+    let resolve = |saved: Option<&Path>, explicit: bool| {
+        let hints = saved
+            .map(|path| BTreeMap::from([(legacy.to_owned(), path.to_string_lossy().into_owned())]))
+            .unwrap_or_default();
+        let mut selected = if explicit {
+            vec![selection(legacy)]
+        } else {
+            vec![]
+        };
+        let inherited = if explicit {
+            vec![]
+        } else {
+            vec![selection(legacy)]
+        };
+        resolve_with_history(
+            &settings,
+            &SkillScope::default(),
+            &mut selected,
+            false,
+            &inherited,
+            &hints,
+        )
+    };
+    assert!(resolve(None, true)
+        .unwrap_err()
+        .contains("plugin_selection_ambiguous"));
+    assert!(resolve(None, false).unwrap().plugins.is_empty());
+    let visible = process_visible_path(&right);
+    for saved in [&right, &visible] {
+        let recovered = resolve(Some(saved), false).unwrap();
+        assert_eq!(recovered.plugins.len(), 1);
+        assert_eq!(recovered.plugins[0].file_entry(), Some(right.as_path()));
+    }
+    fs::remove_file(&right).unwrap();
+    for saved in [&right, &visible] {
+        assert!(resolve(Some(saved), false).unwrap().plugins.is_empty());
+        assert!(resolve(Some(saved), true)
+            .unwrap_err()
+            .contains("plugin_selection_unavailable"));
+    }
+    assert_eq!(
+        resolve(Some(&left), false).unwrap().plugins[0].file_entry(),
+        Some(left.as_path())
+    );
 }

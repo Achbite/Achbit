@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { RadioSegment } from '../../ui-components';
 import { t, type UiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
@@ -7,6 +8,7 @@ import { REASONING_CONTROL_SETTING, reasoningControlStyle, type ReasoningControl
 import { useSettingsSearchEntries, useSettingsSearchTarget } from './settingsSearch';
 
 export default function ReasoningControlSettings({ language }: { language: UiLanguage }) {
+  const groupName = useId();
   const identity = useUiOwner('settings.reasoningControl');
   const value = useSettingsStore(state => state.effectiveSettings[REASONING_CONTROL_SETTING]);
   const loading = useSettingsStore(state => state.loading);
@@ -31,21 +33,23 @@ export default function ReasoningControlSettings({ language }: { language: UiLan
   return <section {...identity.part('root')} className="settings-card appearance-config-box appearance-reasoning-control">
     <h3 ref={target} className="settings-card__title">{title}</h3>
     <div className="appearance-config-box__body">
-      <div className="appearance-reasoning-choices" role="radiogroup" aria-label={title} onKeyDown={event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-        if (buttons.length === 0) return;
-        event.preventDefault();
-        const index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-          : (buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length;
-        buttons[index]?.focus(); buttons[index]?.click();
-      }}>
-        {(['segments', 'slider'] as const).map(style => <button key={style} {...identity.action('select-style', 'click', { style })}
-          type="button" role="radio" aria-checked={selected === style} disabled={saving || loading}
-          onClick={() => void save(style)} className="appearance-reasoning-choice">
+      <div className="appearance-reasoning-choices" role="radiogroup" aria-label={title} aria-busy={saving}
+        onKeyDown={event => {
+          if (event.key !== 'Home' && event.key !== 'End') return;
+          event.preventDefault();
+          if (saving || loading) return;
+          const radios = event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+          const target = event.key === 'Home' ? radios[0] : radios[radios.length - 1];
+          target.focus();
+          target.click();
+        }}>
+        {(['segments', 'slider'] as const).map(style => <RadioSegment key={style} {...identity.action('select-style', 'click', { style })}
+          name={groupName} value={style} checked={selected === style} disabled={loading && !saving}
+          aria-disabled={saving || undefined} onClick={event => { if (saving) event.preventDefault(); }}
+          onChange={() => void save(style)}>
           <strong>{t(language, `settings.reasoningControl.${style}`)}</strong>
           <span className={`appearance-reasoning-choice__${style}`} aria-hidden="true">{style === 'segments' && <><i /><i /><i /><i /><i /></>}</span>
-        </button>)}
+        </RadioSegment>)}
       </div>
       {(configError || error) && <p className="settings-error" role="alert">{configError || error}</p>}
     </div>

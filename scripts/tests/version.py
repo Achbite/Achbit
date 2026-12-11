@@ -155,14 +155,28 @@ class VersionTests(unittest.TestCase):
         self.success(*args, script='package-updates.py')
         manifest = json.loads((self.root / 'bin/latest.json').read_text())
         self.assertEqual(manifest['version'], '0.1.0')
+        self.assertNotIn('announcement', manifest)
+        declaration = {'version': '0.1.0', 'announcement': {'type': 'whats-new',
+            'locales': {lang: {'title': 'News', 'summary': 'New features'} for lang in ('en-US', 'zh-CN')}}}
+        write(self.root, 'config/ui/release-announcement.json', json.dumps(declaration))
+        write(self.root, 'docs/releases/0.1.0.md', '## English\n\nUpdates\n\n## 简体中文\n\n更新\n')
+        self.assertEqual(self.command(*args, script='package-updates.py').returncode, 0)
+        self.assertEqual(json.loads((self.root / 'bin/latest.json').read_text())['announcement'], {'type': 'whats-new'})
         self.assertEqual(manifest['platforms']['darwin-aarch64'],
                          {'url': 'https://example.invalid/releases/0.1.0/app.tar.gz', 'signature': 'fixture signature'})
         self.success(*args, '--version', '0.1.0-debug.1', script='package-updates.py')
         self.assertEqual(json.loads((self.root / 'bin/latest.json').read_text())['version'], '0.1.0-debug.1')
+        self.assertNotIn('announcement', json.loads((self.root / 'bin/latest.json').read_text()))
         before = (self.root / 'bin/latest.json').read_bytes()
         result = self.command(*args, '--version', '', script='package-updates.py')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.root / 'bin/latest.json').read_bytes(), before)
+        for invalid in [{'type': 'unknown'}, {'type': 'whats-new', 'locales': {}}]:
+            with self.subTest(invalid=invalid):
+                write(self.root, 'config/ui/release-announcement.json',
+                      json.dumps({'version': '0.1.0', 'announcement': invalid}))
+                self.assertNotEqual(self.command(*args, script='package-updates.py').returncode, 0)
+                self.assertEqual((self.root / 'bin/latest.json').read_bytes(), before)
 
 
 if __name__ == '__main__':

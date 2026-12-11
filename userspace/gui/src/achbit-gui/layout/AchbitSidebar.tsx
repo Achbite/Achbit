@@ -7,13 +7,14 @@ import type {
 } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import AchbitBrand from './AchbitBrand';
-import { UiIcon as AchbitShellIcon, Button } from '../../ui-components';
+import { UiIcon as AchbitShellIcon, Button, IconButton } from '../../ui-components';
 import { ProductUpdateNotice } from '../../components/shared/ProductUpdateNotice';
 import { SessionRunStatus } from '../../components/local-agent/SessionRunStatus';
 import { runReadMarker } from './useReadRunMarkers';
 import { canDropSidebarItem, type SidebarDragItem, type SidebarDropEdge } from './sidebarOrder';
 
 interface AchbitSidebarProps {
+  modeSwitch?: React.ReactNode;
   language: UiLanguage;
   catalogStatus: 'pending' | 'ready' | 'error';
   projects: ConversationProject[];
@@ -49,6 +50,13 @@ interface AchbitSidebarProps {
   renderFrame?: (body: React.ReactElement, collapseAction: ReturnType<ReturnType<typeof useUiOwner>['action']>) => React.ReactElement;
 }
 
+function SidebarGroupToggle({ expanded, children, ...props }: React.ComponentProps<typeof Button> & { expanded: boolean }) {
+  return <Button {...props} className="achbit-gui-sidebar-group-toggle" size="compact" aria-expanded={expanded}>
+    {children}
+    <AchbitShellIcon name={expanded ? 'chevronDown' : 'chevronRight'} className="achbit-gui-sidebar-chevron" size={12} />
+  </Button>;
+}
+
 const PROJECT_SESSION_PREVIEW_LIMIT = 6;
 const INITIAL_CATALOG_ROWS = 32;
 
@@ -82,6 +90,7 @@ function renderCatalogRows<T>(items: T[], isActive: (item: T) => boolean, render
 const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
   language,
   catalogStatus,
+  modeSwitch,
   projects,
   sessions,
   sessionStatuses,
@@ -122,6 +131,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
     return () => { resize.disconnect(); changes.disconnect(); list.removeEventListener('scroll', update); };
   }, [collapsed]);
   const projectListId = useId();
+  const [projectsOpen, setProjectsOpen] = useState(true);
   const standaloneId = useId();
   const [standaloneOpen, setStandaloneOpen] = useState(true);
   const [expandedProjectLists, setExpandedProjectLists] = useState<ReadonlySet<string>>(() => new Set());
@@ -250,15 +260,12 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
           <span className="achbit-gui-session-row__title">{sessionTitle(session, language)}</span>
           {renderStatus(session.id)}
         </button>
-        <button
-          type="button"
+        <IconButton size="compact" icon="more"
           {...identity.action('session-menu', 'click', { sessionId: session.id })}
           className="achbit-gui-session-row__menu"
           onClick={(event) => onOpenSessionContextMenu(event, session)}
           aria-label={t(language, 'achbitGui.session.actions')}
-        >
-          <AchbitShellIcon name="more" />
-        </button>
+        />
       </div>
     );
   };
@@ -283,6 +290,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
     >
       <div className="achbit-gui-sidebar-brand">
         <AchbitBrand />
+        {modeSwitch}
       </div>
       <div className="achbit-gui-sidebar-actions">
         <button
@@ -313,11 +321,11 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
         )}
 
         <div className="achbit-gui-sidebar-section__heading achbit-gui-sidebar-section__heading--project">
-          <div className="achbit-gui-sidebar-section__label">
+          {projects.length ? <SidebarGroupToggle {...identity.action('toggle-projects', 'click')} expanded={projectsOpen}
+            aria-controls={projectListId} onClick={() => setProjectsOpen(value => !value)}>
             {t(language, 'achbitGui.sidebar.project')}
-          </div>
-          <button
-            type="button"
+          </SidebarGroupToggle> : <span className="achbit-gui-sidebar-section__label">{t(language, 'achbitGui.sidebar.project')}</span>}
+          <IconButton size="compact" icon="plus"
             {...identity.action('project-create-menu', 'click')}
             className="achbit-gui-sidebar-text-action achbit-gui-sidebar-reveal-action"
             onClick={onOpenProjectCreateMenu}
@@ -327,10 +335,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
             aria-expanded={projectCreateMenuOpen}
             aria-controls="achbit-project-create-menu"
             aria-label={t(language, 'achbitGui.project.new')}
-            title={t(language, 'achbitGui.project.new')}
-          >
-            <AchbitShellIcon name="plus" />
-          </button>
+          />
         </div>
 
         {projects.length === 0 ? (
@@ -339,7 +344,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
               : catalogStatus === 'error' ? t(language, 'achbitGui.sidebar.loadFailed') : null}
           </div>
         ) : (
-          <div className="achbit-gui-project-archive-list">
+          <div id={projectListId} hidden={!projectsOpen} className="achbit-gui-project-archive-list">
             {renderCatalogRows(projectGroups, group => group.project.id === activeProjectId, ({ project, projectSessions, visibleSessions, expanded }) => {
               const collapsed = collapsedProjectIds.has(project.id);
               const sessionsId = `${projectListId}-${project.id}`;
@@ -362,15 +367,14 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
                       onClick={() => onToggleProject(project.id)}
                       aria-expanded={!collapsed} aria-controls={`${sessionsId}-branch`}
                     >
-                      <span className={`achbit-gui-project-chevron${collapsed ? '' : ' achbit-gui-project-chevron--expanded'}`}>
-                        <AchbitShellIcon name="chevronRight" />
+                      <span className="achbit-gui-project-symbol" aria-hidden="true">
+                        <AchbitShellIcon name={collapsed ? 'folder' : 'folderOpen'} size={17} className="achbit-gui-project-folder" />
+                        <AchbitShellIcon name={collapsed ? 'chevronRight' : 'chevronDown'} size={13} className="achbit-gui-sidebar-chevron" />
                       </span>
-                      <AchbitShellIcon name="folder" className="achbit-gui-sidebar-icon" />
                       <span className="achbit-gui-project-name">{project.title}</span>
                     </button>
                     <div className="achbit-gui-project-archive-group__actions">
-                      <button
-                        type="button"
+                      <IconButton size="compact" icon="compose"
                         {...identity.action('new-chat', 'click', { entry: 'project', projectId: project.id })}
                         className="achbit-gui-project-archive-group__compose"
                         onClick={(event) => {
@@ -379,20 +383,13 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
                         }}
                         disabled={busy}
                         aria-label={t(language, 'achbitGui.project.newChat')}
-                        title={t(language, 'achbitGui.project.newChat')}
-                      >
-                        <AchbitShellIcon name="compose" />
-                      </button>
-                      <button
-                        type="button"
+                      />
+                      <IconButton size="compact" icon="more"
                         {...identity.action('project-menu', 'click', { projectId: project.id })}
                         className="achbit-gui-project-archive-group__menu"
                         onClick={(event) => onOpenProjectContextMenu(event, project)}
                         aria-label={t(language, 'achbitGui.project.actions')}
-                        title={t(language, 'achbitGui.project.actions')}
-                      >
-                        <AchbitShellIcon name="more" />
-                      </button>
+                      />
                     </div>
                   </div>
                   <div id={`${sessionsId}-branch`} hidden={collapsed} className="achbit-gui-project-archive-group__sessions">
@@ -433,20 +430,18 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
         )}
 
         <div className="achbit-gui-sidebar-section__heading">
-          {standalone.length ? <Button size="compact" {...identity.action('toggle-standalone', 'click')} className="achbit-gui-standalone-toggle" aria-expanded={standaloneOpen} aria-controls={standaloneId}
-            onClick={() => setStandaloneOpen(value => !value)}>{t(language, 'achbitGui.sidebar.chats')}<AchbitShellIcon name={standaloneOpen ? 'chevronDown' : 'chevronRight'} size={12} /></Button>
+          {standalone.length ? <SidebarGroupToggle {...identity.action('toggle-standalone', 'click')} expanded={standaloneOpen} aria-controls={standaloneId}
+            onClick={() => setStandaloneOpen(value => !value)}>
+            {t(language, 'achbitGui.sidebar.chats')}
+          </SidebarGroupToggle>
             : <span className="achbit-gui-sidebar-section__label">{t(language, 'achbitGui.sidebar.chats')}</span>}
-          <button
-            type="button"
+          <IconButton size="compact" icon="compose"
             {...identity.action('new-chat', 'click', { entry: 'standalone' })}
             className="achbit-gui-sidebar-new-chat"
             onClick={onCreatePrimarySession}
             disabled={busy}
             aria-label={t(language, 'achbitGui.nav.newChat')}
-            title={t(language, 'achbitGui.nav.newChat')}
-          >
-            <AchbitShellIcon name="compose" />
-          </button>
+          />
         </div>
         <div id={standaloneId} hidden={!standaloneOpen}>
           {standalone.length === 0 ? (

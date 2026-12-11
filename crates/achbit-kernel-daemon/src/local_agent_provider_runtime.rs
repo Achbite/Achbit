@@ -15,6 +15,7 @@ pub(crate) struct ProviderRuntimeSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) continuation_key: Option<String>,
     pub(crate) profile_id: String,
+    pub(crate) model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,6 +233,7 @@ fn capture_binding(
         input_token_calibration_key: Some(input_token_calibration_key(&profile)),
         continuation_key: Some(continuation_key(&profile)),
         profile_id,
+        model: profile.model.clone(),
         reasoning_effort: profile.reasoning_effort.clone(),
         reasoning_effort_override: reasoning_effort_override.map(str::to_string),
         thinking: profile.thinking.clone(),
@@ -547,6 +549,7 @@ mod tests {
                 input_token_calibration_key: Some(input_token_calibration_key(&profile)),
                 continuation_key: Some(continuation_key(&profile)),
                 profile_id: "profile:main".into(),
+                model: profile.model.clone(),
                 reasoning_effort: profile.reasoning_effort.clone(),
                 reasoning_effort_override: None,
                 thinking: profile.thinking.clone(),
