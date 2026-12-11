@@ -115,6 +115,7 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
   await record('reader-split-long-tabs', many, aligned(many) && many.scroll);
   await metrics(1120);
   await click('[data-ui-action="navigation.toolbar.toggle-sidebar"]');
+  await until("document.querySelector('.achbit-gui-navigation-body').clientWidth === Number(document.querySelector('.achbit-gui-navigation-resize')?.getAttribute('aria-valuenow'))");
   await drag('.achbit-gui-navigation-resize', 100);
   assert.equal(await evaluate("document.querySelector('.achbit-gui-navigation-resize').getAttribute('aria-valuenow')"), '400');
   const span = await evaluate("document.querySelector('.local-agent').getBoundingClientRect().width");

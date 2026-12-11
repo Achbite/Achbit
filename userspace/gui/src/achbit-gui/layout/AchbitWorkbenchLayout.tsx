@@ -126,8 +126,6 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const navigationCollapsed = rail.collapsed;
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
-  // Settings owns a separate directory; toggling it must not change the session rail preference.
-  const [settingsNavigationHidden, setSettingsNavigationHidden] = useState(false);
   const { request: allowDeparture, dialog: departureDialog } = useSettingsDeparture(settingsOpen, language);
   const workbench = useRef<HTMLDivElement>(null);
   const completionNotification = useCompletionNotifications(catalog.sessions, language, workbench);
@@ -179,7 +177,6 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       returnInteractionFocus(settingsOpener.current, interaction?.keyboard ?? true);
       settingsOpener.current = null;
     }
-    if (!settingsOpen && previousSettingsOpen.current) setSettingsNavigationHidden(false);
     previousSettingsOpen.current = settingsOpen;
   }, [settingsOpen, interaction]);
   useSettingsEscape(settingsOpen && !rail.drawer, () => void leaveSettings(), 'workbench');
@@ -399,15 +396,14 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     setTeamSettingsTarget(team); setModelSettingsTarget(target); setSettingsOpen(true);
   };
   const toolbar = (collapseAction?: ReturnType<typeof identity.action>) => {
-    const collapsed = settingsOpen ? settingsNavigationHidden : navigationCollapsed;
     return <>
       <IconButton {...identity.action('back', 'click')} icon="chevronLeft" aria-label={t(language, 'achbitGui.navigation.back')} disabled={busy || history.cursor <= 0} onClick={() => void navigate(-1)} />
       <IconButton {...identity.action('forward', 'click')} icon="chevronRight" aria-label={t(language, 'achbitGui.navigation.forward')} disabled={busy || history.cursor >= history.entries.length - 1} onClick={() => void navigate(1)} />
-      <IconButton {...(!settingsOpen && !collapsed && collapseAction ? collapseAction : identity.action('toggle-sidebar', 'click'))}
-        ref={navigationToggle} icon="sidebar" className="achbit-gui-navigation-toggle" aria-expanded={!collapsed}
-        aria-controls={settingsOpen ? 'achbit-settings-navigation' : 'achbit-navigation-content'}
-        aria-label={t(language, collapsed ? 'achbitGui.navigation.expand' : 'achbitGui.navigation.collapse')}
-        onClick={settingsOpen ? () => setSettingsNavigationHidden(value => !value) : rail.toggle} />
+      {!settingsOpen && <IconButton {...(!navigationCollapsed && collapseAction ? collapseAction : identity.action('toggle-sidebar', 'click'))}
+        ref={navigationToggle} icon="sidebar" className="achbit-gui-navigation-toggle" aria-expanded={!navigationCollapsed}
+        aria-controls="achbit-navigation-content"
+        aria-label={t(language, navigationCollapsed ? 'achbitGui.navigation.expand' : 'achbitGui.navigation.collapse')}
+        onClick={rail.toggle} />}
       {navigationError && <p className="achbit-gui-navigation-error" role="alert">{navigationError}</p>}
       {!settingsOpen && catalogWatchError && <p className="achbit-gui-navigation-error" role="alert">{catalogWatchError}
         <button type="button" onClick={() => useLocalAgentStore.getState().retryCatalogWatch()}>{t(language, 'achbitGui.statusAction.retry')}</button>
@@ -767,7 +763,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <SettingsCenter
                 apiStatus={apiStatus}
                 serverVersion={serverVersion}
-                workbenchNavigation={{ id: 'achbit-settings-navigation', hidden: settingsNavigationHidden }}
+                workbenchNavigation
                 initialModelTarget={modelSettingsTarget}
                 initialTeam={teamSettingsTarget}
               />

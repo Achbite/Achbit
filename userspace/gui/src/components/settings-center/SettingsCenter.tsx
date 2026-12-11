@@ -1,4 +1,3 @@
-import { usePanePresence } from '../shared/usePanePresence';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { takeRestoredInterfaceView, useInterfaceReloadView, registerInterfaceReloadView } from '../../services/interfaceReload';
 import { createPortal } from 'react-dom';
@@ -30,7 +29,7 @@ interface SettingsCenterProps {
   apiStatus: string;
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
-  workbenchNavigation?: { id: string; hidden: boolean };
+  workbenchNavigation?: boolean;
   initialTeam?: TeamSettingsTarget | null;
   initialModelTarget?: ModelSettingsTarget | null;
 }
@@ -82,7 +81,6 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     { key: 'about', icon: UI_ICON_ROLES.settings.about, label: language === 'zh-CN' ? '关于' : 'About' },
   ];
 
-  const directory = usePanePresence<HTMLDivElement>(workbenchNavigation && !workbenchNavigation.hidden ? 'directory' : null, workbenchNavigation?.id ?? null);
   const searching = !!searchQuery.trim();
   useSettingsEscape(searching, () => setSearchQuery(''));
   const environment = useSettingsStore((state) => state.environment);
@@ -197,9 +195,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       onPointerDownCapture={inheritedInteraction ? undefined : event => interaction.pointerDown(event.target)}
       onKeyDownCapture={inheritedInteraction ? undefined : event => interaction.keyDown(event.key)}>
       {workbenchNavigation
-        ? <div ref={directory.ref} className="settings-navigation-slot" id={workbenchNavigation.id}
-          data-pane-motion="" data-pane-leaving={directory.leaving || undefined}
-          hidden={workbenchNavigation.hidden} inert={workbenchNavigation.hidden} aria-hidden={workbenchNavigation.hidden || undefined}>{navigation}</div>
+        ? <div className="settings-navigation-slot">{navigation}</div>
         : navigationTarget ? createPortal(navigation, navigationTarget) : navigation}
 
       <section className="settings-body" ref={scrollRef}>

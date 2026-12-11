@@ -130,11 +130,10 @@ export async function checkPaneMotion({ navigate, cmd, click, evaluate, until, f
       row.keyboardResize = await evaluate("Number(document.querySelector('.reader-resize').getAttribute('aria-valuenow'))") !== ratio;
       row.file = await checkFileReading({ evaluate, until, click, cmd, frame });
       await click('.achbit-gui-sidebar-settings');
-      await until("document.querySelector('.settings-navigation-slot:not([hidden])')");
-      await click('.achbit-gui-navigation-toggle');
-      await until("document.querySelector('.settings-navigation-slot').inert && !document.querySelector('.settings-navigation-slot[data-pane-leaving]')");
-      await click('.achbit-gui-navigation-toggle');
-      await until("!document.querySelector('.settings-navigation-slot').inert");
+      await until("document.querySelector('.settings-navigation-slot .settings-nav-item')");
+      assert.equal(await evaluate("document.querySelector('.achbit-gui-navigation-toggle') === null"), true);
+      await click('.achbit-local-agent-settings__close');
+      await until("document.querySelector('.achbit-gui-navigation-toggle') && !document.querySelector('.achbit-gui-settings-panel')");
       row.settings = true;
     }
     if (width === 482) {

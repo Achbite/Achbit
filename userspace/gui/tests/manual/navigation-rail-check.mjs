@@ -19,16 +19,20 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const opened = () => evaluate(q(toggle)+`.getAttribute('aria-expanded')==='true'`);
   const hit = s => evaluate(`(()=>{const e=${q(s)},r=e.getBoundingClientRect();return !!r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
   const checkCycle = async n => {
+    const settled = () => until("document.querySelector('.achbit-gui-workbench').getAnimations().length === 0");
+    await settled();
     const before = await anchors(), start = await opened();
+    await evaluate(`void(window.railNode=${q(toggle)})`);
     for (let i=0;i<n;i++) {
       await at(before[0]); assert.equal(await opened(), i%2===0?!start:start);
+      await settled();
       assert.equal(await evaluate(`window.railNode===${q(toggle)}&&window.gearNode===${q(gear)}`),true);
       assert.deepEqual(await anchors(),before);
     }
     return before;
   };
   await metrics(1420); await navigate('send-echo',{scene:'navigation'}); await until(q(input));
-  await evaluate(`void(window.railNode=${q(toggle)},window.gearNode=${q(gear)})`);
+  await evaluate(`void(window.gearNode=${q(gear)})`);
   assert.equal(await evaluate(q(project)+`.getAttribute('aria-expanded')`),'true');
   const directory = '#achbit-navigation-content';
   const decorations = '.achbit-gui-sidebar-count,.achbit-gui-project-count,.achbit-gui-sidebar-footer small,.achbit-gui-session-row [data-ui-icon="session"],.achbit-gui-sidebar-workspace';
@@ -77,7 +81,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await evaluate(q(directory)+'.scrollTop=0'); await frame();
   const background = selector => evaluate(`getComputedStyle(${q(selector)}).backgroundColor`);
   const windowFill = await background('.achbit-gui-workbench');
-  assert.notEqual(await background('.achbit-gui-navigation-body'), windowFill);
+  assert.equal(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
   assert.equal(await background(fresh), 'rgba(0, 0, 0, 0)');
   assert.ok(await evaluate(`parseFloat(getComputedStyle(${q(fresh)}).borderRadius) > 0`));
   const mainFill = await background('.achbit-gui-session-main');
@@ -125,6 +129,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const footerLine=await evaluate(`getComputedStyle(${q('.achbit-gui-sidebar-footer__row')}).borderTopWidth`);
   await record('navigation-expanded',{points,expandedPill,footerLine,decorations:await evaluate(`document.querySelectorAll(${JSON.stringify(decorations)}).length`),sameNode:true},footerLine==='0px'&&await hit(toggle)&&await hit(gear));
   await at(points[0]);
+  await until(q('.achbit-gui-navigation-body') + '.clientWidth === 46');
   const foldedPill=await pill();
   assert.deepEqual([foldedPill.x,foldedPill.y,foldedPill.width,foldedPill.height],[expandedPill.x,expandedPill.y,expandedPill.height,expandedPill.height]);
   assert.ok(!foldedPill.labelInButton && foldedPill.edgeHit);
@@ -133,11 +138,11 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await at(points[3]); await until(q('.settings-nav-item')); assert.equal(await evaluate(q(settings)+`.contains(${q('.settings-nav')})`),true);
   const close='.achbit-local-agent-settings__close', nav='.settings-navigation-slot';
   assert.equal(await background(nav + ' .settings-nav'), windowFill);
-  const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
-  assert.ok(await fullSettings()); await at(points[0]); assert.equal(await evaluate(q(nav)+'.hidden'),true); await at(points[0]); assert.equal(await evaluate(q(nav)+'.hidden'),false);
+  const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&!${q(toggle)}&&${q(nav)}.getBoundingClientRect().height>0&&${q(back)}&&${q(forward)}&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
+  assert.ok(await fullSettings());
   await at(points[3]); assert.equal(await evaluate(`!!${q(settings)}`),true); await click(close); await until('!'+q(settings)); assert.equal(await opened(),false);
   await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-item')); await key('Escape'); await until('!'+q(settings));
-  assert.equal(await evaluate(`document.activeElement===window.gearNode && window.railNode===${q(toggle)}`),true); await at(points[0]);
+  assert.equal(await evaluate(`document.activeElement===window.gearNode && ${q(toggle)}.getAttribute('aria-controls')==='achbit-navigation-content'`),true); await at(points[0]);
   await click(other); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
   await click(back); await until(`window.echoFixture.selected()==='session:echo' && !${q(forward)}.disabled`);
   await click(forward); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
@@ -155,7 +160,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await metrics(390,730); assert.equal(await opened(),false); await evaluate(q(toggle)+'.focus()'); await key('Enter');
   assert.equal(await evaluate(q('.achbit-gui-shell')+'.inert'),true); await key('Escape'); assert.equal(await opened(),false);
   await click(toggle); await click('.achbit-gui-navigation-backdrop'); assert.equal(await opened(),false);
-  await click(toggle); await record('navigation-drawer',{readerAnchors,width:await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),backgroundInert:await evaluate(q('.achbit-gui-shell')+'.inert')},await hit(gear)&&await hit(toggle));
+  await click(toggle); assert.notEqual(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
+  await record('navigation-drawer',{readerAnchors,width:await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),backgroundInert:await evaluate(q('.achbit-gui-shell')+'.inert')},await hit(gear)&&await hit(toggle));
   await click(other); await until(`window.echoFixture.selected()==='session:other'`); assert.equal(await opened(),false);
   await click(gear); await until(q('.settings-nav-item')); assert.ok(await evaluate(q('.settings-body')+'.getBoundingClientRect().width')>275);
   assert.ok(await fullSettings()); await click(close); await until('!'+q(settings)); await click(fresh); await until('window.echoFixture.selected()===null');
@@ -228,7 +234,11 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
   const group = '.achbit-gui-sidebar-brand [role=radiogroup]';
   const currentSelection = role => `document.querySelector('${group} input:checked')?.value === '${role}'`;
   const isOpen = () => evaluate(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'true'`);
-  const setOpen = async open => { if (await isOpen() !== open) await click(toggle); await frame(); };
+  const setOpen = async open => {
+    if (await isOpen() !== open) await click(toggle);
+    await frame();
+    await evaluate("Promise.all(document.querySelector('.achbit-gui-workbench').getAnimations().map(animation => animation.finished)).then(() => true)");
+  };
   const geometry = () => evaluate(`(${sidebarModeLayout.toString()})()`);
   for (const language of ['zh-CN','en-US']) {
     const labels = language === 'zh-CN' ? ['对话','协作'] : ['Chat','Team'];
