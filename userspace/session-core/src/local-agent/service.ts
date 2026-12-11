@@ -400,14 +400,16 @@ export class SessionService implements ConversationPort {
   private async completeSnapshot(sessionId: string, projection: SessionProjection): Promise<SessionProjection> {
     const ownerSessionId = projection.agentContext?.ownerSessionId ?? sessionId;
     const seen = new Set<string>([sessionId]);
+    const activeChildren = new Map<string, AgentManagementSnapshot & RunLifecycleState>();
+    const pendingAgentDecisions = await this.agentDecisionRoutes(projection, activeChildren);
     let totalTokenUsage = projection.tokenUsage;
     const visit = async (parent: { sessionId: string; agentChildren?: AgentManagementSnapshot['agentChildren'];
       agentTasks?: AgentManagementSnapshot['agentTasks'] }): Promise<void> => {
       for (const member of parent.agentChildren ?? []) {
         if (seen.has(member.agentSessionId)) continue;
         seen.add(member.agentSessionId);
-        let child: AgentManagementSnapshot;
-        try { child = await this.agentManagement(member.agentSessionId); }
+        let child: AgentManagementSnapshot & RunLifecycleState;
+        try { child = activeChildren.get(member.agentSessionId) ?? await this.agentManagement(member.agentSessionId); }
         catch (error) {
           // A task reservation precedes child creation; failed creation can leave no Session.
           const started = parent.agentTasks?.some(task => task.agentSessionId === member.agentSessionId && task.childRunId);
@@ -425,7 +427,6 @@ export class SessionService implements ConversationPort {
       }
     };
     await visit(projection);
-    const pendingAgentDecisions = await this.agentDecisionRoutes(projection);
     return { ...projection, totalTokenUsage, ...(pendingAgentDecisions.length ? { pendingAgentDecisions } : {}) };
   }
 
@@ -512,7 +513,8 @@ export class SessionService implements ConversationPort {
     } catch { /* A runtime log cannot change the result of a reading request. */ }
   }
 
-  private async agentDecisionRoutes(parent: Pick<SessionProjection, 'sessionId' | 'agentContext' | 'agentTasks'>): Promise<PendingAgentDecision[]> {
+  private async agentDecisionRoutes(parent: Pick<SessionProjection, 'sessionId' | 'agentContext' | 'agentTasks'>,
+    activeChildren?: Map<string, AgentManagementSnapshot & RunLifecycleState>): Promise<PendingAgentDecision[]> {
     const decisions: PendingAgentDecision[] = [];
     const ownerSessionId = parent.agentContext?.ownerSessionId ?? parent.sessionId;
     const seen = new Set<string>([parent.sessionId]);
@@ -521,6 +523,7 @@ export class SessionService implements ConversationPort {
         if (task.status !== 'running' || !task.childRunId || seen.has(task.agentSessionId)) continue;
         seen.add(task.agentSessionId);
         const child = await this.agentManagement(task.agentSessionId);
+        activeChildren?.set(child.sessionId, child);
         if (child.agentContext?.ownerSessionId !== ownerSessionId) throw new Error('agent_lineage_mismatch');
         // A continuation can be assigned by an ancestor other than the creating parent.
         // The current task/run owns its decision route; the creation tree still owns archival.

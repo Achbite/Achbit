@@ -69,6 +69,7 @@ export async function performContextCompaction(
   deps: AgentLoopDeps,
   signal: AbortSignal,
   commit: (event: NewSessionEvent | readonly NewSessionEvent[]) => Promise<void>,
+  projectReply?: import('./projectMailbox.js').ConfirmedProjectReply,
 ): Promise<void> {
   const lease = acquireCapabilities(deps);
   let requestFailure: { error: unknown } | undefined;
@@ -85,6 +86,7 @@ export async function performContextCompaction(
       ...runWorkspaceContext(snapshot, runId),
       events: modelContextEvents(snapshot.events),
       historyEvents: snapshot.events,
+      projectReply,
       requestEvent,
     }, signal);
     throwIfAborted(signal);

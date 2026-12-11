@@ -1121,14 +1121,16 @@ test('parent decisions expose light child identities and route Plan, question an
       .some(decision => kind === 'question' ? decision.interactionIds.length : decision[kind]), `child ${kind} routing`);
     // The child is waiting; a parent projection only needs its compact pending references.
     await new Promise(resolve => setImmediate(resolve));
+    reads.agents.length = 0;
+    reads.runs.length = 0;
     trace = true;
     let snapshot;
     try { snapshot = await fixture.service.snapshot(ownerId); }
     finally { trace = false; }
     const route = snapshot.pendingAgentDecisions[0];
     assert.equal(reads.full.some(sessionId => sessionId !== ownerId), false);
-    assert.ok(reads.agents.includes(route.agentSessionId));
-    assert.ok(reads.runs.includes(route.agentSessionId));
+    assert.deepEqual(reads.agents.filter(id => id === route.agentSessionId), [route.agentSessionId], 'read each child relationship once in this snapshot');
+    assert.deepEqual(reads.runs.filter(id => id === route.agentSessionId), [route.agentSessionId], 'reuse the same lifecycle for routing');
     assert.equal(route.displayName, 'Reporter');
     return route;
   };
@@ -2428,7 +2430,8 @@ test('a parked coordinator receives fresh questions and peer results independent
       assert.equal(input.projectId, 'exhibit');
       assert.equal(input.taskId, 'editor-task');
       assert.equal(input.attemptId, 'editor-attempt');
-      return { task: {id: input.taskId}, attempt: {id: input.attemptId},
+      return { task: {id: input.taskId, attempts: [{id:'older',status:'completed',result:'Superseded draft body'},
+        {id:input.attemptId,status:'completed',result:'Selected signed body'}]}, attempt: {id: input.attemptId, result:'Selected signed body'},
         vendorInputStatus: {pending: 0, answered: 0, returned: 1, closed: 0}, recentReturnedVendorInputs:[returnedInput] };
     }
     if (action === 'message.await') {
@@ -2479,6 +2482,9 @@ test('a parked coordinator receives fresh questions and peer results independent
       }
       assert.equal(turn, 5);
       const output = request.messages.find(m => m.role === 'tool' && m.providerCallId === 'editor-receipt');
+      assert.equal(occurrences(output.content, 'Selected signed body'), 1, 'only the selected attempt supplies the full delivery');
+      assert.doesNotMatch(output.content, /Superseded draft body/);
+      assert.deepEqual(JSON.parse(output.content).task.attempts.map(a => [a.id,a.status]), [['older','completed'],['editor-attempt','completed']]);
       const receipt = JSON.parse(output.content);
       assert.equal(receipt.attempt.id, 'editor-attempt');
       assert.deepEqual(receipt.recentReturnedVendorInputs, [returnedInput]);
@@ -2800,3 +2806,117 @@ test('an assignment-needed bus notification wakes the planner while the sending 
   assert.equal(assignments,1);assert.equal(waits,1);assert.equal(acked,true);
   assert.equal(finished.messages.find(m=>m.content==='Editing started').publicationKind,'progress');
 });
+
+test('a logical project wait accepts only the current attempt confirmed by its original Host request', async t => {
+  const sessionId = 'session:logical-project-wait';
+  const letters = [], acknowledged = new Set(), checked = [];
+  let wake;
+  const rpc = async (action, address, signal) => {
+    if (action === 'project.context') return { projectId:'p', memberId:'coordinator' };
+    if (action === 'message.await') {
+      checked.push(address.requestId);
+      const current = letters.find(m => m.resultRef.attemptId === 'A2');
+      return {replyTo:'task', ready:!!current, ...(current ? {delivery:{messageId:current.messageId}} : {})};
+    }
+    if (action === 'message.ack') { acknowledged.add(address.deliveryId); return {}; }
+    const unread = () => letters.filter(m => !acknowledged.has(m.deliveryId));
+    if (action === 'message.wait' && !unread().length) await new Promise(resolve => {
+      wake = resolve;
+      if (signal.aborted) resolve(); else signal.addEventListener('abort',resolve,{once:true});
+    });
+    return {throughSequence:letters.length,deliveries:unread()};
+  };
+  const f = await serviceFixture(t, sessionId, async function*({request, turn}) {
+    if (turn === 1) yield call(request,'pending-result','agent',{action:'projectWait',replyTo:'task'});
+    else yield answer(request,'Reviewed the current result.');
+    yield done(request);
+  }, {collaboration:rpc});
+  await f.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'planner',role:'planner'});
+  await f.service.submit(messageCommand(sessionId,'begin','Wait for the retry.'));
+  await waitUntil(async () => (await readEvents(f.journal,sessionId)).some(e => e.type === 'agent.control.completed'), 'wait registered');
+  const add = attemptId => {
+    letters.push({sequence:letters.length+1, deliveryId:'letter-'+attemptId, messageId:'result-'+attemptId,
+      from:'worker', type:'task.result', replyTo:'task', resultRef:{taskId:'task',attemptId}, text:'Result '+attemptId});
+    wake?.();
+  };
+  add('A1');
+  await waitUntil(() => acknowledged.has('letter-A1') && (checked.length >= 2 || f.requests.get(sessionId).length > 1), 'stale task result evaluated');
+  assert.equal(f.requests.get(sessionId).length, 1, 'a late A1 cannot resume the coordinator waiting for A2');
+  add('A2');
+  await completed(f.service,sessionId);
+  assert.equal(f.requests.get(sessionId).length,2);
+  const result = f.requests.get(sessionId)[1].messages.find(m => m.role === 'tool' && m.providerCallId === 'pending-result');
+  assert.deepEqual(JSON.parse(result.content),{replyTo:'task',ready:true,messageId:'result-A2'});
+  assert.deepEqual([...new Set(checked)], [checked[0]]);
+  const facts = await readEvents(f.journal,sessionId);
+  assert.deepEqual(facts.filter(e => e.type === 'agent.message.received').map(e => e.payload.messageId), ['result-A1','result-A2']);
+  const frozen = journalModelViews(facts).contributions.get('agent-control:'+checked[0]);
+  assert.deepEqual(JSON.parse(frozen.message.content),JSON.parse(result.content));
+  const {prepareContextCompaction} = await import('../dist/local-agent/compaction.js');
+  const start = facts.find(e => e.type === 'run.started');
+  const source = facts.find(e => e.type === 'agent.message.received' && e.payload.messageId === 'result-A2');
+  const prefix = facts.filter(e => e.sequence <= source.sequence);
+  const summary = prepareContextCompaction({
+    sessionId, runId:start.runId, runtime:start.payload.runtimeSnapshot, workspaceBindings:start.payload.workspaceBindings,
+    events:prefix, historyEvents:prefix, projectReply:{callId:checked[0],messageId:'result-A2',sourceSequence:source.sequence},
+    requestEvent:{type:'context.compaction.requested',payload:{providerRequestId:'summary',coveredThroughSequence:source.sequence,trigger:'pressure'}},
+  });
+  const summarized = summary.request.messages.find(m => m.role === 'tool' && m.providerCallId === 'pending-result');
+  assert.deepEqual(JSON.parse(summarized.content),JSON.parse(result.content), 'pressure compaction can be the first view that receives the confirmed result');
+});
+
+test('read-only project duty leaves an addressed question for the next member allowed to answer', async t => {
+  const id = 'session:readonly-duty-mail', calls = [], answers = [];
+  let acked = false;
+  const letter = {sequence:3,deliveryId:'d',messageId:'q',from:'peer',type:'question',text:'Which variant?'};
+  const rpc = async (action,address,signal) => {
+    calls.push([address.runId,action]);
+    if (action === 'project.context') return {projectId:'p',memberId:'worker'};
+    if (action === 'message.ack') { acked = true; return {}; }
+    if (action === 'message.send') { answers.push(address.replyTo); return {messageId:'a'}; }
+    if (action === 'message.wait') await new Promise(resolve => signal.aborted ? resolve() : signal.addEventListener('abort',resolve,{once:true}));
+    return {throughSequence:3,deliveries:acked ? [] : [letter]};
+  };
+  const f = await serviceFixture(t,id,async function*({request,turn}) {
+    if (turn === 2) yield call(request,'reply','agent',{action:'projectSend',to:['peer'],type:'answer',replyTo:'q',text:'Use B.'});
+    else yield answer(request,'Complete.');
+    yield done(request);
+  },{collaboration:rpc});
+  await f.service.submitProject(messageCommand(id,'duty','Review progress.'),'readonly',true);
+  await completed(f.service,id);
+  const first = f.requests.get(id)[0];
+  assert.equal(first.tools.some(tool => tool.name === 'agent'),false);
+  assert.ok(first.tools.some(tool => tool.name === 'interaction_request'), 'the duty may ask the human directly');
+  assert.deepEqual(calls,[], 'the duty cannot reserve or acknowledge peer questions');
+  await f.service.submitProject(messageCommand(id,'member','Handle your mailbox.'),'member',false);
+  await completed(f.service,id);
+  assert.ok(f.requests.get(id)[1].messages.some(m => m.role === 'user' && m.content.includes('Which variant?')));
+  assert.deepEqual(answers,['q']);
+  const deliveries = (await readEvents(f.journal,id)).filter(e => e.type === 'agent.message.received');
+  assert.deepEqual(deliveries.map(e => [e.runId,e.payload.deliveryId]),[['member','d']]);
+});
+
+for (const assigned of [[], [{workspaceId:'workspace:assigned',displayName:'Assigned workspace'}]]) {
+  test('provider continuation keeps frozen assignment bindings for '+(assigned.length ? 'one assigned directory' : 'an empty assignment'), async t => {
+    const id = 'session:assignment-continuation-'+assigned.length;
+    const f = await serviceFixture(t,id,async function*({request,turn}) {
+      if (turn <= 2) {
+        yield providerEvent(request.requestId,'failed',{code:'provider_error',message:'Busy',diagnostics:{
+          source:'providerTransport',phase:'response',category:'provider',retryable:false,causes:[],providerError:{retryDirective:'NO_MORE_RETRY'}}});
+      } else { yield answer(request,'Completed the assigned review.'); yield done(request); }
+    });
+    await f.service.submitProject(messageCommand(id,'assigned','Review the assigned evidence.'),'original',true,false,false,assigned);
+    for (let n=0; n<2; n++) {
+      await waitUntil(async () => (await f.service.snapshot(id)).run?.status === 'failed','provider refusal');
+      const {run} = await f.service.snapshot(id);
+      const reply = await f.service.submit({schemaVersion:'achbit.command.v3',type:'provider.continue',sessionId:id,runId:run.runId,commandId:'resume-'+n});
+      assert.equal(reply.status,'accepted');
+    }
+    await completed(f.service,id);
+    const ids = assigned.map(b => b.workspaceId);
+    assert.deepEqual(f.preparations.get(id).map(v => [v.workspaceBindingIds,v.projectInstructionBindingIds]), Array.from({length:3},()=>[ids,ids]));
+    const starts = (await readEvents(f.journal,id)).filter(e => e.type === 'run.started');
+    assert.deepEqual(starts.map(e => e.payload.workspaceBindings),[assigned,assigned,assigned]);
+    assert.ok(starts.every(e => e.payload.runtimeSnapshot.projectAssignment && e.payload.runtimeSnapshot.dutyReadOnly));
+  });
+}

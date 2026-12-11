@@ -17,7 +17,7 @@ export function recipeForMode(base: AgentRecipe | undefined, mode: SessionMode):
 
 /** The active Run owns its collaboration mandate, including across a saved mode change. */
 export function usesProjectInbox(runtime: RunRuntimeSnapshot): boolean {
-  return runtime.mode !== 'minimal' && !runtime.projectOpinion && (runtime.projectAssignment === true || runtime.collaborationRole === 'planner');
+  return runtime.mode !== 'minimal' && !runtime.projectOpinion && !runtime.dutyReadOnly && (runtime.projectAssignment === true || runtime.collaborationRole === 'planner');
 }
 
 /** The initiating human input, a later accepted human input, or an explicit coordinator

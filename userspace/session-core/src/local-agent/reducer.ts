@@ -1268,7 +1268,11 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       writableRecord(next, 'tokenUsageHistory');
       assertProviderRun(next, event.runId, next.providerTurns[event.payload.providerRequestId]?.purpose, 'provider_usage_run_not_active');
       const providerRequestId = event.payload.providerRequestId;
-      const turn = requiredProviderTurn(next, event.runId, providerRequestId);
+      const settled = next.providerTurns[providerRequestId];
+      const exceedsWindow = addTokenCount(event.payload.inputTokens, event.payload.outputTokens) > event.payload.contextWindowTokens;
+      const rejectedWindow = exceedsWindow && settled?.runId === event.runId
+        && settled.outcome === 'failed' && settled.error?.code === 'provider_usage_invalid';
+      const turn = rejectedWindow ? settled : requiredProviderTurn(next, event.runId, providerRequestId);
       const provider = providerRuntimeForPurpose(requiredRunRuntimeSnapshot(next, event.runId), turn.purpose);
       if (
         event.payload.providerRuntimeRef !== provider.providerRuntimeRef
@@ -1294,10 +1298,11 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       const receiptIndex = compositionIndex(next, providerRequestId, replay);
       if (receiptIndex < 0 || next.contextCompositions[receiptIndex].runId !== event.runId) throw new Error('provider_request_receipt_missing');
       next.providerUsageRequestIds[providerRequestId] = true;
-      if (!hasHostedSearchSteps(turn.hostedWebSearchCalls, turn.orderedOutputBlocks)) {
-        if (addTokenCount(event.payload.inputTokens, event.payload.outputTokens) > provider.contextWindowTokens) {
-          throw new Error('provider_usage_exceeds_context_window');
-        }
+      const hosted = hasHostedSearchSteps(turn.hostedWebSearchCalls, turn.orderedOutputBlocks);
+      if (!hosted && exceedsWindow && !rejectedWindow) {
+        throw new Error('provider_usage_exceeds_context_window');
+      }
+      if (!hosted && !exceedsWindow) {
         const receipt = next.contextCompositions[receiptIndex];
         next.contextCompositions[receiptIndex] = {
           ...receipt,

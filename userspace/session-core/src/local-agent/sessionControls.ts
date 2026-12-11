@@ -65,7 +65,7 @@ function agentControlAccess(runtime: RunRuntimeSnapshot, events: readonly Sessio
     if (event.type === 'agent.closed') children.delete(event.payload.agentSessionId);
   }
   const canDelegate = canSpawnAgent(settings, runtime.agentCapabilities, isChild);
-  const projectContact = usesProjectInbox(runtime) && !runtime.dutyReadOnly;
+  const projectContact = usesProjectInbox(runtime);
   const hasAgent = canDelegate || (projectContact || isChild || children.size > 0) && (runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation);
   return { hasAgent, canDelegate };
 }

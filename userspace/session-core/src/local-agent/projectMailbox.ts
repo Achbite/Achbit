@@ -10,9 +10,15 @@ export function actionableProjectMessage(kind: unknown, senderAwaitingReply = fa
   return typeof kind === 'string' && kind !== 'ready' && (senderAwaitingReply || !['answer', 'task.result', 'note', 'update'].includes(kind));
 }
 
-/** A task ticket follows fresh results. A message or attempt ticket names one reply. */
-export function matchesProjectReply(message: Mail, replyTo: string, fresh: boolean): boolean {
-  if (message.resultRef?.taskId === replyTo) return fresh;
+export interface ConfirmedProjectReply {
+  callId: string;
+  messageId: string;
+  sourceSequence: number;
+}
+
+/** Message and attempt tickets name an exact reply. The Host resolves a logical task across retries. */
+export function matchesProjectReply(message: Mail, replyTo: string): boolean {
+  if (message.resultRef?.taskId === replyTo) return false;
   return message.replyTo === replyTo || message.resultRef?.attemptId === replyTo;
 }
 
@@ -73,8 +79,17 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
         throw new Error('project_member_receipt_invalid');
       return member;
     }
-    case 'projectInspect':
-      return rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
+    case 'projectInspect': {
+      const receipt = await rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
+      const task = receipt.task;
+      if (!task || typeof task !== 'object' || !('attempts' in task) || !Array.isArray(task.attempts)) return receipt;
+      const attempts = task.attempts.map((attempt: unknown) => {
+        if (!attempt || typeof attempt !== 'object' || !('result' in attempt)) return attempt;
+        const {result: _result, ...summary} = attempt;
+        return summary;
+      });
+      return {...receipt, task: {...task, attempts}};
+    }
     case 'projectConfigureModel': {
       const { action: _, ...settings } = operation;
       const result = await rpc('member.configureModel', { ...address, ...settings }, signal);

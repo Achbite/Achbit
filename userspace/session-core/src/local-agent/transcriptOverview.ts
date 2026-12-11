@@ -47,7 +47,8 @@ export async function ownOverview(journal: JournalPort, id: string, includeDetai
         if (event.payload.purpose === 'agent' && !event.payload.hosted) measured.add(event.payload.providerRequestId);
         break;
       case 'context.updated':
-        if (measured.has(event.payload.providerRequestId)) sample = event;
+        if (measured.has(event.payload.providerRequestId)
+          && event.payload.inputTokens + event.payload.outputTokens <= event.payload.contextWindowTokens) sample = event;
         break;
     }
   }

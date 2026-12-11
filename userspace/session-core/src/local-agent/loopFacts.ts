@@ -1,11 +1,11 @@
 import { permissionSettings } from '@achbit/protocol';
 import type {
-  SessionEvent, NewSessionEvent, RunRuntimeSnapshot, RunSettlement, LocalAgentError,
+  SessionEvent, NewSessionEvent, RunRuntimeSnapshot, RunSettlement, LocalAgentError, ProviderRuntimeSnapshot,
 } from '@achbit/protocol';
 import type { ProviderControlRejection, LoopSnapshot, ProviderTurnCompletion, LoopResult } from './loopTypes.js';
 import { recoverSession } from './reducer.js';
 import type { SessionState } from './reducer.js';
-import { LoopFailure, errorFact } from './loopFailure.js';
+import { LoopFailure, errorFact, ProviderCompletedFailure, ProviderUsageWindowFailure } from './loopFailure.js';
 import { activeSessionEvents } from './conversationHistory.js';
 import { requestResourceBindings } from './workspaceBindings.js';
 import { SessionControlError } from './sessionControls.js';
@@ -108,7 +108,7 @@ export function providerTurnSettledEvent(
 export function providerTurnTerminalEvent(
   sessionId: string,
   runId: string,
-  composition: SessionState['contextCompositions'][number],
+  composition: Pick<SessionState['contextCompositions'][number], 'providerRequestId' | 'purpose'>,
   providerRuntimeRef: string,
   settlement: Extract<RunSettlement, { outcome: 'failed' | 'indeterminate' | 'cancelled' }>,
 ): NewSessionEvent {
@@ -124,6 +124,19 @@ export function providerTurnTerminalEvent(
       ...('error' in settlement ? { error: { ...settlement.error } } : {}),
     },
   };
+}
+
+/** Keep the failed turn and its verified charge in the same journal transaction. */
+export function failedProviderTurnFacts(sessionId: string, runId: string,
+  composition: Pick<ProviderTurnCompletion, 'providerRequestId' | 'purpose'>, provider: ProviderRuntimeSnapshot,
+  cause: unknown, failure = errorFact(cause)): NewSessionEvent[] {
+  const events = [providerTurnTerminalEvent(sessionId, runId, composition, provider.providerRuntimeRef, {outcome: 'failed', error: failure})];
+  if (cause instanceof ProviderCompletedFailure && cause.cause instanceof ProviderUsageWindowFailure
+    && cause.cause.usage.contextWindowTokens === provider.contextWindowTokens) {
+    events.push({type:'context.updated', sessionId, runId, payload:{...cause.cause.usage,
+      providerRequestId:composition.providerRequestId, providerRuntimeRef:provider.providerRuntimeRef}});
+  }
+  return events;
 }
 
 export function orderedProviderCallFacts(

@@ -1,3 +1,4 @@
+import type { ConfirmedProjectReply } from './projectMailbox.js';
 import type { LoopSnapshot, ProviderTurn, AgentLoopDeps, LoopResult } from './loopTypes.js';
 import {
   SESSION_CONTROL_SESSION, SESSION_CONTROL_ARTIFACT_PRESENT,
@@ -328,7 +329,7 @@ export async function settleProviderTurn(
 export async function prepareControlTurn(
   snapshot: LoopSnapshot, deps: AgentLoopDeps, runId: string, signal: AbortSignal,
   restoreApprovals?: 'resume' | 'recover',
-): Promise<LoopSnapshot | LoopResult> {
+): Promise<(LoopSnapshot & {projectReply?: ConfirmedProjectReply}) | LoopResult> {
   if (snapshot.state.pendingPlan?.review?.status === 'reviewing') {
     await reviewPendingPlan(deps, snapshot.state.pendingPlan, signal);
     snapshot = await deps.readSnapshot();
@@ -345,6 +346,7 @@ export async function prepareControlTurn(
   const waiting = pendingControlWait(snapshot.events, runId);
   if (waiting) {
     const wait = controlWait(waiting.payload.result)!;
+    let projectReply: ConfirmedProjectReply | void = undefined;
     if (waiting.type === 'session.control.completed') {
       if (!deps.waitForInput) throw new Error('session_operations_unavailable');
       await deps.activity?.sync();
@@ -378,10 +380,11 @@ export async function prepareControlTurn(
       }
       const taskIds = waiting.payload.operation.action === 'spawn'
         ? [waiting.payload.result.taskId as string] : waiting.payload.operation.taskIds as string[] | undefined;
-      await deps.agents.wait(runId, signal, { ...wait, ...(taskIds ? { taskIds } : {}),
-        ...(waiting.payload.operation.action === 'projectWait' ? { replyTo: waiting.payload.operation.replyTo as string } : {}) });
+      projectReply = await deps.agents.wait(runId, signal, { ...wait, ...(taskIds ? { taskIds } : {}),
+        ...(waiting.payload.operation.action === 'projectWait' ? { project: {callId: waiting.callId, replyTo: waiting.payload.operation.replyTo as string} } : {}) });
     }
-    return deps.readSnapshot();
+    snapshot = await deps.readSnapshot();
+    return projectReply ? {...snapshot, projectReply} : snapshot;
   }
   return snapshot;
 }

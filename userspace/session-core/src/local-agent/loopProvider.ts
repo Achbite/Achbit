@@ -11,7 +11,7 @@ import type {
   ProviderControlRejection,
 } from './loopTypes.js';
 import { withProviderAttempts } from './providerAttempts.js';
-import { LoopFailure, ProviderReportedFailure } from './loopFailure.js';
+import { LoopFailure, ProviderReportedFailure, ProviderUsageWindowFailure } from './loopFailure.js';
 import { TruncatedCallCollector } from './truncatedOutput.js';
 import { throwIfAborted, isRecord } from './loopFacts.js';
 import { hasHostedSearchSteps } from './contextBudget.js';
@@ -1195,15 +1195,12 @@ function decodeProviderUsage(data: Record<string, unknown>, hasHostedSteps: bool
   if (!Number.isSafeInteger(total)) {
     throw new LoopFailure('provider_usage_invalid', `inputTokens=${inputTokens} 与 outputTokens=${outputTokens} 之和超出安全整数范围。`);
   }
-  if (!hasHostedSteps && total > contextWindowTokens) {
-    throw new LoopFailure('provider_usage_invalid', `单步 inputTokens=${inputTokens} 与 outputTokens=${outputTokens} 之和超过 contextWindowTokens=${contextWindowTokens}。`);
-  }
   if (cacheReadInputTokens !== undefined || cacheMissInputTokens !== undefined) {
     if (cacheReadInputTokens === undefined || cacheMissInputTokens === undefined || cacheReadInputTokens + cacheMissInputTokens !== inputTokens) {
       throw new LoopFailure('provider_usage_invalid', `cacheReadInputTokens=${cacheReadInputTokens ?? '缺失'} 和 cacheMissInputTokens=${cacheMissInputTokens ?? '缺失'} 应完整划分 inputTokens=${inputTokens}。`);
     }
   }
-  return {
+  const usage = {
     inputTokens,
     outputTokens,
     ...(reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens }),
@@ -1212,6 +1209,8 @@ function decodeProviderUsage(data: Record<string, unknown>, hasHostedSteps: bool
       ? {}
       : { cacheReadInputTokens, cacheMissInputTokens: cacheMissInputTokens! }),
   };
+  if (!hasHostedSteps && total > contextWindowTokens) throw new ProviderUsageWindowFailure(usage);
+  return usage;
 }
 
 function assertProviderEvent(event: ProviderEvent, requestId: string): void {

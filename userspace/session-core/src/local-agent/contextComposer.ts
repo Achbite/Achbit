@@ -54,7 +54,7 @@ import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionCont
 import { applyToolGuidance, hostedToolGuidance, type ToolGuidanceContributor } from './toolPromptContributions.js';
 import { visualContextMessages } from './visualContext.js';
 import { controlWait, type WaitingControl } from './sessionWake.js';
-import { matchesProjectReply } from './projectMailbox.js';
+import { matchesProjectReply, type ConfirmedProjectReply } from './projectMailbox.js';
 import { settledCapacityCall, type CapacitySettlement } from './agentCapacity.js';
 
 
@@ -76,6 +76,7 @@ type ConversationRequestInput = {
   events: readonly SessionEvent[];
   /** Full Session facts for read scope and explicitly requested archive images; never native message replay. */
   historyEvents?: readonly SessionEvent[];
+  projectReply?: ConfirmedProjectReply;
   /** Compaction selects a prefix but reuses views already recorded by later receipts. */
   modelViewEvents?: readonly SessionEvent[];
   workspaceBindings: readonly WorkspaceBindingDisplay[];
@@ -178,7 +179,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const discovery = skillSurface(input.runtime, runtimeTools, controlTools, input.workspaceBindings);
   const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
-    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery);
+    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply);
   const controlAliases = new Map(controlTools.map(tool => [tool.name, toolCodec.wireByCanonical.get(tool.name)!]));
   const policy = workspacePermissionInstruction(input.runtime, runtimeTools, controlAliases);
   const primaryId = input.workspaceBindings[0]?.workspaceId;
@@ -337,6 +338,7 @@ export function messagesFromJournal(
   fixed = journalModelViews(modelViewEvents),
   reader?: ReadSurface,
   skills?: SkillSurface,
+  projectReply?: ConfirmedProjectReply,
 ): ContextMessageContribution[] {
   const handles = workspaceHandleMap(workspaceBindings);
   const resultHandles = (callId: string) => callCodecs?.get(callId)?.workspaceHandleById ?? handles;
@@ -426,7 +428,7 @@ export function messagesFromJournal(
     return [[event.callId, firstView
       ? { result: JSON.parse(firstView.message.content) as JsonObject, sourceSequence: firstView.sourceSequence }
       : controlResultForModel(event.type === 'agent.control.completed' && capacityResults.has(event.callId)
-        ? settledCapacityCall(event, capacityResults.get(event.callId)!) : event, events)] as const];
+        ? settledCapacityCall(event, capacityResults.get(event.callId)!) : event, events, projectReply)] as const];
   }));
   const returnedAgentResults = new Set(modelViewEvents.flatMap(event => event.type === 'agent.control.completed'
     && event.payload.operation.action === 'spawn' && event.payload.operation.delivery === 'wait'
@@ -1025,7 +1027,7 @@ export function messagesFromJournal(
 }
 
 /** Form one normal result at its first request boundary, then journal modelView freezes it. */
-function controlResultForModel(event: WaitingControl, events: readonly SessionEvent[]): { result: JsonObject; sourceSequence: number } {
+function controlResultForModel(event: WaitingControl, events: readonly SessionEvent[], projectReply?: ConfirmedProjectReply): { result: JsonObject; sourceSequence: number } {
   const wait = controlWait(event.payload.result);
   if (!wait) return { result: event.payload.result, sourceSequence: event.sequence };
   const { wait: _wait, ...result } = event.payload.result;
@@ -1037,9 +1039,12 @@ function controlResultForModel(event: WaitingControl, events: readonly SessionEv
         result: { ...result, ...completed.payload.result }, sourceSequence: Math.max(event.sequence, completed.sequence),
       };
     } else if (event.payload.operation.action === 'projectWait' && typeof result.replyTo === 'string') {
+      if (projectReply?.callId === event.callId) return {
+        result: {...result, ready: true, messageId: projectReply.messageId}, sourceSequence: Math.max(event.sequence, projectReply.sourceSequence),
+      };
       const ticket = result.replyTo;
       const delivery = events.findLast(item => item.type === 'agent.message.received' && item.runId === event.runId
-        && matchesProjectReply(item.payload, ticket, item.sequence > wait.afterSequence));
+        && matchesProjectReply(item.payload, ticket));
       if (delivery?.type === 'agent.message.received') return {
         result: { ...result, ready: true, messageId: delivery.payload.messageId },
         sourceSequence: Math.max(event.sequence, delivery.sequence),

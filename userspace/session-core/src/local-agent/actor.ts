@@ -1,5 +1,4 @@
 import { RunTiming } from './runTiming.js';
-import { actionableProjectMessage, matchesProjectReply } from './projectMailbox.js';
 import { skillScopeInputs } from './skillDiscovery.js';
 import { recipeForMode, usesProjectInbox } from './sessionMode.js';
 import { capturedPresentation } from './codingPrompt.js';
@@ -254,7 +253,7 @@ export class SessionActor {
     const runtime = (await this.loadSnapshot()).state.runRuntimeSnapshots[runId];
     if (!runtime) throw new Error('run_runtime_snapshot_missing');
     return { capabilities: decodeAgentCapabilities(runtime.agentCapabilities),
-      project: usesProjectInbox(runtime) && !runtime.dutyReadOnly,
+      project: usesProjectInbox(runtime),
       planner: runtime.collaborationRole === 'planner', projectAssignment: runtime.projectAssignment === true };
   }
 
@@ -375,7 +374,8 @@ export class SessionActor {
   }
 
   async waitForInput(runId: string, signal?: AbortSignal, timeoutSeconds?: number,
-    done?: (snapshot: LoopSnapshot) => boolean, acceptedWait?: ControlWait, replyTo?: string): Promise<JsonObject> {
+    done?: (snapshot: LoopSnapshot) => boolean, acceptedWait?: ControlWait,
+    projectInput?: (events: readonly SessionEvent[]) => Promise<boolean>): Promise<JsonObject> {
     const initial = await this.loadSnapshot();
     const composition = initial.events.findLast(event => event.type === 'context.composed'
       && event.runId === runId && event.payload.purpose === 'agent');
@@ -406,15 +406,9 @@ export class SessionActor {
           if (snapshot.state.run?.runId !== runId || isTerminal(snapshot.state.run.status)) return {};
           // A request can observe queued facts during tool-view preparation without
           // consuming their input. The journal watermark is not a consumption cursor.
-          const hasInput = replyTo ? snapshot.events.some(event => {
-            if (event.type !== 'agent.message.received' || event.runId !== runId) return false;
-            // Compose new business input once, even while this operation's dependency is pending.
-            if (event.sequence > boundary && actionableProjectMessage(event.payload.messageType, event.payload.senderAwaitingReply)) return true;
-            // A task may have several results. Only a new one can satisfy a fresh task-level wait.
-            return matchesProjectReply(event.payload, replyTo, event.sequence > boundary);
-          }) : inputAfter(snapshot.events, runId, boundary);
           if (snapshot.state.queuedInputs.some(input => input.runId === runId && input.status === 'queued')
-            || hasInput || done?.(snapshot)) return {};
+            || (projectInput ? await projectInput(snapshot.events) : inputAfter(snapshot.events, runId, boundary))
+            || done?.(snapshot)) return {};
           if (now >= deadline) return { timedOut: true };
           if (Number.isFinite(deadline)) timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
           await changed;
@@ -1184,9 +1178,16 @@ export class SessionActor {
       ? command.reasoningEffortOverride
       : before.state.modelSettings && profileId === before.state.modelSettings.profileId
         ? before.state.modelSettings.reasoningEffortOverride : null;
+    // The originating assignment owns the scope, including an explicitly empty list.
+    // Recover it by input identity even when an older continuation copied the Session defaults.
+    const original = continuation && before.events.find(event => event.type === 'run.started'
+      && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot?.projectAssignment);
+    const assignmentStart = original?.type === 'run.started' ? original.payload : undefined;
+    const continuedAssignment = assignmentStart?.runtimeSnapshot;
+    const assignedBindings = projectWorkspaceBindings ?? assignmentStart?.workspaceBindings;
     // A delegated resource is a readable address, not a new working directory.
     const directoryReferences = assignment || projectRunId ? [] : command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
-    const runWorkspaceBindings = appendResourceBindings(projectWorkspaceBindings ?? before.state.workspaceBindings, directoryReferences);
+    const runWorkspaceBindings = appendResourceBindings(assignedBindings ?? before.state.workspaceBindings, directoryReferences);
     const previousRun = before.state.run?.runId;
     const previousView = previousRun ? before.state.runToolViews[previousRun] ?? before.state.runRuntimeSnapshots[previousRun] : undefined;
     const pluginRun = before.events.findLast(event => event.type === 'run.started'
@@ -1200,7 +1201,7 @@ export class SessionActor {
       sessionId: this.sessionId,
       runId,
       workspaceBindingIds: runWorkspaceBindings.map(binding => binding.workspaceId),
-      projectInstructionBindingIds: (projectWorkspaceBindings ?? before.state.creationWorkspaceBindings).map(binding => binding.workspaceId),
+      projectInstructionBindingIds: (assignedBindings ?? before.state.creationWorkspaceBindings).map(binding => binding.workspaceId),
       ...skillScopeInputs(before.events, before.state.creationWorkspaceBindings),
       previousProviderToolAliases: previousView?.providerToolAliases,
       ...legacySkillEntries(pluginView),
@@ -1224,11 +1225,6 @@ export class SessionActor {
         kernelCatalogSnapshotRef: prepared.runtimeSnapshot.kernelCatalogSnapshotRef });
       return this.recordRejection(journalCommand, 'session_mode_preparation_mismatch', '运行模式与已保存的会话选择不一致。');
     }
-    // Older continuations did not copy project restrictions. Recover them from
-    // the Host-recorded owner of the same input when resuming across versions.
-    const earlierProjectAssignment = continuation && before.events.find(event => event.type === 'run.started'
-      && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot?.projectAssignment);
-    const continuedAssignment = earlierProjectAssignment?.type === 'run.started' ? earlierProjectAssignment.payload.runtimeSnapshot : undefined;
     const runtimeSnapshot = { ...prepared.runtimeSnapshot, mode: before.state.mode,
       collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,
       ...(projectRunId || continuedAssignment ? { projectAssignment: true as const } : {}),

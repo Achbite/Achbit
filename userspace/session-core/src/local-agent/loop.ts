@@ -2,7 +2,7 @@ import type { LoopSnapshot, LoopCommand, AgentLoopDeps, LoopResult } from './loo
 import { providerRuntimeForPurpose } from '@achbit/protocol';
 import type { NewSessionEvent, RunSettlement } from '@achbit/protocol';
 import {
-  hasSettlement, settlementResult, uncompletedProviderComposition, providerTurnTerminalEvent,
+  hasSettlement, settlementResult, uncompletedProviderComposition, providerTurnTerminalEvent, failedProviderTurnFacts,
   runRuntimeSnapshot, finishingResult, throwIfAborted, latestAgentEvidenceSequence, runWorkspaceContext,
   localAgentError,
 } from './loopFacts.js';
@@ -13,6 +13,7 @@ import {
 import {
   acquireCapabilities, ToolViewRetirementFailure, releaseCapabilities, CapabilityReleaseFailure,
 } from './loopCapabilities.js';
+import type { ConfirmedProjectReply } from './projectMailbox.js';
 import { prepareControlTurn, settleProviderTurn } from './loopTurn.js';
 import { continueCompaction, pendingContextCompaction } from './compaction.js';
 import { performContextCompaction, prepareTurnBudget } from './loopContext.js';
@@ -148,14 +149,16 @@ export async function runAgentLoop(
       try {
         const capabilities = lease.implementation;
         snapshot = await deps.readSnapshot();
+        let projectReply: ConfirmedProjectReply | undefined;
         if (capabilities.controls) {
           const prepared = await prepareControlTurn(snapshot, deps, runId, signal, restoreApprovals);
           if ('status' in prepared) return prepared;
           snapshot = prepared;
+          projectReply = prepared.projectReply;
         }
         const pendingCompaction = !snapshot.state.pendingPluginActivation && capabilities.compaction && pendingContextCompaction(snapshot.events, runId);
         if (pendingCompaction) {
-          await performContextCompaction(snapshot, pendingCompaction, runId, deps, signal, commit);
+          await performContextCompaction(snapshot, pendingCompaction, runId, deps, signal, commit, projectReply);
           continue;
         }
         const waitingForTools = await dispatchPendingTools(snapshot, deps, runId, signal, restoreApprovals);
@@ -202,6 +205,7 @@ export async function runAgentLoop(
           runtime,
           events: modelContextEvents(snapshot.events),
           historyEvents: snapshot.events,
+          projectReply,
           responseConstraint: 'normal',
           toolGuidance: deps.composition.toolGuidance,
           toolStage: stageForRequest(capabilities, runtime, snapshot.state),
@@ -232,7 +236,7 @@ export async function runAgentLoop(
           turn = await consumeProvider(preparedProviderRequest.request, preparedProviderRequest.toolCodec,
             runId, audience==='internal' ? {...deps, updateAssistantDraft:()=>{}, updateReasoning:()=>{}, recordVisibleResponse:undefined} : deps,
             signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
-            usesProjectInbox(runtime) && !runtime.dutyReadOnly);
+            usesProjectInbox(runtime));
         } catch (error) {
           if (!(error instanceof TruncatedToolOutput) || signal.aborted) throw error;
           await commit({ type: 'provider.turn.settled', sessionId: snapshot.state.sessionId, runId,
@@ -273,13 +277,8 @@ export async function runAgentLoop(
       if (!hasSettlement(snapshot.events, runId)) {
         await commit([
           ...(pendingProvider
-            ? [providerTurnTerminalEvent(
-                snapshot.state.sessionId,
-                runId,
-                pendingProvider,
-                providerRuntimeForPurpose(runRuntimeSnapshot(snapshot, runId), pendingProvider.purpose).providerRuntimeRef,
-                { outcome: 'failed', error: failure },
-              )]
+            ? failedProviderTurnFacts(snapshot.state.sessionId, runId, pendingProvider,
+                providerRuntimeForPurpose(runRuntimeSnapshot(snapshot, runId), pendingProvider.purpose), requestError, failure)
             : []),
           {
             type: 'run.finishing',

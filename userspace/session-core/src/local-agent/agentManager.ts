@@ -1,7 +1,7 @@
 import { CONVERSATION_COMMAND_VERSION, inheritAgentRecipe } from '@achbit/protocol';
 import type {
   AgentChildProjection, AgentHostPort, AgentOperation, AgentTaskProjection,
-  CommandReply, JsonObject, SessionProjection,
+  CommandReply, JsonObject, SessionEvent, SessionProjection,
 } from '@achbit/protocol';
 import type { SessionActor } from './actor.js';
 import type { AgentTaskSummary, AgentLifecycleState } from './agentLifecycle.js';
@@ -9,19 +9,19 @@ import { agentOperationDefinitions } from './sessionControls.js';
 import { capacityInputId, capacityNeeds, CapacityNeeded, CapacityStartUnknown, coversCapacity, delegatedCapacity,
   type CapacityGrant, type CapacityQuote, type CapacityReservation } from './agentCapacity.js';
 import { errorFact, LoopFailure } from './loopFailure.js';
-import { openProjectInbox, projectContext, projectOperation } from './projectMailbox.js';
+import { actionableProjectMessage, matchesProjectReply, openProjectInbox, projectContext, projectOperation, type ConfirmedProjectReply } from './projectMailbox.js';
 import type { ControlWait } from './sessionWake.js';
 import { agentPresets, helperPresets, type AgentPreset, agentPermissionPatches, allowedAgentProfiles, canSpawnAgent, resolveAgentCapabilities } from './agentConfiguration.js';
 import { SessionConfigurationRegistry } from './sessionConfiguration.js';
 import { AgentLoopRegistry } from './loopRegistry.js';
 
-export interface AgentWait extends ControlWait { taskIds?: string[]; replyTo?: string }
+export interface AgentWait extends ControlWait { taskIds?: string[]; project?: { callId: string; replyTo: string } }
 
 export interface AgentSessionRuntime {
   parkRecovered?(runId: string, replyTo: string, checkpoint: string): Promise<JsonObject>;
   mailbox?(runId: string, planner: boolean, receive: Parameters<typeof openProjectInbox>[4], signal: AbortSignal): ReturnType<typeof openProjectInbox>;
   execute(runId: string, callId: string, operation: AgentOperation, signal: AbortSignal, grant?: CapacityGrant): Promise<JsonObject>;
-  wait(runId: string, signal: AbortSignal, acceptedWait?: AgentWait): Promise<void>;
+  wait(runId: string, signal: AbortSignal, acceptedWait?: AgentWait): Promise<ConfirmedProjectReply | void>;
   reconcileCapacityStart(reservation: CapacityReservation): Promise<string | null>;
   capacityEvidence(quote: CapacityQuote): Promise<readonly {content:string}[]>;
   /** Restore result delivery, without joining children or changing an inbox wait's wake conditions. */
@@ -72,8 +72,8 @@ export class AgentManager {
         mailbox: (runId: string, planner: boolean, receive: Parameters<typeof openProjectInbox>[4], signal: AbortSignal) =>
           openProjectInbox(this.host.collaboration!.bind(this.host), sessionId, runId, planner, receive, signal) } : {}),
       execute: (runId, callId, operation, signal, grant) => this.execute(sessionId, runId, callId, operation, signal, grant),
-      wait: (runId, signal, acceptedWait) => acceptedWait?.replyTo
-        ? this.sessions.withActor(sessionId, async actor => { await actor.waitForInput(runId, signal, undefined, undefined, acceptedWait, acceptedWait.replyTo); })
+      wait: (runId, signal, acceptedWait) => acceptedWait?.project
+        ? this.waitForProjectReply(sessionId, runId, signal, acceptedWait, acceptedWait.project)
         : this.wait(sessionId, runId, acceptedWait?.taskIds, signal, acceptedWait),
       reattach: (runId, tasks) => {
         for (const task of tasks) {
@@ -553,6 +553,38 @@ export class AgentManager {
       if (!lease.cancellation && this.#leases.get(task.taskId) === lease) this.#leases.delete(task.taskId);
     }, () => undefined);
     return lease;
+  }
+
+  private async waitForProjectReply(sessionId: string, runId: string, signal: AbortSignal, wait: ControlWait,
+    {callId, replyTo}: {callId: string; replyTo: string}): Promise<ConfirmedProjectReply | void> {
+    let checkedThrough = wait.afterSequence;
+    let confirmed: ConfirmedProjectReply | undefined;
+    const hasInput = async (events: readonly SessionEvent[]) => {
+      const mail = events.filter((item): item is Extract<SessionEvent, {type: 'agent.message.received'}> =>
+        item.type === 'agent.message.received' && item.runId === runId);
+      const candidate = mail.findLast(item => item.sequence > checkedThrough && item.payload.resultRef?.taskId === replyTo);
+      if (candidate) {
+        checkedThrough = candidate.sequence;
+        // The mailbox also accepts old results. Reuse the original Host request so only its current attempt can resolve the wait.
+        const receipt = await this.execute(sessionId, runId, callId, {action:'projectWait', replyTo}, signal);
+        if (receipt.replyTo !== replyTo || typeof receipt.ready !== 'boolean') throw new Error('project_wait_receipt_invalid');
+        if (receipt.ready) {
+          const delivery = receipt.delivery;
+          if (!delivery || typeof delivery !== 'object' || !('messageId' in delivery)
+            || typeof delivery.messageId !== 'string' || !delivery.messageId) throw new Error('project_wait_receipt_invalid');
+          const match = mail.findLast(item => item.payload.resultRef?.taskId === replyTo
+            && item.payload.messageId === delivery.messageId && item.sequence > wait.afterSequence);
+          if (match?.payload.messageId) {
+            confirmed = {callId, messageId: match.payload.messageId, sourceSequence: match.sequence};
+            return true;
+          }
+        }
+      }
+      return mail.some(item => matchesProjectReply(item.payload, replyTo) || item.sequence > wait.afterSequence
+        && actionableProjectMessage(item.payload.messageType, item.payload.senderAwaitingReply));
+    };
+    await this.sessions.withActor(sessionId, actor => actor.waitForInput(runId, signal, undefined, undefined, wait, hasInput));
+    return confirmed;
   }
 
   private async wait(sessionId: string, runId: string, ids?: string[], signal?: AbortSignal, acceptedWait?: ControlWait): Promise<void> {

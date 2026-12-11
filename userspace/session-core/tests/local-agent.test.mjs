@@ -4805,7 +4805,8 @@ for (const wire of ['ordered', 'aggregate']) test(`hosted search response usage 
 
 test('Provider usage validation reports conflicting counts and distinguishes observed hosted steps', async t => {
   for (const { label, hosted, usage, fields } of [
-    { label: 'single', hosted: false, usage: { inputTokens: 4100, outputTokens: 2 }, fields: ['inputTokens=4100', 'outputTokens=2', 'contextWindowTokens=4096'] },
+    { label: 'single', hosted: false, usage: { inputTokens: 4100, outputTokens: 2, cacheReadInputTokens:4000, cacheMissInputTokens:100, reasoningOutputTokens:1 }, fields: ['inputTokens=4100', 'outputTokens=2', 'contextWindowTokens=4096'] },
+    { label: 'invalid-window-cache', hosted: false, usage: {inputTokens:4100, outputTokens:2, cacheReadInputTokens:4000, cacheMissInputTokens:80}, fields: ['cacheReadInputTokens=4000','cacheMissInputTokens=80'] },
     { label: 'reasoning', hosted: true, usage: { inputTokens: 4100, outputTokens: 2, reasoningOutputTokens: 3 }, fields: ['reasoningOutputTokens=3', 'outputTokens=2'] },
     { label: 'cache', hosted: true, usage: { inputTokens: 4100, outputTokens: 2, cacheReadInputTokens: 4000, cacheMissInputTokens: 80 }, fields: ['cacheReadInputTokens=4000', 'cacheMissInputTokens=80', 'inputTokens=4100'] },
   ]) {
@@ -4816,6 +4817,7 @@ test('Provider usage validation reports conflicting counts and distinguishes obs
     const actor = actorWith(journal, sessionId, { async *stream(request) {
       if (hosted) yield providerEvent(request.requestId, 'output.item.completed', { outputIndex: 0,
         item: { type: 'web_search_call', id: 'ws_bound', status: 'completed' } });
+      else yield providerEvent(request.requestId, 'text.delta', {text:'This over-window body must not be committed.'});
       yield providerEvent(request.requestId, 'completed', { usage: { ...usage, contextWindowTokens: 4096 } });
     } }, emptyKernel(), preparation.port, label);
     t.after(() => actor.dispose());
@@ -4823,7 +4825,30 @@ test('Provider usage validation reports conflicting counts and distinguishes obs
     const failed = await waitForProjection(actor, value => value.run?.status === 'failed');
     assert.equal(failed.terminalError.code, 'provider_usage_invalid');
     for (const field of fields) assert.ok(failed.terminalError.message.includes(field), failed.terminalError.message);
-    assert.ok(!(await readEvents(journal, sessionId)).some(event => event.type === 'context.updated'));
+    const events = await readEvents(journal, sessionId);
+    const charges = events.filter(event => event.type === 'context.updated');
+    if (label === 'single') {
+      assert.equal(charges.length, 1, 'the completed Provider request reported a charge before this local rejection');
+      assert.equal(charges[0].payload.inputTokens, usage.inputTokens);
+      assert.equal(failed.tokenUsage.inputTokens, usage.inputTokens);
+      assert.equal(failed.tokenUsage.outputTokens, usage.outputTokens);
+      assert.equal(failed.tokenUsage.providerCallCount,1);
+      assert.equal(failed.tokenUsage.reportedCallCount, 1);
+      assert.equal(failed.tokenUsage.cacheReadInputTokens,4000);
+      assert.equal(failed.tokenUsage.cacheMissInputTokens,100);
+      assert.equal(failed.tokenUsage.reasoningUsage.outputTokens,1);
+      assert.equal(failed.contextUsage, null, 'out-of-window charges do not measure accepted context');
+      assert.equal(events.find(e => e.type === 'provider.turn.settled').payload.outcome, 'failed');
+      assert.equal(events.some(e => e.type === 'message.committed' && e.payload.role === 'assistant'), false);
+      assert.deepEqual(projectSession(loopSnapshot(sessionId,events).state).tokenUsage,failed.tokenUsage);
+      const archive = new SessionService(journal, {async create() { assert.fail('reading usage re-opened the actor'); }});
+      t.after(() => archive.dispose());
+      const overview = await archive.read({sessionId,view:'overview'});
+      assert.equal(overview.overview.measurement,null);
+      assert.deepEqual(overview.overview.totalTokenUsage,failed.tokenUsage);
+    } else {
+      assert.deepEqual(charges, [], 'inconsistent counters are never published as charges');
+    }
   }
 });
 
