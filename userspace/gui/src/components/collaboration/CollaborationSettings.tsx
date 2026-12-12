@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { CollaborationRule } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { collaboration } from '../../services/collaboration';
@@ -16,9 +16,13 @@ function emptyRule(): CollaborationRule {
   return { id: crypto.randomUUID(), name: '', source: 'event', targetId: '', enabled: false, eventType: '', tag: '', revision: 0 };
 }
 
-export function CollaborationSettings({ team, language, active, onBack }: {
-  team: TeamSettingsTarget | null; language: UiLanguage; active: boolean; onBack(): void;
-}) {
+type SettingsProps = { team: TeamSettingsTarget | null; language: UiLanguage; active: boolean; onBack(): void };
+
+export function CollaborationSettings(props: SettingsProps) {
+  return <TeamSettings key={JSON.stringify([props.team?.projectId, props.team?.scopeSessionId])} {...props}/>;
+}
+
+function TeamSettings({ team, language, active, onBack }: SettingsProps) {
   const tr = projectText(language);
   const scopeId = useId();
   const permissionHintId = useId();
@@ -26,6 +30,7 @@ export function CollaborationSettings({ team, language, active, onBack }: {
   const title = useLocalAgentStore(state => state.catalog.sessions.find(s => s.id === team?.scopeSessionId)?.title);
   const [rule, setRule] = useState<CollaborationRule | null>(null);
   const [busy, setBusy] = useState(false);
+  const preview = useRef(0);
   const [result, setResult] = useState<{ field: string; message: string; error?: boolean } | null>(null);
   useInterfaceReloadGuard(false, tr('settings'), busy);
   const coordinator = snapshot?.members.find(m => m.plannerMandate && m.sessionId === team?.scopeSessionId);
@@ -36,10 +41,17 @@ export function CollaborationSettings({ team, language, active, onBack }: {
     : <p className="project-policy-feedback" role="status">{result.message}</p>);
   async function save(field: string, operation: () => Promise<string>) {
     if (busy) return;
+    const id = preview.current;
+    const current = () => !field.startsWith('rule:') || preview.current === id;
     setBusy(true); setResult(null);
-    try { setResult({ field, message: await operation() }); refresh(); }
-    catch (cause) { setResult({ field, message: String(cause), error: true }); }
-    finally { setBusy(false); }
+    try {
+      const message = await operation();
+      if (!current()) return;
+      setResult({ field, message });
+      refresh();
+    } catch (cause) {
+      if (current()) setResult({ field, message: String(cause), error: true });
+    } finally { setBusy(false); }
   }
 
   return <section className="collaboration-settings">
@@ -90,17 +102,19 @@ export function CollaborationSettings({ team, language, active, onBack }: {
           {snapshot.rules.map(rule => <div className="project-item" key={rule.id}>
             <strong>{rule.name}</strong> · {tr(rule.enabled ? 'enabled' : 'disabled')}<small>{tr(rule.source)} · {rule.source === 'event' ? [rule.eventType ? tr('event.'+rule.eventType) : undefined, rule.tag].filter(Boolean).join(' / ') : tr('seconds', { n: rule.intervalSeconds ?? 0 })} → {name(rule.targetId)}</small>
             {rule.lastSequence != null && <small>{tr('sequence', { n: rule.lastSequence })}</small>}
-            <div className="project-actions"><Button size="compact" onClick={() => setRule(rule)}>{tr('edit')}</Button>
-              <Button size="compact" disabled={busy} onClick={() => void save(`rule:${rule.id}`, async () => {
+            <div className="project-actions"><Button size="compact" onClick={() => {
+                preview.current++; setResult(value => value?.field.startsWith('rule:') ? null : value); setRule(rule);
+              }}>{tr('edit')}</Button>
+              <Button size="compact" disabled={busy} onClick={() => void save(`rule:${rule.id}:${rule.revision}`, async () => {
                 const observed = await collaboration.previewRule(snapshot.projectId, rule.id, snapshot.scopeSessionId);
                 return [tr('preview'), name(observed.targetId), tr(observed.eligible ? 'eligible' : 'ineligible')].join(' · ');
               })}>{tr('preview')}</Button></div>
-            {feedback(`rule:${rule.id}`)}
+            {feedback(`rule:${rule.id}:${rule.revision}`)}
           </div>)}
         </div>
       </details>
       {rule && <DutyEditor language={language} snapshot={snapshot} initial={rule} onClose={() => setRule(null)}
-        onSave={() => { setRule(null); refresh(); }} />}
+        onSave={() => { setResult(null); setRule(null); refresh(); }} />}
     </>}
   </section>;
 }

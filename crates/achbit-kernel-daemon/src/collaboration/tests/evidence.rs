@@ -487,8 +487,10 @@ async fn file_decisions_reach_only_the_issuing_attempt_and_replay_the_receipt() 
         let item = tokio::time::timeout(Duration::from_secs(8), async {
             let mut wake = subscribe_changes();
             loop {
-                let rows =
-                    transaction(&st.c, &st.s, |db| file_approval::pending(db, "p", "a")).unwrap();
+                let rows = transaction(&st.c, &st.s, |db| {
+                    file_approval::pending(db, "p", &work::scoped_task_ids(db, "p", "a")?)
+                })
+                .unwrap();
                 if let Some(row) = rows.into_iter().find(|r| r["requestId"] == request) {
                     break row;
                 }
@@ -726,7 +728,7 @@ async fn file_approval_restart_marks_executing_unconfirmed_without_replaying() {
             // Persist the already-claimed stage without invoking the publisher:
             // this is the on-disk state a new Host can encounter after stopping.
             let id = transaction(&st.c, &st.s, |db| {
-                let rows = file_approval::pending(db, "p", "a")?;
+                let rows = file_approval::pending(db, "p", &work::scoped_task_ids(db, "p", "a")?)?;
                 if let Some(row) = rows.first() {
                     let approval = file_approval::decide(db, &json!({
                         "projectId": "p", "scopeSessionId": "a", "memberId": "pi",
@@ -753,7 +755,10 @@ async fn file_approval_restart_marks_executing_unconfirmed_without_replaying() {
     .await
     .expect("approval persisted");
     // A final observation by the old Host must still see the claimed write.
-    let observed = transaction(&st.c, &st.s, |db| file_approval::pending(db, "p", "a")).unwrap();
+    let observed = transaction(&st.c, &st.s, |db| {
+        file_approval::pending(db, "p", &work::scoped_task_ids(db, "p", "a")?)
+    })
+    .unwrap();
     assert_eq!(observed[0]["state"], "executing");
     assert!(!path.exists());
     recover_external(&st.c, &st.s).unwrap();

@@ -16,15 +16,20 @@ function subscribeConnection(notify: () => void) {
 }
 const connectionVersion = () => connection;
 
-function scopedIncarnation(state: LocalAgentState, projectId: string, scopeSessionId: string) {
+function scopedIncarnation(state: LocalAgentState, projectId: string | null, scopeSessionId: string | null) {
   if (state.catalogStatus !== 'ready' || !state.runtimeReady) return;
   const session = state.catalog.sessions.find(session => session.id === scopeSessionId);
   return session && (session.projectId ?? session.id) === projectId ? session.createdAt : undefined;
 }
 
-export function useMemberHistoryOwner({ projectId, scopeSessionId, memberId }: MemberHistoryTarget) {
+export function useProjectOwner(projectId: string | null, scopeSessionId: string | null) {
   const epoch = useSyncExternalStore(subscribeConnection, connectionVersion, connectionVersion);
   const incarnation = useLocalAgentStore(state => scopedIncarnation(state, projectId, scopeSessionId));
+  return { epoch, incarnation };
+}
+
+export function useMemberHistoryOwner({ projectId, scopeSessionId, memberId }: MemberHistoryTarget) {
+  const { epoch, incarnation } = useProjectOwner(projectId, scopeSessionId);
   return { epoch, incarnation, cacheKey: observations.connected && incarnation
     ? memberHistoryKey({ projectId, scopeSessionId, memberId }, incarnation, epoch) : undefined };
 }

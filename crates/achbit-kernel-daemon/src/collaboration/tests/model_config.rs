@@ -51,8 +51,25 @@ fn assign(st: &Store, request: &str) -> Value {
 fn user_model_instruction_is_audited_and_only_future_assignments_change() {
     let text = "把 Pi 复核员的模型切换为 deepseek-v4-pro，推理强度设为高。";
     let st = planner(text);
+    let config = || {
+        Connection::open(&st.c)
+            .unwrap()
+            .query_row(
+                "SELECT data FROM collab_team_defaults WHERE project='p'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap()
+    };
+    let before = config();
     let first = assign(&st, "first-task");
     let receipt = change(&st, json!({"model":"deepseek-v4-pro","effort":"high"}), &[]).unwrap();
+    assert_eq!(
+        config(),
+        before,
+        "Changing future assignments must not overwrite the project team"
+    );
     assert_eq!(
         receipt["source"],
         json!({"sessionId":"a","runId":"main","messageId":"original"})

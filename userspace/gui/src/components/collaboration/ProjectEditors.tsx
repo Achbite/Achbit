@@ -81,8 +81,11 @@ export function MemberEditor({ initial, ...props }: Props & { initial: Collabora
 
 export function DutyEditor({ initial, ...props }: Props & { initial: CollaborationRule }) {
   const [draft, setDraft] = useState(initial);
+  const [remember, setRemember] = useState(false);
   const tr = projectText(props.language);
-  return <Editor {...props} draft={draft} title={tr('duty')} submit={() => collaboration.saveRule(props.snapshot.projectId, draft, props.snapshot.scopeSessionId)}>
+  return <Editor {...props} draft={[draft, remember]} title={tr('duty')}
+    submit={() => collaboration.saveRule(props.snapshot.projectId, draft, props.snapshot.scopeSessionId, remember)}>
+    <label className="project-check"><ToggleSwitch checked={remember} onChange={e=>setRemember(e.target.checked)} />{tr('rememberTeam')}</label>
     <label>{tr('name')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <label>{tr('target')}<NativeSelect value={draft.targetId} required onChange={e => setDraft({ ...draft, targetId: e.target.value })}>
       <option value="">{tr('choose')}</option>{props.snapshot.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</NativeSelect></label>

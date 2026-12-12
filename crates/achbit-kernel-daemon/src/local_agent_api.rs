@@ -527,6 +527,25 @@ impl LocalAgentRuntime {
         drop(prepared_runs);
         drop(gui);
         drop(_transition);
+        // Capture once before acquiring any execution bindings. A refreshed tool
+        // view cannot pick up a role change intended for the next run.
+        let collaboration_role = if mode == "minimal" {
+            "standard".to_owned()
+        } else if let Some(view) = &previous {
+            view.response["collaborationRole"]
+                .as_str()
+                .ok_or_else(|| {
+                    RunPreparationError::new(
+                        "prepared_run_registry_corrupt",
+                        "Missing prepared collaboration role",
+                    )
+                })?
+                .to_owned()
+        } else {
+            self.journal
+                .collaboration_role_for_run(&request.session_id, &request.run_id)
+                .map_err(|error| RunPreparationError::new(error.code, error.message))?
+        };
         // A supplied empty binding list withdraws every project. An omitted list keeps the
         // last captured directories (e.g. a prepare retry without a changed workspace view).
         let mut instruction_roots = Vec::new();
@@ -989,10 +1008,7 @@ impl LocalAgentRuntime {
             ),
             "toolSelection": recipe.tools,
             "mode": mode,
-            "collaborationRole": if mode == "minimal" { "standard".to_owned() } else {
-                self.journal.collaboration_role_for_run(&request.session_id, &request.run_id)
-                    .map_err(|error| RunPreparationError::new(error.code,error.message))?
-            },
+            "collaborationRole": collaboration_role,
             "pluginConfig": plugin_config,
             "selectedPlugins": selected_plugins,
             "skillReferences": skill_refs,
@@ -1661,9 +1677,12 @@ pub(crate) fn available_agent_models(gui: &GuiState) -> Result<Vec<Value>, Strin
         let resolved = binding.profile();
         let efforts: &[&str] = if snapshot.thinking.as_deref() == Some("disabled") {
             &[]
-        } else if let Some(efforts) = crate::llm_protocol::qwen4_chat_efforts(&resolved) {
+        } else if let Some(efforts) = crate::llm_protocol::qwen_chat_efforts(&resolved) {
             efforts
-        } else if profile["providerFlavor"].as_str() == Some("deepseek") {
+        } else if matches!(
+            profile["providerFlavor"].as_str(),
+            Some("deepseek" | "zhipu")
+        ) {
             &["low", "high", "max"]
         } else {
             &["low", "medium", "high", "xhigh", "max"]

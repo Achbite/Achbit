@@ -56,9 +56,19 @@ export async function checkCollaborationEditors({ navigate, evaluate, until, cli
     }
     await submit(); await waitGuard('saving');
     assert.equal(await evaluate('window.editorFixture.requests.at(-1).action'), command);
+    if (['member','review','duty'].includes(editor)) {
+      assert.equal(await evaluate('window.editorFixture.requests.at(-1).rememberAsDefault'), false);
+      assert.equal(await evaluate('window.editorFixture.requests.at(-1).scopeSessionId'), 'session');
+    }
     await finish(false); await until(visibleForm + '.querySelector("[role=alert]")'); await waitGuard('dirty');
     assert.equal(await valueOf(selector), revised);
-    await submit(); await waitGuard('saving'); await finish(true); await waitSaved();
+    if (['review','duty'].includes(editor)) {
+      await click(form + ' .project-check');
+      await record('team-default-choice-' + editor, {explicit: true}, true);
+    }
+    await submit(); await waitGuard('saving');
+    if (['review','duty'].includes(editor)) assert.equal(await evaluate('window.editorFixture.requests.at(-1).rememberAsDefault'), true);
+    await finish(true); await waitSaved();
     await record('reload-guard-' + editor, { command, unchanged: true, reverted: true, blockedDuringSave: true, failedDraftRetained: true }, true);
   }
 
@@ -84,6 +94,53 @@ export async function checkCollaborationEditors({ navigate, evaluate, until, cli
   const help = await evaluate(`document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-describedby').split(' ').map(id => document.getElementById(id).textContent)`);
   assert.equal(help.length, 2); assert.ok(help.every(Boolean)); assert.match(help[1], /registered/i);
   await record('team-policy-context', {help}, true);
+
+  await click('.project-duty > summary');
+  await click('.project-duty .project-item button:last-child');
+  await until("document.querySelector('.project-duty .project-policy-feedback')?.textContent.includes('Eligible')");
+  await evaluate('window.editorFixture.changeRule()');
+  await until("document.querySelector('.project-duty .project-item strong')?.textContent === 'Updated'");
+  assert.equal(await evaluate("!!document.querySelector('.project-duty .project-policy-feedback')"),false);
+  await record('rule-preview-revision',{obsoleteResultRemoved:true},true);
+
+  await view('model','zh-CN');
+  await until("document.querySelector('.project-member-model select')");
+  await record('member-model-scope', {language:'zh-CN'}, true);
+  await evaluate(`(()=>{const el=document.querySelector('.project-member-model select');el.value='model:sample';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until('window.editorFixture.requests.length');
+  const modelSave=await evaluate('window.editorFixture.requests.at(-1)');
+  assert.equal(modelSave.action,'member.save');
+  assert.equal(modelSave.scopeSessionId,'session');
+  assert.equal(modelSave.rememberAsDefault,false);
+  assert.equal(modelSave.entity.model,'sample');
+  await finish(true);
+
+  await view('bus');
+  await until("document.querySelector('.project-bus-heading')");
+  await click('.project-bus-heading');
+  const eventRows = "document.querySelectorAll('.project-bus-event')";
+  await until(eventRows + '.length === 100');
+  await click('.project-bus-tools button:nth-child(2)');
+  await until(eventRows + '.length === 80');
+  const bounds = async () => evaluate(`[...${eventRows}].map(e=>e.querySelector('.project-event-summary > span:last-child').textContent)`);
+  assert.deepEqual(await bounds(), Array.from({length:80},(_,i)=>'Assignment #'+(101-i)));
+  await record('bus-filter-latest',{latest:101,first:22},true);
+  await click('.project-bus > button');
+  await until(eventRows + '.length === 101');
+  await evaluate('window.editorFixture.append()');
+  await until(eventRows + '.length === 102');
+  assert.deepEqual(await bounds(), Array.from({length:102},(_,i)=>'Assignment #'+(102-i)));
+  assert.equal(await evaluate("!!document.querySelector('.project-bus > button')"),false);
+  await record('bus-older-and-live',{latest:102,first:1,count:102},true);
+  await evaluate('window.editorFixture.append(120)');
+  await until(eventRows + '.length === 181');
+  assert.deepEqual(await bounds(), [...Array.from({length:80},(_,i)=>'Assignment #'+(222-i)),
+    ...Array.from({length:101},(_,i)=>'Assignment #'+(101-i))]);
+  await click('.project-bus > button');
+  await until(eventRows + '.length === 222');
+  assert.deepEqual(await bounds(), Array.from({length:222},(_,i)=>'Assignment #'+(222-i)));
+  const recovered = (await bounds()).length;
+  await record('bus-bounded-tail-and-gap',{pinned:101,tail:80,recovered},recovered === 222);
 
   await view('reasoning'); await until("document.querySelector('#before')");
   await evaluate("document.querySelector('#before').focus()"); await key('Tab');

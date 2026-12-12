@@ -1,17 +1,27 @@
 use super::*;
 
 pub(super) fn task(db: &Connection, p: &str, t: &str) -> R<Value> {
-    let mut data = read_json(
+    let data = read_json(
         db,
         "SELECT data FROM collab_tasks WHERE project=? AND id=?",
         params![p, t],
     )?
     .ok_or_else(|| Failure("Unknown project task".into()))?;
-    let mut attempts = json_rows(
+    let attempts = json_rows(
         db,
         "SELECT data FROM collab_attempts WHERE project=? AND task=? ORDER BY rowid",
         params![p, t],
     )?;
+    with_attempts(db, p, t, data, attempts)
+}
+
+fn with_attempts(
+    db: &Connection,
+    p: &str,
+    t: &str,
+    mut data: Value,
+    mut attempts: Vec<Value>,
+) -> R<Value> {
     if let (Some(scope), Some(member)) = (opt(&data, "ownerSessionId"), opt(&data, "memberId")) {
         for attempt in &mut attempts {
             vendor_routes::check_checkpoint_history(db, p, t, scope, member, attempt)?;
@@ -123,7 +133,7 @@ fn reader_input_origin(sender: Option<&str>) -> Option<&'static str> {
 pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
     let session = id(v, "scopeSessionId")?;
     let member_id = id(v, "memberId")?;
-    let owned = scoped_task_ids(db, p, session)?;
+    verify_session(db, p, session)?;
     let page_size = match v.get("limit") {
         None => None,
         Some(value) => Some(
@@ -161,64 +171,46 @@ pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
     {
         return fail("Invalid member history paging combination");
     }
-    let owned_ids = serde_json::to_string(&owned)?;
-    let mut task_keys = Vec::new();
-    let mut revision_sources = Vec::new();
+    let mut task_keys: Vec<(i64, String)>;
     let newest;
     let mut focus_is_owned = false;
+    let mut audit = 0_i64;
     if let Some(limit) = page_size {
         let (seq, key) = before.unwrap_or((i64::MAX, ""));
-        let mut stmt = db.prepare(
-            "
-            SELECT id,birth FROM (
-                SELECT t.id,ifnull((SELECT min(e.seq) FROM collab_events e
-                    WHERE e.project=t.project AND e.task=t.id AND e.type='task.created'),0) AS birth
-                FROM collab_tasks t WHERE project=?1 AND member=?2
-                    AND id IN (SELECT value FROM json_each(?3))
-            ) WHERE (birth,id)<(?4,?5) ORDER BY birth DESC,id DESC LIMIT ?6",
+        // Restrict tasks once, inside SQLite. Keep ownership and the page
+        // watermark tied to the same snapshot, even for an empty last page.
+        let (page, last, includes_focus, revision):(String,Option<String>,bool,i64) = db.query_row(
+            concat!("WITH owned AS MATERIALIZED (
+                SELECT t.id,t.rowid AS pos FROM collab_tasks t WHERE t.project=?1 AND t.member=?3 AND t.id IN (",
+                include_str!("scoped_task_ids.sql"),
+                ")), page AS (
+                   SELECT id,birth FROM (
+                       SELECT id,ifnull((SELECT min(e.seq) FROM collab_events e
+                           WHERE e.project=?1 AND e.task=o.id AND e.type='task.created'),0) AS birth
+                       FROM owned o
+                   ) WHERE (birth,id)<(?4,?5) ORDER BY birth DESC,id DESC LIMIT ?6
+                )
+                SELECT (SELECT json_group_array(json_array(birth,id)) FROM page),
+                    (SELECT id FROM owned ORDER BY pos DESC LIMIT 1),
+                    EXISTS(SELECT 1 FROM owned WHERE id=?7),
+                    (SELECT ifnull(max(e.seq),0) FROM collab_events e
+                     WHERE e.project=?1 AND e.task IN (SELECT id FROM owned))"),
+            params![p,session,member_id,seq,key,limit+1,focus],
+            |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))
         )?;
-        task_keys = stmt
-            .query_map(
-                params![p, member_id, owned_ids, seq, key, limit + 1],
-                |row| Ok((row.get::<_, i64>(1)?, row.get::<_, String>(0)?)),
-            )?
-            .collect::<Result<_, _>>()?;
-        if let Some(task) = focus.filter(|id| owned.contains(*id)) {
-            focus_is_owned=db.query_row("SELECT EXISTS(SELECT 1 FROM collab_tasks WHERE project=?1 AND id=?2 AND member=?3)",
-                params![p,task,member_id],|row|row.get(0))?;
-        }
-        let ids = serde_json::to_string(
-            &task_keys
-                .iter()
-                .take(limit as usize)
-                .map(|(_, id)| id.as_str())
-                .chain(focus.filter(|_| focus_is_owned))
-                .collect::<Vec<_>>(),
-        )?;
-        let mut stmt=db.prepare("SELECT data FROM collab_tasks WHERE project=?1 AND id IN (SELECT value FROM json_each(?2))
-            UNION ALL SELECT data FROM collab_attempts WHERE project=?1 AND task IN (SELECT value FROM json_each(?2))")?;
-        revision_sources = stmt
-            .query_map(params![p, ids], |r| r.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?;
-        revision_sources.sort_unstable();
-        newest = db
-            .query_row(
-                "SELECT id FROM collab_tasks WHERE project=?1 AND member=?2
-            AND id IN (SELECT value FROM json_each(?3)) ORDER BY rowid DESC LIMIT 1",
-                params![p, member_id, owned_ids],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
+        task_keys = serde_json::from_str(&page)?;
+        newest = last;
+        focus_is_owned = includes_focus;
+        audit = revision;
     } else {
-        let mut st =
-            db.prepare("SELECT id FROM collab_tasks WHERE project=? AND member=? ORDER BY rowid")?;
-        let ids = st.query_map(params![p, member_id], |r| r.get::<_, String>(0))?;
-        for key in ids {
-            let key = key?;
-            if owned.contains(&key) {
-                task_keys.push((0, key));
-            }
-        }
+        let mut st = db.prepare(concat!(
+            "SELECT id FROM collab_tasks WHERE project=?1 AND member=?3 AND id IN (",
+            include_str!("scoped_task_ids.sql"),
+            ") ORDER BY rowid"
+        ))?;
+        task_keys = st
+            .query_map(params![p, session, member_id], |r| Ok((0, r.get(0)?)))?
+            .collect::<Result<_, _>>()?;
         newest = task_keys.last().map(|(_, id)| id.clone());
     }
     let root = team::root_for_member(db, p, member_id)?;
@@ -233,8 +225,7 @@ pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
     };
     let profile = if in_team {
         member(db, p, member_id)?
-    } else if let Some(key) = newest.or_else(|| focus.filter(|_| focus_is_owned).map(str::to_owned))
-    {
+    } else if let Some(key) = newest {
         // A legacy member may have been reassigned; do not reveal its new profile.
         let snapshot = task(db, p, &key)?;
         let attempt = current_attempt(&snapshot)?;
@@ -249,15 +240,28 @@ pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
         |row| row.get(0),
     )?;
     let mut reply = json!({"projectId":p,"sessionId":session,"member":profile,"tasks":[],"throughSequence":through});
+    let mut records = std::collections::HashMap::<String, Vec<String>>::new();
     if let Some(limit) = page_size {
         use sha2::{Digest, Sha256};
-        let audit: i64 = db.query_row(
-            "SELECT ifnull(max(e.seq),0) FROM collab_events e
-            JOIN collab_tasks t ON t.project=e.project AND t.id=e.task
-            WHERE e.project=?1 AND t.member=?2 AND e.task IN (SELECT value FROM json_each(?3))",
-            params![p, member_id, owned_ids],
-            |r| r.get(0),
+        // The raw rows already needed for the revision are also the source
+        // of the page. Decode only after a change and never reread each task.
+        let ids = serde_json::to_string(
+            &task_keys
+                .iter()
+                .take(limit as usize)
+                .map(|(_, id)| id.as_str())
+                .chain(focus.filter(|_| focus_is_owned))
+                .collect::<Vec<_>>(),
         )?;
+        let mut stmt=db.prepare("SELECT id,NULL,data FROM collab_tasks WHERE project=?1 AND id IN (SELECT value FROM json_each(?2))
+            UNION ALL SELECT task,rowid,data FROM collab_attempts WHERE project=?1 AND task IN (SELECT value FROM json_each(?2))
+            ORDER BY 1,2")?;
+        let mut rows = stmt.query(params![p, ids])?;
+        while let Some(row) = rows.next()? {
+            records.entry(row.get(0)?).or_default().push(row.get(2)?);
+        }
+        let mut revision_sources: Vec<_> = records.values().flatten().collect();
+        revision_sources.sort_unstable();
         let source = serde_json::to_vec(&(
             p,
             session,
@@ -283,19 +287,39 @@ pub(super) fn member_history(db: &Connection, p: &str, v: &Value) -> R<Value> {
         }
         task_keys.reverse();
     }
+    let load = |key: &str| -> R<Value> {
+        if page_size.is_none() {
+            return task(db, p, key);
+        }
+        let (data, attempts) = records
+            .get(key)
+            .and_then(|r| r.split_first())
+            .ok_or_else(|| Failure("Unknown project task".into()))?;
+        with_attempts(
+            db,
+            p,
+            key,
+            serde_json::from_str(data)?,
+            attempts
+                .iter()
+                .map(|a| serde_json::from_str(a))
+                .collect::<Result<_, _>>()?,
+        )
+    };
     let mut tasks = task_keys
         .iter()
-        .map(|(_, key)| task(db, p, key))
+        .map(|(_, key)| load(key))
         .collect::<R<Vec<_>>>()?;
-    if let Some(focus) = focus.filter(|_| focus_is_owned) {
-        if !task_keys.iter().any(|(_, key)| key == focus) {
-            let mut focused = task(db, p, focus)?;
-            member_history_facts(db, p, std::slice::from_mut(&mut focused))?;
-            reply["focusedTask"] = focused;
-        }
+    let separate_focus =
+        focus.filter(|id| focus_is_owned && !task_keys.iter().any(|(_, key)| key == id));
+    if let Some(key) = separate_focus {
+        tasks.push(load(key)?);
     }
     member_history_facts(db, p, &mut tasks)?;
-    reply["tasks"] = json!(tasks);
+    if separate_focus.is_some() {
+        reply["focusedTask"] = tasks.pop().expect("focus was appended");
+    }
+    reply["tasks"] = Value::Array(tasks);
     Ok(reply)
 }
 pub(super) fn new_attempt(db: &Connection, p: &str, t: &str, member: &Value) -> R<Value> {
@@ -1472,7 +1496,7 @@ pub(crate) fn finish_external_with_release(
         let Some(status) = status else {
             return Ok(());
         };
-        db.execute(
+        let updated = db.execute(
             "UPDATE collab_attempts SET data=json_set(data,'$.externalProcessRelease',?1)
             WHERE project=?2 AND task=?3 AND id=?4 AND data->>'$.externalProcessRelease'='pending'",
             params![
@@ -1483,6 +1507,9 @@ pub(crate) fn finish_external_with_release(
             ],
         )?;
         if status != "running" {
+            if updated != 0 && released {
+                retirement::advance(db, &j.project_id, &j.member_id)?;
+            }
             return Ok(());
         }
         let t = task(db, &j.project_id, &j.task_id)?;

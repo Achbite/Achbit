@@ -204,12 +204,28 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
             }
         }
     }
+    // Match the same immutable order as schedule_idle, including mail arriving
+    // while this attempt is running. A reserved answer belongs to its checkpoint.
+    // An independent investigation has no human order. Its failure notice is
+    // bound in both directions by supervises and the failed attempt's receipt.
+    let investigation = &task["supervises"];
     let mut select = db.prepare("WITH checkpoint(delivery) AS (
             SELECT i.delivery FROM collab_external_inputs i JOIN collab_attempts a ON a.project=i.project AND a.id=i.attempt
             WHERE i.project=?1 AND i.attempt=?3 AND i.wake_task=a.task AND json_type(a.data,'$.checkpoint')='text')
         SELECT json_set(e.payload,'$.deliveryId',d.id,'$.sequence',d.seq,'$.to',d.recipient,
-            '$.fromName',json_extract(sender.data,'$.name')),d.id IN checkpoint,d.seq
+            '$.fromName',json_extract(sender.data,'$.name')),d.id IN checkpoint,d.seq,
+            coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'),
+            CASE WHEN e.payload->>'$.supervisionNotice'=1 AND
+                (?4 OR failed.data->>'$.supervision.triageTaskId' IS NOT NULL)
+            THEN coalesce(?4 AND e.task=?5 AND e.attempt=?6 AND d.sender=?7 AND failed.status='failed'
+                AND e.payload->>'$.type'='task.result' AND e.payload->>'$.outcome'='failed'
+                AND failed.data->>'$.supervision.triageTaskId'=?8
+                AND failed.data->>'$.supervision.deliveryId'=d.id,0)
+            END
         FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
+        LEFT JOIN collab_tasks src ON src.project=e.project AND src.id=e.task
+        LEFT JOIN collab_attempts failed ON e.payload->>'$.supervisionNotice'=1
+            AND failed.project=e.project AND failed.task=e.task AND failed.id=e.attempt
         JOIN collab_members sender ON sender.project=d.project AND sender.id=d.sender
         LEFT JOIN collab_external_inputs i ON i.project=d.project AND i.delivery=d.id
         WHERE d.project=?1 AND d.recipient=?2 AND d.ack=0 AND d.sender!=d.recipient
@@ -222,14 +238,39 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
                 AND json_type(owner.data,'$.checkpoint')='text')))))
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals w WHERE w.project=d.project AND w.delivery=d.id)
         ORDER BY d.id IN checkpoint DESC,d.seq")?;
-    let mut records = select.query(params![p, m, aid])?;
+    let mut records = select.query(params![
+        p,
+        m,
+        aid,
+        investigation.is_object(),
+        opt(investigation, "taskId"),
+        opt(investigation, "attemptId"),
+        opt(investigation, "memberId"),
+        job.task_id
+    ])?;
     let mut batch = Vec::new();
     let mut size = 0;
     while let Some(row) = records.next()? {
+        let checkpoint: bool = row.get(1)?;
+        if !checkpoint {
+            if let Some(bound) = row.get::<_, Option<bool>>(4)? {
+                if !bound {
+                    continue;
+                }
+            } else if let Some(raw) = row.get::<_, Option<String>>(3)? {
+                let source: Value = serde_json::from_str(&raw)?;
+                if source.is_object()
+                    && ["sessionId", "messageId", "taskId"]
+                        .iter()
+                        .any(|k| opt(&source, k) != opt(&task["userRequest"], k))
+                {
+                    continue;
+                }
+            }
+        }
         let mut data: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
         bus_reader::hydrate_message(db, p, &mut data)?;
         data["sequence"] = json!(team_bus::delivery_seq(db, p, row.get(2)?)?);
-        let checkpoint: bool = row.get(1)?;
         if !mail::visible(
             db,
             p,

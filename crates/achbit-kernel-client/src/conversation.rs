@@ -2995,18 +2995,17 @@ pub fn is_terminal_run_status(status: &str) -> bool {
     )
 }
 
-fn is_run_status(status: &str) -> bool {
+/// An explicit cancel retries the original settlement after a failed release.
+/// Observers still stop waiting and report that failure.
+pub fn can_cancel_run(status: &str) -> bool {
     matches!(
         status,
-        "running"
-            | "waiting"
-            | "releasing"
-            | "releaseFailed"
-            | "completed"
-            | "failed"
-            | "cancelled"
-            | "indeterminate"
+        "running" | "waiting" | "releasing" | "releaseFailed"
     )
+}
+
+fn is_run_status(status: &str) -> bool {
+    is_terminal_run_status(status) || can_cancel_run(status)
 }
 
 fn invalid_durations(values: &[Option<f64>]) -> bool {
@@ -3079,6 +3078,21 @@ fn is_normalized_logical_path(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_cancel_can_retry_only_the_failed_release_among_terminal_outcomes() {
+        assert!(is_terminal_run_status("releaseFailed"));
+        assert!(can_cancel_run("releaseFailed"));
+        for status in ["running", "waiting", "releasing"] {
+            assert!(!is_terminal_run_status(status));
+            assert!(can_cancel_run(status));
+        }
+        for status in ["completed", "failed", "cancelled", "indeterminate"] {
+            assert!(is_terminal_run_status(status));
+            assert!(!can_cancel_run(status));
+        }
+        assert!(!can_cancel_run("unknown"));
+    }
 
     #[test]
     fn session_subagent_settings_decode_complete_snapshots_and_reject_invalid_fields() {

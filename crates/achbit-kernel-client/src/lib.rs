@@ -23,7 +23,7 @@ pub use shell_resources::ShellResourceEntry;
 
 pub use bootstrap::{DaemonStatus, KernelBootstrap, KernelBootstrapGuard, KernelBootstrapOptions};
 pub use conversation::{
-    approval_response_command, approval_scope_for_input, cancel_command,
+    approval_response_command, approval_scope_for_input, can_cancel_run, cancel_command,
     directory_index_attach_command, directory_index_detach_command, focus_command,
     interaction_response_command, is_terminal_run_status, message_command,
     message_command_with_profile, message_command_with_profile_and_plugins, plan_cancel_command,

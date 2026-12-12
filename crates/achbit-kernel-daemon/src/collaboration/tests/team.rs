@@ -108,6 +108,34 @@ fn project_context(st: &Store, s: &str) -> Value {
     )
 }
 #[test]
+fn local_rule_and_route_edits_do_not_publish_a_temporary_team() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
+        "entity":{"id":"local","name":"Local","registrationId":"native","managerId":root["id"]}}),false);
+    st.run_command(json!({"action":"reviewRoute.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
+        "entity":{"messageType":"plan.changed","reviewerId":"local","enabled":true}}),false);
+    st.run_command(json!({"action":"rule.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
+        "entity":{"id":"watch","name":"watch","targetId":"local","eventType":"message.sent","tag":"help","source":"event"}}),false);
+    let snapshot = |s: &str| {
+        st.run_command(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":s}),
+            false,
+        )
+    };
+    let a = snapshot("a");
+    assert_eq!(a["reviewRoutes"].as_array().unwrap().len(), 1);
+    assert_eq!(a["rules"].as_array().unwrap().len(), 1);
+    planner(&st, "b");
+    activate(&st, "b");
+    let b = snapshot("b");
+    assert_eq!(b["members"].as_array().unwrap().len(), 1);
+    assert_eq!(b["reviewRoutes"], json!([]));
+    assert_eq!(b["rules"], json!([]));
+}
+
+#[test]
 fn activating_two_chats_shares_configuration_and_keeps_mail_work_rules_and_templates_local() {
     let st = Store::new();
     assert!(st

@@ -16,13 +16,7 @@ FROM collab_templates t, json_each(t.data,'$.members') m WHERE m.value->>'$.regi
 UNION ALL
 SELECT json_object('kind','attempt','projectId',p.project_id,'projectName',p.title,
                    'sessionId',s.session_id,'sessionName',s.title,'taskId',t.id,'id',a.id,'name',t.data->>'$.title')
-FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+FROM outstanding_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
 JOIN projects p ON p.project_id=a.project
 LEFT JOIN session_catalog s ON s.session_id=t.data->>'$.ownerSessionId'
-WHERE a.data->>'$.registration.id'=?1 AND
-  (a.status IN ('queued','running','waiting') OR
-   (a.status IN ('failed','cancelled') AND
-    (instr(a.data->>'$.result','external_agent_cleanup_unconfirmed:')>0 OR
-     instr(a.data->>'$.result','external_agent_cleanup_failed:')>0 OR
-     instr(a.data->>'$.result','external_agent_guardian_wait:')>0 OR
-     a.data->>'$.result'='Host restarted before the external driver recorded an outcome')))
+WHERE a.data->>'$.registration.id'=?1

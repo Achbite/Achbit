@@ -24,6 +24,7 @@ export function reduceRunLifecycle(previous: RunLifecycleState, event: RunLifecy
   };
   const closeInputs = (runId: string) => {
     next.pendingInteractions = next.pendingInteractions.filter(item => item.runId !== runId);
+    if (next.pendingPlan?.runId === runId) next.pendingPlan = null;
     next.pendingApprovals = [];
     next.pendingApproval = null;
   };

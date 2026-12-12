@@ -18,7 +18,7 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { SessionRunStatus } from '../local-agent/SessionRunStatus';
 import { AttemptMessage, LoopInput, MemberConversationRow, MemberDraft, MemberMail, ReadingMessage, TaskAnnouncement } from './MemberReadingRows';
 import { memberFlow, memberProcessFor, memberReadingScopes, visibleFlow } from './memberReadingFlow';
-import { effectiveAttemptModel, projectText } from './projectView';
+import { effectiveAttemptModel, projectText, useProject } from './projectView';
 
 import { CollaborationErrorNotice } from './CollaborationErrorNotice';
 import { AttemptFailure } from './AttemptFailure';
@@ -59,6 +59,8 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
   }, []);
   const history = useMemberHistoryView({ projectId, scopeSessionId, memberId }, active, owner, focusAttempt?.taskId, resetDetails);
   const { view, error } = history, data = view?.latest;
+  // A retry may belong to an old task outside the visible history page.
+  const { snapshot } = useProject(projectId, active, scopeSessionId, false);
   const tasks = useMemo(() => view ? memberHistoryTasks(view) : [], [view]);
   const ownSession = data?.member.sessionId === scopeSessionId && data.member.historical !== true;
   const conversation = useLocalAgentStore(state => ownSession && state.sessionId === scopeSessionId
@@ -92,7 +94,7 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
     <header className="document-preview__toolbar agent-tasks__toolbar">
       <IconButton icon="chevronLeft" size="compact" aria-label={tr('memberHistory.back')} aria-keyshortcuts="Escape" onClick={back} />
       <UiIcon name="subagents" size={16} />
-      {data ? <MemberHistoryHeading data={data} language={language} conversation={conversation} /> : <strong>{tr('memberHistory.title')}</strong>}
+      {data ? <MemberHistoryHeading data={data} language={language} conversation={conversation} scopedTasks={snapshot?.tasks} /> : <strong>{tr('memberHistory.title')}</strong>}
       {data && <IconButton icon="info" size="compact" aria-pressed={showDetails}
         aria-label={language==='zh-CN'?'任务详情':'Task details'} title={language==='zh-CN'?'任务详情':'Task details'}
         onClick={()=>setShowDetails(open=>!open)}/>}
@@ -143,12 +145,13 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
   </section>;
 }
 
-export function MemberHistoryHeading({ data, language, conversation }: {
-  data: CollaborationMemberHistory; language: UiLanguage; conversation?: SessionProjection | null;
+export function MemberHistoryHeading({ data, language, conversation, scopedTasks }: {
+  data: CollaborationMemberHistory; language: UiLanguage; conversation?: SessionProjection | null; scopedTasks?: CollaborationTask[];
 }) {
   const tr = projectText(language);
-  const current = data.tasks.map(task => activeTaskAttempt(task)).filter(a => a !== undefined);
   const { member } = data;
+  const tasks = scopedTasks?.filter(task => task.memberId === member.id) ?? data.tasks;
+  const current = tasks.map(task => activeTaskAttempt(task)).filter(a => a !== undefined);
   const status = member.historical ? 'memberHistory.historical' : member.enabled === false ? 'disabled' : current.find(a => a.status === 'waiting')?.status ??
     current.find(a => a.status === 'running')?.status ?? current[0]?.status ?? 'idle';
   const assigned = [...new Set(current.map(effectiveAttemptModel).filter(Boolean))];

@@ -50,7 +50,14 @@ pub(super) fn prepare(db: &Connection, cmd: &Value, confirm: bool) -> R<Value> {
     if token.is_some_and(|t| t != instance) {
         return fail("Registration changed; reload current values");
     }
-    let mut references = json_rows(db, include_str!("registration_references.sql"), [key])?;
+    let mut references = json_rows(
+        db,
+        concat!(
+            include_str!("attempt_lifetime.sql"),
+            include_str!("registration_references.sql")
+        ),
+        [key],
+    )?;
     for reference in references.iter_mut().filter(|r| r["kind"] == "member") {
         // Match member.history's session-of-root check for legacy and current teams.
         let project = id(reference, "projectId")?;

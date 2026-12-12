@@ -120,8 +120,11 @@ pub(super) fn deny_pending(db: &Connection) -> R<()> {
     }
     Ok(())
 }
-pub(super) fn pending(db: &Connection, p: &str, scope: &str) -> R<Vec<Value>> {
-    let owned = work::scoped_task_ids(db, p, scope)?;
+pub(super) fn pending(
+    db: &Connection,
+    p: &str,
+    owned: &std::collections::BTreeSet<String>,
+) -> R<Vec<Value>> {
     let sql=format!("SELECT id,task FROM collab_file_approvals WHERE project=? AND state IN ({PENDING}) ORDER BY rowid");
     let keys = db
         .prepare(&sql)?

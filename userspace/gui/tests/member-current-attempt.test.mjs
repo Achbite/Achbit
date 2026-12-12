@@ -58,3 +58,18 @@ test('an opened A1 wakes once for its successor and older receipts remain readab
   assert.equal(seen.length,3);
   assert.deepEqual(commands[2],{action:'attempt.read',...target});
 });
+
+test('member heading includes active older work outside page one and excludes other members', async t => {
+  const [{MemberHistoryHeading}] = await loadGuiModules(t, ['/src/components/collaboration/MemberHistoryPage.tsx']);
+  const current = { ...task, id:'retry', status:'running', attempts:[attempt('new', 'running', 'older-active')] };
+  const other = { ...task, id:'unrelated', memberId:'other', status:'waiting', attempts:[checkpoint] };
+  const first = Array.from({length:20}, (_, i) => ({...task,id:'done-'+i}));
+  const heading = page => renderToStaticMarkup(createElement(MemberHistoryHeading,{
+    data:{member,tasks:page}, language:'en-US', scopedTasks:[current,other,...first],
+  }));
+  const row = heading(first);
+  assert.match(row,/data-status="running"/);
+  assert.match(row,/older-active/);
+  assert.doesNotMatch(row,/checkpoint-model/);
+  assert.equal(heading([current,...first]),row);
+});

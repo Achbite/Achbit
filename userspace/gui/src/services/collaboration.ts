@@ -24,11 +24,13 @@ export const collaboration = {
     call({action:'team.setFailureReviewer',projectId,scopeSessionId,reviewerId,requestId:crypto.randomUUID()}),
   setCustomizationPolicy: (projectId: string, scopeSessionId: string, enabled: boolean) =>
     call({action:'team.setCustomizationPolicy', projectId, scopeSessionId, enabled, requestId:crypto.randomUUID()}),
-  async busPage(projectId: string, scopeSessionId: string, filters: CollaborationBusFilter, signal: AbortSignal, beforeSequence?: number) {
-    const page = await call<CollaborationEventsPage & {hasEarlierEvents: boolean}>({
-      action:'bus.query', projectId, scopeSessionId, ...filters, beforeSequence, limit:80,
-    }, signal);
-    if (!Array.isArray(page.events) || page.events.some(e => e.scopeSessionId !== scopeSessionId ||
+  async busPage(projectId: string, scopeSessionId: string, filters: CollaborationBusFilter | undefined, signal: AbortSignal, beforeSequence?: number) {
+    const page = filters === undefined
+      ? await collaboration.events(projectId, 0, signal, 0, scopeSessionId, beforeSequence)
+      : await call<CollaborationEventsPage>({
+        action:'bus.query', projectId, scopeSessionId, ...filters, beforeSequence, limit:80,
+      }, signal);
+    if (typeof page.hasEarlierEvents !== 'boolean' || !Array.isArray(page.events) || page.events.some(e => e.scopeSessionId !== scopeSessionId ||
         !Number.isSafeInteger(e.sequence) || (beforeSequence !== undefined && e.sequence >= beforeSequence)))
       throw new Error('collaboration_bus_scope_mismatch');
     return page;
@@ -64,16 +66,16 @@ export const collaboration = {
   removeRegistration: (entry: CollaborationRegistration, instanceId: string) => call<RegistrationRemovalReceipt>({
     action: 'registry.remove', id: entry.id, expectedRevision: entry.revision, instanceId,
   }),
-  saveMember: (projectId: string, entity: CollaborationMember, adoptRegistration = false, scopeSessionId?: string, rememberAsDefault?:boolean) =>
+  saveMember: (projectId: string, entity: CollaborationMember, adoptRegistration = false, scopeSessionId?: string, rememberAsDefault?: boolean) =>
     call({ action: 'member.save', projectId, entity, expectedRevision: entity.revision, adoptRegistration, scopeSessionId, rememberAsDefault }),
   retireMember: (projectId:string, scopeSessionId:string, member:CollaborationMember, policy:MemberRetirementPolicy, requestId:string, replacementMemberId?:string, rememberAsDefault=false) =>
     call<MemberRetirementReceipt>({action:'member.retire', projectId,scopeSessionId,memberId:member.id,expectedRevision:member.revision,requestId,policy,replacementMemberId,rememberAsDefault}),
   decideEvidence: (projectId: string, approvalId: string, decision: 'allow' | 'deny', scopeSessionId?:string) =>
     call<{ status: string }>({ action: 'evidence.decide', projectId, scopeSessionId, approvalId, decision }),
-  saveReviewRoute: (projectId: string, {revision, ...entity}: CollaborationReviewRoute, scopeSessionId?: string) =>
-    call({ action: 'reviewRoute.save', projectId, expectedRevision: revision, entity, scopeSessionId }),
-  saveRule: (projectId: string, entity: CollaborationRule, scopeSessionId?: string) =>
-    call({ action: 'rule.save', projectId, scopeSessionId, entity, expectedRevision: entity.revision }),
+  saveReviewRoute: (projectId: string, {revision, ...entity}: CollaborationReviewRoute, scopeSessionId?: string, rememberAsDefault?: boolean) =>
+    call({ action: 'reviewRoute.save', projectId, expectedRevision: revision, entity, scopeSessionId, rememberAsDefault }),
+  saveRule: (projectId: string, entity: CollaborationRule, scopeSessionId?: string, rememberAsDefault?: boolean) =>
+    call({ action: 'rule.save', projectId, scopeSessionId, entity, expectedRevision: entity.revision, rememberAsDefault }),
   previewRule: (projectId: string, ruleId: string, scopeSessionId?:string) =>
     call<{ eligible: boolean; targetId: string; reason: string }>({ action: 'rule.preview', projectId, scopeSessionId, ruleId }),
   changeTask: (action: 'retry' | 'cancel', projectId: string, taskId: string, requestId: string, scopeSessionId?:string, attemptId?:string) =>
@@ -109,7 +111,7 @@ export async function decideFileApproval(command:FileDecision) {
 }
 
 /** One snapshot owns membership, work and receipts at the same durable project cursor. */
-export async function watchProject(projectId: string, signal: AbortSignal, publish: (snapshot: CollaborationSnapshot) => void, scopeSessionId?: string, initializeTeam = false) {
+export async function watchProject(projectId: string, signal: AbortSignal, publish: (snapshot: CollaborationSnapshot) => void, scopeSessionId?: string, initializeTeam?: () => boolean) {
   if (scopeSessionId) {
     let revision: string | undefined;
     while (!signal.aborted) {
@@ -117,8 +119,8 @@ export async function watchProject(projectId: string, signal: AbortSignal, publi
       if (signal.aborted) return;
       if (view.projectId !== projectId || view.scopeSessionId !== scopeSessionId || !view.snapshotRevision)
         throw new Error('collaboration_session_view_mismatch');
-      if (initializeTeam && !view.members.length) {
-        initializeTeam = false;
+      if (!view.members.length && initializeTeam?.()) {
+        initializeTeam = undefined;
         await collaboration.activateTeam(projectId, scopeSessionId, signal);
         continue;
       }
@@ -236,10 +238,7 @@ export function projectAttemptReader(target: AttemptIdentity, signal: AbortSigna
 }
 
 /** The summary has a bounded tail. Read archived pages up to the exact displayed boundary. */
-export async function readEarlierEvents(projectId: string, before: number, signal: AbortSignal, scopeSessionId?: string) {
-  if (scopeSessionId) {
-    return (await collaboration.events(projectId, 0, signal, 0, scopeSessionId, before)).events;
-  }
+export async function readEarlierEvents(projectId: string, before: number, signal: AbortSignal) {
   const rows: CollaborationEvent[] = [];
   let cursor = Math.max(0, before - 257);
   while (cursor < before - 1 && !signal.aborted) {

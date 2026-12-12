@@ -2,25 +2,33 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-pub(super) fn task_summary(db: &Connection, p: &str, task: &str) -> R<Value> {
-    let mut summary=read_json(db,"SELECT json_set(json_remove(data,'$.contactGuide','$.filesystemReferences','$.opinionFor.proposal','$.opinionFor.question'),'$.title',substr(data->>'$.title',1,160)) FROM collab_tasks WHERE project=? AND id=?",params![p,task])?.ok_or_else(||Failure("Unknown project task".into()))?;
-    let investigation = summary["supervises"].is_object();
-    summary["attempts"] = json!(json_rows(
-        db,
-        "SELECT json_patch(json_remove(data,'$.result','$.registration.args','$.checkpoint',
-            '$.roleDescription','$.commandEvidence','$.workspaceSnapshot','$.revisionNote','$.review.note'),
-            CASE WHEN json_type(data,'$.result')='text' AND (status='failed' OR (?3 AND status='succeeded'))
-              THEN json_object('outcomePreview',substr(data->>'$.result',1,160))
-              ELSE '{}' END)
-         FROM collab_attempts WHERE project=?1 AND task=?2 ORDER BY rowid",
-        params![p, task, investigation]
-    )?);
-    Ok(summary)
+// Both the coordinator context and GUI consume the same redacted projection.
+// The supplied predicate only names the caller's visibility policy. All user
+// values are bound parameters and each attempt keeps its original row order.
+pub(super) fn task_summaries(
+    db: &Connection,
+    predicate: &'static str,
+    args: impl Params,
+) -> R<Vec<Value>> {
+    let sql = format!("SELECT json_set(
+        json_remove(t.data,'$.contactGuide','$.filesystemReferences','$.opinionFor.proposal','$.opinionFor.question'),
+        '$.title',substr(t.data->>'$.title',1,160),
+        '$.attempts',(SELECT json_group_array(json(item)) FROM (
+            SELECT json_patch(
+                json_remove(a.data,'$.result','$.registration.args','$.checkpoint','$.roleDescription',
+                    '$.commandEvidence','$.workspaceSnapshot','$.revisionNote','$.review.note'),
+                CASE WHEN json_type(a.data,'$.result')='text' AND (a.status='failed'
+                    OR (json_type(t.data,'$.supervises')='object' AND a.status='succeeded'))
+                  THEN json_object('outcomePreview',substr(a.data->>'$.result',1,160))
+                  ELSE '{{}}' END) AS item
+            FROM collab_attempts a WHERE a.project=t.project AND a.task=t.id ORDER BY a.rowid)))
+        FROM collab_tasks t WHERE t.project=?1 AND ({predicate}) ORDER BY t.rowid");
+    json_rows(db, &sql, args)
 }
 
 /// A GUI reading a conversation sees only that team's identities and its originating work.
 pub(super) fn snapshot(db: &Connection, project: &str, session: &str) -> R<Value> {
-    verify_session(db, project, session)?;
+    let task_ids = work::scoped_task_ids(db, project, session)?;
     let coordinator: Option<String> = db.query_row(
         "SELECT id FROM collab_members WHERE project=? AND session=? AND json_extract(data,'$.plannerMandate')=1",
         params![project, session], |row| row.get(0),
@@ -38,13 +46,11 @@ pub(super) fn snapshot(db: &Connection, project: &str, session: &str) -> R<Value
         .iter()
         .filter_map(|entry| opt(entry, "id"))
         .collect();
-    let task_ids = work::scoped_task_ids(db, project, session)?;
-    let task_keys = serde_json::to_string(&task_ids)?;
-    let mut statement = db.prepare("SELECT id FROM collab_tasks WHERE project=?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY rowid")?;
-    let rows = statement.query_map(params![project, task_keys], |row| row.get::<_, String>(0))?;
-    let tasks = rows
-        .map(|row| task_summary(db, project, &row?))
-        .collect::<R<Vec<_>>>()?;
+    let tasks = task_summaries(
+        db,
+        "t.id IN (SELECT value FROM json_each(?2))",
+        params![project, serde_json::to_string(&task_ids)?],
+    )?;
     let member_owned = |v: &Value, key: &str| opt(v, key).is_some_and(|id| member_ids.contains(id));
     let task_owned = |v: &Value| opt(v, "taskId").is_some_and(|id| task_ids.contains(id));
     let evidence: Vec<_> = network::list(db, project)?
@@ -93,9 +99,10 @@ pub(super) fn snapshot(db: &Connection, project: &str, session: &str) -> R<Value
                 .collect()
         })
         .unwrap_or_default();
-    let mut view = json!({"projectId":project,"scopeSessionId":session,"failureReviewerCandidates":candidates,"members":members,"retiredMembers":retired,"allowCustomMembers":customization,"tasks":tasks,
-        "pendingVendorInputs":vendor_inputs::pending(db,project,session)?,"pendingFileApprovals":file_approval::pending(db,project,session)?,"evidenceRequests":evidence,"messageReviews":reviews,"reviewRoutes":routes,"rules":rules,"waiting":waiting,
+    let mut view = json!({"projectId":project,"scopeSessionId":session,"failureReviewerCandidates":candidates,"members":members,"retiredMembers":retired,"allowCustomMembers":customization,"tasks":[],
+        "pendingVendorInputs":vendor_inputs::pending(db,project,session)?,"pendingFileApprovals":file_approval::pending(db,project,&task_ids)?,"evidenceRequests":evidence,"messageReviews":reviews,"reviewRoutes":routes,"rules":rules,"waiting":waiting,
         "events":page["events"],"busEventCount":bus_event_count,"throughSequence":page["throughSequence"],"hasEarlierEvents":page["hasEarlierEvents"]});
+    view["tasks"] = Value::Array(tasks);
     view["snapshotRevision"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&view)?)));
     Ok(view)
 }

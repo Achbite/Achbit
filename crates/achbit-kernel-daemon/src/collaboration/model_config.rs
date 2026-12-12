@@ -266,6 +266,7 @@ pub(super) fn configure(
         None,
         &result,
     )?;
-    team::remember(db, p, &target)?;
+    // The user's instruction authorizes this member's next assignments only.
+    // Publishing a whole team requires a separate project-default edit.
     Ok(result)
 }
