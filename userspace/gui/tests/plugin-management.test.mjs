@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installGuiFetch, loadGuiModule } from './gui-projection-contract.mjs';
+import { installGuiFetch, loadGuiModelStore, loadGuiModule } from './gui-projection-contract.mjs';
 import { waitUntil } from '../../session-core/tests/local-agent-fixtures.mjs';
 
 test('external settings changes serialize their reads and release the stream on disconnect', async t => {
@@ -191,4 +191,54 @@ test('retry revalidates remaining raw registrations when a competing source was 
   assert.deepEqual(applied,['second']);assert.deepEqual(runtime.getSnapshot().map(entry=>[entry.path,entry.status]),[['second','active']]);
   await runtime.replace([a,{...b,manifest:{...b.manifest,id:a.manifest.id}}]);
   assert.ok(runtime.getSnapshot().every(entry=>entry.error?.includes('Duplicate UI plugin id')));
+});
+
+test('built-in descriptions follow the window language while stable identities and custom copy survive', async t => {
+  const { localizePlugin, pluginSearchTerms } = await loadGuiModule(t, '/src/pluginLocalization.ts');
+  for (const name of ['achbit-frontend-design', 'achbit-backend-design', 'achbit-code-simplification',
+    'achbit-skill-creator', 'achbit-documents', 'documents', 'computer-use', 'chrome-devtools',
+    'session-diagnostics', 'containers', 'github', 'pdf', 'arxiv']) {
+    const uri = 'plugin://' + name + (['github', 'pdf', 'arxiv'].includes(name) ? '@first-party' : '@builtin');
+    const raw = { uri, displayName: name, shortDescription: 'Untranslated', enabled: false };
+    const zh = localizePlugin(raw, 'zh-CN'), en = localizePlugin(raw, 'en-US');
+    assert.match(zh.shortDescription, /\p{Script=Han}/u);
+    assert.doesNotMatch(en.shortDescription, /\p{Script=Han}|Untranslated|plugins\.builtin/u);
+    assert.equal(en.uri, zh.uri);
+    assert.equal(zh.enabled, false);
+    assert.equal(raw.shortDescription, 'Untranslated');
+  }
+  assert.match(pluginSearchTerms('plugin://achbit-frontend-design@builtin'), /tooltip toast/);
+  assert.match(pluginSearchTerms('plugin://achbit-backend-design@builtin'), /singleflight/);
+  const copy = { uri: 'plugin://custom@skill', management: { key: 'skills.mounts' },
+    displayName: 'Skill Creator', shortDescription: 'Our internal steps' };
+  assert.strictEqual(localizePlugin(copy, 'zh-CN'), copy);
+  const previous = { ...copy, shortDescription: "Create a Skill only when the user explicitly requests it. Use the requested language and provide a full bilingual comparison when it differs from the user's usual language. Includes experience, design and workflow templates." };
+  assert.match(localizePlugin(previous,'zh-CN').shortDescription,/模板/);
+  assert.equal(localizePlugin(previous,'en-US').uri, copy.uri);
+  assert.match(localizePlugin(previous,'zh-CN').displayName, /本地安装/);
+});
+
+test('late catalog replies cannot undo a newer toggle or replace its diagnostic', async t => {
+  const store = await loadGuiModelStore(t);
+  const replies = [];
+  installGuiFetch(t, url => {
+    assert.equal(url.pathname, '/api/conversation/plugins');
+    return new Promise(resolve => replies.push(resolve));
+  });
+  const refresh = store.getState().refreshPluginCatalog;
+  const catalog = revision => Response.json({ ok: true, data: { revision, plugins: [] } });
+  const first = refresh(), second = refresh(), latest = refresh();
+  await waitUntil(() => replies.length === 3);
+  replies[2](catalog('plugin-catalog:latest'));
+  await latest;
+  replies[0](catalog('plugin-catalog:old'));
+  replies[1](new Response('stale', {status: 500}));
+  await Promise.all([first, second]);
+  assert.equal(store.getState().pluginCatalog.revision, 'plugin-catalog:latest');
+  assert.equal(store.getState().error, null);
+  const failed = refresh();
+  await waitUntil(() => replies.length === 4);
+  replies[3](new Response('current', {status: 500}));
+  await failed;
+  assert.equal(store.getState().errorSource, 'pluginCatalog');
 });

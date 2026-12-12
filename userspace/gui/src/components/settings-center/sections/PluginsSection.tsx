@@ -6,7 +6,7 @@ import type { InstalledPluginIdentity } from '../../../services/pluginMarketplac
 import { watchServicePlugins, type ServicePluginStatus } from '../../../services/servicePlugins';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
 import { Button, DisclosureSummary, IconButton, SegmentedControl, ModalDialog, ToggleSwitch } from '../../../ui-components';
-import { localizePlugin, uiPluginText } from '../../../pluginLocalization';
+import { localizePlugin, pluginSearchTerms, uiPluginText } from '../../../pluginLocalization';
 import { useUiLanguage } from '../../../useUiLanguage';
 import { useSettingsSearchEntries } from '../settingsSearch';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
@@ -109,7 +109,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     const controller = new AbortController();
     setError(null);
     void getPluginCatalog(controller.signal)
-      .then((value) => setCatalog(value.plugins))
+      .then((value) => { if (!controller.signal.aborted) setCatalog(value.plugins); })
       .catch((reason) => {
         if (!controller.signal.aborted) setError(errorText(reason));
       });
@@ -233,12 +233,12 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
   }
   useSettingsSearchEntries('plugins', [
     { id: 'plugin-marketplace', title: t(language, 'settings.plugins.market.discover'), category: 'plugins' },
-    ...items.map(item => ({ id: `plugin-${item.id}`, title: item.name, keywords: item.description, category: 'plugins' })),
+    ...items.map(item => ({ id: `plugin-${item.id}`, title: item.name, keywords: [item.description, pluginSearchTerms(item.id)].join(' '), category: 'plugins' })),
   ]);
   const shown = items.filter(
     (item) =>
       (tab !== 'enabled' || item.enabled) &&
-      `${item.name} ${item.description} ${item.sourceId}`
+      `${item.name} ${item.description} ${item.sourceId} ${pluginSearchTerms(item.id)}`
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );

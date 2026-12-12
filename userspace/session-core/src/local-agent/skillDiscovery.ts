@@ -1,7 +1,10 @@
+import { bundledSkills } from '@achbit/protocol';
 import type { RunRuntimeSnapshot, SessionEvent, SkillReference, WorkspaceBindingDisplay } from '@achbit/protocol';
 import { modelContextEvents } from './modelContext.js';
 import { workspaceHandleMap } from './providerToolCodec.js';
 import type { ContextMessageContribution } from './plugins.js';
+
+const bundledSkillUris = new Set(Object.keys(bundledSkills).map(id => 'plugin://' + id + '@builtin'));
 
 /** Addresses from message attachments are not automatic discovery roots. */
 export function skillScopeInputs(events: readonly SessionEvent[], sources: readonly WorkspaceBindingDisplay[]) {
@@ -32,7 +35,7 @@ export function skillScopeInputs(events: readonly SessionEvent[], sources: reado
       || e.payload.record.preparedEffect.origin !== 'coreBuiltin') continue;
     const output: unknown = e.payload.record.output;
     if (!output || typeof output !== 'object' || !('plugins' in output) || !Array.isArray(output.plugins)) continue;
-    for (const item of output.plugins) if (typeof item?.uri === 'string' && (item.uri.endsWith('@skill') || item.uri === 'plugin://achbit-frontend-design@builtin')) referenced.add(item.uri);
+    for (const item of output.plugins) if (typeof item?.uri === 'string' && (item.uri.endsWith('@skill') || bundledSkillUris.has(item.uri))) referenced.add(item.uri);
   }
   return { skillSourceBindingIds: [...roots], skillReadCallIds: calls, ...(referenced.size ? {encounteredSkillUris: [...referenced]} : {}) };
 }

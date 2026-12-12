@@ -45,6 +45,14 @@ function tauriInvoke(): TauriCoreApi['invoke'] | null {
   return window.__TAURI__?.core?.invoke ?? null;
 }
 
+// A cancelled native dialog is handled. Only a browser may use an anchor download.
+export async function saveNativePluginText(filename: 'SKILL.md' | 'achbit-plugin-source.txt', text: string): Promise<boolean> {
+  const invoke = tauriInvoke();
+  if (!invoke) return false;
+  await invoke('achbit_save_plugin_text', { filename, text });
+  return true;
+}
+
 export function hasDesktopNotifications(): boolean {
   return typeof window !== 'undefined' && tauriInvoke() !== null;
 }

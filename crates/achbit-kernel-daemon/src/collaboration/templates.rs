@@ -265,7 +265,7 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
             project,
             "member.save",
             &json!({
-                "entity":entity,"expectedRevision":previous,"adoptRegistration":true
+                "entity":entity,"expectedRevision":previous,"adoptRegistration":true,"rememberAsDefault":false
             }),
         )?;
         saved["templateId"] = json!(key);

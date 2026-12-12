@@ -6,7 +6,7 @@ import ConfirmedNumberInput from '../../shared/ConfirmedNumberInput';
 import { modelReasoningEfforts, modelThinkingModes } from '@achbit/protocol';
 import { t } from '../../../i18n';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { LlmProviderProfile, ProviderAdapterDescriptor } from '@achbit/protocol';
 import { patchLlmProfiles, probeLlmProfile } from '../../../services/apiClient';
 import { reconcileSettingFields } from '../settingDraft';
@@ -14,19 +14,22 @@ import { useModelLanguage, requireServiceData, serviceErrorMessage } from './mod
 import { ModelSettingsHelp } from './ModelSettingsHelp';
 
 const editableFields = ['name', 'model', 'contextWindowTokens', 'maxOutputTokens', 'temperature'] as const;
+const defaultContextWindow = 512_000;
+const contextPresets = [{ value: defaultContextWindow, label: '512K' }, { value: 1_000_000, label: '1M' }];
 
-export function newModelDraft(connectionId: string, adapter: ProviderAdapterDescriptor, model = ''): LlmProviderProfile {
+export function newModelDraft(connectionId: string, adapter: ProviderAdapterDescriptor, modelInput = ''): LlmProviderProfile {
+  const model = modelInput.trim();
   const preset = adapter.models.find(item => item.model === model);
   return { ...(preset ?? {
-    name: model.trim(), model: model.trim(), kind: adapter.protocols[0],
+    name: model, model, kind: adapter.protocols[0],
     providerFlavor: adapter.models[0]?.providerFlavor ?? 'openai',
-    contextWindowTokens: 128000, maxOutputTokens: 16000, enabled: true,
+    contextWindowTokens: defaultContextWindow, maxOutputTokens: 16000, enabled: true,
   }), id: `model:${crypto.randomUUID()}`, connectionId };
 }
 
 // Applying a preset is an explicit action on a new, unsaved profile only.
 export function selectNewModelPreset(profile: LlmProviderProfile, adapter: ProviderAdapterDescriptor, model: string): LlmProviderProfile {
-  const preset = adapter.models.find(item => item.model === model);
+  const preset = adapter.models.find(item => item.model === model.trim());
   if (!preset) return { ...profile, model };
   const name = !profile.name || adapter.models.some(item => item.name === profile.name) || profile.name === profile.model ? preset.name : profile.name;
   return { ...preset, id: profile.id, connectionId: profile.connectionId, name };
@@ -46,6 +49,7 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
   }, [reveal]);
   const [draft, setDraft] = useState(profile);
   const [confirmed, setConfirmed] = useState(profile);
+  const [presetRevision, setPresetRevision] = useState(0);
   const baseline = useRef(profile);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -85,13 +89,31 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
     await onSaved();
   };
   const choose = async (patches: Partial<LlmProviderProfile>): Promise<boolean> => {
-    if (onRemove) { setDraft(current => ({ ...current, ...patches })); return true; }
+    if (onRemove) {
+      // Explicit choices are the Escape baseline for this unsaved model. Typing only edits the draft.
+      setDraft(current => ({ ...current, ...patches }));
+      setConfirmed(current => ({ ...current, ...patches }));
+      return true;
+    }
     return perform(async () => {
       await persist({ ...baseline.current, ...patches }, Object.keys(patches) as (keyof LlmProviderProfile)[]);
       setFeedback(text('已保存', 'Saved'));
     });
   };
   const selected = onRemove ? draft : confirmed;
+  const editModel = (model: string) => {
+    if (!onRemove) { set('model', model); return; }
+    const next = selectNewModelPreset(draft, adapter, model);
+    setDraft(next);
+    if (adapter.models.some(item => item.model === next.model)) {
+      setConfirmed(next);
+      // Reapplying the same preset also replaces unconfirmed numeric text.
+      setPresetRevision(revision => revision + 1);
+    }
+  };
+  const contextId = useId();
+  const contextLabel = text('上下文窗口', 'Context window');
+  const presetWindow = adapter.models.find(item => item.model === selected.model)?.contextWindowTokens;
   const efforts = modelReasoningEfforts(selected, adapter.id);
   const thinkingModes = modelThinkingModes(selected, adapter.id);
   const unsupportedEffort = selected.reasoningEffort !== undefined && !efforts.includes(selected.reasoningEffort);
@@ -114,8 +136,8 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
     }
     void saveChanges(onRemove ? Object.keys(draft) as (keyof LlmProviderProfile)[] : changedFields);
   };
-  const numeric = (key: 'contextWindowTokens' | 'maxOutputTokens' | 'temperature', label: string, constraints: { min: number; max?: number; step?: number; required?: boolean }) =>
-    <ConfirmedNumberInput {...constraints} name={key} value={selected[key]} language={language} label={label} disabled={busy}
+  const numeric = (key: 'maxOutputTokens' | 'temperature', label: string, constraints: { min: number; max?: number; step?: number; required?: boolean }) =>
+    <ConfirmedNumberInput key={presetRevision} {...constraints} name={key} value={confirmed[key]} language={language} label={label} disabled={busy}
       onCommit={value => choose({ [key]: value })} onDraftChange={value => set(key, value)} />;
   return <details ref={details} className="model-editor" data-profile-id={profile.id} open={onRemove || reveal ? true : undefined}>
     <DisclosureSummary><strong>{confirmed.name}</strong><span>{confirmed.model}{profile.id === defaultId ? ` · ${text('新对话默认', 'New chat default')}` : ''}</span></DisclosureSummary>
@@ -137,10 +159,21 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
       <fieldset disabled={busy}>
         <div className="model-form-grid">
           <label>{text('显示名称', 'Display name')}<input name="name" required value={draft.name} onChange={event => set('name', event.target.value)} /></label>
-          <label>{text('模型', 'Model')}<input name="model" required value={draft.model} list={`models-${profile.id}`} onChange={event => { const model = event.target.value; setDraft(current => onRemove ? selectNewModelPreset(current, adapter, model) : { ...current, model }); }} /><datalist id={`models-${profile.id}`}>{adapter.models.map(model => <option key={model.model} value={model.model} />)}</datalist></label>
+          <label>{text('模型', 'Model')}<input name="model" required value={draft.model} list={`models-${profile.id}`} onChange={event => editModel(event.target.value)} /><datalist id={`models-${profile.id}`}>{adapter.models.map(model => <option key={model.model} value={model.model} />)}</datalist></label>
           <label className="model-wide">{text('API 协议', 'API protocol')}<NativeSelect value={selected.kind} onChange={event => void choose({ kind: event.target.value as LlmProviderProfile['kind'], hostedWebSearch: undefined,
             ...(event.target.value !== 'openaiCompatible' ? { fileInputMediaTypes: [] } : {}) })}>{adapter.protocols.map(kind => <option key={kind} value={kind}>{kind === 'responses' ? 'Responses API' : kind === 'openaiCompatible' ? 'Chat Completions' : kind === 'anthropic' ? 'Anthropic Messages' : 'Ollama'}</option>)}</NativeSelect></label>
-          <label>{text('上下文窗口', 'Context window')}{numeric('contextWindowTokens', text('上下文窗口', 'Context window'), { min: 2, required: true })}</label>
+          <div className="model-context-row">
+            <div>
+              <label htmlFor={contextId}>{contextLabel}</label>
+              <SettingsDescription id={`${contextId}-hint`}>{text('实际可用上限取决于服务商和账号。', 'Your provider and account determine the actual limit.')}</SettingsDescription>
+            </div>
+            <div className="model-context-value">
+              <ConfirmedNumberInput key={presetRevision} id={contextId} aria-describedby={`${contextId}-hint`} name="contextWindowTokens"
+                min={2} required value={confirmed.contextWindowTokens} language={language} label={contextLabel} disabled={busy}
+                presets={presetWindow !== undefined && presetWindow < defaultContextWindow ? undefined : contextPresets}
+                onCommit={contextWindowTokens => choose({ contextWindowTokens })} onDraftChange={value => set('contextWindowTokens', value)} />
+            </div>
+          </div>
           <label>{text('最大输出', 'Maximum output')}{numeric('maxOutputTokens', text('最大输出', 'Maximum output'), { min: 1, max: (draft.contextWindowTokens ?? 2) - 1, required: true })}</label>
           <label>{text('联网搜索', 'Web search')}<NativeSelect disabled={selected.kind !== 'responses'}  value={selected.hostedWebSearch ?? ''} onChange={event => void choose({ hostedWebSearch: event.target.value ? 'web_search' : undefined })}><option value="">{text('关闭', 'Off')}</option><option value="web_search">{text('服务原生搜索', 'Provider search')}</option></NativeSelect>{selected.kind !== 'responses' && <SettingsDescription>{text('当前协议未接入服务原生搜索', 'Provider search is unavailable for this protocol')}</SettingsDescription>}</label>
           <label>{text('图片输入', 'Image input')}<NativeSelect value={selected.imageInput === undefined ? '' : String(selected.imageInput)} onChange={event => void choose({ imageInput: event.target.value === '' ? undefined : event.target.value === 'true' })}><option value="">{text('模型预设', 'Model preset')}</option><option value="true">{text('支持', 'Supported')}</option><option value="false">{text('不支持', 'Unsupported')}</option></NativeSelect></label>

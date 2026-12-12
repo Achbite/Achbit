@@ -1015,6 +1015,23 @@ fn benchmark_scoped_member_history_scale() {
         ms.sort_by(f64::total_cmp);
         warm_ms.sort_by(f64::total_cmp);
         println!("MEMBER_HISTORY_PAGE {n} cold_bytes={bytes} median_ms={:.2} warm_bytes={warm_bytes} warm_median_ms={:.2}",ms[2],warm_ms[2]);
+        let mut snapshots = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let view = st.run_command(
+                json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+                false,
+            );
+            snapshots.push(start.elapsed().as_secs_f64() * 1000.0);
+            let tasks = view["tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), n);
+            assert!(tasks
+                .iter()
+                .all(|task| task["attempts"].as_array().unwrap().len() == 1
+                    && task["attempts"][0].get("result").is_none()));
+        }
+        snapshots.sort_by(f64::total_cmp);
+        println!("SCOPED_SNAPSHOT {n} median_ms={:.2}", snapshots[2]);
     }
 }
 

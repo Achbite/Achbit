@@ -59,10 +59,31 @@ test('creating a Kimi connection saves a custom first model with its provider be
   assert.equal(profile.model, customId);
   assert.equal(profile.kind, 'openaiCompatible');
   assert.equal(profile.providerFlavor, 'moonshot');
-  assert.equal(profile.contextWindowTokens, 128000);
+  assert.equal(profile.contextWindowTokens, 512_000);
   assert.equal(profile.maxOutputTokens, 16000);
   assert.equal(profile.imageInput, undefined);
   assert.equal(profile.thinking, undefined);
+});
+
+test('new model drafts use 512K, with opt-in 1M and no oversized choices for smaller presets', async t => {
+  const { default: Editor, newModelDraft } = await loadGuiModule(t, '/src/components/settings-center/model-services/ModelEditor.tsx');
+  const adapter = { id: 'kimi-coding', protocols: ['responses'], models: ['k3-256k', 'kimi-for-coding-highspeed'].map(model => ({
+    model, name: model, kind: 'responses', providerFlavor: 'moonshot', enabled: true, contextWindowTokens: 262_144, maxOutputTokens: 32_768,
+  })) };
+  const render = profile => renderToStaticMarkup(createElement(Editor, { profile, adapter, async onSaved() {} }));
+  const custom = newModelDraft('connection:custom', adapter);
+  assert.equal(custom.contextWindowTokens, 512_000);
+  const previous = render({ ...custom, contextWindowTokens: 128_000 });
+  assert.match(previous, /name="contextWindowTokens"[^>]*value="128000"/);
+  assert.match(previous, />512K<\/button>/);
+  assert.match(previous, />1M<\/button>/);
+  assert.match(previous, /服务商和账号|provider and account/);
+  for (const { model } of adapter.models) {
+    const draft = newModelDraft(custom.connectionId, adapter, model);
+    assert.equal(draft.contextWindowTokens, 262_144);
+    assert.equal(newModelDraft(custom.connectionId, adapter, ` ${model} `).contextWindowTokens, 262_144);
+    assert.doesNotMatch(render(draft), />(?:512K|1M)<\/button>/);
+  }
 });
 
 test('foreground sound is a discoverable persisted GUI preference and defaults to silent', async t => {

@@ -435,6 +435,7 @@ export interface CollaborationDelivery {
 }
 
 export interface CollaborationEventsPage {
+  hasEarlierEvents?: boolean;
   /** The Host searched the scope before applying this page's cursors. */
   termsApplied?: boolean;
   throughSequence: number;
@@ -469,10 +470,10 @@ export type CollaborationUserCommand =
   | ({action: 'team.activate'; scopeSessionId: string} & Project)
   | ({action: 'member.history'; scopeSessionId: string; memberId: string; limit?: number; before?: CollaborationMemberHistoryCursor; focusTaskId?: string; ifRevision?: string} & Project)
   | ({action: 'evidence.decide'; approvalId: string; decision: 'allow' | 'deny'} & Project)
-  | ({action: 'reviewRoute.save'; expectedRevision: number; entity: Omit<CollaborationReviewRoute,'revision'>} & Project)
+  | ({action: 'reviewRoute.save'; rememberAsDefault?: boolean; expectedRevision: number; entity: Omit<CollaborationReviewRoute,'revision'>} & Project)
   | ({action: 'member.retire'; scopeSessionId: string; memberId: string; expectedRevision: number; requestId: string; policy: MemberRetirementPolicy; replacementMemberId?:string; rememberAsDefault?: boolean} & Project)
   | ({action: 'member.save'; adoptRegistration?: boolean; rememberAsDefault?: boolean} & Project & Save<CollaborationMember>)
-  | ({action: 'rule.save'} & Project & Save<CollaborationRule>)
+  | ({action: 'rule.save'; rememberAsDefault?: boolean} & Project & Save<CollaborationRule>)
   | ({action: 'rule.preview'; ruleId: string} & Project)
   | ({action: 'task.create'; requiredForAcceptance?: boolean; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
   | ({action: 'task.retry' | 'task.cancel'; requestId: string; attemptId?: string} & Task)

@@ -42,7 +42,7 @@ export function MemberModelControl({ member, snapshot, language, onSave }: {
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await collaboration.saveMember(snapshot.projectId, { ...base, model: model || undefined }, false, snapshot.scopeSessionId);
+      await collaboration.saveMember(snapshot.projectId, { ...base, model: model || undefined }, false, snapshot.scopeSessionId, false);
       setEditing(null); onSave();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

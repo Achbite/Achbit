@@ -1,6 +1,6 @@
 import {useEffect, useId, useRef, useState} from 'react';
 import {collaboration} from '../../services/collaboration';
-import type {CollaborationBusDetail, CollaborationEvent, CollaborationMember, CollaborationTask} from '@achbit/protocol';
+import type {CollaborationBusDetail, CollaborationBusFilter, CollaborationEventsPage, CollaborationEvent, CollaborationMember, CollaborationTask} from '@achbit/protocol';
 import type {UiLanguage} from '../../i18n';
 import {ReadingMarkdown} from '../local-agent/BufferedMarkdown';
 import {ConversationReadingLinks} from '../local-agent/useConversationBodyLinks';
@@ -9,6 +9,7 @@ import {useDismissibleLayer} from '../shared/useDismissibleLayer';
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import {failureSummary, presentAssignment} from './attemptPresentation';
 import {projectText} from './projectView';
+import { useBusHistory } from './useBusHistory';
 import {readViewState,saveViewState} from '../local-agent/readerState';
 
 type Filter = {agents: string[]; words: string};
@@ -233,8 +234,8 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
   </div>;
 }
 
-export function ProjectBus({scope,events,total,members,tasks,language,name,inspect,open,earlier,loading,loadEarlier}:{
-  scope?:BusScope;events:CollaborationEvent[];total?:number;members:CollaborationMember[];tasks:CollaborationTask[];language:UiLanguage;
+export function ProjectBus({scope,events,throughSequence,historyError,total,members,tasks,language,name,inspect,open,earlier,loading,loadEarlier}:{
+  scope?:BusScope;events:CollaborationEvent[];throughSequence?:number;historyError?:string;total?:number;members:CollaborationMember[];tasks:CollaborationTask[];language:UiLanguage;
   name(id:string):string;inspect(id:string):void;open:RowProps['open'];earlier:boolean;loading:boolean;loadEarlier():void;
 }) {
   const tr=projectText(language);
@@ -249,58 +250,58 @@ export function ProjectBus({scope,events,total,members,tasks,language,name,inspe
     if (readingKey) saveViewState(readingKey,view);
   },[readingKey,view]);
   const remote=Boolean(scope && (category!=='all' || filter.words));
-  const queryKey=JSON.stringify([category,filter.words]);
-  const [before,setBefore]=useState<number>();
-  const [page,setPage]=useState<{key:string;rows:CollaborationEvent[];more:boolean;termsApplied:boolean} | null>(null);
+  const queryKey=JSON.stringify([scope?.projectId,scope?.scopeSessionId,category,filter.words]);
+  const [page,setPage]=useState<{key:string;tail:CollaborationEventsPage}>();
   const [pending,setPending]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(0);
-  const last=events.at(-1)?.sequence;
+  const through=throughSequence ?? events.at(-1)?.sequence ?? 0;
+  const terms=searchTerms(filter.words);
+  const filters: CollaborationBusFilter = {
+    category:category==='all'?undefined:category==='status'?'state':'communication',
+    terms:terms.length ? terms : undefined,
+  };
   useEffect(()=>{
     if (!expanded || !remote || !scope) return;
     const controller=new AbortController();
     setPending(true);setError('');
-    const terms=searchTerms(filter.words);
-    void collaboration.busPage(scope.projectId,scope.scopeSessionId,{
-      category:category==='all'?undefined:category==='status'?'state':'communication',
-      terms:terms.length ? terms : undefined,
-    },controller.signal,before).then(p=>{
+    // An exclusive upper cursor asks the Host for the newest matches instead of the first 80.
+    void collaboration.busPage(scope.projectId,scope.scopeSessionId,filters,controller.signal,through+1).then(p=>{
       if (controller.signal.aborted) return;
-      setPage(old=>{
-        const prior=before!==undefined && old?.key===queryKey ? old.rows : [];
-        const merged=new Map(prior.map(row=>[row.sequence,row]));
-        for (const row of p.events) merged.set(row.sequence,row);
-        return {key:queryKey,rows:[...merged.values()].sort((a,b)=>a.sequence-b.sequence),more:p.hasEarlierEvents,termsApplied:p.termsApplied===true};
-      });
+      setPage({key:queryKey,tail:{...p,throughSequence:through}});
       setPending(false);
     },cause=>{if(!controller.signal.aborted){setPending(false);setError(String(cause));}});
     return ()=>controller.abort();
-  },[expanded,scope?.projectId,scope?.scopeSessionId,category,filter.words,queryKey,before,remote,before===undefined?last:undefined,retry]);
-  const currentPage=remote && page?.key===queryKey ? page : null;
-  const source=currentPage?.rows ?? events;
+  },[expanded,queryKey,remote,through,retry]);
+  const currentPage=remote && page?.key===queryKey ? page.tail : null;
+  const history=useBusHistory(queryKey, scope, currentPage, expanded && remote, filters);
+  const source=currentPage ? history.events : events;
+  const more=remote ? history.more : earlier;
+  const load=remote ? history.loadEarlier : loadEarlier;
+  const pageError=remote ? history.error : historyError;
   const shown=expanded ? filterProjectEvents(source,tasks,category,
     currentPage?.termsApplied ? {...filter,words:''} : filter) : [];
   const filtered=category!=='all' || Boolean(filter.agents.length || filter.words);
-  const changeFilter=(value:Filter)=>{setBefore(undefined);setView(previous=>({...previous,filter:value}));};
+  const changeFilter=(value:Filter)=>{setView(previous=>({...previous,filter:value}));};
   const bus = <details className="project-panel project-bus" open={expanded} onToggle={event=>{
     if (event.target !== event.currentTarget) return;
     const value=event.currentTarget.open;
-    if (!value) setBefore(undefined);
     setView(previous=>previous.expanded===value ? previous : {...previous,expanded:value});
   }}>
     <DisclosureSummary className="project-bus-heading"><strong className="project-section-name">{tr('bus.title')}</strong>
       <small className="project-bus-count">{typeof total==='number' ? tr('bus.total',{n:total}) : tr('bus.loaded',{n:events.length})}</small></DisclosureSummary>
     {expanded && <><div className="project-bus-tools"><SegmentedControl aria-label={tr('eventType')}>
-      {(['all','communication','status'] as const).map(key=><Button key={key} size="compact" aria-pressed={category===key} onClick={()=>{setBefore(undefined);setView(previous=>({...previous,category:key}));}}>{tr('bus.'+key)}</Button>)}
+      {(['all','communication','status'] as const).map(key=><Button key={key} size="compact" aria-pressed={category===key} onClick={()=>{setView(previous=>({...previous,category:key}));}}>{tr('bus.'+key)}</Button>)}
     </SegmentedControl><FilterMenu members={members} filter={filter} apply={changeFilter} tr={tr}/></div>
     {filtered && source.length>0 && <small className="project-bus-range">{typeof total==='number'
       ? tr('bus.displayedMatches',{n:shown.length,total})
       : tr('bus.loadedMatches',{n:shown.length,loaded:source.length})}</small>}
-    {(remote?currentPage?.more:earlier) && source.length>0 && <small className="project-bus-range">{tr('bus.range',{first:source[0]!.sequence,last:source.at(-1)!.sequence})}</small>}
+    {more && source.length>0 && <small className="project-bus-range">{tr('bus.range',{first:source[0]!.sequence,last:source.at(-1)!.sequence})}</small>}
     <ol className="project-events">{shown.map(e=><EventRow key={e.sequence} scope={scope} event={e} members={members}
       task={tasks.find(task=>task.id===e.taskId)} inspect={inspect} name={name} tr={tr} open={open} language={language}/>)}</ol>
     {remote && error && <CollaborationErrorNotice language={language} error={error} onRetry={()=>setRetry(n=>n+1)}/>}
     {remote && pending && <p role="status">{tr('loading')}</p>}
     {!shown.length && !(remote && (pending || error)) && <p>{tr(events.length?'noMatches':'noEvents')}</p>}
-    {(remote ? currentPage?.more : earlier) && <Button size="compact" disabled={remote?pending:loading} onClick={remote?()=>setBefore(currentPage?.rows[0]?.sequence):loadEarlier}>{tr('loadHistory')}</Button>}
+    {pageError && <CollaborationErrorNotice language={language} error={pageError} onRetry={load}/>}
+    {more && <Button size="compact" disabled={remote ? pending || history.loading : loading} onClick={load}>{tr('loadHistory')}</Button>}
     </>}
   </details>;
   return scope ? <ConversationReadingLinks sessionId={scope.scopeSessionId} language={language} absoluteOnly>{bus}</ConversationReadingLinks> : bus;

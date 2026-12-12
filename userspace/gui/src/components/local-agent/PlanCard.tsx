@@ -53,7 +53,7 @@ const PlanCard: React.FC<PlanCardProps> = ({
   const addition = planScopeAddition(previousPlan, plan);
   const stepCount = t(language, 'agent.plan.stepCount', { count: plan.steps.length });
 
-  if (addition) return <UiRegion slot="activity.row" actions={{ setExpanded: toggle }}><article ref={cardRef} className="local-agent__tool-entry">
+  if (addition) return <UiRegion slot="activity.row" data={{ kind: 'planScope', plan, expanded }} actions={{ setExpanded: toggle }}><article ref={cardRef} className="local-agent__tool-entry">
     <button {...identity.action('toggle', 'click')} type="button" className="local-agent__tool-entry-heading" aria-expanded={expanded}
       onClick={() => toggle(!expanded)}>
       <AchbitShellIcon name="compose" />

@@ -255,6 +255,45 @@ test('a real restart snapshot restores the draft and selected conversation befor
   assert.equal(b.calls.filter(call => call.command === 'achbit_update_restored').length, 1);
 });
 
+test('update landing keeps the exact successful version through later checks and failed claims', async t => {
+  const b = browser(t);
+  const [updates] = await loadGuiModules(t, ['/src/services/productUpdates.ts']);
+  assert.equal(updates.restoredProductLaunch(), null);
+  let failed = false;
+  b.window.__TAURI__.core.invoke = async command => {
+    if (command === 'achbit_update_restore') return {};
+    if (command === 'achbit_update_status') return { ...b.status, phase: 'updated', currentVersion: '0.8.3', version: '0.8.3' };
+    if (command === 'achbit_update_restored') {
+      if (!failed) { failed = true; throw Error('receipt-read-error'); }
+      return null;
+    }
+  };
+  const claim = await updates.restoreAfterProductUpdate();
+  assert.deepEqual(updates.restoredProductLaunch(), {});
+  b.cleanups.push(updates.installProductUpdateMonitor()); await flush();
+  assert.deepEqual(updates.restoredProductLaunch(), { installed: '0.8.3' });
+  b.handlers.get('achbit:product-update')({ payload: { ...b.status, phase: 'waiting', version: '0.9.0' } });
+  await assert.rejects(claim(), /receipt-read-error/);
+  assert.deepEqual(updates.restoredProductLaunch(), { installed: '0.8.3' });
+  await claim();
+  assert.deepEqual(updates.restoredProductLaunch(), { installed: '0.8.3', announcement: null });
+});
+
+test('claim may finish before the initial status and a mismatched restart cannot confirm an upgrade', async t => {
+  const b = browser(t);
+  const [updates] = await loadGuiModules(t, ['/src/services/productUpdates.ts']);
+  b.window.__TAURI__.core.invoke = async command => {
+    if (command === 'achbit_update_restore') return {};
+    if (command === 'achbit_update_status') return { ...b.status, phase: 'updated', currentVersion: '0.8.2', version: '0.8.3' };
+    return null;
+  };
+  const claim = await updates.restoreAfterProductUpdate();
+  await claim();
+  assert.deepEqual(updates.restoredProductLaunch(), { announcement: null });
+  b.cleanups.push(updates.installProductUpdateMonitor()); await flush();
+  assert.deepEqual(updates.restoredProductLaunch(), { installed: null, announcement: null });
+});
+
 test('unsaved settings and IME input defer an automatic restart; idle preparation freezes and snapshots the draft', async t => {
   const b = browser(t);
   let now = 0;

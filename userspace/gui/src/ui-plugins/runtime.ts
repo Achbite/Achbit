@@ -176,7 +176,7 @@ export class UiPluginRuntime {
       const manifest = file.manifest;
       let selectionError = file.error;
       if (file.enabled && manifest && !file.error) {
-        const others = files.filter(other => other.path !== file.path && other.enabled && other.manifest);
+        const others = files.filter(other => other.path !== file.path && other.enabled && other.manifest && !other.error);
         const duplicate = others.some(other => other.manifest!.id === manifest.id);
         const overlap = others.find(other => competesForSlot(file, other));
         if (duplicate || overlap) selectionError = duplicate

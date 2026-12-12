@@ -311,7 +311,6 @@ textarea {
 }
 .achbit-gui-sidebar-brand > .project-collaboration-control { display: contents; }
 .achbit-gui-sidebar-brand .ac-segmented-control {
-  --ac-selection: color-mix(in srgb, var(--ac-foreground-strong) 10%, transparent);
   --ac-surface-hover: transparent;
   background: transparent;
   --ac-control-padding: 6px;

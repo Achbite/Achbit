@@ -5,7 +5,7 @@ use crate::terminal_editor::{Draft, Editor, Interrupt};
 use crate::terminal_mentions::Mentions;
 mod terminal;
 use achbit_kernel_client::{
-    cancel_command, is_terminal_run_status, plan_cancel_command, AgentTaskStatus,
+    can_cancel_run, cancel_command, plan_cancel_command, AgentTaskStatus,
     ConversationResourceReadResult, ConversationSessionSummary, CreateConversationSessionRequest,
     HttpKernelClient, PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput,
     SessionProjection,
@@ -1279,7 +1279,7 @@ impl TuiApp {
             self.status = self.host.language.text("tui.noRun").to_string();
             return;
         };
-        if is_terminal_run_status(&run.status) {
+        if !can_cancel_run(&run.status) {
             self.input_failed = true;
             self.status = self
                 .host

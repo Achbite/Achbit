@@ -207,6 +207,15 @@ fn configuration(db: &Connection, p: &str, root: &str) -> R<Value> {
     }
     Ok(json!({"members":roles,"rules":rules,"routes":routes}))
 }
+/// Older editors omitted the scope flag and published project defaults.
+/// Current callers, including template materialization, choose it explicitly.
+pub(super) fn remember_edit(db: &Connection, p: &str, target: &str, v: &Value) -> R<()> {
+    if bool_field(v, "rememberAsDefault", true)? {
+        remember(db, p, target)?;
+    }
+    Ok(())
+}
+
 pub(super) fn remember(db: &Connection, p: &str, target: &str) -> R<()> {
     let Some(root) = root_for_member(db, p, target)? else {
         return Ok(());
@@ -309,16 +318,18 @@ pub(super) fn initialize(db: &Connection, p: &str, owner: Value, fresh: bool) ->
             db,
             p,
             "rule.save",
-            &json!({"entity":rule,"expectedRevision":0}),
+            &json!({"entity":rule,"expectedRevision":0,"rememberAsDefault":false}),
         )?;
     }
     for d in config["routes"].as_array().into_iter().flatten() {
         let mut route = d.clone();
         route["reviewerId"] = json!(resolve(id(d, "reviewer")?)?);
         route.as_object_mut().unwrap().remove("reviewer");
-        gate::store_route(db, p, &json!({"entity":route,"expectedRevision":0}))?;
+        gate::store_route(
+            db,
+            p,
+            &json!({"entity":route,"expectedRevision":0,"rememberAsDefault":false}),
+        )?;
     }
-    // Rule/route editors also save defaults. Restore the complete original configuration.
-    db.execute("INSERT INTO collab_team_defaults VALUES(?,?) ON CONFLICT(project) DO UPDATE SET data=excluded.data",params![default_project,config.to_string()])?;
     member(db, p, &root)
 }

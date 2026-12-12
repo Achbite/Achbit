@@ -697,21 +697,7 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       if (!['published', 'confirmed', 'revisionRequested'].includes(
         planFor(next, event.payload.planId, event.payload.revision).status,
       )) throw new Error('plan_invalidation_state_invalid');
-      {
-        updatePlan(next, event.payload.planId, event.payload.revision, (plan) => ({
-          ...plan,
-          status: 'invalidated',
-          sequence: event.sequence,
-          updatedAt: event.occurredAt,
-        }));
-        if (samePlanRef(next.activePlanRef, event.payload)) next.activePlanRef = null;
-        if (samePlanRef(next.pendingPlan, event.payload)) next.pendingPlan = null;
-        settleActivity(
-          next,
-          planActivityId(event.payload.planId, event.payload.revision),
-          'failed',
-        );
-      }
+      invalidatePlan(next, event.payload, event);
       break;
     case 'artifacts.presented': {
       assertRunningRun(next, event.runId, 'artifact_presentation_run_not_active');
@@ -1338,6 +1324,9 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
       }
       next.pendingRunSettlements[event.runId] = structuredClone(event.payload);
       next.activePlanRef = null;
+      // An interrupted review has no user verdict. Preserve the published plan
+      // in history while retiring the decision with its owning run.
+      if (next.pendingPlan && lifecycle?.pendingPlan === null) invalidatePlan(next, next.pendingPlan, event);
       closeInteractions(next, event.runId);
       for (const approval of next.pendingApprovals) {
         settleActivity(next, approvalActivityId(approval.approvalId), 'cancelled');
@@ -2289,6 +2278,15 @@ function updatePlan(
   if (state.plans[index].status === 'published' && samePlanRef(state.pendingPlan, { planId, revision })) {
     state.pendingPlan = { ...clonePlanProjection(state.plans[index]), status: 'published', responseMode: 'confirmReviseOrCancel' };
   }
+}
+
+function invalidatePlan(state: SessionState, ref: Pick<PlanProjection, 'planId' | 'revision'>, event: SessionEvent): void {
+  updatePlan(state, ref.planId, ref.revision, plan => ({
+    ...plan, status: 'invalidated', sequence: event.sequence, updatedAt: event.occurredAt,
+  }));
+  if (samePlanRef(state.activePlanRef, ref)) state.activePlanRef = null;
+  if (samePlanRef(state.pendingPlan, ref)) state.pendingPlan = null;
+  settleActivity(state, planActivityId(ref.planId, ref.revision), 'failed');
 }
 
 function assertPendingPlan(

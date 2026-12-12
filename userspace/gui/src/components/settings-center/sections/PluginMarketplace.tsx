@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t, type UiLanguage } from '../../../i18n';
-import { Button, DisclosureSummary, IconButton, SegmentedControl, UiIcon } from '../../../ui-components';
+import { Button, DisclosureSummary, IconButton, NativeSelect, SegmentedControl, UiIcon } from '../../../ui-components';
+import type { ExternalSource } from '../../../services/externalPluginMarketplace';
+import ExternalPluginMarketplace from './ExternalPluginMarketplace';
+import MarketplacePages from './MarketplacePages';
 import {
   fetchInstalledMarketplacePlugins, fetchPluginMarketplace, installMarketplacePlugin,
-  PLUGIN_MARKETPLACE_REPOSITORY_URL, type PluginMarketplaceEntry,
+  PLUGIN_MARKETPLACE_REPOSITORY_URL, marketplacePageSize as pageSize, type PluginMarketplaceEntry,
 } from '../../../services/pluginMarketplace';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
 import { matchesSettingsQuery } from '../settingsSearch';
@@ -15,7 +18,6 @@ type Operation = { phase: 'busy' } | { phase: 'error'; message: string };
 type Catalog = { phase: 'loading' } | { phase: 'ready'; entries: PluginMarketplaceEntry[] } | { phase: 'failed'; message: string };
 const kinds = ['all', 'ui', 'guidance', 'cli', 'service'] as const;
 const icons = { ui: 'extension', guidance: 'artifact', cli: 'terminal', service: 'network' } as const;
-const pageSize = 12;
 
 interface Props {
   active: boolean;
@@ -25,6 +27,8 @@ interface Props {
 }
 
 export default function PluginMarketplace({ active, language, onInstalled, onManage }: Props) {
+  const [source, setSource] = useState<'achbit' | ExternalSource>('achbit');
+  const official = active && source === 'achbit';
   const [catalog, setCatalog] = useState<Catalog>({ phase: 'loading' });
   const [installed, setInstalled] = useState<Installed[]>([]);
   const [inventoryError, setInventoryError] = useState('');
@@ -44,7 +48,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
   const label = (key: string, vars?: Record<string, string>) => t(language, 'settings.plugins.market.' + key, vars);
 
   useEffect(() => {
-    if (!active) return;
+    if (!official) return;
     const controller = new AbortController();
     setCatalog({ phase: 'loading' });
     void fetchPluginMarketplace(controller.signal).then(entries => {
@@ -53,10 +57,10 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
       if (!controller.signal.aborted) setCatalog({ phase: 'failed', message: String(error) });
     });
     return () => controller.abort();
-  }, [active, revision]);
+  }, [official, revision]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!official) return;
     const controller = new AbortController();
     const change = inventoryGeneration.current;
     setInventoryError('');
@@ -67,7 +71,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
       if (!controller.signal.aborted && change === inventoryGeneration.current) setInventoryError(String(error));
     }).finally(() => { if (!controller.signal.aborted && change === inventoryGeneration.current) setInventoryLoading(false); });
     return () => controller.abort();
-  }, [active, revision, inventoryRevision]);
+  }, [official, revision, inventoryRevision]);
 
   const install = async (entry: PluginMarketplaceEntry, key: string) => {
     if (pending.current.has(key)) return;
@@ -110,6 +114,20 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
   const refresh = () => setRevision(value => value + 1);
 
   return <section className="plugin-market" aria-label={label('discover')}>
+    <label className="plugin-market__source">{label('directory')}
+      <NativeSelect aria-label={label('directory')} value={source} onChange={event => {
+        setLinkError('');
+        setSource(event.target.value as typeof source);
+      }}>
+        <option value="achbit">Achbit</option>
+        <option value="github">{label('github')}</option>
+        <option value="pi">Pi · npm</option>
+        <option value="dsh">DeepSeek Harness · GitHub</option>
+      </NativeSelect>
+      <span className="plugin-market__meta">{label(source === 'achbit' ? 'reviewed' : 'unreviewed')}</span>
+    </label>
+    {linkError && <p role="alert" className="settings-error">{linkError}</p>}
+    {source !== 'achbit' ? <ExternalPluginMarketplace key={source} source={source} language={language} link={link} /> : <>
     <div className="plugin-market__tools">
       <label className="plugin-market__search"><UiIcon name="search" size={16} />
         <input type="search" aria-label={label('search')} placeholder={label('search')} value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} />
@@ -121,7 +139,6 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
     <SegmentedControl className="plugin-market__categories" aria-label={label('categories')}>
       {kinds.map(value => <Button key={value} size="compact" aria-pressed={kind === value} onClick={() => { setKind(value); setPage(1); }}>{label('category.' + value)}</Button>)}
     </SegmentedControl>
-    {linkError && <p role="alert" className="settings-error">{linkError}</p>}
     {inventoryError && <p role="alert" className="settings-error">{label('inventoryFailed', { error: inventoryError })}</p>}
     {catalog.phase === 'loading' && <p role="status">{label('loading')}</p>}
     {catalog.phase === 'failed' && <div>
@@ -166,10 +183,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
         </details>
       </article>;
     })}
-    {pageCount > 1 && <nav className="plugin-market__pages" aria-label={label('pages')}>
-      <Button size="compact" variant="secondary" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>{label('previous')}</Button>
-      <span aria-live="polite">{label('page', { current: String(currentPage), total: String(pageCount) })}</span>
-      <Button size="compact" variant="secondary" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>{label('nextPage')}</Button>
-    </nav>}
+    <MarketplacePages language={language} page={currentPage} total={pageCount} changePage={setPage} />
+    </>}
   </section>;
 }

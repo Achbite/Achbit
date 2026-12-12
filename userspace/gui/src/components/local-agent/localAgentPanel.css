@@ -2283,12 +2283,6 @@
 .local-agent__unapplied-input pre { max-height: 220px; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--ac-foreground); }
 .local-agent__unapplied-input-plugins { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
-@media (max-width: 560px) {
-  .local-agent .achbit-session-model__context {
-    display: none;
-  }
-}
-
 .local-agent__composer-hint {
   padding: 4px 4px 0;
   color: var(--ac-faint);
@@ -2370,8 +2364,8 @@
 .local-agent__composer-actions { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; }
 @container composer (max-width: 560px) {
   .local-agent__composer-footer { padding-inline: 8px; gap: 6px; }
-  .local-agent__composer-tools { flex: 1 1 auto; gap: 4px; }
-  .achbit-session-model__selector { max-width: min(200px, 48cqi); gap: 5px; }
+  .local-agent__composer-tools { flex-shrink: 0; gap: 4px; }
+  .achbit-session-model__selector { max-width: 17em; gap: 5px; }
   .local-agent__composer-primary-actions, .local-agent__composer-actions { gap: 5px; }
 }
 @container composer (max-width: 350px) {

@@ -341,11 +341,14 @@ async fn run() {
     .inspect_err(|error| eprintln!("host_force_quit_job_unavailable: {error}"))
     .ok();
     match service_plugins::sources(&user_settings) {
-        Ok(sources) => gui_state.service_plugins.activate(
-            &sources,
-            &user_directories.data_dir,
-            service_plugins::Activation::HostStartup,
-        ),
+        Ok(sources) => {
+            // Optional services publish readiness independently of Host startup.
+            gui_state.service_plugins.activate_with_node(
+                &sources,
+                &user_directories.data_dir,
+                || session_service::resolve_node().map_err(|e| e.message),
+            );
+        }
         Err(error) => eprintln!("Service plugin settings invalid: {error}"),
     }
     let gui = Arc::new(Mutex::new(gui_state));

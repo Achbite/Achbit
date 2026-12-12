@@ -15,13 +15,15 @@ function ReviewRouteEditor({ initial, onClose, snapshot, language, refresh }: Pr
 }) {
   const tr = projectText(language);
   const [draft, setDraft] = useState(initial);
+  const [remember, setRemember] = useState(false);
   const registry = useRegistrations(true);
   const reviewers = snapshot.members.filter(member => member.enabled && registry.entries.some(reg =>
     reg.enabled && reg.kind === 'native' && reg.id === member.registrationId));
-  return <Editor language={language} draft={draft} onClose={onClose} onSave={() => { onClose(); refresh(); }}
+  return <Editor language={language} draft={[draft, remember]} onClose={onClose} onSave={() => { onClose(); refresh(); }}
     title={tr(initial.revision ? 'editRoute' : 'newRoute')} submit={() => collaboration.saveReviewRoute(snapshot.projectId, {
       ...draft, messageType: draft.messageType.trim(),
-    }, snapshot.scopeSessionId)}>
+    }, snapshot.scopeSessionId, remember)}>
+    <label className="project-check"><ToggleSwitch checked={remember} onChange={e=>setRemember(e.target.checked)} />{tr('rememberTeam')}</label>
     <label>{tr('reviewType')}<input data-editor-focus required readOnly={!!initial.revision} value={draft.messageType}
       placeholder="plan.changed" onChange={e => setDraft({ ...draft, messageType: e.target.value })}/></label>
     <label>{tr('independentReviewer')}<NativeSelect required value={draft.reviewerId}

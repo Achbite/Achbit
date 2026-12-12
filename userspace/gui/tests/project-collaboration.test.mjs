@@ -743,6 +743,88 @@ test('an edited setup request and its retry target one independent catalog conve
 });
 
 
+test('plugin adaptation submits only the reviewed draft to its own session, outside agent registration history', async t => {
+  const [{ agentSetupConversations }, views] = await loadGuiModules(t, [
+    '/src/components/collaboration/agentSetupConversation.ts', '/src/services/interfaceReload.ts',
+  ]);
+  const sessionId = 'session:plugin-adaptation:test';
+  const draft = { requestId: 'test', pluginId: 'example/pkg', message: 'Only inspect this plugin.' };
+  const opened = [];
+  const requests = [];
+  const release = views.registerInterfaceReloadGuard(() => ({label: 'Adaptation', busy: true}));
+  t.after(release);
+  t.after(views.registerInterfaceReloadGuard(() => ({label: 'Separate draft', busy: false})));
+  installGuiFetch(t, async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (url.pathname.endsWith('/sessions')) return Response.json({ ok: false, error: 'conversation_session_exists' });
+    if (init.method === 'PATCH') return ok({ projects: [], sessions: [] });
+    assert.equal(decodeURIComponent(url.pathname), '/api/conversation/sessions/' + sessionId + '/commands');
+    if (requests.length === 3) throw new Error('Lost response');
+    return ok({ schemaVersion: 'achbit.command-reply.v3', commandId: body.commandId, sessionId, status: 'replayed', revision: 3 });
+  });
+  const actions = agentSetupConversations([{ id: sessionId, title: 'Adapt example/pkg' }], 'en-US', async id => {
+    assert.deepEqual(views.interfaceReloadGuards(), [{label: 'Separate draft', busy: false}]);
+    opened.push(id);
+    return true;
+  });
+  assert.deepEqual(actions.recent, []);
+  await assert.rejects(actions.start(draft, release), /Lost response/);
+  assert.deepEqual(opened, []);
+  assert.equal(views.interfaceReloadGuards().length, 2);
+  await actions.start(draft, release);
+  assert.deepEqual(requests[2], requests[5]);
+  assert.deepEqual(requests.slice(0, 2), [{ sessionId }, { title: 'Adapt example/pkg' }]);
+  assert.equal(requests[2].text, draft.message);
+  assert.equal(requests[2].sessionId, sessionId);
+  assert.equal(requests[2].commandId, 'command:plugin-adaptation:test');
+  assert.deepEqual(opened, [sessionId]);
+});
+
+for (const [language, title] of [['en-US', 'source snapshot'], ['zh-CN', '源码快照']]) {
+  test(`plugin snapshots bind to the independent session input, retry without duplication, and never enter the command text (${language})`, async t => {
+    const [{ agentSetupConversations }] = await loadGuiModules(t, ['/src/components/collaboration/agentSetupConversation.ts']);
+    const sessionId = 'session:plugin-adaptation:snapshot-test';
+    const snapshot = JSON.stringify({ files: [{ path: 'example.ts', text: 'example contents 代码\n'.repeat(2600) }] });
+    const attachment = 'example/demo · ' + title + '\n' + snapshot;
+    const draft = { requestId: 'snapshot-test', pluginId: 'example/demo', message: 'Read only', snapshot, snapshotLanguage: language };
+    const inputs = [], commands = [], opened = [];
+    const reference = { referenceId: 'input:one', workspaceId: 'workspace:input', logicalPath: 'user-input.txt',
+      displayName: 'example/demo · ' + title, kind: 'file', mediaType: 'text/plain', byteLength: Buffer.byteLength(attachment), source: 'pastedText' };
+    installGuiFetch(t, async (url, init) => {
+      const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/sessions')) return Response.json({ ok: false, error: 'conversation_session_exists' });
+      if (init.method === 'PATCH') return ok({ projects: [], sessions: [] });
+      if (path.includes('/input-resources/')) {
+        assert.ok(path.startsWith('/api/conversation/sessions/' + sessionId + '/input-resources/'));
+        assert.equal(init.body, attachment);
+        inputs.push(path.split('/').at(-1));
+        if (inputs.length === 1) throw new Error('Upload interrupted');
+        return ok({ text: '', reference });
+      }
+      assert.equal(path, '/api/conversation/sessions/' + sessionId + '/commands');
+      commands.push(JSON.parse(init.body));
+      if (commands.length === 1) throw new Error('Lost acknowledgement');
+      return ok({ schemaVersion: 'achbit.command-reply.v3', commandId: commands[0].commandId, sessionId, status: 'replayed', revision: 3 });
+    });
+    const actions = agentSetupConversations([], language, async id => { opened.push(id); return true; });
+    const otherLanguage = agentSetupConversations([], language === 'en-US' ? 'zh-CN' : 'en-US', async () => false);
+    await assert.rejects(otherLanguage.start(draft), /Upload interrupted/);
+    assert.equal(commands.length, 0);
+    await assert.rejects(actions.start(draft), /Lost acknowledgement/);
+    assert.deepEqual(opened, []);
+    await actions.start(draft);
+    assert.equal(inputs.length, 3);
+    assert.equal(new Set(inputs).size, 1);
+    assert.notEqual(inputs[0], commands[0].commandId, 'large editable drafts use commandId for a separate text upload');
+    assert.deepEqual(commands[0], commands[1]);
+    assert.equal(commands[0].text, draft.message);
+    assert.deepEqual(commands[0].filesystemReferences, [reference]);
+    assert.ok(!JSON.stringify(commands[0]).includes('example contents'));
+    assert.deepEqual(opened, [sessionId]);
+  });
+}
+
 test('bus filters use scoped identities, message types and tags, and detail reads reject a foreign session', async t=>{
   const [{filterProjectEvents},{collaboration}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',api]);
   const event={sequence:9,scopeSessionId:'s',type:'message.sent',messageType:'question',category:'communication',
@@ -1138,4 +1220,97 @@ test('each change of the conversation member policy carries its own Host request
   await collaboration.setCustomizationPolicy('museum', 'evening', false);
   assert.deepEqual(requests.map(req => req.enabled), [true, false]);
   assert.notEqual(requests[0].requestId, requests[1].requestId);
+});
+
+test('conversation history follows the Host cursor across sparse ids, older pages and live bursts', async t => {
+  const [{includeBusPage},{collaboration}] = await loadGuiModules(t, [
+    '/src/components/collaboration/useBusHistory.ts', api,
+  ]);
+  const page = (ids, more) => ({events:ids.map(sequence=>({sequence,scopeSessionId:'s'})),hasEarlierEvents:more});
+  const range = (start, count) => Array.from({length:count},(_,i)=>i+start);
+  assert.equal(includeBusPage(undefined,page([44],false),44).before,undefined);
+  const first = includeBusPage(undefined,page(range(22,80),true),101);
+  assert.equal(first.before,22);
+  const live = includeBusPage(first,page(range(23,80),true),102);
+  assert.equal(live.before,22);
+  const all = includeBusPage(live,page(range(1,21),false),21);
+  assert.deepEqual(all.events.map(e=>e.sequence),range(1,102));
+  assert.equal(all.before,undefined);
+  const disjoint = includeBusPage(all,page([200,205],true),205);
+  assert.equal(disjoint.before,200);
+  const joined = includeBusPage(disjoint,page([102,114,119],true),199);
+  assert.equal(joined.before,undefined);
+  assert.deepEqual(joined.events.slice(-4).map(e=>e.sequence),[114,119,200,205]);
+  assert.equal(includeBusPage(first,page([],false),21).before,undefined);
+  let response = page([44],false);
+  installGuiFetch(t, (_,init) => {
+    assert.deepEqual(JSON.parse(init.body), {action:'events.read', projectId:'p', scopeSessionId:'s', beforeSequence:75, waitMs:0, afterSequence:0});
+    return ok(response);
+  });
+  const read = () => collaboration.busPage('p','s',undefined,new AbortController().signal,75);
+  assert.deepEqual(await read(),response);
+  response = page([75],false);
+  await assert.rejects(read(), /scope_mismatch/);
+  response = page([43],false);
+  response.events[0].scopeSessionId = 'wrong';
+  await assert.rejects(read(), /scope_mismatch/);
+});
+
+test('one scoped observation serves simultaneous readers until the last leaves, without sharing across sessions or Hosts', async t => {
+  const [{subscribeProject}] = await loadGuiModules(t, ['/src/components/collaboration/projectSubscription.ts']);
+  const pending = [];
+  installGuiFetch(t, (_, init) => new Promise(resolve => pending.push({ ...JSON.parse(init.body), signal:init.signal, resolve })));
+  const received = [];
+  const open = (id, session = 's', host = 'h', initializeTeam = false) =>
+    subscribeProject('project', session, host, {initializeTeam,publish:({snapshot})=>received.push([id, snapshot?.snapshotRevision])});
+  const release = async (request, revision, members = [{id:'m'}]) => {
+    request.resolve(ok({projectId:'project', scopeSessionId:request.scopeSessionId, snapshotRevision:revision, members}));
+    await new Promise(r => setImmediate(r));
+  };
+  const question = open('question'), rail = open('rail','s','h',true);
+  assert.equal(pending.length,1);
+  await release(pending[0],'r1');
+  assert.equal(pending[1].afterRevision,'r1');
+  assert.equal(pending[1].waitMs,25000);
+  const reader = open('reader');
+  assert.equal(pending.length,2);
+  assert.deepEqual(received,[['question','r1'],['rail','r1'],['reader','r1']]);
+  const sibling = open('sibling','s2'), replaced = open('replacement','s','new-host');
+  assert.equal(pending.length,4);
+  assert.equal(pending[2].scopeSessionId,'s2');
+  question.unsubscribe(); rail.unsubscribe();
+  assert.equal(pending[1].signal.aborted,false);
+  await release(pending[1],'r2');
+  assert.deepEqual(received.slice(3),[['reader','r2']]);
+  reader.unsubscribe();
+  assert.equal(pending[4].signal.aborted,true);
+  assert.equal(pending[2].signal.aborted,false);
+  sibling.unsubscribe(); replaced.unsubscribe();
+  await release(pending[4],'late');
+  assert.deepEqual(received.slice(3),[['reader','r2']]);
+});
+
+test('a read-only observer cannot activate an empty team, even after a planner departs mid-read', async t => {
+  const [{subscribeProject}] = await loadGuiModules(t, ['/src/components/collaboration/projectSubscription.ts']);
+  const pending = [];
+  installGuiFetch(t, (_, init) => new Promise(resolve => pending.push({ ...JSON.parse(init.body), signal:init.signal, resolve })));
+  const open = initializeTeam => subscribeProject('p','s','h',{initializeTeam,publish(){}});
+  const finish = async (index, members=[]) => {
+    pending[index].resolve(ok({projectId:'p',scopeSessionId:'s',snapshotRevision:'v'+index,members}));
+    await new Promise(r => setImmediate(r));
+  };
+  const readOnly = open(false), transient = open(true);
+  transient.unsubscribe();
+  await finish(0);
+  assert.equal(pending[1].action,'project.snapshot');
+  assert.equal(pending[1].afterRevision,'v0');
+  const planner = open(true);
+  assert.equal(pending[1].signal.aborted,true);
+  await finish(2);
+  assert.equal(pending[3].action,'team.activate');
+  await finish(3);
+  await finish(4,[{id:'coordinator'}]);
+  assert.equal(pending[5].afterRevision,'v4');
+  planner.unsubscribe(); readOnly.unsubscribe();
+  assert.equal(pending[5].signal.aborted,true);
 });

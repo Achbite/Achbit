@@ -9,7 +9,8 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'reac
 import type { CollaborationAttempt, CollaborationEvent, CollaborationMember, CollaborationSnapshot, CollaborationTask } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary, IconButton, PanelHeader, UiIcon } from '../../ui-components';
-import { collaboration, readEarlierEvents } from '../../services/collaboration';
+import { collaboration } from '../../services/collaboration';
+import { useBusHistory } from './useBusHistory';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSessionStatuses } from '../../state/useSessionStatuses';
 import { SessionRunStatus } from '../local-agent/SessionRunStatus';
@@ -338,25 +339,10 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
   const tr = projectText(language);
   const projectName = useLocalAgentStore(s => s.catalog.projects.find(p => p.id === projectId)?.title
     ?? s.catalog.sessions.find(session => session.id === parentSessionId)?.title ?? tr('project'));
-  const { snapshot, error, refresh } = useProject(projectId, active, parentSessionId);
-  const [earlier, setEarlier] = useState<CollaborationEvent[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const historyRead = useRef<AbortController | null>(null);
-  useEffect(() => () => historyRead.current?.abort(), [projectId, active]);
-  const events = [...new Map([...earlier, ...(snapshot?.events ?? [])].map(row => [row.sequence, row])).values()].sort((a,b) => a.sequence - b.sequence);
-  const historyBoundary = events.find((event, i) => event.sequence > (events[i - 1]?.sequence ?? 0) + 1)?.sequence;
-  async function previousEvents() {
-    if (!historyBoundary || loadingHistory) return;
-    const owner = new AbortController();
-    historyRead.current = owner;
-    setLoadingHistory(true);
-    try {
-      setActionError('');
-      const page = await readEarlierEvents(projectId, historyBoundary, owner.signal, parentSessionId);
-      if (!owner.signal.aborted) setEarlier(current => [...page, ...current]);
-    } catch (cause) { if (!owner.signal.aborted) setActionError(String(cause)); }
-    finally { if (owner === historyRead.current) setLoadingHistory(false); }
-  }
+  const { owner, snapshot, error, refresh } = useProject(projectId, active, parentSessionId);
+  const scope = {projectId, scopeSessionId: parentSessionId};
+  const history = useBusHistory(owner, scope, snapshot, active);
+  const { events } = history;
   const [editor, setEditor] = useState<Editor | null>(() => {
     if (initialSetup === 'member') return { kind: 'member', initial: emptyMember() };
     if (initialSetup === 'template') return { kind: 'template' };
@@ -373,7 +359,6 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
     setManagement(true);
   }
   const [receipt, setReceipt] = useState('');
-  const [actionError, setActionError] = useState('');
   const head = useRef<HTMLHeadingElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -438,8 +423,9 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
           <HumanBlockers snapshot={snapshot} language={language} open={open}/>
           <NativeDecisionNotices snapshot={snapshot} scopeSessionId={parentSessionId} active={active && !management} language={language} open={open}/>
           <SessionMembers data={snapshot} sessionId={parentSessionId} language={language} read={readMember} manage={manage}/>
-        <ProjectBus scope={{projectId,scopeSessionId:parentSessionId}} events={events} total={snapshot.busEventCount} members={snapshot.members} tasks={snapshot.tasks} language={language} name={name} inspect={readMember}
-          open={open} earlier={historyBoundary !== undefined} loading={loadingHistory} loadEarlier={() => void previousEvents()} />
+          <ProjectBus scope={scope} throughSequence={snapshot.throughSequence} events={events} total={snapshot.busEventCount}
+            members={snapshot.members} tasks={snapshot.tasks} language={language} name={name} inspect={readMember}
+            open={open} earlier={history.more} loading={history.loading} loadEarlier={history.loadEarlier} historyError={history.error} />
         </div>
         {management && <>
         <EvidenceRequests key={projectId} snapshot={snapshot} language={language} refresh={refresh} openAttempt={open}/>
@@ -474,7 +460,6 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
           : editor.kind === 'template' ? <ApplyTemplate language={language} snapshot={snapshot} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }} />
           : <DispatchEditor scopeSessionId={parentSessionId} language={language} snapshot={snapshot} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }} />}</>}
       </>}
-      {actionError && <CollaborationErrorNotice language={language} error={actionError}/>}
       {receipt && <p role="status" className="project-receipt">{receipt}</p>}
     </div>
   </div>;

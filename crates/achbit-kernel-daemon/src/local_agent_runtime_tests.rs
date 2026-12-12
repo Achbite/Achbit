@@ -189,6 +189,241 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn explicit_service_startup_waits_for_the_handshake_without_blocking_another_run() {
+    use crate::service_plugins::{sources, tests::GATED_SERVER};
+    let fixture = Fixture::new();
+    let root = fixture.root.join("service");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("entry.cjs"), GATED_SERVER).unwrap();
+    std::fs::write(
+        root.join("achbit-service.json"),
+        json!({
+            "schema":achbit_kernel_abi::SERVICE_PLUGIN_PROTOCOL, "id":"sample",
+            "name":"Sample", "description":"Fixture", "entry":"entry.cjs"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let patch = |enabled| {
+        json!({"patches":{
+            "plugins.services":json!([{"id":"sample","path":root,"enabled":enabled}]).to_string()
+        }})
+    };
+    let publish = |body| {
+        crate::settings_api::publish_settings(
+            &fixture.gui,
+            &fixture.runtime,
+            fixture.runtime.runtime_transition().unwrap(),
+            body,
+            None,
+            || Ok("node".into()),
+        )
+        .0
+    };
+    let status = || {
+        let gui = fixture.gui.lock().unwrap();
+        gui.service_plugins.snapshot(
+            &sources(&gui.user_settings).unwrap(),
+            &gui.paths.directories.data_dir,
+        )["services"][0]["status"]
+            .clone()
+    };
+    std::thread::scope(|scope| {
+        let saving = scope.spawn(|| publish(patch(true)));
+        let timeout = Duration::from_secs(4);
+        let deadline = Instant::now() + timeout;
+        while !root.join("address").is_file() {
+            assert!(
+                !saving.is_finished() && Instant::now() < deadline,
+                "service never reached the handshake"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (send, receive) = mpsc::channel();
+        let fixture = &fixture;
+        let preparing = scope.spawn(move || {
+            let observed = status();
+            let second = publish(json!({"patches":{"workbench.language":"en-US"}}));
+            assert!(second.ok);
+            assert_eq!(
+                second.data.unwrap()["settings"]["workbench.language"],
+                "en-US"
+            );
+            let view = fixture.prepare("parent", false).unwrap();
+            Fixture::release(&fixture.runtime, "parent", &view).unwrap();
+            send.send(observed).unwrap();
+        });
+        let during = receive.recv_timeout(timeout);
+        let saving_waited = !saving.is_finished();
+        std::fs::write(root.join("release"), "").unwrap();
+        let saved = saving.join().unwrap();
+        assert!(saved.ok);
+        assert_eq!(
+            saved.data.unwrap()["settings"]["workbench.language"],
+            "en-US"
+        );
+        preparing.join().unwrap();
+        assert_eq!(
+            during.expect("a pending handshake blocked another run"),
+            "starting"
+        );
+        assert!(
+            saving_waited,
+            "explicit enable must wait for the service result"
+        );
+    });
+    assert_eq!(status(), "running");
+    // Reject the settings write after stopping. A restored service must be
+    // ready before we report the write error, and failed restarts stay visible.
+    let path = fixture.gui.lock().unwrap().paths.settings_path.clone();
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&before).unwrap()["workbench.language"],
+        "en-US"
+    );
+    let blocked = path.with_extension("json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let rejected = publish(patch(false));
+    assert_eq!(rejected.error.as_deref(), Some("write_settings_failed"));
+    assert_eq!(status(), "running");
+    std::fs::write(root.join("entry.cjs"), "process.exit(1)").unwrap();
+    let failed = publish(patch(false));
+    assert_eq!(failed.error.as_deref(), Some("write_settings_failed"));
+    let message = failed.message.unwrap();
+    assert!(
+        message.contains("open ") && message.contains("restore sample:"),
+        "{message}"
+    );
+    assert_eq!(status(), "failed");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir(blocked).unwrap();
+    assert!(publish(patch(false)).ok);
+    assert_eq!(status(), "stopped");
+}
+
+#[test]
+fn repeated_service_enables_wait_only_for_their_own_instance() {
+    for replace in [false, true] {
+        let fixture = Fixture::new();
+        let source = |folder: &str, id: &str, ready: bool| {
+            let path = fixture.root.join(folder);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(
+                path.join("entry.cjs"),
+                crate::service_plugins::tests::GATED_SERVER,
+            )
+            .unwrap();
+            std::fs::write(
+                path.join("achbit-service.json"),
+                json!({
+                    "schema":achbit_kernel_abi::SERVICE_PLUGIN_PROTOCOL, "id":id,
+                    "name":"Example", "description":"Fixture", "entry":"entry.cjs"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            if ready {
+                std::fs::write(path.join("release"), "").unwrap();
+            }
+            json!({"id":id,"path":path,"enabled":true})
+        };
+        let slow = source("slow", "sample", false);
+        let fast = source("fast", "other", true);
+        let replacement = source("replacement", "sample", true);
+        let enable = |id: &str, sources: &[&Value]| {
+            let response = crate::settings_api::publish_settings(
+                &fixture.gui,
+                &fixture.runtime,
+                fixture.runtime.runtime_transition().unwrap(),
+                json!({"patches":{"plugins.services":serde_json::to_string(sources).unwrap()}}),
+                Some(id),
+                || Ok("node".into()),
+            )
+            .0;
+            assert!(response.ok, "{:?}", response.message);
+            response.data.unwrap()["application"].clone()
+        };
+        enable("other", &[&fast]);
+        std::thread::scope(|scope| {
+            let timeout = Duration::from_secs(4);
+            let deadline = Instant::now() + timeout;
+            let first = scope.spawn(|| enable("sample", &[&slow, &fast]));
+            while !fixture.root.join("slow/address").exists() {
+                assert!(!first.is_finished() && Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let published = fixture.gui.lock().unwrap().settings_changes.subscribe();
+            let duplicate = scope.spawn(|| enable("sample", &[&slow, &fast]));
+            while !published.has_changed().unwrap() {
+                assert!(Instant::now() < deadline, "second save was blocked");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (send, recv) = mpsc::channel();
+            let (slow, fast) = (&slow, &fast);
+            scope.spawn(move || send.send(enable("other", &[slow, fast])).unwrap());
+            let other = recv.recv_timeout(timeout);
+            let both_waiting = !first.is_finished() && !duplicate.is_finished();
+            let updated = replace.then(|| enable("sample", &[&replacement, fast]));
+            std::fs::write(fixture.root.join("slow/release"), "").unwrap();
+            assert!(
+                both_waiting,
+                "duplicate enable returned before the service handshake"
+            );
+            assert_eq!(other.unwrap()["status"], "running");
+            if let Some(app) = updated {
+                assert_eq!(app["status"], "running");
+            }
+            let original = first.join().unwrap();
+            assert_eq!(original, duplicate.join().unwrap());
+            assert_eq!(
+                original["status"],
+                if replace { "failed" } else { "running" }
+            );
+            if replace {
+                assert!(original["error"].as_str().is_some_and(|s| !s.is_empty()));
+            }
+        });
+        fixture
+            .gui
+            .lock()
+            .unwrap()
+            .service_plugins
+            .shutdown()
+            .unwrap();
+    }
+}
+
+#[test]
+fn role_read_failure_leaves_no_unpublished_runtime_and_refresh_keeps_the_captured_role() {
+    let fixture = Fixture::new();
+    let db = rusqlite::Connection::open(fixture.runtime.session_store_path.as_ref()).unwrap();
+    let change_role = |role: Value| {
+        db.execute("INSERT INTO session_events(session_id,sequence,event_id,event_type,payload_json,occurred_at)
+            SELECT 'session:parent',max(sequence)+1,'event:role-'||max(sequence),'session.collaboration.updated',?1,?2
+            FROM session_events WHERE session_id='session:parent'",
+            rusqlite::params![json!({"role":role}).to_string(), crate::now_text()]).unwrap();
+    };
+    change_role(json!(17));
+    let error = fixture.prepare("parent", false).unwrap_err();
+    assert_eq!(error.code, "session_role_read_failed");
+    fixture
+        .runtime
+        .with_deletable_archives(["session:parent"], || Ok(()))
+        .unwrap();
+    change_role(json!("planner"));
+    let first = fixture.prepare("parent", false).unwrap();
+    assert_eq!(first["collaborationRole"], "planner");
+    change_role(json!("standard"));
+    let refreshed = fixture.prepare("parent", false).unwrap();
+    assert_eq!(refreshed["collaborationRole"], "planner");
+    Fixture::release(&fixture.runtime, "parent", &refreshed).unwrap();
+    fixture
+        .runtime
+        .delete_session_archive("session:parent")
+        .unwrap();
+}
+
+#[test]
 fn archive_deletion_preserves_failed_desktop_release_until_the_owning_run_retries() {
     use crate::desktop_tools::{DesktopExecutor, DesktopHost};
     use std::sync::atomic::{AtomicUsize, Ordering};

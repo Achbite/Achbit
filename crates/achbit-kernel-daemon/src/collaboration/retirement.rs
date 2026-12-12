@@ -9,12 +9,16 @@ pub(super) fn admit(member: &Value) -> R<()> {
 }
 
 fn outstanding(db: &Connection, p: &str, m: &str) -> R<Vec<Value>> {
-    json_rows(db, "SELECT json_object('taskId',a.task,'attemptId',a.id,'status',a.status)
-      FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
-      WHERE a.project=? AND t.member=? AND (a.status IN ('queued','running','waiting') OR
-          (a.status IN ('failed','cancelled') AND (instr(a.data->>'$.result','external_agent_cleanup_unconfirmed:')>0
-           OR instr(a.data->>'$.result','external_agent_cleanup_failed:')>0 OR instr(a.data->>'$.result','external_agent_guardian_wait:')>0)))
-      ORDER BY a.rowid",params![p,m])
+    json_rows(
+        db,
+        concat!(
+            include_str!("attempt_lifetime.sql"),
+            "SELECT json_object('taskId',a.task,'attemptId',a.id,'status',a.status)
+       FROM outstanding_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+       WHERE a.project=? AND t.member=? ORDER BY a.ordinal"
+        ),
+        params![p, m],
+    )
 }
 
 fn dependencies(db: &Connection, p: &str, m: &str) -> R<Vec<Value>> {
@@ -168,6 +172,14 @@ pub(super) fn command(db: &Connection, p: &str, v: &Value) -> R<Value> {
     )?;
     if state == "stopping" {
         for a in &active {
+            // A previous checkpoint can still own process cleanup. Cancelling
+            // its task now would act on the successor instead.
+            if a["status"] == "waiting" && !db.query_row(
+                "SELECT id=?3 FROM collab_attempts WHERE project=?1 AND task=?2 ORDER BY rowid DESC LIMIT 1",
+                params![p,id(a,"taskId")?,id(a,"attemptId")?], |row|row.get::<_,bool>(0)
+            )? {
+                continue;
+            }
             if matches!(opt(a, "status"), Some("queued" | "running" | "waiting")) {
                 work::task_action(
                     db,

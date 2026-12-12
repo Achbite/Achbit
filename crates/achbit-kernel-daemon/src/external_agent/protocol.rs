@@ -697,10 +697,12 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                         }
                         self.confirm_mail(&batch, ExternalMailReceipt::Accepted)
                             .await?;
-                        let completed_text = std::mem::take(&mut self.dsh_public_partial);
-                        if assignment.is_none() {
-                            assignment = Some(delivery(completed_text, inbox_task, &batch)?);
-                        }
+                        record_delivery(
+                            &mut assignment,
+                            std::mem::take(&mut self.dsh_public_partial),
+                            inbox_task,
+                            &batch,
+                        )?;
                         batch = self.offer_mail().await?;
                         if batch.is_empty() {
                             #[cfg(unix)]
@@ -954,14 +956,12 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 }
             }
             self.close_inputs().await?;
-            let completed = delivery(
+            record_delivery(
+                &mut assignment,
                 std::mem::take(&mut text),
-                inbox_task || assignment.is_some(),
+                inbox_task,
                 &batch,
             )?;
-            if assignment.is_none() {
-                assignment = Some(completed);
-            }
             batch = self.offer_mail().await?;
             if batch.is_empty() {
                 return Ok(assignment.expect("completed assignment"));
@@ -1109,6 +1109,19 @@ fn append(text: &mut String, s: &str) -> Result<(), String> {
         Ok(())
     }
 }
+// Every additional mail turn must complete on its own terms. Only the initial
+// assignment is returned to the caller when the mailbox is drained.
+fn record_delivery(
+    assignment: &mut Option<String>,
+    text: String,
+    inbox_task: bool,
+    batch: &[Value],
+) -> Result<(), String> {
+    let completed = delivery(text, inbox_task || assignment.is_some(), batch)?;
+    assignment.get_or_insert(completed);
+    Ok(())
+}
+
 fn delivery(text: String, mail_turn: bool, batch: &[Value]) -> Result<String, String> {
     if !text.trim().is_empty() {
         return Ok(text);
@@ -1257,6 +1270,26 @@ mod tests {
         );
         assert!(dsh_member_model(&account_defaults, "flash").is_err());
         assert!(dsh_member_model(&json!([]), "").is_err());
+    }
+
+    #[test]
+    fn later_mail_must_deliver_without_replacing_the_original_result() {
+        let mut assignment = None;
+        record_delivery(&mut assignment, "First".into(), false, &[]).unwrap();
+        record_delivery(
+            &mut assignment,
+            String::new(),
+            false,
+            &[json!({"type":"notice"})],
+        )
+        .unwrap();
+        let question = [json!({"type":"question","text":"A second request?"})];
+        assert_eq!(
+            record_delivery(&mut assignment, String::new(), false, &question).unwrap_err(),
+            "external_agent_missing_delivery"
+        );
+        record_delivery(&mut assignment, "Second".into(), false, &question).unwrap();
+        assert_eq!(assignment.as_deref(), Some("First"));
     }
 
     #[test]

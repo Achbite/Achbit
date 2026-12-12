@@ -168,14 +168,38 @@ test('existing model choices persist independently and reuse confirmed state; ne
   await flush();
   assert.equal(saved.enabled, false);
   assert.equal(saved.name, 'Saved name');
-  const number = elements(editor.tree, node => node.props.label === 'Context window')[0];
+  const contextField = editor => elements(editor.tree, node => node.props.label === 'Context window')[0];
+  const number = contextField(editor);
   assert.equal(await number.props.onCommit(64_000), true);
   assert.equal(saved.contextWindowTokens, 64_000);
   assert.equal(saved.enabled, false, 'the next change uses the acknowledged profile, not the opening snapshot');
+  const shortcut = (field, label) => elements(capture(field.type, field.props).tree, node => node.props.children === label)[0];
+  for (const [label, value] of [['1M', 1_000_000], ['512K', 512_000]]) {
+    const previous = saved;
+    shortcut(number, label).props.onClick();
+    await flush();
+    assert.deepEqual(saved, { ...previous, contextWindowTokens: value });
+  }
   const created = capture(ModelEditor, { ...props, profile: { ...props.profile, id: 'model:new' }, onRemove() {} });
   assert.match(created.html, /type="submit"[^>]*>Add model/);
   const count = writes.length;
-  await elements(created.tree, node => node.props.label === 'Context window')[0].props.onCommit(32_000);
+  shortcut(contextField(capture(ModelEditor, { ...props, profile: saved })), '512K').props.onClick();
+  await flush();
+  assert.equal(writes.length, count, 'selecting the saved window does not repeat the write');
+  await contextField(created).props.onCommit(32_000);
+  shortcut(contextField(created), '1M').props.onClick();
+  let stage = 0;
+  function NewDraft() {
+    const field = contextField({ tree: ModelEditor({ ...props, onRemove() {} }) });
+    if (stage === 0) void field.props.onCommit(1_000_000);
+    else if (stage === 1) field.props.onDraftChange(888_000);
+    else assert.equal(field.props.value, 1_000_000, 'Escape still restores the last explicit choice after typing');
+    stage++;
+    return null;
+  }
+  renderToStaticMarkup(createElement(NewDraft));
+  assert.equal(stage, 3);
+  await flush();
   assert.equal(writes.length, count, 'a new model is not created by editing one option');
 });
 

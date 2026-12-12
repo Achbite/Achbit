@@ -54,11 +54,15 @@ fn cannot_disable(rule: &ThinkingPolicy, effort: Option<&str>) -> bool {
         || rule.disable == DisableThinking::ThroughHigh && matches!(effort, Some("xhigh" | "max"))
 }
 
-pub(crate) fn qwen4_chat_efforts(profile: &ResolvedLlmProfile) -> Option<&'static [&'static str]> {
-    (profile.connection.adapter_id == "dashscope"
-        && profile.kind == "openaiCompatible"
-        && profile.model == "qwen4-max")
-        .then_some(&["low", "high", "xhigh"])
+pub(crate) fn qwen_chat_efforts(profile: &ResolvedLlmProfile) -> Option<&'static [&'static str]> {
+    if profile.connection.adapter_id != "dashscope" || profile.kind != "openaiCompatible" {
+        return None;
+    }
+    match profile.model.as_str() {
+        "qwen4-max" => Some(&["low", "high", "xhigh"]),
+        "qwen3.8-flash" => Some(&[]),
+        _ => None,
+    }
 }
 
 pub(crate) fn thinking_required(profile: &ResolvedLlmProfile) -> bool {

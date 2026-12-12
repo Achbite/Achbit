@@ -118,6 +118,145 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     await record('plugin-market-install-' + lang + '-' + width, { queued, persisted, retriedInstall, error, success, managed },
       queued.busy && queued.writes.length === 1 && first?.id === 'echo' && first.version === '1.0.0' && first.kind === 'guidance' && first.manifestId === 'Echo Demonstration' && first.sha256 === 'b'.repeat(64)
       && managed && persisted && (lang === 'en-US' ? retriedInstall && error.includes('Fixture startup failed') && !success : error === '' && success === installed));
+    await click(marketButton);
+    const sourcePicker = lang === 'zh-CN' ? '市场来源' : 'Directory';
+    const reviewed = await evaluate("document.querySelector('.plugin-market__source span')?.innerText");
+    const writesBefore = await evaluate('window.marketplaceFixture.installations.length');
+    await selectFixture(sourcePicker, 'github');
+    const lazy = await evaluate('window.marketplaceFixture.externalReads.length === 0');
+    await type('.plugin-market form input', 'example/plugins');
+    await click('.plugin-market form button');
+    await until("document.querySelectorAll('.plugin-market article').length === 2");
+    const external = await evaluate(`[...document.querySelectorAll('.plugin-market article')].map(row=>({
+      text:row.innerText,actions:[...row.querySelectorAll('button')].map(b=>b.innerText),
+      source:row.querySelector('a')?.href,fits:row.scrollWidth<=row.clientWidth+1
+    }))`);
+    const unreviewed = await evaluate("document.querySelector('.plugin-market__source span')?.innerText");
+    const cn = lang === 'zh-CN';
+    const inspectLabel = cn ? '下载并检查' : 'Download & inspect';
+    await record('external-market-github-' + lang, { lazy, external, reviewed, unreviewed }, lazy && external[0].text.includes(description) &&
+      reviewed === (cn ? '经 Achbit 开发者审查' : 'Reviewed by Achbit developers') &&
+      unreviewed === (cn ? '未经 Achbit 开发者审查' : 'Not reviewed by Achbit developers') &&
+      external[0].text.includes('example/achbit-market-fixture/plugins/echo') &&
+      external[0].actions.length === 2 && external[0].actions[1] === inspectLabel && external[1].actions.length === 1 &&
+      external.every(item => item.fits && item.source.endsWith('/example/plugins/blob/HEAD/plugins.json') &&
+        item.actions[0] === (cn ? 'AI 适配…' : 'Adapt with AI…')));
+    const inspect = '.plugin-market__action button:last-child';
+    const assessment = '.plugin-market__assessment';
+    const assessed = () => evaluate(`(() => {
+      const box=document.querySelector('${assessment}');
+      return {text:box.innerText, buttons:[...box.querySelectorAll('button')].map(b=>b.innerText),fits:box.scrollWidth<=box.clientWidth+1,
+        plugin:box.closest('article')?.getAttribute('aria-label'), count:document.querySelectorAll('${assessment}').length,
+        writes:window.marketplaceFixture.installations.length};
+    })()`);
+    await click(inspect);
+    await until("document.querySelector('.plugin-market__assessment')");
+    const checked = await assessed();
+    await record('external-market-skill-' + lang, checked, checked.plugin==='Echo Tools' && checked.count===1 && checked.fits &&
+      checked.writes===writesBefore && checked.text.includes(commit) && checked.text.includes('SKILL.md') &&
+      checked.text.includes(cn ? '可尝试复用单文件 Skill' : 'Single-file Skill candidate') && checked.text.includes(cn ? '请保留作者、来源和许可证' : 'Keep the author, source and license') &&
+      checked.buttons.length===3);
+    await click(assessment + ' button:nth-child(2)');
+    await until("window.marketplaceFixture.nativeExports.length===1");
+    const [nativeFile] = await evaluate('window.marketplaceFixture.nativeExports');
+    await evaluate('window.__ACHBIT_BROWSER_PREVIEW__=true');
+    await click(assessment + ' button:nth-child(2)');
+    await until("window.marketplaceFixture.downloaded.length===1");
+    const [skill] = await evaluate('window.marketplaceFixture.downloaded');
+    await evaluate('window.__ACHBIT_BROWSER_PREVIEW__=false');
+    await record('native-plugin-export-' + lang, nativeFile, nativeFile.filename==='SKILL.md' && nativeFile.text===skill.text);
+    await record('external-market-export-' + lang, skill, skill.filename==='SKILL.md' &&
+      skill.text==='---\nname: echo\ndescription: Echo a request.\n---\n\nRepeat the request verbatim.\n');
+    await selectFixture(sourcePicker, 'dsh');
+    await until("document.querySelector('.plugin-market article h3')?.innerText==='example/sample-dsh'");
+    await click('.plugin-market article button');
+    await until("document.querySelector('.plugin-market__draft textarea')");
+    await key('Escape');
+    const canceled = await evaluate("!document.querySelector('.plugin-market__draft') && !window.marketplaceFixture.adaptations.length && !window.marketplaceFixture.guards().length");
+    await click('.plugin-market article[aria-label="example/slow-dsh"] ' + inspect);
+    await until("document.querySelector('.plugin-market article button[aria-busy=true]')");
+    await selectFixture(sourcePicker, 'pi');
+    await until("document.querySelector('.plugin-market article h3')?.innerText.includes('@example/long-pi')");
+    await click('.plugin-market article button');
+    await until("document.querySelector('.plugin-market__draft textarea')");
+    const draft = await evaluate(`(() => {
+      const dialog=document.querySelector('.plugin-market__draft');
+      return {text:dialog.querySelector('textarea').value, fits:dialog.scrollWidth<=dialog.clientWidth+1, focus:document.activeElement.tagName};
+    })()`);
+    const aborted = await evaluate("window.marketplaceFixture.abortedInspection && !document.querySelector('.plugin-market__assessment')");
+    await record('external-market-draft-' + lang, {canceled,draft,aborted}, canceled && aborted && draft.fits && draft.focus==='TEXTAREA' &&
+      draft.text.includes('https://www.npmjs.com/package/@example/long-pi-package-for-reading/v/1.4.0') && !draft.text.includes('Untrusted catalog text.'));
+    await type('.plugin-market__draft textarea', 'Edited request for review');
+    const refresh = await evaluate('window.marketplaceFixture.refresh()');
+    await record('external-market-reload-' + lang, refresh, refresh.status==='needsUser' && refresh.guards.length===1 &&
+      !refresh.guards[0].busy && refresh.guards[0].label.includes('@example/long-pi'));
+    const send = '.plugin-market__draft .settings-actions button:last-child';
+    await click(send);
+    await until("document.querySelector('.plugin-market__draft [role=alert]')?.innerText.includes('Lost acknowledgement')");
+    const retained = await evaluate(`window.marketplaceFixture.guardedWhileSending && window.marketplaceFixture.refresh().status === 'needsUser' &&
+      !window.marketplaceFixture.guards()[0].busy && document.querySelector('.plugin-market__draft textarea').value==='Edited request for review'`);
+    await click(send);
+    await until("!document.querySelector('.plugin-market__draft')");
+    const sent = await evaluate(`({requests:window.marketplaceFixture.adaptations, writes:window.marketplaceFixture.installations.length,
+      opened:window.marketplaceFixture.canOpenChat && !window.marketplaceFixture.guards().length,
+      fits:document.querySelector('.plugin-market').scrollWidth<=document.querySelector('.plugin-market').clientWidth+1})`);
+    await record('external-market-retry-' + lang, sent, retained && sent.opened && sent.fits && sent.writes===writesBefore && sent.requests.length===2 &&
+      sent.requests[0].pluginId==='@example/long-pi-package-for-reading' && sent.requests[0].message==='Edited request for review' &&
+      sent.requests[0].requestId===sent.requests[1].requestId && !sent.requests[0].snapshot);
+    await selectFixture(sourcePicker, 'dsh');
+    await until("document.querySelector('.plugin-market article h3')?.innerText==='example/sample-dsh'");
+    await click(inspect);
+    await until("document.querySelector('.plugin-market article [role=alert]')?.innerText.includes('503')");
+    await click(inspect);
+    await until("document.querySelector('.plugin-market__assessment')");
+    const runtime = await assessed();
+    await record('external-market-rewrite-' + lang, runtime, runtime.count===1 && runtime.plugin==='example/sample-dsh' &&
+      runtime.fits && runtime.text.includes('1'.repeat(40)) && runtime.text.includes('dsh.bundle.patch') &&
+      runtime.text.includes(cn ? '仅下载了部分源码' : 'Partial download') &&
+      runtime.text.includes(cn ? '需要重写运行时逻辑' : 'Runtime code needs rewriting') && runtime.buttons.length===2);
+    await click(assessment + ' button:first-child');
+    await until("window.marketplaceFixture.nativeExports.length===2");
+    await evaluate('window.__ACHBIT_BROWSER_PREVIEW__=true');
+    await click(assessment + ' button:first-child');
+    await until("window.marketplaceFixture.downloaded.length===2");
+    await evaluate('window.__ACHBIT_BROWSER_PREVIEW__=false');
+    await until("JSON.stringify(window.marketplaceFixture.nativeExports)===JSON.stringify(window.marketplaceFixture.downloaded)");
+    await click(assessment + ' button:last-child');
+    await until("document.querySelector('.plugin-market__draft textarea')");
+    const review = await evaluate(`({label:document.querySelector('.plugin-market__draft label').innerText,
+      draft:document.querySelector('.plugin-market__draft textarea').value, sent:window.marketplaceFixture.adaptations.length})`);
+    await record('external-market-attachment-' + lang, review, review.sent===2 &&
+      review.label.includes(cn ? '模型服务商' : 'model provider') && review.label.includes(cn ? '当前默认模型' : 'current default model') &&
+      review.draft.includes('example/sample-dsh') && !review.draft.includes('cordis.patch.yml'));
+    await click(send);
+    await until("!document.querySelector('.plugin-market__draft')");
+    const handoff = await evaluate(`(() => {
+      const {downloaded,adaptations,installations,canOpenChat} = window.marketplaceFixture;
+      const {pluginId,snapshot,message} = adaptations.at(-1);
+      return {pluginId, same:snapshot===downloaded[1].text, source:snapshot?.includes('cordis.patch.yml'), filename:downloaded[1].filename,
+        submitted:adaptations.length, message, writes:installations.length,canOpenChat};
+    })()`);
+    await record('external-market-handoff-' + lang, handoff, handoff.submitted===3 && handoff.pluginId==='example/sample-dsh' &&
+      handoff.same && handoff.source && handoff.filename==='achbit-plugin-source.txt' && handoff.canOpenChat &&
+      handoff.message===review.draft && handoff.writes===writesBefore);
+    const combo = '.plugin-market article[aria-label="example/mixed-dsh"] ';
+    await click(combo + inspect);
+    await until("document.querySelector('.plugin-market__assessment select')");
+    await selectFixture(cn ? '选择要导出的 Skill' : 'Choose a Skill to export', 'skills/beta/SKILL.md');
+    await click(combo + assessment + ' button:nth-child(2)');
+    await until("window.marketplaceFixture.nativeExports.length===3");
+    await evaluate('window.__ACHBIT_BROWSER_PREVIEW__=true');
+    await click(combo + assessment + ' button:nth-child(2)');
+    await until("window.marketplaceFixture.downloaded.length===3");
+    await evaluate('window.__ACHBIT_BROWSER_PREVIEW__=false');
+    await until("JSON.stringify(window.marketplaceFixture.nativeExports)===JSON.stringify(window.marketplaceFixture.downloaded)");
+    const exported = await evaluate(`({
+      text:document.querySelector('${combo}${assessment}').innerText,
+      source:window.marketplaceFixture.downloaded[2], writes:window.marketplaceFixture.installations.length,
+      fits:document.querySelector('.plugin-market').scrollWidth<=document.querySelector('.plugin-market').clientWidth+1
+    })`);
+    await record('external-market-mixed-' + lang, exported, exported.fits && exported.text.includes(cn ? '需要适配' : 'Adaptation required') &&
+      exported.source.filename==='SKILL.md' && exported.source.text===skill.text.replace('name: echo', 'name: beta') && exported.writes===writesBefore);
   }
   await navigate('settings-layout', {largeMarket:'1'});
   await selectFixture('Language','en-US');

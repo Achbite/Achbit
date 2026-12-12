@@ -16,12 +16,15 @@ Use this manual to find out how to use the running copy of Achbit, which limits 
 | Reopen a saved conversation or find the result of a particular tool call | [Read a conversation in the GUI](conversation-reading.md) · [Query Session records](session-query.md) |
 | Create a document, deliver an existing file or show an interactive component | [Document delivery](document-delivery.md) · [Interactive previews](interactive-previews.md) |
 | Design or review a page, component or preview within a project's own conventions | [Frontend Design Skill](../plugins/achbit-frontend-design/SKILL.md) |
+| Choose a data access strategy, diagnose latency or plan recovery | [Backend Design Skill](../plugins/achbit-backend-design/SKILL.md) |
+| Review duplication, dead code or a proposed simplification | [Code Simplification Skill](../plugins/achbit-code-simplification/SKILL.md) |
+| Author or update a Skill on request | [Skill Creator](../plugins/achbit-skill-creator/SKILL.md) · [Templates](../plugins/achbit-skill-creator/references/templates.md) |
 | Inspect a browser page or operate a desktop window | [Computer Use](computer-use.md) |
 | Inspect or control an isolated Debug instance | [Debug control](debug-control.md) |
 | Install or update a plugin, check its contract or replace a GUI region | [Install and verify a plugin](plugin-development.md) · [Plugin contracts](../plugins/README.md) · [Display plugins](ui-plugins.md) |
 
 ## Scope and language
 
-Links above are relative to the installed Product guides directory (`productDocsPath`). In the product source checkout, the Frontend Design entry is at `skills/achbit-frontend-design/SKILL.md`. For development workflow, contribution rules and architecture decisions, use the development workspace's `AGENTS.md` and the product checkout's `docs/development.md`; these are not installed guides.
+Links above are relative to the installed Product guides directory (`productDocsPath`). In the product source checkout, the listed Skill entries are under `skills/<id>/SKILL.md`. Use the enabled registration in the current session for guidance. For development workflow, contribution rules and architecture decisions, use the development workspace's `AGENTS.md` and the product checkout's `docs/development.md`; these are not installed guides.
 
 The bundled installation and everyday-use guide is available in English and Simplified Chinese. Agent, debugging and plugin technical references are maintained in English. The Chinese entry pages for [DeepSeek](deepseek.zh-CN.md) and [plugin contracts](../plugins/README.zh-CN.md) point to the English guides.

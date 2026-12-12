@@ -9,6 +9,7 @@ import { t, type UiLanguage } from '../../i18n';
 import AchbitBrand from './AchbitBrand';
 import { UiIcon as AchbitShellIcon, Button, IconButton } from '../../ui-components';
 import { ProductUpdateNotice } from '../../components/shared/ProductUpdateNotice';
+import { PluginTip } from './PluginTip';
 import { SessionRunStatus } from '../../components/local-agent/SessionRunStatus';
 import { runReadMarker } from './useReadRunMarkers';
 import { canDropSidebarItem, type SidebarDragItem, type SidebarDropEdge } from './sidebarOrder';
@@ -46,6 +47,7 @@ interface AchbitSidebarProps {
     session: ConversationSessionSummary,
   ) => void;
   onOpenSettings: () => void;
+  onManagePlugins?: (opener: HTMLButtonElement) => void;
   collapsed?: boolean;
   /** The workbench places the existing sidebar action in its permanent titlebar slot. */
   renderFrame?: (body: React.ReactElement, collapseAction: ReturnType<ReturnType<typeof useUiOwner>['action']>) => React.ReactElement;
@@ -115,10 +117,12 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
   onOpenProjectContextMenu,
   onOpenSessionContextMenu,
   onOpenSettings,
+  onManagePlugins,
   collapsed = false,
   renderFrame,
 }) => {
   const identity = useUiOwner('navigation.sidebar');
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLElement>(null);
   React.useLayoutEffect(() => {
     const list = listRef.current;
@@ -462,10 +466,11 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
       <footer className="achbit-gui-sidebar-footer">
         <ProductUpdateNotice />
         <div className="achbit-gui-sidebar-footer__row">
-          <Button {...identity.action('settings', 'click')} className="achbit-gui-sidebar-settings"
+          <Button {...identity.action('settings', 'click')} ref={settingsButton} className="achbit-gui-sidebar-settings"
             aria-label={t(language, 'achbitGui.settings.entry')} onClick={onOpenSettings}>
             <AchbitShellIcon name="settings" size={17} /><span hidden={collapsed}>{t(language, 'achbitGui.settings.entry')}</span>
           </Button>
+          {onManagePlugins && <PluginTip language={language} anchor={settingsButton} onManage={onManagePlugins} />}
         </div>
       </footer>
     </div>

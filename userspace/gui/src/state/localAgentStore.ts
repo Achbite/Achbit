@@ -238,6 +238,7 @@ let generation = 0;
 let draftPreparationId: string | undefined;
 let draftPreparation: Promise<void> | null = null;
 let catalogVersion = 0;
+let pluginCatalogRequest = 0;
 let viewReadController = new AbortController();
 const childOutputs = new ChildDeliveryIndex();
 const agentFailures = new AgentFailureNotices();
@@ -487,6 +488,20 @@ function observeStatuses(set: StoreSet, owner: number, signal: AbortSignal) {
   return promise;
 }
 
+async function readPluginCatalog(set: StoreSet): Promise<void> {
+  const request = ++pluginCatalogRequest;
+  try {
+    const pluginCatalog = await getPluginCatalog();
+    if (request !== pluginCatalogRequest) return;
+    set(state => ({
+      pluginCatalog,
+      ...(state.errorSource === 'pluginCatalog' ? { error: null, errorSource: null } : {}),
+    }));
+  } catch (error) {
+    if (request === pluginCatalogRequest) throw error;
+  }
+}
+
 async function refreshProfileConfiguration(set: StoreSet): Promise<void> {
   set(state => state.profileRead.phase === 'error' ? { profileRead: reading } : state);
   const owner = executionReady;
@@ -622,7 +637,7 @@ const store = create<LocalAgentState>((set, get) => ({
               else if (!get().sessionId && restored?.draftProjectId && catalog.projects.some(item => item.id === restored.draftProjectId)) set({ draftProjectId: restored.draftProjectId });
             }
           }),
-          executionReady.then(() => getPluginCatalog()).then(pluginCatalog => set({ pluginCatalog })),
+          executionReady.then(() => readPluginCatalog(set)),
           // Both the model catalog and the conversation reader are available at Host publication.
           refreshProfileConfiguration(set),
         ]);
@@ -716,17 +731,8 @@ const store = create<LocalAgentState>((set, get) => ({
   },
 
   refreshPluginCatalog: async () => {
-    try {
-      const pluginCatalog = await getPluginCatalog();
-      set((state) => ({
-        pluginCatalog,
-        ...(state.errorSource === 'pluginCatalog'
-          ? { error: null, errorSource: null }
-          : {}),
-      }));
-    } catch (error) {
-      set({ error: errorMessage(error), errorSource: 'pluginCatalog' });
-    }
+    try { await readPluginCatalog(set); }
+    catch (error) { set({ error: errorMessage(error), errorSource: 'pluginCatalog' }); }
   },
 
   startNewSession: (projectId = null) => {

@@ -26,7 +26,7 @@ export function productDocumentation(environment: JsonObject, expanded = true) {
     '- debug-control.md: isolated Debug control',
     '- plugin-development.md: plugin installation and the CLI guide. Full interfaces: ../plugins/README.md',
     ...(expanded ? ['  Includes CLI tools, hosted services and MCP.', '- ui-plugins.md: display plugin interfaces.'] : []),
-    '- ../plugins/achbit-frontend-design/SKILL.md: frontend pages, components and previews',
+    '- Use plugin.search for enabled frontend and backend design, code simplification or Skill creation guidance. Select the matching Skill by its registered URI.',
     '- Resolve entries relative to Product guides, not the project workspace. Listed paths do not grant file access. For Host administration, read the installed operations.md with the built-in file reader to obtain this run’s Shell resources.',
     '- For project work, follow the project’s Agent Skill conventions. Use these manuals for supplementary Achbit details.',
     ...(expanded ? ['Use current tool declarations and runtime results to establish available behavior.'] : []),

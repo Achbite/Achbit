@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CollaborationAttempt, CollaborationEvent, CollaborationSnapshot, CollaborationSupervision, CollaborationTask, ConversationSessionStatus, SessionProjection } from '@achbit/protocol';
-import { watchProject } from '../../services/collaboration';
+import { subscribeProject } from './projectSubscription';
+import { useProjectOwner } from './useMemberHistoryView';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { t, type UiLanguage } from '../../i18n';
 
@@ -54,31 +55,20 @@ export function useProject(projectId: string | null, active: boolean, scopeSessi
   const initializeTeam = useLocalAgentStore(state => activate && state.sessionId === scopeSessionId
     && !!state.projection && !state.projection.agentContext
     && roleView(state.projection, state.draftCollaborationRole).current === 'planner');
-  const [revision, setRevision] = useState(0);
-  const [snapshot, setSnapshot] = useState<CollaborationSnapshot | null>(null);
-  const [error, setError] = useState<{ projectId: string; scopeSessionId: string; message: string } | null>(null);
-  const refresh = useCallback(() => setRevision(value => value + 1), []);
+  const { epoch, incarnation } = useProjectOwner(projectId, scopeSessionId);
+  const owner = JSON.stringify([epoch, incarnation, projectId, scopeSessionId]);
+  const [seen, setSeen] = useState<{ owner: string; snapshot: CollaborationSnapshot | null; error: string | null }>();
+  const subscription = useRef<ReturnType<typeof subscribeProject> | null>(null);
+  const refresh = useCallback(() => subscription.current?.refresh(), []);
   useEffect(() => {
     if (!projectId || !scopeSessionId || !active) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let retryDelay = 1000;
-    const connect = () => void watchProject(projectId, controller.signal, value => {
-      retryDelay = 1000; setError(null); setSnapshot(value);
-    }, scopeSessionId, initializeTeam).catch(cause => {
-      if (controller.signal.aborted) return;
-      setError({ projectId, scopeSessionId, message: String(cause.message ?? cause) });
-      if (cause.status === 401 || cause.status === 403 || cause.code === 'collaboration_command_rejected') {
-        setSnapshot(null);
-        return;
-      }
-      timer = setTimeout(connect, retryDelay);
-      retryDelay = Math.min(30000, retryDelay * 2);
+    const current = subscribeProject(projectId, scopeSessionId, owner, {
+      initializeTeam, publish: value => setSeen({ owner, ...value }),
     });
-    setError(null); connect();
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [projectId, scopeSessionId, active, initializeTeam, revision]);
-  return { snapshot: snapshot?.projectId === projectId && snapshot.scopeSessionId === scopeSessionId ? snapshot : null, error: error?.projectId === projectId && error.scopeSessionId === scopeSessionId ? error.message : null, refresh };
+    subscription.current = current;
+    return () => { current.unsubscribe(); subscription.current = null; };
+  }, [projectId, scopeSessionId, owner, active, initializeTeam]);
+  return { owner, snapshot: seen?.owner === owner ? seen.snapshot : null, error: seen?.owner === owner ? seen.error : null, refresh };
 }
 
 export function supervisionStage(supervision: CollaborationSupervision, assignedTask?: CollaborationTask) {

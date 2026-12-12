@@ -543,6 +543,63 @@ const reviewPlan = { title: 'Update result', summary: 'Modify only result.txt.',
   steps: [{ stepId: 'write', title: 'Write', details: 'Write the requested result.' }],
   mutationManifest: [{ operation: 'fs.write', workspace: 'primary', target: 'result.txt' }] };
 
+test('an interrupted Plan review closes the pending decision while keeping its history and allowing a new run', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:plan-review-interrupted';
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const permissions = { 'agent.permissions.workspaceMutation': 'review' };
+  const first = actorWith(journal, sessionId, { async *stream(request) {
+    if (request.purpose === 'approvalReview') {
+      yield providerEvent(request.requestId, 'assistant.message', { content: '{"decision":"ask","reason":"Check the scope."}' });
+    } else {
+      yield providerEvent(request.requestId, 'tool.call', { callId: 'provider:plan', name: 'plan_publish', input: reviewPlan });
+    }
+    yield providerEvent(request.requestId, 'completed', {});
+  } }, emptyKernel({ async planAdmission() { return { source: 'review', authorities: [] }; } }),
+  reviewerPreparation({ permissions }).port, 'original');
+  t.after(() => first.dispose());
+  await first.submit(messageCommand(sessionId, 'command:start', 'Prepare the requested change.'));
+  const waiting = await waitForProjection(first, p => p.pendingPlan?.review?.decision === 'ask');
+  const history = await readEvents(journal, sessionId);
+  const cut = history.findIndex(e => e.type === 'context.composed' && e.payload.purpose === 'approvalReview');
+  assert.ok(cut > 0);
+  for (const lostBinding of [false, true]) {
+    // Replay either an unfinished review request or an ordinary user wait whose runtime was lost.
+    const recovered = new InMemoryCommandJournal();
+    await createSession(recovered, sessionId, [workspaceBinding]);
+    await recovered.appendBatch(history.slice(1, lostBinding ? history.length : cut + 1));
+    const prep = reviewerPreparation({ permissions }), prepare = prep.port.prepare;
+    prep.port.prepare = async req => {
+      if (lostBinding && req.restoreEnvironment) throw new Error('review_binding_missing');
+      return prepare(req);
+    };
+    let calls = 0;
+    const actor = actorWith(recovered, sessionId, { async *stream(request) {
+      calls++;
+      assert.equal(request.purpose, 'agent');
+      yield providerEvent(request.requestId, 'assistant.message', { content: 'Next task completed.' });
+      yield providerEvent(request.requestId, 'completed', {});
+    } }, emptyKernel(), prep.port, 'recovered');
+    t.after(() => actor.dispose());
+    await actor.recover();
+    const done = await waitForProjection(actor, p => p.run?.status === (lostBinding ? 'failed' : 'indeterminate'));
+    assert.equal(done.pendingPlan, null);
+    assert.equal(done.plans[0].planId, waiting.pendingPlan.planId);
+    assert.equal(done.plans[0].status, 'invalidated');
+    assert.equal(done.activities.find(a => a.kind === 'plan').status, 'failed');
+    assert.equal(calls, 0);
+    const events = await readEvents(recovered, sessionId);
+    assert.equal(events.some(e => e.type === 'plan.cancelled'), false);
+    assert.match(JSON.stringify(events.find(e => e.type === 'run.settled').payload.error),
+      lostBinding ? /review_binding_missing/ : /provider_turn_outcome_unknown/);
+    const lifecycle = (await recovered.readRunLifecycle(sessionId)).events.reduce(reduceRunLifecycle, emptyRunLifecycle());
+    assert.equal(lifecycle.pendingPlan, null);
+    await actor.submit(messageCommand(sessionId, 'command:next', 'Continue with another task.'));
+    const next = await waitForProjection(actor, p => p.run?.status === 'completed');
+    assert.notEqual(next.run.runId, done.run.runId);
+    assert.equal(calls, 1);
+  }
+});
+
 test('Plan and Shell use distinct independent review contexts and distinct authorities', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:delegated-plan';
   await createSession(journal, sessionId, [workspaceBinding]);

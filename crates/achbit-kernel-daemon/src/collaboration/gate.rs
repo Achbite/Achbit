@@ -82,7 +82,7 @@ pub(super) fn store_route(db: &Connection, p: &str, v: &Value) -> R<Value> {
         &result,
     )?;
     expire(db, p)?;
-    team::remember(db, p, reviewer)?;
+    team::remember_edit(db, p, reviewer, v)?;
     Ok(result)
 }
 

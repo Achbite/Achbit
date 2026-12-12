@@ -14,3 +14,4 @@ export * from './agentTeam.js';
 export * from './processes.js';
 export * from './sandboxDiagnostic.js';
 export * from './collaboration.js';
+export { default as bundledSkills } from './bundledSkills.json' with { type: 'json' };

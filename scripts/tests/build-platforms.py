@@ -185,7 +185,17 @@ class SharedResourcesTests(unittest.TestCase):
             write(root, 'LICENSE', b'license')
             write(root, 'skills/achbit-documents/licenses/typst.txt', b'Native renderer license')
             write(root, 'skills/achbit-documents/THIRD_PARTY_NOTICES.md', b'Native renderer notices')
-            write(root, 'skills/achbit-frontend-design/SKILL.md', b'Frontend guidance')
+            catalog = 'userspace/protocol/src/bundledSkills.json'
+            write(root, catalog, (ROOT / catalog).read_bytes())
+            guidance = {
+                'achbit-frontend-design/SKILL.md': b'Frontend guidance',
+                'achbit-backend-design/SKILL.md': b'Backend guidance',
+                'achbit-code-simplification/SKILL.md': b'Simplification',
+                'achbit-skill-creator/SKILL.md': b'Creator',
+                'achbit-skill-creator/references/templates.md': b'Creator templates',
+            }
+            for name, body in guidance.items():
+                write(root, f'skills/{name}', body)
             write(root, 'skills/achbit-frontend-design/references/private.md', b'Local iteration only')
             write(root, 'dependencies.json', b'[]')
             public = {
@@ -202,7 +212,7 @@ class SharedResourcesTests(unittest.TestCase):
 
             package.shared(root, destination, root / 'dependencies.json')
 
-            public['plugins/achbit-frontend-design/SKILL.md'] = b'Frontend guidance'
+            public.update({f'plugins/{name}': body for name, body in guidance.items()})
             self.assertEqual(files(destination / 'docs'), public)
             guide = (destination / 'docs/distribution.md').read_text().splitlines()
             for heading in ('## English', '## 简体中文'):

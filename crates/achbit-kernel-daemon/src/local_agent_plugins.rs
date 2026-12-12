@@ -342,7 +342,8 @@ pub(crate) fn plugin_catalog_projection(settings: &Value) -> Result<Value, Strin
                 }
                 _ => "mcp",
             };
-            let builtin = source.public().uri.ends_with("@builtin");
+            let builtin = source.public().uri.ends_with("@builtin")
+                || source.public().uri.ends_with("@first-party");
             let mut item =
                 serde_json::to_value(source.into_public()).expect("catalog item serializes");
             item["source"] = json!(if builtin { "builtin" } else { "mounted" });
@@ -980,9 +981,25 @@ fn disabled_plugin_ids(settings: &Value) -> Result<Vec<String>, String> {
         .map_err(|error| format!("plugin_config_invalid: {error}"))
 }
 
-fn frontend_design_skill(disabled: &[String]) -> Result<PluginCatalogEntry, String> {
-    let id = "achbit-frontend-design";
-    let uri = format!("plugin://{id}@builtin");
+#[derive(Deserialize)]
+struct BundledSkill {
+    name: String,
+    summary: String,
+    terms: String,
+}
+
+fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
+    static CATALOG: std::sync::LazyLock<BTreeMap<&str, BundledSkill>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!(
+                "../../../userspace/protocol/src/bundledSkills.json"
+            ))
+            .expect("bundled Skill catalog")
+        });
+    &CATALOG
+}
+
+fn bundled_skill_entries(disabled: &[String]) -> Result<Vec<PluginCatalogEntry>, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let runtime = achbit_host_connection::runtime_root(
         executable
@@ -990,22 +1007,29 @@ fn frontend_design_skill(disabled: &[String]) -> Result<PluginCatalogEntry, Stri
             .ok_or("Kernel executable has no directory")?,
     )
     .map_err(|error| error.to_string())?;
-    Ok(PluginCatalogEntry::Skill(SkillLocator {
-        public: PublicPluginCatalogItem {
-            enabled: !disabled.contains(&uri),
-            management: Some(json!({"key":"plugins.disabled","id":uri})),
-            uri,
-            display_name: "Frontend Design".into(),
-            short_description: "前端页面、组件与交互预览的设计指导。".into(),
-            icon_ref: None,
-            activation_media_types: vec![],
-            available: false,
-            error: None,
-        },
-        id: id.into(),
-        path: runtime.join("docs/plugins").join(id).join("SKILL.md"),
-        legacy_mount: None,
-    }))
+    let root = runtime.join("docs/plugins");
+    Ok(bundled_skills()
+        .iter()
+        .map(|(&id, spec)| {
+            let uri = format!("plugin://{id}@builtin");
+            PluginCatalogEntry::Skill(SkillLocator {
+                public: PublicPluginCatalogItem {
+                    enabled: !disabled.contains(&uri),
+                    management: Some(json!({"key":"plugins.disabled","id":uri})),
+                    uri,
+                    display_name: spec.name.clone(),
+                    short_description: spec.summary.clone(),
+                    icon_ref: None,
+                    activation_media_types: vec![],
+                    available: false,
+                    error: None,
+                },
+                id: id.into(),
+                path: root.join(id).join("SKILL.md"),
+                legacy_mount: None,
+            })
+        })
+        .collect())
 }
 
 /// A task-scoped discovery observation; addresses are data, never read grants.
@@ -1096,7 +1120,7 @@ fn skill_catalog_entries(
         .map_err(|error| format!("解析 skills.mounts 失败：{error}"))?;
     let mut claims = MountClaims::default();
     let mut files = Vec::new();
-    let mut entries = vec![frontend_design_skill(disabled)?];
+    let mut entries = bundled_skill_entries(disabled)?;
     for mount in mounts {
         let mut public = PublicPluginCatalogItem {
             uri: format!("plugin://{}@skill-mount", plugin_slug(&mount.id)),
@@ -1262,7 +1286,14 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
         achbit_host_connection::plugin_artifact::skill_labels(path, &instructions, declared);
     let display_name = truncate_utf8(&name, 160);
     let short_description = truncate_utf8(&description, 240);
-    let capability_summary = short_description.clone();
+    let capability_summary = if locator.public.uri.ends_with("@builtin") {
+        bundled_skills()
+            .get(locator.id.as_str())
+            .map(|s| format!("{short_description} {}", s.terms))
+            .unwrap_or_else(|| short_description.clone())
+    } else {
+        short_description.clone()
+    };
     path.to_str()
         .ok_or_else(|| format!("Skill 路径不是 UTF-8：{}", path.display()))?;
     let plugin_artifact_ref = crate::utils::new_runtime_ref("plugin-artifact")?;
@@ -1741,6 +1772,42 @@ mod tests {
         assert!(selected.plugins.is_empty());
         assert!(selected.mcp_plugin_instances.is_empty());
         assert!(selected.extension_tool_prompt_providers().is_empty());
+    }
+
+    #[test]
+    fn bundled_skill_catalog_uses_published_files_and_respects_individual_switches() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let disabled = "plugin://achbit-backend-design@builtin";
+        let entries = bundled_skill_entries(&[disabled.to_owned()]).unwrap();
+        assert_eq!(entries.len(), 4);
+        for entry in entries {
+            let PluginCatalogEntry::Skill(mut locator) = entry else {
+                panic!("expected Skill")
+            };
+            let uri = locator.public.uri.clone();
+            assert_eq!(locator.public.enabled, uri != disabled);
+            assert_eq!(locator.public.management.as_ref().unwrap()["id"], uri);
+            locator.path = root.join(&locator.id).join("SKILL.md");
+            let loaded = skill_plugin(&locator).unwrap();
+            assert_eq!(loaded.public.display_name, locator.public.display_name);
+            assert_eq!(loaded.file_entry(), Some(locator.path.as_path()));
+            match locator.id.as_str() {
+                "achbit-frontend-design" => {
+                    assert!(loaded.capability_summary.contains("tooltip toast"))
+                }
+                "achbit-backend-design" => {
+                    assert!(loaded.capability_summary.contains("singleflight"))
+                }
+                "achbit-code-simplification" => assert!(loaded.capability_summary.contains("冗余")),
+                "achbit-skill-creator" => assert!(locator
+                    .path
+                    .parent()
+                    .unwrap()
+                    .join("references/templates.md")
+                    .is_file()),
+                other => panic!("unexpected {other}"),
+            }
+        }
     }
 
     #[test]

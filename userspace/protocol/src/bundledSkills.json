@@ -1,0 +1,25 @@
+{
+  "achbit-frontend-design": {
+    "name": "Frontend Design",
+    "summary": "Design pages, components, interactions and feedback.",
+    "terms": "UI UX tooltip toast snackbar banner dialog alert popover feedback coachmark notification onboarding layout accessibility 前端 界面 页面 交互 组件 工具提示 轻提示 提示 通知 浮层 弹窗 键盘 引导"
+  },
+  "achbit-backend-design": {
+    "name": "Backend Design",
+    "summary": "Design responsive data access, background work and recovery.",
+    "terms": "API database SQL pagination keyset cursor watermark projection cache invalidation singleflight streaming range backpressure N+1 lock contention latency timeout deadline retry jitter idempotency rollback tracing 后端 数据库 查询 分页 游标 游标分页 启动 缓存 并发 性能 锁 事务 资源 回收 重试 幂等"
+  },
+  "achbit-code-simplification": {
+    "name": "Code Simplification",
+    "summary": "Review code for redundancy and simplify it while preserving behavior.",
+    "terms": "simplify refactor dead code duplication review audit regression cleanup 代码简化 冗余 复用 审查 重构 死代码 回归"
+  },
+  "achbit-skill-creator": {
+    "name": "Skill Creator",
+    "summary": "Create or revise a Skill on request, using practical examples and templates.",
+    "terms": "author create update skill experience workflow template 创建 编写 技能 指引 工作流 模板",
+    "resources": [
+      "references/templates.md"
+    ]
+  }
+}

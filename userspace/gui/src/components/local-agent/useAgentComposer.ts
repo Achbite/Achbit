@@ -3,7 +3,7 @@ import type { SessionProjection } from '@achbit/protocol';
 import { composerContentKey, readResubmittedInputs, rememberResubmittedInputs, restoreUnappliedInputs } from './composerRecovery';
 import type { QueuedInputProjection } from '@achbit/protocol';
 import { formatBrowserAnnotation, type BrowserAnnotation } from './browserReview';
-import { localizePlugin, retiredDraftSkillNotice } from '../../pluginLocalization';
+import { localizePlugin, pluginSearchTerms, retiredDraftSkillNotice } from '../../pluginLocalization';
 import { nextEnabledIndex } from '../shared/keyboardNavigation';
 import { focusOpenedPanel, returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
@@ -494,7 +494,7 @@ export function useAgentComposer(
     const query = pluginQuery.trim().toLocaleLowerCase();
     return pluginCatalog.plugins.map((plugin) => localizePlugin(plugin, language)).filter((plugin) => {
       if (!query) return plugin.discovery !== 'searchOnly';
-      return [plugin.displayName, plugin.shortDescription, plugin.uri]
+      return [plugin.displayName, plugin.shortDescription, plugin.uri, pluginSearchTerms(plugin.uri)]
         .some((value) => value.toLocaleLowerCase().includes(query));
     });
   }, [pluginCatalog.plugins, pluginQuery, language]);

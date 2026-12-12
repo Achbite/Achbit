@@ -1288,6 +1288,257 @@ fn cluster_command(st: &Store, mut command: Value) -> Value {
 }
 
 #[test]
+fn external_auto_offer_keeps_queued_and_live_letters_with_their_human_order() {
+    let st = cluster_coordinator();
+    cluster_command(
+        &st,
+        json!({"action":"member.createForSession","registrationId":"cli","name":"editor","firstWork":"inbox","requestId":"editor"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "",
+        json!({"messageId":"second","role":"user","content":"Second label"}),
+    );
+    st.fact(
+        "a",
+        5,
+        "run.started",
+        "second",
+        json!({"inputMessageId":"second","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let mail = |run: &str, key: &str| {
+        st.run_command(
+            json!({"action":"message.send","projectId":"p","sessionId":"a","runId":run,
+            "type":"question","to":["editor"],"requestId":key,"text":key}),
+            true,
+        )["deliveries"][0]["deliveryId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = mail("plan", "a");
+    let b = mail("second", "b");
+    let first = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let b2 = mail("second", "b2");
+    let a2 = mail("plan", "a2");
+    let take = |job: &ExternalJob, expected: &[String]| {
+        let batch = offer_external_mail(&st.c, &st.s, job).unwrap();
+        let got: Vec<_> = batch
+            .iter()
+            .map(|row| id(row, "deliveryId").unwrap())
+            .collect();
+        assert_eq!(got, expected);
+        resolve_external_mail(&st.c, &st.s, job, expected, ExternalMailReceipt::Accepted).unwrap();
+        finish_external(&st.c, &st.s, job, "succeeded", "Read letters").unwrap();
+    };
+    take(&first, &[a, a2]);
+    let second = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_ne!(first.task_id, second.task_id);
+    let db = Connection::open(&st.c).unwrap();
+    assert_eq!(
+        work::task(&db, "p", &second.task_id).unwrap()["userRequest"]["messageId"],
+        "second"
+    );
+    take(&second, &[b, b2]);
+    assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+}
+
+#[test]
+fn queued_work_cannot_take_an_investigations_notice_for_the_same_order() {
+    let st = cluster_coordinator();
+    let create = |name: &str| {
+        cluster_command(
+            &st,
+            json!({"action":"member.createForSession","registrationId":"cli",
+            "name":name,"requestId":name}),
+        )
+    };
+    let reviewer = create("reviewer");
+    create("writer");
+    for member in ["writer", "reviewer"] {
+        st.run_command(
+            json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"plan",
+            "member":member,"title":member,"requestId":format!("job-{member}"),
+            "failureReviewerId":if member=="writer" {reviewer["id"].clone()} else {Value::Null}}),
+            true,
+        );
+    }
+    let writer = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    finish_external(&st.c, &st.s, &writer, "failed", "write failed").unwrap();
+    let queued = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(queued.member_id, reviewer["id"]);
+    let db = Connection::open(&st.c).unwrap();
+    assert_eq!(
+        work::task(&db, "p", &queued.task_id).unwrap()["title"],
+        "reviewer"
+    );
+    assert!(offer_external_mail(&st.c, &st.s, &queued)
+        .unwrap()
+        .is_empty());
+    finish_external(&st.c, &st.s, &queued, "succeeded", "done").unwrap();
+    let investigation = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let batch = offer_external_mail(&st.c, &st.s, &investigation).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["supervisionNotice"], true);
+    assert_eq!(batch[0]["resultRef"]["attemptId"], writer.attempt_id);
+}
+
+#[test]
+fn external_auto_offer_binds_failure_notices_to_their_investigation_across_orders() {
+    let st = cluster_coordinator();
+    let create = |name: &str| {
+        cluster_command(
+            &st,
+            json!({"action":"member.createForSession","registrationId":"cli",
+            "name":name,"requestId":name}),
+        )
+    };
+    let reviewer = create("reviewer");
+    create("writer");
+    st.fact(
+        "a",
+        4,
+        "message.committed",
+        "",
+        json!({"messageId":"second","role":"user","content":"Second label"}),
+    );
+    st.fact(
+        "a",
+        5,
+        "run.started",
+        "second",
+        json!({"inputMessageId":"second","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let fail = |run: &str| {
+        st.run_command(
+            json!({"action":"task.create","projectId":"p","sessionId":"a","runId":run,
+            "member":"writer","title":"Write","requestId":run,"failureReviewerId":reviewer["id"]}),
+            true,
+        );
+        let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+        finish_external(&st.c, &st.s, &job, "failed", run).unwrap();
+        job
+    };
+    let first = fail("plan");
+    let review = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(review.member_id, reviewer["id"]);
+    let second = fail("second");
+    let db = Connection::open(&st.c).unwrap();
+    for (job, order) in [(&first, "exhibit"), (&second, "second")] {
+        assert_eq!(
+            work::task(&db, "p", &job.task_id).unwrap()["userRequest"]["messageId"],
+            order
+        );
+    }
+    // A stale attempt binding must not consume either notification.
+    let bind = |attempt: &str| {
+        db.execute("UPDATE collab_tasks SET data=json_set(data,'$.supervises.attemptId',?) WHERE project='p' AND id=?",
+            params![attempt,review.task_id]).unwrap();
+    };
+    bind(&second.attempt_id);
+    assert!(offer_external_mail(&st.c, &st.s, &review)
+        .unwrap()
+        .is_empty());
+    bind(&first.attempt_id);
+    let take = |review: &ExternalJob, failed: &ExternalJob| {
+        let batch = offer_external_mail(&st.c, &st.s, review).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0]["supervisionNotice"], true);
+        assert_eq!(batch[0]["resultRef"]["taskId"], failed.task_id);
+        assert_eq!(batch[0]["resultRef"]["attemptId"], failed.attempt_id);
+        resolve_external_mail(
+            &st.c,
+            &st.s,
+            review,
+            &[id(&batch[0], "deliveryId").unwrap().to_owned()],
+            ExternalMailReceipt::Accepted,
+        )
+        .unwrap();
+        finish_external(&st.c, &st.s, review, "succeeded", "Reviewed").unwrap();
+    };
+    take(&review, &first);
+    let next = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(next.member_id, review.member_id);
+    take(&next, &second);
+}
+
+#[test]
+fn handed_off_checkpoint_retires_only_after_its_worker_releases() {
+    let st = cluster_coordinator();
+    let member = cluster_command(
+        &st,
+        json!({"action":"member.createForSession","registrationId":"cli","name":"editor","requestId":"editor"}),
+    );
+    cluster_command(
+        &st,
+        json!({"action":"task.create","member":"editor","title":"Ask and edit","requestId":"assignment"}),
+    );
+    let first = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let ask = |v| {
+        external_message(
+            &st.c,
+            &st.s,
+            &first.project_id,
+            &first.member_id,
+            &first.attempt_id,
+            v,
+        )
+        .unwrap()
+    };
+    let question = ask(
+        json!({"action":"message.send","type":"question","to":[member["managerId"]],"requestId":"ask","text":"Which title?"}),
+    );
+    assert_eq!(
+        ask(
+            json!({"action":"message.wait","replyTo":question["messageId"],"checkpoint":"Use the title"})
+        )["waiting"],
+        true
+    );
+    cluster_command(
+        &st,
+        json!({"action":"message.send","type":"answer","to":["editor"],"replyTo":question["messageId"],"requestId":"answer","text":"Morning"}),
+    );
+    let second = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(first.task_id, second.task_id);
+    let batch = offer_external_mail(&st.c, &st.s, &second).unwrap();
+    resolve_external_mail(
+        &st.c,
+        &st.s,
+        &second,
+        &[id(&batch[0], "deliveryId").unwrap().to_owned()],
+        ExternalMailReceipt::Accepted,
+    )
+    .unwrap();
+    finish_external(&st.c, &st.s, &second, "succeeded", "Morning").unwrap();
+    let removal = || {
+        st.run_command(
+            json!({"action":"registry.remove.preview","id":"cli","expectedRevision":1}),
+            false,
+        )
+    };
+    assert!(removal()["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == first.attempt_id));
+    let pending=st.run_command(json!({"action":"member.retire","projectId":"p","scopeSessionId":"a","memberId":first.member_id,
+        "requestId":"retire","policy":"stop","expectedRevision":1}),false);
+    assert_eq!(pending["state"], "stopping");
+    assert_eq!(
+        pending["affectedAttempts"][0]["attemptId"],
+        first.attempt_id
+    );
+    finish_external(&st.c, &st.s, &first, "cancelled", "parked process released").unwrap();
+    assert_eq!(removal()["status"], "ready");
+    let db = Connection::open(&st.c).unwrap();
+    let task = work::task(&db, "p", &first.task_id).unwrap();
+    assert_eq!(task["attempts"][0]["status"], "waiting");
+    assert_eq!(task["attempts"][1]["status"], "succeeded");
+}
+
+#[test]
 fn cluster_early_mistyped_handoff_waits_for_its_assignment_while_an_independent_recipient_runs() {
     let st = cluster_coordinator();
     for (name, first) in [("editor", None), ("proof", Some("inbox")), ("writer", None)] {

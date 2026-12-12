@@ -66,7 +66,10 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
         return Ok(Vec::new());
     }
     let session_ids = serde_json::to_string(sessions)?;
-    let mut query = db.prepare(include_str!("session_delete.sql"))?;
+    let mut query = db.prepare(concat!(
+        include_str!("attempt_lifetime.sql"),
+        include_str!("session_delete.sql")
+    ))?;
     let mut rows = query.query([&session_ids])?;
     let mut opinions = BTreeSet::new();
     let mut journal_db = None;
@@ -79,7 +82,7 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
                 set.contains(&(PathBuf::from(c), attempt.clone()))
             })
         });
-        let handed_off = row.get::<_, bool>(9)?;
+        let handed_off = row.get::<_, bool>(8)?;
         if creating
             || (!matches!(status.as_str(), "succeeded" | "failed" | "cancelled") && !handed_off)
         {
@@ -87,7 +90,7 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
                 "协作任务仍处于 {status}。请先停止或完成任务并等待回收，再重试删除（{address}）。"
             ));
         }
-        if row.get::<_, Option<bool>>(7)?.unwrap_or(false) || row.get::<_, bool>(8)? {
+        if row.get::<_, bool>(7)? {
             return fail(&format!(
                 "外部执行器的回收尚无确认记录，请核对运行环境（{address}）。"
             ));

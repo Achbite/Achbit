@@ -27,7 +27,20 @@ function confirmUpdate(value: ProductUpdateConfirmation): Promise<boolean> {
 const listeners = new Set<() => void>();
 export const productUpdateSnapshot = () => state;
 export const subscribeProductUpdates = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
-function publish(next: ProductUpdateStatus) { state = next; for (const listener of listeners) listener(); }
+// The first status and the visible-window claim can arrive in either order.
+// Preserve this launch separately from subsequent checks for newer updates.
+interface RestoredLaunch { installed?: string | null; announcement?: string | null }
+let restoredLaunch: RestoredLaunch | null = null;
+export const restoredProductLaunch = () => restoredLaunch;
+
+function publish(next: ProductUpdateStatus) {
+  if (restoredLaunch && restoredLaunch.installed === undefined) {
+    const installed = next.phase === 'updated' && next.version === next.currentVersion && !next.error;
+    restoredLaunch = { ...restoredLaunch, installed: installed ? next.currentVersion : null };
+  }
+  state = next;
+  for (const listener of listeners) listener();
+}
 function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const call = window.__TAURI__?.core?.invoke;
   if (!call) return Promise.reject(new Error('desktop_updater_unavailable'));
@@ -44,11 +57,16 @@ export async function restoreAfterProductUpdate(): Promise<ClaimRestoredUpdate |
   if (!window.__TAURI__?.core?.invoke) return null;
   const storage = await invoke<Record<string, string> | null>('achbit_update_restore');
   if (!storage) return null;
+  restoredLaunch = {};
   for (const [key, value] of Object.entries(storage)) sessionStorage.setItem(key, value);
   restoreInterfaceViews();
   let claim: Promise<string | null> | undefined;
   return () => {
-    claim ??= invoke<string | null>('achbit_update_restored').catch(error => {
+    claim ??= invoke<string | null>('achbit_update_restored').then(announcement => {
+      restoredLaunch = { ...restoredLaunch, announcement };
+      for (const listener of listeners) listener();
+      return announcement;
+    }, error => {
       claim = undefined;
       throw error;
     });

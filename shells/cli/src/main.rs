@@ -1490,7 +1490,7 @@ async fn run_chat(
                 if let Some(run) = projection
                     .run
                     .as_ref()
-                    .filter(|run| !is_terminal_run_status(&run.status))
+                    .filter(|run| achbit_kernel_client::can_cancel_run(&run.status))
                 {
                     let command =
                         cancel_command(&projection.session_id, &new_id("command"), &run.run_id);

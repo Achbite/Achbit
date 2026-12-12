@@ -1,7 +1,7 @@
 // Production workbench and submit path. Only HTTP facts and their delivery order are controlled here.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { COMMAND_REPLY_VERSION, DEFAULT_USER_SETTINGS, type ConversationCommand, type SessionProjection } from '@achbit/protocol';
+import { bundledSkills, COMMAND_REPLY_VERSION, DEFAULT_USER_SETTINGS, type ConversationCommand, type SessionProjection } from '@achbit/protocol';
 import { projectSession, emptySessionState } from '../../../session-core/src/local-agent/reducer';
 import AchbitWorkbenchLayout from '../../src/achbit-gui/layout/AchbitWorkbenchLayout';
 import { ConversationDisplayProvider } from '../../src/components/local-agent/ConversationDisplayProvider';
@@ -34,13 +34,14 @@ const syntheticPause = (signal:AbortSignal|undefined, delay:number) => new Promi
   else signal?.addEventListener('abort',abort,{once:true});
 });
 const scenario = query.get('scene');
+const pluginTip = query.has('plugin-tip');
 // This case starts with an empty draft, not attachments saved by another fixture in the same tab.
 if (scenario === 'new') sessionStorage.removeItem('achbit:composer:new:independent');
 const id = scenario === 'folders' ? 'session:folder-picker' : 'session:echo', other = 'session:other', epoch = '2026-01-01T00:00:00Z';
 const profile = { id: 'profile:echo', connectionId: 'connection:fixture', name: 'Fixture', model: 'fixture',
   providerFlavor: 'openai', kind: 'responses', thinking: 'disabled', enabled: true } as const;
 const settings = { ...DEFAULT_USER_SETTINGS, 'workbench.language': query.get('language') === 'en-US' ? 'en-US' : 'zh-CN' };
-useSettingsStore.setState({ effectiveSettings: settings, userSettings: settings, storePath: '/fixture/settings.json' });
+useSettingsStore.setState({ effectiveSettings: settings, userSettings: settings, storePath: pluginTip ? null : '/fixture/settings.json' });
 const blank = (sessionId: string): SessionProjection => ({ ...projectSession(emptySessionState(sessionId)), revision: 1,
   modelSettings: { profileId: profile.id, reasoningEffortOverride: null } });
 let p = blank(id);
@@ -88,7 +89,7 @@ function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan
 }
 store.setState({ sessionId: created ? id : null, projection: created ? p : null, profiles: [profile],
   selectedProfileId: profile.id, defaultProfileId: profile.id, runtimeReady: true, profileRead: { phase: 'ready' },
-  catalogStatus: 'ready', catalog: catalog(), welcomeIndex: 0 });
+  catalogStatus: 'ready', catalog: pluginTip ? { sessions: [], projects: [] } : catalog(), welcomeIndex: 0 });
 if(memberBenchmark) store.getState().observeHistory('ready');
 function gate() { let release!: () => void; const promise = new Promise<void>(done => { release = done; }); return { release, promise }; }
 const createGate = gate();
@@ -268,6 +269,22 @@ window.fetch = async (input, init) => {
   if (path.endsWith('/statuses')) return ok([p, otherView].map(v => ({ sessionId: v.sessionId, revision: v.revision,
     run: v.run ? { runId:v.run.runId,status:v.run.status,waitingReason:v.run.waitingReason } : null })));
   if (path.endsWith('/catalog')) return ok(catalog());
+  if (pluginTip && path.endsWith('/conversation/plugins')) {
+    const items = [
+      ...['github', 'arxiv', 'pdf'].map(id => ({ id, origin: 'first-party', kind: 'host', name: id, summary: id })),
+      ...Object.entries(bundledSkills).map(([id, skill]) => ({ id, origin: 'builtin', kind: 'skill', ...skill })),
+    ];
+    return ok({ revision: 'fixture', plugins: items.map(({ id, origin, kind, name, summary }) => ({
+      uri: 'plugin://' + id + '@' + origin, displayName: name, shortDescription: summary, activationMediaTypes: [],
+      enabled: true, available: true, source: 'builtin', category: 'reference', contributionKind: kind, discovery: 'searchOnly',
+      management: { key: 'plugins.disabled', id },
+    })) });
+  }
+  if (pluginTip && path.endsWith('/plugin-services')) return ok({ services: [] });
+  if (pluginTip && path.endsWith('/plugin-services/events')) return new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode('event: ready\ndata: {}\n\n'));
+    init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
+  } }), { headers: { 'Content-Type': 'text/event-stream' } });
   if (path.endsWith('/plugins')) return ok({ revision: 'fixture', plugins: [] });
   if (path.endsWith('/llm/profiles')) return ok({ profiles: [profile], connections: [], defaultProfileId: profile.id });
   if (path.endsWith('/llm/usage')) return ok({ query: JSON.parse(String(init?.body)), coverageFrom: 0, currency: 'USD',
@@ -276,6 +293,8 @@ window.fetch = async (input, init) => {
   throw Error('unexpected fixture route: ' + path);
 };
 Object.assign(window, { echoFixture: {
+  settingsReady() { useSettingsStore.setState({ storePath: '/fixture/settings.json' }); },
+  disabledPlugins: () => useSettingsStore.getState().userSettings['plugins.disabled'],
   create: createGate.release,
   advanceMember() { memberRevision++; memberActivityChanged.abort(); memberActivityChanged = new AbortController(); },
   readerBenchmark:()=>({...benchmark}),
@@ -313,5 +332,5 @@ Object.assign(window, { echoFixture: {
 } });
 installPaletteDefaults();
 createRoot(document.querySelector('#root')!).render(<InteractionPreview><UiPluginsProvider><ConversationDisplayProvider>
-  <AchbitWorkbenchLayout apiStatus="checking" />
+  <AchbitWorkbenchLayout apiStatus={pluginTip ? 'connected' : 'checking'} />
 </ConversationDisplayProvider></UiPluginsProvider></InteractionPreview>);

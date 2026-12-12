@@ -4,9 +4,11 @@ import { createRoot } from 'react-dom/client';
 import { DEFAULT_USER_SETTINGS, type PluginCatalogItem } from '@achbit/protocol';
 import { GuiSettingsSection } from '../../src/components/settings-center/sections/CategorizedSettingsSections';
 import SettingsCenter from '../../src/components/settings-center/SettingsCenter';
+import { AgentSetupConversationContext, type AgentSetupConversationRequest } from '../../src/components/collaboration/agentSetupConversation';
 import PluginsSection, { type PluginsView } from '../../src/components/settings-center/sections/PluginsSection';
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installProductUpdateMonitor, type ProductUpdateStatus } from '../../src/services/productUpdates';
+import { interfaceReloadGuards, refreshInterface } from '../../src/services/interfaceReload';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { captureCompletionAppearance } from '../../src/theme/completionAppearance';
 import { PLUGIN_MARKETPLACE_INDEX_URL } from '../../src/services/pluginMarketplace';
@@ -29,6 +31,11 @@ const inventory = [{ id: echoManifest.id, kind: 'ui', path: '/fixture/other' }];
 if (largeMarket) inventory.push({ id: 'quiet-theme', kind: 'ui', path: '/fixture/plugin' });
 type InstallResult = 'success' | 'reject' | 'activation-failed';
 const marketplace = {
+  externalReads: [] as string[], adaptations: [] as AgentSetupConversationRequest[],
+  nativeExports: [] as { filename: string; text: string }[],
+  downloaded: [] as { filename: string; text: string }[],
+  dshAttempts: 0, abortedInspection: false,
+  guards: interfaceReloadGuards, refresh: refreshInterface, guardedWhileSending: false, canOpenChat: false,
   requests: 0, externalUrls: [] as string[], installations: [] as string[], commands: [] as unknown[],
   installElsewhere: () => inventory.push(echoManifest),
   holdNext: false, finish: undefined as ((result: InstallResult) => void) | undefined,
@@ -59,11 +66,27 @@ function publish(phase: string) {
   handlers.get('achbit:product-update')?.({ payload: status });
 }
 const originalTauri = window.__TAURI__, originalFetch = window.fetch, originalPreview = window.__ACHBIT_BROWSER_PREVIEW__;
+const skill = '---\nname: echo\ndescription: Echo a request.\n---\n\nRepeat the request verbatim.\n';
+const dshManifest = JSON.stringify({ name: 'sample-dsh', dsh: { bundle: { patch: './cordis.patch.yml' } } });
+const mixed = new Map([
+  ['package.json', dshManifest],
+  ['skills/alpha/SKILL.md', skill.replace('name: echo', 'name: alpha')],
+  ['skills/beta/SKILL.md', skill.replace('name: echo', 'name: beta')],
+]);
+document.addEventListener('click', event => {
+  const anchor = event.target;
+  if (!(anchor instanceof HTMLAnchorElement) || !anchor.download || !anchor.href.startsWith('blob:')) return;
+  event.preventDefault();
+  void originalFetch(anchor.href).then(response => response.text()).then(text => {
+    marketplace.downloaded.push({ filename: anchor.download, text });
+  });
+});
 // Exercise desktop-only controls against our stub, even in Achbit's browser preview.
 window.__ACHBIT_BROWSER_PREVIEW__ = false;
 window.__TAURI__ = {
   core: { async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     calls.push(command);
+    if (command === 'achbit_save_plugin_text') marketplace.nativeExports.push({ filename: String(args?.filename), text: String(args?.text) });
     if (command === 'achbit_open_external_url') marketplace.externalUrls.push(String(args?.url));
     if (command === 'achbit_update_status') return status as T;
     if (command === 'achbit_update_check') publish('current');
@@ -79,6 +102,51 @@ window.__TAURI__ = {
 window.fetch = async (input, init) => {
   const url = new URL(String(input), location.href);
   const path = url.pathname;
+  if (url.hostname === 'api.github.com' || url.hostname === 'registry.npmjs.org') {
+    marketplace.externalReads.push(url.href);
+    if (path === '/repos/example/plugins/contents/plugins.json') return Response.json({ plugins: [
+      { ...marketplaceIndex.plugins[0], sourceUrl: `${repository}/tree/${commit}/plugins/echo` },
+      { ...marketplaceIndex.plugins[1], sourceUrl: 'https://example.invalid/no-source' },
+    ] });
+    if (path === '/repos/example/slow-dsh/commits/HEAD') return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        marketplace.abortedInspection = true;
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+    });
+    if (path === '/repos/example/sample-dsh/commits/HEAD' && !marketplace.dshAttempts++) return new Response(null, { status: 503 });
+    const dsh = path.startsWith('/repos/example/sample-dsh/');
+    const bundle = path.startsWith('/repos/example/mixed-dsh/');
+    const tree = '2'.repeat(40);
+    if (path.includes('/commits/')) return Response.json({ sha: dsh ? '1'.repeat(40) : commit, commit: { tree: { sha: tree } } });
+    if (path.includes('/git/trees/')) {
+      const sha = path.split('/').at(-1);
+      if (!url.searchParams.has('recursive')) return Response.json({ sha, truncated: false, tree: [
+        { path: sha === tree ? 'plugins' : 'echo', type: 'tree', mode: '040000', sha: (sha === tree ? '3' : '4').repeat(40) },
+      ] });
+      const files = bundle ? mixed : new Map(dsh ? [['package.json', dshManifest]] : [['SKILL.md', skill]]);
+      return Response.json({ sha, truncated: dsh, tree: Array.from(files, ([name, text]) => ({
+        path: name, type: 'blob', mode: '100644', size: new TextEncoder().encode(text).length, sha: '5'.repeat(40),
+      })) });
+    }
+    if (path === '/-/v1/search') return Response.json({ total: 1, objects: [{ package: {
+      name: '@example/long-pi-package-for-reading', keywords: ['pi-package'], description: 'Untrusted catalog text.', version: '1.4.0', license: 'MIT',
+    } }] });
+    if (path === '/search/repositories') return Response.json({ total_count: 3, items: [
+      { full_name: 'example/sample-dsh', description: 'Example bundle', topics: ['dsh-plugin'] },
+      { full_name: 'example/slow-dsh', description: 'Slow example', topics: ['dsh-plugin'] },
+      { full_name: 'example/mixed-dsh', description: 'Two skills and runtime code', topics: ['dsh-plugin'] },
+    ] });
+    return new Response(null, { status: 404 });
+  }
+  if (url.hostname === 'raw.githubusercontent.com' && path.startsWith('/example/')) {
+    marketplace.externalReads.push(url.href);
+    if (path === '/example/achbit-market-fixture/' + commit + '/plugins/echo/SKILL.md') return new Response(skill);
+    if (path === '/example/sample-dsh/' + '1'.repeat(40) + '/package.json') return new Response(dshManifest);
+    const mixedFile = path.slice(('/example/mixed-dsh/' + commit + '/').length);
+    if (path.startsWith('/example/mixed-dsh/' + commit + '/') && mixed.has(mixedFile)) return new Response(mixed.get(mixedFile));
+    return new Response(null, { status: 404 });
+  }
   if (url.href === PLUGIN_MARKETPLACE_INDEX_URL) {
     marketplace.requests++;
     return marketplace.requests === 1 ? new Response(null, { status: 503 }) : Response.json(marketplaceIndex);
@@ -249,7 +317,17 @@ function Fixture() {
       <button onClick={() => setResult(JSON.stringify(geometry(), null, 2))}>Measure current page</button>
     </nav>
     <div className="fixture-panel" style={{ width }}><div className="settings-center"><section className="settings-body"><div className="settings-page">
-      {page === 'plugins' ? <PluginsSection view={pluginsView} setView={setPluginsView} /> : <GuiSettingsSection category={page} apiStatus="connected" serverVersion="preview" />}
+      {page === 'plugins' ? <AgentSetupConversationContext.Provider value={{
+        async start(request, onAccepted) {
+          marketplace.adaptations.push(request);
+          marketplace.guardedWhileSending = interfaceReloadGuards().some(guard => guard.busy);
+          if (marketplace.adaptations.length === 1) throw new Error('Lost acknowledgement');
+          onAccepted?.();
+          marketplace.canOpenChat = !interfaceReloadGuards().length;
+        },
+        recent: [], async open() {},
+      }}><PluginsSection view={pluginsView} setView={setPluginsView} /></AgentSetupConversationContext.Provider>
+        : <GuiSettingsSection category={page} apiStatus="connected" serverVersion="preview" />}
     </div></section></div></div>
     <pre id="layout-result" className="fixture-result">{result}</pre>
   </>;

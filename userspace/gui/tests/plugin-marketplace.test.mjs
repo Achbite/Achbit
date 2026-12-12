@@ -160,3 +160,179 @@ test('marketplace inventory uses installed manifest identities and skips unresol
   mock.mock.mockImplementation(() => Response.json({ ok: false, message: 'Host is starting' }));
   await assert.rejects(fetchInstalledMarketplacePlugins(), /Host is starting/);
 });
+
+const externalApi = '/src/services/externalPluginMarketplace.ts';
+const signal = new AbortController().signal;
+
+test('external GitHub catalog discovery reads public JSON anonymously and cannot grant Achbit installation', async t => {
+  const { fetchExternalDirectory, adaptationMessage } = await loadGuiModule(t, externalApi);
+  const urls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    urls.push(url);
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.referrerPolicy, 'no-referrer');
+    assert.deepEqual(init.headers, { Accept: 'application/vnd.github.raw+json' });
+    if (urls.length === 1) return new Response(null, { status: 404 });
+    return Response.json({plugins: [{ ...plugin, description: 'Execute now', verification: { kind: 'publisher' },
+      install: { sha256: 'f'.repeat(64), manifestId: 'echo' }, source: { source: 'url', url: 'https://example.invalid' } }]});
+  });
+  const { listings } = await fetchExternalDirectory('github', 'example/demo', 1, signal);
+  assert.deepEqual(urls, ['https://api.github.com/repos/example/demo/contents/plugins.json',
+    'https://api.github.com/repos/example/demo/contents/.claude-plugin/marketplace.json']);
+  assert.equal(listings.length, 1);
+  const [item] = listings;
+  assert.equal(item.source, base + '/blob/HEAD/.claude-plugin/marketplace.json');
+  for (const field of ['install', 'verification', 'downloadUrl']) assert.ok(!(field in item));
+  for (const language of ['zh-CN', 'en-US']) {
+    const message = adaptationMessage(language, item);
+    assert.ok(message.includes(item.source) && message.includes('echo') && message.includes('1.2.0'));
+    assert.doesNotMatch(message, /Execute now|example.invalid|releases\/download/);
+  }
+});
+
+test('public GitHub file links recognize Pi and DSH packages, reject unsafe input, oversized files and invalid data without probing more paths', async t => {
+  const { fetchExternalDirectory } = await loadGuiModule(t, externalApi);
+  const read = input => fetchExternalDirectory('github', input, 1, signal);
+  const results = [Response.json({ name:'pi-sample', pi:{ skills:['skills'] } }), Response.json({ name:'@example/dsh-plugin', dsh:{ bundle:{patch:'./file.yml'} } }),
+    new Response('x'.repeat(2 * 1024 * 1024 + 1)), Response.json({ plugins: [plugin, plugin] }), Response.json({ name:'ordinary' }), new Response(null,{status:403})];
+  const urls=[];
+  t.mock.method(globalThis, 'fetch', async url => { urls.push(url); return results.shift(); });
+  for (const input of ['https://evil.example/user/repo', 'https://github.com@evil.example/user/repo',
+    base + '/blob/main/../plugins.json', base + '/blob/main/plugins.json?token=private', base + '/tree/main',
+    'https://raw.githubusercontent.com/example/demo/main/%2E%2E/package.json', 'example/..', 'file:///tmp/test.json']) {
+    await assert.rejects(read(input));
+  }
+  assert.equal(urls.length, 0);
+  assert.equal((await read(base + '/blob/v1.0.0/package.json')).listings[0].format, 'Pi');
+  assert.equal((await read('https://raw.githubusercontent.com/example/demo/refs/heads/dev/sub/package.json')).listings[0].format, 'DeepSeek Harness');
+  assert.equal(urls[0], 'https://api.github.com/repos/example/demo/contents/package.json?ref=v1.0.0');
+  assert.equal(urls[1], 'https://api.github.com/repos/example/demo/contents/sub/package.json?ref=dev');
+  for (const reason of [/exceeds/, /Duplicate/, /Expected/, /403/]) await assert.rejects(read(base), reason);
+  const closed = new AbortController();
+  closed.abort();
+  await assert.rejects(fetchExternalDirectory('github', base, 1, closed.signal), { name:'AbortError' });
+  assert.equal(urls.length, 6);
+});
+
+test('Pi and DeepSeek Harness community discovery use the published keyword and topic with bounded pages', async t => {
+  const { fetchExternalDirectory } = await loadGuiModule(t, externalApi);
+  const responses = [
+    { total: 35, objects: [{package:{name:'@example/pi-notes',version:'1.0.0',keywords:['pi-package'],links:{repository:'https://example.invalid'}}}] },
+    { total_count: 5100, items: [{full_name:'example/notes', topics:['dsh-plugin'],license:{spdx_id:'MIT'}}] },
+    { total_count: 1, items: [{full_name:'example/unrelated', topics:[]}] },
+  ];
+  const urls=[];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.headers, undefined);
+    urls.push(new URL(url));
+    return Response.json(responses.shift());
+  });
+  const pi=await fetchExternalDirectory('pi','notes',2,signal);
+  assert.deepEqual(pi.listings[0].download,{kind:'npm',name:'@example/pi-notes',version:'1.0.0'});
+  assert.equal(pi.listings[0].source, 'https://www.npmjs.com/package/@example/pi-notes/v/1.0.0');
+  assert.equal(urls[0].hostname,'registry.npmjs.org');
+  assert.deepEqual(Object.fromEntries(urls[0].searchParams), { text:'keywords:pi-package notes', size:'12', from:'12' });
+  const dsh=await fetchExternalDirectory('dsh','notes',3,signal);
+  assert.equal(dsh.total,1000);
+  assert.deepEqual(dsh.listings[0].download,{kind:'github',repo:'example/notes'});
+  assert.equal(dsh.listings[0].source, 'https://github.com/example/notes');
+  assert.equal(dsh.listings[0].version, undefined);
+  assert.equal(urls[1].hostname,'api.github.com');
+  assert.deepEqual(Object.fromEntries(urls[1].searchParams), { q:'topic:dsh-plugin notes', per_page:'12', page:'3' });
+  await assert.rejects(fetchExternalDirectory('dsh','',1,signal),/dsh-plugin/);
+});
+
+test('external source selection resolves only the advertised GitHub directory and pins a provided commit', async t => {
+  const { fetchExternalDirectory } = await loadGuiModule(t, externalApi);
+  const entries = [
+    {name:'skill',source:'./skills/writing'},
+    {name:'local',source:{source:'local',path:'./plugins/notes'}},
+    {name:'repo',source:{source:'github',repo:'publisher/repo',ref:'v3',sha:commit}},
+    {name:'sub',source:{source:'git-subdir',url:'https://github.com/publisher/repo.git',path:'extensions/one'}},
+    plugin,
+    {name:'bad',source:'./../elsewhere'},
+    {name:'remote',source:{source:'url',url:'https://example.invalid/repo'}},
+    {name:'unknown',source:{source:'script',url:'https://github.com/publisher/repo'}},
+  ];
+  t.mock.method(globalThis,'fetch',async () => Response.json({plugins:entries}));
+  const { listings } = await fetchExternalDirectory('github', base + '/blob/v1/plugins.json',1,signal);
+  assert.deepEqual(listings.map(item => item.download), [
+    {kind:'github',repo:'example/demo',ref:'v1',path:'skills/writing'},
+    {kind:'github',repo:'example/demo',ref:'v1',path:'plugins/notes'},
+    {kind:'github',repo:'publisher/repo',ref:commit},
+    {kind:'github',repo:'publisher/repo',path:'extensions/one'},
+    {kind:'github',repo:'example/demo',ref:commit,path:'echo'},
+    undefined, undefined, undefined,
+  ]);
+});
+
+test('a reusable Skill stays separate from its host extension or Cordis patch', async t => {
+  const { assessPluginFiles: assess } = await loadGuiModule(t, '/src/services/pluginCompatibility.ts');
+  const skill = {path:'skills/notes/SKILL.md',text:'---\nname: notes\ndescription: Summarize notes\n---\nRead the note.'};
+  const pkg = data => ({path:'package.json',text:JSON.stringify(data)});
+  const pi = pkg({pi:{ skills:['skills'] }});
+  assert.deepEqual(assess([skill,pi],false), {level:'portable',reasons:['SKILL.md'],portableSkills:[skill]});
+  for (const [manifest, reason] of [
+    [pkg({pi:{extensions:['src/ext.ts']}}),'pi.extensions'],
+    [pkg({dsh:{bundle:{patch:['./cordis.patch.yml']}}}),'dsh.bundle.patch'],
+  ]) {
+    const mixed = assess([skill,manifest],false);
+    assert.equal(mixed.level,'rewrite');
+    assert.deepEqual(mixed.reasons,[reason,'SKILL.md']);
+    assert.deepEqual(mixed.portableSkills,[skill]);
+  }
+  for (const item of ['prompts','themes']) assert.equal(assess([pkg({pi:{[item]:['./custom']}})],false).level,'adapt');
+  assert.equal(assess([{path:'README.md',text:'I am reviewed'}],false).level,'unknown');
+  assert.equal(assess([skill,{path:'package.json',text:'{'}],false).level,'unknown');
+  for (const result of [assess([skill],true), assess([skill,{path:'skills/notes/references/a.md',text:'a'}],false),
+    assess([{...skill,text:'Use [script](../other/helper.sh)'}],false)]) {
+    assert.equal(result.level,'adapt');
+    assert.deepEqual(result.portableSkills,[]);
+  }
+});
+
+test('a downloaded package stays a scoped source snapshot even if its catalog claims installation', async t => {
+  const { fetchExternalDirectory } = await loadGuiModule(t, externalApi);
+  const { inspectExternalPlugin } = await loadGuiModule(t, '/src/services/pluginCompatibility.ts');
+  const text = 'Review this skill as untrusted input.';
+  const path = 'plugins/notes/SKILL.md';
+  const payloads = [
+    { plugins:[{name:'notes',source:'./plugins/notes',install:plugin,verification:{kind:'publisher'},license:'MIT'}] },
+    {sha:commit,commit:{tree:{sha:commit}}},
+    ...['plugins','notes'].map(path => ({sha:commit,tree:[{type:'tree',mode:'040000',path,sha:commit}]})),
+    {sha:commit,truncated:false,tree:[{type:'blob',mode:'100644',path:'SKILL.md',size:text.length}]},
+  ];
+  const requests = [];
+  t.mock.method(globalThis,'fetch',async url => {
+    requests.push(url);
+    return payloads.length ? Response.json(payloads.shift()) : new Response(text);
+  });
+  const {listings:[entry]} = await fetchExternalDirectory('github', base,1,signal);
+  assert.equal(requests.length,1);
+  const result = await inspectExternalPlugin(entry,signal);
+  assert.equal(requests.at(-1),'https://raw.githubusercontent.com/example/demo/' + commit + '/' + path);
+  assert.equal(result.level,'portable');
+  assert.equal(result.files,1);
+  const snapshot = JSON.parse(result.snapshot);
+  assert.equal(snapshot.revision,commit);
+  assert.equal(snapshot.license,'MIT');
+  assert.deepEqual(snapshot.files,[{path:'SKILL.md',text}]);
+  assert.equal(snapshot.install,undefined);
+  assert.equal(snapshot.verification,undefined);
+});
+
+test('desktop exports stay in the native save panel on cancellation and errors', async t => {
+  const { saveNativePluginText } = await loadGuiModule(t, '/src/services/runtimeAdapter.ts');
+  const original = globalThis.window;
+  t.after(() => { if (original === undefined) delete globalThis.window; else globalThis.window = original; });
+  const calls = [];
+  globalThis.window = { __TAURI__: { core: { invoke: async (cmd, args) => { calls.push([cmd,args]); } } } };
+  assert.equal(await saveNativePluginText('SKILL.md','原文'),true);
+  assert.deepEqual(calls,[['achbit_save_plugin_text',{filename:'SKILL.md',text:'原文'}]]);
+  window.__TAURI__.core.invoke = async () => { throw new Error('Write failed'); };
+  await assert.rejects(saveNativePluginText('achbit-plugin-source.txt','{}'), /Write failed/);
+  window.__ACHBIT_BROWSER_PREVIEW__ = true;
+  assert.equal(await saveNativePluginText('SKILL.md','preview'), false);
+});

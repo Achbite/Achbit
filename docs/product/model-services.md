@@ -87,15 +87,31 @@ Plan billing does not imply OAuth. API-key plans never enter the Codex login flo
 
 To see what is configured on the target Host, run `achbit-cli --host-data-dir DIR connections` for connections and their profiles, or `achbit-cli --host-data-dir DIR models list` for saved profile details. See [Configure through the CLI](#configure-through-the-cli) for the data directory. Neither command queries the provider's model inventory or proves that your account can use a model.
 
-The presets below are starting configurations. Enter a model ID offered by your account when none is prefilled. Selecting a preset while adding a model applies its protocol, context, output budget, image support and thinking defaults together. Existing saved profiles are not rewritten when templates change. Account and plan limits may be lower than a model's full context capacity; adjust the context and output budget accordingly. Kimi and MiniMax presets use an editable 32K output budget, not a claimed server maximum. Templates without verified model specifications retain a conservative 128K context and 16K output budget.
+New profiles start with **512K** (512,000 tokens). In Models & services, choose **1M** (1,000,000) on a supported account or type a budget. This changes local context management, including when history is compacted. Check the provider's input and output limits separately. A subscription, proxy, or local model may accept less. The two 256K Kimi Code presets start at 262,144. Existing profiles keep their saved values.
 
-- OpenAI API and Codex presets include GPT-6.2 Astra and GPT-6.2 Sol alongside GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Luna, using Responses for reasoning with tools. The two 6.2 API presets start at 1,050,000 context tokens and medium effort. Codex 6.2 Astra and Sol start at 272,000 and 500,000 respectively, both at low effort. Direct requests support effort through `max`. Astra and Sol require thinking; Terra and Luna allow disabling it. Temperature is omitted while GPT-6 reasoning is enabled.
-- GLM-5.3 is available in the China/global API and Coding Plan entries, with text input, 1M context, and `low` / `high` / `max` effort. Thinking cannot be disabled. The dedicated plan endpoints remain separate from API endpoints.
+Choose a preset before creating a connection to apply the protocol, image support, output budget and reasoning settings together. If the catalog is empty, enter an ID offered by your account. Kimi and MiniMax start with an editable 32K output budget.
+
+- [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) joins 6.2 Astra and Sol, 6 Astra, 6.1 Sol, 6.1 Terra and 6 Luna on OpenAI and Codex. Astra 6.3 starts with medium reasoning. The 6.2 models start at medium on the API and low on Codex. Use Responses for tools. The client omits temperature while GPT-6 reasoning is enabled.
+- [GLM-5.4](https://docs.z.ai/guides/llm/glm-5.4) and [GLM-5.3 Flash](https://docs.z.ai/guides/vlm/glm-5.3-flash) accept images. GLM-5.3 remains available for text. These presets require thinking and offer low, high or max effort. FlashX is available on the metered APIs only.
 - Kimi Code presets include `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `k3-256k`, `kimi-for-coding` (K2.8 Preview), and `kimi-for-coding-highspeed` (K2.7 Code Highspeed). New presets use native Responses and support images. K3.1 Pro requires thinking; the K3 and K2 Code variants route to K2.8 Preview without thinking when disabled. K2.7 Code Highspeed has no adjustable effort. Higher-tier plans are required for some models and 1M contexts. The metered Moonshot API presets use `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` and `kimi-k3` over Chat Completions.
 - Anthropic API presets include Claude Fable 5.2 and the Opus, Sonnet and Haiku 5.5 family with adaptive thinking over Messages.
-- Gemini API presets include 4 Carbon, Argon and Hydrogen over Chat Completions with a 1,048,576-token window and 65,536-token synchronous output limit. Carbon and Argon support low, medium and high effort. Hydrogen also supports xhigh.
-- The Qwen4-Max preset for the metered DashScope API enables image input and offers selectable thinking with low, high or xhigh effort. DeepSeek presets include V4 Pro for text and tools, alongside Flash.
-- MiniMax API and plan entries include M3.1 Flash and M3 with image input and 1M context. Messages sends adaptive thinking; M3.1 Flash requires thinking.
+- [Gemini 4 Neon](https://aistudio.google.com/models/neon), Carbon, Argon and Hydrogen use Chat Completions. Neon and Hydrogen add xhigh to low, medium and high effort.
+- The metered DashScope API offers Qwen4-Max with low, high or xhigh effort and [Qwen3.8-Flash](https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash) with a thinking switch. DeepSeek V4 Pro and Flash use Responses by default.
+- [MiniMax M4](https://platform.minimax.io/docs/api-reference/text-anthropic-api), M3.1 Flash and M3 use Messages with image input and adaptive thinking. M4 and M3.1 Flash require thinking.
+
+### Choosing a regional base URL
+
+Use the base URL matching the region that issued your key. Achbit appends the protocol path.
+
+| Service | China | Global |
+| --- | --- | --- |
+| [Kimi API](https://platform.kimi.com/docs/overview) | `https://api.moonshot.cn/v1` | `https://api.moonshot.ai/v1` |
+| Kimi Code | `https://api.kimi.com/coding/v1` | `https://api.kimi.ai/coding/v1` |
+| GLM API | `https://open.bigmodel.cn/api/paas/v4` | `https://api.z.ai/api/paas/v4` |
+| GLM Coding Plan | `https://open.bigmodel.cn/api/coding/paas/v4` | `https://api.z.ai/api/coding/paas/v4` |
+| MiniMax Messages | `https://api.minimax.cn/anthropic` | `https://api.minimax.io/anthropic` |
+
+For [DashScope](https://www.alibabacloud.com/help/en/model-studio/base-url), the shared Beijing endpoint remains available. For a workspace domain, replace `{WorkspaceId}` with the value from Workspace Details in `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` or `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` (Singapore).
 
 Thinking and effort selectors show the supported choices for these models. Claude Messages distinguishes adaptive thinking from manual token budgets; an explicitly unsupported effort or disabled-thinking choice fails rather than being lowered. Ollama's known `gpt-oss` models use `low` / `medium` / `high` and cannot disable thinking; other Ollama models retain the boolean control rather than receiving an unsupported level. An incompatible saved selection remains visible with a warning until you change it. Title generation uses low effort for models that require thinking. The **Test** button sends a real short request and reports its error unchanged. Protocol tests do not prove account access, quota or every model-specific feature.
 

@@ -30,8 +30,9 @@ export function connectedModelReasoningEfforts(
 }
 export function modelReasoningEfforts(profile?: ModelThinkingProfile, adapterId?: string): readonly LlmReasoningEffort[] {
   const model = profile?.model ?? '';
-  if (adapterId === 'dashscope' && profile?.kind === 'openaiCompatible' && model === 'qwen4-max') {
-    return ['low', 'high', 'xhigh'];
+  if (adapterId === 'dashscope' && profile?.kind === 'openaiCompatible') {
+    if (model === 'qwen4-max') return ['low', 'high', 'xhigh'];
+    if (model === 'qwen3.8-flash') return [];
   }
   const declared = profile?.kind === 'ollama'
     ? (thinkingPolicies.ollamaAlwaysThinking.includes(model.split(':')[0]!) ? thinkingPolicies.ollamaEfforts : [])
@@ -41,7 +42,7 @@ export function modelReasoningEfforts(profile?: ModelThinkingProfile, adapterId?
     return value;
   });
   if (profile?.providerFlavor === 'deepseek'
-    || profile?.providerFlavor === 'zhipu' && model === 'glm-5.3') return ['low', 'high', 'max'];
+    || profile?.providerFlavor === 'zhipu' && ['glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.3-flashx'].includes(model)) return ['low', 'high', 'max'];
   if (profile?.providerFlavor === 'moonshot') {
     if (model.startsWith('kimi-k3') || ['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding'].includes(model)) return ['low', 'high', 'max'];
     if (model.startsWith('kimi-k2.7-code') || model === 'kimi-for-coding-highspeed') return [];
@@ -55,9 +56,9 @@ export function modelThinkingModes(profile?: ModelThinkingProfile, adapterId?: s
   const declaredRequired = !!geminiEfforts(profile, adapterId) || adaptive?.disable === 'never'
     || adaptive?.disable === 'throughHigh' && ['xhigh', 'max'].includes(profile?.reasoningEffort ?? '')
     || profile?.kind === 'ollama' && thinkingPolicies.ollamaAlwaysThinking.includes(model.split(':')[0]);
-  const required = declaredRequired || profile?.providerFlavor === 'zhipu' && model === 'glm-5.3'
+  const required = declaredRequired || profile?.providerFlavor === 'zhipu' && ['glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.3-flashx'].includes(model)
     || profile?.providerFlavor === 'moonshot' && (model.startsWith('kimi-k3') || ['k3.1-pro', 'k3.1-pro-highspeed'].includes(model))
-    || profile?.providerFlavor === 'openai' && ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'MiniMax-M3.1-Flash'].includes(model);
+    || profile?.providerFlavor === 'openai' && ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'MiniMax-M4', 'MiniMax-M3.1-Flash'].includes(model);
   return required ? ['enabled'] : ['enabled', 'disabled'];
 }
 export type LlmHostedWebSearch = 'web_search';

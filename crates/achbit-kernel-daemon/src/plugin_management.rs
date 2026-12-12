@@ -115,25 +115,16 @@ pub(crate) fn application(state: &AppState, plugin: &Value, enabled: bool) -> Va
     match plugin["kind"].as_str() {
         Some("service") => {
             let gui = state.gui.lock().expect("gui state lock");
-            match crate::service_plugins::sources(&gui.user_settings) {
-                Ok(sources) => {
-                    let snapshot = gui
-                        .service_plugins
-                        .snapshot(&sources, &gui.paths.directories.data_dir);
-                    match snapshot["services"]
-                        .as_array()
-                        .and_then(|items| items.iter().find(|item| item["path"] == plugin["path"]))
-                    {
-                        Some(service) => {
-                            json!({"status":service["status"],"error":service["error"],
-                            "baseUrl":service["baseUrl"],"pageUrl":service["pageUrl"],"stateDirectory":service["stateDirectory"],
-                            "logPath":gui.paths.directories.data_dir.join("service-plugins").join(plugin["id"].as_str().unwrap_or("")).join("runtime.log")})
-                        }
-                        None => json!({"status":"stopped"}),
-                    }
-                }
-                Err(error) => json!({"status":"failed","error":error}),
-            }
+            let Some(id) = plugin["id"].as_str() else {
+                return json!({"status":"failed","error":"Missing service ID"});
+            };
+            let data = &gui.paths.directories.data_dir;
+            let Some(path) = plugin["path"].as_str() else {
+                return json!({"status":"failed","error":"Missing service path"});
+            };
+            let mut service = gui.service_plugins.application(id, FsPath::new(path), data);
+            service["logPath"] = json!(data.join("service-plugins").join(id).join("runtime.log"));
+            service
         }
         _ => json!({"status":"available","activatesAt":"nextRequest",
             "nextStep":"Discover with plugin.search and activate the returned URI in this run. Installed does not mean selected for the task."}),
@@ -244,7 +235,7 @@ pub(crate) async fn manage(
 }
 
 fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
-    let _transition = match state.local_agent.runtime_transition() {
+    let transition = match state.local_agent.runtime_transition() {
         Ok(guard) => guard,
         Err(error) => return ApiResponse::error("runtime_transition_lock_failed", error),
     };
@@ -291,6 +282,7 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     {
         return crate::plugin_installation::install_locked(
             state,
+            transition,
             crate::plugin_installation::InstallRequest {
                 path: candidate,
                 replace_path: Some(path),
@@ -328,7 +320,13 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     }
     let mut response = crate::settings_api::apply_user_settings_patch_locked(
         state,
+        transition,
         json!({"patches":{(key):serde_json::to_string(&sources).expect("sources serialize")}}),
+        if enabled && plugin["kind"] == "service" {
+            plugin["id"].as_str()
+        } else {
+            None
+        },
     );
     if response.0.ok {
         plugin["enabled"] = json!(enabled);
@@ -339,11 +337,13 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
             } else {
                 json!({"status":"saved"})
             };
-            data["application"] = if enabled {
-                inspected_application(state, &plugin, true)
-            } else {
-                application(state, &plugin, false)
-            };
+            if data.get("application").is_none() || plugin.get("error").is_some() {
+                data["application"] = if enabled {
+                    inspected_application(state, &plugin, true)
+                } else {
+                    application(state, &plugin, false)
+                };
+            }
         }
     }
     response

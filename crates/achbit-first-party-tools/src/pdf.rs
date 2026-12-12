@@ -1,6 +1,5 @@
 use crate::{input_object, limit_text, optional_u64, required_string, ToolError, ToolResult};
 use serde_json::{json, Value};
-use std::fmt::Write as _;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
@@ -84,7 +83,7 @@ fn read(input: &Value, metadata: Option<&Value>) -> ToolResult<Value> {
     if metadata.len() > MAX_PDF_BYTES {
         return Err(too_large());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     std::fs::File::open(target)
         .and_then(|file| file.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| ToolError::new("pdf_read_failed", error.to_string()))?;
@@ -94,8 +93,11 @@ fn read(input: &Value, metadata: Option<&Value>) -> ToolResult<Value> {
     let start = requested_start - 1;
     let requested_end = requested_end.unwrap_or(usize::MAX);
     let range_end = requested_end.min(start.saturating_add(MAX_PDF_PAGES));
-    let (total_pages, pages) = extract_pages(&bytes, start..range_end)
-        .map_err(|message| ToolError::new("pdf_extract_failed", message))?;
+    let mut output = PageText::default();
+    let total_pages = visit_pages(&bytes, start..range_end, |number, text| {
+        output.push(number, &text)
+    })
+    .map_err(|message| ToolError::new("pdf_extract_failed", message))?;
     if total_pages == 0 {
         return Err(ToolError::new(
             "pdf_page_range_invalid",
@@ -108,13 +110,7 @@ fn read(input: &Value, metadata: Option<&Value>) -> ToolResult<Value> {
             format!("startPage {requested_start} exceeds PDF page count {total_pages}"),
         ));
     }
-    let end = start + pages.len();
-    let mut joined = String::new();
-    for (index, content) in pages.iter().enumerate() {
-        write!(joined, "\n--- page {} ---\n{}", start + index + 1, content)
-            .expect("writing to String cannot fail");
-    }
-    let (text, truncated_output) = limit_text(&joined, MAX_OUTPUT_BYTES);
+    let end = start + output.pages;
     Ok(json!({
         "workspaceId": workspace_id,
         "path": logical_path,
@@ -122,19 +118,56 @@ fn read(input: &Value, metadata: Option<&Value>) -> ToolResult<Value> {
         "startPage": start + 1,
         "endPage": end,
         "totalPages": total_pages,
-        "text": text,
+        "text": output.text,
         "truncatedPages": end < requested_end.min(total_pages),
         "hasMorePages": end < total_pages,
-        "truncatedOutput": truncated_output,
+        "truncatedOutput": output.truncated,
         "sizeBytes": bytes.len()
     }))
 }
 
-/// The upstream by-pages shortcut treats the first page error as end of document.
+/// The local reader returns a bounded UTF-8 prefix. Continue parsing requested
+/// pages after truncation so a later page error is still attributed correctly.
+#[derive(Default)]
+struct PageText {
+    text: String,
+    pages: usize,
+    truncated: bool,
+}
+
+impl PageText {
+    fn push(&mut self, number: u32, text: &str) {
+        self.pages += 1;
+        if self.truncated {
+            return;
+        }
+        let heading = format!("\n--- page {number} ---\n");
+        for part in [heading.as_str(), text] {
+            let (prefix, truncated) = limit_text(part, MAX_OUTPUT_BYTES - self.text.len());
+            self.text.push_str(prefix);
+            if truncated {
+                self.truncated = true;
+                break;
+            }
+        }
+    }
+}
+
 pub(crate) fn extract_pages(
     bytes: &[u8],
     range: Range<usize>,
 ) -> Result<(usize, Vec<String>), String> {
+    let mut pages = Vec::new();
+    let total = visit_pages(bytes, range, |_, text| pages.push(text))?;
+    Ok((total, pages))
+}
+
+/// The upstream by-pages shortcut treats the first page error as end of document.
+fn visit_pages(
+    bytes: &[u8],
+    range: Range<usize>,
+    mut accept: impl FnMut(u32, String),
+) -> Result<usize, String> {
     // The parser can panic on malformed page objects. Its state stays inside this
     // boundary; only the current page number survives to identify the failure.
     let mut page = None;
@@ -144,7 +177,6 @@ pub(crate) fn extract_pages(
         if document.is_encrypted() {
             document.decrypt("").map_err(|error| error.to_string())?;
         }
-        let mut pages = Vec::new();
         let page_numbers = document.get_pages();
         let count = page_numbers.len();
         for number in page_numbers.into_keys().skip(range.start).take(range.len()) {
@@ -156,9 +188,9 @@ pub(crate) fn extract_pages(
                 number,
             )
             .map_err(|error| error.to_string())?;
-            pages.push(text);
+            accept(number, text);
         }
-        Ok((count, pages))
+        Ok(count)
     }))
     .unwrap_or_else(|panic| {
         let reason = panic
@@ -178,6 +210,20 @@ pub(crate) fn extract_pages(
 mod tests {
     use super::*;
     use pdf_extract::{dictionary, Document, Object};
+
+    #[test]
+    fn bounded_output_is_the_same_unicode_prefix_across_pages() {
+        let first = "文".repeat(MAX_OUTPUT_BYTES / 3 + 1);
+        let joined = format!("\n--- page 9 ---\n{first}\n--- page 10 ---\nlast");
+        let mut output = PageText::default();
+        output.push(9, &first);
+        output.push(10, "last");
+        assert_eq!(output.pages, 2);
+        assert_eq!(
+            (output.text.as_str(), output.truncated),
+            limit_text(&joined, MAX_OUTPUT_BYTES)
+        );
+    }
 
     #[test]
     fn local_read_reports_the_failed_page_instead_of_returning_a_short_document() {

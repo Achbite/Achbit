@@ -621,9 +621,7 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         }
         team::bind_edges(db, p, v, old.as_ref(), &mut data)?;
         let saved = add_member(db, p, &data)?;
-        if bool_field(v, "rememberAsDefault", true)? {
-            team::remember(db, p, key)?;
-        }
+        team::remember_edit(db, p, key, v)?;
         return Ok(saved);
     }
     let target = id(e, "targetId")?;
@@ -674,7 +672,7 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         "UPDATE collab_rules SET data=? WHERE project=? AND id=?",
         params![rule.to_string(), p, key],
     )?;
-    team::remember(db, p, target)?;
+    team::remember_edit(db, p, target, v)?;
     Ok(rule)
 }
 pub(super) fn members(db: &Connection, p: &str) -> R<Vec<Value>> {
@@ -725,24 +723,20 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
         .filter(|m| may_delegate(&me, m) && opt(m, "managerId") == Some(actor_id))
         .map(member_id)
         .collect::<R<_>>()?;
-    let mut query=db.prepare("SELECT id FROM collab_tasks WHERE project=?1 AND (member=?2 OR member IN (SELECT value FROM json_each(?3)) OR
-        (data->>'$.requestedBy'=?2 AND member IN (SELECT value FROM json_each(?4)))) ORDER BY rowid")?;
-    let rows = query.query_map(
+    let mut tasks = scoped_view::task_summaries(
+        db,
+        "t.member=?2 OR t.member IN (SELECT value FROM json_each(?3)) OR
+        (t.data->>'$.requestedBy'=?2 AND t.member IN (SELECT value FROM json_each(?4)))",
         params![
             p,
             actor_id,
-            json!(managed).to_string(),
-            json!(delegated).to_string()
+            serde_json::to_string(&managed)?,
+            serde_json::to_string(&delegated)?
         ],
-        |row| row.get::<_, String>(0),
     )?;
-    let tasks = rows
-        .map(|row| {
-            let mut task = scoped_view::task_summary(db, &p, &row?)?;
-            model_view::task(&mut task);
-            Ok(task)
-        })
-        .collect::<R<Vec<_>>>()?;
+    for task in &mut tasks {
+        model_view::task(task);
+    }
     let reviewers: Vec<_> = visible
         .iter()
         .filter(|m| opinion::reviewer_allowed(db, &me, m).is_ok())
@@ -755,7 +749,7 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
         .map(model_view::member)
         .collect::<Vec<_>>());
     out["memberId"] = me["id"].clone();
-    out["tasks"] = json!(tasks);
+    out["tasks"] = Value::Array(tasks);
     out["throughSequence"] = json!(team_bus::head_for_member(db, &p, &me)?);
     Ok(out)
 }
