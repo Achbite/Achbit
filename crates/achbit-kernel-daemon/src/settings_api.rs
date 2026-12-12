@@ -147,21 +147,44 @@ pub(crate) async fn user_settings_patch(
 }
 
 fn apply_user_settings_patch(state: AppState, body: Value) -> Json<ApiResponse> {
-    let _runtime_transition = match state.local_agent.runtime_transition() {
+    let transition = match state.local_agent.runtime_transition() {
         Ok(transition) => transition,
         Err(error) => return ApiResponse::error("runtime_transition_lock_failed", error),
     };
-    apply_user_settings_patch_locked(&state, body)
+    apply_user_settings_patch_locked(&state, transition, body, None)
 }
 
-/// Caller owns the runtime transition across artifact installation and settings publication.
-pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) -> Json<ApiResponse> {
+/// Transfer the installation guard to the settings owner through publication.
+pub(crate) fn apply_user_settings_patch_locked(
+    state: &AppState,
+    transition: std::sync::MutexGuard<'_, ()>,
+    body: Value,
+    service_id: Option<&str>,
+) -> Json<ApiResponse> {
+    publish_settings(
+        &state.gui,
+        &state.local_agent,
+        transition,
+        body,
+        service_id,
+        || crate::session_service::resolve_node().map_err(|e| e.message),
+    )
+}
+
+pub(crate) fn publish_settings(
+    gui_state: &Mutex<GuiState>,
+    runtime: &crate::local_agent_api::LocalAgentRuntime,
+    transition: std::sync::MutexGuard<'_, ()>,
+    body: Value,
+    service_id: Option<&str>,
+    node: fn() -> Result<PathBuf, String>,
+) -> Json<ApiResponse> {
     let patches = body.get("patches").cloned().unwrap_or_else(|| json!({}));
     let Some(patch_object) = patches.as_object() else {
         return ApiResponse::error("invalid_user_settings", "设置补丁必须是 JSON 对象。");
     };
     let (next_settings, settings_path) = {
-        let gui = state.gui.lock().expect("gui state lock");
+        let gui = gui_state.lock().expect("gui state lock");
         let mut next = gui.user_settings.clone();
         merge_object(&mut next, &patches);
         (next, gui.paths.settings_path.clone())
@@ -194,7 +217,7 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
             .filter(|value| !value.is_empty());
         // An empty profile follows the owning Session's bound Run at delegation time.
         if !profile_id.is_empty() {
-            let gui = state.gui.lock().expect("gui state lock");
+            let gui = gui_state.lock().expect("gui state lock");
             if let Err(message) =
                 crate::local_agent_provider_runtime::ProviderRuntimeRegistry::prepare(
                     &gui,
@@ -217,8 +240,8 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     );
-    {
-        let mut gui = match state.gui.lock() {
+    let (starts, failure, target) = {
+        let mut gui = match gui_state.lock() {
             Ok(gui) => gui,
             Err(_) => {
                 return ApiResponse::error(
@@ -229,56 +252,91 @@ pub(crate) fn apply_user_settings_patch_locked(state: &AppState, body: Value) ->
         };
         let data = gui.paths.directories.data_dir.clone();
         let mut stopped = crate::service_plugins::StoppedServices::default();
-        if let Some(sources) = &service_sources {
-            if let Err(error) = gui.service_plugins.prepare(sources, &mut stopped) {
-                let error = gui.service_plugins.restore(stopped, &data, error);
-                return ApiResponse::error("service_plugin_stop_failed", error);
+        let publish = (|| {
+            if let Some(sources) = &service_sources {
+                gui.service_plugins
+                    .prepare(sources, &mut stopped)
+                    .map_err(|error| ("service_plugin_stop_failed", error))?;
+            }
+            runtime
+                .publish_runtime_settings(&immediate_patch, || {
+                    let persist = || atomic_write_json(&settings_path, &next_settings);
+                    let denied = |key: &str| patch_object.get(key) == Some(&json!("deny"));
+                    let network = denied("agent.permissions.networkRead");
+                    let external = denied("agent.permissions.external");
+                    if network || external {
+                        crate::collaboration::network::publish_global_deny(
+                            &gui.paths.catalog_store_path,
+                            &gui.paths.session_store_path,
+                            network,
+                            external,
+                            persist,
+                        )
+                    } else {
+                        persist()
+                    }
+                })
+                .map_err(|error| ("write_settings_failed", error))
+        })();
+        match publish {
+            Err(failure) => (
+                gui.service_plugins.restore(stopped, &data, node),
+                Some(failure),
+                None,
+            ),
+            Ok(()) => {
+                gui.user_settings = next_settings.clone();
+                gui.settings_changes.send_replace(());
+                if patch_object.contains_key("agent.permissions.networkRead") {
+                    crate::collaboration::notify_changes();
+                }
+                let starts = service_sources
+                    .as_ref()
+                    .map(|sources| gui.service_plugins.activate_with_node(sources, &data, node))
+                    .unwrap_or_default();
+                let target = service_id.and_then(|id| gui.service_plugins.activation(id));
+                (starts, None, target)
             }
         }
-        if let Err(error) = state
-            .local_agent
-            .publish_runtime_settings(&immediate_patch, || {
-                let persist = || atomic_write_json(&settings_path, &next_settings);
-                let denied = |key: &str| patch_object.get(key) == Some(&json!("deny"));
-                let network = denied("agent.permissions.networkRead");
-                let external = denied("agent.permissions.external");
-                if network || external {
-                    crate::collaboration::network::publish_global_deny(
-                        &gui.paths.catalog_store_path,
-                        &gui.paths.session_store_path,
-                        network,
-                        external,
-                        persist,
-                    )
-                } else {
-                    persist()
-                }
-            })
-        {
-            let error = gui.service_plugins.restore(stopped, &data, error);
-            return ApiResponse::error("write_settings_failed", error);
+    };
+    // The registry and settings are coherent. Only this request waits for the
+    // supervised processes. A later disable can cancel an unfinished handshake.
+    drop(transition);
+    if let Some((code, mut error)) = failure {
+        for restart in starts.wait() {
+            error.push_str(&format!("; restore {restart}"));
         }
-        gui.user_settings = next_settings.clone();
-        gui.settings_changes.send_replace(());
-        if changed_keys
-            .iter()
-            .any(|key| key == "agent.permissions.networkRead")
-        {
-            crate::collaboration::notify_changes();
-        }
-        if let Some(sources) = &service_sources {
-            gui.service_plugins.activate(
-                sources,
-                &data,
-                service_plugins::Activation::SettingsChange,
-            );
-        }
+        return ApiResponse::error(code, error);
     }
-    ApiResponse::ok(json!({
-        "settings": next_settings,
+    // A repeated enable joins only the requested supervisor, even if it was
+    // launched by an earlier request or by Host startup.
+    if let Some(activation) = &target {
+        activation.wait();
+    } else {
+        starts.wait();
+    }
+    // A saved registration keeps its failed startup visible in service status.
+    // Another settings transaction may have committed while we waited.
+    let mut data = json!({
         "changedKeys": changed_keys,
         "activation": if has_next_run_activation { "nextRun" } else if changed_keys.iter().any(|key| crate::local_agent_plugins::REGISTRATION_KEYS.contains(&key.as_str())) { "nextRequest" } else { "immediate" }
-    }))
+    });
+    data["settings"] = if service_sources.is_some() {
+        let gui = gui_state.lock().expect("gui state lock");
+        if let Some(id) = service_id {
+            data["application"] = match target {
+                Some(activation) => {
+                    gui.service_plugins
+                        .receipt(id, &activation, &gui.paths.directories.data_dir)
+                }
+                None => json!({"status":"failed","error":"Service activation missing"}),
+            };
+        }
+        gui.user_settings.clone()
+    } else {
+        next_settings
+    };
+    ApiResponse::ok(data)
 }
 
 /// Publish the complete last-edited root preference from one committed Session projection.

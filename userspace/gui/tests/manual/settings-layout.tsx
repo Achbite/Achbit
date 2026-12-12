@@ -4,9 +4,11 @@ import { createRoot } from 'react-dom/client';
 import { DEFAULT_USER_SETTINGS, type PluginCatalogItem } from '@achbit/protocol';
 import { GuiSettingsSection } from '../../src/components/settings-center/sections/CategorizedSettingsSections';
 import SettingsCenter from '../../src/components/settings-center/SettingsCenter';
+import { AgentSetupConversationContext, type AgentSetupConversationRequest } from '../../src/components/collaboration/agentSetupConversation';
 import PluginsSection, { type PluginsView } from '../../src/components/settings-center/sections/PluginsSection';
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installProductUpdateMonitor, type ProductUpdateStatus } from '../../src/services/productUpdates';
+import { interfaceReloadGuards, refreshInterface } from '../../src/services/interfaceReload';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { captureCompletionAppearance } from '../../src/theme/completionAppearance';
 import { PLUGIN_MARKETPLACE_INDEX_URL } from '../../src/services/pluginMarketplace';
@@ -29,6 +31,8 @@ const inventory = [{ id: echoManifest.id, kind: 'ui', path: '/fixture/other' }];
 if (largeMarket) inventory.push({ id: 'quiet-theme', kind: 'ui', path: '/fixture/plugin' });
 type InstallResult = 'success' | 'reject' | 'activation-failed';
 const marketplace = {
+  externalReads: [] as string[], adaptations: [] as AgentSetupConversationRequest[],
+  guards: interfaceReloadGuards, refresh: refreshInterface, guardedWhileSending: false, canOpenChat: false,
   requests: 0, externalUrls: [] as string[], installations: [] as string[], commands: [] as unknown[],
   installElsewhere: () => inventory.push(echoManifest),
   holdNext: false, finish: undefined as ((result: InstallResult) => void) | undefined,
@@ -79,6 +83,17 @@ window.__TAURI__ = {
 window.fetch = async (input, init) => {
   const url = new URL(String(input), location.href);
   const path = url.pathname;
+  if (url.hostname === 'api.github.com' || url.hostname === 'registry.npmjs.org') {
+    marketplace.externalReads.push(url.href);
+    if (path === '/repos/example/plugins/contents/plugins.json') return Response.json(marketplaceIndex);
+    if (path === '/-/v1/search') return Response.json({ total: 1, objects: [{ package: {
+      name: '@example/long-pi-package-for-reading', keywords: ['pi-package'], description: 'Untrusted catalog text.', version: '1.4.0', license: 'MIT',
+    } }] });
+    if (path === '/search/repositories') return Response.json({ total_count: 1, items: [{
+      full_name: 'example/sample-dsh', description: 'Example bundle', topics: ['dsh-plugin'],
+    }] });
+    return new Response(null, { status: 404 });
+  }
   if (url.href === PLUGIN_MARKETPLACE_INDEX_URL) {
     marketplace.requests++;
     return marketplace.requests === 1 ? new Response(null, { status: 503 }) : Response.json(marketplaceIndex);
@@ -249,7 +264,17 @@ function Fixture() {
       <button onClick={() => setResult(JSON.stringify(geometry(), null, 2))}>Measure current page</button>
     </nav>
     <div className="fixture-panel" style={{ width }}><div className="settings-center"><section className="settings-body"><div className="settings-page">
-      {page === 'plugins' ? <PluginsSection view={pluginsView} setView={setPluginsView} /> : <GuiSettingsSection category={page} apiStatus="connected" serverVersion="preview" />}
+      {page === 'plugins' ? <AgentSetupConversationContext.Provider value={{
+        async start(request, onAccepted) {
+          marketplace.adaptations.push(request);
+          marketplace.guardedWhileSending = interfaceReloadGuards().some(guard => guard.busy);
+          if (marketplace.adaptations.length === 1) throw new Error('Lost acknowledgement');
+          onAccepted?.();
+          marketplace.canOpenChat = !interfaceReloadGuards().length;
+        },
+        recent: [], async open() {},
+      }}><PluginsSection view={pluginsView} setView={setPluginsView} /></AgentSetupConversationContext.Provider>
+        : <GuiSettingsSection category={page} apiStatus="connected" serverVersion="preview" />}
     </div></section></div></div>
     <pre id="layout-result" className="fixture-result">{result}</pre>
   </>;

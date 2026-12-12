@@ -1,5 +1,7 @@
 # Display plugins and UI updates
 
+The IDs `achbit.regions` and `achbit.usage` belong to built-in modules. Give every installed display plugin its own ID, even when providing a replacement in one of the same slots. An older conflicting registration can be disabled or removed in Settings.
+
 Display plugins replace named GUI regions or add supported settings panels. They use published inputs/actions, not the Agent Loop, permission store or arbitrary Session commands. For controlling an existing Debug GUI, use [Debug control](debug-control.md), not a new display plugin.
 
 ## Use a plugin
@@ -78,7 +80,8 @@ Actions are supplied only by the corresponding slot. Use current input IDs and a
 | `conversation.header` | `data.kind = 'conversationHeader'`: `sessionId`, `title`, `project`, `reader: { visible, expanded, treeVisible, canOpen }`; `toggleReader()`, `toggleReaderExpanded()`, `toggleTree()` |
 | `composer.layout`, `composer.attachments`, `composer.actions` | `data.kind = 'composer'`: `draft`, `canSend`, `canStop`, `attachments`; `updateDraft(text: string)`, `pickAttachments()`, `addAttachments(files: { path: string, kind: 'file' \| 'directory' }[]): Promise<void>`, `submitDraft(): Promise<void>`, `stopRun(): Promise<void>` |
 | `composer.model` | Specialized `input.kind = 'composer.model'`: `profiles`, `connections`, `selectedProfileId`, `reasoningEffort`, `confirmed`, `busy`; `selectModel(profileId: string, effort: LlmReasoningEffort \| null): Promise<void>`. Use an effort supported by the selected profile. |
-| `activity.row`, `artifact.panel` | Current activities or artifacts and `expanded`; `setExpanded(expanded: boolean)` |
+| `activity.row` | Inspect `data.kind` for `activities` (activities and optional blocks), `providerHosted` (blocks) or `planScope` (plan). Each supplies `expanded` and the action `setExpanded(expanded: boolean)`. |
+| `artifact.panel` | Current artifacts and `expanded` with `setExpanded(expanded: boolean)` |
 | `reader.layout`, `reader.toolbar` | `data.kind = 'reader'`: `tabs`, `activeId`, `visible`, `expanded`, `treeVisible`; `selectReaderTab(tabId: string)`, `toggleReaderExpanded()`, `toggleTree()` |
 | `reader.tree` | `data.kind = 'resourceTree'`: `items`, `filter`, `showRuntime`, `selectedId`, `watchError`, `visible`; `setTreeFilter(filter: string)`, `setTreeRuntimeVisible(visible: boolean)`, `setTreeItemExpanded(itemId: string, expanded: boolean)`, `openTreeItem(itemId: string)`, `openTreeItemMenu(itemId: string)` |
 | `settings.navigation` | `data.kind = 'settingsNavigation'`: `pages`, `activePage`, `searchQuery`; `selectSettingsPage(pageId: string)`, `setSettingsSearch(query: string)` |

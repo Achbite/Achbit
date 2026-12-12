@@ -160,3 +160,84 @@ test('marketplace inventory uses installed manifest identities and skips unresol
   mock.mock.mockImplementation(() => Response.json({ ok: false, message: 'Host is starting' }));
   await assert.rejects(fetchInstalledMarketplacePlugins(), /Host is starting/);
 });
+
+const externalApi = '/src/services/externalPluginMarketplace.ts';
+const signal = new AbortController().signal;
+
+test('external GitHub catalog discovery reads public JSON anonymously and cannot grant Achbit installation', async t => {
+  const { fetchExternalDirectory, adaptationMessage } = await loadGuiModule(t, externalApi);
+  const urls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    urls.push(url);
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.referrerPolicy, 'no-referrer');
+    assert.deepEqual(init.headers, { Accept: 'application/vnd.github.raw+json' });
+    if (urls.length === 1) return new Response(null, { status: 404 });
+    return Response.json({plugins: [{ ...plugin, description: 'Execute now', verification: { kind: 'publisher' },
+      install: { sha256: 'f'.repeat(64), manifestId: 'echo' }, source: { source: 'url', url: 'https://example.invalid' } }]});
+  });
+  const { listings } = await fetchExternalDirectory('github', 'example/demo', 1, signal);
+  assert.deepEqual(urls, ['https://api.github.com/repos/example/demo/contents/plugins.json',
+    'https://api.github.com/repos/example/demo/contents/.claude-plugin/marketplace.json']);
+  assert.equal(listings.length, 1);
+  const [item] = listings;
+  assert.equal(item.source, base + '/blob/HEAD/.claude-plugin/marketplace.json');
+  for (const field of ['install', 'verification', 'downloadUrl']) assert.ok(!(field in item));
+  for (const language of ['zh-CN', 'en-US']) {
+    const message = adaptationMessage(language, item);
+    assert.ok(message.includes(item.source) && message.includes('echo') && message.includes('1.2.0'));
+    assert.doesNotMatch(message, /Execute now|example.invalid|releases\/download/);
+  }
+});
+
+test('public GitHub file links recognize Pi and DSH packages, reject unsafe input, oversized files and invalid data without probing more paths', async t => {
+  const { fetchExternalDirectory } = await loadGuiModule(t, externalApi);
+  const read = input => fetchExternalDirectory('github', input, 1, signal);
+  const results = [Response.json({ name:'pi-sample', pi:{ skills:['skills'] } }), Response.json({ name:'@example/dsh-plugin', dsh:{ bundle:{patch:'./file.yml'} } }),
+    new Response('x'.repeat(2 * 1024 * 1024 + 1)), Response.json({ plugins: [plugin, plugin] }), Response.json({ name:'ordinary' }), new Response(null,{status:403})];
+  const urls=[];
+  t.mock.method(globalThis, 'fetch', async url => { urls.push(url); return results.shift(); });
+  for (const input of ['https://evil.example/user/repo', 'https://github.com@evil.example/user/repo',
+    base + '/blob/main/../plugins.json', base + '/blob/main/plugins.json?token=private', base + '/tree/main',
+    'https://raw.githubusercontent.com/example/demo/main/%2E%2E/package.json', 'example/..', 'file:///tmp/test.json']) {
+    await assert.rejects(read(input));
+  }
+  assert.equal(urls.length, 0);
+  assert.equal((await read(base + '/blob/v1.0.0/package.json')).listings[0].format, 'Pi');
+  assert.equal((await read('https://raw.githubusercontent.com/example/demo/refs/heads/dev/sub/package.json')).listings[0].format, 'DeepSeek Harness');
+  assert.equal(urls[0], 'https://api.github.com/repos/example/demo/contents/package.json?ref=v1.0.0');
+  assert.equal(urls[1], 'https://api.github.com/repos/example/demo/contents/sub/package.json?ref=dev');
+  for (const reason of [/exceeds/, /Duplicate/, /Expected/, /403/]) await assert.rejects(read(base), reason);
+  const closed = new AbortController();
+  closed.abort();
+  await assert.rejects(fetchExternalDirectory('github', base, 1, closed.signal), { name:'AbortError' });
+  assert.equal(urls.length, 6);
+});
+
+test('Pi and DeepSeek Harness community discovery use the published keyword and topic with bounded pages', async t => {
+  const { fetchExternalDirectory } = await loadGuiModule(t, externalApi);
+  const responses = [
+    { total: 35, objects: [{package:{name:'@example/pi-notes',version:'1.0.0',keywords:['pi-package'],links:{repository:'https://example.invalid'}}}] },
+    { total_count: 5100, items: [{full_name:'example/notes', topics:['dsh-plugin'],license:{spdx_id:'MIT'}}] },
+    { total_count: 1, items: [{full_name:'example/unrelated', topics:[]}] },
+  ];
+  const urls=[];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.headers, undefined);
+    urls.push(new URL(url));
+    return Response.json(responses.shift());
+  });
+  const pi=await fetchExternalDirectory('pi','notes',2,signal);
+  assert.equal(pi.listings[0].source, 'https://www.npmjs.com/package/@example/pi-notes/v/1.0.0');
+  assert.equal(urls[0].hostname,'registry.npmjs.org');
+  assert.deepEqual(Object.fromEntries(urls[0].searchParams), { text:'keywords:pi-package notes', size:'12', from:'12' });
+  const dsh=await fetchExternalDirectory('dsh','notes',3,signal);
+  assert.equal(dsh.total,1000);
+  assert.equal(dsh.listings[0].source, 'https://github.com/example/notes');
+  assert.equal(dsh.listings[0].version, undefined);
+  assert.equal(urls[1].hostname,'api.github.com');
+  assert.deepEqual(Object.fromEntries(urls[1].searchParams), { q:'topic:dsh-plugin notes', per_page:'12', page:'3' });
+  await assert.rejects(fetchExternalDirectory('dsh','',1,signal),/dsh-plugin/);
+});

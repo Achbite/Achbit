@@ -4,6 +4,8 @@
 
 ## English
 
+Bundled plugins start enabled. Open **Settings → Plugins** to turn off those you do not use or turn them back on later. Enabling a plugin makes it available for selection. Each operation still follows its permissions. Search for **Frontend Design**, **Backend Design**, **Code Simplification** or **Skill Creator** to find the bundled guides.
+
 Achbit provides a GUI, CLI, and TUI. All three share model settings, conversation history, and the background service. Packages include Node and the required application resources. You can run Achbit without installing a development toolchain.
 
 ### macOS
@@ -112,6 +114,8 @@ The product is Achbit, with the AC icon and main entrypoint `Achbit.app`, `Achbi
 From 0.6.61, user directories, Debug data directories, environment variables, communication protocols, application identifiers, and the default local signing name use Achbit. A default first launch uses the directories listed above and does not discover, import, or migrate earlier product data. Existing data and credentials are not deleted. Custom launch scripts, remote Hosts, and external integrations should use the current `ACHBIT_*` variables and `achbit.*` interfaces. On macOS, `ACHBIT_MACOS_SIGN_IDENTITY` can select an existing certificate fingerprint. Consult repository Releases for available downloads and publication status.
 
 ## 简体中文
+
+随包插件默认启用。在**设置 → 插件**中可以按需停用或重新启用。启用后可供选择，执行操作时仍需满足相应权限。搜索**前端设计**、**后端设计**、**代码简化**或**技能创建**即可找到随包指引。
 
 Achbit 提供图形界面（GUI）、命令行（CLI）和终端界面（TUI）。三者共享模型设置、会话历史和后台服务。安装包已包含 Node 和所需资源，使用时无需安装开发工具链。
 

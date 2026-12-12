@@ -44,11 +44,11 @@ pub(crate) async fn install(
         },
     };
     match tokio::task::spawn_blocking(move || {
-        let _transition = match state.local_agent.runtime_transition() {
+        let transition = match state.local_agent.runtime_transition() {
             Ok(guard) => guard,
             Err(error) => return ApiResponse::error("runtime_transition_lock_failed", error),
         };
-        install_locked(&state, request, None, downloaded.as_ref())
+        install_locked(&state, transition, request, None, downloaded.as_ref())
     })
     .await
     {
@@ -59,6 +59,7 @@ pub(crate) async fn install(
 
 pub(crate) fn install_locked(
     state: &AppState,
+    transition: std::sync::MutexGuard<'_, ()>,
     request: InstallRequest,
     registered: Option<(&str, &str)>,
     downloaded: Option<&marketplace::Download>,
@@ -82,6 +83,14 @@ pub(crate) fn install_locked(
             return Err("The update must have the same plugin kind and id".into());
         }
         let id = candidate["id"].as_str().ok_or("Plugin ID missing")?;
+        if kind == "ui" {
+            let reserved: std::collections::BTreeMap<&str, &str> =
+                serde_json::from_str(include_str!("../../../config/ui/builtin-plugin-ids.json"))
+                    .expect("builtin display plugin IDs");
+            if reserved.values().any(|value| *value == id) {
+                return Err(format!("Reserved built-in UI plugin ID: {id}"));
+            }
+        }
         let mut sources = source_list(&settings, key)?;
         let replacement = match &request.replace_path {
             Some(path) => {
@@ -181,17 +190,26 @@ pub(crate) fn install_locked(
     };
     // The existing settings owner stops replaced services before persisting the new
     // path, then activates the new instance with its unchanged state directory.
+    let enabled = sources
+        .iter()
+        .find(|source| source["path"] == installed["path"])
+        .is_some_and(|source| source["enabled"] == true);
     let mut response = crate::settings_api::apply_user_settings_patch_locked(
-        &state,
+        state,
+        transition,
         json!({"patches":{(key):serde_json::to_string(&sources).expect("plugin sources serialize")}}),
+        if enabled && installed["kind"] == "service" {
+            installed["id"].as_str()
+        } else {
+            None
+        },
     );
     if response.0.ok {
         if let Some(data) = response.0.data.as_mut() {
-            let enabled = sources
-                .iter()
-                .find(|source| source["path"] == installed["path"])
-                .is_some_and(|source| source["enabled"] == true);
-            data["application"] = crate::plugin_management::application(state, &installed, enabled);
+            if data.get("application").is_none() {
+                data["application"] =
+                    crate::plugin_management::application(state, &installed, enabled);
+            }
             data["plugin"] = installed;
         }
     } else if let Err(error) = fs::remove_dir_all(directory) {

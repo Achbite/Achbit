@@ -597,7 +597,13 @@ mod tests {
             assert_eq!(error.code, "skill_not_found");
             assert!(error.message.contains(location));
         }
-        for id in ["achbit-frontend-design", "achbit-documents"] {
+        for id in [
+            "achbit-frontend-design",
+            "achbit-documents",
+            "achbit-backend-design",
+            "achbit-code-simplification",
+            "achbit-skill-creator",
+        ] {
             let uri = format!("plugin://{id}@builtin");
             let entry = plugins.iter().find(|p| p["uri"] == uri).unwrap();
             assert_eq!(entry["contributionKind"], "skill");

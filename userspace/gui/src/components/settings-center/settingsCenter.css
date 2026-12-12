@@ -77,7 +77,7 @@
 
 .settings-nav-item > span:last-child { min-width: 0; overflow-wrap: anywhere; line-height: var(--ac-line-compact); }
 .settings-nav-item:hover {
-  background: color-mix(in srgb, var(--ac-foreground) 4%, transparent);
+  background: var(--ac-surface-hover);
   color: var(--text-main);
 }
 
@@ -498,6 +498,12 @@
 .plugin-manager__toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin:-8px 0 18px; padding-bottom:6px; border-bottom:1px solid var(--ac-border); }
 .plugin-manager__nav small { color:var(--ac-muted); }
 .plugin-market { --market-muted: var(--ac-muted); container-type: inline-size; }
+.plugin-market__source { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-block-end:12px; }
+.plugin-market__source select { max-width:100%; }
+.plugin-market__tools strong { overflow-wrap:anywhere; }
+.plugin-import.plugin-market__draft { width:min(580px,calc(100vw - 32px)); overflow-wrap:anywhere; }
+.plugin-market__draft .settings-actions { justify-content:flex-end; padding-block-end:0; }
+.plugin-market__draft textarea { box-sizing:border-box; width:100%; margin-block:10px; padding:10px; resize:vertical; color:inherit; background:var(--ac-surface-subtle); border:1px solid var(--ac-border); border-radius:var(--ac-radius-inner); font:inherit; line-height:1.55; }
 .plugin-market__tools { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .plugin-market__search { display:flex; align-items:center; gap:8px; flex:1 1 200px; min-width:0; padding:7px 10px; background:var(--ac-surface-subtle); border:1px solid var(--ac-border); border-radius:7px; color:var(--market-muted); }
 .plugin-market__search:focus-within, .plugin-manager__tools label:focus-within { outline:2px solid var(--ac-accent); outline-offset:1px; }
@@ -524,10 +530,11 @@
 @container (max-width:430px) {
   .plugin-market__tools { gap:6px 10px; }
   .plugin-market__search { flex-basis:100%; }
+  .plugin-market form .plugin-market__search { flex-basis:140px; }
   .plugin-market__entry { grid-template-columns:28px minmax(0,1fr) auto; gap:4px 8px; }
   .plugin-market__icon { width:28px; height:28px; border-radius:7px; }
   .plugin-market__copy { display:contents; }
-  .plugin-market__copy h3 { grid-column:2; grid-row:1; align-self:center; }
+  .plugin-market__copy h3 { grid-column:2; grid-row:1; align-self:center; overflow-wrap:anywhere; }
   .plugin-market__description, .plugin-market__meta { grid-column:2 / -1; overflow-wrap:anywhere; }
   .plugin-market__description { margin:0; }
   .plugin-market__action { grid-column:3; grid-row:1; }

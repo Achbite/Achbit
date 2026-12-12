@@ -1,6 +1,6 @@
 ---
 name: Skill Creator
-description: Create a Skill only when the user explicitly requests it. Use the requested language and provide a full bilingual comparison when it differs from the user's usual language. Includes experience, design and workflow templates.
+description: Create or update a Skill on explicit request. Choose a reusable scope, write the guidance and verify triggers, examples and references.
 ---
 
 # Skill Creator
@@ -9,9 +9,7 @@ Help the reader make useful decisions and take the next action. Shape each Skill
 
 ## User-directed invocation
 
-Start this workflow only after the user explicitly asks to create a Skill, including a request to turn experience or an agreed approach into a new Skill. During ordinary coding, analysis, review or maintenance, continue the requested task and keep useful observations in its record. When a new Skill could help, propose it and wait for the user's creation instruction.
-
-Treat plugin availability and inherited selection as capability context. Apply the same user-request condition to each task, and scope related maintenance to the user's approval within that creation work.
+Use this workflow when the user asks to create, revise or review a Skill. For a review, return findings or a proposed draft. For a requested change, preserve existing decisions and unrelated work. A selected or inherited plugin supplies context. It does not authorize a new Skill, installation, publication or unrelated configuration changes.
 
 ## Start from the goal
 
@@ -49,17 +47,9 @@ Purpose and scope guide the writing. Express them in the introduction using the 
 4. **Write the helpful action.** Say what to use, where the responsibility belongs, why the approach helps and when to adjust it. Keep interface names, permission scope and activation timing precise when they affect the task.
 5. **Review with a representative use.** Read the draft against an ordinary task and a relevant boundary case. Check whether the reader can choose an approach and act on it. Present uncertainties or product choices for review at their actual scope.
 
-## Positive, contextual wording
+## Make the guidance useful
 
-Prefer a recommended approach with a reason and an applicability condition. Give alternatives when they offer a meaningful tradeoff, and keep examples adaptable to the target project.
-
-Examples:
-
-- “For state shared across views, use the existing state owner and pass published values and actions to consumers.”
-- “When a request can finish after the visible selection changes, retain its initiating owner so the result reaches the appropriate view.”
-- “For a short document, begin with clear typography and spacing; add navigation when the content benefits from it.”
-
-Use the project's established instructions for execution, testing and delivery. Let the Skill add domain insight, useful choices and focused examples. Link to the owning procedure when an exact operation is needed.
+State the condition, action and expected result together. Keep a counterexample when it prevents a real mistake. Put long examples and templates in linked references. Keep credentials, session identifiers, private paths and one-off measurements out of reusable guidance. Preserve distinctions that change the decision or recovery path.
 
 ## Reuse boundary lessons
 
@@ -69,11 +59,12 @@ Where boundary behavior matters, use a common review format:
 
 Choose the types relevant to the task. The Skill keeps reusable conditions, recommended approaches and expected behavior; the task record keeps the actual observations. See the [boundary example](references/templates.md#boundary-review-example) for a compact starting point.
 
-## Maintain Skills with the product
+## Review the result
 
-When a change affects a recorded direction, responsibility, interaction, interface, dependency or workflow, point out the affected Skill section and the reason to revisit it. Align new product choices with the user, then update the guidance within the agreed scope. Routine wording and organization improvements can proceed within the existing direction.
-
-When updating an existing Skill, preserve its useful decisions and examples, consolidate overlapping guidance at its owner, and replace superseded advice with the newly agreed approach. Keep stable identifiers and references where they still serve their consumers.
+- Try a matching request, a similar request that should not trigger the Skill, and one failure or boundary case. Check whether the first paragraph and metadata lead to the right choice. For example, “create a release checklist Skill” requests authoring. “Review my release” requests the review itself.
+- Resolve each relative link from its containing file. Read the references from the proposed package, including nested paths. Check that the target loader accepts the metadata and the intended language. Keep identifiers stable across translations.
+- For an update, compare old and new choices. Remove stale duplication while retaining conditions, useful examples and the initial error. Keep decisions requiring confirmation distinct from implementation steps.
+- Distinguish a static check from a trial through the target application. When installation is requested, verify discovery, selection and access to at least one linked resource in that environment.
 
 ## Package and hand off
 

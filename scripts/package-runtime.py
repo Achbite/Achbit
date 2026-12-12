@@ -59,9 +59,13 @@ def shared(root, destination, dependency_list):
     copy_gui(root, destination / 'web-achbit-gui', debug)
     shutil.copytree(root / 'docs/product', destination / 'docs/product')
     shutil.copytree(root / 'docs/plugins', destination / 'docs/plugins')
-    frontend = destination / 'docs/plugins/achbit-frontend-design'
-    frontend.mkdir()
-    shutil.copy2(root / 'skills/achbit-frontend-design/SKILL.md', frontend / 'SKILL.md')
+    # Only ship declared resources. Local references and review drafts stay in the checkout.
+    skills = json.loads((root / 'userspace/protocol/src/bundledSkills.json').read_text(encoding='utf-8'))
+    for name, spec in skills.items():
+        for relative in ['SKILL.md', *spec.get('resources', [])]:
+            target = destination / 'docs/plugins' / name / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / 'skills' / name / relative, target)
     shutil.copy2(root / 'docs/distribution.md', destination / 'docs/distribution.md')
     shutil.copy2(root / 'LICENSE', destination / 'LICENSE')
     document_notices = root / 'skills/achbit-documents'

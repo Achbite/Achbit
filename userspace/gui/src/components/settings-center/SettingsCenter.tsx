@@ -30,6 +30,7 @@ interface SettingsCenterProps {
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
   workbenchNavigation?: boolean;
+  initialPage?: SettingsKey;
   initialGeneralSetting?: string | null;
   initialTeam?: TeamSettingsTarget | null;
   initialModelTarget?: ModelSettingsTarget | null;
@@ -40,7 +41,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   serverVersion,
   navigationTarget,
   workbenchNavigation,
-  initialModelTarget, initialTeam, initialGeneralSetting,
+  initialModelTarget, initialTeam, initialGeneralSetting, initialPage,
 }) => {
   const { collaborationProjectId, sessionId } = useCollaborationMode();
   const team = initialTeam ?? (collaborationProjectId && sessionId ? { projectId: collaborationProjectId, scopeSessionId: sessionId } : null);
@@ -49,7 +50,8 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const interaction = inheritedInteraction ?? localInteraction;
   useEffect(() => () => interaction.clearReveal(), [interaction]);
   const [activeKey, setActiveKey] = useState<SettingsKey>(
-    () => initialTeam ? 'members' : initialModelTarget ? 'llm' : initialGeneralSetting ? 'general' : takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
+    () => initialTeam ? 'members' : initialModelTarget ? 'llm' : initialGeneralSetting ? 'general'
+      : initialPage ?? takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
   );
   const [teamPage, setTeamPage] = useState(() => initialTeam != null || takeRestoredInterfaceView('memberSettingsOpen', false));
   const teamLink = useRef<HTMLButtonElement>(null);

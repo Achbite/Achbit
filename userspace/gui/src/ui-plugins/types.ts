@@ -1,4 +1,4 @@
-import type { ConversationProject, ConversationSessionSummary, SessionProjection, AssistantDraftBlockProjection, LlmProviderProfile, LlmReasoningEffort, ModelConnection, ActivityProjection, ConnectionSummary, ProviderAdapterDescriptor, UsageQuery, UsageReport, AuthFlow, QuotaSnapshot } from '@achbit/protocol';
+import type { PlanProjection, ConversationProject, ConversationSessionSummary, SessionProjection, AssistantDraftBlockProjection, LlmProviderProfile, LlmReasoningEffort, ModelConnection, ActivityProjection, ConnectionSummary, ProviderAdapterDescriptor, UsageQuery, UsageReport, AuthFlow, QuotaSnapshot } from '@achbit/protocol';
 
 import type { UsageWidgetLabels } from './usageWidgetLabels';
 import type { UsageCostDisplay } from './usageCost';
@@ -17,6 +17,7 @@ export interface ConnectionSettingsPort {
 }
 /** Read-only values from the existing Session projection or Host view state. */
 export type UiRegionData =
+  | { kind: 'planScope'; plan: PlanProjection; expanded: boolean }
   | { kind: 'activities'; activities: readonly ActivityProjection[]; blocks?: readonly Extract<AssistantDraftBlockProjection, { kind: 'providerHosted' }>[]; expanded: boolean }
   | { kind: 'providerHosted'; blocks: readonly Extract<AssistantDraftBlockProjection, { kind: 'providerHosted' }>[]; expanded: boolean }
   | { kind: 'tasks'; todoList: SessionProjection['todoList']; run: SessionProjection['tokenUsageHistory'][number] | null }

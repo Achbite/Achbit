@@ -118,6 +118,54 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     await record('plugin-market-install-' + lang + '-' + width, { queued, persisted, retriedInstall, error, success, managed },
       queued.busy && queued.writes.length === 1 && first?.id === 'echo' && first.version === '1.0.0' && first.kind === 'guidance' && first.manifestId === 'Echo Demonstration' && first.sha256 === 'b'.repeat(64)
       && managed && persisted && (lang === 'en-US' ? retriedInstall && error.includes('Fixture startup failed') && !success : error === '' && success === installed));
+    await click(marketButton);
+    const sourcePicker = lang === 'zh-CN' ? '市场来源' : 'Directory';
+    const writesBefore = await evaluate('window.marketplaceFixture.installations.length');
+    await selectFixture(sourcePicker, 'github');
+    const lazy = await evaluate('window.marketplaceFixture.externalReads.length === 0');
+    await type('.plugin-market form input', 'example/plugins');
+    await click('.plugin-market form button');
+    await until("document.querySelectorAll('.plugin-market article').length === 2");
+    const external = await evaluate(`[...document.querySelectorAll('.plugin-market article')].map(row=>({
+      text:row.innerText,actions:[...row.querySelectorAll('button')].map(b=>b.innerText),
+      source:row.querySelector('a')?.href,fits:row.scrollWidth<=row.clientWidth+1
+    }))`);
+    await record('external-market-github-' + lang, { lazy, external }, lazy && external[0].text.includes(description) &&
+      external.every(item => item.fits && item.source.endsWith('/example/plugins/blob/HEAD/plugins.json') &&
+        item.actions.length === 1 && item.actions[0] === (lang === 'zh-CN' ? 'AI 适配…' : 'Adapt with AI…')));
+    await selectFixture(sourcePicker, 'dsh');
+    await until("document.querySelector('.plugin-market article h3')?.innerText==='example/sample-dsh'");
+    await click('.plugin-market article button');
+    await until("document.querySelector('.plugin-market__draft textarea')");
+    await key('Escape');
+    const canceled = await evaluate("!document.querySelector('.plugin-market__draft') && !window.marketplaceFixture.adaptations.length && !window.marketplaceFixture.guards().length");
+    await selectFixture(sourcePicker, 'pi');
+    await until("document.querySelector('.plugin-market article h3')?.innerText.includes('@example/long-pi')");
+    await click('.plugin-market article button');
+    await until("document.querySelector('.plugin-market__draft textarea')");
+    const draft = await evaluate(`(() => {
+      const dialog=document.querySelector('.plugin-market__draft');
+      return {text:dialog.querySelector('textarea').value, fits:dialog.scrollWidth<=dialog.clientWidth+1, focus:document.activeElement.tagName};
+    })()`);
+    await record('external-market-draft-' + lang, {canceled,draft}, canceled && draft.fits && draft.focus==='TEXTAREA' &&
+      draft.text.includes('https://www.npmjs.com/package/@example/long-pi-package-for-reading/v/1.4.0') && !draft.text.includes('Untrusted catalog text.'));
+    await type('.plugin-market__draft textarea', 'Edited request for review');
+    const refresh = await evaluate('window.marketplaceFixture.refresh()');
+    await record('external-market-reload-' + lang, refresh, refresh.status==='needsUser' && refresh.guards.length===1 &&
+      !refresh.guards[0].busy && refresh.guards[0].label.includes('@example/long-pi'));
+    const send = '.plugin-market__draft .settings-actions button:last-child';
+    await click(send);
+    await until("document.querySelector('.plugin-market__draft [role=alert]')?.innerText.includes('Lost acknowledgement')");
+    const retained = await evaluate(`window.marketplaceFixture.guardedWhileSending && window.marketplaceFixture.refresh().status === 'needsUser' &&
+      !window.marketplaceFixture.guards()[0].busy && document.querySelector('.plugin-market__draft textarea').value==='Edited request for review'`);
+    await click(send);
+    await until("!document.querySelector('.plugin-market__draft')");
+    const sent = await evaluate(`({requests:window.marketplaceFixture.adaptations, writes:window.marketplaceFixture.installations.length,
+      opened:window.marketplaceFixture.canOpenChat && !window.marketplaceFixture.guards().length,
+      fits:document.querySelector('.plugin-market').scrollWidth<=document.querySelector('.plugin-market').clientWidth+1})`);
+    await record('external-market-retry-' + lang, sent, retained && sent.opened && sent.fits && sent.writes===writesBefore && sent.requests.length===2 &&
+      sent.requests[0].pluginId==='@example/long-pi-package-for-reading' && sent.requests[0].message==='Edited request for review' &&
+      sent.requests[0].requestId===sent.requests[1].requestId);
   }
   await navigate('settings-layout', {largeMarket:'1'});
   await selectFixture('Language','en-US');

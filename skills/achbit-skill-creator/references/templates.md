@@ -1,8 +1,6 @@
 # Skill starting points
 
-Use these starting points after the user explicitly requests Skill creation. Choose the sections that help the intended reader, adapting the outlines to the subject's own structure.
-
-Write in the user's specified language; when none is specified, use their usual language. Translate headings, descriptions and explanatory placeholders accordingly. When the requested language differs from the user's usual language, provide a complete section-aligned bilingual comparison of the delivered guidance and references. Preserve identifiers, commands, paths and protocol fields in both versions. Deliver that comparison as review material alongside the requested-language Skill package.
+Choose the nearest starting point for an explicitly requested Skill. Follow the parent guide for language, scope, review and delivery. Replace all placeholders, remove unused sections and use examples that match the target project.
 
 ## Shared entry
 

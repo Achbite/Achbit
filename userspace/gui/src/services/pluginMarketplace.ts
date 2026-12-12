@@ -4,6 +4,7 @@ import { requestPluginInstallation } from '../ui-plugins/source';
 
 export const PLUGIN_MARKETPLACE_REPOSITORY_URL = sources.repositoryUrl;
 export const PLUGIN_MARKETPLACE_INDEX_URL = sources.indexUrl;
+export const marketplacePageSize = 12;
 
 export interface PluginMarketplaceVerification {
   kind: 'publisher' | 'installation';
@@ -31,7 +32,7 @@ export interface PluginMarketplaceEntry {
   verification?: PluginMarketplaceVerification;
 }
 
-function objectRecord(value: unknown): value is Record<string, unknown> {
+export function objectRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -124,9 +125,29 @@ export function decodePluginMarketplace(value: unknown): PluginMarketplaceEntry[
 
 const REQUEST_TIMEOUT_MS = 6_000;
 
-class DirectoryHttpError extends Error {}
+export class DirectoryHttpError extends Error {
+  constructor(readonly status: number) { super(`Plugin directory HTTP ${status}`); }
+}
 
-async function readDirectory(url: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<string> {
+async function readBoundedText(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let result = '';
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return result + decoder.decode();
+    size += value.byteLength;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw new Error(`Plugin directory exceeds ${limit} bytes`);
+    }
+    result += decoder.decode(value, { stream: true });
+  }
+}
+
+export async function readDirectory(url: string, signal?: AbortSignal, headers?: Record<string, string>, source: 'achbit' | 'external' = 'achbit'): Promise<string> {
   const request = new AbortController();
   const cancel = () => request.abort();
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -137,10 +158,11 @@ async function readDirectory(url: string, signal?: AbortSignal, headers?: Record
     request.abort();
   }, REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { signal: request.signal, credentials: 'omit', cache: 'no-cache', headers });
-    if (!response.ok) throw new DirectoryHttpError(`Plugin directory HTTP ${response.status}`);
+    const response = await fetch(url, { signal: request.signal, credentials: 'omit', cache: 'no-cache', headers,
+      referrerPolicy: 'no-referrer', redirect: source === 'external' ? 'error' : 'follow' });
+    if (!response.ok) throw new DirectoryHttpError(response.status);
     // The timeout covers the body transfer as well as connecting to the origin.
-    return await response.text();
+    return await (source === 'external' ? readBoundedText(response, 2 * 1024 * 1024) : response.text());
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
     if (timedOut) throw new Error(`Plugin directory request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
