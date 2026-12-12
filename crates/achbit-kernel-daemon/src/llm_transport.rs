@@ -96,7 +96,7 @@ pub(crate) enum ProviderThinkingCompatibility {
     DeepSeek,
     Glm,
     Moonshot,
-    Qwen4Max,
+    DashScopeQwen,
     Generic,
 }
 
@@ -293,7 +293,7 @@ pub(crate) fn openai_compatible_request_body(
             body["temperature"] = json!(temperature);
         }
     }
-    if compatibility == ProviderThinkingCompatibility::Qwen4Max {
+    if compatibility == ProviderThinkingCompatibility::DashScopeQwen {
         if let Some(thinking) = &profile.thinking {
             body["enable_thinking"] = json!(thinking == "enabled");
         }
@@ -662,7 +662,7 @@ fn openai_compatible_message(
                     ProviderThinkingCompatibility::DeepSeek
                         | ProviderThinkingCompatibility::Glm
                         | ProviderThinkingCompatibility::Moonshot
-                        | ProviderThinkingCompatibility::Qwen4Max
+                        | ProviderThinkingCompatibility::DashScopeQwen
                 ) {
                     "reasoning_content"
                 } else {
@@ -862,7 +862,7 @@ fn prepare_provider_request(
     let tools = envelope.tools.as_slice();
     let hosted_tools = envelope.hosted_tools.as_slice();
     if profile.thinking.as_deref() != Some("disabled")
-        && crate::llm_protocol::qwen4_chat_efforts(profile).is_some_and(|efforts| {
+        && crate::llm_protocol::qwen_chat_efforts(profile).is_some_and(|efforts| {
             profile
                 .reasoning_effort
                 .as_deref()
@@ -871,7 +871,7 @@ fn prepare_provider_request(
     {
         return Err(ProviderTransportError::message(
             "provider_reasoning_effort_unsupported",
-            "Qwen4-Max 原生推理档位为 low、high、xhigh。",
+            "该通义千问模型不支持所选推理强度。",
         ));
     }
     if let Some(efforts) = crate::llm_protocol::gemini_chat_efforts(profile) {
@@ -892,17 +892,17 @@ fn prepare_provider_request(
             ));
         }
     }
-    if is_openai_gpt62(profile) {
+    if uses_responses_for_tools(profile) {
         if profile.thinking.as_deref() == Some("disabled") {
             return Err(ProviderTransportError::message(
                 "provider_thinking_disable_unsupported",
-                "GPT-6.2 Astra 和 Sol 必须开启推理。",
+                "该 GPT 型号 必须开启推理。",
             ));
         }
         if kind == ProviderStreamKind::OpenAiCompatible && !tools.is_empty() {
             return Err(ProviderTransportError::message(
                 "provider_tool_protocol_unsupported",
-                "GPT-6.2 Astra 和 Sol 调用工具时需要 Responses 协议。",
+                "该 GPT 型号 调用工具时需要 Responses 协议。",
             ));
         }
     }
@@ -2256,9 +2256,12 @@ fn is_openai_gpt6(profile: &ResolvedLlmProfile) -> bool {
         && profile.model.starts_with("gpt-6")
 }
 
-fn is_openai_gpt62(profile: &ResolvedLlmProfile) -> bool {
+fn uses_responses_for_tools(profile: &ResolvedLlmProfile) -> bool {
     profile.provider_flavor.as_deref().unwrap_or("openai") == "openai"
-        && matches!(profile.model.as_str(), "gpt-6.2-astra" | "gpt-6.2-sol")
+        && matches!(
+            profile.model.as_str(),
+            "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol"
+        )
 }
 
 fn openai_reasoning_enabled(profile: &ResolvedLlmProfile) -> bool {
@@ -2268,25 +2271,28 @@ fn openai_reasoning_enabled(profile: &ResolvedLlmProfile) -> bool {
 }
 
 fn model_requires_thinking(profile: &ResolvedLlmProfile) -> bool {
-    if is_openai_gpt62(profile) || crate::llm_protocol::thinking_required(profile) {
+    if uses_responses_for_tools(profile) || crate::llm_protocol::thinking_required(profile) {
         return true;
     }
     match profile.provider_flavor.as_deref() {
-        Some("zhipu") => profile.model == "glm-5.3",
+        Some("zhipu") => matches!(
+            profile.model.as_str(),
+            "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx"
+        ),
         Some("moonshot") => {
             profile.model.starts_with("kimi-k3")
                 || matches!(profile.model.as_str(), "k3.1-pro" | "k3.1-pro-highspeed")
         }
         _ => matches!(
             profile.model.as_str(),
-            "gpt-6-astra" | "gpt-6.1-sol" | "MiniMax-M3.1-Flash"
+            "gpt-6-astra" | "gpt-6.1-sol" | "MiniMax-M4" | "MiniMax-M3.1-Flash"
         ),
     }
 }
 
 fn provider_thinking_compatibility(profile: &ResolvedLlmProfile) -> ProviderThinkingCompatibility {
-    if crate::llm_protocol::qwen4_chat_efforts(profile).is_some() {
-        return ProviderThinkingCompatibility::Qwen4Max;
+    if crate::llm_protocol::qwen_chat_efforts(profile).is_some() {
+        return ProviderThinkingCompatibility::DashScopeQwen;
     }
     match profile.provider_flavor.as_deref() {
         Some("deepseek") => ProviderThinkingCompatibility::DeepSeek,
@@ -2345,6 +2351,7 @@ mod tests {
             ("gemini-4-carbon", "medium"),
             ("gemini-4-argon", "high"),
             ("gemini-4-hydrogen", "xhigh"),
+            ("gemini-4-neon", "xhigh"),
         ] {
             profile.model = model.into();
             profile.reasoning_effort = Some(effort.into());
@@ -3028,7 +3035,7 @@ mod tests {
             .find(|m| m["model"] == "qwen4-max")
             .unwrap();
         assert_eq!(preset["imageInput"], true);
-        assert_eq!(preset["contextWindowTokens"], 1_000_000);
+        assert_eq!(preset["contextWindowTokens"], 512_000);
         assert_eq!(preset["maxOutputTokens"], 131_072);
         assert_eq!(preset["thinking"], "enabled");
         assert_eq!(preset["reasoningEffort"], "high");
@@ -3083,13 +3090,15 @@ mod tests {
     }
 
     #[test]
-    fn gpt62_uses_route_defaults_and_only_calls_tools_over_responses() {
+    fn gpt_astra_and_sol_use_route_defaults_and_only_calls_tools_over_responses() {
         let descriptors = crate::model_connections::adapter_descriptors();
         for (adapter, model, context, effort) in [
-            ("openai", "gpt-6.2-astra", 1_050_000, "medium"),
-            ("openai", "gpt-6.2-sol", 1_050_000, "medium"),
-            ("openai-codex", "gpt-6.2-astra", 272_000, "low"),
-            ("openai-codex", "gpt-6.2-sol", 500_000, "low"),
+            ("openai", "gpt-6.3-astra", 512_000, "medium"),
+            ("openai-codex", "gpt-6.3-astra", 512_000, "medium"),
+            ("openai", "gpt-6.2-astra", 512_000, "medium"),
+            ("openai", "gpt-6.2-sol", 512_000, "medium"),
+            ("openai-codex", "gpt-6.2-astra", 512_000, "low"),
+            ("openai-codex", "gpt-6.2-sol", 512_000, "low"),
         ] {
             let route = descriptors
                 .as_array()
@@ -3743,6 +3752,13 @@ mod tests {
             ("openai", "gpt-6.1-sol"),
             ("openai", "gpt-6.1-terra"),
             ("zhipu", "glm-5.3"),
+            ("zhipu", "glm-5.4"),
+            ("zai", "glm-5.3-flashx"),
+            ("glm-coding", "glm-5.3-flash"),
+            ("moonshot-cn", "kimi-k3.1-pro"),
+            ("minimax", "MiniMax-M4"),
+            ("gemini", "gemini-4-neon"),
+            ("dashscope", "qwen3.8-flash"),
             ("glm-coding", "glm-5.3"),
             ("zai-coding", "glm-5.3"),
             ("moonshot", "kimi-k3"),
@@ -3791,10 +3807,7 @@ mod tests {
                 resolved.context_window_tokens.unwrap()
                     > u64::from(resolved.max_output_tokens.unwrap())
             );
-            assert_eq!(
-                resolved.image_input,
-                adapter_id != "zhipu" && adapter_id != "glm-coding" && adapter_id != "zai-coding"
-            );
+            assert_eq!(resolved.image_input, model_id != "glm-5.3");
             let envelope = provider_input(
                 json!({"messages":[{"role":"user","content":"Inspect the project"}],
                 "tools":[{"name":"fs_read","description":"Read","inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}}],"hostedTools":[]}),
@@ -3818,6 +3831,10 @@ mod tests {
                     .starts_with(adapter["defaultBaseUrl"].as_str().unwrap()));
                 let body: Value = serde_json::from_slice(&prepared.body).unwrap();
                 assert_eq!(body["model"], model_id);
+                if model_id == "qwen3.8-flash" {
+                    assert_eq!(body["enable_thinking"], true);
+                    assert!(body.get("reasoning_effort").is_none());
+                }
                 assert_eq!(body["tools"].as_array().unwrap().len(), 1);
                 let effort = match protocol.as_str().unwrap() {
                     "responses" => &body["reasoning"]["effort"],

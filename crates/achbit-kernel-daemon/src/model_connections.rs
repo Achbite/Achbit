@@ -199,53 +199,45 @@ pub(crate) fn adapter_descriptors() -> Value {
     let model = |name: &str, id: &str, kind: &str, flavor: &str, context: u64, output: u64| {
         json!({
             "name": name, "model": id, "kind": kind, "providerFlavor": flavor,
-            "contextWindowTokens": context, "maxOutputTokens": output,
+            "contextWindowTokens": context.min(512_000), "maxOutputTokens": output,
             "enabled": true,
             "imageInput": matches!(id, "gpt-6-astra" | "deepseek-flash")
         })
     };
-    // Model capacities are presets; account/plan limits may be lower.
-    // Sources: OpenAI model catalog, GLM-5.3 guide, Kimi Code model configuration,
-    // and MiniMax text-generation guide (see docs/product/model-services.md).
-    let astra = ("GPT-6.2 Astra", "gpt-6.2-astra", 272_000);
+    // Cap only new drafts. The account and saved profile remain independent.
+    let astra = ("GPT-6.3 Astra", "gpt-6.3-astra");
     let openai_catalog = [
         astra,
-        ("GPT-6.2 Sol", "gpt-6.2-sol", 500_000),
-        ("GPT-6.1 Terra", "gpt-6.1-terra", 1_050_000),
-        ("GPT-6 Luna", "gpt-6-luna", 1_050_000),
-        ("GPT-6 Astra", "gpt-6-astra", 1_050_000),
-        ("GPT-6.1 Sol", "gpt-6.1-sol", 500_000),
+        ("GPT-6.2 Astra", "gpt-6.2-astra"),
+        ("GPT-6.2 Sol", "gpt-6.2-sol"),
+        ("GPT-6.1 Terra", "gpt-6.1-terra"),
+        ("GPT-6 Luna", "gpt-6-luna"),
+        ("GPT-6 Astra", "gpt-6-astra"),
+        ("GPT-6.1 Sol", "gpt-6.1-sol"),
     ];
-    let openai_preset = |name, id, context, effort| {
-        let mut preset = model(name, id, "responses", "openai", context, 128_000);
+    let openai_preset = |name, id, effort| {
+        let mut preset = model(name, id, "responses", "openai", 1_050_000, 128_000);
         preset["imageInput"] = json!(true);
         preset["thinking"] = json!("enabled");
         preset["reasoningEffort"] = json!(effort);
         preset
     };
-    let openai_models: Vec<Value> = openai_catalog
-        .iter()
-        .map(|&(name, id, _)| {
-            let mut preset = openai_preset(name, id, 1_050_000, "medium");
-            preset["hostedWebSearch"] = json!("web_search");
-            preset
-        })
-        .collect();
-    // The Codex subscription catalog supplies its own default context and effort.
-    let codex_models: Vec<Value> = openai_catalog
-        .iter()
-        .map(|&(name, id, context)| {
-            let effort = if matches!(id, "gpt-6.2-astra" | "gpt-6.2-sol") {
-                "low"
-            } else {
-                "medium"
-            };
-            let mut preset = openai_preset(name, id, context, effort);
-            preset["hostedWebSearch"] = json!("web_search");
-            preset
-        })
-        .collect();
-    let custom_astra = openai_preset(astra.0, astra.1, 1_050_000, "medium");
+    let openai_models = |codex: bool| {
+        openai_catalog
+            .iter()
+            .map(|&(name, id)| {
+                let effort = if codex && matches!(id, "gpt-6.2-astra" | "gpt-6.2-sol") {
+                    "low"
+                } else {
+                    "medium"
+                };
+                let mut preset = openai_preset(name, id, effort);
+                preset["hostedWebSearch"] = json!("web_search");
+                preset
+            })
+            .collect::<Vec<_>>()
+    };
+    let custom_astra = openai_preset(astra.0, astra.1, "medium");
     let deepseek_models = [
         ("DeepSeek Flash", "deepseek-flash", "max"),
         ("DeepSeek V4 Pro", "deepseek-v4-pro", "high"),
@@ -256,16 +248,24 @@ pub(crate) fn adapter_descriptors() -> Value {
         preset["reasoningEffort"] = json!(effort);
         preset
     });
-    let mut glm = model(
-        "GLM 5.3",
-        "glm-5.3",
-        "openaiCompatible",
-        "zhipu",
-        1_000_000,
-        131_072,
-    );
-    glm["thinking"] = json!("enabled");
-    glm["reasoningEffort"] = json!("max");
+    let glm_models = |coding: bool| {
+        [
+            ("GLM 5.4", "glm-5.4"),
+            ("GLM 5.3", "glm-5.3"),
+            ("GLM 5.3 Flash", "glm-5.3-flash"),
+            ("GLM 5.3 FlashX", "glm-5.3-flashx"),
+        ]
+        .into_iter()
+        .filter(|(_, id)| !coding || *id != "glm-5.3-flashx")
+        .map(|(name, id)| {
+            let mut preset = model(name, id, "openaiCompatible", "zhipu", 1_000_000, 131_072);
+            preset["imageInput"] = json!(id != "glm-5.3");
+            preset["thinking"] = json!("enabled");
+            preset["reasoningEffort"] = json!("max");
+            preset
+        })
+        .collect::<Vec<_>>()
+    };
     let kimi_api_models = [
         ("Kimi K3.1 Pro", "kimi-k3.1-pro"),
         ("Kimi K3.1 Pro Highspeed", "kimi-k3.1-pro-highspeed"),
@@ -313,24 +313,25 @@ pub(crate) fn adapter_descriptors() -> Value {
         preset
     })
     .collect();
-    let minimax_models: Vec<Value> = ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+    let minimax_models: Vec<Value> = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]
         .into_iter()
         .map(|id| {
             let mut preset = model(id, id, "anthropic", "openai", 1_000_000, 32_768);
             preset["imageInput"] = json!(true);
             preset["thinking"] = json!("enabled");
-            if id == "MiniMax-M3.1-Flash" {
+            if id != "MiniMax-M3" {
                 preset["reasoningEffort"] = json!("max");
             }
             preset
         })
         .collect();
     let mut adapters = json!([
-        {"id":"openai","name":"OpenAI","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["responses","openaiCompatible"],"defaultBaseUrl":"https://api.openai.com/v1","models":openai_models,"pricing":true,"quota":false,"source":"builtin"},
-        {"id":"openai-codex","name":"OpenAI · Codex","billingModes":["subscription"],"authMethods":["browser","deviceCode"],"protocols":["responses"],"defaultBaseUrl":"https://chatgpt.com/backend-api/codex","models":codex_models,"pricing":false,"quota":true,"source":"builtin"},
+        {"id":"openai","name":"OpenAI","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["responses","openaiCompatible"],"defaultBaseUrl":"https://api.openai.com/v1","models":openai_models(false),"pricing":true,"quota":false,"source":"builtin"},
+        {"id":"openai-codex","name":"OpenAI · Codex","billingModes":["subscription"],"authMethods":["browser","deviceCode"],"protocols":["responses"],"defaultBaseUrl":"https://chatgpt.com/backend-api/codex","models":openai_models(true),"pricing":false,"quota":true,"source":"builtin"},
         {"id":"deepseek","name":"DeepSeek","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["responses","openaiCompatible","anthropic"],"defaultBaseUrl":"https://api.deepseek.com","models":deepseek_models,"pricing":true,"quota":false,"source":"builtin"},
-        {"id":"zhipu","name":"GLM API","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://open.bigmodel.cn/api/paas/v4","models":[glm],"pricing":false,"quota":false,"source":"builtin"},
-        {"id":"moonshot","name":"Kimi","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://api.moonshot.ai/v1","models":kimi_api_models,"pricing":false,"quota":false,"source":"builtin"},
+        {"id":"zhipu","name":"GLM API","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://open.bigmodel.cn/api/paas/v4","models":glm_models(false),"pricing":false,"quota":false,"source":"builtin"},
+        {"id":"moonshot","name":"Kimi · Global","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://api.moonshot.ai/v1","models":kimi_api_models,"pricing":false,"quota":false,"source":"builtin"},
+        {"id":"moonshot-cn","name":"Kimi · CN","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://api.moonshot.cn/v1","models":kimi_api_models,"pricing":false,"quota":false,"source":"builtin"},
         {"id":"custom","name":"自定义 API","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["responses","openaiCompatible","anthropic"],"defaultBaseUrl":"https://api.openai.com/v1","models":[custom_astra],"pricing":false,"quota":false,"source":"builtin"},
         {"id":"ollama","name":"Ollama","billingModes":["metered"],"authMethods":["none"],"protocols":["ollama"],"defaultBaseUrl":"http://127.0.0.1:11434","models":[],"pricing":false,"quota":false,"source":"builtin"}
     ]);
@@ -544,6 +545,7 @@ pub(crate) fn adapter_descriptors() -> Value {
             })
             .collect(),
             "gemini" => [
+                ("Gemini 4 Neon", "gemini-4-neon", "high"),
                 ("Gemini 4 Carbon", "gemini-4-carbon", "medium"),
                 ("Gemini 4 Argon", "gemini-4-argon", "medium"),
                 ("Gemini 4 Hydrogen", "gemini-4-hydrogen", "high"),
@@ -556,9 +558,12 @@ pub(crate) fn adapter_descriptors() -> Value {
                 preset["thinking"] = json!("enabled");
                 preset
             })
-            .chain([model(model_id, model_id, protocol, flavor, 128_000, 16_000)])
+            .chain([model(
+                model_id, model_id, protocol, flavor, 1_000_000, 16_000,
+            )])
             .collect(),
-            "zai" | "glm-coding" | "zai-coding" => vec![glm.clone()],
+            "zai" => glm_models(false),
+            "glm-coding" | "zai-coding" => glm_models(true),
             "kimi-coding" | "kimi-coding-global" => kimi_models.clone(),
             "minimax" | "minimax-cn" | "minimax-coding" | "minimax-coding-cn" => {
                 minimax_models.clone()
@@ -576,13 +581,26 @@ pub(crate) fn adapter_descriptors() -> Value {
                 qwen["imageInput"] = json!(true);
                 qwen["thinking"] = json!("enabled");
                 qwen["reasoningEffort"] = json!("high");
+                let mut flash = model(
+                    "Qwen3.8-Flash",
+                    "qwen3.8-flash",
+                    protocol,
+                    flavor,
+                    1_000_000,
+                    16_000,
+                );
+                flash["imageInput"] = json!(true);
+                flash["thinking"] = json!("enabled");
                 vec![
                     qwen,
-                    model(model_id, model_id, protocol, flavor, 128_000, 16_000),
+                    flash,
+                    model(model_id, model_id, protocol, flavor, 1_000_000, 16_000),
                 ]
             }
             _ if model_id.is_empty() => Vec::new(),
-            _ => vec![model(model_id, model_id, protocol, flavor, 128_000, 16_000)],
+            _ => vec![model(
+                model_id, model_id, protocol, flavor, 1_000_000, 16_000,
+            )],
         };
         let protocols = if matches!(id, "kimi-coding" | "kimi-coding-global") {
             vec!["responses", "openaiCompatible", "anthropic"]
@@ -868,6 +886,26 @@ mod tests {
     }
 
     #[test]
+    fn new_presets_respect_shorter_windows_and_billing_routes() {
+        for adapter in adapter_descriptors().as_array().unwrap() {
+            for preset in adapter["models"].as_array().unwrap() {
+                let id = preset["model"].as_str().unwrap();
+                let expected = match id {
+                    "k3-256k" | "kimi-for-coding-highspeed" => 262_144,
+                    _ => 512_000,
+                };
+                assert_eq!(preset["contextWindowTokens"], expected, "{id}");
+                if id == "glm-5.3-flashx" {
+                    assert_eq!(adapter["billingModes"][0], "metered");
+                }
+            }
+            if adapter["id"] == "moonshot-cn" {
+                assert_eq!(adapter["defaultBaseUrl"], "https://api.moonshot.cn/v1");
+            }
+        }
+    }
+
+    #[test]
     fn supported_templates_enable_native_search_without_overwriting_saved_choices() {
         let descriptors = adapter_descriptors();
         for adapter in descriptors.as_array().unwrap() {
@@ -912,7 +950,7 @@ mod tests {
         assert_eq!(pro["reasoningEffort"], "high");
         assert_eq!(pro["imageInput"], false);
         assert_eq!(pro["kind"], "responses");
-        assert_eq!(pro["contextWindowTokens"], 1_000_000);
+        assert_eq!(pro["contextWindowTokens"], 512_000);
         assert_eq!(pro["maxOutputTokens"], 384_000);
         template["id"] = json!("model:deepseek-test");
         template["connectionId"] = json!("connection:deepseek-test");
@@ -1017,7 +1055,7 @@ mod tests {
                 .unwrap();
             assert_eq!(preset["kind"], "openaiCompatible", "{id}");
             assert_eq!(preset["imageInput"], true, "{id}");
-            assert_eq!(preset["contextWindowTokens"], 1_048_576, "{id}");
+            assert_eq!(preset["contextWindowTokens"], 512_000, "{id}");
             assert_eq!(preset["reasoningEffort"], "max", "{id}");
         }
     }

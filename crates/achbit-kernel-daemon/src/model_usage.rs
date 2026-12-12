@@ -391,8 +391,10 @@ fn estimate(price: &ModelPrice, observed: &ObservedUsage) -> (Option<f64>, bool)
         Some("flex") if price.adapter_id == "openai" => 0.5,
         Some("fast" | "priority")
             if price.adapter_id == "openai"
-                && (matches!(price.model.as_str(), "gpt-6.2-astra" | "gpt-6.2-sol")
-                    || price.model.starts_with("gpt-6-")
+                && (matches!(
+                    price.model.as_str(),
+                    "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                ) || price.model.starts_with("gpt-6-")
                     || price.model.starts_with("gpt-5.6-")) =>
         {
             2.0
@@ -591,7 +593,11 @@ mod tests {
             service_tier: Some("fast".into()),
             cache_write_tokens: Some(10_000),
         };
-        for (id, expected) in [("gpt-6.2-astra", 10.576), ("gpt-6.2-sol", 2.644)] {
+        for (id, expected) in [
+            ("gpt-6.3-astra", 10.576),
+            ("gpt-6.2-astra", 10.576),
+            ("gpt-6.2-sol", 2.644),
+        ] {
             let price = prices()
                 .into_iter()
                 .find(|price| price.model == id)

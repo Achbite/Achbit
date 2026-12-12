@@ -1,5 +1,20 @@
 [
   {
+    "model": "gpt-6.3-astra",
+    "adapterId": "openai",
+    "input": 8,
+    "cacheRead": 0.4,
+    "cacheWrite": 10,
+    "output": 40,
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+    "effectiveFrom": "2026-12-11",
+    "longContext": {
+      "threshold": 272000,
+      "inputMultiplier": 2,
+      "outputMultiplier": 1.5
+    }
+  },
+  {
     "model": "gpt-6.2-astra",
     "adapterId": "openai",
     "input": 8,
