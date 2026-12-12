@@ -39,6 +39,7 @@ import { checkDisplayPlugins } from './display-plugin-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
 import { checkReleaseHighlights } from './release-highlights-check.mjs';
+import { checkPluginTip } from './plugin-tip-check.mjs';
 import { checkCompletionSeal } from './completion-seal-check.mjs';
 import { checkUnappliedReminders } from './unapplied-reminders-check.mjs';
 import { checkFlatCompletion } from './completion-flat-check.mjs';
@@ -171,7 +172,13 @@ try {
     await checkCompletionSeal({ ...controls, navigateEntry });
     await checkReleaseHighlights(controls);
   }
-  if (process.argv.includes('--member-rich-scale')) {
+  const selectFixture = async (label, value) => {
+    await evaluate(`(()=>{const e=document.querySelector('select[aria-label="${label}"]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await frame();
+  };
+  if (process.argv.includes('--plugin-marketplace')) {
+    await checkPluginMarketplace({ navigate, evaluate, cmd, until, click, frame, key, type, selectFixture, record });
+  } else if (process.argv.includes('--member-rich-scale')) {
     await checkMemberRichScale(controls);
   } else if (process.argv.includes('--reading-rail')) {
     await checkReadingRail(controls);
@@ -232,6 +239,8 @@ try {
     await checkPaneMotion(controls);
   } else if (process.argv.includes('--release-highlights')) {
     await checkReleaseHighlights(controls);
+  } else if (process.argv.includes('--plugin-tip')) {
+    await checkPluginTip({ ...controls, type });
   } else if (process.argv.includes('--completion-checks')) {
     await completionChecks();
   } else {
@@ -261,7 +270,7 @@ try {
     checkWorkbenchScrollbarOwners, checkDisplayPlugins, checkReviewStabilization,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
-    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkCollaborationEditors,
+    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
     checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
     await resetFixture();
@@ -375,10 +384,6 @@ try {
   await key('Enter'); const confirmed = await evaluate('window.__sharedControlsAudit.snapshot()');
   await record('file-keyboard-selection', { focus, selected, confirmed }, focus.some(item => item.isFileEntry && item.text.trim() === 'one.txt') && selected.confirmDisabled === false && confirmed.confirmations.at(-1)?.path === '/audit/A/one.txt');
   await navigate('settings-layout');
-  const selectFixture = async (label, value) => {
-    await evaluate(`(()=>{const e=document.querySelector('select[aria-label="${label}"]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-    await frame();
-  };
   await selectFixture('Page', 'appearance');
   for (const width of [900, 380]) {
     await selectFixture('Panel width', String(width));

@@ -176,6 +176,12 @@ test('region declarations drive built-ins while external selection replaces only
   assert.deepEqual(owner(withBuiltinRegions([{ ...file, enabled: false }], false), 'navigation'), builtin[0]);
   const usage = withBuiltinRegions([]).find(file => file.path === 'builtin:usage');
   assert.deepEqual(usage.manifest.slots, ['usage.widget']);
+  for (const reserved of [builtin[0], usage]) {
+    const conflict = { ...file, manifest: { ...reserved.manifest } };
+    const result = withBuiltinRegions([conflict]);
+    assert.match(result[0].error, /Reserved built-in UI plugin ID/);
+    assert.equal(result.find(item => item.path === reserved.path)?.error, null);
+  }
 });
 
 test('feature imports and re-exports use the catalog rather than private shared-control implementations', async () => {

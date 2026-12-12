@@ -891,65 +891,40 @@
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 6px;
   height: 34px;
 }
 
+/* Keep the full pointer target while the gauge follows the model label. */
 .achbit-session-model .achbit-session-model__context {
-  --achbit-context-percent: 0%;
-  position: relative;
   display: grid;
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  min-height: 30px;
-  aspect-ratio: 1;
   flex: 0 0 30px;
+  height: 30px;
   place-items: center;
-  overflow: hidden;
-  box-sizing: border-box;
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: conic-gradient(
-    from -90deg,
-    var(--ac-accent) 0 var(--achbit-context-percent),
-    color-mix(in srgb, var(--ac-muted) 34%, var(--ac-surface-raised))
-      var(--achbit-context-percent) 100%
-  );
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ac-border-strong) 78%, transparent);
-  color: var(--ac-muted);
-  font-size: calc(10px * var(--ac-ui-font-scale, 1));
-  font-weight: var(--ac-weight-semibold);
-  font-variant-numeric: tabular-nums;
-  isolation: isolate;
+  background: transparent;
+  color: color-mix(in srgb, var(--ac-foreground) 56%, var(--ac-surface-raised));
+  font-size: var(--ac-font-caption);
   cursor: pointer;
 }
 
 .achbit-session-model .achbit-session-model__context:disabled {
   cursor: default;
-  opacity: 0.72;
 }
 
-.achbit-session-model .achbit-session-model__context--unknown {
-  background: color-mix(in srgb, var(--ac-muted) 30%, var(--ac-surface-raised));
-  color: var(--ac-faint);
+.achbit-session-model__context > span {
+  color: var(--ac-muted);
 }
 
-.achbit-session-model .achbit-session-model__context::before {
-  position: absolute;
-  z-index: 0;
-  inset: 2px;
-  border: 1px solid color-mix(in srgb, var(--ac-border) 72%, transparent);
-  border-radius: 50%;
-  background: var(--ac-surface-raised);
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ac-foreground-strong) 6%, transparent);
-  content: '';
+.achbit-session-model .achbit-session-model__context:hover:not(:disabled),
+.achbit-session-model .achbit-session-model__selector:hover:not(:disabled) {
+  background: var(--ac-surface-hover);
 }
 
-.achbit-session-model .achbit-session-model__context > span {
-  position: relative;
-  z-index: 1;
+.achbit-session-model .achbit-session-model__context[aria-expanded="true"],
+.achbit-session-model .achbit-session-model__selector[aria-expanded="true"] {
+  background: var(--ac-selection);
 }
 
 .achbit-session-model__context-popover {
@@ -1365,7 +1340,7 @@
   gap: 9px;
   height: 29px;
   max-width: min(230px, 28vw);
-  padding: 0 9px;
+  padding: 0 6px;
   min-width: 0;
   border: 0;
   border-radius: 6px;
@@ -1390,11 +1365,6 @@
 
 .achbit-session-model__selector > span:last-child {
   flex-shrink: 0;
-}
-
-.achbit-session-model__selector:hover,
-.achbit-session-model__selector[aria-expanded="true"] {
-  background: var(--ac-surface-subtle);
 }
 
 .achbit-session-model__selector:disabled {

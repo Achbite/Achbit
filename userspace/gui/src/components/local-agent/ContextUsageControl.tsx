@@ -68,6 +68,7 @@ export function ContextUsageControl({
         capacity: formatTokens(displayedUsage.contextWindowTokens, language),
       })
     : undefined;
+  const reading = [measuredLabel, contextLabel].filter(Boolean).join(' · ');
   const contextReceipt = retained ? retained.receipt
     : contextCompositions.find(receipt => receipt.providerRequestId === contextUsage?.providerRequestId) ?? null;
   const capacityMetrics = useMemo(
@@ -172,15 +173,23 @@ export function ContextUsageControl({
         {...identity.action('trigger', 'click')}
         ref={triggerRef}
         type="button"
-        className={`achbit-session-model__context${contextPercent === null ? ' achbit-session-model__context--unknown' : ''}`}
-        style={{ '--achbit-context-percent': `${contextPercent ?? 0}%` } as React.CSSProperties}
-        aria-label={measuredLabel ? `${measuredLabel} · ${contextLabel}` : contextLabel || t(language, 'agent.context.window')}
+        className="achbit-session-model__context"
+        aria-label={[t(language, 'agent.context.window'), reading].filter(Boolean).join(' · ')}
         aria-expanded={contextOpen}
         disabled={!hasContextFacts}
-        title={measuredLabel ? `${measuredLabel} · ${contextTitle}` : contextTitle}
+        title={reading ? `${reading} · ${contextTitle}` : contextTitle}
         onClick={onToggle}
       >
-        <span>{contextLabel}</span>
+        {/* A measured zero must stay distinguishable from the unmeasured empty ring. */}
+        {contextPercent === 0 ? <span>{contextLabel}</span> : (
+          <svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="6" cy="6" r="5" opacity={contextPercent === null ? 0.32 : 0.15} />
+            {contextPercent !== null && (
+              <circle cx="6" cy="6" r="5" pathLength="100" strokeDasharray={`${contextPercent} 100`}
+                strokeLinecap="round" transform="rotate(-90 6 6)" />
+            )}
+          </svg>
+        )}
       </button>
       {contextOpen && hasContextFacts && (
         <section
