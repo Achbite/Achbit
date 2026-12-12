@@ -5,72 +5,51 @@ description: Design or review frontend pages, reusable components and interactiv
 
 # Frontend design
 
-Start from the user's task, audience, content and input environment. Follow their requested direction and applicable user-provided Skills within the target project's contracts and the permissions granted. Read a nearby production screen, its component library and its design tokens when they exist.
+Identify the audience, the task, the content they see and the decision they need to make. Work from the user's direction and the target project's conventions. When several approaches fit, compare them on the same task and explain the tradeoff that matters to the user.
 
-## Visual hierarchy and containers
+## Information hierarchy and boundaries
 
-On first entry, show the active object, its current state and the next action. Open a destination directly and edit a single value in place. Keep the draft, save, cancel and any error with that item. A routine move can finish in the destination menu. If a move affects other work or its impact is unknown, explain the consequences and ask for confirmation.
+Make the current object, its state and the next useful action easy to find. Group facts people compare and actions they perform together. Keep read-only information visually distinct from commands. For example, a settings page can align related values for scanning, group commands by purpose and show a result beside the action that produced it. An editor may benefit from keeping a single action beside the value it changes.
 
-Use reading order, typography, spacing, contrast and alignment to make the primary task recognizable. Choose imagery, icons, density and motion for the content, audience and available pane. For a redesign, explain a meaningful departure from the surrounding visual language.
+**Grouping · 分组 / divider · 分割线 / separator · 分隔线.** Try the grouping with headings, alignment and spacing. A separator earns its place when it clarifies a boundary people otherwise miss, distinguishes dense adjacent records or marks an interactive split. Compare representative content at the available widths. Preserve focus indication and control boundaries. For an adjustable splitter, check keyboard operation, size limits and feedback about the current position.
 
-Place a disclosure trigger at the start of its row with the count beside its label. Reveal details directly below, aligned to the label or indented one level. Keep the result, error and retry with the item and preserve the reader's position. In an overview, reveal a message and its execution detail on demand, keeping the selected object identifiable. Use a stable reader or side pane for sustained reading or simultaneous comparison, with a path back to the selection.
+Choose density, typography, color, imagery and motion to fit the audience, content, platform and design system. Verify that the hierarchy survives longer labels, larger text and changes in contrast. Localize explanations for the reader. Preserve recognizable product names, technical terms and identifiers where they aid recognition or lookup. Keep stored values stable across languages.
 
-Group related settings by task, scope or dependency. For repeated roles, use shared column labels and one row per role. Keep a short, left-aligned hint under a field when its scope, cost or activation time could change the user's choice. Show a sample for a visual preference and label plotted values and units. Put background explanations in accessible on-demand help and remove copy that repeats a label. Align peer actions and let them wrap in reading order.
+## Choose an interaction
 
-Identify which container controls size, scrolling, overflow and focus. A sidebar, split reader or dialog can change the available width while the window stays the same. Keep a wide table or long code block scrollable within its own bounds. Verify that nearby controls retain their position and hit area.
+- For a simple edit, keep the draft, save, cancel and any correction with its object. Explain the scope of changes that affect other work or shared defaults before commitment. Preserve unsaved work through navigation and reload.
+- For a disclosure, keep the trigger and revealed content visually related. Preserve the selection and reading position as content loads. For sustained reading or comparison, choose a surface that keeps the source easy to return to.
+- For a long view, identify what owns scrolling, size, overflow and focus. Check wide content inside a narrow pane. For a moving history, test incoming results while reading older items, continuation in each supported direction and return to the selection.
+- For a choice, show the value and scope of the selection. Use a menu for commands, a value control for settings and a preview when seeing the effect helps the decision.
 
-**Keep history navigable.** For filtered or paged views, define the initial position and available directions. Use the source’s continuation signal. Check a new result arriving while the user is reading older items and preserve their return path.
+## Reusable components and state
 
-## Components and state
+Look up the interaction by purpose in the project's component library. Reuse a suitable control or compose its existing variants. When callers share a missing behavior, define it once with explicit inputs, events, ownership and accessible names. Keep visual states, focus behavior and hit targets with the control. Let each feature supply its data, labels and actions. Check each instance's selection and draft independently.
 
-A menu invokes commands. A select commits a value. Look up the interaction in the project's component catalog before choosing its appearance. Start with an existing public export, props or variant. Compose controls locally when only content, placement or callbacks differ. When several callers need behavior the catalog cannot express, register the shared implementation once at its existing entry point. Document its purpose, typed inputs, events, state owner and any control it composes.
+Choose an editable template when consumers own future changes, a shared component when fixes should reach all callers, or an extension point when the host supports runtime additions. For extensions, follow the host contract for stable identity, activation, permissions, disposal and recovery. Check authorization where the action executes. Verify an action on the mounted instance.
 
-Shared controls own geometry, tokens and interaction states. Preserve native props, refs, hit targets, focus and accessible names on the control that receives input. The feature supplies localized labels, data and actions. Each instance owns its draft and selection unless the feature shares them explicitly. Page templates and reusable patterns can accept controls or content directly.
-
-A source template gives its consumer an editable copy. A package delivers shared changes on upgrade. For extensions installed after build, use the published runtime slot and its stable ID, input and action contract, ownership, disposal and recovery behavior. Check permission where the action executes. If the project has diagnostic markers, put them on the mounted instance. Verify that a registered extension activates, renders and performs its action in the target surface.
-
-Bind async results to their originating object and request, including after navigation. Render pending, waiting for input and terminal outcomes from the owning protocol. When cancellation races completion, show the confirmed outcome. Retain recoverable drafts, explain which operation failed and offer retry when safe. Submit stable values independently of translated labels. Include pending edits and writes in the project's existing navigation or reload guard.
-
-For a self-contained demonstration, put the interactive result alongside its explanation when the environment supports it. Use the host's scene navigation and supported quick adjustments. Choose a few meaningful parameters with real local effects. Keep a small component at its natural size. Use a full browser for actual navigation between pages.
-
-**Make the affected scope clear.** A preview belongs to the edited object, its revision and the request. Invalidate stale results on edit. Show which settings affect only this item, future work or a shared default before committing a wider change.
+Associate asynchronous work with the object, revision and request that started it. Present the state confirmed by its owner, including waiting for input, cancellation and completion. Preserve recoverable edits and offer a safe next step on failure. Check a late reply after an edit or navigation.
 
 ## Interaction and notification lookup
 
-Start with the user's task, the owner of the information and the consequence of missing it. Use these names to find the corresponding component and accessible behavior. Select a single primary surface for the same event.
+Choose feedback by consequence, duration and whether the user needs to act. A visible change may already convey success. For an invisible result such as copying, a brief confirmation near the command can help. Use these terms to find the matching interaction in the target system.
 
-| Pattern and search terms | Use and placement | Interaction and verification |
+| Pattern and search terms | When it helps | Behavior to verify |
 | --- | --- | --- |
-| Tooltip · 工具提示 | Explain a short label or unfamiliar affordance adjacent to its trigger. | Hover and focus reveal it, Escape dismisses it, and focus stays on the trigger. A tooltip has no interactive content. |
-| Popover · 锚定浮层 / contextual help | Explain an option with actions or a link, positioned by its control. | Keep the anchor visible, support keyboard entry and dismissal, return focus and check pane edges. |
-| Coachmark · 引导提示 / onboarding | Teach an unfamiliar feature at a relevant moment. Point to the actual entry or show a way to reach it. | Explain the benefit and current state briefly. Decide the audience, repetition, dismissal and what happens on return. Protect work in progress. |
-| Inline feedback · 行内反馈 / field error | Associate validation, save status, retry or a recoverable error with its object. | Keep drafts and the correction reachable. Announce changed status without moving focus. |
-| Toast · 轻提示 / snackbar | A short event that remains recoverable elsewhere. A snackbar can offer a nonessential shortcut. | Avoid covering input or stealing focus. Provide enough time, pause when interacting, group bursts and keep important actions reachable after dismissal. |
-| Banner · 横幅 / inline notification | A continuing condition affects a section, page or window. | Show its scope, next step and resolution. Remove it when the owner reports recovery. |
-| Status · 状态 / progress / alert · 警示 | Communicate progress or time-sensitive change. Distinguish urgency from color. | Prefer polite status for routine updates. Reserve an assertive alert for information that must interrupt speech. Avoid repeated announcements. |
-| Dialog · 对话框 / alert dialog | A focused decision or interruption with a material consequence. | Name the affected object, give an exit and a safe initial focus. Constrain focus only for a modal. |
-| System notification · 系统通知 | Relevant background work finishes while the app is elsewhere. | Respect preferences. Navigate to the exact object on first activation. Prevent duplicate in-app and system delivery. |
+| Tooltip · 工具提示 | A short explanation for a trigger. | Hover and keyboard focus reveal the text. The pointer can reach it, Escape dismisses it and focus stays on the trigger. Use a popover for links or controls. |
+| Popover · 锚定浮层 / contextual help | Related actions or interactive help near an object. | Keep it reachable at pane edges. Check focus, dismissal and return to the opener. |
+| Coachmark · 引导提示 / onboarding | A timely introduction to an unfamiliar feature. | Identify the actual entry point, eligible audience, feature availability and repeat policy. Check dismissal, return visits and upgrades across versions. |
+| Inline feedback · 行内反馈 / field error | Validation, a save result or a recoverable error. | Keep the result associated with its field. Preserve the draft and announce changes while focus stays with the user. |
+| Toast · 轻提示 / snackbar | A short event people can recover elsewhere. | Keep input visible and focus with the current task. Allow time to read, pause during interaction, combine bursts and keep important actions available after dismissal. |
+| Banner · 横幅 / inline notification | A continuing condition affecting a page or section. | Show scope and next steps. Distinguish dismissing the message from resolving the condition. |
+| Status · 状态 / progress / alert · 警示 | An operation in progress or an urgent change. | Announce meaningful changes once. Use polite updates for routine status and an alert for urgent interruptions. Pair color with another cue. |
+| Dialog · 对话框 / alert dialog | A focused task or consequential decision. | Name the object and consequences. Start destructive confirmations on a safe control, contain focus in a modal and restore it on close. Check nested dismissal. |
+| System notification · 系统通知 | A background event relevant while the user is elsewhere. | Respect preferences, coordinate with in-app feedback and return to the affected object. |
 
-Check the rendered result in both languages, a narrow pane, keyboard focus and reduced motion when relevant. Use the project's visual hierarchy and motion language. A visible state change often supplies sufficient feedback.
+## Preview and verify
 
-References for interaction details include the [WAI-ARIA tooltip draft](https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/), [alert pattern](https://www.w3.org/WAI/ARIA/apg/patterns/alert/) and [Carbon notification guidance](https://carbondesignsystem.com/components/notification/usage/).
+For a redesign, compare alternatives in the same starting state with representative data. Choose a preview that shows the interaction at its natural scale. For a shared control, check both its isolated states and a real caller. Distinguish simulated events from changes to live data.
 
-## Feedback and floating surfaces
+Exercise the normal entry point and the boundary most likely to alter the result. Examples include keyboard navigation, localized text, a narrow pane, reduced motion, IME composition, delayed media and a failed save. For startup changes, check the first meaningful action and its follow-up. For native interactions, test on the target platform.
 
-Choose feedback from the affected object, the cost of missing it, its lifetime and whether a response is needed. A visible changed value can confirm success directly. Briefly confirm an invisible result such as copying beside its control. Keep recoverable errors at their field or item. Use a toast for a brief event recoverable elsewhere and a banner for a continuing condition in the relevant page or window. Preserve an outstanding decision until its owner records a response. Closing a notice only dismisses its presentation.
-
-Use the theme's action color for links and its success token with text or a recognizable mark for completed work. Keep progress with the operation until it settles. Deliver background attention through the target platform's supported mechanism.
-
-Use a tooltip for a short explanation available on hover and keyboard focus. Keep focus at the tooltip's anchor and let the pointer reach the help text. Keep interactive help and menus anchored to the opener, repositioning them at pane edges. For each surface, identify its host, focus policy and exit. A non-modal inspector keeps the work area reachable. For a focused decision, a dialog names the object, consequences and actions. Start a destructive confirmation on a safe control. Keep keyboard focus inside a modal while it is open and return it to the opener or a logical successor on close. Check nested dismissal, unsaved input and native stacking where they apply.
-
-## Preview and accept a UI change
-
-Start a design iteration from the existing screen with representative content, theme, pane width and reading position. Prefer an inline interactive preview where the host supports it. Use a named running package as the reference when the user specifies one. Compare an isolated control in its catalog and check how it behaves at a real call site.
-
-After every UI change, enter through the normal route and visually inspect the rendered result. Capture the states that demonstrate the change, such as collapsed and expanded. Check alignment, reading order, hit targets, distance to the result and whether the next action is reachable. Inspect the first visible frame, transition and reduced-motion end state when motion changes. Preserve nearby controls unless their movement is part of the design.
-
-Perform the action and check the result at the component or service that owns it. Exercise boundaries that matter to this change, such as keyboard dismissal, narrow width, long localized text, IME composition, a failed save, a stale response or a restored view. Announce status changes without moving focus. For native windows and menus, verify the target desktop and relevant first click or focus return. For a package delivery, refresh or reopen the named build and repeat the action.
-
-Record the entry point, starting state, action, expected and observed results, surface, platform and any remaining verification. Link visual evidence and the relevant state observation. For shared-family migrations check representative states and existing callers against the last shipped version. Use the applicable accessibility criteria and exceptions, the platform's units for native targets and measured results for performance claims. Consult [WCAG 2.2](https://www.w3.org/TR/WCAG22/), [WAI-ARIA dialog guidance](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/), [Carbon notifications](https://www.carbondesignsystem.com/building-blocks/core/patterns/notifications) and [GOV.UK contribution criteria](https://design-system.service.gov.uk/community/contribution-criteria/) as applicable.
-
-**Preserve the task across a faster first view.** Show a loading state until the current reading area is stable. Keep the user’s location through scrolling, delayed media and a return visit. Compare the first meaningful action and its follow-up with the working version. Measure visible feedback separately from a committed change.
+Report the observed behavior, the surface you inspected and any remaining uncertainty. Relevant references include [WCAG 2.2](https://www.w3.org/TR/WCAG22/), the [WAI-ARIA tooltip draft](https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/), [dialog guidance](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/) and [Carbon notifications](https://carbondesignsystem.com/components/notification/usage/).
