@@ -781,6 +781,50 @@ test('plugin adaptation submits only the reviewed draft to its own session, outs
   assert.deepEqual(opened, [sessionId]);
 });
 
+for (const [language, title] of [['en-US', 'source snapshot'], ['zh-CN', '源码快照']]) {
+  test(`plugin snapshots bind to the independent session input, retry without duplication, and never enter the command text (${language})`, async t => {
+    const [{ agentSetupConversations }] = await loadGuiModules(t, ['/src/components/collaboration/agentSetupConversation.ts']);
+    const sessionId = 'session:plugin-adaptation:snapshot-test';
+    const snapshot = JSON.stringify({ files: [{ path: 'example.ts', text: 'example contents 代码\n'.repeat(2600) }] });
+    const attachment = 'example/demo · ' + title + '\n' + snapshot;
+    const draft = { requestId: 'snapshot-test', pluginId: 'example/demo', message: 'Read only', snapshot, snapshotLanguage: language };
+    const inputs = [], commands = [], opened = [];
+    const reference = { referenceId: 'input:one', workspaceId: 'workspace:input', logicalPath: 'user-input.txt',
+      displayName: 'example/demo · ' + title, kind: 'file', mediaType: 'text/plain', byteLength: Buffer.byteLength(attachment), source: 'pastedText' };
+    installGuiFetch(t, async (url, init) => {
+      const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/sessions')) return Response.json({ ok: false, error: 'conversation_session_exists' });
+      if (init.method === 'PATCH') return ok({ projects: [], sessions: [] });
+      if (path.includes('/input-resources/')) {
+        assert.ok(path.startsWith('/api/conversation/sessions/' + sessionId + '/input-resources/'));
+        assert.equal(init.body, attachment);
+        inputs.push(path.split('/').at(-1));
+        if (inputs.length === 1) throw new Error('Upload interrupted');
+        return ok({ text: '', reference });
+      }
+      assert.equal(path, '/api/conversation/sessions/' + sessionId + '/commands');
+      commands.push(JSON.parse(init.body));
+      if (commands.length === 1) throw new Error('Lost acknowledgement');
+      return ok({ schemaVersion: 'achbit.command-reply.v3', commandId: commands[0].commandId, sessionId, status: 'replayed', revision: 3 });
+    });
+    const actions = agentSetupConversations([], language, async id => { opened.push(id); return true; });
+    const otherLanguage = agentSetupConversations([], language === 'en-US' ? 'zh-CN' : 'en-US', async () => false);
+    await assert.rejects(otherLanguage.start(draft), /Upload interrupted/);
+    assert.equal(commands.length, 0);
+    await assert.rejects(actions.start(draft), /Lost acknowledgement/);
+    assert.deepEqual(opened, []);
+    await actions.start(draft);
+    assert.equal(inputs.length, 3);
+    assert.equal(new Set(inputs).size, 1);
+    assert.notEqual(inputs[0], commands[0].commandId, 'large editable drafts use commandId for a separate text upload');
+    assert.deepEqual(commands[0], commands[1]);
+    assert.equal(commands[0].text, draft.message);
+    assert.deepEqual(commands[0].filesystemReferences, [reference]);
+    assert.ok(!JSON.stringify(commands[0]).includes('example contents'));
+    assert.deepEqual(opened, [sessionId]);
+  });
+}
+
 test('bus filters use scoped identities, message types and tags, and detail reads reject a foreign session', async t=>{
   const [{filterProjectEvents},{collaboration}]=await loadGuiModules(t,['/src/components/collaboration/ProjectBus.tsx',api]);
   const event={sequence:9,scopeSessionId:'s',type:'message.sent',messageType:'question',category:'communication',

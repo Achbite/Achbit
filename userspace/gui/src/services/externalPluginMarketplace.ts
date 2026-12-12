@@ -1,5 +1,6 @@
 import { DirectoryHttpError, marketplacePageSize, objectRecord, readDirectory } from './pluginMarketplace';
 import { t, type UiLanguage } from '../i18n';
+import type { PluginSource } from './externalPluginSource';
 
 export type ExternalSource = 'github' | 'pi' | 'dsh';
 const githubRepo = /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i;
@@ -12,6 +13,7 @@ export interface ExternalListing {
   id: string;
   name: string;
   source: string;
+  download?: PluginSource;
   version?: string;
   license?: string;
   description?: string;
@@ -57,11 +59,58 @@ function listing(item: unknown, source: string, format: ExternalListing['format'
   };
 }
 
-function decodeGithub(value: unknown, source: string): ExternalListing[] {
+type GithubSource = Extract<PluginSource, { kind: 'github' }>;
+
+// Catalog links are hints. Resolve only named repositories and relative directories,
+// never a third-party download URL, a release archive or an installation descriptor.
+function pluginSource(item: Record<string, unknown>, catalog: GithubSource): PluginSource | undefined {
+  const target = item.source ?? item.sourceUrl;
+  let repo = catalog.repo, ref = catalog.ref, path: unknown;
+  if (typeof target === 'string' && target.startsWith('./')) {
+    path = target;
+  } else if (objectRecord(target) && target.source === 'local') {
+    path = target.path;
+    if (typeof path !== 'string') return;
+  } else {
+    const spec = objectRecord(target) ? target : undefined;
+    if (spec && !['github', 'url', 'git-subdir'].includes(String(spec.source))) return;
+    const url = spec ? spec.source === 'github' ? spec.repo : spec.url : target;
+    if (typeof url !== 'string') return;
+    const match = /^(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]+?)(?:\.git)?(?:\/tree\/([\w.-]+)(?:\/(.+))?)?\/?$/.exec(url);
+    if (!match || !githubRepo.test(match[1]) || /\/\.{1,2}$/.test(match[1])) return;
+    repo = match[1];
+    const revision = spec?.sha ?? item.sourceCommit ?? spec?.ref ?? match[2];
+    if (revision !== undefined && (typeof revision !== 'string' || !/^[\w.-]{1,128}$/.test(revision) || /^\.{1,2}$/.test(revision))) return;
+    ref = revision;
+    path = spec?.path ?? match[3];
+  }
+  const location: GithubSource = { kind: 'github', repo };
+  if (ref) location.ref = ref;
+  if (path !== undefined) {
+    if (typeof path !== 'string') return;
+    const relative = path.replace(/^\.\//, '').replace(/\/$/, '');
+    if (!relative || relative.split('/').some(part => !/^[\w.@-]+$/.test(part) || part === '.' || part === '..')) return;
+    location.path = relative;
+  }
+  return location;
+}
+
+function decodeGithub(value: unknown, catalog: GithubSource, file: string): ExternalListing[] {
   if (!objectRecord(value)) throw new Error('Invalid GitHub directory.');
-  if (Array.isArray(value.plugins)) return value.plugins.map(item => listing(item, source, 'GitHub'));
-  if (objectRecord(value.pi) || (Array.isArray(value.keywords) && value.keywords.includes('pi-package'))) return [listing(value, source, 'Pi')];
-  if (objectRecord(value.dsh) && objectRecord(value.dsh.bundle)) return [listing(value, source, 'DeepSeek Harness')];
+  const source = 'https://github.com/' + catalog.repo + '/blob/' + (catalog.ref ?? 'HEAD') + '/' + file;
+  if (Array.isArray(value.plugins)) return value.plugins.map(item => {
+    const entry = listing(item, source, 'GitHub');
+    const download = pluginSource(item, catalog);
+    if (download) entry.download = download;
+    return entry;
+  });
+  const pi = objectRecord(value.pi) || (Array.isArray(value.keywords) && value.keywords.includes('pi-package'));
+  if (pi || objectRecord(value.dsh) && objectRecord(value.dsh.bundle)) {
+    const entry = listing(value, source, pi ? 'Pi' : 'DeepSeek Harness');
+    const path = file.split('/').slice(0, -1).join('/');
+    entry.download = path ? { ...catalog, path } : catalog;
+    return [entry];
+  }
   throw new Error('Expected a plugins array, Pi package or DeepSeek Harness bundle.');
 }
 
@@ -71,7 +120,7 @@ async function githubDirectory(input: string, signal: AbortSignal): Promise<Exte
     const url = `https://api.github.com/repos/${repo}/contents/${file}` + (ref ? '?ref=' + ref : '');
     try {
       const value = await json(url, signal, { Accept: 'application/vnd.github.raw+json' });
-      const listings = decodeGithub(value, `https://github.com/${repo}/blob/${ref ?? 'HEAD'}/${file}`);
+      const listings = decodeGithub(value, { kind: 'github', repo, ref }, file);
       if (new Set(listings.map(item => item.id)).size !== listings.length) throw new Error('Duplicate plugin identifier.');
       return { listings, total: listings.length };
     } catch (error) {
@@ -99,6 +148,7 @@ export async function fetchExternalDirectory(source: ExternalSource, input: stri
       if (!Array.isArray(pkg?.keywords) || !pkg.keywords.includes('pi-package')) throw new Error('Missing pi-package keyword.');
       const entry = listing(pkg, '', 'Pi');
       entry.source = 'https://www.npmjs.com/package/' + entry.id + (entry.version ? '/v/' + entry.version : '');
+      if (entry.version) entry.download = { kind: 'npm', name: entry.id, version: entry.version };
       return entry;
     }
     if (typeof row?.full_name !== 'string' || !githubRepo.test(row.full_name) || !Array.isArray(row.topics) || !row.topics.includes('dsh-plugin')) {
@@ -106,7 +156,7 @@ export async function fetchExternalDirectory(source: ExternalSource, input: stri
     }
     const name = row.full_name;
     return { id: name, name, format: 'DeepSeek Harness' as const, source: 'https://github.com/' + name,
-      description: text(row.description), license: text(row.license?.spdx_id) };
+      download: { kind: 'github' as const, repo: name }, description: text(row.description), license: text(row.license?.spdx_id) };
   });
   // GitHub search exposes at most 1000 results per query.
   return { listings, total: pi ? total : Math.min(total, 1000) };

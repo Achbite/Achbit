@@ -341,6 +341,7 @@ fn main() {
         open_file::achbit_open_file,
         file_reader::achbit_read_local_file,
         achbit_save_image,
+        achbit_save_plugin_text,
         native_ui::achbit_set_ui_language,
         open_file::achbit_locate_path,
         host_control::achbit_quit,
@@ -595,7 +596,9 @@ fn main() {
                     window_state::save_main(window.app_handle());
                 }
                 #[cfg(target_os = "macos")]
-                window.state::<conversation_stream::ConversationStream>().stop(None);
+                window
+                    .state::<conversation_stream::ConversationStream>()
+                    .stop(None);
                 notifications::stop(window.app_handle());
                 window.state::<ssh_auth::AuthUi>().cancel();
                 if let Some(browser) = window.try_state::<native_browser::NativeBrowser>() {
@@ -920,6 +923,32 @@ async fn achbit_save_image(
     if data.is_empty() {
         return Err("The image is empty.".into());
     }
+    save_export(window, filename, data).await
+}
+
+#[tauri::command]
+async fn achbit_save_plugin_text(
+    window: tauri::WebviewWindow,
+    filename: String,
+    text: String,
+) -> Result<(), String> {
+    // A snapshot may expand when source text is JSON-escaped.
+    let limit = match filename.as_str() {
+        "SKILL.md" => 512 * 1024,
+        "achbit-plugin-source.txt" => 4 * 1024 * 1024,
+        _ => return Err("Unsupported plugin export.".into()),
+    };
+    if text.is_empty() || text.len() > limit {
+        return Err("Invalid plugin export size.".into());
+    }
+    save_export(window, filename, text.into_bytes()).await
+}
+
+async fn save_export(
+    window: tauri::WebviewWindow,
+    filename: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let selection = window
             .dialog()

@@ -124,6 +124,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
         <option value="pi">Pi · npm</option>
         <option value="dsh">DeepSeek Harness · GitHub</option>
       </NativeSelect>
+      <span className="plugin-market__meta">{label(source === 'achbit' ? 'reviewed' : 'unreviewed')}</span>
     </label>
     {linkError && <p role="alert" className="settings-error">{linkError}</p>}
     {source !== 'achbit' ? <ExternalPluginMarketplace key={source} source={source} language={language} link={link} /> : <>

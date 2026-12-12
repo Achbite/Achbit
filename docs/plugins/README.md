@@ -30,7 +30,7 @@ Open **Settings → Plugins → Marketplace**. Browse by category or search for 
 
 ### Review an external plugin for local adaptation
 
-Choose a **Directory** in **Settings → Plugins → Marketplace**. Achbit is the default and retains the installation checks above. External directories are read-only. Choose one to browse its listings.
+Choose a **Directory** in **Settings → Plugins → Marketplace**. The default Achbit catalog contains listings reviewed by its maintainers. Installation evidence, when available, describes a particular version and platform. External directories are separate. Even if they copy the Achbit catalog format, they cannot enable an installation action.
 
 | Directory | What Achbit reads |
 | --- | --- |
@@ -38,9 +38,13 @@ Choose a **Directory** in **Settings → Plugins → Marketplace**. Achbit is th
 | Pi · npm | Search the npm registry for packages with the [Pi gallery keyword](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md) `pi-package`. |
 | DeepSeek Harness · GitHub | Search public repositories using the [DeepSeek Harness community topic](https://github.com/deepseek-ai/deepseek-harness#community-and-support) `dsh-plugin`. [GitHub search](https://docs.github.com/en/rest/search/search) limits results to 1,000 per query. Refine your search for more specific results. |
 
-GitHub catalogs use a JSON `plugins` array with a unique identifier or package name per entry. For a single package, link its `package.json` with a `pi` object, the `pi-package` keyword or a `dsh.bundle` object. Private repositories, executable catalogs, arbitrary URLs and slash-containing branch names are unsupported. External requests go directly to the public API without credentials. Each response is limited to 2 MiB with a six-second timeout. Public API rate limits apply. Changing directories discards the previous external query.
+GitHub catalogs use a JSON `plugins` array with a unique identifier or package name per entry. For a single package, link its `package.json` with a `pi` object, the `pi-package` keyword or a `dsh.bundle` object. Private repositories, executable catalogs, arbitrary URLs and slash-containing branch names are unsupported. External requests go directly to the public API without credentials. Catalog responses are limited to 2 MiB with a six-second timeout. Public API rate limits apply. Changing directories discards the previous external query.
 
-Select **Adapt with AI…** to review an editable request containing the identifier, catalog or package link, format and available version. **Cancel** discards the draft. **Send to new chat** sends the reviewed text to your configured model in a separate conversation. The draft asks the agent to verify the source revision, license, permissions, dependencies and supported extension types before suggesting a local implementation. Confirm the target and permissions before proceeding. The directory cannot install code, grant tools or declare compatibility. Review the result and use the normal import process to install an Achbit artifact.
+Choose **Download and inspect** on an external entry with a supported source. Achbit resolves GitHub paths at a fixed commit and checks the package name, version and SHA-512 digest of npm downloads. It reads up to 32 text files (500 KiB total) without installing dependencies or executing scripts. A partial snapshot can omit files or binary assets. Inspect the original before relying on it.
+
+- A standalone `SKILL.md` can be exported for review and imported through **Add…**. Check the instructions and referenced files. Preserve attribution and license notices. An absent license does not establish permission to redistribute.
+- Pi prompts and themes may need conversion. Pi extensions and DeepSeek Harness Cordis patches use different runtime interfaces. A mixed package may still contain reusable Skills. The structural check offers guidance only.
+- **Adapt with AI…** opens an editable draft. Sending it creates a separate conversation with your configured model. A downloaded snapshot becomes a text attachment in that conversation. Without one the draft contains only the listing details. For local-only processing, select a local model before sending. A remote provider may receive source content. Review the implementation and permissions before importing an adapted package.
 
 ## Artifacts and import
 

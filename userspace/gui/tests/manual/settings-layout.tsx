@@ -32,6 +32,9 @@ if (largeMarket) inventory.push({ id: 'quiet-theme', kind: 'ui', path: '/fixture
 type InstallResult = 'success' | 'reject' | 'activation-failed';
 const marketplace = {
   externalReads: [] as string[], adaptations: [] as AgentSetupConversationRequest[],
+  nativeExports: [] as { filename: string; text: string }[],
+  downloaded: [] as { filename: string; text: string }[],
+  dshAttempts: 0, abortedInspection: false,
   guards: interfaceReloadGuards, refresh: refreshInterface, guardedWhileSending: false, canOpenChat: false,
   requests: 0, externalUrls: [] as string[], installations: [] as string[], commands: [] as unknown[],
   installElsewhere: () => inventory.push(echoManifest),
@@ -63,11 +66,27 @@ function publish(phase: string) {
   handlers.get('achbit:product-update')?.({ payload: status });
 }
 const originalTauri = window.__TAURI__, originalFetch = window.fetch, originalPreview = window.__ACHBIT_BROWSER_PREVIEW__;
+const skill = '---\nname: echo\ndescription: Echo a request.\n---\n\nRepeat the request verbatim.\n';
+const dshManifest = JSON.stringify({ name: 'sample-dsh', dsh: { bundle: { patch: './cordis.patch.yml' } } });
+const mixed = new Map([
+  ['package.json', dshManifest],
+  ['skills/alpha/SKILL.md', skill.replace('name: echo', 'name: alpha')],
+  ['skills/beta/SKILL.md', skill.replace('name: echo', 'name: beta')],
+]);
+document.addEventListener('click', event => {
+  const anchor = event.target;
+  if (!(anchor instanceof HTMLAnchorElement) || !anchor.download || !anchor.href.startsWith('blob:')) return;
+  event.preventDefault();
+  void originalFetch(anchor.href).then(response => response.text()).then(text => {
+    marketplace.downloaded.push({ filename: anchor.download, text });
+  });
+});
 // Exercise desktop-only controls against our stub, even in Achbit's browser preview.
 window.__ACHBIT_BROWSER_PREVIEW__ = false;
 window.__TAURI__ = {
   core: { async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     calls.push(command);
+    if (command === 'achbit_save_plugin_text') marketplace.nativeExports.push({ filename: String(args?.filename), text: String(args?.text) });
     if (command === 'achbit_open_external_url') marketplace.externalUrls.push(String(args?.url));
     if (command === 'achbit_update_status') return status as T;
     if (command === 'achbit_update_check') publish('current');
@@ -85,13 +104,47 @@ window.fetch = async (input, init) => {
   const path = url.pathname;
   if (url.hostname === 'api.github.com' || url.hostname === 'registry.npmjs.org') {
     marketplace.externalReads.push(url.href);
-    if (path === '/repos/example/plugins/contents/plugins.json') return Response.json(marketplaceIndex);
+    if (path === '/repos/example/plugins/contents/plugins.json') return Response.json({ plugins: [
+      { ...marketplaceIndex.plugins[0], sourceUrl: `${repository}/tree/${commit}/plugins/echo` },
+      { ...marketplaceIndex.plugins[1], sourceUrl: 'https://example.invalid/no-source' },
+    ] });
+    if (path === '/repos/example/slow-dsh/commits/HEAD') return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        marketplace.abortedInspection = true;
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+    });
+    if (path === '/repos/example/sample-dsh/commits/HEAD' && !marketplace.dshAttempts++) return new Response(null, { status: 503 });
+    const dsh = path.startsWith('/repos/example/sample-dsh/');
+    const bundle = path.startsWith('/repos/example/mixed-dsh/');
+    const tree = '2'.repeat(40);
+    if (path.includes('/commits/')) return Response.json({ sha: dsh ? '1'.repeat(40) : commit, commit: { tree: { sha: tree } } });
+    if (path.includes('/git/trees/')) {
+      const sha = path.split('/').at(-1);
+      if (!url.searchParams.has('recursive')) return Response.json({ sha, truncated: false, tree: [
+        { path: sha === tree ? 'plugins' : 'echo', type: 'tree', mode: '040000', sha: (sha === tree ? '3' : '4').repeat(40) },
+      ] });
+      const files = bundle ? mixed : new Map(dsh ? [['package.json', dshManifest]] : [['SKILL.md', skill]]);
+      return Response.json({ sha, truncated: dsh, tree: Array.from(files, ([name, text]) => ({
+        path: name, type: 'blob', mode: '100644', size: new TextEncoder().encode(text).length, sha: '5'.repeat(40),
+      })) });
+    }
     if (path === '/-/v1/search') return Response.json({ total: 1, objects: [{ package: {
       name: '@example/long-pi-package-for-reading', keywords: ['pi-package'], description: 'Untrusted catalog text.', version: '1.4.0', license: 'MIT',
     } }] });
-    if (path === '/search/repositories') return Response.json({ total_count: 1, items: [{
-      full_name: 'example/sample-dsh', description: 'Example bundle', topics: ['dsh-plugin'],
-    }] });
+    if (path === '/search/repositories') return Response.json({ total_count: 3, items: [
+      { full_name: 'example/sample-dsh', description: 'Example bundle', topics: ['dsh-plugin'] },
+      { full_name: 'example/slow-dsh', description: 'Slow example', topics: ['dsh-plugin'] },
+      { full_name: 'example/mixed-dsh', description: 'Two skills and runtime code', topics: ['dsh-plugin'] },
+    ] });
+    return new Response(null, { status: 404 });
+  }
+  if (url.hostname === 'raw.githubusercontent.com' && path.startsWith('/example/')) {
+    marketplace.externalReads.push(url.href);
+    if (path === '/example/achbit-market-fixture/' + commit + '/plugins/echo/SKILL.md') return new Response(skill);
+    if (path === '/example/sample-dsh/' + '1'.repeat(40) + '/package.json') return new Response(dshManifest);
+    const mixedFile = path.slice(('/example/mixed-dsh/' + commit + '/').length);
+    if (path.startsWith('/example/mixed-dsh/' + commit + '/') && mixed.has(mixedFile)) return new Response(mixed.get(mixedFile));
     return new Response(null, { status: 404 });
   }
   if (url.href === PLUGIN_MARKETPLACE_INDEX_URL) {
