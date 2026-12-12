@@ -23,7 +23,9 @@ Match the requested stage. For a review draft, present the proposed files and le
 
 Write the Skill and its supporting prose in the language the user specifies. An explicit language choice takes precedence over template language or project defaults. When no language is specified, use the user's usual language established by their preference or conversation; ask briefly if that preference is unclear.
 
-When the requested language differs from the user's usual language, deliver the requested-language Skill together with a complete bilingual comparison in the requested and usual languages. Align corresponding sections and include the guidance, examples and supporting references being delivered. Keep identifiers, commands, paths and protocol fields unchanged. Present the comparison as review material alongside the requested-language Skill package.
+Keep established names, search terms and exact technical vocabulary recognizable in translated prose. For example, a Chinese description can use Skill Creator and token directly. Determine the delivery language from the user’s request, independently of the terms in the text.
+
+When the requested language differs from the user's usual language, deliver the requested-language Skill together with a complete bilingual comparison in the requested and usual languages. Align corresponding sections and include the guidance, examples and supporting references being delivered. Preserve the same public identifiers, commands, paths, placeholders and protocol fields across translations. Present the comparison as review material alongside the requested-language Skill package.
 
 When the requested language matches the user's usual language, provide that version directly. Adapt template headings, explanatory placeholders and descriptions to the selected language while preserving the Skill format.
 
@@ -43,21 +45,21 @@ Purpose and scope guide the writing. Express them in the introduction using the 
 
 1. **Find the reusable part.** Explain the condition, mechanism or choice that helps a future task. Use source entrypoints for implementation detail and task records for dates, revision IDs, measurements and individual outcomes.
 2. **Separate proposals from decisions.** Present a candidate route as a proposal with its tradeoffs. Incorporate product choices as the agreed direction after the user confirms them. Describe reusable experience at the scope supported by the source material.
-3. **Organize for discovery.** Give the Skill a clear name and a description explaining its capability and when to use it. Keep the main guidance in `SKILL.md`; use linked references for detailed examples, project mappings or reusable templates.
+3. **Organize for discovery.** Give the Skill a clear name and a description explaining its capability and when to use it. Keep essential guidance in `SKILL.md` and link to detailed examples, project mappings or templates.
 4. **Write the helpful action.** Say what to use, where the responsibility belongs, why the approach helps and when to adjust it. Keep interface names, permission scope and activation timing precise when they affect the task.
 5. **Review with a representative use.** Read the draft against an ordinary task and a relevant boundary case. Check whether the reader can choose an approach and act on it. Present uncertainties or product choices for review at their actual scope.
 
 ## Make the guidance useful
 
-State the condition, action and expected result together. Keep a counterexample when it prevents a real mistake. Put long examples and templates in linked references. Keep credentials, session identifiers, private paths and one-off measurements out of reusable guidance. Preserve distinctions that change the decision or recovery path.
+State the condition, useful action and expected result together. In a general design Skill, explain how to choose among approaches and identify the tradeoffs. Label examples as examples. Keep a particular product’s palette, layout conventions, framework and deployment choices in its project guidance. Reserve firm requirements for real constraints such as accessibility, authorization and data integrity. Retain distinctions that change the decision or recovery path. Use placeholders for credentials, private paths and session IDs throughout the Skill, its references and translations.
 
 ## Reuse boundary lessons
 
-Where boundary behavior matters, use a common review format:
+For a boundary that changes the outcome, this format can help document the case.
 
 **Interaction or operation type → Starting state and action → Boundary condition → Expected behavior → Observed result**
 
-Choose the types relevant to the task. The Skill keeps reusable conditions, recommended approaches and expected behavior; the task record keeps the actual observations. See the [boundary example](references/templates.md#boundary-review-example) for a compact starting point.
+Keep reusable conditions, recommendations and expected behavior in the Skill. Keep observations in the task record. See the [boundary example](references/templates.md#boundary-review-example) for a compact starting point.
 
 ## Review the result
 
@@ -68,6 +70,6 @@ Choose the types relevant to the task. The Skill keeps reusable conditions, reco
 
 ## Package and hand off
 
-Use `SKILL.md` with the target system's supported front matter; Achbit uses `name` and `description`. Keep supporting references in the same package and link them relatively. Author with the existing file tools, and use the product's plugin-management workflow when installation or update is requested.
+Use the front matter supported by the target system in `SKILL.md`. Achbit uses `name` and `description`. Keep supporting references in the same package and link them relatively. Author with the existing file tools, and use the product's plugin-management workflow when installation or update is requested.
 
-Deliver the Skill in the requested language, with the complete bilingual comparison when it differs from the user's usual language. Explain the chosen purpose and scope, and highlight any remaining product decisions. Report source authoring and installed availability separately. For a review-only request, deliver the draft for review.
+Follow the language and bilingual delivery guidance above. Explain the chosen purpose and scope, and highlight any remaining product decisions. Report source authoring and installed availability separately. For a review-only request, deliver the draft for review.
