@@ -46,7 +46,8 @@ async function readBytes(stream: ReadableStream<Uint8Array>, limit: number, sign
     }
   } finally {
     signal.removeEventListener('abort', cancel);
-    reader.releaseLock();
+    // This reader owns the stream through EOF, error or cancellation. Explicit
+    // releaseLock() can deadlock WebKit during garbage collection.
   }
 }
 

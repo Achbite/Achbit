@@ -130,6 +130,16 @@ function registry(t, config) {
   });
 }
 
+test('one-shot source reads finish and preserve size errors when WebKit cannot unlock a reader', async t => {
+  const read = await load(t), config = { bytes: archive(manifest) };
+  registry(t, config);
+  // A synchronous hang in WebKit cannot be interrupted by the download timeout.
+  t.mock.method(ReadableStreamDefaultReader.prototype, 'releaseLock', () => assert.fail('WebKit reader lock re-entry'));
+  assert.equal((await read(npm, signal)).revision, npm.version);
+  config.bytes = Buffer.alloc(4 * 1024 * 1024 + 1);
+  await assert.rejects(read(npm, signal), /exceeds/);
+});
+
 test('npm validates the exact registry package, digest and embedded identity, and returns text only', async t => {
   const read = await load(t);
   const bytes = archive(member('package/', '', '5'), member('package/index.ts', 'throw new Error("never execute")'), manifest,
