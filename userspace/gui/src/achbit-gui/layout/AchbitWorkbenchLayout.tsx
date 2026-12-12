@@ -71,6 +71,7 @@ const ProjectEnvironmentSettings = lazy(
 );
 
 type PositionedMenu<T> = { value: T; x: number; y: number };
+type SettingsLink = { initialPage: 'plugins' } | { initialGeneralSetting: string };
 type FolderAction =
   | { kind: 'create' }
   | {
@@ -122,7 +123,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const deleteSession = useLocalAgentStore((state) => state.deleteSession);
 
   const [settingsOpen, setSettingsOpen] = useState(() => restoredInterfaceView('settingsOpen', false));
-  const [generalSetting, setGeneralSetting] = useState<string | null>(null);
+  const [settingsLink, setSettingsLink] = useState<SettingsLink>();
   const [teamSettingsTarget, setTeamSettingsTarget] = useState<TeamSettingsTarget | null>(null);
   const [modelSettingsTarget, setModelSettingsTarget] = useState<ModelSettingsTarget | null>(null);
   const rail = useNavigationRail();
@@ -389,10 +390,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     if (confirmed) await deleteProject(project.id);
   };
 
-  const openSettings = (target: ModelSettingsTarget | null, team: TeamSettingsTarget | null = null, general: string | null = null) => {
-    settingsOpener.current = interaction ? interaction.capture() : captureFocusReturn();
+  const openSettings = (target: ModelSettingsTarget | null, team: TeamSettingsTarget | null = null, link?: SettingsLink, opener?: HTMLElement) => {
+    settingsOpener.current = interaction ? interaction.capture(opener) : captureFocusReturn(opener);
     setProjectMenu(null); setProjectCreateMenu(null); setSessionMenu(null); rail.closeDrawer();
-    setGeneralSetting(general); setTeamSettingsTarget(team); setModelSettingsTarget(target); setSettingsOpen(true);
+    setSettingsLink(link); setTeamSettingsTarget(team); setModelSettingsTarget(target); setSettingsOpen(true);
   };
   const toolbar = (collapseAction?: ReturnType<typeof identity.action>) => {
     return <>
@@ -463,6 +464,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           onOpenProjectContextMenu={openProjectMenu}
           onOpenSessionContextMenu={openSessionMenu}
           collapsed={navigationCollapsed} onOpenSettings={() => openSettings(null)}
+          onManagePlugins={apiStatus === 'connected' && !settingsOpen && !preparing && !busy && catalogStatus === 'ready'
+            ? opener => openSettings(null, null, { initialPage: 'plugins' }, opener) : undefined}
         /></UiRegion></div></>,
         main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{completionNotification.error && <div className="achbit-gui-notification-error">
           <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{completionNotification.error}
@@ -487,7 +490,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             {contextVisible && <AchbitTaskPanel key={JSON.stringify([contextOwner, collaborationProjectId])} collaborationProjectId={collaborationProjectId} showContextRail={showContextRail} active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
           </div>
         </Suspense>}</InterfaceLoadBoundary>
-        <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} onSettings={() => openSettings(null,null,'gui.usageWidget.enabled')} />
+        <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} onSettings={() => openSettings(null, null, { initialGeneralSetting: 'gui.usageWidget.enabled' })} />
         <ComputerTargetPreview readerLayout={readerLayout} language={language} hidden={settingsOpen || preparing} />
       </div></>,
       }} />
@@ -718,7 +721,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
                 serverVersion={serverVersion}
                 workbenchNavigation
                 initialModelTarget={modelSettingsTarget}
-                initialTeam={teamSettingsTarget} initialGeneralSetting={generalSetting}
+                initialTeam={teamSettingsTarget} {...settingsLink}
               />
               </AgentSetupConversationContext.Provider>
             </Suspense></InterfaceLoadBoundary>

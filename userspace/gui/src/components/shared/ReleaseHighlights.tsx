@@ -4,26 +4,12 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useUiLanguage } from '../../useUiLanguage';
 import { Button, CloseButton, ModalDialog, UiIcon } from '../../ui-components';
 import type { ClaimRestoredUpdate } from '../../services/productUpdates';
+import { pluginTipReceipt, useReleasePrompts } from './releasePrompts';
 import { MarkdownContent } from '../local-agent/BufferedMarkdown';
 import { version as packageVersion } from '../../../package.json';
 import './releaseHighlights.css';
 
-type Announcement = {
-  version: string;
-  announcement?: { type: string; locales: Record<UiLanguage, { title: string; summary: string }> };
-};
-
-const declarations = import.meta.glob<Announcement>('../../../../../config/ui/release-announcement.json', {
-  eager: true, import: 'default',
-});
-const declaration = Object.values(declarations)[0];
 const notes = import.meta.glob<string>('../../../../../docs/releases/*.md', { query: '?raw', import: 'default' });
-
-function releaseCopy(version: string, language: UiLanguage) {
-  if (declaration?.version === version && declaration.announcement?.type === 'whats-new') {
-    return declaration.announcement.locales[language];
-  }
-}
 
 export function ReleaseNotesButton({ language, version = packageVersion, compact = false }: {
   language: UiLanguage; version?: string; compact?: boolean;
@@ -45,7 +31,8 @@ export function ReleaseNotesButton({ language, version = packageVersion, compact
     }, reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
   }, [language, loadNotes, open]);
-  if (!loadNotes || !releaseCopy(version, language)) return null;
+  // The About page can offer notes for a quiet release, too.
+  if (!loadNotes) return null;
   const label = t(language, 'productUpdate.highlights.notes');
   return <>
     <Button {...identity.action('open', 'click')} className={compact ? 'release-notice__link' : undefined} size={compact ? 'compact' : 'standard'}
@@ -87,7 +74,15 @@ export function ReleaseHighlights({ claim }: { claim: ClaimRestoredUpdate | null
       document.removeEventListener('visibilitychange', firstVisible);
     };
   }, [claim, retry]);
-  const copy = version && releaseCopy(version, language);
+  const prompts = useReleasePrompts(language);
+  useEffect(() => {
+    // A busy workbench may not mount the sidebar tip before the window closes.
+    if (prompts.pluginTip !== 'expired') return;
+    try {
+      if (!localStorage.getItem(pluginTipReceipt)) localStorage.setItem(pluginTipReceipt, 'expired');
+    } catch (error) { console.error('Cannot expire the plugin tip.', error); }
+  }, [prompts.pluginTip]);
+  const copy = version && prompts.copy;
   if (!error && !copy) return null;
   const dismiss = () => { setVersion(null); setError(''); };
   return <aside {...identity.part('notice')} className="release-notice" data-native-overlay aria-labelledby={heading}

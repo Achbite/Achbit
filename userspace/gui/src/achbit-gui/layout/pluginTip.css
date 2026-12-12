@@ -1,0 +1,54 @@
+/* The navigation box owns the gear's position. Leave the button and content panes in place. */
+.plugin-tip {
+  position: absolute;
+  z-index: var(--ac-workbench-layer-feedback);
+  inset-inline-start: 8px;
+  inset-block-end: 54px;
+  width: min(274px, calc(100% - 22px));
+  padding: 12px 14px;
+  color: var(--ac-foreground);
+  background: var(--ac-surface-raised);
+  border-radius: var(--ac-radius-inner);
+  box-shadow: var(--ac-shadow-panel);
+  font-size: var(--ac-font-label);
+  overflow-wrap: anywhere;
+}
+.plugin-tip::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 10px;
+  inset-block-end: -5px;
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: inherit;
+}
+.plugin-tip h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--ac-control-gap);
+  margin: 0;
+  font-size: var(--ac-font-body-large);
+  font-weight: var(--ac-weight-semibold);
+  line-height: var(--ac-line-tight);
+  color: var(--ac-foreground-strong);
+}
+.plugin-tip h2 svg, .plugin-tip__manage.ac-button {
+  color: color-mix(in srgb, var(--ac-accent) 74%, var(--ac-foreground-strong));
+}
+.plugin-tip p { margin: 6px 0; line-height: var(--ac-line-body); text-wrap: balance; }
+.plugin-tip__manage.ac-button { margin-inline-start: calc(-1 * var(--ac-control-padding)); max-width: 100%; }
+
+/* On the icon rail, stay clear of the composer at the bottom of the adjacent pane. */
+.achbit-gui-workbench--navigation-collapsed .plugin-tip {
+  inset-block: calc(var(--ac-titlebar-height) + 8px) auto;
+  inset-inline-start: calc(var(--ac-rail-width) + 8px);
+  width: min(274px, calc(100vw - var(--ac-rail-width) - 16px));
+}
+.achbit-gui-workbench--navigation-collapsed .plugin-tip::after { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .plugin-tip { animation: ac-panel-appear var(--ac-motion-feedback) var(--ac-ease-out); }
+}
+@media (forced-colors: active) {
+  .plugin-tip { outline: 1px solid CanvasText; }
+}
