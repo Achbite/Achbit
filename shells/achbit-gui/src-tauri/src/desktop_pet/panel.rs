@@ -3,8 +3,8 @@
 //! nonactivating panel so grabbing the pet leaves the active app in place.
 use objc2::{rc::Retained, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSPanel,
-    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
+    NSAutoresizingMaskOptions as Resize, NSBackingStoreType, NSColor, NSFloatingWindowLevel,
+    NSPanel, NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize};
 use std::cell::RefCell;
@@ -34,7 +34,15 @@ pub(super) fn attach(window: &WebviewWindow) -> Result<(), String> {
             panel.setBecomesKeyOnlyIfNeeded(true);
             panel.setExcludedFromWindowsMenu(true);
             panel.setCollectionBehavior(Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary);
-            panel.setContentView(Some(&view));
+            // A reparented WKWebView used as the panel root can keep painting
+            // against its original bottom edge even after its DOM has resized.
+            // Keep AppKit's unflipped content view and fit the webview inside it.
+            let content = panel
+                .contentView()
+                .expect("new pet panel has a content view");
+            view.setFrame(content.bounds());
+            view.setAutoresizingMask(Resize::ViewWidthSizable | Resize::ViewHeightSizable);
+            content.addSubview(&view);
             PANEL.replace(Some(panel));
         })
         .map_err(|e| e.to_string())
@@ -80,14 +88,8 @@ pub(super) fn popup(
             let Some(view) = PANEL.with_borrow(|p| p.as_ref()?.contentView()) else {
                 return;
             };
-            // The menu adapter converts top-left coordinates for an ordinary
-            // NSView. WKWebView can already have its origin at the top left.
-            let y = if view.isFlipped() {
-                view.bounds().size.height - anchor[1]
-            } else {
-                anchor[1]
-            };
-            let point = tauri::LogicalPosition::new(anchor[0], y);
+            // The menu adapter converts the top-left point for the panel's NSView.
+            let point = tauri::LogicalPosition::new(anchor[0], anchor[1]);
             // SAFETY: the NSView is retained for the entire synchronous popup on
             // the main thread, just like Tauri's popup_menu_at for a regular window.
             unsafe {

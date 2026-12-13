@@ -16,6 +16,12 @@ export ACHBIT_USER_ROOT=/absolute/debug-state
 
 On Windows, use `.\achbit-debug.cmd` and set `$env:ACHBIT_USER_ROOT = 'E:\debug-state'` in PowerShell. Each connection command requires an explicit state directory. Do not reuse standard application data or copy its credentials by default.
 
+## Check desktop pet resizing on macOS
+
+In the isolated GUI, open **Settings → Appearance** and select an octopus. Start at 100%, drag the size slider to 200%, then to 75% and back to 200%. Use **Reset to 100%** and repeat after reopening the GUI at 200%.
+
+Observe the floating panel itself. A correct DOM rectangle can still leave the artwork clipped. Check the head, feet and sleep marks at both ends of the slider. At 200%, the panel should measure 136 × 122 points. Click the head to see the heart. Right-click near the head, dismiss the menu with Escape and drag the body immediately. The menu should open at the click and the first drag should keep the grabbed point under the pointer.
+
 ## Internal macOS and Windows Git fetch experiment
 
 `python3 scripts/tests/git-fetch-debug.py <native-debug-package>` starts an isolated headless Debug Host, a disposable repository and an anonymous loopback HTTPS upload-pack service. Use `bin/debug/macos-arm64` on Apple Silicon or the local win64 Debug package on Windows. The Windows fixture uses the system-wide Git for Windows installation and its OpenSSL executable. The verifier requires a Git version that supports `git fsck --no-references` (Git 2.50 or later). The operation is available only through the attached Debug controller.

@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { settingText, t, type UiLanguage } from '../../i18n';
 import { BuiltinSprite } from './BuiltinSprite';
 import { isBuiltinPet, PET_SETTING, petSize, type BuiltinPet } from './catalog';
-import type { DesktopMotion, Grab, Reaction } from './gestures';
+import { bindDesktopPetMenu, type DesktopMotion, type Grab, type Reaction } from './gestures';
 import { motions, skinPose, type PetBaseline } from './motion';
 import { initialPetState, mountPerch } from './perch';
 import type { PetTyping } from './typing';
@@ -76,12 +76,12 @@ function DesktopActor({ id, size, language, baseline, activeCount }: Appearance)
   useLayoutEffect(() => controls?.setBaseline(baseline), [baseline, id]);
   const name = settingText(language, PET_SETTING)?.options?.[id] ?? id;
   const pose = state.pose === 'travel' || state.pose === 'rest' ? 'pet.desktop.' : 'pet.pose.';
-  const menu = (x: number, y: number, sessionsOnly = false) => {
-    void invoke('achbit_pet_menu', { sleeping: state.pose === 'sleep', anchor: [x, y], sessionsOnly })
+  const menu = useCallback((x: number, y: number, sessionsOnly = false) => {
+    void invoke('achbit_pet_menu', { sleeping: rail.current?.dataset.pose === 'sleep', anchor: [x, y], sessionsOnly })
       .catch(error => console.error('Pet menu', error));
-  };
-  return <div className="composer-pet" ref={rail} data-octopus={motions[id].octopus} data-pose={state.pose}
-    onContextMenu={event => { event.preventDefault(); menu(event.clientX, event.clientY); }}>
+  }, []);
+  useLayoutEffect(() => bindDesktopPetMenu(rail.current!, menu), [menu]);
+  return <div className="composer-pet" ref={rail} data-octopus={motions[id].octopus} data-pose={state.pose}>
     <div className="composer-pet__actor" role="button" tabIndex={0} aria-haspopup="menu"
       aria-label={name + ' · ' + t(language, pose + state.pose)}
       onKeyDown={event => {

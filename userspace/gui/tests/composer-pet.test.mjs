@@ -103,6 +103,32 @@ test('desktop taps preserve a greeting and ball play and distinguish the head an
   }
 });
 
+test('a native pet menu waits for release and never opens for a cancelled press', async t => {
+  const [{ bindDesktopPetMenu }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
+  const rail = new EventTarget(), opened = [];
+  rail.setPointerCapture = () => {};
+  const unbind = bindDesktopPetMenu(rail, (x, y) => opened.push([x, y]));
+  t.after(unbind);
+  const emit = (type, fields = {}) => rail.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
+    button: 2, pointerId: 1, clientX: 33, clientY: 41, ...fields,
+  }));
+  emit('pointerdown');
+  emit('contextmenu');
+  assert.deepEqual(opened, [], 'WebKit must receive the release before AppKit starts tracking the menu');
+  emit('pointerup', { clientY: 45 });
+  assert.deepEqual(opened.splice(0), [[33, 41]]);
+
+  emit('pointerdown', { button: 0, ctrlKey: true });
+  emit('contextmenu');
+  emit('pointercancel');
+  emit('pointerup');
+  assert.deepEqual(opened, []);
+  emit('pointerdown');
+  emit('pointerup');
+  emit('contextmenu');
+  assert.deepEqual(opened, [[33, 41]], 'a menu requested after release opens immediately');
+});
+
 test('desktop dragging uses the initial grab, survives a long press, and cannot become a click', async t => {
   const [{ bindPetGestures }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
   const actor = new EventTarget(), controller = new AbortController(), calls = [];

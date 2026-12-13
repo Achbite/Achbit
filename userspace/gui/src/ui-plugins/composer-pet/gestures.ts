@@ -20,6 +20,34 @@ export function tapReaction(count: number, heightFraction: number): Reaction | '
   return 'greet';
 }
 
+// WebKit can request a context menu on mouse-down. Opening AppKit's menu
+// then consumes the release, so the next drag arrives without a pointerdown.
+export function bindDesktopPetMenu(rail: HTMLElement, open: (x: number, y: number) => void) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let press: { id: number; anchor?: [number, number] } | undefined;
+  rail.addEventListener('pointerdown', event => {
+    if (event.button !== 2 && !event.ctrlKey) return;
+    rail.setPointerCapture(event.pointerId);
+    press = { id: event.pointerId };
+  }, { signal });
+  rail.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    if (press) press.anchor = [event.clientX, event.clientY];
+    else open(event.clientX, event.clientY);
+  }, { signal });
+  const finish = (event: PointerEvent) => {
+    if (event.pointerId !== press?.id) return;
+    const { anchor } = press;
+    press = undefined;
+    if (event.type === 'pointerup' && anchor) open(...anchor);
+  };
+  rail.addEventListener('pointerup', finish, { signal });
+  rail.addEventListener('pointercancel', finish, { signal });
+  rail.addEventListener('lostpointercapture', finish, { signal });
+  return () => controller.abort();
+}
+
 // Client coordinates move with a floating window. Measure intent in screen
 // coordinates and keep the initial grab offset fixed for the whole gesture.
 export function bindPetGestures(actor: HTMLElement, signal: AbortSignal, actions: Actions, desktop?: DesktopMotion) {
