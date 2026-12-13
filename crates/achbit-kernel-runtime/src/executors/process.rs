@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::workspace_sandbox::MACOS_SANDBOX_EXEC;
 mod cargo_config;
 mod exit_wait;
 #[cfg(target_os = "macos")]
@@ -131,7 +133,6 @@ const AGENT_SHELL_ENV_ALLOWLIST: &[&str] = &[
 
 pub(super) struct ConfiguredShellExecutor {
     pub program: Option<ShellProgram>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub environment_revision: u64,
     pub execution_path: Option<String>,
     pub temporary_root: Option<PathBuf>,
@@ -154,45 +155,16 @@ impl KernelToolExecutor for ConfiguredShellExecutor {
             _ => false,
         };
         if workspace {
-            let selected = context
-                .file_access
-                .sandbox_backend
-                .as_deref()
-                .unwrap_or("platform-default");
-            let backend = self.sandbox_backends.resolve(selected).map_err(|error| {
-                if cfg!(any(windows, target_os = "macos")) {
-                    Trace::selected(selected, context.file_access.network_access).error(error)
-                } else {
-                    error
-                }
-            })?;
-            // Darwin's negative isolation control gates this backend. Windows checks
-            // the actual suspended token and grants on every call; a cached startup
-            // check must not mask that invocation's native error or narrow its scope.
-            #[cfg(target_os = "macos")]
-            if backend.id() == crate::workspace_sandbox::native_backend_id() {
-                if let (Some(shell), Some(path)) = (&self.program, &self.execution_path) {
-                    let status = crate::workspace_sandbox::probe_for_revision(
-                        self.environment_revision,
-                        shell,
-                        path,
-                    );
-                    if !status.available {
-                        let mut trace =
-                            Trace::selected(backend.id(), context.file_access.network_access);
-                        trace.at(Phase::Resolve, "healthCheck");
-                        return Err(trace.error(crate::workspace_sandbox::unavailable(&shell.tool,
-                            format!("Workspace command not launched: selected environment check failed: {}", status.reason.as_deref().unwrap_or("unconfirmed")))));
-                    }
-                }
-            }
-            return backend.execute(crate::workspace_sandbox::SandboxProcessRequest {
-                invocation,
-                context,
-                shell: self.program.as_ref(),
-                execution_path: self.execution_path.as_deref(),
-                temporary_root: self.temporary_root.as_deref(),
-            });
+            return self.sandbox_backends.execute(
+                crate::workspace_sandbox::SandboxProcessRequest {
+                    invocation,
+                    context,
+                    shell: self.program.as_ref(),
+                    execution_path: self.execution_path.as_deref(),
+                    temporary_root: self.temporary_root.as_deref(),
+                },
+                self.environment_revision,
+            );
         }
         invoke_shell(
             invocation,
@@ -1404,7 +1376,7 @@ fn prepare_shell_command(
         ];
         arguments.extend(args.iter().map(OsString::from));
         Ok(PreparedShellCommand {
-            program: "/usr/bin/sandbox-exec".into(),
+            program: MACOS_SANDBOX_EXEC.into(),
             arguments,
         })
     }
@@ -3152,7 +3124,7 @@ pub fn workspace_atomic_writer_command(
         "\n(allow file-read* file-write* (regex #\"{quoted}\"))"
     )
     .expect("string writes cannot fail");
-    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    let mut command = std::process::Command::new(MACOS_SANDBOX_EXEC);
     command
         .arg("-p")
         .arg(policy)

@@ -3,6 +3,7 @@
 //! the controlling terminal. The Host's NOTE_EXIT registration precedes spawn.
 mod receipt;
 use super::{exit_wait, terminate_process_scope, AgentShellTempDir, PreparedShellCommand};
+use crate::workspace_sandbox::MACOS_SANDBOX_EXEC;
 use achbit_kernel_abi::{KernelError, KernelResult};
 pub(super) use receipt::Receipt;
 use std::ffi::{OsStr, OsString};
@@ -79,7 +80,7 @@ pub(super) fn wrap(
         .map_err(|e| KernelError::Other(format!("workspace Shell scratch identity: {e}")))?;
     if !root.is_dir()
         || (root.dev(), root.ino()) != owner_root.identity
-        || command.program != Path::new("/usr/bin/sandbox-exec")
+        || command.program != Path::new(MACOS_SANDBOX_EXEC)
     {
         return Err(KernelError::Other(
             "workspace Shell requires its original sandbox and scratch".into(),
@@ -219,7 +220,7 @@ fn supervise(binary: &Path, mut args: impl Iterator<Item = OsString>) -> io::Res
         ));
     }
     let mut launch = receipt::take(&scratch, device, receipt_inode)?;
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    let mut cmd = Command::new(MACOS_SANDBOX_EXEC);
     cmd.args(args);
     // Inherit stdin, pipes, foreground group, controlling TTY, working directory
     // and the complete prepared environment unchanged.

@@ -22,8 +22,9 @@ pub(crate) fn prepare(
             return Ok(saved.clone());
         }
     }
-    if configuration["executionTarget"]["kind"] == "wsl" {
-        let target = &configuration["executionTarget"];
+    let target = &configuration["executionTarget"];
+    validate_execution_target(target)?;
+    if target["kind"] == "wsl" {
         let wsl = achbit_kernel_runtime::wsl_execution::WslExecution {
             distribution: target["distribution"]
                 .as_str()
@@ -151,7 +152,37 @@ pub(crate) fn host_execution_path(_revision: u64) -> Result<std::ffi::OsString, 
     shell_environment::resolved_agent_shell_path().map_err(|error| error.to_string())
 }
 
+fn valid_wsl_target(target: &Value) -> bool {
+    target.as_object().is_some_and(|object| object.len() == 3)
+        && target["kind"] == "wsl"
+        && ["distribution", "worker"].iter().all(|key| {
+            target[key]
+                .as_str()
+                .is_some_and(|value| !value.trim().is_empty() && !value.contains('\0'))
+        })
+}
+
+// Project settings are normalized before becoming an execution target. Unknown
+// targets cannot be implemented by quietly taking the native Shell branch.
+fn validate_execution_target(target: &Value) -> Result<(), String> {
+    if (target["kind"] == "native" && target.as_object().is_some_and(|obj| obj.len() == 1))
+        || valid_wsl_target(target)
+    {
+        return Ok(());
+    }
+    Err("Unsupported or invalid execution target. Choose native or a configured WSL worker.".into())
+}
+
 fn validate_snapshot(snapshot: &Value) -> Result<(), String> {
+    // Compare only the saved run's facts. A later project setting applies to new runs.
+    if let Some(target) = snapshot.get("executionTarget") {
+        validate_execution_target(target)?;
+    }
+    if let Some(captured) = snapshot["configuration"].get("executionTarget") {
+        if snapshot.get("executionTarget") != Some(captured) {
+            return Err("Saved execution target does not match the prepared configuration.".into());
+        }
+    }
     let shell: ShellProgram =
         serde_json::from_value(snapshot["shell"].clone()).map_err(|error| error.to_string())?;
     if !matches!(shell.tool.as_str(), "bash" | "powershell")
@@ -275,13 +306,7 @@ pub(crate) fn project_environments(settings: &Value) -> Result<Value, String> {
                     && target.get("gitBashPath").is_none_or(|value| {
                         value.as_str().is_some_and(|path| !path.contains('\0'))
                     }) => {}
-            Some("wsl")
-                if object.len() == 3
-                    && ["distribution", "worker"].iter().all(|key| {
-                        target[key]
-                            .as_str()
-                            .is_some_and(|value| !value.trim().is_empty() && !value.contains('\0'))
-                    }) => {}
+            Some("wsl") if valid_wsl_target(target) => {}
             _ => {
                 return Err(
                     "Choose native, or WSL with a distribution and Linux Kernel worker path."
@@ -402,6 +427,35 @@ fn system_locale() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_target_cannot_fall_back_to_native_or_change_during_restore() {
+        let settings = json!({});
+        let saved = capture(&settings).unwrap();
+        for target in [
+            json!({"kind":"future-vm"}),
+            json!({"kind":"wsl","distribution":"Ubuntu","worker":""}),
+            Value::Null,
+        ] {
+            let error = capture(&json!({"_executionTarget":target})).unwrap_err();
+            assert!(error.contains("execution target"), "{error}");
+            let mut invalid = saved.clone();
+            invalid["executionTarget"] = target.clone();
+            invalid["configuration"]["executionTarget"] = target;
+            assert!(prepare(&settings, Some(&invalid), true).is_err());
+        }
+        let wsl = json!({"kind":"wsl","distribution":"Ubuntu","worker":"/opt/achbit/kernel"});
+        let mut mismatched = saved.clone();
+        mismatched["configuration"]["executionTarget"] = wsl.clone();
+        assert!(prepare(&settings, Some(&mismatched), true).is_err());
+        mismatched["executionTarget"] = wsl.clone();
+        mismatched["executionTarget"]["distribution"] = json!("Another");
+        assert!(prepare(&settings, Some(&mismatched), true).is_err());
+        assert_eq!(
+            prepare(&json!({"_executionTarget":wsl}), Some(&saved), true).unwrap(),
+            saved
+        );
+    }
 
     #[test]
     fn project_shell_configuration_is_scoped_and_keeps_native_execution_target() {

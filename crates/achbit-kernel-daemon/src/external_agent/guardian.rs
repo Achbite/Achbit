@@ -5,6 +5,7 @@ use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_until, OwnedHostProcess,
 };
 use achbit_kernel_runtime::executors::{terminate_process_scope, wait_for_child_or_owner};
+use achbit_kernel_runtime::workspace_sandbox::MACOS_SANDBOX_EXEC;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -143,7 +144,7 @@ pub(crate) fn entry() -> io::Result<i32> {
             .is_some_and(|v| v.starts_with("achbit-member-"))
         || !program.is_absolute()
         || !program.is_file()
-        || (!vendor && program != Path::new("/usr/bin/sandbox-exec"))
+        || (!vendor && program != Path::new(MACOS_SANDBOX_EXEC))
     {
         return Err(invalid());
     }
@@ -180,7 +181,10 @@ fn supervise(
 ) -> io::Result<i32> {
     let mut cmd = Command::new(program);
     cmd.args(args).env("TMPDIR", &scratch);
-    let mut child = spawn_owned_host_process(&mut cmd)?;
+    let stage = |name: &str, error: io::Error| {
+        io::Error::new(error.kind(), format!("external agent {name}: {error}"))
+    };
+    let mut child = spawn_owned_host_process(&mut cmd).map_err(|e| stage("spawn", e))?;
     let event = wait_for_child_or_owner(&child.child, channel);
     let status = child.child.try_wait();
     // Stop the directly owned group, then every descendant still covered by
@@ -188,11 +192,11 @@ fn supervise(
     let group =
         terminate_owned_process_tree_until(&mut child, Instant::now() + Duration::from_secs(4));
     let sandbox = scope.map(terminate_process_scope).transpose();
-    group?;
-    sandbox.map_err(io::Error::other)?;
-    std::fs::remove_dir_all(scratch)?;
-    event?;
-    let status = status?;
+    group.map_err(|e| stage("process group cleanup", e))?;
+    sandbox.map_err(|e| io::Error::other(format!("external agent scope cleanup: {e}")))?;
+    std::fs::remove_dir_all(scratch).map_err(|e| stage("scratch cleanup", e))?;
+    event.map_err(|e| stage("exit observation", e))?;
+    let status = status.map_err(|e| stage("child wait", e))?;
     Ok(status
         .map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(1)))
         .unwrap_or(0))

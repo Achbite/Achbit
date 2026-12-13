@@ -324,6 +324,29 @@ def main():
                                                           env=env, timeout=15, text=True))
             require(negative['backend'] == 'sandbox-exec' and not negative['available']
                     and 'allowed-write sample' in negative['reason'], negative)
+            # Use separate regular files. Never write through the symlink to true.
+            for number, (script, reason) in enumerate([
+                ("IFS= read -r line < read-only.txt && printf '%s\\n' \"$line\" > allowed/proof",
+                 'both denied operations'),
+                ("exit 23", 'forbidden sibling'),
+                ("echo 'sandbox-exec: sandbox_apply: Operation not permitted' >&2; exit 71",
+                 'sandbox_apply: Operation not permitted'),
+                ("echo 'sandbox-exec: unbound variable: private-probe-text' >&2; exit 65",
+                 'unbound variable'),
+                ("echo 'private-probe-text' >&2; exit 71", 'exit 71'),
+            ]):
+                directory = Path(fixture_dir) / f'control-{number}'
+                directory.mkdir()
+                exe = directory / 'bash'
+                exe.write_text('#!/bin/sh\n' + script + '\n', encoding='utf-8')
+                exe.chmod(0o700)
+                control = json.loads(subprocess.check_output(
+                    [str(fixture.DAEMON_BINARY), '--workspace-sandbox-status'], timeout=15, text=True,
+                    env=dict(env, PATH=str(directory) + os.pathsep + os.environ['PATH'])))
+                require(control['backend'] == 'sandbox-exec' and not control['available']
+                        and reason in control['reason'] and 'private-probe-text' not in control['reason'], control)
+                if reason == 'exit 71':
+                    require('sandbox_apply' not in control['reason'], control)
     # OS scratch is deliberately writable by macOS tools. Exercise project
     # boundaries outside that grant, while retaining disposable fixture ownership.
     scratch = Path(os.environ.get('ACHBIT_E2E_SCRATCH', str(fixture.ROOT / '.build-cache')))
