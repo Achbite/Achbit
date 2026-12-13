@@ -3,6 +3,7 @@ import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
 import { baselineForRun } from '../../ui-plugins/composer-pet/motion';
 import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
+import { AnnotationList } from './AnnotationList';
 import type { BrowserAnnotationDraft } from './browserReview';
 import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
@@ -211,6 +212,10 @@ export function ConversationComposer({
     commandMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [commandActiveIndex, draft]);
   const annotations = composer.pastedTexts.filter(item => item.browserReview || item.textReview);
+  const annotationId = useId();
+  const annotationButton = useRef<HTMLButtonElement>(null);
+  const annotationList = useRef<HTMLOListElement>(null);
+  const [annotationsOpen, showAnnotations] = useState(false);
   const attachmentRail = useRef<HTMLDivElement>(null);
   const previousAttachments = useRef(new Set<string>());
   const inputMode = pendingApproval ? 'approval' : pendingPlan ? 'plan' : pendingInteraction ? 'interaction' : 'message';
@@ -224,8 +229,17 @@ export function ConversationComposer({
   const visibleAttachmentCount = composer.pastedTexts.length + composer.pastedImages.length + pluginSelections.length
     + composer.recoveredContent.filesystemReferences.length + composer.recoveredContent.guidanceReferences.length
     + pendingFilesystemPaths.filter(item => !annotations.some(note => note.browserReview?.screenshot === item.path)).length;
-  useLayoutEffect(() => setReaderAttachmentsOpen(false), [readerInputCollapsed, composer.conversationKey, hasDraftAttachments]);
-  useDismissibleLayer({ open: readerAttachmentsOpen, roots: [attachmentRail, attachmentSummary], trigger: attachmentSummary,
+  const onlyAnnotations = readerInputCollapsed && hasDraftAttachments && annotations.length === visibleAttachmentCount;
+  useLayoutEffect(() => showAnnotations(false), [onlyAnnotations, readerInputCollapsed, composer.conversationKey, annotations.length === 0]);
+  useLayoutEffect(() => setReaderAttachmentsOpen(false), [readerInputCollapsed, composer.conversationKey, hasDraftAttachments, onlyAnnotations]);
+  const removeAnnotation = (id: string) => {
+    if (annotations.length === 1) {
+      showAnnotations(false);
+      setReaderAttachmentsOpen(false);
+    }
+    composer.removeReview(id);
+  };
+  useDismissibleLayer({ open: readerAttachmentsOpen, roots: [attachmentRail, attachmentSummary, annotationList], trigger: attachmentSummary,
     onDismiss: () => setReaderAttachmentsOpen(false) });
   const attachmentCard = (id: string, name: string, kind: 'file' | 'directory', source: AttachmentSource,
     onRemove: () => void, mediaType?: string, byteLength?: number) => {
@@ -467,34 +481,39 @@ export function ConversationComposer({
         )}
         {readerInputCollapsed && hasDraftAttachments && <Button ref={attachmentSummary} size="compact" variant="secondary"
           {...identity.action('attachment-summary', 'click')}
-          className="local-agent__attachment-summary" aria-expanded={readerAttachmentsOpen} aria-controls={attachmentListId}
+          className="local-agent__attachment-summary" aria-expanded={onlyAnnotations ? annotationsOpen : readerAttachmentsOpen}
+          aria-controls={onlyAnnotations ? annotationId : attachmentListId}
           aria-label={language === 'zh-CN' ? `查看 ${visibleAttachmentCount} 个附件` : `View ${visibleAttachmentCount} attachments`}
-          onClick={() => setReaderAttachmentsOpen(value => !value)}>
+          onClick={() => onlyAnnotations ? showAnnotations(value => !value) : setReaderAttachmentsOpen(value => !value)}>
           <AchbitShellIcon name={annotations.length === visibleAttachmentCount ? 'compose' : 'paperclip'} size={14} />
           {language === 'zh-CN' ? (annotations.length === visibleAttachmentCount ? '标注' : '附件')
             : (annotations.length === visibleAttachmentCount ? 'Annotations' : 'Attachments')} {visibleAttachmentCount}
         </Button>}
-        {hasDraftAttachments && (
+        {annotationsOpen && annotations.length > 0 && <AnnotationList id={annotationId}
+          list={annotationList} notes={annotations} chinese={language === 'zh-CN'} trigger={onlyAnnotations ? attachmentSummary : annotationButton}
+          onClose={() => showAnnotations(false)} onRemove={removeAnnotation}
+          onEdit={(note, anchor) => {
+            showAnnotations(false);
+            setReaderAttachmentsOpen(false);
+            if (note.textReview) onEditTextReview?.(note.textReview, anchor);
+            else if (note.browserReview) onEditBrowserReview(note.browserReview);
+          }} />}
+        {hasDraftAttachments && !onlyAnnotations && (
           <div id={attachmentListId} ref={attachmentRail} className="local-agent__draft-attachments" role="group" tabIndex={0}
             data-reader-open={readerInputCollapsed && readerAttachmentsOpen || undefined}
             data-native-overlay={readerInputCollapsed && readerAttachmentsOpen || undefined}
             aria-label={language === 'zh-CN' ? '消息附件，可左右滚动查看' : 'Message attachments, scroll horizontally to browse'}>
-            {composer.pastedTexts.map(paste => paste.browserReview || paste.textReview ? (
-              <div className="local-agent__browser-annotation" key={paste.inputId} data-attachment-id={paste.inputId}>
-                <Button size="compact" className="local-agent__annotation-edit"
-                  title={paste.textReview?.excerpt ?? paste.browserReview?.annotation.text}
-                  onClick={event => {
-                    setReaderAttachmentsOpen(false);
-                    if (paste.textReview) onEditTextReview?.(paste.textReview, event.currentTarget);
-                    else if (paste.browserReview) onEditBrowserReview(paste.browserReview);
-                  }}>
-                  <AchbitShellIcon name="compose" />
-                  <span><strong>{language === 'zh-CN' ? '批注' : 'Annotation'} {annotations.indexOf(paste) + 1} · {paste.textReview?.title || paste.browserReview?.annotation.title || paste.browserReview?.annotation.url}</strong>
-                    <small>{paste.textReview?.comment ?? paste.browserReview?.annotation.comment}</small></span>
-                </Button>
-                <Button size="compact" aria-label={language === 'zh-CN' ? '移除批注' : 'Remove annotation'} onClick={() => composer.removeBrowserReview(paste.inputId)}><AchbitShellIcon name="close" size={14} /></Button>
-              </div>
-            ) : (
+            {annotations.length > 0 && <div className="annotation-count" data-attachment-id={annotations.at(-1)!.inputId}>
+              <Button ref={annotationButton} size="compact" aria-expanded={annotationsOpen} aria-controls={annotationId}
+                onClick={() => showAnnotations(value => !value)}>
+                <AchbitShellIcon name="message" size={14} />
+                {language === 'zh-CN' ? `${annotations.length} 条批注` : `${annotations.length} annotation${annotations.length === 1 ? '' : 's'}`}
+              </Button>
+              {annotations.length === 1 && <IconButton size="compact" icon="close"
+                aria-label={language === 'zh-CN' ? '移除批注' : 'Remove annotation'}
+                onClick={() => removeAnnotation(annotations[0].inputId)} />}
+            </div>}
+            {composer.pastedTexts.filter(paste => !paste.browserReview && !paste.textReview).map(paste => (
               <div className="local-agent__pasted-text" key={paste.viewId ?? paste.inputId} data-attachment-id={paste.viewId ?? paste.inputId}>
                 <div className="local-agent__pasted-text-header">
                   <AchbitShellIcon name="artifact" />

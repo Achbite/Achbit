@@ -38,3 +38,26 @@ test('stream snapshots preserve complete grapheme clusters without extending the
   buffer.update('改写后的内容',121);
   assert.equal(buffer.text,'改写后的内容');
 });
+
+test('editing or removing annotations preserves draft order and shared captures in other previews', async t => {
+  const [{ addAnnotation, removeAnnotation }, { emptyComposerState }] = await loadGuiModules(t, [
+    '/src/components/local-agent/annotationDraft.ts', '/src/components/local-agent/composerSubmission.ts',
+  ]);
+  const page = (inputId, previewId, screenshot) => ({
+    inputId, text: inputId, expanded: false,
+    browserReview: { previewId, annotation: { id: 'same-local-id', comment: inputId }, screenshot },
+  });
+  const initial = emptyComposerState();
+  initial.filesystemPaths.push({ path: 'other.txt', kind: 'file' });
+  initial.pastedTexts.push({ inputId: 'regular', text: 'original', expanded: false });
+  const one = addAnnotation(initial, page('first', 'a', 'screen.png'));
+  const both = addAnnotation(one, page('second', 'b', 'screen.png'));
+  const edited = addAnnotation(both, page('first-edited', 'a', 'changed.png'));
+  assert.deepEqual(edited.pastedTexts.map(item => item.inputId), ['regular', 'first-edited', 'second']);
+  assert.deepEqual(edited.filesystemPaths.map(item => item.path), ['other.txt', 'screen.png', 'changed.png']);
+  const remaining = removeAnnotation(edited, 'second');
+  assert.deepEqual(remaining.filesystemPaths.map(item => item.path), ['other.txt', 'changed.png']);
+  assert.deepEqual(removeAnnotation(both, 'first').filesystemPaths, one.filesystemPaths);
+  assert.deepEqual(removeAnnotation(remaining, 'first-edited'), initial);
+  assert.equal(removeAnnotation(initial, 'regular'), initial);
+});

@@ -176,3 +176,18 @@ test('Reader counts an annotation and its capture as one visible item without lo
   assert.equal(findReactElement(tree, node => node.type === 'textarea').props.rows, 1);
   assert.deepEqual(composer.pendingFilesystemPaths, [{ kind: 'file', path: '/captures/one.png' }]);
 });
+
+test('multiple text and page annotations share one compact count without quoted material in the draft surface', async t => {
+  const render = await setup(t);
+  const notes = [
+    { inputId: 'a', text: 'snapshot', textReview: { id: 'x', title: 'source', excerpt: 'PRIVATE_QUOTE', comment: 'COMMENT_A' } },
+    { inputId: 'b', text: 'snapshot', browserReview: { previewId: 'p', screenshot: '/captures/one.png',
+      annotation: { id: 'b', tag: 'img', title: 'TITLE_B', text: 'PAGE_QUOTE', comment: 'COMMENT_B' } } },
+  ];
+  const composer = draftComposer({ pastedTexts: notes, pendingFilesystemPaths: [{ kind: 'file', path: '/captures/one.png' }] });
+  const body = renderToStaticMarkup(render(composer, false));
+  assert.equal((body.match(/2 条批注/g) ?? []).length, 1);
+  assert.doesNotMatch(body, /PRIVATE_QUOTE|PAGE_QUOTE|TITLE_B|COMMENT_[AB]|one\.png/);
+  const summary = findReactElement(render(composer), node => node.props['data-ui-action'] === 'composer.controls.attachment-summary');
+  assert.equal(summary.props['aria-label'], '查看 2 个附件');
+});

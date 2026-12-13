@@ -12,7 +12,7 @@ Use the magnifying glass next to **New chat** to find your own earlier requests.
 
 Use **Branch to new chat** beside a completed answer to keep the visible conversation through that reply. Later turns, running jobs, prior compaction summaries and permission decisions stay with the source. The new chat has its own work directory. Project files still refer to the same project. Retained input copies and published files are independent of deleting the parent. The branch cannot automatically discover later answers through its ancestors or sibling branches. In CLI and TUI, use `/branch` after the last completed reply or supply the message ID.
 
-Select text within one message or a file preview, right-click, then choose **Annotate selection**. Type the comment and add it to your draft. Edit or remove individual comments before sending. Sending attaches the passage, source identifier and comment as a read-only input for the Agent. A preview annotation does not edit the file.
+Select text within one message or a file preview, right-click, then choose **Annotate selection**. Type in the bubble beside the highlighted passage and add the comment to your draft. For a browser annotation, the bubble appears beside the selected element or region. Open the annotation count in the composer to edit or remove individual comments in the order you added them. Sending attaches the passage, source identifier and comment as a read-only input for the Agent. A preview annotation does not edit the file.
 
 ## Opening links and finding files
 

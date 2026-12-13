@@ -26,12 +26,13 @@ function harness(t, { inModal = false, crypto = { randomUUID: () => 'annotation:
     remove() { this.removed = true; }
     showPopover() { this.raised = true; }
     focus() { this.focused = true; }
+    requestSubmit() { this.emit('submit'); }
     hasPointerCapture(id) { return this.captured.has(id); }
     setPointerCapture(id) { this.captured.add(id); }
     releasePointerCapture(id) { this.captured.delete(id); this.emit('lostpointercapture', { pointerId: id }); }
     attachShadow() { root = new Node(); return root; }
     set innerHTML(_value) {
-      this.elements = Object.fromEntries(['.box', '.editor', 'textarea', '.hint', '[data-cancel]'].map(key => [key, new Node()]));
+      this.elements = Object.fromEntries(['.box', '.editor', 'textarea', '.hint', '[data-cancel]', 'button[type=submit]'].map(key => [key, new Node()]));
       this.elements['.box'].hidden = this.elements['.editor'].hidden = true;
     }
     querySelector(selector) { return this.elements[selector]; }
@@ -184,4 +185,170 @@ test('HTTP pages without randomUUID can submit and acknowledge distinct review n
   h.window.__achbitReview.acknowledge(two.id);
   assert.equal(h.window.__achbitReview.pending, null);
   assert.equal(calls, 2);
+});
+
+test('multiline input, IME confirmation and duplicate submit keep the first confirmed note', t => {
+  const h = harness(t);
+  h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+  h.input.value = '第一行\n第二行'; h.input.emit('input');
+  h.input.emit('compositionstart');
+  h.input.emit('keydown', {key:'Enter', ctrlKey:true});
+  h.document.emit('keydown', {key:'Escape'});
+  assert.ok(h.window.__achbitReview.active);
+  h.input.emit('compositionend');
+  h.input.emit('keydown', {key:'Enter', keyCode:229, metaKey:true});
+  h.input.emit('keydown', {key:'Enter', isComposing:true, metaKey:true});
+  assert.equal(h.input.emit('keydown', {key:'Enter'}).defaultPrevented, undefined);
+  assert.equal(h.window.__achbitReview.pending, null);
+  h.input.emit('keydown', {key:'Enter', metaKey:true});
+  h.input.value = 'duplicate submit';
+  h.editor.emit('submit');
+  assert.equal(h.window.__achbitReview.pending.comment, '第一行\n第二行');
+});
+
+test('resizing an area requires re-selection and retains the draft until explicit cancellation', t => {
+  const h = harness(t);
+  h.shield.emit('pointerdown'); h.shield.emit('pointermove', {clientX:240, clientY:200});
+  h.shield.emit('pointerup', {clientX:240, clientY:200});
+  h.input.value = 'unfinished'; h.input.emit('input');
+  h.window.emit('resize');
+  h.editor.emit('submit');
+  assert.equal(h.window.__achbitReview.pending, null);
+  h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+  assert.equal(h.input.value, 'unfinished');
+  h.editor.emit('submit');
+  assert.equal(h.window.__achbitReview.pending.selector, '#card');
+});
+
+test('a stale owner cannot read, end, or acknowledge a new review of the same saved note', async t => {
+  const h = harness(t);
+  h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+  const note = h.save();
+  const source = await readFile(new URL('../../../shells/shared/native_browser/review_command.js', import.meta.url), 'utf8');
+  const command = vm.runInNewContext(source, {window:h.window});
+  const send = (action, reviewId) => plain(command({action,reviewId,id:note.id}));
+  assert.deepEqual(send('reviewRead','old'),{active:false,exitReason:null,pending:null});
+  send('reviewAcknowledge','old'); send('reviewEnd','old');
+  assert.equal(h.window.__achbitReview.active, true);
+  h.document.emit('keydown',{key:'Escape'});
+  assert.deepEqual(send('reviewRead','review:one'),{active:false,exitReason:'escape',pending:note});
+  send('reviewAcknowledge','review:one');
+  assert.equal(send('reviewRead','review:one').pending, null);
+});
+
+test('confirmed browser notes reach the owner once before exit even when acknowledgement is retried', async t => {
+  const {loadGuiModule} = await import('./gui-projection-contract.mjs');
+  const {createBrowserReviewReader} = await loadGuiModule(t,'/src/components/local-agent/browserReviewDelivery.ts');
+  const queue = [], receipts = [];
+  let pending = {id:'one', comment:'keep it'}, failAck = true;
+  const read = createBrowserReviewReader({
+    isCurrent:()=>true,
+    async request({action,id}) {
+      if (action==='reviewRead') return {active:false,exitReason:'escape',pending};
+      if (action==='hostStatus') return {captureAvailable:pending.id==='one'};
+      if (action==='capture') return {contentRef:'image-one'};
+      assert.equal(action,'reviewAcknowledge');
+      if (failAck) { failAck=false; throw new Error('ack unavailable'); }
+      receipts.push(id);
+    },
+    deliver(note, image) { queue.push([note.id, image]); },
+  });
+  assert.equal((await read()).exitReason, 'escape');
+  assert.equal((await read()).exitReason, 'escape');
+  pending = {id:'two',comment:'keep separately'};
+  await read();
+  assert.deepEqual(queue,[['one','image-one'],['two',undefined]]);
+  assert.deepEqual(receipts,['one','one','two']);
+});
+
+test('a preview change during read, status, or capture leaves another session untouched', async t => {
+  const {loadGuiModule} = await import('./gui-projection-contract.mjs');
+  const {createBrowserReviewReader} = await loadGuiModule(t,'/src/components/local-agent/browserReviewDelivery.ts');
+  for (const stop of ['reviewRead','hostStatus','capture']) {
+    let current = true;
+    const calls=[];
+    const read=createBrowserReviewReader({
+      isCurrent:()=>current, deliver:()=>assert.fail('stale callback'),
+      async request({action}){
+        calls.push(action);
+        if (action===stop) current=false;
+        return {pending:{id:'old'},active:true,captureAvailable:true,contentRef:'old-image'};
+      },
+    });
+    assert.equal(await read(),undefined);
+    assert.equal(calls.at(-1),stop);
+  }
+});
+
+test('a full draft or two lost acknowledgements can retry without a new screenshot or duplicate', async t => {
+  const {loadGuiModule} = await import('./gui-projection-contract.mjs');
+  const {createBrowserReviewReader} = await loadGuiModule(t, '/src/components/local-agent/browserReviewDelivery.ts');
+  let full = true, captures = 0, attempts = 0;
+  const added = [];
+  const read = createBrowserReviewReader({
+    isCurrent: () => true,
+    async request({action}) {
+      if (action === 'reviewRead') return {active:true, pending:{id:'one'}};
+      if (action === 'hostStatus') return {captureAvailable:true};
+      if (action === 'capture') return {contentRef:'screenshot-' + ++captures};
+      if (++attempts < 3) throw new Error('lost-' + attempts);
+    },
+    deliver(note, path) {
+      if (full) throw new Error('full draft');
+      added.push([note.id, path]);
+    },
+  });
+  await assert.rejects(read(), /full draft/);
+  assert.equal(attempts, 0);
+  full = false;
+  await assert.rejects(read(), /lost-1[\s\S]*lost-2/);
+  assert.equal(attempts, 2);
+  assert.equal((await read()).active, true);
+  assert.deepEqual(added, [['one', 'screenshot-1']]);
+  assert.equal(captures, 1);
+});
+
+test('toolbar exit reads the last confirmed note after native disposal and cleanup does not stop it twice', async t => {
+  const {loadGuiModule} = await import('./gui-projection-contract.mjs');
+  const {createBrowserReviewReader} = await loadGuiModule(t, '/src/components/local-agent/browserReviewDelivery.ts');
+  const h = harness(t);
+  const source = await readFile(new URL('../../../shells/shared/native_browser/review_command.js', import.meta.url), 'utf8');
+  const command = vm.runInNewContext(source, {window:h.window});
+  const added = [], calls = [];
+  const read = createBrowserReviewReader({
+    isCurrent: () => true,
+    async request(input) {
+      calls.push(input.action);
+      if (input.action === 'hostStatus') return {captureAvailable:false};
+      return plain(command({...input, reviewId:'review:one'}));
+    },
+    deliver(note) { added.push(note); },
+  });
+  assert.equal((await read()).pending, null);
+  h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+  const note = h.save();
+  assert.equal((await read({exit:true})).active, false);
+  await read.stop();
+  assert.deepEqual(added, [note]);
+  assert.deepEqual(calls, ['reviewRead','reviewEnd','reviewRead','hostStatus','reviewAcknowledge']);
+  assert.equal(h.window.__achbitReview.pending, null);
+});
+
+test('an exit failure can be retried but a changed owner cannot resume the final read', async t => {
+  const {loadGuiModule} = await import('./gui-projection-contract.mjs');
+  const {createBrowserReviewReader} = await loadGuiModule(t, '/src/components/local-agent/browserReviewDelivery.ts');
+  let active = true, attempts = 0;
+  const read = createBrowserReviewReader({
+    isCurrent: () => active,
+    async request({action}) {
+      assert.equal(action, 'reviewEnd');
+      if (++attempts === 1) throw Error('exit unavailable');
+      active = false;
+    },
+    deliver() { assert.fail('an old preview may not deliver to the new owner'); },
+  });
+  await assert.rejects(read({exit:true}), /exit unavailable/);
+  assert.equal(await read({exit:true}), undefined);
+  await read.stop();
+  assert.equal(attempts, 2);
 });
