@@ -1,7 +1,9 @@
 import { consumeMessageAnchor, openConversationMessage, useMessageAnchor } from '../../achbit-gui/openConversationMessage';
 import { branchConversation } from '../../services/localAgentApi';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { parseLocalTarget, type SourcePosition } from './resourceLinks';
+import { artifactLinkId, parseLocalTarget, type SourcePosition } from './resourceLinks';
+import { workspaceResourceLink } from './documentResources';
+import { FileLocationMenu } from './FileLocationMenu';
 import { ConversationBodyLinkScope, useConversationBodyLinks } from './useConversationBodyLinks';
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MessageFeedback, SessionProjection } from '@achbit/protocol';
@@ -10,8 +12,6 @@ import { useConversationHost } from './ConversationHost';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import type { PresentedCommittedContent } from '../../presentation/PresentationRuntime';
 import { useAutoDismiss } from '../shared/useAutoDismiss';
-import { useDismissibleLayer } from '../shared/useDismissibleLayer';
-import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
 import { FileChanges, roundChangeActivities } from './FileChanges';
 import { ReasoningDetails, useReasoningHistory } from './ReasoningDetails';
 import { PlanPreviewCard } from './PlanPreviewCard';
@@ -125,7 +125,6 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const runView = projection;
   const sourceChats = useMemo(() => historyByRun(projection?.activities ?? []), [projection?.activities]);
   const sessionKey = projection?.sessionId ?? '';
-  const interaction = useInteractionFocus();
   const referencesIdentity = useUiOwner('conversation.references', undefined, { sessionId: sessionKey });
   const { transcriptRef, messageEndRef, setLatestFollowMode } = viewport;
   const onPlanToggle = (card: HTMLElement, expanded: boolean) => {
@@ -148,8 +147,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const [copyFeedback, setCopyFeedback] = useState<{ messageId: string } | null>(null);
   const copiedMessageId = copyFeedback?.messageId ?? null;
   useAutoDismiss(copyFeedback, () => setCopyFeedback(null), 1500);
-  const [pathMenu, setPathMenu] = useState<{ path: string; x: number; y: number } | null>(null);
-  const pathMenuRef = useRef<HTMLDivElement>(null);
+  const [pathMenu, setPathMenu] = useState<{ href: string; path: string; x: number; y: number } | null>(null);
   const pathTriggerRef = useRef<HTMLAnchorElement>(null);
   const bodyLinks = useConversationBodyLinks(active ? projection : null, language, setUiActionError, true);
   const activeId = active ? sessionKey : null;
@@ -159,15 +157,6 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     setCopyFeedback(null);
     setPathMenu(null);
   }, [activeId]);
-  useEffect(() => {
-    if (!pathMenu) return;
-    const menu = pathMenuRef.current;
-    if (menu) focusOpenedPanel(menu, menu.querySelector<HTMLButtonElement>('[role="menuitem"]'), interaction);
-    const dismiss = () => setPathMenu(null);
-    window.addEventListener('resize', dismiss);
-    return () => window.removeEventListener('resize', dismiss);
-  }, [pathMenu, interaction]);
-  useDismissibleLayer({ open: !!pathMenu, roots: [pathMenuRef], trigger: pathTriggerRef, onDismiss: () => setPathMenu(null) });
   const committedProviderContent = (identity: string | undefined, content: string, committed: React.ReactNode): React.ReactNode => {
     if (!identity) throw new Error('conversation_timeline_stream_missing');
     // Custom presentation renderers retain their output; the builtin Markdown keeps its stream node.
@@ -254,7 +243,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
             {item.value.filesystemReferences.length > 0 && (
               <MessageAttachments sessionId={sessionKey} references={item.value.filesystemReferences} language={language}
                 identity={reference => referencesIdentity.action('open', 'click', { messageId: item.value.messageId, referenceId: reference.referenceId })}
-                onOpen={ref => openAttachment(retainedAttachment(sessionKey, ref), ref.kind, ref.mediaType)} onError={setUiActionError} />
+                onOpen={ref => openAttachment(retainedAttachment(sessionKey, ref), ref.kind, ref.mediaType,
+                  viewport.followingLatest ? () => setLatestFollowMode(false) : undefined)} onError={setUiActionError} />
             )}
           </div>
           {(item.value.role === 'assistant' || item.value.role === 'user') && (
@@ -445,21 +435,27 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       onClick={bodyLinks.open}
       onAuxClick={bodyLinks.open}
       onContextMenu={(event) => {
-        const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
-        const target = anchor && parseLocalTarget(anchor.getAttribute('href') ?? '');
-        if (!target) return;
+        if (event.defaultPrevented || !active) return;
+        const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href], a[data-artifact-link]') : null;
+        if (!anchor || !event.currentTarget.contains(anchor)) return;
+        const href = anchor.getAttribute('data-artifact-link') ?? anchor.getAttribute('href') ?? '';
+        const artifactId = artifactLinkId(href);
+        const artifact = artifactId && projection?.artifacts.find(item => item.sessionId === sessionKey && item.artifactId === artifactId);
+        const path = parseLocalTarget(href)?.path ?? workspaceResourceLink(href)?.logicalPath
+          ?? (artifact && artifact.workspaceId && artifact.logicalPath);
+        if (!path) return;
         event.preventDefault();
         pathTriggerRef.current = anchor;
-        setPathMenu({ path: target.path, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 50)) });
+        const rect = anchor.getBoundingClientRect();
+        setPathMenu({ href, path, x: event.clientX || rect.left, y: event.clientY || rect.bottom });
       }}
     >
-      {pathMenu && <div ref={pathMenuRef} className="local-agent__path-menu" role="menu" tabIndex={-1} style={{ left: pathMenu.x, top: pathMenu.y }}>
-        <button type="button" role="menuitem" onClick={() => {
+      {pathMenu && <FileLocationMenu x={pathMenu.x} y={pathMenu.y} anchor={pathTriggerRef}
+        locate={host.locatePath ? () => void bodyLinks.showInFolder(pathMenu.href) : undefined}
+        copy={() => {
           const requestedView = currentSessionRef.current;
           void host.copyText(pathMenu.path).catch((reason) => { if (currentSessionRef.current === requestedView) setUiActionError(String(reason)); });
-          setPathMenu(null);
-        }}>{language === 'zh-CN' ? '复制路径' : 'Copy path'}</button>
-      </div>}
+        }} close={() => setPathMenu(null)} />}
       {loading && !content && <div role="status" className="local-agent__empty">{t(language, 'agent.chat.opening')}</div>}
       {!hasConversationContent && !loading && (!selectedSession || content) && (
         <div className="local-agent__empty local-agent__empty--welcome">

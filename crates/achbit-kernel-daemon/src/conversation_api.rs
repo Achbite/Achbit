@@ -95,6 +95,7 @@ enum ResourceReadFormat {
     Image,
     Document,
     Path,
+    OpenPath,
 }
 
 #[derive(Debug, Deserialize)]
@@ -394,7 +395,10 @@ pub(crate) async fn conversation_resource_read(
         Ok(path) => path,
         Err(error) => return error.into_response(),
     };
-    if matches!(body.format, Some(ResourceReadFormat::Path)) {
+    if matches!(
+        body.format,
+        Some(ResourceReadFormat::Path | ResourceReadFormat::OpenPath)
+    ) {
         let kind = if target.is_dir() {
             "directory"
         } else if target.is_file() {
@@ -403,6 +407,21 @@ pub(crate) async fn conversation_resource_read(
             return ApiResponse::error("conversation_resource_not_found", "目标文件或目录不存在。")
                 .into_response();
         };
+        if kind == "file" && matches!(body.format, Some(ResourceReadFormat::OpenPath)) {
+            return match tokio::task::spawn_blocking(move || {
+                achbit_host_connection::selected_file::binary_hint(&target)
+                    .map(|binary| json!({"path":target,"kind":kind,"binary":binary}))
+            })
+            .await
+            {
+                Ok(Ok(value)) => ApiResponse::ok(value),
+                Ok(Err(error)) => ApiResponse::error("conversation_resource_read_failed", error),
+                Err(error) => {
+                    ApiResponse::error("conversation_resource_read_failed", error.to_string())
+                }
+            }
+            .into_response();
+        }
         return ApiResponse::ok(json!({"path":target,"kind":kind})).into_response();
     }
     if matches!(body.format, Some(ResourceReadFormat::Document)) {

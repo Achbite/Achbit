@@ -16,16 +16,17 @@ type ImageReviewProps = {
   source?: string; alt: string; children?: ReactNode; className?: string; imageClassName?: string;
   title?: string; onError?(): void; onThumbnailReady?(image: HTMLImageElement): void;
   intrinsicSize?: { width: number; height: number };
+  onContextMenu?: React.MouseEventHandler<HTMLButtonElement>;
   triggerRef?: Ref<HTMLButtonElement>; hideTrigger?: boolean; thumbnailPending?: boolean;
 };
 
 /** Keep the thumbnail and its native dialog paired. Mount the full viewer only while open. */
-export function ImageReview({ lightbox, source, alt, triggerIdentity, children, className = '', imageClassName, title, onError, onThumbnailReady, intrinsicSize, triggerRef, hideTrigger, thumbnailPending = false, createImage }: ImageReviewProps) {
+export function ImageReview({ lightbox, source, alt, triggerIdentity, onContextMenu, children, className = '', imageClassName, title, onError, onThumbnailReady, intrinsicSize, triggerRef, hideTrigger, thumbnailPending = false, createImage }: ImageReviewProps) {
   const language = useUiLanguage();
   const [open, setOpen] = useState(false);
   const frameless = !className && typeof navigator !== 'undefined' && /Win/.test(navigator.platform);
   return <>
-    <button {...triggerIdentity} ref={triggerRef} hidden={hideTrigger} type="button" className={className || 'conversation-image-review__open'} disabled={!source || thumbnailPending}
+    <button {...triggerIdentity} ref={triggerRef} onContextMenu={onContextMenu} hidden={hideTrigger} type="button" className={className || 'conversation-image-review__open'} disabled={!source || thumbnailPending}
       data-frameless={frameless || undefined}
       aria-label={`${t(language, 'content.image.expand')}${alt ? ` · ${alt}` : ''}`} title={title}
       onClick={() => setOpen(true)}>

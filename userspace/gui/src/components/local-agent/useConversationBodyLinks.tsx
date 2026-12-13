@@ -4,7 +4,7 @@ import { t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { openDirectory, openFixedArtifact, openPreferredFile } from './fileOpening';
 import { useConversationHost, type ConversationHost } from './ConversationHost';
-import { documentFormat, imageMediaType, workspaceResourceLink } from './documentResources';
+import { documentFormat, imageMediaType, needsBinaryProbe, workspaceResourceLink } from './documentResources';
 import { artifactLinkId, bindLocalTarget, parseLocalTarget, relativeToDocument, resolveLinkRoots, resolveLocalTargets, type ResolvedLocalTarget, type SourcePosition } from './resourceLinks';
 import { requestReader, type ReaderTarget } from './readerState';
 import type { ResourceReference } from '../../services/conversationResources';
@@ -13,17 +13,24 @@ import { ResourceLinkChoices } from './ResourceLinkChoices';
 
 export const ConversationBodyLinkScope = createContext<((event: MouseEvent<HTMLElement>) => void) | null>(null);
 
+type FileIntent = 'open' | 'locate';
+
 export async function openBoundResource(host: ConversationHost, sessionId: string, workspaceId: string,
-  logicalPath: string, position: SourcePosition | undefined, current: () => boolean, openReader: (target: ReaderTarget) => void) {
-  const resource = await host.resolveResource(sessionId, workspaceId, logicalPath);
-  if (current()) return openResolvedResource(host, { ...resource, workspaceId, logicalPath, ...position }, openReader);
+  logicalPath: string, position: SourcePosition | undefined, current: () => boolean, openReader: (target: ReaderTarget) => void,
+  intent: FileIntent = 'open', mediaType?: string) {
+  if (!current()) return;
+  const probe = intent === 'open' && !!host.locatePath && needsBinaryProbe(logicalPath, mediaType);
+  const resource = await host.resolveResource(sessionId, workspaceId, logicalPath, probe);
+  if (current()) return openResolvedResource(host, { ...position, ...resource, workspaceId, logicalPath }, openReader, intent, mediaType);
 }
 
-async function openResolvedResource(host: ConversationHost, resource: ResolvedLocalTarget, openReader: (target: ReaderTarget) => void) {
+async function openResolvedResource(host: ConversationHost, resource: ResolvedLocalTarget, openReader: (target: ReaderTarget) => void,
+  intent: FileIntent, mediaType?: string) {
   const { workspaceId, logicalPath, line, column } = resource;
-  if (resource.kind === 'directory') return openDirectory(host, resource.path);
+  if (intent === 'locate' || resource.kind === 'directory') return openDirectory(host, resource.path);
+  const documentOnly = documentFormat(logicalPath, mediaType) === 'pdf' || !!imageMediaType(logicalPath);
   return openPreferredFile(host, resource.path, { kind: 'workspace', workspaceId, logicalPath, canonicalPath: resource.path, line, column,
-    ...(resource.fragment && { fragment: resource.fragment }) }, openReader, { line, column }, documentFormat(logicalPath) === 'pdf' || !!imageMediaType(logicalPath));
+    ...(mediaType && { mediaType }), ...(resource.fragment && { fragment: resource.fragment }) }, openReader, { line, column }, documentOnly, resource.binary);
 }
 
 type ReaderLinkSource = { sessionId: string; document: { path?: string; reference?: ResourceReference } };
@@ -35,15 +42,12 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
   const document = source && 'document' in source ? source.document : null;
   const projection = source && 'workspaceBindings' in source ? source : null;
   const requestId = useRef(0);
-  const [choices, setChoices] = useState<{ sessionId: string; id: number; targets: ResolvedLocalTarget[] } | null>(null);
+  const [choices, setChoices] = useState<{ sessionId: string; id: number; intent: FileIntent; targets: ResolvedLocalTarget[] } | null>(null);
   useLayoutEffect(() => {
     setChoices(null);
     return () => { requestId.current++; };
   }, [source?.sessionId, document?.path, document?.reference?.logicalPath]);
 
-  const openBound = (sessionId: string, workspaceId: string, logicalPath: string, id: number, position?: SourcePosition) =>
-    openBoundResource(host, sessionId, workspaceId, logicalPath, position, () => id === requestId.current,
-      target => requestReader(sessionId, target));
   const failure = (id: number, error: unknown, path?: string) => {
     const message = error instanceof Error ? error.message : String(error);
     if (id === requestId.current) setError(path ? [t(language, 'agent.link.unableToOpen'), path, message].join('\n') : message);
@@ -53,14 +57,21 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
     const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href], a[data-artifact-link]') : null;
     if (!anchor || !event.currentTarget.contains(anchor)) return;
     const href = anchor.getAttribute('data-artifact-link') ?? anchor.getAttribute('href') ?? '';
-    const artifactId = artifactLinkId(href);
     if (!href.trim()) { event.preventDefault(); return; }
+    return navigateHref(href, 'open', event);
+  };
+  const navigateHref = (href: string, intent: FileIntent, event?: MouseEvent<HTMLElement>) => {
+    if (!source) return;
+    const artifactId = artifactLinkId(href);
     const local = parseLocalTarget(href, true, !!document);
     const resource = workspaceResourceLink(href);
     if (!local && !resource && !artifactId && !/^https?:\/\//i.test(href)) return;
-    event.preventDefault();
+    event?.preventDefault();
+    if (intent === 'locate' && (!host.locatePath || (!local && !resource && !artifactId))) return;
     const id = ++requestId.current;
     const { sessionId } = source;
+    const current = () => id === requestId.current;
+    const show = (target: ReaderTarget) => requestReader(sessionId, target);
     setChoices(null);
     setError(null); // Withdraw the previous click's feedback; the new Host operation has not completed.
     const displayed = useLocalAgentStore.getState().projection;
@@ -97,22 +108,34 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
           if (!host.locatePath) throw new Error('Manual file location requires the desktop Host.');
           return host.locatePath(target.path);
         }
-        const targets = await resolveLocalTargets(target, roots, (workspaceId, path) => host.resolveResource(sessionId, workspaceId, path));
-        if (id !== requestId.current) return;
-        if (targets.length > 1) setChoices({ sessionId, id, targets });
-        else await openResolvedResource(host, targets[0], target => requestReader(sessionId, target));
+        // For ambiguous relative links, resolve candidate identities first. Only
+        // the chosen file may be inspected, never all matching workspaces.
+        const probe = intent === 'open' && !!host.locatePath && needsBinaryProbe(target.path);
+        const single = target.absolute || roots.length === 1;
+        const targets = await resolveLocalTargets(target, roots, (workspaceId, path) =>
+          host.resolveResource(sessionId, workspaceId, path, single && probe));
+        if (!current()) return;
+        if (targets.length > 1) setChoices({ sessionId, id, targets, intent });
+        else if (probe && !single && targets[0].kind === 'file') {
+          const item = targets[0];
+          await openBoundResource(host, sessionId, item.workspaceId, item.logicalPath, item, current, show, intent);
+        } else await openResolvedResource(host, targets[0], show, intent);
       } else if (resource) {
-        await openBound(sessionId, resource.workspaceId, resource.logicalPath, id, resource);
+        await openBoundResource(host, sessionId, resource.workspaceId, resource.logicalPath, resource, current, show, intent);
       } else if (artifactId) {
         const exact = (items: SessionProjection['artifacts']) =>
           items.find(item => item.sessionId === sessionId && item.artifactId === artifactId);
         const artifact = exact(owner?.artifacts ?? []) ?? exact((await getLocalAgentProjection(sessionId)).artifacts);
         if (id !== requestId.current) return;
         if (!artifact) throw new Error(t(language, 'reader.artifactMissing'));
-        if (artifact.contentMode === 'fixed') await openFixedArtifact(host, sessionId, artifact, document ? 'document' : 'delivery',
-          target => requestReader(sessionId, target), () => id === requestId.current);
-        else if (artifact.uri && /^https?:\/\//i.test(artifact.uri)) await host.openExternalLink(artifact.uri);
-        else if (artifact.workspaceId && artifact.logicalPath) await openBound(sessionId, artifact.workspaceId, artifact.logicalPath, id);
+        const bound = artifact.workspaceId && artifact.logicalPath
+          ? { workspaceId: artifact.workspaceId, logicalPath: artifact.logicalPath }
+          : workspaceResourceLink(artifact.uri ?? '');
+        if (intent === 'open' && artifact.contentMode === 'fixed') {
+          await openFixedArtifact(host, sessionId, artifact, document ? 'document' : 'delivery', show, current);
+        } else if (bound) {
+          await openBoundResource(host, sessionId, bound.workspaceId, bound.logicalPath, undefined, current, show, intent, artifact.contentType);
+        } else if (intent === 'open' && artifact.uri && /^https?:\/\//i.test(artifact.uri)) await host.openExternalLink(artifact.uri);
         else throw new Error(t(language, 'reader.artifactMissing'));
       } else await host.openExternalLink(href);
     };
@@ -123,10 +146,11 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
     onSelect={target => {
       setChoices(null);
       if (choices.id !== requestId.current) return;
-      void openResolvedResource(host, target, resolved => requestReader(choices.sessionId, resolved))
+      void openBoundResource(host, choices.sessionId, target.workspaceId, target.logicalPath, target,
+        () => choices.id === requestId.current, resolved => requestReader(choices.sessionId, resolved), choices.intent)
         .catch(error => failure(choices.id, error, target.path));
     }} />;
-  return { open, selection };
+  return { open, selection, showInFolder: (href: string) => navigateHref(href, 'locate') };
 }
 
 /** Read links in the source Achbit conversation without mounting a second message renderer. */

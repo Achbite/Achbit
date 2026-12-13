@@ -3,10 +3,10 @@ import type { AttachmentSource } from './attachmentPreview';
 import type { ConversationHost } from './ConversationHost';
 import type { ArtifactProjection } from '@achbit/protocol';
 import { artifactReaderTarget, type ReaderFileTarget, type ReaderTarget } from './readerState';
-import { isUnpreviewableBinary } from './documentResources';
+import { isUnpreviewableBinary, needsBinaryProbe } from './documentResources';
 import type { SourcePosition } from './resourceLinks';
 
-export type OpenAttachment = (source: AttachmentSource, kind: 'directory' | 'file', mediaType?: string) => Promise<void>;
+export type OpenAttachment = (source: AttachmentSource, kind: 'directory' | 'file', mediaType?: string, beforePreview?: () => void) => Promise<void>;
 
 export async function openDirectory(host: ConversationHost, path: string) {
   if (!host.locatePath) throw new Error('Directory opening requires the desktop Host.');
@@ -14,14 +14,15 @@ export async function openDirectory(host: ConversationHost, path: string) {
 }
 
 export async function openPreferredFile(host: ConversationHost, path: string, target: ReaderFileTarget,
-  openReader: (target: ReaderFileTarget) => void, position?: SourcePosition, readerOnly = false) {
-  if (isUnpreviewableBinary(path, target.mediaType)) {
+  openReader: (target: ReaderFileTarget) => void, position?: SourcePosition, readerOnly = false, binary = false) {
+  if (binary || isUnpreviewableBinary(path, target.mediaType)
+      || (target.kind === 'workspace' && isUnpreviewableBinary(target.logicalPath, target.mediaType))) {
     if (host.locatePath) await host.locatePath(path);
-    else openReader(target); // No desktop file manager on a remote Host.
+    else return openReader(target); // No desktop file manager on a remote Host.
   } else if (!readerOnly && useSettingsStore.getState().effectiveSettings['gui.defaultFileOpen'] === 'vscode') {
     if (!host.openFile) throw new Error('Open in VS Code is unavailable in this Host.');
     await host.openFile(path, position);
-  } else openReader(target);
+  } else return openReader(target);
 }
 
 type ReferencedFile = Extract<ReaderFileTarget, { kind: 'resource' | 'workspace' }>;
@@ -33,11 +34,13 @@ export async function openReferencedFile(host: ConversationHost, sessionId: stri
   if (!current()) return;
   const reference = target.kind === 'resource' ? target.resource : { workspaceId: target.workspaceId, logicalPath: target.logicalPath };
   const name = reference.logicalPath || (target.kind === 'resource' ? target.name : '');
-  if (!isUnpreviewableBinary(name, archive?.contentType ?? target.mediaType)) return openReader(target);
+  const mediaType = archive?.contentType ?? target.mediaType;
+  const probe = !!host.locatePath && needsBinaryProbe(name, mediaType);
+  if (!probe && !isUnpreviewableBinary(name, mediaType)) return openReader(target);
   const unavailable = () => openReader(archive ? { kind: 'artifact', artifact: archive } : target);
   if (!host.locatePath) return unavailable();
   let resolved;
-  try { resolved = await host.resources.resolveResourceReference(sessionId, reference); }
+  try { resolved = await host.resources.resolveResourceReference(sessionId, reference, undefined, probe); }
   catch (error) {
     if (!current()) return;
     if (archive && typeof error === 'object' && error && 'code' in error &&
@@ -46,12 +49,16 @@ export async function openReferencedFile(host: ConversationHost, sessionId: stri
   }
   if (!current()) return;
   if (resolved.kind !== 'file') throw new Error('resource_not_file');
+  if (probe && !resolved.binary && !isUnpreviewableBinary(resolved.path, mediaType)) {
+    return openReader({ ...target, canonicalPath: resolved.path });
+  }
   await host.locatePath(resolved.path); // Pass the file itself, not its parent or the archive cache.
 }
 
 export async function openFixedArtifact(host: ConversationHost, sessionId: string, artifact: ArtifactProjection,
   intent: 'document' | 'delivery', openReader: OpenReader, current: () => boolean) {
-  const target = artifactReaderTarget(artifact, intent);
+  const knownBinary = isUnpreviewableBinary(artifact.logicalPath ?? '', artifact.contentType);
+  const target = artifactReaderTarget(artifact, knownBinary ? 'document' : intent);
   if (target.kind === 'workspace') return openReferencedFile(host, sessionId, target, openReader, current, artifact);
   if (current()) openReader(target);
 }
@@ -62,16 +69,21 @@ export async function openFilesystemAttachment(host: ConversationHost, source: A
   if (!current()) return;
   if ('path' in source) {
     if (kind === 'directory') return openDirectory(host, source.path);
-    const path = await host.selectedFilePath(source.path);
-    if (current()) await openPreferredFile(host, path, { kind: 'file', path: source.path, canonicalPath: path }, openReader);
+    const resolved = host.locatePath && host.inspectSelectedFile && needsBinaryProbe(source.path, mediaType)
+      ? await host.inspectSelectedFile(source.path)
+      : { path: await host.selectedFilePath(source.path), binary: false };
+    if (current()) await openPreferredFile(host, resolved.path, { kind: 'file', path: source.path, canonicalPath: resolved.path,
+      ...(mediaType && { mediaType }) }, openReader, undefined, false, resolved.binary || isUnpreviewableBinary(source.path, mediaType));
   } else {
     const { sessionId, workspaceId, logicalPath } = source;
     if (!sessionId) throw new Error('conversation_session_required');
-    const resource = await host.resolveResource(sessionId, workspaceId, logicalPath);
+    const probe = !!host.locatePath && kind === 'file' && needsBinaryProbe(logicalPath, mediaType);
+    const resource = await (probe ? host.resolveResource(sessionId, workspaceId, logicalPath, true)
+      : host.resolveResource(sessionId, workspaceId, logicalPath));
     if (!current()) return;
     if (resource.kind !== kind) throw new Error('attachment_kind_changed: ' + logicalPath);
     if (kind === 'directory') return openDirectory(host, resource.path);
     await openPreferredFile(host, resource.path, { kind: 'workspace', workspaceId, logicalPath,
-      canonicalPath: resource.path, ...(mediaType && { mediaType }) }, openReader);
+      canonicalPath: resource.path, ...(mediaType && { mediaType }) }, openReader, undefined, false, resource.binary);
   }
 }

@@ -1,7 +1,7 @@
 import type { ContentImage } from './contentImage';
 import * as resources from '../../services/conversationResources';
 import { useEffect, useState } from 'react';
-import { readConversation, readConversationImage, readFileChange, resolveConversationResource, readConversationArtifact } from '../../services/localAgentApi';
+import { checkedResourcePath, type ResolvedResource, readConversation, readConversationImage, readFileChange, resolveConversationResource, readConversationArtifact } from '../../services/localAgentApi';
 import { openExternalUrl } from '../../services/runtimeAdapter';
 import type { SourcePosition } from './resourceLinks';
 import { isRemoteHost, getKernelApiBase, getHostConnectionHeaders } from '../../services/hostTarget';
@@ -14,6 +14,7 @@ export interface ConversationHost {
   openExternalLink(url: string): Promise<void>;
   readLocalFile?(path: string): Promise<Blob>;
   selectedFilePath(path: string): Promise<string>;
+  inspectSelectedFile?(path: string): Promise<ResolvedResource>;
   readArtifact: typeof readConversationArtifact;
   readChange: typeof readFileChange;
   readConversation: typeof readConversation;
@@ -47,6 +48,11 @@ const defaultHost: ConversationHost = {
     const invoke = window.__TAURI__?.core?.invoke;
     if (!invoke) throw new Error('Local file selection requires the desktop Host.');
     return invoke<string>('achbit_read_local_file', { path, format: 'path' });
+  },
+  inspectSelectedFile: !desktopInvoke || isRemoteHost() ? undefined : async path => {
+    const result = await desktopInvoke<ResolvedResource>('achbit_read_local_file', { path, format: 'openPath' });
+    if (result?.kind !== 'file') throw new Error('selected_file_path_invalid');
+    return checkedResourcePath(result, true);
   },
   readLocalFile: async (path) => {
     if (isRemoteHost()) {

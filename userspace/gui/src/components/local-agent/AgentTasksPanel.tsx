@@ -109,7 +109,7 @@ function AgentChildView({ sessionId, tasks, instance, displayName, parentNeedsIn
         {!projection && !child.readError && <p role="status">{t(language, 'agent.team.loading')}</p>}
         {projection && expanded && <>
           <AgentConversationHistory projection={projection} language={language} tasks={tasks} expanded />
-          <ArtifactLinks location="agent" artifacts={projection.artifacts} onOpen={(workspaceId, path) => requestWorkspacePreview(sessionId, workspaceId, path)} />
+          <ArtifactLinks location="agent" artifacts={projection.artifacts} />
           <div ref={decision}><ChildDecisions key={`${projection.pendingPlan?.planId ?? ''}:${projection.pendingPlan?.revision ?? ''}`}
             child={child} projection={projection} language={language} /></div>
           {projection.terminalError && <p role="alert" className="agent-tasks__error" title={projection.terminalError.message}>{localizedError(language, projection.terminalError.message, projection.terminalError.code)}</p>}

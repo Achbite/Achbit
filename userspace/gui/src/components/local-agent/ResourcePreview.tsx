@@ -112,7 +112,8 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const [reviewEdit, setReviewEdit] = useState<(BrowserReviewEdit & { sessionId: string | null }) | null>(null);
   const bindings = useRef(new Map<string, NativeHostBinding>());
   const stateRef = useRef(state);
-  const agentOpener = useRef<{element:HTMLElement; sessionId:string; member?:string} | null>(null);
+  const interaction = useInteractionFocus();
+  const agentOpener = useRef<{element: HTMLElement; sessionId: string; member?: string; keyboard: boolean} | null>(null);
   stateRef.current = state;
   const openSequence = useRef(0);
   const openLifetime = useRef({});
@@ -141,7 +142,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     },
     [sessionId],
   );
-  const openTarget = useCallback((target: ReaderTarget, startReview = false) => {
+  const openTarget = useCallback((target: ReaderTarget, startReview = false, beforeFilePreview?: () => void) => {
     if (!sessionId) {
       if (target.kind === 'file' && !target.sourceSessionId) selectTarget(target);
       return;
@@ -155,7 +156,11 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
         const reference = file.kind === 'resource' ? file.resource : { workspaceId: file.workspaceId, logicalPath: file.logicalPath };
         return (await host.resources.resolveResourceReference(owner, reference)).path;
       }).then(({ located, restored }) => {
-        if (currentSession.current === sessionId && openLifetime.current === lifetime) selectTarget(located, sequence === openSequence.current, restored);
+        if (currentSession.current !== sessionId || openLifetime.current !== lifetime) return;
+        const activate = sequence === openSequence.current;
+        // Hold the source row just as the split changes its width, after resolving the file.
+        if (activate && !stateRef.current.visible) beforeFilePreview?.();
+        selectTarget(located, activate, restored);
       }).catch(reason => {
         if (currentSession.current !== sessionId || openLifetime.current !== lifetime || sequence !== openSequence.current) return;
         setState(old => old.sessionId === sessionId ? { ...old, visible: true } : old);
@@ -196,7 +201,10 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
       const detail = (event as CustomEvent<{ sessionId: string; target: ReaderTarget }>).detail;
       if (detail.sessionId === sessionId && agentOpener.current?.sessionId !== sessionId && detail.target.kind === 'agent'
           && (detail.target.agentSessionId || detail.target.project?.memberId) && document.activeElement instanceof HTMLElement) {
-        agentOpener.current = {element:document.activeElement, sessionId, member:detail.target.agentSessionId || detail.target.project?.memberId};
+        agentOpener.current = {
+          element: document.activeElement, sessionId, member: detail.target.agentSessionId || detail.target.project?.memberId,
+          keyboard: interaction?.keyboard ?? document.activeElement.matches(':focus-visible'),
+        };
       }
       if (detail.sessionId === sessionId) openTarget(detail.target);
       // A child result opens in the main view, retaining its own file/archive identity.
@@ -204,7 +212,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     };
     window.addEventListener(READER_OPEN_EVENT, listener);
     return () => window.removeEventListener(READER_OPEN_EVENT, listener);
-  }, [sessionId, openTarget]);
+  }, [sessionId, openTarget, interaction]);
   useEffect(() => {
     // Never save the outgoing session's visibility under the incoming session.
     if (sessionId && state.sessionId === sessionId) saveViewState(sessionId + ':visible', state.visible);
@@ -227,18 +235,23 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const pane = usePanePresence<HTMLElement>(live.visible ? expanded ? 'expanded' : 'split' : null, sessionId);
   const wasInspectingMember = useRef(false);
   useLayoutEffect(() => {
+    // The outgoing reader still hides the entire rail until its opacity transition finishes.
+    if (pane.leaving) return;
     if (wasInspectingMember.current && !inspectingMember) {
       const opener = agentOpener.current;
       agentOpener.current = null;
-      if (opener?.sessionId === sessionId) {
-        const fallback = Array.from(document.querySelectorAll<HTMLElement>('[data-history-member]'))
-          .find(row => row.dataset.historyMember === opener.member && row.getClientRects().length);
-        const element = opener.element.isConnected && opener.element !== document.body && opener.element.getClientRects().length ? opener.element : fallback;
-        element?.focus({preventScroll:true});
+      if (opener?.sessionId === sessionId && opener.keyboard) {
+        const original = opener.element;
+        const link = original !== document.body && original.getClientRects().length ? original :
+          Array.from(document.querySelectorAll<HTMLElement>('[data-history-member]'))
+            .find(row => row.dataset.historyMember === opener.member && row.getClientRects().length);
+        const target = link ?? document.querySelector<HTMLElement>('.project-session-members h3');
+        returnFocusTo(target, interaction, null);
+        if (!link && target && document.activeElement === target) target.scrollIntoView({ block: 'nearest' });
       }
     }
     wasInspectingMember.current = Boolean(inspectingMember);
-  }, [inspectingMember, sessionId]);
+  }, [inspectingMember, sessionId, pane.leaving, interaction]);
   useEffect(() => {
     if (selectedTarget && sessionId && state.sessionId === sessionId) saveViewState(sessionId + ':selection', selectedTarget);
   }, [selectedTarget, sessionId, state.sessionId]);
@@ -287,11 +300,13 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     if (!sessionId) return;
     await openBoundResource(host, sessionId, workspaceId, logicalPath, position, () => currentSession.current === sessionId, openTarget);
   }, [host, sessionId, openTarget]);
-  const openAttachment: OpenAttachment = useCallback(async (source, kind, mediaType) => {
+  const openAttachment: OpenAttachment = useCallback(async (source, kind, mediaType, beforePreview) => {
     const lifetime = openLifetime.current, sequence = ++openSequence.current;
     const current = () => openLifetime.current === lifetime && currentSession.current === sessionId && openSequence.current === sequence;
     if (!('path' in source) && source.sessionId !== sessionId) throw new Error('conversation_session_changed');
-    try { await openFilesystemAttachment(host, source, kind, openTarget, current, mediaType); }
+    try {
+      await openFilesystemAttachment(host, source, kind, target => openTarget(target, false, beforePreview), current, mediaType);
+    }
     catch (reason) { if (current()) throw reason; }
   }, [host, openTarget, sessionId]);
   const removeTab = (id: string, selectRemaining = false, restoreConversation = false) => {

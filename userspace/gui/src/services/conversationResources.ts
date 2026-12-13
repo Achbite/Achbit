@@ -1,7 +1,7 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { createResourceSubscriptions } from './resourceSubscriptions';
 import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
-import { request, type ConversationResourceReadResult } from './localAgentApi';
+import { checkedResourcePath, request, type ConversationResourceReadResult, type ResolvedResource } from './localAgentApi';
 
 export type ResourceReference = ({ workspaceId: string } | { fileGrant: { authorityId: string; access: 'read' | 'write'; index: number } } | { change: { recordId: string; index: number } }) & { logicalPath: string };
 export interface ResourceEntry {
@@ -19,7 +19,12 @@ export const resourceKey = (resource: ResourceReference) => JSON.stringify('work
 
 export const listResourceRoots = (sessionId: string, signal?: AbortSignal) => request<ResourceEntry[]>(endpoint(sessionId, 'roots'), { signal });
 export const listResourceDirectory = (sessionId: string, resource: ResourceReference, signal?: AbortSignal) => request<ResourceEntry[]>(endpoint(sessionId, 'list'), { method: 'POST', body: JSON.stringify(resource), signal });
-export const resolveResourceReference = (sessionId: string, resource: ResourceReference, signal?: AbortSignal) => request<{ path: string; kind: 'file' | 'directory' }>(endpoint(sessionId, 'read'), { method: 'POST', signal, body: JSON.stringify({ ...resource, format: 'path' }) });
+export async function resolveResourceReference(sessionId: string, resource: ResourceReference, signal?: AbortSignal, probe = false): Promise<ResolvedResource> {
+  const result = await request<ResolvedResource>(endpoint(sessionId, 'read'), {
+    method: 'POST', signal, body: JSON.stringify({ ...resource, format: probe ? 'openPath' : 'path' }),
+  });
+  return checkedResourcePath(result, probe);
+}
 
 export async function readResourceReference(sessionId: string, resource: ResourceReference, signal?: AbortSignal, startByte?: number, startLine?: number): Promise<ConversationResourceReadResult> {
   const value = await request<ConversationResourceReadResult>(endpoint(sessionId, 'read'), { method: 'POST', signal, body: JSON.stringify({ ...resource, startByte, startLine }) });

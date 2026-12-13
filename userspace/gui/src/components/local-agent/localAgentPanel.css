@@ -2389,6 +2389,11 @@
 .local-agent__total-cache > span:last-child { color: var(--ac-foreground, var(--text-main)); }
 .local-agent__path-menu {
   position: fixed;
+  display: grid;
+  min-width: min(164px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
   z-index: var(--ac-window-layer-path-menu);
   padding: 6px;
   border: 1px solid var(--ac-border);
@@ -2397,7 +2402,7 @@
   color: var(--ac-foreground);
   box-shadow: var(--ac-shadow-panel);
 }
-.local-agent__path-menu button { color: inherit; background: transparent; border: 0; padding: 8px 16px; cursor: pointer; }
+.local-agent__path-menu .ac-button { justify-content: start; }
 .local-agent__error pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .local-agent__error--dismissible { display: flex; align-items: flex-start; gap: 12px; }
 .local-agent__error-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }

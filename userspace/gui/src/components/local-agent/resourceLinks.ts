@@ -109,6 +109,7 @@ export interface ResolvedLocalTarget extends SourcePosition {
   logicalPath: string;
   path: string;
   kind: 'file' | 'directory';
+  binary?: boolean;
 }
 
 /** Probe exact bound paths; absence is not a transport or permission failure. */

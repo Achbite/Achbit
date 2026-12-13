@@ -392,12 +392,19 @@ async function readDesktopShellOutput(base: string, sessionId: string,
   return { stdout: data.stdout, stderr: data.stderr };
 }
 
-export async function resolveConversationResource(sessionId: string, workspaceId: string, logicalPath: string): Promise<{path: string; kind: 'file' | 'directory'}> {
-  const result = await request<{path: string; kind: 'file' | 'directory'}>(`${API_BASE}/conversation/sessions/${encodeURIComponent(sessionId)}/resources/read`, {
-    method: 'POST', body: JSON.stringify({workspaceId, logicalPath, format:'path'}),
-  });
-  if (typeof result.path !== 'string' || !['file', 'directory'].includes(result.kind)) throw new Error('conversation_resource_path_invalid');
+export interface ResolvedResource { path: string; kind: 'file' | 'directory'; binary?: boolean }
+
+export function checkedResourcePath(result: ResolvedResource, probe: boolean): ResolvedResource {
+  if (!result || typeof result.path !== 'string' || !result.path || !['file', 'directory'].includes(result.kind)
+    || (probe && result.kind === 'file' && typeof result.binary !== 'boolean')) throw new Error('conversation_resource_path_invalid');
   return result;
+}
+
+export async function resolveConversationResource(sessionId: string, workspaceId: string, logicalPath: string, probe = false): Promise<ResolvedResource> {
+  const result = await request<ResolvedResource>(`${API_BASE}/conversation/sessions/${encodeURIComponent(sessionId)}/resources/read`, {
+    method: 'POST', body: JSON.stringify({workspaceId, logicalPath, format:probe ? 'openPath' : 'path'}),
+  });
+  return checkedResourcePath(result, probe);
 }
 
 export async function readConversationArtifact(sessionId: string, artifactId: string, signal?: AbortSignal): Promise<Blob> {

@@ -222,10 +222,9 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           readInteractionDraft={hasQuestionDraft ? composer.readInteractionDraft : undefined}
           onInteractionDraftChange={hasQuestionDraft ? composer.updateInteractionDraft : undefined}
         />
-        {mode === 'panel' && !!display.artifacts.length && <ArtifactLinks location="conversation" artifacts={display.artifacts} onOpen={resourcePreview.openWorkspaceResource} />}
+        {mode === 'panel' && !!display.artifacts.length && <ArtifactLinks location="conversation" artifacts={display.artifacts} />}
         {mode !== 'panel' && !!display.artifacts.length && <ArtifactShortcuts location="shortcuts"
-          title={t(language, 'achbitGui.outputs.title')} artifacts={display.artifacts}
-          onOpen={resourcePreview.openWorkspaceResource} />}
+          title={t(language, 'achbitGui.outputs.title')} artifacts={display.artifacts} />}
       </ConversationBodies>
       {jump && (accessoryDock?.isConnected ? createPortal(jump, accessoryDock) : jump)}
       </div>
