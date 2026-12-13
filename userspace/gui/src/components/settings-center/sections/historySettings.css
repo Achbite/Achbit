@@ -1,0 +1,13 @@
+.history-settings summary { cursor:pointer; padding-block:6px; color:var(--ac-muted); }
+.history-settings details[open] > summary { margin-bottom:8px; }
+.history-settings .storage-row > span, .history-note { overflow-wrap:anywhere; }
+.history-settings input[type="search"], .history-settings select {
+  font:inherit; max-width:100%; border:1px solid var(--ac-border); border-radius:8px;
+  background:var(--ac-surface); color:var(--ac-foreground); padding:.5em .7em;
+}
+.history-settings input[type="search"] { box-sizing:border-box; width:100%; }
+.history-settings .history-note-confirm { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding-block:8px; }
+.history-settings .history-note-confirm p { width:100%; margin:0; }
+.history-settings .history-note { padding-block:10px; }
+.history-settings .history-note p { white-space:pre-wrap; user-select:text; }
+.history-settings .history-note small { color:var(--ac-muted); }

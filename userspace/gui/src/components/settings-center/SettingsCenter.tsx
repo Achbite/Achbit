@@ -12,6 +12,7 @@ import {
   AgentSettingsSection,
   GuiSettingsSection,
 } from './sections/CategorizedSettingsSections';
+import DataStorage from './sections/DataStorage';
 import LlmSection from './sections/LlmSection';
 import type { ModelSettingsTarget } from './modelSettingsNavigation';
 import { CollaborationSettings } from '../collaboration/CollaborationSettings';
@@ -23,7 +24,7 @@ import AchbitShellIcon, { type AchbitShellIconName } from '../shared/AchbitShell
 import './settingsCenter.css';
 import { createInteractionFocus, InteractionFocusContext, useInteractionFocus } from '../shared/interactionFocus';
 
-type SettingsKey = 'members' | 'general' | 'about' | 'gui' | 'agent' | 'permissions' | 'llm' | 'plugins';
+type SettingsKey = 'storage' | 'members' | 'general' | 'about' | 'gui' | 'agent' | 'permissions' | 'llm' | 'plugins';
 
 interface SettingsCenterProps {
   apiStatus: string;
@@ -83,6 +84,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     { key: 'permissions', icon: UI_ICON_ROLES.settings.permissions, label: t(language, 'settings.nav.permissions') },
     { key: 'llm', icon: UI_ICON_ROLES.settings.models, label: t(language, 'settings.nav.llm') },
     { key: 'plugins', icon: UI_ICON_ROLES.settings.plugins, label: t(language, 'settings.nav.plugins') },
+    { key: 'storage', icon: 'folder', label: t(language, 'settings.nav.storage') },
     { key: 'about', icon: UI_ICON_ROLES.settings.about, label: language === 'zh-CN' ? '关于' : 'About' },
   ];
 
@@ -139,6 +141,8 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
 
   const body = (key: SettingsKey) => {
     switch (key) {
+      case 'storage':
+        return <DataStorage chinese={language === 'zh-CN'} active={!searching && activeKey === 'storage'} />;
       case 'general':
       case 'about':
       case 'gui':

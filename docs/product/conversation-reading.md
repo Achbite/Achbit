@@ -24,6 +24,12 @@ Clicking a recognized archive, installer or unsupported binary takes you to its 
 
 Hover over a table or focus it with the keyboard to copy its cells, save a picture or open a larger view. A wide table scrolls horizontally within the message.
 
+## Data and storage
+
+Open **Settings → Data & storage** to count conversations and inspect disk use. Shared space, rebuildable data and expected release can overlap. A release estimate excludes shared database space that may remain allocated after deletion. Review the source and child agents before permanent removal. Unrecognized directories need inspection. Archiving hides a chat from the ordinary list and leaves its history settings in place. When removing a project, its chats remain in the ordinary list with history sharing off unless you explicitly allow it.
+
+**Automatically summarize recent tasks** starts off. Enabling requires confirming a model and connection. The initial recommendation counts distinct main tasks from the last 30 days. Changes in usage do not switch the confirmed connection. When idle, the worker can send limited excerpts from recent tasks with tool activity, failure or edited requests. This incurs additional model usage. The results link back to the source and can be removed. Ordinary chat, compaction within an active conversation and on-demand retrieval are separate.
+
 ## Markdown text, footnotes and images
 
 Conversation messages and Markdown files use the same emphasis rules: for example, `**标签：**正文` emphasizes the label and colon, not the following text. Each rendered document owns its footnotes, including links back to repeated citations. A question option keeps its paragraphs and image descriptions readable as text; selecting it still submits the option ID.

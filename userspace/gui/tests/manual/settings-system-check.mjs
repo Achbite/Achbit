@@ -22,7 +22,7 @@ export async function checkCompletionWindow({ navigateEntry, evaluate, cmd, clic
 // Cross the production settings navigation and measure the active pane, not the window width.
 export async function checkSettingsPages(controls) {
   const { navigate, evaluate, cmd, click, until, frame, record } = controls;
-  const pages = ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'about'];
+  const pages = ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'storage', 'about'];
   for (const [mode, viewport, language, font] of [['light',1120,'zh-CN','normal'], ['dark',620,'en-US','large']]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width: viewport, height: 780, deviceScaleFactor: 1, mobile: false });
     await navigate('settings-layout', { fullSettings: '1', theme: mode, lang: language, font });

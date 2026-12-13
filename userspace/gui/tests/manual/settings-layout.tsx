@@ -106,6 +106,14 @@ window.__TAURI__ = {
 window.fetch = async (input, init) => {
   const url = new URL(String(input), location.href);
   const path = url.pathname;
+  if (path === '/api/conversation/storage/overview' && url.searchParams.has('light')) {
+    return Response.json({ ok: true, data: { sessions: 7, branches: 1, archived: 2, pending: 0 } });
+  }
+  if (path === '/api/conversation/history') return Response.json({ ok: true, data: { enabled: true, disabledSessionIds: [], indexedMessages: 9, indexing: false } });
+  if (path === '/api/conversation/task-notes') return Response.json({ ok: true, data: { enabled: false, notes: [], choices: [] } });
+  if (path === '/api/conversation/collaboration' && JSON.parse(String(init?.body)).action === 'template.list') {
+    return Response.json({ ok: true, data: { templates: [] } });
+  }
   if (url.hostname === 'api.github.com' || url.hostname === 'registry.npmjs.org') {
     marketplace.externalReads.push(url.href);
     if (path === '/repos/example/plugins/contents/plugins.json') return Response.json({ plugins: [

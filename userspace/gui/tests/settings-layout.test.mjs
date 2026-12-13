@@ -60,10 +60,10 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   const center = capture(SettingsCenter, { apiStatus: 'connected' });
   const navigation = findReactElement(center.tree, node => node.props.data?.kind === 'settingsNavigation').props.data;
   assert.equal(navigation.activePage, 'general');
-  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'about']);
+  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'storage', 'about']);
   assert.deepEqual(navigation.pages.map(page => page.label), language === 'zh-CN'
-    ? ['通用', '外观', 'Agent 行为', 'Agent 管理', '工具权限', '模型与服务', '插件', '关于']
-    : ['General', 'Appearance', 'Agent behavior', 'Agent management', 'Tool permissions', 'Models & services', 'Plugins', 'About']);
+    ? ['通用', '外观', 'Agent 行为', 'Agent 管理', '工具权限', '模型与服务', '插件', '数据与存储', '关于']
+    : ['General', 'Appearance', 'Agent behavior', 'Agent management', 'Tool permissions', 'Models & services', 'Plugins', 'Data & storage', 'About']);
   assert.match(center.html, /id="setting-page-general"/);
   const general = capture(GuiSettingsSection, { category: 'general', apiStatus: 'connected' });
   const agent = capture(AgentSettingsSection, { category: 'agent' });
