@@ -1,0 +1,101 @@
+//! An ordinary NSWindow cannot follow another app into its full-screen Space.
+//! Tauri owns the WebView and its IPC. AppKit presents the same view in a
+//! nonactivating panel so grabbing the pet leaves the active app in place.
+use objc2::{rc::Retained, MainThreadOnly};
+use objc2_app_kit::{
+    NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSPanel,
+    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
+};
+use objc2_foundation::{ns_string, NSPoint};
+use std::cell::RefCell;
+use tauri::WebviewWindow;
+
+thread_local! {
+    static PANEL: RefCell<Option<Retained<NSPanel>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn attach(window: &WebviewWindow) -> Result<(), String> {
+    window
+        .with_webview(|platform| {
+            let view = crate::native_browser::macos_webview(platform);
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                NSPanel::alloc(view.mtm()),
+                view.frame(),
+                NSWindowStyleMask::NonactivatingPanel,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            panel.setTitle(ns_string!("Achbit Pet"));
+            panel.setOpaque(false);
+            panel.setBackgroundColor(Some(&NSColor::clearColor()));
+            panel.setHasShadow(false);
+            panel.setLevel(NSFloatingWindowLevel);
+            panel.setHidesOnDeactivate(false);
+            panel.setBecomesKeyOnlyIfNeeded(true);
+            panel.setExcludedFromWindowsMenu(true);
+            panel.setCollectionBehavior(Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary);
+            panel.setContentView(Some(&view));
+            PANEL.replace(Some(panel));
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn place(window: &WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    let primary = window
+        .primary_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or("pet_monitor_unavailable")?;
+    let top = primary.size().height as f64 / primary.scale_factor();
+    window
+        .run_on_main_thread(move || {
+            PANEL.with_borrow(|current| {
+                if let Some(panel) = current {
+                    panel.setFrameTopLeftPoint(NSPoint::new(x, top - y));
+                    if !panel.isVisible() {
+                        panel.orderFrontRegardless();
+                    }
+                }
+            });
+        })
+        .map_err(|e| e.to_string())
+}
+
+// A cursor-only popup opens in the workbench's Space. Anchor to the displayed
+// panel so the user can choose a chat before switching applications.
+pub(super) fn popup(
+    window: &WebviewWindow,
+    menu: impl tauri::menu::ContextMenu + 'static,
+    anchor: [f64; 2],
+) -> Result<(), String> {
+    window
+        .run_on_main_thread(move || {
+            // Release the panel borrow before entering AppKit's nested menu loop.
+            let Some(view) = PANEL.with_borrow(|p| p.as_ref()?.contentView()) else {
+                return;
+            };
+            // The menu adapter converts top-left coordinates for an ordinary
+            // NSView. WKWebView can already have its origin at the top left.
+            let y = if view.isFlipped() {
+                view.bounds().size.height - anchor[1]
+            } else {
+                anchor[1]
+            };
+            let point = tauri::LogicalPosition::new(anchor[0], y);
+            // SAFETY: the NSView is retained for the entire synchronous popup on
+            // the main thread, just like Tauri's popup_menu_at for a regular window.
+            unsafe {
+                menu.inner_context().show_context_menu_for_nsview(
+                    Retained::as_ptr(&view).cast(),
+                    Some(point.into()),
+                );
+            }
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn detach() {
+    if let Some(panel) = PANEL.take() {
+        panel.orderOut(None);
+        panel.setContentView(None);
+    }
+}

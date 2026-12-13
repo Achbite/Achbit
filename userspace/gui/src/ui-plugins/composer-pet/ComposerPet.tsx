@@ -4,23 +4,14 @@ import { useSettingsStore } from '../../state/settingsStore';
 import { UiPluginSlotView, useDisplayTheme, useUiPlugins } from '../UiPlugins';
 import type { ComposerPetInput } from '../types';
 import { installedPets, isBuiltinPet, PET_SETTING, type BuiltinPet } from './catalog';
-import { atlasCell, motions, skinPose, type PetBaseline } from './motion';
+import { BuiltinSprite } from './BuiltinSprite';
+import { DesktopPetTyping, useDesktopPet } from './DesktopPetProvider';
+import { motions, skinPose, type PetBaseline } from './motion';
 import { initialPetState, mountPerch } from './perch';
 import { PetMenu, type PetMenuPosition } from './PetMenu';
 import './composerPet.css';
 
-const sheets = import.meta.glob<string>('./sprites/*.png', { eager: true, query: '?url', import: 'default' });
 type PerchProps = { editor: RefObject<HTMLDivElement | null>; language: UiLanguage; baseline: PetBaseline };
-function BuiltinSprite({ id, input }: { id: BuiltinPet; input: ComposerPetInput }) {
-  const cell = atlasCell(id, input.pose, input.frame, input.activity);
-  const url = sheets['./sprites/' + id + (cell.sheet === 'base' ? '' : '-' + cell.sheet) + '.png'];
-  return <span className="composer-pet__sprite" style={{
-    backgroundImage: 'url("' + url + '")', backgroundSize: cell.cols * 100 + '% ' + cell.rows * 100 + '%',
-    backgroundPosition: cell.col * 100 / (cell.cols - 1) + '% ' + (cell.rows === 1 ? 0 : cell.row * 100 / (cell.rows - 1)) + '%',
-    transform: input.facing === 'right' ? 'scaleX(-1)' : undefined,
-  }} />;
-}
-
 function Perch({ editor, language, baseline, id, name, path }: PerchProps & { id?: BuiltinPet; name: string; path?: string }) {
   const rail = useRef<HTMLDivElement>(null);
   const actor = useRef<HTMLDivElement>(null);
@@ -33,7 +24,7 @@ function Perch({ editor, language, baseline, id, name, path }: PerchProps & { id
   // The editor is the rail's following sibling. Its ref is attached after the rail's layout effects.
   useEffect(() => {
     if (!rail.current || !editor.current) return;
-    const mounted = mountPerch(rail.current, editor.current, id ?? 'custom', setState);
+    const mounted = mountPerch(rail.current, { editor: editor.current }, id ?? 'custom', setState);
     controls.current = mounted;
     return () => { controls.current = null; mounted.dispose(); };
   }, [editor, id]);
@@ -74,7 +65,9 @@ function InstalledPet({ value, ...props }: PerchProps & { value: string }) {
 }
 export const ComposerPet = memo(function ComposerPet(props: PerchProps) {
   const selected = useSettingsStore(state => state.effectiveSettings[PET_SETTING]);
+  const desktop = useDesktopPet();
   if (isBuiltinPet(selected)) {
+    if (desktop) return <DesktopPetTyping editor={props.editor} />;
     const name = settingText(props.language, PET_SETTING)?.options?.[selected] ?? selected;
     return <Perch key={selected} {...props} id={selected} name={name} />;
   }

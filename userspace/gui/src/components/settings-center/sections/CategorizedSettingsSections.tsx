@@ -16,6 +16,8 @@ import {
 import GuiAppearanceSettings from '../GuiAppearanceSettings';
 import CompletionSoundSettings from '../CompletionSoundSettings';
 import { canQuitAchbit, hasDesktopNotifications } from '../../../services/runtimeAdapter';
+import { supportsDesktopPet } from '../../../services/hostTarget';
+import { PET_SETTING } from '../../../ui-plugins/composer-pet/catalog';
 import QuitAchbitAction from '../QuitAchbitAction';
 import SettingsField from '../SettingsField';
 import WorkspaceSandboxSettings from './WorkspaceSandboxSettings';
@@ -64,7 +66,11 @@ function definitionsFor(
   return keys.flatMap((key) => {
     const original = byKey.get(key);
     if (!original) return [];
-    return [localizeSettingDefinition(original, language)];
+    const definition = localizeSettingDefinition(original, language);
+    if (key === PET_SETTING && supportsDesktopPet()) {
+      return [{ ...definition, label: t(language, 'pet.desktop.label'), description: t(language, 'pet.desktop.hint') }];
+    }
+    return [definition];
   });
 }
 

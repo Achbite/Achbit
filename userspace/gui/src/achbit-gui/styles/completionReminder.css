@@ -1,6 +1,6 @@
 /* One edge-to-edge surface per native notice. Only its content moves, never its hit area. */
 * { box-sizing: border-box; }
-:root[data-product='achbit-gui'] body { margin: 0; background: var(--ac-surface); color: var(--ac-foreground); }
+:root[data-product='achbit-gui'] body.completion-reminder { margin: 0; background: var(--ac-surface); color: var(--ac-foreground); }
 .reminder-card {
   height: 100vh; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
   background: var(--ac-surface-raised);

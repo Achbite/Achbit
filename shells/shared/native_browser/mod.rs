@@ -30,7 +30,7 @@ use viewport::Viewport;
 /// WithWebview on macOS. PlatformWebview is a bundle of raw pointers without Drop.
 /// Balance every callback, including observations of the main Debug webview.
 #[cfg(target_os = "macos")]
-fn macos_webview(
+pub(crate) fn macos_webview(
     platform: tauri::webview::PlatformWebview,
 ) -> objc2::rc::Retained<objc2_web_kit::WKWebView> {
     use objc2::{rc::Retained, runtime::AnyObject};

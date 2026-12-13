@@ -3,6 +3,7 @@ import { Button } from '../../ui-components';
 import AppearanceConfiguration from './AppearanceConfiguration';
 import SettingsField from './SettingsField';
 import { installedPets, PET_SETTING } from '../../ui-plugins/composer-pet/catalog';
+import { supportsDesktopPet } from '../../services/hostTarget';
 import { useUiPlugins } from '../../ui-plugins/UiPlugins';
 import { PALETTE_SETTING, decodePaletteOverrides, paletteToken } from '../../theme/palette';
 import GuiPaletteSettings from './GuiPaletteSettings';
@@ -71,7 +72,8 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
   const { entries } = useUiPlugins();
   const petOptions = [...(petDefinition?.options ?? []), ...installedPets(entries).map(pet => ({ value: pet.value, label: pet.name }))];
   const selectedPet = effectiveSettings[PET_SETTING];
-  if (typeof selectedPet === 'string' && selectedPet.startsWith('plugin:') && !petOptions.some(option => option.value === selectedPet)) {
+  const pluginPet = typeof selectedPet === 'string' && selectedPet.startsWith('plugin:');
+  if (pluginPet && !petOptions.some(option => option.value === selectedPet)) {
     petOptions.push({ value: selectedPet, label: selectedPet.slice(7) + ' · ' + t(language, 'pet.unavailable') });
   }
   const theme = normalizeGuiThemePreference(effectiveSettings['gui.colorTheme']);
@@ -156,7 +158,9 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
       </div>
     </div>
     {petDefinition && <div className="settings-card settings-card__body">
-      <SettingsField definition={{ ...petDefinition, options: petOptions }} value={selectedPet} language={language}
+      <SettingsField definition={{ ...petDefinition, options: petOptions,
+        description: pluginPet && supportsDesktopPet() ? t(language, 'pet.desktop.plugin') : petDefinition.description,
+      }} value={selectedPet} language={language}
         disabled={loading} onChange={patchUserSetting} compact />
     </div>}
     <AppearanceConfiguration language={language} />

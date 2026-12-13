@@ -65,6 +65,7 @@ export default defineConfig(({ command }) => {
         input: {
           index: 'achbit-gui.html',
           completion: 'completion.html',
+          pet: 'pet.html',
         },
         output: {
           manualChunks(id: string) {

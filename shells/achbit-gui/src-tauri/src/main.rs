@@ -8,6 +8,7 @@ mod open_file;
 mod completion_sound;
 #[cfg(target_os = "macos")]
 mod conversation_stream;
+mod desktop_pet;
 mod host_control;
 #[path = "../../../shared/native_browser/mod.rs"]
 mod native_browser;
@@ -326,6 +327,17 @@ impl Drop for HostProcessGroup {
     }
 }
 
+// Completion notices and the pet use the workbench's existing navigation
+// contract, including its unsaved-settings prompt and draft handling.
+fn reveal_session(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+    let main = app.get_window("main").ok_or("main_window_unavailable")?;
+    tauri::Emitter::emit_to(app, "main", "achbit:completion-open", id)
+        .map_err(|e| e.to_string())?;
+    main.unminimize().map_err(|e| e.to_string())?;
+    main.show().map_err(|e| e.to_string())?;
+    main.set_focus().map_err(|e| e.to_string())
+}
+
 fn main() {
     achbit_host_connection::startup::timing("gui.entry");
     let completion_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -336,7 +348,14 @@ fn main() {
         ssh_auth::achbit_ssh_auth_context,
         ssh_auth::achbit_ssh_auth_respond
     ];
+    let pet_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        desktop_pet::achbit_pet_ready,
+        desktop_pet::achbit_pet_drag,
+        desktop_pet::achbit_pet_menu
+    ];
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        desktop_pet::achbit_desktop_pet,
+        desktop_pet::achbit_pet_typing,
         native_path_dialog::achbit_pick_path,
         open_file::achbit_open_file,
         file_reader::achbit_read_local_file,
@@ -375,6 +394,7 @@ fn main() {
         native_browser::achbit_browser_command
     ];
     let app = tauri::Builder::default()
+        .manage(desktop_pet::PetHost::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol(APP_ASSET_SCHEME, |_ctx, request| {
@@ -382,6 +402,9 @@ fn main() {
         })
         .register_uri_scheme_protocol(ssh_auth::SCHEME, |_ctx, _request| ssh_auth::page())
         .invoke_handler(move |invoke| {
+            if invoke.message.webview_ref().label() == desktop_pet::LABEL {
+                return pet_handler(invoke);
+            }
             if notifications::notice_id(invoke.message.webview_ref().label()).is_some() {
                 return completion_handler(invoke);
             }
@@ -1045,6 +1068,7 @@ fn initialize_main_window(
     )?;
     app.on_menu_event(|app, event| {
         native_browser::tools_menu::selected(app, event.id().as_ref());
+        desktop_pet::selected(app, event.id().as_ref());
         if event.id().as_ref() == "reload-interface" {
             let _ = tauri::Emitter::emit_to(app, "main", "achbit:reload-interface", ());
         }
@@ -1108,6 +1132,7 @@ fn host_bootstrap_script(
         "schemaVersion":"achbit.host-ui-bootstrap", "host":target.host, "port":target.port.to_string(),
         "uiToken":host_tokens.ui_token(), "windowChrome":if cfg!(target_os="macos") && !preview {"nativeOverlay"} else {"custom"},
         "nativeConversationEvents": cfg!(target_os="macos") && !preview,
+        "desktopPet": !preview,
         "remote": target.ssh.is_some(), "remoteLabel": target.ssh_endpoint
     });
     format!("Object.defineProperty(window,'__ACHBIT_HOST_BOOT__',{{value:Object.freeze({bootstrap}),writable:false,configurable:true}});")
