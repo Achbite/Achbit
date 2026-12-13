@@ -471,6 +471,21 @@ impl LocalAgentRuntime {
             .map_err(|message| {
                 RunPreparationError::new("kernel_runtime_config_prepare_failed", message)
             })?;
+        if previous.is_none()
+            && gui
+                .conversation_catalog
+                .session(&request.session_id)
+                .is_some()
+        {
+            crate::storage_management::prepare_root(
+                &gui.paths.catalog_store_path,
+                &request.session_id,
+                "outputs",
+                &self.kernel.session_output_directory(&request.session_id),
+                true,
+            )
+            .map_err(|e| RunPreparationError::new("run_output_directory_unavailable", e))?;
+        }
         if previous.is_none() && !request.restore_environment {
             let facts = environment.as_object_mut().expect("prepared environment");
             facts.remove("primaryWorkspaceDirectory");
@@ -1735,6 +1750,8 @@ pub(crate) enum DeletionCheck {
         root: String,
         #[serde(rename = "sessionIds")]
         ids: Vec<String>,
+        #[serde(rename = "inactivePreview")]
+        inactive_preview: Option<String>,
     },
 }
 
@@ -1750,7 +1767,11 @@ pub(crate) async fn local_agent_check_deletion(
         DeletionCheck::Physical(ids) => state
             .local_agent
             .with_deletable_archives(ids.iter().map(String::as_str), || Ok(json!(true))),
-        DeletionCheck::Family { root, ids } => {
+        DeletionCheck::Family {
+            root,
+            ids,
+            inactive_preview,
+        } => {
             for id in &ids {
                 crate::browser_tools::check_session_services(
                     id,
@@ -1762,8 +1783,14 @@ pub(crate) async fn local_agent_check_deletion(
             state
                 .local_agent
                 .with_deletable_archives(ids.iter().map(String::as_str), || {
-                    crate::session_deletion::stage(&state, &gui, &root, &ids)
-                        .map(|extra| json!(extra))
+                    crate::session_deletion::stage(
+                        &state,
+                        &gui,
+                        &root,
+                        &ids,
+                        inactive_preview.as_deref(),
+                    )
+                    .map(|extra| json!(extra))
                 })
         }
     })

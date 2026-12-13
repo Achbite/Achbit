@@ -233,9 +233,9 @@ export class HttpCommandJournal extends LocalAgentHttpPort implements CommandJou
     if (checked !== true) throw new Error('session_delete_check_invalid');
   }
 
-  async prepareFamilyDeletion(rootSessionId: string, sessionIds: readonly string[]): Promise<string[]> {
+  async prepareFamilyDeletion(rootSessionId: string, sessionIds: readonly string[], inactivePreview?: string): Promise<string[]> {
     const result = await this.json('/api/local-agent/journal/check-deletion', {
-      method: 'POST', body: JSON.stringify({ rootSessionId, sessionIds }),
+      method: 'POST', body: JSON.stringify({ rootSessionId, sessionIds, inactivePreview }),
     });
     if (!Array.isArray(result) || result.some(id => typeof id !== 'string' || !id)) {
       throw new Error('session_delete_check_invalid');

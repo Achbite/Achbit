@@ -264,6 +264,26 @@ pub(crate) fn build_app(state: HostState) -> Router {
         )
         .route("/api/conversation/statuses", get(conversation_statuses_get))
         .route(
+            "/api/conversation/storage/overview",
+            get(crate::storage_management::overview),
+        )
+        .route(
+            "/api/conversation/storage/sessions",
+            post(crate::storage_management::sessions),
+        )
+        .route(
+            "/api/conversation/storage/sessions/:session_id/inactive",
+            delete(crate::conversation_api::conversation_inactive_delete),
+        )
+        .route(
+            "/api/conversation/storage/archive",
+            post(crate::storage_management::archive),
+        )
+        .route(
+            "/api/conversation/storage/clear-cache",
+            post(crate::storage_management::clear_cache),
+        )
+        .route(
             "/api/conversation/plugins",
             get(conversation_plugin_catalog_get),
         )

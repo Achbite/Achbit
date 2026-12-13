@@ -2839,7 +2839,7 @@ export interface CommandJournalPort extends JournalPort {
   /** Check current Host ownership for the whole family, without releasing or deleting anything. */
   assertSessionsDeletable(sessionIds: readonly string[]): Promise<void>;
   /** Additional exclusive roots must join the same preflight before Host cleanup is registered. */
-  prepareFamilyDeletion?(rootSessionId: string, sessionIds: readonly string[]): Promise<string[]>;
+  prepareFamilyDeletion?(rootSessionId: string, sessionIds: readonly string[], inactivePreview?: string): Promise<string[]>;
   deleteSession(sessionId: string): Promise<void>;
   readCommand(sessionId: string, commandId: string): Promise<StoredCommand | null>;
   commitCommand(

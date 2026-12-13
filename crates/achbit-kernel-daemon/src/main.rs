@@ -69,6 +69,7 @@ mod session_events;
 mod session_service;
 mod settings_api;
 mod state;
+mod storage_management;
 mod task_notes;
 mod tool_images;
 mod utils;

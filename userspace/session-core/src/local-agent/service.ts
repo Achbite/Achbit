@@ -188,8 +188,11 @@ export class SessionService implements ConversationPort {
     }
   }
 
-  async deleteSession(sessionId: string, options?: { unstartedOnly?: boolean; trackCleanup?: boolean }): Promise<{ deletedSessionIds: string[] }> {
+  async deleteSession(sessionId: string, options?: { unstartedOnly?: boolean; trackCleanup?: boolean; inactivePreview?: string }): Promise<{ deletedSessionIds: string[] }> {
     this.assertOpen();
+    if (options?.inactivePreview !== undefined && (!options.trackCleanup || options.unstartedOnly || !options.inactivePreview)) {
+      throw new Error('session_delete_options_invalid');
+    }
     if (this.#deletingSessionIds.has(sessionId)) throw new Error('session_delete_in_progress');
     const claimed = new Set<string>([sessionId]);
     this.#deletingSessionIds.add(sessionId);
@@ -210,7 +213,7 @@ export class SessionService implements ConversationPort {
       const prepare = async () => {
         if (options?.trackCleanup) {
           if (!this.journal.prepareFamilyDeletion) throw new Error('session_delete_cleanup_unsupported');
-          return this.journal.prepareFamilyDeletion(sessionId, deletionOrder);
+          return this.journal.prepareFamilyDeletion(sessionId, deletionOrder, options.inactivePreview);
         }
         await this.journal.assertSessionsDeletable(deletionOrder);
         return [];

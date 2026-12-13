@@ -204,10 +204,14 @@ async function dispatch(
       });
     case 'deleteSession': {
       const { unstartedOnly, trackCleanup } = request.data;
-      if (trackCleanup !== undefined && typeof trackCleanup !== 'boolean') throw new Error('session_delete_options_invalid');
+      const guarded = isRecord(trackCleanup) && hasExactKeys(trackCleanup, ['inactivePreview'])
+        && typeof trackCleanup.inactivePreview === 'string' && trackCleanup.inactivePreview.length > 0;
+      if (trackCleanup !== undefined && typeof trackCleanup !== 'boolean' && !guarded) throw new Error('session_delete_options_invalid');
       if (unstartedOnly !== undefined && typeof unstartedOnly !== 'boolean') throw new Error('session_delete_options_invalid');
       return { deleted: true, ...await service.deleteSession(requiredString(request.data, 'sessionId'),
-        { ...(unstartedOnly === undefined ? {} : { unstartedOnly }), ...(trackCleanup === true ? { trackCleanup } : {}) }) };
+        { ...(unstartedOnly === undefined ? {} : { unstartedOnly }),
+          ...(guarded ? { trackCleanup: true, inactivePreview: requiredString(trackCleanup, 'inactivePreview') }
+            : trackCleanup === true ? { trackCleanup } : {}) }) };
     }
     case 'submit': {
       return await service.submit(decodeCommand(request.data.command));

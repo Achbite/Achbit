@@ -1,4 +1,4 @@
-mod private_root;
+pub(crate) mod private_root;
 mod vendor;
 use crate::conversation_api::{registered_workdir_root, session_attachment_root};
 use crate::conversation_catalog::catalog_connection;
@@ -68,7 +68,7 @@ pub(crate) fn pending_members(
 }
 
 pub(crate) fn pending_paths(db: &Connection) -> Result<Vec<PathBuf>, String> {
-    let mut query=db.prepare("SELECT workdir FROM session_family_cleanup WHERE workdir IS NOT NULL UNION SELECT attachment_root FROM session_family_cleanup UNION SELECT output_root FROM session_family_cleanup UNION SELECT path FROM session_cleanup_directory_identity").map_err(|e| e.to_string())?;
+    let mut query=db.prepare("SELECT workdir FROM session_family_cleanup WHERE workdir IS NOT NULL UNION SELECT attachment_root FROM session_family_cleanup UNION SELECT output_root FROM session_family_cleanup UNION SELECT path FROM session_cleanup_directory_identity UNION SELECT path FROM storage_cache_cleanup").map_err(|e| e.to_string())?;
     let paths = query
         .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
         .map_err(|e| e.to_string())?
@@ -112,6 +112,15 @@ pub(crate) fn member(
         )
         .transpose()?
         .flatten();
+    let workdir = match workdir {
+        Some(root) => Some(root),
+        None => crate::storage_management::pending_workdir(
+            &gui.paths.catalog_store_path,
+            &gui.paths.session_workdir_root,
+            id,
+        )
+        .map_err(db_error)?,
+    };
     Ok(Member {
         id: id.to_string(),
         workdir,
@@ -127,6 +136,7 @@ pub(crate) fn stage(
     gui: &GuiState,
     root: &str,
     ids: &[String],
+    inactive_preview: Option<&str>,
 ) -> Result<Vec<String>, LocalAgentStoreError> {
     let family: HashSet<String> = ids.iter().cloned().collect();
     if family.len() != ids.len() || ids.last().map(String::as_str) != Some(root) {
@@ -151,6 +161,26 @@ pub(crate) fn stage(
     if !additional.is_empty() {
         return Ok(additional);
     }
+    let changed = || {
+        LocalAgentStoreError::new(
+            "storage_inactive_preview_changed",
+            "storage_inactive_preview_changed",
+        )
+    };
+    let mut reviewed = if let Some(preview) = inactive_preview {
+        Some(
+            crate::storage_management::verify_inactive(
+                &tx,
+                &gui.paths.session_store_path,
+                root,
+                &family,
+                preview,
+            )
+            .map_err(|e| LocalAgentStoreError::new("storage_inactive_preview_changed", e))?,
+        )
+    } else {
+        None
+    };
     let mut roots = Vec::new();
     for (ordinal, id) in ids.iter().enumerate() {
         let m = member(state, gui, id)?;
@@ -171,10 +201,25 @@ pub(crate) fn stage(
             .chain(std::iter::once(&external_home))
             .chain(m.workdir.iter())
         {
-            let key = private_root::access(runtime, path, private_root::Action::Identify)
-                .map_err(|e| db_error(format!("{}: {e}", path.display())))?;
+            // Persist exactly the rechecked identities. A second independent
+            // lookup must never adopt a different directory after review.
+            let key = if let Some(verified) = &mut reviewed {
+                verified
+                    .remove(path)
+                    .filter(|(owner, _)| owner == id)
+                    .ok_or_else(changed)?
+                    .1
+            } else {
+                private_root::access(runtime, path, private_root::Action::Identify)
+                    .map_err(|e| db_error(format!("{}: {e}", path.display())))?
+            };
+            crate::storage_management::verify_private_root(&tx, id, path, key.as_deref())
+                .map_err(db_error)?;
             tx.execute("INSERT INTO session_cleanup_directory_identity(session_id,path,file_key) VALUES (?1,?2,?3)",params![id,path.to_string_lossy(),key]).map_err(db_error)?;
         }
+    }
+    if reviewed.is_some_and(|roots| !roots.is_empty()) {
+        return Err(changed());
     }
     gui.conversation_catalog
         .external_directory_references(&family, &roots, &state.local_agent.journal)

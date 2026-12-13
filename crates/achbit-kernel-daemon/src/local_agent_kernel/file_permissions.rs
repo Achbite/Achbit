@@ -211,7 +211,15 @@ impl LocalAgentKernel {
                 &request.run_id,
                 &prepared.file_environment(),
             )?,
-        )
+        )?;
+        if let (Some(runtime), Some(cache)) = (
+            self.output_root.parent(),
+            prepared.file_access.cache.as_deref(),
+        ) {
+            crate::storage_management::register_caches(runtime, cache)
+                .map_err(|error| LocalAgentKernelError::new("shell_cache_unavailable", error))?;
+        }
+        Ok(())
     }
 }
 

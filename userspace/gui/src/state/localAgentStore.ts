@@ -204,7 +204,7 @@ export interface LocalAgentState {
   }>>;
   deleteProject(projectId: string): Promise<void>;
   updateSession(sessionId: string, input: { title?: string; projectId?: string | null }): Promise<void>;
-  deleteSession(sessionId: string): Promise<void>;
+  deleteSession(sessionId: string, source?: 'archived', inactivePreview?: string): Promise<void>;
   clearError(): void;
   clearInputError(submissionId: string | undefined): void;
 }
@@ -1306,10 +1306,10 @@ const store = create<LocalAgentState>((set, get) => ({
     await mutateCatalog(set, async () => await updateSessionRequest(sessionId, input));
   },
 
-  deleteSession: async (sessionId) => {
-    const summary = requiredSummary(get().catalog, sessionId);
-    const projectId = summary.projectId;
-    await mutateCatalog(set, async () => await deleteSessionRequest(sessionId));
+  deleteSession: async (sessionId, source, inactivePreview) => {
+    // Archived conversations deliberately do not appear in the sidebar catalog.
+    const projectId = source === 'archived' ? null : requiredSummary(get().catalog, sessionId).projectId;
+    await mutateCatalog(set, async () => await deleteSessionRequest(sessionId, undefined, inactivePreview));
     writePosition(sessionId, null);
     forgetProjection(sessionId);
     uiEvents.clear(sessionId);

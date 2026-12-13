@@ -499,6 +499,9 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
         | ("GET", ["api", "conversation", "statuses"])
         | ("POST", ["api", "conversation", "history"])
         | ("POST", ["api", "conversation", "task-notes"])
+        | ("GET", ["api", "conversation", "storage", "overview"])
+        | ("POST", ["api", "conversation", "storage", "sessions" | "archive" | "clear-cache"])
+        | ("DELETE", ["api", "conversation", "storage", "sessions", _, "inactive"])
         | ("GET", ["api", "conversation", "plugins"])
         | ("GET", ["api", "conversation", "plugins", "skills"])
         | ("GET", ["api", "conversation", "catalog", "manage"])
@@ -548,6 +551,19 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_cleanup_has_its_own_delete_route() {
+        let path = "/api/conversation/storage/sessions/session%3Aexample/inactive";
+        assert!(host_proxy_path_allowed("DELETE", path));
+        assert!(!host_proxy_path_allowed("GET", path));
+        assert!(!host_proxy_path_allowed("POST", path));
+        assert!(!host_proxy_path_allowed("DELETE", &format!("{path}/extra")));
+        assert!(!host_proxy_path_allowed(
+            "DELETE",
+            "/api/conversation/storage/sessions/session%3Aexample"
+        ));
+    }
 
     #[test]
     fn collaboration_exposes_only_the_user_command_route() {

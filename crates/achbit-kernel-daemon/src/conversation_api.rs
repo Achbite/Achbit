@@ -174,7 +174,7 @@ async fn visible_session_ids(
 
 // Only the Host's provisioning receipt makes a native collaboration Session private to
 // its team. Reusing an existing user Session in an attempt keeps its sidebar entry.
-fn sidebar_member_sessions(catalog: &StdPath) -> Result<HashSet<String>, String> {
+pub(crate) fn sidebar_member_sessions(catalog: &StdPath) -> Result<HashSet<String>, String> {
     let db = crate::conversation_catalog::catalog_connection(catalog)?;
     let initialized: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='collab_attempts' AND type='table')",
@@ -232,9 +232,13 @@ async fn visible_catalog_response(
                 .map_err(|error| ("conversation_delete_cleanup_failed", error))?;
             let private = sidebar_member_sessions(&catalog_path)
                 .map_err(|error| ("conversation_catalog_unavailable", error))?;
+            let archived = crate::storage_management::archived_ids(&catalog_path)
+                .map_err(|error| ("conversation_catalog_unavailable", error))?;
             let candidates: Vec<_> = ids
                 .iter()
-                .filter(|id| !private.contains(*id) && !pending.contains_key(*id))
+                .filter(|id| {
+                    !private.contains(*id) && !pending.contains_key(*id) && !archived.contains(*id)
+                })
                 .map(String::as_str)
                 .collect();
             let mut visible: HashSet<_> = reader
@@ -1760,7 +1764,7 @@ pub(crate) async fn create_agent_session(
     match initialized {
         Ok(projection) => ApiResponse::ok(projection),
         Err(mut error) => {
-            let cleanup = delete_conversation_session(state, body.session_id, true).await;
+            let cleanup = delete_conversation_session(state, body.session_id, true, None).await;
             if !cleanup.0.ok {
                 error.message.push_str(&format!(
                     " [deleteSession] {}: {}",
@@ -1830,17 +1834,51 @@ pub(crate) async fn conversation_session_update(
     visible_catalog_response(&state.gui, &state.catalog_reader, false).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeleteConversationOptions {
+    inactive_preview: Option<String>,
+}
+
 pub(crate) async fn conversation_session_delete(
     ReadyState(state): ReadyState,
     Path(session_id): Path<String>,
+    Query(options): Query<DeleteConversationOptions>,
 ) -> Json<ApiResponse> {
-    delete_conversation_session(state, session_id, false).await
+    if options.inactive_preview.is_some() {
+        return inactive_preview_changed();
+    }
+    delete_conversation_session(state, session_id, false, None).await
+}
+
+// Older Hosts ignore query parameters on ordinary DELETE. Keep this operation
+// on a distinct path so a missing route or stripped query cannot delete a chat.
+pub(crate) async fn conversation_inactive_delete(
+    ReadyState(state): ReadyState,
+    Path(session_id): Path<String>,
+    Query(options): Query<DeleteConversationOptions>,
+) -> Json<ApiResponse> {
+    let Some(preview) = options
+        .inactive_preview
+        .filter(|token| crate::storage_management::valid_inactive_preview(token))
+    else {
+        return inactive_preview_changed();
+    };
+    delete_conversation_session(state, session_id, false, Some(preview)).await
+}
+
+fn inactive_preview_changed() -> Json<ApiResponse> {
+    ApiResponse::error(
+        "storage_inactive_preview_changed",
+        "请刷新后重新确认非活跃对话。",
+    )
 }
 
 async fn delete_conversation_session(
     state: AppState,
     session_id: String,
     unstarted_only: bool,
+    inactive_preview: Option<String>,
 ) -> Json<ApiResponse> {
     let (catalog_path, pending) = {
         let gui = state.gui.lock().expect("gui state lock");
@@ -1857,6 +1895,9 @@ async fn delete_conversation_session(
         }
         (path, pending)
     };
+    if inactive_preview.is_some() && pending.is_some() {
+        return inactive_preview_changed();
+    }
     // A request for a member cannot widen into deletion of the enclosing family.
     if pending.as_ref().is_some_and(|root| root != &session_id) {
         return ApiResponse::error("session_delete_in_progress", "该会话所属家族正在删除。");
@@ -1866,11 +1907,16 @@ async fn delete_conversation_session(
         return ApiResponse::error("session_delete_in_progress", "该会话正在删除。");
     };
     if pending.is_none() {
+        // The older bridge rejects non-boolean trackCleanup. A guarded deletion
+        // must never degrade to an ordinary deletion under an older Session.
+        let tracking = inactive_preview
+            .map(|token| json!({"inactivePreview":token}))
+            .unwrap_or(json!(true));
         let result = request_service(
             state.session_service.clone(),
             "deleteSession",
             json!({
-                "sessionId":session_id, "unstartedOnly":unstarted_only, "trackCleanup":true
+                "sessionId":session_id, "unstartedOnly":unstarted_only, "trackCleanup":tracking
             }),
         )
         .await;
@@ -2000,7 +2046,8 @@ pub(crate) async fn recover_session_deletions(state: AppState) {
     match roots {
         Ok(roots) => {
             for root in roots {
-                let reply = delete_conversation_session(state.clone(), root.clone(), false).await;
+                let reply =
+                    delete_conversation_session(state.clone(), root.clone(), false, None).await;
                 if !reply.0.ok {
                     eprintln!(
                         "Resume session deletion {root}: {:?} {:?}",
@@ -2165,8 +2212,15 @@ fn save_input_bytes(
     let key_hash = achbit_kernel_tools::hash_bytes(key.as_bytes());
     let reference_id = format!("input-{key_hash}");
     let workspace_id = format!("input-workspace-{key_hash}");
-    let root = session_attachment_root(&gui.paths.attachment_store_root, session_id)
-        .join(reference_storage_segment(&reference_id));
+    let bucket = session_attachment_root(&gui.paths.attachment_store_root, session_id);
+    crate::storage_management::prepare_root(
+        &gui.paths.catalog_store_path,
+        session_id,
+        "attachments",
+        &bucket,
+        true,
+    )?;
+    let root = bucket.join(reference_storage_segment(&reference_id));
     let target = root.join(logical_path);
     if target.exists() {
         let existing = fs::read(&target).map_err(|error| error.to_string())?;
@@ -2856,19 +2910,13 @@ fn register_workdir(
         &gui.conversation_catalog,
         &gui.paths.session_workdir_root,
         session_id,
+        &gui.paths.catalog_store_path,
     )?;
     if let Some(workspace) = workspace {
-        let new_directory = workspace.canonical_root.clone();
-        if let Err(mut error) = persist_catalog_rows(gui, vec![workspace], None, None) {
-            // Only this call created the directory; it has not been bound to a run.
-            if let Err(cleanup) = fs::remove_dir(&new_directory) {
-                error.push_str(&format!(" [workdir cleanup: {cleanup}]"));
-            }
-            return Err(SessionServiceError::new(
-                "conversation_catalog_write_failed",
-                error,
-            ));
-        }
+        // The durable intent permits the next admission or deletion to
+        // reclaim this same identity if writing the binding is interrupted.
+        persist_catalog_rows(gui, vec![workspace], None, None)
+            .map_err(|e| SessionServiceError::new("conversation_catalog_write_failed", e))?;
     }
     Ok(binding)
 }
@@ -3010,6 +3058,7 @@ fn prepare_session_workdir(
     catalog: &ConversationCatalog,
     root: &FsPath,
     session_id: &str,
+    store: &FsPath,
 ) -> Result<
     (
         WorkspaceBindingDisplayRecord,
@@ -3024,12 +3073,11 @@ fn prepare_session_workdir(
         ));
     }
     if let Some(workspace) = catalog.session_workdir(session_id) {
-        if !FsPath::new(&workspace.canonical_root).is_dir() {
-            return Err(SessionServiceError::new(
-                "session_workdir_unavailable",
-                "会话工作目录不可用。",
-            ));
-        }
+        let workdir = registered_workdir_root(root, workspace).map_err(|error| {
+            SessionServiceError::new("session_workdir_unavailable", error.to_string())
+        })?;
+        crate::storage_management::prepare_root(store, session_id, "workdir", &workdir, false)
+            .map_err(|e| SessionServiceError::new("session_workdir_unavailable", e))?;
         return Ok((
             WorkspaceBindingDisplayRecord {
                 workspace_id: workspace.workspace_id.clone(),
@@ -3038,22 +3086,34 @@ fn prepare_session_workdir(
             None,
         ));
     }
-    let workspace_id = random_id("workspace")?;
-    let create_error = |error: std::io::Error| {
-        SessionServiceError::new("session_workdir_create_failed", error.to_string())
+    let create_error =
+        |error: String| SessionServiceError::new("session_workdir_create_failed", error);
+    let pending = crate::storage_management::pending_workdir(store, root, session_id)
+        .map_err(create_error)?;
+    let (workspace_id, path) = if let Some(path) = pending {
+        crate::storage_management::prepare_root(store, session_id, "workdir", &path, true)
+            .map_err(create_error)?;
+        let leaf = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| create_error("Invalid workdir identity".into()))?;
+        (leaf.replacen("workspace-", "workspace:", 1), path)
+    } else {
+        let id = random_id("workspace")?;
+        let parent = root
+            .parent()
+            .ok_or_else(|| create_error("Missing runtime directory".into()))?;
+        let path = fs::canonicalize(parent)
+            .map_err(|e| create_error(e.to_string()))?
+            .join(
+                root.file_name()
+                    .ok_or_else(|| create_error("Missing workdir name".into()))?,
+            )
+            .join(id.replace(':', "-"));
+        crate::storage_management::prepare_root(store, session_id, "workdir", &path, true)
+            .map_err(create_error)?;
+        (id, path)
     };
-    fs::create_dir_all(root).map_err(create_error)?;
-    let path = fs::canonicalize(root)
-        .map_err(create_error)?
-        .join(workspace_id.replace(':', "-"));
-    #[cfg(unix)]
-    let created = {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&path)
-    };
-    #[cfg(not(unix))]
-    let created = fs::create_dir(&path);
-    created.map_err(create_error)?;
     let binding = WorkspaceBindingDisplayRecord {
         workspace_id,
         display_name: "会话工作目录（Achbit 管理，跨轮保留）".into(),
@@ -4198,7 +4258,7 @@ mod tests {
             )
             .unwrap();
         let (first, workspace) =
-            prepare_session_workdir(&catalog, &root, "session:working").unwrap();
+            prepare_session_workdir(&catalog, &root, "session:working", &store).unwrap();
         let workspace = workspace.unwrap();
         let directory = registered_workdir_root(&root, &workspace).unwrap();
         assert!(!directory
@@ -4220,7 +4280,8 @@ mod tests {
             .write_rows(&store, vec![workspace], None, None)
             .unwrap();
         let mut reopened = ConversationCatalog::load(&store).unwrap();
-        let (second, added) = prepare_session_workdir(&reopened, &root, "session:working").unwrap();
+        let (second, added) =
+            prepare_session_workdir(&reopened, &root, "session:working", &store).unwrap();
         assert_eq!(first, second);
         assert!(added.is_none());
         assert_eq!(fs::read_to_string(&draft).unwrap(), "<h1>Edited draft</h1>");
@@ -4281,7 +4342,8 @@ mod tests {
             )
             .unwrap();
         let reopened = ConversationCatalog::load(&store).unwrap();
-        let (binding, created) = prepare_session_workdir(&reopened, &root, session).unwrap();
+        let (binding, created) =
+            prepare_session_workdir(&reopened, &root, session, &store).unwrap();
         assert_eq!(binding.workspace_id, workspace.workspace_id);
         assert!(created.is_none());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);

@@ -153,6 +153,9 @@ impl ConversationCatalog {
         connection
             .execute_batch(crate::task_notes::SCHEMA)
             .map_err(|e| e.to_string())?;
+        connection
+            .execute_batch(crate::storage_management::SCHEMA)
+            .map_err(|e| e.to_string())?;
         crate::collaboration::scope_domain::bootstrap(&connection)?;
         Self::read_all(&connection)
     }

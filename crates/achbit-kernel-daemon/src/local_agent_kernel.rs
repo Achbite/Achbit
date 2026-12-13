@@ -2922,6 +2922,23 @@ impl LocalAgentKernel {
         })
     }
 
+    // Quarantine is just an atomic rename. Recursive reclamation runs after
+    // releasing the admission lock, against the detached generation only.
+    pub(crate) fn while_cache_idle<T>(
+        &self,
+        quarantine: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let bindings = self.lock_generations().map_err(|e| e.message)?;
+        if !bindings.run_bindings.is_empty()
+            || !bindings.previous_owner_bindings.is_empty()
+            || !bindings.run_containers.is_empty()
+            || self.jobs.has_active_work()?
+        {
+            return Err("storage_cache_in_use".into());
+        }
+        quarantine()
+    }
+
     fn lock_generations(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, KernelGenerationState>, LocalAgentKernelError> {

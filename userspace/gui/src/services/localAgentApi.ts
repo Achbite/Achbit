@@ -207,11 +207,14 @@ export async function updateConversationSession(
 export async function deleteConversationSession(
   sessionId: string,
   signal?: AbortSignal,
+  inactivePreview?: string,
 ): Promise<ConversationCatalog> {
-  return decodeCatalog(await request<unknown>(
-    `${API_BASE}/conversation/sessions/${encodeURIComponent(sessionId)}`,
-    { method: 'DELETE', signal },
-  ));
+  const id = encodeURIComponent(sessionId);
+  // Older Hosts may ignore a query on ordinary deletion. Never retry the guarded request there.
+  const url = inactivePreview === undefined
+    ? `${API_BASE}/conversation/sessions/${id}`
+    : `${API_BASE}/conversation/storage/sessions/${id}/inactive?inactivePreview=${encodeURIComponent(inactivePreview)}`;
+  return decodeCatalog(await request<unknown>(url, { method: 'DELETE', signal }));
 }
 
 export async function attachConversationDirectoryIndex(
