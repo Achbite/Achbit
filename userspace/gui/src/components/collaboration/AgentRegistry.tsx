@@ -84,7 +84,7 @@ export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
       onClose={closeSetup} onBack={() => setSetupEntry(null)} onReload={() => { setFilter('cli'); setSelection(setupEntry.id); closeSetup(); registry.refresh(); }} /> : choosing ?
       <RegistrationPicker language={language} onChoose={setSetupEntry} onCancel={closeSetup} /> : <>
     <PanelHeader><div className="project-registration-heading"><h2 className="settings-title">{tr('registry')}</h2>
-      <RegistrationHelp label={tr('setupHelp')} description={tr('registryScope')} /></div>
+      <RegistrationHelp description={tr('registryScope')} /></div>
       {filter === 'templates' ? <Button variant="secondary" onClick={() => setAddingTemplate(true)}>{tr('addTemplate')}</Button> :
       <Button variant="secondary" disabled={probing} onClick={() => { setOperationError(''); setChoosing(true); }}>{tr('register')}</Button>}
     </PanelHeader>
@@ -180,7 +180,7 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
   const mode = draft.executionMode ?? (supportsVendor && initial.revision === 0 ? 'vendor' : 'managed');
   const preset = initial.revision === 0 && Boolean(initial.name);
   return <Editor language={language} draft={[draft, argumentsText]} title={preset ? initial.name : tr('binding')}
-    titleHelp={preset && draft.kind === 'custom' && <RegistrationHelp label={tr('setupHelp')} description={draft.transport === 'antigravity-headless' ? tr('protocolHint', { protocol: 'Antigravity stream-json' }) : tr('oneShotSetupHint', { name: initial.name })} />}
+    titleHelp={preset && draft.kind === 'custom' && <RegistrationHelp description={draft.transport === 'antigravity-headless' ? tr('protocolHint', { protocol: 'Antigravity stream-json' }) : tr('oneShotSetupHint', { name: initial.name })} />}
     onClose={onClose} onSave={() => onSave(draft.kind)} submit={() =>
     collaboration.saveRegistration(draft.kind === 'custom' ? { ...draft, transport: draft.transport ?? 'oneshot-stdio', launchMode: 'managed', args: argumentsText ? argumentsText.split('\n') : [] } : draft)}>
       <div className="project-pair">

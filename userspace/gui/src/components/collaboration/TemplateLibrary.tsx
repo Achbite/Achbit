@@ -1,5 +1,5 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CollaborationSnapshot, CollaborationTemplate } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { Button, NativeSelect, PanelHeader, ToggleSwitch } from '../../ui-components';

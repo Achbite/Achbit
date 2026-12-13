@@ -1,6 +1,6 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import {presentAssignment} from './attemptPresentation';
-import React, {useState, useRef} from 'react';
+import {useState, useRef} from 'react';
 import type {CollaborationMember, CollaborationSnapshot, MemberRetirementPolicy, MemberRetirementReceipt} from '@achbit/protocol';
 import type {UiLanguage} from '../../i18n';
 import {Button, DisclosureSummary, NativeSelect, ToggleSwitch} from '../../ui-components';

@@ -1,27 +1,24 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import { EscalationReport } from './EscalationReport';
+import { AttemptControls } from './AttemptControls';
 import { HumanBlockers } from './HumanBlockers';
-import { failureSummary, incidentAnchor, presentAssignment, supervisionReason } from './attemptPresentation';
+import { incidentAnchor, presentAssignment } from './attemptPresentation';
 import { FileApprovalNotices } from './MemberFileApproval';
 import { NativeDecisionNotices } from './NativeMemberDecision';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { CollaborationAttempt, CollaborationEvent, CollaborationMember, CollaborationSnapshot, CollaborationTask } from '@achbit/protocol';
+import type { CollaborationEvent, CollaborationMember, CollaborationSnapshot } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary, IconButton, PanelHeader, UiIcon } from '../../ui-components';
-import { collaboration } from '../../services/collaboration';
 import { useBusHistory } from './useBusHistory';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSessionStatuses } from '../../state/useSessionStatuses';
 import { SessionRunStatus } from '../local-agent/SessionRunStatus';
 import { requestReader, type ProjectWorkTarget } from '../local-agent/readerState';
-import { PairingControl } from './PairingControl';
 import { RetireMember } from './RetireMember';
 import { ApplyTemplate } from './TemplateLibrary';
 import { DispatchEditor, MemberEditor } from './ProjectEditors';
-import { collaborationRoute, memberActivity, projectAttention, projectText, supervisionStage, useProject, waitReference } from './projectView';
+import { collaborationRoute, memberActivity, projectAttention, projectText, useProject, waitReference } from './projectView';
 import { TeamSettingsButton } from './TeamSettingsButton';
-import { runnerNames } from './useRegistrations';
 import { EvidenceRequests, MessageReviewHistory } from './ProjectGovernance';
 import { MemberModelControl } from './MemberModelControl';
 import { ProjectBus } from './ProjectBus';
@@ -144,108 +141,6 @@ function Organization({ data, edit, tr, sessionId, language, refresh, read }: {
   return <div className="project-tree">{data.members.length > 0 && !data.members.some(m => m.sessionId === sessionId) && <strong>{tr('lead')}</strong>}{branch(undefined, new Set())}
     {!!data.retiredMembers?.length && <details><summary>{tr('retiredMembers')}</summary>{data.retiredMembers.map(row=><Button key={row.id} size="compact" onClick={()=>read(row.id)}>{row.name}</Button>)}</details>}
     {!data.members.length && <p>{tr('noEligibleMember')}</p>}</div>;
-}
-
-function AttemptControls({projectId, scopeSessionId, language, task, attempt:a, snapshot, active, open, refresh}: {
-  projectId:string; scopeSessionId:string; language:UiLanguage; task:CollaborationTask; attempt:CollaborationAttempt; snapshot:CollaborationSnapshot|null;
-  active:boolean; open(target:AttemptTarget):void; refresh():void;
-}) {
-  const tr = projectText(language);
-  const [reviewNote, setReviewNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
-  const requestKeys = useRef(new Map<string,string>());
-  const target = {taskId:task.id, attemptId:a.id};
-  async function apply(key:string, action:(id:string)=>Promise<unknown>) {
-    if (busy) return;
-    setBusy(true); setNotice('');
-    const requestId = requestKeys.current.get(key) ?? crypto.randomUUID();
-    requestKeys.current.set(key, requestId);
-    try { await action(requestId); setNotice(tr('saved')); refresh(); }
-    catch (error) { setNotice(String(error)); }
-    finally { setBusy(false); }
-  }
-  const changeTask = (action:'retry'|'cancel') => void apply(action + a.id, id => collaboration.changeTask(action,projectId,task.id,id,scopeSessionId,a.id));
-  const latest = task.attempts.at(-1)?.id === a.id;
-  const supervision = a?.supervision;
-  const triage = supervision?.triageTaskId ? snapshot?.tasks.find(t => t.id === supervision.triageTaskId) : undefined;
-  const source = task.supervises ?? snapshot?.tasks.flatMap(t => t.attempts).find(row => row.supervision?.triageTaskId === target.taskId)?.supervision;
-  const memberName = (id: string) => snapshot?.members.find(m => m.id === id)?.name ?? id;
-  const opinions = a?.review ? snapshot?.tasks.filter(task =>
-    task.opinionFor?.taskId === target.taskId && task.opinionFor.attemptId === target.attemptId
-    && task.opinionFor.decisionId === a.review?.decisionId) ?? [] : [];
-  function review(decision:'accept'|'revise') {
-    const decisionId = a.review?.decisionId;
-    if (!decisionId || a.review?.status!=='pending') return;
-    void apply(JSON.stringify([decisionId,decision,reviewNote]), id =>
-      collaboration.review({projectId,...target,scopeSessionId,memberId:task.memberId},decisionId,decision,reviewNote,id));
-  }
-  return <details className="project-attempt-controls"><DisclosureSummary>{tr('taskManagement')}</DisclosureSummary>
-    <div className="project-attempt-options">
-      {latest && (task.status === 'failed' || task.status === 'cancelled') &&
-        <Button size="compact" disabled={busy} onClick={() => changeTask('retry')}>{tr('retryTask')}</Button>}
-      {latest && ['queued','running','waiting'].includes(task.status) && <Button size="compact" disabled={busy || task.cancelRequested}
-        onClick={() => changeTask('cancel')}>{tr(task.cancelRequested ? 'cancelling' : 'cancelTask')}</Button>}
-      {task.dependsOn.length > 0 && <p>{tr('dependsOn')} · {task.dependsOn.map(id => {
-        const dependency = snapshot?.tasks.find(row=>row.id===id);
-        return dependency ? presentAssignment(dependency,language).heading : id;
-      }).join(', ')}</p>}
-      {supervision && <section className="project-panel project-supervision" data-attempt-anchor="supervision" tabIndex={-1}><h3>{tr('supervision')}</h3>
-        <p>{tr('supervision.' + supervisionStage(supervision, triage))} · {memberName(task.memberId)}
-          {supervision.ownerId && <> → {memberName(supervision.ownerId)}</>}</p>
-        <p>{supervisionReason(supervision.reason,language) ?? tr('supervision.'+supervisionStage(supervision,triage))}</p>
-        {supervision.escalationMessageId && supervision.escalationDeliveryId && supervision.coordinatorId && <EscalationReport
-          projectId={projectId} scopeSessionId={scopeSessionId} supervision={supervision} language={language}/>}
-        {supervision.inspectedBy && <p>{tr('supervision.inspected')} · {memberName(supervision.inspectedBy)}</p>}
-        {triage?.attempts.at(-1) && <Button size="compact" onClick={() => open({taskId: triage.id, attemptId: triage.attempts.at(-1)!.id})}>{tr('supervision.work')}</Button>}
-        {(supervision.messageId || supervision.deliveryId) && <details><DisclosureSummary>{tr('supervision.notification')}</DisclosureSummary>
-          <dl className="project-fields">{supervision.messageId && <><dt>{tr('supervision.messageId')}</dt><dd>{supervision.messageId}</dd></>}
-          {supervision.deliveryId && <><dt>{tr('supervision.deliveryId')}</dt><dd>{supervision.deliveryId}</dd></>}</dl></details>}
-      </section>}
-      {source && <Button size="compact" onClick={() => open({taskId:source.taskId,attemptId:source.attemptId,anchor:'failure'})}>{tr('supervision.source')}</Button>}
-      {active && a.registration.launchMode === 'manual' && ['queued','running'].includes(a.status) && <PairingControl language={language} scopeSessionId={scopeSessionId}
-        projectId={projectId} memberId={task.memberId} taskId={target.taskId} attemptId={target.attemptId} />}
-      {a.review && <section className="project-panel project-delivery-review" data-attempt-anchor="review" tabIndex={-1}>
-        <PanelHeader><h3>{tr('review')}</h3><small>{tr('review.' + a.review.status)}</small></PanelHeader>
-        {a.review.ownerId && <p>{tr('review.owner')} · {memberName(a.review.ownerId)}</p>}
-        {a.review.recovery && <div>
-          <p>{language==='zh-CN'?'上一次复核执行未完成。':'The previous review attempt failed.'} {failureSummary(a.review.recovery.reason ?? undefined,language)}</p>
-          <Button size="compact" onClick={()=>open({taskId:a.review!.recovery!.failedWakeTaskId,attemptId:a.review!.recovery!.failedWakeAttemptId,anchor:'failure'})}>
-            {tr('supervision.source')}</Button>
-        </div>}
-        {a.review.decidedBy && <p>{tr('review.decidedBy')} · {a.review.decidedBy === '@user' ? tr('review.user') : memberName(a.review.decidedBy)}</p>}
-        {opinions.map(task => {
-          const attempt = task.attempts.at(-1);
-          return attempt && <Button key={task.id} size="compact" onClick={() => open({taskId:task.id, attemptId:attempt.id})}>
-            {tr('review.opinion')} · {memberName(task.memberId)} · {tr(attempt.status)}<UiIcon name="chevronRight" size={12}/>
-          </Button>;
-        })}
-        {a.review.opinionStatus && <div role={a.review.opinionStatus==='blocked'?'alert':'status'}>{tr('review.opinion.'+a.review.opinionStatus)}
-          {a.review.opinionReason && <details><DisclosureSummary>{language==='zh-CN'?'技术详情':'Technical details'}</DisclosureSummary><pre>{a.review.opinionReason}</pre></details>}</div>}
-        {a.review.status === 'pending' ? <details key={a.review.decisionId} className="project-manual-review">
-          <DisclosureSummary>{tr('review.manual')}</DisclosureSummary>
-          <label>{tr('review.note')}<textarea value={reviewNote} onChange={e => setReviewNote(e.target.value)} /></label>
-          <div className="project-actions">{(['accept','revise'] as const).map(decision => <Button key={decision} size="compact" disabled={busy}
-            onClick={() => void review(decision)}>{tr('review.' + decision)}</Button>)}</div>
-        </details> : a.review.note && <p>{a.review.note}</p>}
-      </section>}
-      <details><DisclosureSummary>{tr('binding')}</DisclosureSummary><dl className="project-fields">
-        <dt>{tr('binding')}</dt><dd>{a.registration.name}</dd>
-        <dt>{tr('runner')}</dt><dd>{runnerNames[a.registration.kind]}</dd>
-        <dt>{tr('model')}</dt><dd>{a.registration.model || tr('runtimeDefault')}{a.sources && ' · ' + tr('from.' + a.sources.model)}</dd>
-        <dt>{tr('effort')}</dt><dd>{a.registration.effort || tr('runtimeDefault')}{a.sources && ' · ' + tr('from.' + a.sources.effort)}</dd>
-        {a.sources?.templateId && <><dt>{tr('template')}</dt><dd>{a.sources.templateId}</dd></>}
-      </dl></details>
-      <details><DisclosureSummary>{tr('references')}</DisclosureSummary><dl className="project-fields">
-        <dt>{tr('task')}</dt><dd>{target.taskId}</dd>
-        <dt>{tr('attempt')}</dt><dd>{target.attemptId}</dd>
-        {a.replyTo && <><dt>{tr('waiting')}</dt><dd>{a.replyTo}</dd></>}
-        {a.sessionId && <><dt>{tr('sessionId')}</dt><dd>{a.sessionId}</dd></>}
-        {a.runId && <><dt>Run</dt><dd>{a.runId}</dd></>}
-      </dl></details>
-      {notice && <p role="status">{notice}</p>}
-    </div>
-  </details>;
 }
 
 function WaitRow({ snapshot, events, memberId, replyTo, tr, openAttempt }: {
@@ -431,7 +326,7 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
           <HumanBlockers snapshot={snapshot} language={language} open={open}/>
           <NativeDecisionNotices snapshot={snapshot} scopeSessionId={parentSessionId} active={active && !management} language={language} open={open}/>
           <SessionMembers data={snapshot} sessionId={parentSessionId} language={language} read={readMember} manage={manage}/>
-          <ProjectBus scope={scope} throughSequence={snapshot.throughSequence} events={events} total={snapshot.busEventCount}
+          <ProjectBus active={active && !management} scope={scope} throughSequence={snapshot.throughSequence} events={events} total={snapshot.busEventCount}
             members={snapshot.members} tasks={snapshot.tasks} language={language} name={name} inspect={readMember}
             open={open} earlier={history.more} loading={history.loading} loadEarlier={history.loadEarlier} historyError={history.error} />
         </div>

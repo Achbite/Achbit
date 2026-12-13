@@ -88,8 +88,8 @@ export const collaboration = {
     call<CollaborationSnapshot>({ action: 'project.snapshot', projectId, scopeSessionId, afterRevision, waitMs: afterRevision ? 25000 : 0 }, signal),
   events: (projectId: string, afterSequence: number, signal?: AbortSignal, waitMs = 25000, scopeSessionId?: string, beforeSequence?: number) =>
     call<CollaborationEventsPage>({ action: 'events.read', projectId, afterSequence, waitMs, scopeSessionId, beforeSequence }, signal),
-  issuePairing: (target: AttemptIdentity, memberId: string) =>
-    call<{ code: string; pairingId: string; expiresAt: number; address: string; routingProjectId?:string; projectId?:string }>({ action: 'pairing.issue', ...target, memberId }),
+  issuePairing: (target: AttemptIdentity & { memberId: string }) =>
+    call<{ code: string; pairingId: string; expiresAt: number; address: string; routingProjectId?:string; projectId?:string }>({ action: 'pairing.issue', ...target }),
   revokePairing: (projectId: string, pairingId: string, scopeSessionId?:string) => call({ action: 'pairing.revoke', projectId, scopeSessionId, pairingId }),
   review: (target: AttemptIdentity, decisionId: string, decision: 'accept' | 'revise', note: string, requestId: string) =>
     call({ action: 'task.review', ...target, decisionId, decision, note, requestId }),

@@ -57,10 +57,11 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
     setOpenToolItems(new Set());
     setCount(windowSize);
   }, []);
-  const history = useMemberHistoryView({ projectId, scopeSessionId, memberId }, active, owner, focusAttempt?.taskId, resetDetails);
-  const { view, error } = history, data = view?.latest;
   // A retry may belong to an old task outside the visible history page.
   const { snapshot } = useProject(projectId, active, scopeSessionId, false);
+  const history = useMemberHistoryView({ projectId, scopeSessionId, memberId }, active, owner,
+    focusAttempt?.taskId, resetDetails, snapshot?.tasks);
+  const { view, error } = history, data = view?.latest;
   const tasks = useMemo(() => view ? memberHistoryTasks(view) : [], [view]);
   const ownSession = data?.member.sessionId === scopeSessionId && data.member.historical !== true;
   const conversation = useLocalAgentStore(state => ownSession && state.sessionId === scopeSessionId
@@ -107,6 +108,7 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
           {!flow.rows.length && !conversation?.assistantDraft && <p>{tr('memberHistory.empty')}</p>}
           {(flow.earlier > 0 || view?.nextBefore) && <Button size="compact" data-member-history-earlier
             disabled={history.readingEarlier} onClick={showEarlier}>{tr(history.readingEarlier ? 'loading' : 'memberReading.earlier')}</Button>}
+          {history.refreshError && <CollaborationErrorNotice language={language} error={history.refreshError} onRetry={history.retryRefresh}/>}
           {history.olderError && <CollaborationErrorNotice language={language} error={history.olderError} onRetry={showEarlier}/>}
           <div data-member-flow className="member-message-flow">
             {memberReadingScopes(flow.rows,scopeSessionId,data.member.sessionId).map(source=>

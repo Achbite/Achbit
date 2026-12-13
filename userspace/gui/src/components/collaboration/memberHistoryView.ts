@@ -80,3 +80,33 @@ export function appendMemberHistoryPage(current: MemberHistoryView, page: Collab
   const earlier = [...current.earlier.slice(0, at), ...page.tasks, ...current.earlier.slice(at).filter(task => !freshIds.has(task.id))];
   return { ...current, earlier, nextBefore: page.nextBefore ?? null };
 }
+
+// Only compare fields shared by the scoped summary and the full history.
+function taskRevision(task: CollaborationTask) {
+  const attempt = task.attempts.at(-1);
+  const review = attempt?.review && { ...attempt.review, note: undefined };
+  return JSON.stringify([task.status, task.cancelRequested, attempt?.id, attempt?.status,
+    review, attempt?.supervision, attempt?.historySource, attempt?.executionBackend, attempt?.replyTo]);
+}
+
+/** Project summaries announce changes but omit the complete task text and evidence. */
+export function changedEarlierTask(view: MemberHistoryView | null, summaries: readonly CollaborationTask[] | undefined,
+  checked?: WeakMap<CollaborationTask, string>) {
+  if (!view?.earlier.length || !summaries?.length) return;
+  const byId = new Map(summaries.map(task => [task.id, task]));
+  for (const task of view.earlier) {
+    const summary = byId.get(task.id);
+    if (!summary || summary.memberId !== task.memberId || task.id === view.latest.focusedTask?.id
+      || summary.attempts.length < task.attempts.length) continue;
+    const revision = taskRevision(summary);
+    if (checked?.get(task) !== revision && taskRevision(task) !== revision) return { task, revision };
+  }
+}
+
+export function replaceEarlierTask(view: MemberHistoryView, previous: CollaborationTask,
+  receipt: CollaborationMemberHistory): MemberHistoryView {
+  const replacement = receipt.focusedTask ?? receipt.tasks.find(task => task.id === previous.id);
+  if (!replacement || replacement.id !== previous.id || replacement.memberId !== previous.memberId
+    || replacement.attempts.length < previous.attempts.length || !view.earlier.includes(previous)) return view;
+  return { ...view, earlier: view.earlier.map(task => task === previous ? replacement : task) };
+}

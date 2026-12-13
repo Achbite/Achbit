@@ -22,7 +22,7 @@ const presets: RunnerPreset[] = [
   { name: 'Hermes', kind: 'custom' },
 ];
 
-export function RegistrationHelp({ description }: { label: string; description: string }) {
+export function RegistrationHelp({ description }: { description: string }) {
   return <SettingsDescription>{description}</SettingsDescription>;
 }
 
@@ -52,7 +52,7 @@ export function RegistrationPicker({ language, onChoose, onCancel }: {
   };
   return <section className="project-registration-picker" aria-label={tr('register')}>
     <PanelHeader><div className="project-registration-heading"><h2 className="settings-title">{tr('register')}</h2>
-      <RegistrationHelp label={tr('setupHelp')} description={tr('setupChatHint')} /></div>
+      <RegistrationHelp description={tr('setupChatHint')} /></div>
       <Button onClick={onCancel}>{tr('cancel')}</Button></PanelHeader>
     <div className="project-preset-list">
       {presets.map(preset => <PresetRow key={preset.name} name={preset.name} icon={preset.kind === 'custom' ? 'code' : 'terminal'}

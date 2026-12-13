@@ -1,9 +1,9 @@
 import {presentAssignment} from './attemptPresentation';
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { CollaborationMember, CollaborationRule, CollaborationSnapshot } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
-import { Button, NativeSelect, ToggleSwitch } from '../../ui-components';
+import { NativeSelect, ToggleSwitch } from '../../ui-components';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { collaboration } from '../../services/collaboration';
 import { Editor } from './Editor';

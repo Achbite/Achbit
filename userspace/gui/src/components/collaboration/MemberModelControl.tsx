@@ -1,5 +1,5 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { CollaborationMember, CollaborationSnapshot } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { activeTaskAttempt, collaboration } from '../../services/collaboration';
