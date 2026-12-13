@@ -497,6 +497,8 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
         | ("GET", ["api", "conversation", "catalog"])
         | ("GET", ["api", "conversation", "catalog", "events"])
         | ("GET", ["api", "conversation", "statuses"])
+        | ("POST", ["api", "conversation", "history"])
+        | ("POST", ["api", "conversation", "task-notes"])
         | ("GET", ["api", "conversation", "plugins"])
         | ("GET", ["api", "conversation", "plugins", "skills"])
         | ("GET", ["api", "conversation", "catalog", "manage"])

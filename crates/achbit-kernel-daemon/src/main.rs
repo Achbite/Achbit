@@ -20,6 +20,7 @@ mod debug_git_fetch;
 mod debug_tools;
 mod external_agent;
 mod github_plugin_account;
+mod history;
 mod host_connection;
 mod host_inspection;
 mod host_lifecycle;
@@ -68,6 +69,7 @@ mod session_events;
 mod session_service;
 mod settings_api;
 mod state;
+mod task_notes;
 mod tool_images;
 mod utils;
 #[cfg(windows)]
@@ -389,6 +391,7 @@ async fn run() {
         model_auth: Arc::new(model_auth::AuthService::default()),
         model_usage,
     };
+    let history_worker = history::start(&state);
     let reading_host = state.clone();
     let execution = state.execution.clone();
     tokio::spawn(async move {
@@ -461,6 +464,7 @@ async fn run() {
         state.clone(),
         user_directories.data_dir.clone(),
     ));
+    let notes_worker = tokio::spawn(task_notes::worker(state.clone()));
     let power_monitor = tokio::spawn(host_power::monitor_host_power(state.clone()));
     // Host bootstrap publishes transport credentials while the config-root lease
     // is held. Shells attach to this instance; they never copy Session state.
@@ -481,6 +485,10 @@ async fn run() {
     .await;
     external_workers.shutdown().await;
     lifetime_monitor.abort();
+    history_worker.abort();
+    let _ = history_worker.await;
+    notes_worker.abort();
+    let _ = notes_worker.await;
     power_monitor.abort();
     let _ = power_monitor.await;
     let cleanup_complete = shutdown_owned_host_resources(&state).await;

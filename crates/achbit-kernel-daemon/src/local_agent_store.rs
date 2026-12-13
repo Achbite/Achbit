@@ -290,6 +290,10 @@ fn open_session_store(path: &Path) -> Result<Connection, LocalAgentStoreError> {
         connection
             .execute_batch(SESSION_STORE_SCHEMA)
             .map_err(sql_error("session_store_schema_create_failed"))?;
+        // A fresh database has no historical rows to scan. Expose the empty
+        // projection before the first UI request. Existing stores migrate off-thread.
+        crate::history::create_empty(&connection)
+            .map_err(sql_error("history_schema_create_failed"))?;
     }
     verify_session_store(&connection)?;
     Ok(connection)
@@ -715,8 +719,10 @@ impl LocalAgentJournal {
             ));
         }
         let mut connection = self.lock()?;
+        // Both journal writes validate existing facts before inserting. Reserve the
+        // writer first, so a concurrent index batch cannot deadlock a read upgrade.
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error("session_event_transaction_failed"))?;
         let mut committed = Vec::with_capacity(events.len());
         for event in validated_events {
@@ -1220,7 +1226,7 @@ impl LocalAgentJournal {
         }
         let mut connection = self.lock()?;
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error("session_command_transaction_failed"))?;
         let existing: Option<String> = transaction
             .query_row(
@@ -9261,6 +9267,45 @@ mod tests {
                 .as_deref(),
             Some("command:first")
         );
+    }
+
+    #[test]
+    fn history_writer_does_not_interrupt_journal_or_command_append() {
+        for command in [true, false] {
+            let store = Store::new();
+            let journal = LocalAgentJournal::open(&store.path()).unwrap();
+            journal
+                .create_session("session:loop", "Loop", &json!([]), None, None)
+                .unwrap();
+            let mut other = Connection::open(store.path()).unwrap();
+            let batch = other
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let commit = settings_commit("command:concurrent");
+                    let result = if command {
+                        journal.commit_command(&commit).map(|_| ())
+                    } else {
+                        journal.append(&commit["events"][0]).map(|_| ())
+                    };
+                    tx.send(result).unwrap();
+                });
+                let early = rx.recv_timeout(std::time::Duration::from_millis(100));
+                batch.commit().unwrap();
+                assert!(
+                    matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+                    "{early:?}"
+                );
+                rx.recv_timeout(std::time::Duration::from_secs(6))
+                    .unwrap()
+                    .unwrap();
+            });
+            let facts = journal.read_events("session:loop", 0).unwrap();
+            assert_eq!(facts.len(), 2);
+            assert_eq!(facts[1]["sequence"], 2);
+        }
     }
 
     #[test]

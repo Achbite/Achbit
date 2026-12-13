@@ -92,6 +92,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             "/api/llm/connections",
             get(model_connections::get).patch(model_connections::patch),
         )
+        .route(
+            "/api/conversation/task-notes",
+            post(crate::task_notes::control),
+        )
         .route("/api/llm/usage", post(model_usage::query))
         .route("/api/llm/prices", get(model_usage::catalog))
         .route("/api/llm/auth", post(model_auth::start))
@@ -252,6 +256,7 @@ pub(crate) fn build_app(state: HostState) -> Router {
             "/api/external-agent/member",
             post(crate::collaboration::paired_command),
         )
+        .route("/api/conversation/history", post(crate::history::api))
         .route("/api/conversation/catalog", get(conversation_catalog_get))
         .route(
             "/api/conversation/catalog/events",

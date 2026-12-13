@@ -523,6 +523,7 @@ impl LocalAgentRuntime {
         })?;
         // Provider, permissions, environment and registrations are now captured.
         // Keep only this run's lifecycle gate across out-of-process preparation.
+        let history = crate::history::History::new(&gui.paths);
         let user_skills = gui.paths.directories.config_dir.join("user/local/skills");
         drop(prepared_runs);
         drop(gui);
@@ -866,6 +867,7 @@ impl LocalAgentRuntime {
             enable_kernel_web_search,
             Arc::new(
                 crate::local_agent_product_tools::ProductTools::new(session_service)
+                    .with_history(&request.session_id, history)
                     .with_resources(crate::local_agent_resources::SessionResources::new(
                         request.session_id.clone(),
                         self.journal.clone(),

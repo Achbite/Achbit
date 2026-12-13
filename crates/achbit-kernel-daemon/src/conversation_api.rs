@@ -1301,9 +1301,17 @@ fn require_workspace_command(reply: &Value) -> Result<(), SessionServiceError> {
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RemoveProjectOptions {
+    #[serde(default)]
+    allow_history_sharing: bool,
+}
+
 pub(crate) async fn conversation_project_delete(
     ReadyState(state): ReadyState,
     Path(project_id): Path<String>,
+    axum::extract::Query(options): axum::extract::Query<RemoveProjectOptions>,
 ) -> Json<ApiResponse> {
     let now = crate::now_text();
     {
@@ -1315,10 +1323,12 @@ pub(crate) async fn conversation_project_delete(
             return ApiResponse::error("conversation_project_not_found", "项目不存在。");
         }
         let path = gui.paths.catalog_store_path.clone();
-        if let Err(error) = gui
-            .conversation_catalog
-            .remove_project(&path, &project_id, &now)
-        {
+        if let Err(error) = gui.conversation_catalog.remove_project(
+            &path,
+            &project_id,
+            &now,
+            options.allow_history_sharing,
+        ) {
             return ApiResponse::error("conversation_catalog_write_failed", error);
         }
     }

@@ -207,7 +207,9 @@ impl ToolProvider for DocumentToolProvider {
 
 impl ToolProvider for ProductToolProvider {
     fn install(self: Box<Self>) -> Result<InstalledToolProvider, ToolCatalogError> {
-        let mut tools: Vec<_> = ProductTools::definitions()
+        let mut tools: Vec<_> = self
+            .0
+            .bound_definitions()
             .into_iter()
             .map(
                 |(name, description, input_schema)| PendingToolContribution {
@@ -1735,6 +1737,17 @@ fn browser_targets(name: &str, input: &Value) -> Result<Vec<String>, ToolCatalog
 fn product_logical_targets(name: &str, input: &Value) -> Result<Vec<String>, ToolCatalogError> {
     if name == "plugin.search" {
         return Ok(vec!["plugin-catalog".into()]);
+    }
+    if name == "session.read" && input["view"] == "search" {
+        if input.get("sessionId").is_some()
+            || input["query"].as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(ToolCatalogError::new(
+                "tool_input_invalid",
+                "search requires query and no sessionId",
+            ));
+        }
+        return Ok(vec!["session-history:authorized".into()]);
     }
     let field = if name == "session.read" {
         "sessionId"
