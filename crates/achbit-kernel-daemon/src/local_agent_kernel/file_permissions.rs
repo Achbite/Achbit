@@ -150,7 +150,7 @@ impl LocalAgentKernel {
             // A dispatched read gets no workdir write scope or redirected HOME.
             selected_reads.push(root.to_owned());
         }
-        if prepared.operation == "fs.read" {
+        if prepared.scope == PreparedEffectScope::WorkspaceRead {
             if let (Some(workspace), Some(root)) = (
                 prepared.workspace_id.as_deref(),
                 prepared.workspace_root.as_deref(),
@@ -164,10 +164,19 @@ impl LocalAgentKernel {
                         self.journal
                             .attached_read_paths(&request.session_id, workspace, owner)?
                     {
-                        let selected =
-                            resolve_path(&Path::new(root).join(relative)).map_err(file_error)?;
-                        if selected.starts_with(root) {
-                            selected_reads.push(selected);
+                        // The journal accepts "." only for an explicit directory.
+                        if relative == "." {
+                            selected_reads.push(resolve_path(Path::new(root)).map_err(file_error)?);
+                        } else if prepared
+                            .private_resolved_targets
+                            .iter()
+                            .any(|target| Path::new(target) == Path::new(root).join(&relative))
+                        {
+                            if let Some(file) =
+                                crate::host_inspection::attached_file(Path::new(root), &relative)
+                            {
+                                selected_reads.push(file);
+                            }
                         }
                     }
                 }
@@ -579,7 +588,7 @@ mod tests {
             std::fs::create_dir_all(root.join(path)).unwrap();
             std::fs::write(root.join(path).join("target.txt"), "original").unwrap();
         }
-        Arc::new(Resources(root))
+        Arc::new(Resources(root.canonicalize().unwrap()))
     }
 
     #[test]
@@ -736,6 +745,44 @@ mod tests {
                 ),
                 needs_authority
             );
+        }
+    }
+
+    #[test]
+    fn attached_file_never_grants_parent_sibling_or_replacement_directory() {
+        let resources = resources();
+        let (kernel, mut read, _) = kernel_with_request(
+            resources.clone(),
+            "fs.read",
+            json!({"workspaceId":"resource:outside","path":"target.txt"}),
+        );
+        read.workspace_bindings.push("resource:outside".into());
+        let file = json!({"referenceId":"ref:active","workspaceId":"resource:outside","logicalPath":"target.txt",
+            "displayName":"target.txt","kind":"file","mediaType":"text/plain","byteLength":8});
+        kernel.journal.append(&json!({"type":"message.committed","sessionId":read.session_id,
+            "payload":{"messageId":"msg:attached","role":"user","content":"check","filesystemReferences":[file]}})).unwrap();
+        let outside = resources.0.join("outside");
+        std::fs::write(outside.join("sibling.txt"), "sibling").unwrap();
+        assert!(!kernel.prepare_tool(&read).unwrap().file_authority_required);
+        read.input["path"] = json!("sibling.txt");
+        assert!(kernel.prepare_tool(&read).unwrap().file_authority_required);
+        read.input["path"] = json!(".");
+        assert!(kernel.prepare_tool(&read).is_err());
+        let selected = outside.join("target.txt");
+        std::fs::remove_file(&selected).unwrap();
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::write(selected.join("child.txt"), "child").unwrap();
+        read.input["path"] = json!("target.txt/child.txt");
+        assert!(kernel.prepare_tool(&read).unwrap().file_authority_required);
+        read.input["path"] = json!("target.txt");
+        assert!(kernel.prepare_tool(&read).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(selected.join("child.txt")).unwrap();
+            std::fs::remove_dir(&selected).unwrap();
+            std::os::unix::fs::symlink("sibling.txt", &selected).unwrap();
+            read.input["path"] = json!("sibling.txt");
+            assert!(kernel.prepare_tool(&read).unwrap().file_authority_required);
         }
     }
 

@@ -379,11 +379,12 @@ pub(crate) async fn conversation_resource_read(
             Ok(value) => value,
             Err(error) => return error.into_response(),
         };
-    let target = match crate::conversation_resources::resolve_resource(
+    let target = match crate::conversation_resources::resolve_resource_for_read(
         &state,
         &session_id,
         &projection,
         &resource,
+        matches!(body.format, Some(ResourceReadFormat::Path)),
     ) {
         Ok(path) => path,
         Err(error) => return error.into_response(),
@@ -3473,23 +3474,33 @@ fn binding_snapshot(
         .collect()
 }
 
-pub(crate) fn projection_references_workspace(projection: &Value, workspace_id: &str) -> bool {
-    let bindings_contain = |value: Option<&Value>| {
-        value.and_then(Value::as_array).is_some_and(|bindings| {
-            bindings.iter().any(|binding| {
-                binding.get("workspaceId").and_then(Value::as_str) == Some(workspace_id)
-            })
+pub(crate) fn workspace_references<'a>(
+    projection: &'a Value,
+    workspace_id: &'a str,
+) -> impl Iterator<Item = &'a Value> {
+    projection["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|message| {
+            message["filesystemReferences"]
+                .as_array()
+                .into_iter()
+                .flatten()
         })
-    };
-    bindings_contain(projection.get("workspaceBindings"))
-        || projection
-            .get("messages")
-            .and_then(Value::as_array)
-            .is_some_and(|messages| {
-                messages
-                    .iter()
-                    .any(|message| bindings_contain(message.get("filesystemReferences")))
-            })
+        .filter(move |reference| reference["workspaceId"] == workspace_id)
+}
+
+pub(crate) fn projection_binds_directory(projection: &Value, workspace_id: &str) -> bool {
+    projection["workspaceBindings"]
+        .as_array()
+        .is_some_and(|bindings| {
+            bindings
+                .iter()
+                .any(|binding| binding["workspaceId"] == workspace_id)
+        })
+        || workspace_references(projection, workspace_id)
+            .any(|reference| reference["kind"] == "directory" && reference["logicalPath"] == ".")
 }
 
 fn validate_message_filesystem_references(
@@ -4414,14 +4425,8 @@ mod tests {
                 }]
             }]
         });
-        assert!(projection_references_workspace(
-            &projection,
-            "workspace:test"
-        ));
-        assert!(!projection_references_workspace(
-            &projection,
-            "workspace:other"
-        ));
+        assert!(projection_binds_directory(&projection, "workspace:test"));
+        assert!(!projection_binds_directory(&projection, "workspace:other"));
         std::fs::remove_dir_all(root).expect("remove temporary reference directory");
     }
 

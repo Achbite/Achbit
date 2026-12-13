@@ -164,7 +164,7 @@ In the composer, choose **Files and folders** to attach several folders in one s
 
 File and folder attachments have separate open and remove controls. Click a folder to open that directory in the system file manager. Click an image to enlarge it over the current conversation; Escape closes it without opening a Reader tab or editor. Other files, including HTML and PDF, follow **Settings → General → Open files with** (Reader or VS Code). In Reader, ordinary HTML is read-only and PDFs support paging. Previewing a draft attachment does not send it or create a Session.
 
-A submitted directory becomes a workspace binding when consumed; a file attachment identifies only that file. Neither grants writes or binds the file's parent directory. Local references point to original files; pasted text and archived artifacts are snapshots. Supplemental input reaches the current task after the applicable request/tool boundary.
+A submitted directory becomes a workspace binding when consumed; a file attachment allows direct reading of that file. Other files and directory listings require their own access. A replacement directory or symlink gains no access through the original file reference. Neither attachment grants writes. Local references point to original files; pasted text and archived artifacts are snapshots. Supplemental input reaches the current task after the applicable request/tool boundary.
 
 Use readable exact file links with optional line/column. Relative paths belong to a bound root; ambiguous roots require a choice. For another Agent, prefer an explicit reference or absolute path. A copied path is not an access grant.
 
