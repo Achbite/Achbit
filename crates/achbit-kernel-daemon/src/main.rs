@@ -102,7 +102,7 @@ pub(crate) use utils::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Err(error) = achbit_kernel_runtime::executors::initialize_workspace_shell_owner() {
         eprintln!("workspace_shell_owner: {error}");
         std::process::exit(125);

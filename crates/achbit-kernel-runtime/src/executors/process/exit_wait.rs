@@ -69,7 +69,7 @@ pub(super) fn watch_pid(pid: u32) -> io::Result<Option<OwnedFd>> {
 }
 
 #[cfg(target_os = "linux")]
-fn watch_pid(pid: u32) -> io::Result<Option<OwnedFd>> {
+pub(super) fn watch_pid(pid: u32) -> io::Result<Option<OwnedFd>> {
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
     if raw < 0 {
         let error = io::Error::last_os_error();
@@ -121,13 +121,14 @@ pub fn wait_for_child_or_owner(
     child: &Child,
     owner: &std::os::unix::net::UnixStream,
 ) -> io::Result<()> {
-    wait_for_child_or_fd(child, owner)
+    wait_for_child_or_fd(child, owner).map(|_| ())
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn wait_for_child_or_fd(child: &Child, owner: &impl AsRawFd) -> io::Result<()> {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Returns true when the owner descriptor signalled, including simultaneous exits.
+pub(super) fn wait_for_child_or_fd(child: &Child, owner: &impl AsRawFd) -> io::Result<bool> {
     let Some(exit) = watch_pid(child.id())? else {
-        return Ok(());
+        return Ok(false);
     };
     let mut fds = [
         libc::pollfd {
@@ -143,7 +144,10 @@ pub(super) fn wait_for_child_or_fd(child: &Child, owner: &impl AsRawFd) -> io::R
     ];
     loop {
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } >= 0 {
-            return Ok(());
+            if fds.iter().any(|fd| fd.revents & libc::POLLNVAL != 0) {
+                return Err(io::Error::from_raw_os_error(libc::EBADF));
+            }
+            return Ok(fds[1].revents != 0);
         }
         let e = io::Error::last_os_error();
         if e.kind() != io::ErrorKind::Interrupted {

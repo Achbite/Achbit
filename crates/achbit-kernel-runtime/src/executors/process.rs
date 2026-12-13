@@ -2,12 +2,30 @@ use super::*;
 #[cfg(target_os = "macos")]
 use crate::workspace_sandbox::MACOS_SANDBOX_EXEC;
 mod cargo_config;
-mod exit_wait;
+mod shell_scratch;
+use shell_scratch::AgentShellTempDir;
+#[cfg(any(target_os = "macos", test))]
+mod macos_profile;
+#[cfg(test)]
+mod plan_scope_tests;
 #[cfg(target_os = "macos")]
+use macos_profile::macos_user_temporary_directory;
+#[cfg(any(target_os = "macos", test))]
+use macos_profile::macos_workspace_profile;
+#[cfg(test)]
+use macos_profile::macos_xcrun_cache_pattern;
+mod output;
+pub(super) use output::{bound_combined_output, CapturedOutput};
+use output::{
+    bound_output_lines, join_output_reader, retain_tail_lines, spawn_output_reader,
+    trim_utf8_prefix, ShellOutputArchive,
+};
+mod exit_wait;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod shell_guardian;
 #[cfg(target_os = "macos")]
 pub use exit_wait::wait_for_child_or_owner;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use shell_guardian::initialize_workspace_shell_owner;
 mod host_receipt;
 use crate::workspace_sandbox::diagnostics::{Phase, Trace};
@@ -27,8 +45,6 @@ use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -443,7 +459,7 @@ fn invoke_shell_in_temp(
         terminal_stdin.as_deref(),
         &context.file_access,
     )?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (prepared_command, launch_receipt) =
         shell_guardian::wrap(prepared_command, &execution_scope, temporary, owner_root)?;
     trace.at(Phase::Launch, "prepare");
@@ -499,7 +515,7 @@ fn invoke_shell_in_temp(
             tool_name,
             &context,
             (execution_scope == "workspace").then_some(process_scope_id),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             launch_receipt.as_ref(),
             trace,
         )?;
@@ -618,7 +634,7 @@ fn invoke_terminal_shell(
         Some(&terminal_stdin),
         &context.file_access,
     )?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (prepared_command, launch_receipt) =
         shell_guardian::wrap(prepared_command, &execution_scope, temporary, owner_root)?;
     trace.at(Phase::Launch, "prepare");
@@ -690,11 +706,11 @@ fn invoke_terminal_shell(
         #[cfg(target_os = "macos")]
         let mut process_scope_guard = (execution_scope == "workspace")
             .then(|| ProcessScopeGuard::new(process_id, process_scope_id.to_owned()));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(receipt) = launch_receipt.as_ref() {
             if let Err(e) = receipt.confirm(process_id) {
                 return combine_shell_results(
-                    Err(KernelError::Other(format!("workspace Shell launch: {e}"))),
+                    Err(KernelError::Other(format!("Shell launch: {e}"))),
                     child.terminate_and_wait(),
                 )
                 .map(|(v, _)| v);
@@ -727,7 +743,7 @@ fn invoke_terminal_shell(
                 &context.cancellation,
             )
         });
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let wait_result = shell_guardian::Receipt::completed(launch_receipt.as_ref(), wait_result);
         if let Ok((status, timed_out, cancelled)) = &wait_result {
             trace.observe_exit(
@@ -736,6 +752,11 @@ fn invoke_terminal_shell(
                 *cancelled,
                 started.elapsed(),
             );
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if shell_guardian::Receipt::group_finished(launch_receipt.as_ref(), &wait_result) {
+            // The group's own guardian already stopped it. Never target a reused PID.
+            child.active = false;
         }
         let process_cleanup = child.terminate_and_wait().map(|_| ());
         #[cfg(windows)]
@@ -1196,109 +1217,6 @@ pub fn new_process_scope_id() -> String {
     )
 }
 
-struct AgentShellTempDir {
-    path: PathBuf,
-    scope: String,
-    #[cfg(target_os = "macos")]
-    identity: (u64, u64),
-    active: bool,
-}
-
-impl AgentShellTempDir {
-    fn create(root: Option<&Path>, process_scope_id: &str) -> KernelResult<Self> {
-        let root = root
-            .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir);
-        fs::create_dir_all(&root).map_err(|error| {
-            KernelError::Other(format!(
-                "create shell temporary root {}: {error}",
-                root.display()
-            ))
-        })?;
-        let path = root.join(format!("achbit-agent-shell-{process_scope_id}"));
-        fs::create_dir(&path).map_err(|error| {
-            KernelError::Other(format!(
-                "create bash temporary directory {}: {error}",
-                path.display()
-            ))
-        })?;
-        #[cfg(target_os = "macos")]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            let meta = fs::symlink_metadata(&path)
-                .map_err(|e| KernelError::Other(format!("read Shell scratch identity: {e}")))?;
-            (meta.dev(), meta.ino())
-        };
-        let mut temporary = Self {
-            path,
-            scope: process_scope_id.to_owned(),
-            active: true,
-            #[cfg(target_os = "macos")]
-            identity,
-        };
-        let initialized = (|| {
-            #[cfg(unix)]
-            fs::set_permissions(&temporary.path, fs::Permissions::from_mode(0o700)).map_err(
-                |error| {
-                    KernelError::Other(format!(
-                        "secure bash temporary directory {}: {error}",
-                        temporary.path.display()
-                    ))
-                },
-            )?;
-            temporary.path = temporary.path.canonicalize().map_err(|error| {
-                KernelError::Other(format!(
-                    "canonicalize bash temporary directory {}: {error}",
-                    temporary.path.display()
-                ))
-            })?;
-            Ok(())
-        })();
-        if let Err(error) = initialized {
-            return combine_shell_results(Err(error), temporary.cleanup()).map(|(value, ())| value);
-        }
-        Ok(temporary)
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn remove(&mut self) -> std::io::Result<()> {
-        if self.active {
-            #[cfg(target_os = "macos")]
-            let removed =
-                shell_guardian::remove_owned(&self.path, self.identity.0, self.identity.1);
-            #[cfg(not(target_os = "macos"))]
-            let removed = fs::remove_dir_all(&self.path);
-            match removed {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            self.active = false;
-        }
-        Ok(())
-    }
-
-    fn cleanup(&mut self) -> KernelResult<()> {
-        self.remove().map_err(|error| {
-            KernelError::Other(format!(
-                "remove bash temporary directory {}: {error}",
-                self.path.display()
-            ))
-        })
-    }
-}
-
-impl Drop for AgentShellTempDir {
-    fn drop(&mut self) {
-        if let Err(error) = self.cleanup() {
-            eprintln!("{error}");
-        }
-    }
-}
-
 fn prepared_process_cwd(
     context: &KernelToolExecutionContext,
     root: &Path,
@@ -1429,860 +1347,6 @@ fn prepare_shell_command(
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn macos_workspace_profile(
-    workspace_root: &Path,
-    temporary_root: &Path,
-    process_scope_id: &str,
-    workspace_mode: &str,
-    writable_targets: Option<&[WorkspaceWriteTarget]>,
-    files: &crate::file_access::FileAccessScope,
-    system_temporary: Option<&Path>,
-) -> KernelResult<String> {
-    crate::workspace_sandbox::validate_write_scope(
-        workspace_root,
-        workspace_mode,
-        writable_targets,
-        temporary_root,
-        files,
-    )?;
-    let escaped_workspace = macos_sandbox_path(workspace_root, "workspace")?;
-    let escaped_temporary = macos_sandbox_path(temporary_root, "temporary directory")?;
-    if process_scope_id.is_empty()
-        || !process_scope_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-    {
-        return Err(KernelError::InvalidCommand(
-            "bash scope identity is invalid".to_string(),
-        ));
-    }
-    let workspace_write_rule = match workspace_mode {
-        "read" => String::new(),
-        "write" => match writable_targets {
-            None => format!("\n(allow file-write* (subpath \"{escaped_workspace}\"))"),
-            Some(targets) => {
-                let mut rules = String::new();
-                for target in targets {
-                    let path = macos_sandbox_path(&target.path, "Plan write target")?;
-                    let matcher = if target.directory {
-                        "subpath"
-                    } else {
-                        "literal"
-                    };
-                    rules.push_str(&format!("\n(allow file-write* ({matcher} \"{path}\"))"));
-                }
-                rules
-            }
-        },
-        _ => {
-            return Err(KernelError::InvalidCommand(
-                "bash workspaceMode must be read or write".to_string(),
-            ))
-        }
-    };
-    let mut rules = String::new();
-    // Traversal may inspect ancestors, but grants no reads of their other children.
-    let ancestors: std::collections::BTreeSet<_> = files
-        .read
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(files.write.iter().map(|target| target.path.as_path()))
-        .chain(std::iter::once(temporary_root))
-        .flat_map(|path| path.ancestors().skip(1))
-        .collect();
-    for path in ancestors {
-        let escaped = macos_sandbox_path(path, "resource ancestor")?;
-        rules.push_str(&format!(
-            "\n(allow file-read-metadata (literal \"{escaped}\"))"
-        ));
-    }
-    for path in &files.read {
-        let escaped = macos_sandbox_path(path, "read path")?;
-        let matcher = if path.is_dir() { "subpath" } else { "literal" };
-        rules.push_str(&format!("\n(allow file-read* ({matcher} \"{escaped}\"))"));
-    }
-    for target in &files.write {
-        let escaped = macos_sandbox_path(&target.path, "write path")?;
-        let matcher = if target.directory {
-            "subpath"
-        } else {
-            "literal"
-        };
-        rules.push_str(&format!(
-            "\n(allow file-read* file-write* ({matcher} \"{escaped}\"))"
-        ));
-    }
-    for path in &files.read_only {
-        let escaped = macos_sandbox_path(path, "read-only path")?;
-        let matcher = if path.is_dir() { "subpath" } else { "literal" };
-        let mut exceptions = String::new();
-        for grant in files
-            .write
-            .iter()
-            .filter(|grant| grant.path.starts_with(path))
-        {
-            let target = macos_sandbox_path(&grant.path, "approved write path")?;
-            let kind = if grant.directory {
-                "subpath"
-            } else {
-                "literal"
-            };
-            exceptions.push_str(&format!(" ({kind} \"{target}\")"));
-        }
-        let filter = if exceptions.is_empty() {
-            format!("({matcher} \"{escaped}\")")
-        } else {
-            format!(
-                "(require-all ({matcher} \"{escaped}\") (require-not (require-any{exceptions})))"
-            )
-        };
-        rules.push_str(&format!("\n(deny file-write* {filter})"));
-    }
-    if let Some(directory) = system_temporary {
-        // xcrun locates its cache through confstr, independently of TMPDIR.
-        // It owns these shared toolchain cache files; other host scratch stays
-        // inaccessible and is never cleaned up by an Agent command lifecycle.
-        for path in crate::file_access::macos_path_spellings(directory) {
-            for ancestor in path.ancestors() {
-                let escaped = macos_sandbox_path(ancestor, "toolchain cache ancestor")?;
-                rules.push_str(&format!(
-                    "\n(allow file-read-metadata (literal \"{escaped}\"))"
-                ));
-            }
-            let pattern = macos_xcrun_cache_pattern(&path)?;
-            // SBPL regex literals preserve regex escapes; ordinary string
-            // escaping would turn an escaped path character into a backslash.
-            let escaped = pattern.replace('"', "\\\"");
-            let cache = macos_sandbox_path(&path.join("xcrun_db"), "toolchain cache")?;
-            rules.push_str(&format!(
-                "\n(allow file-read* file-write* (literal \"{cache}\") (regex #\"{escaped}\"))"
-            ));
-        }
-    }
-    let base = include_str!("macos_workspace.sbpl").replace(
-        "(deny network*)",
-        if files.network_access {
-            ""
-        } else {
-            "(deny network*)"
-        },
-    );
-    Ok(format!(
-        "{base}{workspace_write_rule}{rules}\n(allow file-read* file-write* (subpath \"{escaped_temporary}\"))\n(deny mach-lookup (global-name \"{process_scope_id}\"))"
-    ))
-}
-
-#[cfg(target_os = "macos")]
-fn macos_user_temporary_directory() -> KernelResult<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let size = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, std::ptr::null_mut(), 0) };
-    if size == 0 {
-        return Err(KernelError::Other(format!(
-            "Read macOS user temporary directory: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    let mut buffer = vec![0u8; size];
-    let written = unsafe {
-        libc::confstr(
-            libc::_CS_DARWIN_USER_TEMP_DIR,
-            buffer.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if written != size || buffer.last() != Some(&0) {
-        return Err(KernelError::Other(
-            "macOS user temporary directory changed during lookup".into(),
-        ));
-    }
-    let path = Path::new(std::ffi::OsStr::from_bytes(&buffer[..size - 1]));
-    crate::file_access::resolve_path(path)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_xcrun_cache_pattern(directory: &Path) -> KernelResult<String> {
-    macos_sandbox_path(directory, "toolchain cache directory")?;
-    let directory = directory.to_str().expect("validated UTF-8 path");
-    Ok(format!(
-        "^{}/xcrun_db-[^/]+$",
-        regex::escape(directory.trim_end_matches('/'))
-    ))
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_sandbox_path(path: &Path, label: &str) -> KernelResult<String> {
-    let path = path.to_str().ok_or_else(|| {
-        KernelError::InvalidCommand(format!("bash {label} path is not valid UTF-8"))
-    })?;
-    if path.chars().any(char::is_control) {
-        return Err(KernelError::InvalidCommand(format!(
-            "bash {label} path contains control characters"
-        )));
-    }
-    Ok(path.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-#[cfg(test)]
-mod plan_scope_tests {
-    use super::*;
-
-    #[test]
-    fn model_shells_drop_ambient_host_credentials_and_retain_other_host_environment() {
-        use std::ffi::OsStr;
-        let host = || AgentShellEnvironment {
-            clear: false,
-            values: Vec::new(),
-        };
-        let mut piped = Command::new("node");
-        let mut terminal = CommandBuilder::new("node");
-        for name in PRIVATE_HOST_ENV {
-            piped.env(name, "synthetic-marker");
-            terminal.env(name, "synthetic-marker");
-        }
-        let marker = "ACHBIT_TEST_ORDINARY_VARIABLE";
-        piped.env(marker, "present");
-        terminal.env(marker, "present");
-        host().apply_to_command(&mut piped);
-        host().apply_to_terminal(&mut terminal);
-        // Inspect the real child environment without echoing any values.
-        piped.arg("-e").arg("process.exit(process.argv.slice(1).every(k => process.env[k] === undefined) && process.env.ACHBIT_TEST_ORDINARY_VARIABLE === 'present' ? 0 : 1)")
-            .args(PRIVATE_HOST_ENV);
-        assert!(piped.status().unwrap().success());
-        for name in PRIVATE_HOST_ENV {
-            assert!(terminal.get_env(name).is_none());
-        }
-        assert_eq!(terminal.get_env(marker), Some(OsStr::new("present")));
-    }
-
-    #[test]
-    fn workspace_shell_environment_is_shared_and_uses_program_visible_paths() {
-        let root = std::env::temp_dir().join(new_process_scope_id());
-        let (workspace, scratch, home, cache) = (
-            root.join("workspace"),
-            root.join("scratch"),
-            root.join("home"),
-            root.join("cache"),
-        );
-        for path in [&workspace, &scratch] {
-            fs::create_dir_all(path).unwrap();
-        }
-        let canonical = |path: &Path| path.canonicalize().unwrap();
-        let files = crate::file_access::FileAccessScope {
-            home: Some(home.clone()),
-            cache: Some(cache.clone()),
-            ..Default::default()
-        };
-        let environment = agent_shell_environment(
-            Path::new("shell"),
-            "workspace",
-            false,
-            "bin",
-            &canonical(&workspace),
-            &canonical(&scratch),
-            &files,
-        )
-        .unwrap();
-        assert!(environment.clear);
-        let value = |key: &str| {
-            environment
-                .values
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.to_string_lossy().into_owned())
-        };
-        for key in ["TEMP", "ACHBIT_WORKSPACE_ROOT", "HOME"] {
-            let path = value(key).unwrap();
-            assert!(!path.starts_with(r"\\?\"), "{key}={path}");
-        }
-        assert_eq!(value("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
-        assert_eq!(
-            value("NPM_CONFIG_CACHE"),
-            Some(cache.join("npm").to_string_lossy().into_owned())
-        );
-        assert_eq!(
-            value("CARGO_HOME"),
-            Some(cache.join("cargo").to_string_lossy().into_owned())
-        );
-        assert!(cache.join("pip").is_dir() && home.is_dir());
-        let names: Vec<_> = environment
-            .values
-            .iter()
-            .map(|(name, _)| name.to_string_lossy().to_lowercase())
-            .collect();
-        let mut unique = names.clone();
-        unique.sort();
-        unique.dedup();
-        assert!(
-            cfg!(not(windows)) || unique.len() == names.len(),
-            "duplicate Windows names: {names:?}"
-        );
-        let host = agent_shell_environment(
-            Path::new("shell"),
-            "host",
-            false,
-            "bin",
-            &canonical(&workspace),
-            &canonical(&scratch),
-            &files,
-        )
-        .unwrap();
-        assert!(!host.clear);
-        assert!(!host
-            .values
-            .iter()
-            .any(|(name, _)| name == "HOME" || name == "NPM_CONFIG_CACHE"));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_accepts_an_exited_group_without_resignalling_a_reaped_child() {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "read ready; exit 7"])
-            .stdin(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        #[cfg(target_os = "macos")]
-        assert!(!macos_process_group_has_no_live_members(child.id() as i32));
-        child.stdin.take().unwrap().write_all(b"ready\n").unwrap();
-        // Observe exit without reaping so the group deterministically contains a zombie.
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
-        let observed = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                child.id() as libc::id_t,
-                info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        let signal_result = signal_process_group(child.id(), UNIX_SIGTERM);
-        let result = terminate_child(&mut child);
-        let _ = child.wait();
-        assert_eq!(observed, 0);
-        signal_result.unwrap();
-        assert_eq!(result.unwrap().code(), Some(7));
-    }
-
-    #[test]
-    fn child_exit_drains_final_output_even_if_a_pipe_stays_open() {
-        struct FinishingPipe {
-            stop: Arc<AtomicBool>,
-            reads: usize,
-            stays_open: bool,
-        }
-
-        impl Read for FinishingPipe {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                self.reads += 1;
-                match self.reads {
-                    1 => {
-                        // This read observed an empty pipe before the final writes and child exit.
-                        self.stop.store(true, AtomicOrdering::Release);
-                        thread::current().unpark();
-                        Err(std::io::ErrorKind::WouldBlock.into())
-                    }
-                    2 | 3 => {
-                        let bytes = if self.reads == 2 {
-                            b"final ".as_slice()
-                        } else {
-                            b"bytes"
-                        };
-                        buffer[..bytes.len()].copy_from_slice(bytes);
-                        Ok(bytes.len())
-                    }
-                    _ if !self.stays_open => Ok(0),
-                    4..=12 => Err(std::io::ErrorKind::WouldBlock.into()),
-                    _ => Err(std::io::Error::other(
-                        "kept polling an empty pipe after child exit",
-                    )),
-                }
-            }
-        }
-
-        for (stream, stays_open) in [("stdout", true), ("stderr", false)] {
-            let stop = Arc::new(AtomicBool::new(false));
-            let reader = FinishingPipe {
-                stop: stop.clone(),
-                reads: 0,
-                stays_open,
-            };
-            let path = std::env::temp_dir().join(new_process_scope_id());
-            let handle = spawn_output_reader(
-                reader,
-                fs::File::create(&path).unwrap(),
-                BASH_OUTPUT_LIMIT_BYTES,
-                stop,
-                KernelProgressSink::default(),
-                stream,
-                false,
-            );
-            let result = join_output_reader(handle, stream);
-            let archived = fs::read(&path).unwrap();
-            fs::remove_file(path).unwrap();
-            assert_eq!(result.unwrap().bytes, b"final bytes", "{stream}");
-            assert_eq!(archived, b"final bytes", "{stream} archive");
-        }
-    }
-
-    #[test]
-    fn terminated_processes_report_no_exit_code() {
-        let root = std::env::temp_dir().join(new_process_scope_id());
-        let context = KernelToolExecutionContext {
-            output_directory: Some(root.clone()),
-            workspace_root: None,
-            workspace_id: None,
-            private_resolved_targets: Vec::new(),
-            workspace_write_targets: None,
-            file_access: Default::default(),
-            cancellation: Default::default(),
-            progress: Default::default(),
-        };
-        let archive = || {
-            let mut context = context.clone();
-            context.output_directory = Some(root.join(new_process_scope_id()));
-            let archive = ShellOutputArchive::create(&context).unwrap();
-            archive.open("stdout").unwrap();
-            archive.open("stderr").unwrap();
-            archive
-        };
-        let empty = || CapturedOutput {
-            bytes: Vec::new(),
-            truncated: false,
-        };
-        for (timed_out, cancelled) in [(true, false), (false, true)] {
-            let result = complete_shell_output(
-                "call".into(),
-                "bash",
-                Some(1),
-                Instant::now(),
-                Some(1),
-                timed_out,
-                cancelled,
-                archive(),
-                empty(),
-                empty(),
-            )
-            .unwrap();
-            assert!(result.output["exitCode"].is_null());
-        }
-        let exited = complete_shell_output(
-            "call".into(),
-            "bash",
-            None,
-            Instant::now(),
-            Some(7),
-            false,
-            false,
-            archive(),
-            empty(),
-            empty(),
-        )
-        .unwrap();
-        assert_eq!(exited.output["exitCode"], 7);
-        let signalled = complete_shell_output(
-            "call".into(),
-            "powershell",
-            None,
-            Instant::now(),
-            None,
-            false,
-            false,
-            archive(),
-            empty(),
-            empty(),
-        )
-        .unwrap();
-        let error = signalled.error.unwrap();
-        assert_eq!(error.code, "powershell_exit_nonzero");
-        assert_eq!(
-            error.message,
-            "powershell command terminated without an exit status."
-        );
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn shell_cleanup_preserves_primary_error_and_execution_result() {
-        let primary = KernelError::Structured {
-            code: "tool_execution_cancelled",
-            stage: "execution",
-            message: "original cancellation".into(),
-            details: serde_json::json!({"invocationId": "call-1"}),
-        };
-        let error = finish_shell_execution(
-            Err(primary),
-            Err(KernelError::Other(
-                "remove owned directory: permission denied".into(),
-            )),
-        )
-        .unwrap_err();
-        let KernelError::Structured {
-            code,
-            message,
-            details,
-            ..
-        } = error
-        else {
-            panic!("structured primary error lost")
-        };
-        assert_eq!(code, "tool_execution_cancelled");
-        assert!(message.starts_with("original cancellation"));
-        assert!(message.contains("remove owned directory: permission denied"));
-        assert_eq!(details["invocationId"], "call-1");
-
-        let result = known_failure(
-            "call-2".into(),
-            serde_json::json!({"exitCode": 7, "stderr": "native failure"}),
-            "bash_exit_nonzero",
-            "status 7",
-        );
-        let error = finish_shell_execution(
-            Ok(result),
-            Err(KernelError::Other("revoke write grant".into())),
-        )
-        .unwrap_err();
-        let KernelError::Structured {
-            code,
-            message,
-            details,
-            ..
-        } = error
-        else {
-            panic!("execution result lost")
-        };
-        assert_eq!(code, "shell_cleanup_failed");
-        assert!(message.contains("bash_exit_nonzero"));
-        assert!(message.contains("revoke write grant"));
-        assert_eq!(details["executionResult"]["output"]["exitCode"], 7);
-        assert_eq!(
-            details["executionResult"]["output"]["stderr"],
-            "native failure"
-        );
-    }
-
-    #[test]
-    fn workspace_policy_grants_only_the_confirmed_plan_paths() {
-        let root = Path::new("/fixture/workspace");
-        let temporary = Path::new("/fixture/private-temp");
-        let targets = [
-            WorkspaceWriteTarget {
-                path: root.join("src/main.cpp"),
-                directory: false,
-            },
-            WorkspaceWriteTarget {
-                path: root.join("build"),
-                directory: true,
-            },
-        ];
-        let policy = macos_workspace_profile(
-            root,
-            temporary,
-            "scope-test",
-            "write",
-            Some(&targets),
-            &crate::file_access::FileAccessScope::default(),
-            None,
-        )
-        .unwrap();
-        assert!(
-            policy.contains("(allow file-write* (literal \"/fixture/workspace/src/main.cpp\"))")
-        );
-        assert!(policy.contains("(allow file-write* (subpath \"/fixture/workspace/build\"))"));
-        assert!(!policy.contains("(allow file-write* (subpath \"/fixture/workspace\"))"));
-        let read = macos_workspace_profile(
-            root,
-            temporary,
-            "scope-test",
-            "read",
-            Some(&targets),
-            &crate::file_access::FileAccessScope::default(),
-            None,
-        )
-        .unwrap();
-        assert!(
-            !read.contains("/fixture/workspace"),
-            "read mode cannot gain Plan write authority"
-        );
-        assert!(read.contains("(allow file-read* file-write* (subpath \"/fixture/private-temp\"))"));
-        assert!(read.contains("(deny network*)"));
-        assert!(read.contains("(deny file-read*)"));
-        assert!(read.contains("(allow file-read-data (literal \"/\"))"));
-        assert!(!read.contains("(allow file-read* (subpath \"/\"))"));
-        assert!(!read.contains("(allow file-read-metadata)"));
-        assert!(read.contains("(allow file-read-metadata (literal \"/fixture\"))"));
-        assert!(
-            !read.contains("USER_TEMP_DIR"),
-            "shared host temp is not an Agent resource"
-        );
-    }
-
-    #[test]
-    fn macos_toolchain_dependencies_preserve_absent_probes_and_limit_cache_access() {
-        let files = crate::file_access::FileAccessScope {
-            read: crate::file_access::macos_system_read_paths(),
-            ..Default::default()
-        };
-        let directory = Path::new("/private/var/folders/test/user/T");
-        let policy = macos_workspace_profile(
-            Path::new("/fixture/workspace"),
-            Path::new("/fixture/private-temp"),
-            "scope-test",
-            "read",
-            None,
-            &files,
-            Some(directory),
-        )
-        .unwrap();
-        for path in [
-            "/etc/gitconfig",
-            "/private/etc/gitconfig",
-            "/var/select/developer_dir",
-            "/private/var/select/developer_dir",
-        ] {
-            assert!(policy.contains(&format!("(allow file-read* (literal \"{path}\"))")));
-        }
-        let matcher = regex::Regex::new(&macos_xcrun_cache_pattern(directory).unwrap()).unwrap();
-        assert!(policy.contains("(literal \"/private/var/folders/test/user/T/xcrun_db\")"));
-        assert!(matcher.is_match("/private/var/folders/test/user/T/xcrun_db-7rNZgfpy"));
-        assert!(!matcher.is_match("/private/var/folders/test/user/T/other-file"));
-        assert!(!matcher.is_match("/private/var/folders/test/user/T/nested/xcrun_db"));
-        assert!(!matcher.is_match("/private/var/folders/test/user/T/xcrun_db-child/nested"));
-        assert!(policy.contains("^/var/folders/test/user/T/xcrun_db"));
-        assert!(!policy.contains(
-            "(allow file-read* file-write* (subpath \"/private/var/folders/test/user/T\"))"
-        ));
-        assert!(policy.contains("(regex #\"^/private/tmp/sh-thd-[0-9]+$\")"));
-        assert!(!policy.contains("(subpath \"/private/tmp\")"));
-        assert!(!policy.contains("(subpath \"/tmp\")"));
-    }
-}
-
-struct ShellOutputArchive {
-    directory: PathBuf,
-    retained: bool,
-}
-
-impl ShellOutputArchive {
-    fn create(context: &KernelToolExecutionContext) -> KernelResult<Self> {
-        let directory = context.output_directory.clone().ok_or_else(|| {
-            KernelError::Other("bash output archive directory is missing".to_string())
-        })?;
-        if let Some(parent) = directory.parent() {
-            fs::create_dir_all(parent).map_err(output_archive_error)?;
-        }
-        fs::create_dir(&directory).map_err(output_archive_error)?;
-        Ok(Self {
-            directory,
-            retained: false,
-        })
-    }
-
-    fn open(&self, stream: &str) -> KernelResult<fs::File> {
-        fs::File::create(self.directory.join(format!("{stream}.log"))).map_err(output_archive_error)
-    }
-
-    fn finish(mut self, output: &mut Value, stdout: &[u8], stderr: &[u8]) -> KernelResult<()> {
-        {
-            let mut paths = serde_json::Map::new();
-            for (stream, preview) in [("stdout", stdout), ("stderr", stderr)] {
-                let path = self.directory.join(format!("{stream}.log"));
-                match fs::metadata(&path) {
-                    Ok(metadata) => {
-                        let mut file = serde_json::json!({"path": path, "bytes": metadata.len()});
-                        // Lossy display text cannot establish original byte counts or encoding.
-                        if preview.contains(&0) || std::str::from_utf8(preview).is_err() {
-                            file["textReadError"] = serde_json::json!(
-                                "The archive contains non-text or invalid UTF-8 bytes."
-                            );
-                        }
-                        paths.insert(stream.to_string(), file);
-                    }
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::NotFound && stream == "stderr" => {}
-                    Err(error) => return Err(output_archive_error(error)),
-                }
-            }
-            if output["truncated"] == true {
-                output["previewBytes"] =
-                    serde_json::json!({"stdout": stdout.len(), "stderr": stderr.len()});
-            }
-            output["fullOutput"] = Value::Object(paths);
-            self.retained = true;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ShellOutputArchive {
-    fn drop(&mut self) {
-        if !self.retained {
-            let _ = fs::remove_dir_all(&self.directory);
-        }
-    }
-}
-
-fn output_archive_error(error: std::io::Error) -> KernelError {
-    KernelError::Other(format!("bash output archive: {error}"))
-}
-
-pub(super) struct CapturedOutput {
-    pub(super) bytes: Vec<u8>,
-    pub(super) truncated: bool,
-}
-
-fn spawn_output_reader(
-    mut reader: impl Read + Send + 'static,
-    mut archive: fs::File,
-    max_bytes: usize,
-    stop: Arc<AtomicBool>,
-    progress: KernelProgressSink,
-    stream: &'static str,
-    _pty: bool,
-) -> thread::JoinHandle<std::io::Result<CapturedOutput>> {
-    thread::spawn(move || {
-        let mut captured = Vec::new();
-        let mut truncated = false;
-        let mut offset = 0_u64;
-        let mut chunk = [0_u8; 8 * 1024];
-        loop {
-            // WouldBlock can end capture only when cleanup happened before this read.
-            let stopping = stop.load(AtomicOrdering::Acquire);
-            let read = match reader.read(&mut chunk) {
-                Ok(read) => read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stopping {
-                        break;
-                    }
-                    thread::park_timeout(PROCESS_POLL_INTERVAL);
-                    continue;
-                }
-                #[cfg(windows)]
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => break,
-                #[cfg(unix)]
-                Err(error) if _pty && error.raw_os_error() == Some(libc::EIO) => break,
-                Err(error) => return Err(error),
-            };
-            if read == 0 {
-                break;
-            }
-            archive.write_all(&chunk[..read])?;
-            progress.emit(KernelToolProgress::Output {
-                stream: stream.into(),
-                offset,
-                bytes: chunk[..read].to_vec(),
-            });
-            offset += read as u64;
-            truncated |= append_tail(&mut captured, &chunk[..read], max_bytes);
-        }
-        Ok(CapturedOutput {
-            bytes: captured,
-            truncated,
-        })
-    })
-}
-
-fn append_tail(target: &mut Vec<u8>, bytes: &[u8], max_bytes: usize) -> bool {
-    if bytes.len() >= max_bytes {
-        let truncated = !target.is_empty() || bytes.len() > max_bytes;
-        target.clear();
-        target.extend_from_slice(&bytes[bytes.len() - max_bytes..]);
-        return truncated;
-    }
-    let overflow = target
-        .len()
-        .saturating_add(bytes.len())
-        .saturating_sub(max_bytes);
-    if overflow > 0 {
-        target.drain(..overflow);
-    }
-    target.extend_from_slice(bytes);
-    overflow > 0
-}
-
-pub(super) fn bound_combined_output(
-    stdout: &mut CapturedOutput,
-    stderr: &mut CapturedOutput,
-    max_bytes: usize,
-) {
-    if stdout.bytes.len().saturating_add(stderr.bytes.len()) <= max_bytes {
-        return;
-    }
-    let half = max_bytes / 2;
-    let mut stdout_keep = stdout.bytes.len().min(half);
-    let mut stderr_keep = stderr.bytes.len().min(half);
-    let mut remaining = max_bytes.saturating_sub(stdout_keep + stderr_keep);
-    let stdout_extra = stdout
-        .bytes
-        .len()
-        .saturating_sub(stdout_keep)
-        .min(remaining);
-    stdout_keep += stdout_extra;
-    remaining -= stdout_extra;
-    stderr_keep += stderr
-        .bytes
-        .len()
-        .saturating_sub(stderr_keep)
-        .min(remaining);
-    stdout.truncated |= retain_tail(&mut stdout.bytes, stdout_keep);
-    stderr.truncated |= retain_tail(&mut stderr.bytes, stderr_keep);
-}
-
-fn retain_tail(bytes: &mut Vec<u8>, keep: usize) -> bool {
-    if bytes.len() <= keep {
-        return false;
-    }
-    let remove = bytes.len() - keep;
-    bytes.drain(..remove);
-    true
-}
-
-fn line_count(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|byte| **byte == b'\n').count()
-        + usize::from(!bytes.is_empty() && bytes.last() != Some(&b'\n'))
-}
-
-fn retain_tail_lines(bytes: &mut Vec<u8>, keep: usize) -> bool {
-    let count = line_count(bytes);
-    if count <= keep {
-        return false;
-    }
-    if keep == 0 {
-        bytes.clear();
-        return true;
-    }
-    let start = bytes
-        .iter()
-        .enumerate()
-        .filter(|(_, byte)| **byte == b'\n')
-        .nth(count - keep - 1)
-        .map(|(index, _)| index + 1)
-        .expect("line boundary");
-    bytes.drain(..start);
-    true
-}
-
-fn trim_utf8_prefix(bytes: &mut Vec<u8>) {
-    let count = bytes
-        .iter()
-        .take_while(|byte| **byte & 0xc0 == 0x80)
-        .count();
-    bytes.drain(..count);
-}
-
-fn bound_output_lines(stdout: &mut CapturedOutput, stderr: &mut CapturedOutput) {
-    let stdout_lines = line_count(&stdout.bytes);
-    let stderr_lines = line_count(&stderr.bytes);
-    let stderr_keep = stderr_lines.min(BASH_OUTPUT_LIMIT_LINES / 2);
-    let stdout_keep = stdout_lines.min(BASH_OUTPUT_LIMIT_LINES - stderr_keep);
-    stdout.truncated |= retain_tail_lines(&mut stdout.bytes, stdout_keep);
-    stderr.truncated |= retain_tail_lines(&mut stderr.bytes, BASH_OUTPUT_LIMIT_LINES - stdout_keep);
-    trim_utf8_prefix(&mut stdout.bytes);
-    trim_utf8_prefix(&mut stderr.bytes);
-}
-
 #[cfg(unix)]
 fn set_pipe_nonblocking(reader: &impl AsRawFd, stream: &str) -> KernelResult<()> {
     set_raw_fd_nonblocking(reader.as_raw_fd(), stream)
@@ -2309,16 +1373,6 @@ fn set_raw_fd_nonblocking(fd: std::os::fd::RawFd, stream: &str) -> KernelResult<
 #[cfg(not(unix))]
 fn set_pipe_nonblocking(_reader: &impl Read, _stream: &str) -> KernelResult<()> {
     Ok(())
-}
-
-fn join_output_reader(
-    reader: thread::JoinHandle<std::io::Result<CapturedOutput>>,
-    stream: &str,
-) -> KernelResult<CapturedOutput> {
-    reader
-        .join()
-        .map_err(|_| KernelError::Other(format!("bash {stream} reader panicked")))?
-        .map_err(|error| KernelError::Other(format!("read bash {stream}: {error}")))
 }
 
 pub(super) fn wait_for_bounded_child(
@@ -2778,7 +1832,7 @@ pub fn execute_cli_command(
         tool_name,
         context,
         process_scope_id,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         None,
         &mut Trace::native(false),
     )
@@ -2791,7 +1845,9 @@ fn execute_traced_cli_command(
     tool_name: &str,
     context: &KernelToolExecutionContext,
     process_scope_id: Option<&str>,
-    #[cfg(target_os = "macos")] launch_receipt: Option<&shell_guardian::Receipt>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))] launch_receipt: Option<
+        &shell_guardian::Receipt,
+    >,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     #[cfg(not(target_os = "macos"))]
@@ -2856,11 +1912,11 @@ fn execute_traced_cli_command(
         let descendants = Ok(());
         combine_shell_results(reaped, descendants).map(|_| ())
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(receipt) = launch_receipt {
         if let Err(e) = receipt.confirm(child_id) {
             return combine_shell_results(
-                Err(KernelError::Other(format!("workspace Shell launch: {e}"))),
+                Err(KernelError::Other(format!("Shell launch: {e}"))),
                 stop_process(&mut child),
             )
             .map(|(v, _)| v);
@@ -2913,12 +1969,20 @@ fn execute_traced_cli_command(
         timeout_seconds.map(Duration::from_secs),
         &context.cancellation,
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let wait_result = shell_guardian::Receipt::completed(launch_receipt, wait_result);
     if let Ok((status, timed_out, cancelled)) = &wait_result {
         trace.observe_exit(status.code(), *timed_out, *cancelled, started.elapsed());
     }
-    let process_cleanup = stop_process(&mut child);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let group_finished = shell_guardian::Receipt::group_finished(launch_receipt, &wait_result);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let group_finished = false;
+    let process_cleanup = if group_finished {
+        Ok(())
+    } else {
+        stop_process(&mut child)
+    };
     stop_capture.store(true, AtomicOrdering::Release);
     stdout_reader.thread().unpark();
     stderr_reader.thread().unpark();
