@@ -2557,10 +2557,11 @@
     "pet.menu.off": "关闭桌宠",
     "pet.unavailable": "插件当前不可用",
     "pet.desktop.label": "桌宠",
-    "pet.desktop.hint": "拖动内置桌宠，点数字查看活跃会话并切回。摸头冒爱心，点身体打招呼，点下方轻跳。双击玩球，长按挠痒，右键切换或关闭。",
+    "pet.desktop.hint": "拖动桌宠换位置，点数字查看活跃会话，右键切换或关闭。",
+    "pet.size.reset": "恢复 100%",
     "pet.desktop.active": "{count} 个活跃会话，点击查看",
     "pet.desktop.waiting": "{count} 个活跃会话，有会话在等你处理",
-    "pet.desktop.plugin": "插件桌宠停在输入框上方。切换到内置形象后可拖到桌面。",
+    "pet.desktop.plugin": "插件桌宠仅在输入框上方显示。",
     "pet.desktop.rest": "休息中",
     "pet.desktop.travel": "移动中",
     "native.menu.cut": "剪切",
@@ -2598,6 +2599,10 @@
         "purple": "紫色",
         "green": "绿色"
       }
+    },
+    "gui.composerPetSize": {
+      "label": "桌宠大小",
+      "description": ""
     },
     "gui.composerPet": {
       "label": "输入框桌宠",

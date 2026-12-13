@@ -2557,10 +2557,11 @@
     "pet.menu.off": "Turn off pet",
     "pet.unavailable": "Plugin unavailable",
     "pet.desktop.label": "Desktop pet",
-    "pet.desktop.hint": "Drag a built-in pet anywhere. Click the count to open an active chat. Tap the head for a heart, body for a wave, or feet for a hop. Double-click to play ball, hold to scratch, or right-click for options.",
+    "pet.desktop.hint": "Drag to move. Click the count for active chats, or right-click for options.",
+    "pet.size.reset": "Reset to 100%",
     "pet.desktop.active": "Active chats ({count}). Click to view.",
     "pet.desktop.waiting": "Active chats ({count}). A chat needs your attention.",
-    "pet.desktop.plugin": "Plugin pets stay above the composer. Choose a built-in pet to drag it across your desktop.",
+    "pet.desktop.plugin": "Plugin pets stay above the composer.",
     "pet.desktop.rest": "Resting",
     "pet.desktop.travel": "Moving",
     "native.menu.cut": "Cut",
@@ -2598,6 +2599,10 @@
         "purple": "Purple",
         "green": "Green"
       }
+    },
+    "gui.composerPetSize": {
+      "label": "Pet size",
+      "description": ""
     },
     "gui.composerPet": {
       "label": "Composer pet",

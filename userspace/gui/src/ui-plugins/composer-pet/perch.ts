@@ -28,6 +28,7 @@ export function mountPerch(rail: HTMLElement, { editor, desktop }: Surface, id: 
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   const motion = motions[id];
   const now = () => performance.now();
+  let scale = 1;
   let width = 0, trackLeft = 0, trackWidth = 1;
   let position = desktop ? .5 : readPerchPosition(), from = position, target = position, facing = -1;
   let savedPosition = position;
@@ -41,7 +42,8 @@ export function mountPerch(rail: HTMLElement, { editor, desktop }: Surface, id: 
   let clock: ReturnType<typeof setTimeout> | undefined;
   let callPress: PointerEvent | undefined;
   let previous: PetState | undefined;
-  const xAt = (fraction: number) => Math.round((trackLeft + fraction * trackWidth) / 2) * 2;
+  const xAt = (fraction: number) => desktop ? width / 2
+    : clamp(Math.round((trackLeft + fraction * trackWidth) / 2) * 2, trackLeft, width - trackLeft);
   function savePosition() {
     if (position === savedPosition) return;
     savedPosition = windowPosition = position;
@@ -74,12 +76,13 @@ export function mountPerch(rail: HTMLElement, { editor, desktop }: Surface, id: 
     if (motion.octopus && pose === 'alert') frame = reduced ? 0 : at < lastStroke + contactMs ? typingHand : 2;
     const lift = !reduced && pose === 'travel' && frame === 1 ? (id === 'huajuan' ? 4 : id === 'ahuang' ? 2 : 0) : 0;
     actor.style.left = x + 'px';
-    actor.style.bottom = lift + 'px';
+    actor.style.bottom = lift * scale + 'px';
     ball.hidden = pose !== 'play';
     if (!ball.hidden) {
-      const point = ballPosition(id, ms, reduced, x, width, facing);
-      ball.style.left = Math.round(point.x / 2) * 2 - 5 + 'px';
-      ball.style.bottom = Math.round(point.y / 2) * 2 - 5 + 'px';
+      // Sprite contacts and ball flight are authored at 100%, including the ball radius.
+      const point = ballPosition(id, ms, reduced, x / scale, width / scale, facing);
+      ball.style.left = (Math.round(point.x / 2) * 2 - 5) * scale + 'px';
+      ball.style.bottom = (Math.round(point.y / 2) * 2 - 5) * scale + 'px';
     }
     const next: PetState = { pose, frame, facing: facing === -1 ? 'left' : 'right', reducedMotion: reduced };
     if (!previous || previous.pose !== pose || previous.frame !== frame || previous.facing !== next.facing || previous.reducedMotion !== reduced) {
@@ -154,7 +157,7 @@ export function mountPerch(rail: HTMLElement, { editor, desktop }: Surface, id: 
     }
     const rect = rail.getBoundingClientRect();
     const above = rect.bottom - event.clientY;
-    if (!rect.width || above < 0 || above > 45) return;
+    if (!rect.width || above < 0 || above > 45 * scale) return;
     const delta = (event.clientX - rect.left) * width / rect.width - xAt(position);
     if (Math.abs(delta) < 4 || Math.abs(delta) > Math.min(135, width * .43)) return;
     const direction = delta < 0 ? -1 : 1;
@@ -228,6 +231,13 @@ export function mountPerch(rail: HTMLElement, { editor, desktop }: Surface, id: 
   measure();
   return {
     typing,
+    setSize(percent: number) {
+      if (scale === percent / 100) return;
+      gestures.cancel();
+      scale = percent / 100;
+      rail.style.setProperty('--pet-scale', String(scale));
+      measure();
+    },
     setBaseline(next: PetBaseline) {
       if (baseline === next) return;
       baseline = next;

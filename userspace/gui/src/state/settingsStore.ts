@@ -19,7 +19,7 @@ import {
   normalizeGuiThemePreference,
 } from '../theme/achbitGuiTheme';
 import { activeT, settingText } from '../i18n';
-import { BUILTIN_PETS, PET_SETTING, canonicalPetSelection } from '../ui-plugins/composer-pet/catalog';
+import { BUILTIN_PETS, PET_SETTING, PET_SIZE_SETTING, canonicalPetSelection, petSize } from '../ui-plugins/composer-pet/catalog';
 
 export type SettingControlType = 'boolean' | 'number' | 'text' | 'textarea' | 'select';
 
@@ -56,10 +56,15 @@ interface SettingsStateData {
   environment: Record<string, unknown> | null;
   userSettings: UserSettings;
   effectiveSettings: UserSettings;
+  petSizePreview?: number;
   storePath: string | null;
   loading: boolean;
   pendingNextRunActivation: boolean;
   errorMessage: string | null;
+}
+
+export function selectPetSize(state: SettingsStateData) {
+  return state.petSizePreview ?? petSize(state.effectiveSettings[PET_SIZE_SETTING]);
 }
 
 interface SettingsActions {
@@ -78,6 +83,7 @@ type SettingsStore = SettingsStateData & SettingsActions;
 
 const SETTING_DEFINITION_SCHEMAS: SettingDefinitionSchema[] = [
   { key: PET_SETTING, group: 'gui', control: 'select', options: ['off', ...BUILTIN_PETS] },
+  { key: PET_SIZE_SETTING, group: 'gui', control: 'number' },
   { key: 'gui.showReasoning', group: 'gui', control: 'boolean' },
   { key: 'gui.autoUpdate', group: 'gui', control: 'boolean' },
   { key: 'workbench.preventIdleSleep', group: 'workbench', control: 'boolean' },
@@ -268,6 +274,7 @@ function getDefaultValue(key: string): UserSettingValue {
 
 function normalizeSettingValue(key: string, value: unknown): UserSettingValue {
   const defaultValue = getDefaultValue(key);
+  if (key === PET_SIZE_SETTING) return petSize(value);
   if (key === PET_SETTING && typeof value === 'string') return canonicalPetSelection(value);
   if (key === 'gui.colorTheme') {
     return normalizeGuiThemePreference(value);

@@ -1,12 +1,13 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { supportsDesktopPet } from '../../services/hostTarget';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSessionStatuses } from '../../state/useSessionStatuses';
-import { useSettingsStore } from '../../state/settingsStore';
+import { selectPetSize, useSettingsStore } from '../../state/settingsStore';
 import { useUiPlugins } from '../UiPlugins';
 import { isBuiltinPet, petChoices, PET_SETTING } from './catalog';
-import { petActivity, sameActivity } from './activity';
+import { petActivity } from './activity';
+import { createDesktopPetPublisher } from './desktopPublisher';
 import { observeTyping } from './typing';
 
 const DesktopPet = createContext(false);
@@ -19,6 +20,7 @@ export function DesktopPetProvider({ children, language }: { children: ReactNode
 }
 
 function NativePet({ children, language }: { children: ReactNode; language: UiLanguage }) {
+  const size = useSettingsStore(selectPetSize);
   const selected = useSettingsStore(state => state.effectiveSettings[PET_SETTING]);
   const id = isBuiltinPet(selected) ? selected : null;
   const catalog = useLocalAgentStore(state => id ? state.catalog : null);
@@ -26,34 +28,18 @@ function NativePet({ children, language }: { children: ReactNode; language: UiLa
   const { entries } = useUiPlugins();
   const choices = useMemo(() => petChoices(language, entries), [language, entries]);
   const [failed, setFailed] = useState(false);
-  const pending = useRef(Promise.resolve());
-  const appearance = useMemo(() => id ? { id, language, choices, ...petActivity(catalog, statuses, language) } : null,
-    [id, language, choices, catalog, statuses]);
-  const published = useRef<typeof appearance | undefined>(undefined);
+  const publish = useMemo(() => createDesktopPetPublisher(error => {
+    if (error !== null) console.error('Desktop pet window failed', error);
+    setFailed(error !== null);
+  }), []);
+  const appearance = useMemo(() => id ? { id, size, language, choices, ...petActivity(catalog, statuses, language) } : null,
+    [id, size, language, choices, catalog, statuses]);
 
   useEffect(() => {
     let disposed = false;
-    // Serialize creation and teardown, coalescing snapshots superseded while
-    // the OS creates a window. Null also clears a pet after a GUI reload.
-    pending.current = pending.current.then(async () => {
-      if (disposed) return;
-      const previous = published.current;
-      if (previous === appearance || (previous && appearance && previous.id === appearance.id
-        && previous.language === appearance.language && previous.choices === appearance.choices
-        && sameActivity(previous, appearance))) {
-        setFailed(false);
-        return;
-      }
-      await window.__TAURI__!.core!.invoke!('achbit_desktop_pet', { appearance });
-      published.current = appearance;
-      if (!disposed) setFailed(false);
-    }).catch(error => {
-      published.current = undefined;
-      console.error('Desktop pet window failed', error);
-      if (!disposed) setFailed(true);
-    });
+    void publish(appearance, () => disposed);
     return () => { disposed = true; };
-  }, [appearance]);
+  }, [appearance, publish]);
 
   useEffect(() => {
     if (!id) return;

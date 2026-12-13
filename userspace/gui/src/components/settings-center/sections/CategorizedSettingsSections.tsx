@@ -19,7 +19,7 @@ import GuiAppearanceSettings from '../GuiAppearanceSettings';
 import CompletionSoundSettings from '../CompletionSoundSettings';
 import { canQuitAchbit, hasDesktopNotifications } from '../../../services/runtimeAdapter';
 import { supportsDesktopPet } from '../../../services/hostTarget';
-import { PET_SETTING } from '../../../ui-plugins/composer-pet/catalog';
+import { PET_SETTING, PET_SIZE_SETTING } from '../../../ui-plugins/composer-pet/catalog';
 import QuitAchbitAction from '../QuitAchbitAction';
 import SettingsField from '../SettingsField';
 import WorkspaceSandboxSettings from './WorkspaceSandboxSettings';
@@ -33,7 +33,7 @@ interface RuntimeProps {
   category?: 'general' | 'appearance' | 'about';
 }
 
-const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet'] as const;
+const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', PET_SETTING, PET_SIZE_SETTING] as const;
 const GENERAL_GROUPS = [
   { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.defaultFileOpen', 'gui.showRuntimeFiles'] },
   { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },

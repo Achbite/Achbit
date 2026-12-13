@@ -6,7 +6,7 @@ use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSPanel,
     NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
 };
-use objc2_foundation::{ns_string, NSPoint};
+use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize};
 use std::cell::RefCell;
 use tauri::WebviewWindow;
 
@@ -40,7 +40,12 @@ pub(super) fn attach(window: &WebviewWindow) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub(super) fn place(window: &WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+pub(super) fn place(
+    window: &WebviewWindow,
+    x: f64,
+    y: f64,
+    frame: super::Frame,
+) -> Result<(), String> {
     let primary = window
         .primary_monitor()
         .map_err(|e| e.to_string())?
@@ -50,7 +55,9 @@ pub(super) fn place(window: &WebviewWindow, x: f64, y: f64) -> Result<(), String
         .run_on_main_thread(move || {
             PANEL.with_borrow(|current| {
                 if let Some(panel) = current {
-                    panel.setFrameTopLeftPoint(NSPoint::new(x, top - y));
+                    let origin = NSPoint::new(x, top - y - frame.height);
+                    let size = NSSize::new(frame.width, frame.height);
+                    panel.setFrame_display(NSRect::new(origin, size), true);
                     if !panel.isVisible() {
                         panel.orderFrontRegardless();
                     }

@@ -2,7 +2,8 @@ import { useId } from 'react';
 import { Button } from '../../ui-components';
 import AppearanceConfiguration from './AppearanceConfiguration';
 import SettingsField from './SettingsField';
-import { installedPets, PET_SETTING } from '../../ui-plugins/composer-pet/catalog';
+import { PetSizeSetting } from './PetSizeSetting';
+import { installedPets, PET_SETTING, PET_SIZE_SETTING } from '../../ui-plugins/composer-pet/catalog';
 import { supportsDesktopPet } from '../../services/hostTarget';
 import { useUiPlugins } from '../../ui-plugins/UiPlugins';
 import { PALETTE_SETTING, decodePaletteOverrides, paletteToken } from '../../theme/palette';
@@ -68,6 +69,7 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
   const patchUserSettingsBatch = useSettingsStore((state) => state.patchUserSettingsBatch);
   const themeDefinition = definitions.find((definition) => definition.key === 'gui.colorTheme');
   const accentDefinition = definitions.find((definition) => definition.key === 'gui.accentColor');
+  const sizeDefinition = definitions.find(definition => definition.key === PET_SIZE_SETTING);
   const petDefinition = definitions.find(definition => definition.key === PET_SETTING);
   const { entries } = useUiPlugins();
   const petOptions = [...(petDefinition?.options ?? []), ...installedPets(entries).map(pet => ({ value: pet.value, label: pet.name }))];
@@ -162,6 +164,7 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
         description: pluginPet && supportsDesktopPet() ? t(language, 'pet.desktop.plugin') : petDefinition.description,
       }} value={selectedPet} language={language}
         disabled={loading} onChange={patchUserSetting} compact />
+      {sizeDefinition && <PetSizeSetting definition={sizeDefinition} language={language} />}
     </div>}
     <AppearanceConfiguration language={language} />
     <GuiPaletteSettings language={language} />

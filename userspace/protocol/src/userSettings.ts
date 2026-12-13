@@ -27,6 +27,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   'workbench.uiPlugins': '[]',
   'gui.colorTheme': 'light',
   'gui.composerPet': 'off',
+  'gui.composerPetSize': 100,
   'gui.accentColor': 'blue',
   'gui.themeLibrary': '[]',
   'gui.fontFamily': 'warm-sans',

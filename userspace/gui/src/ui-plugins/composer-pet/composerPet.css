@@ -1,23 +1,27 @@
 /* Reserve space above the editor so the call area cannot cover text or the change dock. */
 .composer-pet {
-  --pet-width: 48px;
-  --pet-height: 40px;
+  --pet-scale: 1;
+  --pet-base-width: 48px;
+  --pet-base-height: 40px;
+  --pet-width: calc(var(--pet-base-width) * var(--pet-scale));
+  --pet-height: calc(var(--pet-base-height) * var(--pet-scale));
   --pet-overhang: 0px;
   --pet-rim-gap: 4px;
   position: relative;
   z-index: 4;
   pointer-events: none;
   width: 100%;
-  flex: 0 0 16px;
+  flex: 0 0 calc(16px + max(0px, var(--pet-height) - var(--pet-base-height)));
   margin-inline: auto;
 }
-.composer-pet[data-octopus="true"] { --pet-width: 60px; --pet-height: 50px; }
-.composer-pet[data-octopus="false"] { --pet-overhang: 6px; --pet-rim-gap: 0px; }
+.composer-pet[data-octopus="true"] { --pet-base-width: 60px; --pet-base-height: 50px; }
+.composer-pet[data-octopus="false"] { --pet-overhang: calc(6px * var(--pet-scale)); --pet-rim-gap: 0px; }
 /* Keep the bottom pixel row above the editor's raised border and align the ball with the wrists. */
 .composer-pet__actor, .composer-pet__ball { margin-bottom: var(--pet-rim-gap); }
 .composer-pet__call-area {
   position: absolute;
-  inset: 0 30px 4px;
+  inset: auto max(30px, var(--pet-width) / 2) 4px;
+  height: 12px;
   overflow: hidden;
   cursor: pointer;
   pointer-events: auto;
@@ -65,8 +69,8 @@
 .composer-pet__sprite { background-repeat: no-repeat; image-rendering: pixelated; }
 .composer-pet__ball {
   position: absolute;
-  width: 10px;
-  height: 10px;
+  width: calc(10px * var(--pet-scale));
+  height: calc(10px * var(--pet-scale));
   background: url('./ball.png') center / 100% 100% no-repeat;
   image-rendering: pixelated;
 }

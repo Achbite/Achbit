@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { settingText, t, type UiLanguage } from '../../i18n';
 import { BuiltinSprite } from './BuiltinSprite';
-import { isBuiltinPet, PET_SETTING, type BuiltinPet } from './catalog';
+import { isBuiltinPet, PET_SETTING, petSize, type BuiltinPet } from './catalog';
 import type { DesktopMotion, Grab, Reaction } from './gestures';
 import { motions, skinPose, type PetBaseline } from './motion';
 import { initialPetState, mountPerch } from './perch';
@@ -10,7 +10,7 @@ import type { PetTyping } from './typing';
 import './composerPet.css';
 import './desktopPet.css';
 
-type Appearance = { id: BuiltinPet; language: UiLanguage; baseline: PetBaseline; activeCount: number };
+type Appearance = { id: BuiltinPet; size: number; language: UiLanguage; baseline: PetBaseline; activeCount: number };
 type Update = { appearance: Appearance } | { sleeping: boolean } | { typing: PetTyping };
 const core = window.__TAURI__?.core;
 if (!core?.invoke || !core.Channel) throw new Error('pet_bridge_unavailable');
@@ -59,7 +59,7 @@ function desktopMotion(rail: HTMLElement) {
   return motion;
 }
 
-function DesktopActor({ id, language, baseline, activeCount }: Appearance) {
+function DesktopActor({ id, size, language, baseline, activeCount }: Appearance) {
   const rail = useRef<HTMLDivElement>(null);
   const [state, setState] = useState(initialPetState);
   useLayoutEffect(() => {
@@ -72,6 +72,7 @@ function DesktopActor({ id, language, baseline, activeCount }: Appearance) {
     controls = mounted;
     return () => { controls = undefined; mounted.dispose(); };
   }, [id]);
+  useLayoutEffect(() => controls?.setSize(petSize(size)), [size, id]);
   useLayoutEffect(() => controls?.setBaseline(baseline), [baseline, id]);
   const name = settingText(language, PET_SETTING)?.options?.[id] ?? id;
   const pose = state.pose === 'travel' || state.pose === 'rest' ? 'pet.desktop.' : 'pet.pose.';
@@ -114,4 +115,5 @@ const updates = new Channel<Update>(update => {
   } else if ('typing' in update) controls?.typing(update.typing);
   else controls?.setSleeping(update.sleeping);
 });
-void invoke('achbit_pet_ready', { updates, position: readPosition() }).catch(error => console.error('Pet startup', error));
+const instance = new URLSearchParams(location.search).get('instance');
+void invoke('achbit_pet_ready', { instance, updates, position: readPosition() }).catch(error => console.error('Pet startup', error));

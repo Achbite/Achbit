@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { settingText, t, type UiLanguage } from '../../i18n';
-import { useSettingsStore } from '../../state/settingsStore';
+import { selectPetSize, useSettingsStore } from '../../state/settingsStore';
 import { UiPluginSlotView, useDisplayTheme, useUiPlugins } from '../UiPlugins';
 import type { ComposerPetInput } from '../types';
 import { installedPets, isBuiltinPet, PET_SETTING, type BuiltinPet } from './catalog';
@@ -13,6 +13,7 @@ import './composerPet.css';
 
 type PerchProps = { editor: RefObject<HTMLDivElement | null>; language: UiLanguage; baseline: PetBaseline };
 function Perch({ editor, language, baseline, id, name, path }: PerchProps & { id?: BuiltinPet; name: string; path?: string }) {
+  const size = useSettingsStore(selectPetSize);
   const rail = useRef<HTMLDivElement>(null);
   const actor = useRef<HTMLDivElement>(null);
   const controls = useRef<ReturnType<typeof mountPerch> | null>(null);
@@ -28,6 +29,7 @@ function Perch({ editor, language, baseline, id, name, path }: PerchProps & { id
     controls.current = mounted;
     return () => { controls.current = null; mounted.dispose(); };
   }, [editor, id]);
+  useEffect(() => { controls.current?.setSize(size); }, [size, editor, id]);
   useEffect(() => { controls.current?.setBaseline(baseline); }, [baseline, editor, id]);
   const openMenu = (x: number, y: number) => {
     const active = document.activeElement;

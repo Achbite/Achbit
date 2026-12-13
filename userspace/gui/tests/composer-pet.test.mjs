@@ -196,3 +196,62 @@ test('pet lists only navigable live chats, prioritizes decisions and keeps dupli
     assert.deepEqual(petActivity(catalog, { decision: { run: { status } } }, 'zh-CN'), { baseline: 'rest', sessions: [] });
   }
 });
+
+test('a readiness failure restores the embedded pet without affecting a later window', async t => {
+  const [{ createDesktopPetPublisher }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/desktopPublisher.ts']);
+  const changes = [], calls = [];
+  const publish = createDesktopPetPublisher(error => changes.push(error), async (appearance, failed) => {
+    calls.push({ appearance, failed });
+  });
+  const pet = { id: 'ahuang', language: 'zh-CN', choices: [], baseline: 'rest', sessions: [] };
+  await publish(pet);
+  await publish({ ...pet });
+  assert.equal(calls.length, 1, 'a duplicate activity notification keeps the existing channel');
+  calls[0].failed('monitor unavailable');
+  assert.equal(changes.at(-1), 'monitor unavailable');
+  await publish(pet);
+  assert.equal(calls.length, 2, 'a failed creation can be retried even with an unchanged appearance');
+  assert.equal(changes.at(-1), null);
+  calls[0].failed('old window');
+  await publish(null);
+  calls[1].failed('disabled window');
+  assert.equal(changes.at(-1), null);
+  assert.equal(calls.at(-1).appearance, null);
+});
+
+test('ready can fail before creation returns, or while a replacement is queued', async t => {
+  const [{ createDesktopPetPublisher }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/desktopPublisher.ts']);
+  const changes = [], calls = [];
+  const opening = Promise.withResolvers();
+  const publish = createDesktopPetPublisher(error => changes.push(error), async (appearance, failed) => {
+    calls.push(appearance.id);
+    if (appearance.id === 'ahuang') {
+      failed('placement failed');
+      await opening.promise;
+    } else throw new Error('creation rejected');
+  });
+  const pet = { id: 'ahuang', language: 'zh-CN', choices: [], baseline: 'rest', sessions: [] };
+  const first = publish(pet);
+  const second = publish({ ...pet, id: 'sixi' });
+  await Promise.resolve();
+  assert.deepEqual(calls, ['ahuang']);
+  opening.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(changes, ['placement failed', 'creation rejected']);
+});
+
+test('size changes reach the current desktop pet and survive a skin change without duplicate updates', async t => {
+  const [{ createDesktopPetPublisher }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/desktopPublisher.ts']);
+  const changes = [];
+  const publish = createDesktopPetPublisher(assert.ifError, async next => { changes.push([next.id, next.size]); });
+  const pet = { id: 'ahuang', language: 'zh-CN', choices: [], baseline: 'rest', sessions: [] };
+  for (const size of [100, 75, 75, 200]) await publish({ ...pet, size });
+  await publish({ ...pet, id: 'feiwan', size: 200 });
+  assert.deepEqual(changes, [['ahuang', 100], ['ahuang', 75], ['ahuang', 200], ['feiwan', 200]]);
+});
+
+test('an older setting or malformed value keeps a usable default size', async t => {
+  const [{ petSize }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/catalog.ts']);
+  for (const saved of [undefined, null, '150', NaN, Infinity, 0, 74, 201, 102.5]) assert.equal(petSize(saved), 100);
+  for (const saved of [75, 100, 125, 200]) assert.equal(petSize(saved), saved);
+});

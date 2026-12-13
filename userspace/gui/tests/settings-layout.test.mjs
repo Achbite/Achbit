@@ -97,8 +97,12 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   assert.deepEqual(entries.filter(entry => entry.category === 'general').map(entry => entry.id), generalKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'agent').map(entry => entry.id), agentKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'permissions').map(entry => entry.id), accessKeys);
-  assert.deepEqual(entries.filter(entry => entry.category === 'gui').map(entry => entry.id), ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet']);
+  assert.deepEqual(entries.filter(entry => entry.category === 'gui').map(entry => entry.id), ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet', 'gui.composerPetSize']);
   assert.equal(DEFAULT_USER_SETTINGS['gui.composerPet'], 'off');
+  assert.equal(DEFAULT_USER_SETTINGS['gui.composerPetSize'], 100);
+  assert.match(appearance.html, language === 'zh-CN' ? /桌宠大小/ : /Pet size/);
+  assert.match(appearance.html, /type="range"[^>]*min="75"[^>]*max="200"[^>]*step="5"[^>]*value="100"/);
+  assert.match(appearance.html, language === 'zh-CN' ? /恢复 100%/ : /Reset to 100%/);
   assert.match(appearance.html, language === 'zh-CN' ? /输入框桌宠/ : /Composer pet/);
   for (const pet of ['off', 'feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan']) assert.ok(appearance.html.includes('value="' + pet + '"'));
   initial.errorMessage = 'settings_write_failed: permission denied';

@@ -2,6 +2,14 @@ import { settingText, type UiLanguage } from '../../i18n';
 import type { UiPluginEntry } from '../runtime';
 
 export const PET_SETTING = 'gui.composerPet';
+export const PET_SIZE_SETTING = 'gui.composerPetSize';
+export const PET_SIZE_RANGE = { min: 75, max: 200, step: 5 };
+
+export function petSize(value: unknown): number {
+  const { min, max, step } = PET_SIZE_RANGE;
+  return typeof value === 'number' && value >= min && value <= max && value % step === 0 ? value : 100;
+}
+
 export const BUILTIN_PETS = ['feiwan', 'jiangyuan', 'ahuang', 'sixi', 'huajuan'] as const;
 export type BuiltinPet = typeof BUILTIN_PETS[number];
 

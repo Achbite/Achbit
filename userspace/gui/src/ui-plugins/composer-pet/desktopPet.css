@@ -55,7 +55,8 @@ html, body, #root, .composer-pet {
 }
 .pet-activity:hover { filter: brightness(1.18); }
 .pet-activity:active { transform: translateY(1px); }
-.composer-pet:has(.pet-activity) .pet-heart { left: 16%; }
+/* The actor is centred in the window. Keep the heart clear of the 99+ badge. */
+.composer-pet:has(.pet-activity) .pet-heart { left: min(16%, calc(50% + 50vw - 62px)); }
 .composer-pet__ball { pointer-events: none; }
 .pet-heart {
   position: absolute;
