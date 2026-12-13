@@ -34,8 +34,6 @@ pub(crate) fn start_workers(state: &HostState, data: &Path) -> Workers {
     let join = tokio::spawn(async move {
         let mut changes = store::subscribe_changes();
         let mut running = JoinSet::new();
-        let c = catalog.clone();
-        let s = session.clone();
         let mut recovered = false;
         loop {
             if *shutdown.borrow() {
@@ -43,9 +41,13 @@ pub(crate) fn start_workers(state: &HostState, data: &Path) -> Workers {
             }
             let mut retry = false;
             if !recovered {
-                let c = c.clone();
-                let s = s.clone();
-                match tokio::task::spawn_blocking(move || store::recover_external(&c, &s)).await {
+                let catalog = catalog.clone();
+                let session = session.clone();
+                match tokio::task::spawn_blocking(move || {
+                    store::recover_external(&catalog, &session)
+                })
+                .await
+                {
                     Ok(Ok(())) => recovered = true,
                     result => {
                         eprintln!("external_agent_recovery_failed: {result:?}");
@@ -54,9 +56,13 @@ pub(crate) fn start_workers(state: &HostState, data: &Path) -> Workers {
                 }
             }
             while recovered && running.len() < 4 && !*shutdown.borrow() {
-                let c = catalog.clone();
-                let s = session.clone();
-                match tokio::task::spawn_blocking(move || store::claimed_external(&c, &s)).await {
+                let claim_catalog = catalog.clone();
+                let claim_session = session.clone();
+                match tokio::task::spawn_blocking(move || {
+                    store::claimed_external(&claim_catalog, &claim_session)
+                })
+                .await
+                {
                     Ok(Ok(Some(job))) => {
                         running.spawn(run_job(
                             catalog.clone(),
@@ -75,9 +81,9 @@ pub(crate) fn start_workers(state: &HostState, data: &Path) -> Workers {
                     }
                 }
             }
-            let c = catalog.clone();
+            let catalog = catalog.clone();
             let deadline =
-                match tokio::task::spawn_blocking(move || store::next_duty_delay(&c)).await {
+                match tokio::task::spawn_blocking(move || store::next_duty_delay(&catalog)).await {
                     Ok(Ok(delay)) => delay,
                     e => {
                         eprintln!("external_agent_duty_schedule_failed: {e:?}");
@@ -128,6 +134,18 @@ pub(super) fn registration_home(data_root: &Path, id: &str) -> Result<PathBuf, S
     }
     Ok(current)
 }
+
+fn initial_history_source(job: &store::ExternalJob) -> serde_json::Value {
+    let headless = job.transport == "antigravity-headless";
+    let driver = if headless { "antigravity" } else { &job.kind };
+    let reason = if job.kind == "custom" && !headless {
+        "unsupported"
+    } else {
+        "pending"
+    };
+    serde_json::json!({ "kind": "unavailable", "driver": driver, "reason": reason })
+}
+
 async fn run_job(
     catalog: PathBuf,
     session: PathBuf,
@@ -151,13 +169,19 @@ async fn run_job(
                 return Err("external_agent_transport_invalid".into());
             }
             if job.owner_session.is_some() {
-                let (c, s, j) = (catalog.clone(), session.clone(), job.clone());
+                let catalog = catalog.clone();
+                let session = session.clone();
+                let job = job.clone();
                 tokio::task::spawn_blocking(move || {
-                    let agy=j.transport=="antigravity-headless";
-                    let driver=if agy {"antigravity"} else {&j.kind};
-                    let source=serde_json::json!({"kind":"unavailable","driver":driver,"reason":if j.kind=="custom" && !agy {"unsupported"}else{"pending"}});
-                    store::activity::bind_history(&c,&s,&j,&source)
-                }).await.map_err(|e|e.to_string())??;
+                    store::activity::bind_history(
+                        &catalog,
+                        &session,
+                        &job,
+                        &initial_history_source(&job),
+                    )
+                })
+                .await
+                .map_err(|error| error.to_string())??;
             }
             // Reject unsupported native transports before preparing or copying
             // anything from an account. History and the failed receipt still
@@ -206,9 +230,9 @@ async fn run_job(
         };
         tokio::pin!(execute);
         let is_cancelled = || {
-            let c = catalog.clone();
-            let j = job.clone();
-            tokio::task::spawn_blocking(move || store::external_cancelled(&c, &j))
+            let catalog = catalog.clone();
+            let job = job.clone();
+            tokio::task::spawn_blocking(move || store::external_cancelled(&catalog, &job))
         };
         let mut stop_reason = None;
         let result = loop {
@@ -240,12 +264,12 @@ async fn run_job(
     let mut delay = Duration::from_millis(300);
     let mut previous_error = None;
     loop {
-        let c = catalog.clone();
-        let s = session.clone();
-        let j = job.clone();
-        let t = text.clone();
+        let catalog = catalog.clone();
+        let session = session.clone();
+        let job = job.clone();
+        let text = text.clone();
         let error = match tokio::task::spawn_blocking(move || {
-            store::finish_external_with_release(&c, &s, &j, status, &t, released)
+            store::finish_external_with_release(&catalog, &session, &job, status, &text, released)
         })
         .await
         {

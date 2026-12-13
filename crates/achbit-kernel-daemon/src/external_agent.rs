@@ -902,13 +902,9 @@ async fn launch_unix(
     if kind == Kind::Custom {
         let r = run.as_mut().ok_or("external_oneshot_requires_attempt")?;
         let outcome = oneshot::execute(&mut owner, r, input, output).await;
-        let cleanup = tokio::task::spawn_blocking(move || owner.close())
-            .await
-            .map_err(|e| e.to_string())?;
+        let cleanup = tokio::task::spawn_blocking(move || owner.close()).await;
         drain.abort();
-        *released = cleanup.is_ok();
-        cleanup?;
-        return outcome.map(Value::String);
+        return finish_process(outcome.map(Value::String), cleanup, released);
     }
     let mut wire = Wire::new(kind, BufReader::new(input), output);
     #[cfg(target_os = "macos")]
@@ -1005,16 +1001,23 @@ async fn launch_unix(
     })
     .await;
     drain.abort();
-    let mut result = protocol;
-    let cleanup = cleanup.map_err(|e| e.to_string()).and_then(|r| r);
-    *released = cleanup.is_ok();
-    if let Err(error) = cleanup {
-        result = Err(match result {
-            Err(original) => format!("{original}; {error}"),
-            Ok(_) => error,
-        });
-    }
+    let result = finish_process(protocol, cleanup, released);
     settle_command_evidence(run.as_ref(), evidence, result).await
+}
+
+#[cfg(unix)]
+fn finish_process(
+    outcome: Result<Value, String>,
+    cleanup: Result<Result<(), String>, tokio::task::JoinError>,
+    released: &mut bool,
+) -> Result<Value, String> {
+    let cleanup = cleanup.unwrap_or_else(|error| Err(error.to_string()));
+    *released = cleanup.is_ok();
+    match (outcome, cleanup) {
+        (outcome, Ok(())) => outcome,
+        (Ok(_), Err(error)) => Err(error),
+        (Err(original), Err(error)) => Err(format!("{original}; {error}")),
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -1182,6 +1185,32 @@ pub(crate) async fn read_evidence_via_mcp(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn process_release_reports_execution_and_cleanup_failures_in_order() {
+        let failed = || Err("delivery failed".to_owned());
+        let mut released = true;
+        let result = finish_process(failed(), Ok(Err("close failed".into())), &mut released);
+        assert_eq!(result.unwrap_err(), "delivery failed; close failed");
+        assert!(!released);
+        let pending = tokio::spawn(std::future::pending::<Result<(), String>>());
+        pending.abort();
+        let error = finish_process(failed(), pending.await, &mut released).unwrap_err();
+        assert!(error.starts_with("delivery failed; ") && error.contains("cancelled"));
+        assert!(!released);
+        assert_eq!(
+            finish_process(failed(), Ok(Ok(())), &mut released),
+            failed()
+        );
+        assert!(released);
+        let result = finish_process(
+            Ok(json!("delivered")),
+            Ok(Err("close failed".into())),
+            &mut released,
+        );
+        assert_eq!(result.unwrap_err(), "close failed");
+        assert!(!released);
+    }
 
     // This integration test needs the actual platform sandbox (container user
     // namespaces or macOS Seatbelt). Ordinary parser tests run everywhere.
