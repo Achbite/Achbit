@@ -160,6 +160,25 @@ struct PluginSource {
 }
 
 impl PluginSource {
+    // Only index static names here. Discovery must neither start a provider nor
+    // disclose its schemas, instructions or internal handles in the result.
+    fn operation_names(&self) -> &'static str {
+        match self.contribution {
+            PluginContribution::Document => crate::local_agent_tool_catalog::DOCUMENT_RENDER_TOOL,
+            PluginContribution::Host => {
+                static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                    crate::browser_tools::definitions()
+                        .into_iter()
+                        .map(|(name, _, _)| name)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+                &NAMES
+            }
+            _ => "",
+        }
+    }
+
     fn file_entry(&self) -> Option<&Path> {
         self.implementation.get("path")?.as_str().map(Path::new)
     }
@@ -397,47 +416,76 @@ pub(crate) fn search_scoped(
     is_child_agent: bool,
 ) -> Result<Value, String> {
     let (revision, sources, _) = plugin_catalog(settings, scope)?;
-    let words = query.to_lowercase();
+    let query = query.trim().to_lowercase();
+    let uri_query = query.starts_with("plugin://") && !query.contains(char::is_whitespace);
+    let terms = query
+        .split_whitespace()
+        .map(|term| (term, term.contains('_').then(|| term.replace('_', "."))))
+        .collect::<Vec<_>>();
     let mut matches = Vec::new();
-    for source in sources.into_values() {
-        let source = match source {
-            PluginCatalogEntry::Skill(locator) if locator.public.enabled => {
-                match skill_plugin(&locator) {
-                    Ok(source) => PluginCatalogEntry::Loaded(source),
-                    Err(_) => continue,
-                }
-            }
-            source => source,
-        };
-        if matches!(&source, PluginCatalogEntry::Loaded(source) if source.manual_only()) {
-            continue;
-        }
-        let capabilities = match &source {
-            PluginCatalogEntry::Loaded(source) => source.capability_summary.clone(),
-            _ => String::new(),
-        };
-        let item = source.into_public();
-        if item.uri == SESSION_DIAGNOSTICS_URI
-            || !item.enabled
-            || !item.available
+    for entry in sources.into_values() {
+        let item = entry.public();
+        if !item.enabled
+            || item.uri == SESSION_DIAGNOSTICS_URI
             || !plugin_allowed_for_session(&item.uri, is_child_agent)
+            || (uri_query && !item.uri.to_lowercase().contains(&query))
         {
             continue;
         }
-        let searchable = format!(
-            "{} {} {} {capabilities}",
-            item.uri, item.display_name, item.short_description
-        )
-        .to_lowercase();
-        if words
-            .split_whitespace()
-            .all(|word| searchable.contains(word))
-        {
-            matches.push(json!({"uri":item.uri,"displayName":item.display_name,"shortDescription":item.short_description}));
+        let source = match entry {
+            PluginCatalogEntry::Skill(locator) => match skill_plugin(&locator) {
+                Ok(source) => source,
+                Err(_) => continue,
+            },
+            PluginCatalogEntry::Loaded(source) => source,
+            PluginCatalogEntry::Unavailable(_) => continue,
+        };
+        let item = &source.public;
+        if !item.available || source.manual_only() {
+            continue;
         }
+        if !terms.is_empty() && !uri_query {
+            let searchable = format!(
+                "{} {} {} {} {}",
+                item.uri,
+                item.display_name,
+                item.short_description,
+                source.capability_summary,
+                source.operation_names()
+            )
+            .to_lowercase();
+            if !terms.iter().all(|(term, alias)| {
+                searchable.contains(*term)
+                    || alias.as_ref().is_some_and(|name| searchable.contains(name))
+            }) {
+                continue;
+            }
+        }
+        let id = item
+            .uri
+            .strip_prefix("plugin://")
+            .and_then(|uri| uri.split_once('@'))
+            .map(|(id, _)| id);
+        let rank = if item.uri.eq_ignore_ascii_case(&query) {
+            0
+        } else if id.is_some_and(|id| id.eq_ignore_ascii_case(&query)) {
+            1
+        } else if !query.is_empty() && item.display_name.to_lowercase() == query {
+            2
+        } else {
+            3
+        };
+        matches.push((rank, source.public));
     }
+    // Keep catalog order for browsing and ties. Page only after exact matches.
+    matches.sort_by_key(|(rank, _)| *rank);
     let total = matches.len();
-    let plugins: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
+    let plugins: Vec<_> = matches
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(_, item)| json!({"uri":item.uri,"displayName":item.display_name,"shortDescription":item.short_description}))
+        .collect();
     let end = offset.saturating_add(plugins.len());
     let next_offset = (end < total).then_some(end);
     Ok(json!({"revision":revision,"plugins":plugins,"total":total,"nextOffset":next_offset}))
@@ -852,8 +900,8 @@ fn plugin_catalog(
             public: PublicPluginCatalogItem {
                 uri: uri.into(),
                 display_name: "Documents".into(),
-                short_description: "生成 HTML、PDF 或 Markdown 文档，按需使用排版模板与字体指导。"
-                    .into(),
+                short_description:
+                    "生成和渲染 HTML、PDF 或 Markdown 文档，按需使用排版模板与字体指导。".into(),
                 icon_ref: None,
                 management: Some(json!({"key":"plugins.disabled","id":uri})),
                 activation_media_types: vec![],
@@ -1589,6 +1637,39 @@ mod tests {
                 .diagnostics_instance()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn scoped_lookup_matches_operations_and_ranks_exact_ids_before_paging() {
+        let documents = "plugin://documents@builtin";
+        for query in [
+            "documents markdown render",
+            "document.render",
+            "document_render",
+            "渲染 Markdown",
+            "Markdown render",
+            documents,
+        ] {
+            let page = search_plugins(&json!({}), &[], query, 1, 0, false).unwrap();
+            assert_eq!(page["plugins"][0]["uri"], documents, "{query}");
+            assert_eq!(page["plugins"][0].as_object().unwrap().len(), 3);
+        }
+        // Supply a deterministic exact-id match even without packaged sidecars.
+        let settings = json!({"mcp.servers":json!([{
+            "id":"render", "name":"Demo renderer", "description":"Show an example.",
+            "command":"python3", "args":"example.py"
+        }]).to_string()});
+        let exact = search_plugins(&settings, &[], "render", 1, 0, false).unwrap();
+        assert_eq!(exact["plugins"][0]["uri"], "plugin://render@mcp");
+        let more = search_plugins(&settings, &[], "render", 1, 1, false).unwrap();
+        assert_eq!(more["plugins"][0]["uri"], documents);
+        let disabled = json!({"plugins.disabled":json!([documents]).to_string()});
+        for query in ["document.render", "documents markdown render", documents] {
+            assert_eq!(
+                search_plugins(&disabled, &[], query, 20, 0, false).unwrap()["total"],
+                0
+            );
+        }
     }
 
     #[test]

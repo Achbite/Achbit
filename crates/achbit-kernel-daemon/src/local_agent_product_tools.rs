@@ -176,7 +176,7 @@ impl ProductTools {
 
     pub(crate) fn definitions() -> Vec<(&'static str, String, Value)> {
         vec![
-            ("plugin.search", "Find enabled tools and Skills by operation or file format. Choose from their summaries. Try fewer keywords for a broader search.".into(), json!({
+            ("plugin.search", "Find available plugins and Skills. Search a supplied URI directly, or use a short name, operation or file format. Try fewer keywords on an empty result.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
                     "query":{"type":"string","maxLength":240,"description":"Short literal keywords; all must match. Omit to browse the catalog."},
                     "limit":{"type":"integer","minimum":1,"description":"Page size; defaults to 20. More results remain accessible through nextOffset."},

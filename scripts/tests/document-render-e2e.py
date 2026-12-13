@@ -85,7 +85,8 @@ class Handler(fixture.MockProviderHandler):
             self.send_header("connection", "close")
             self.end_headers()
             if state.calls == 1:
-                search = next(entry["name"] for entry in functions if {"query", "offset"} <= entry["parameters"].get("properties", {}).keys())
+                search, = (entry["name"] for entry in functions
+                           if entry["name"] == "plugin_search" and {"query", "offset"} <= entry["parameters"].get("properties", {}).keys())
                 self._send_tool_calls([(key, search, {"query": query}) for key, query in (
                     ("document-input", "pdf document"), ("read-file", "view read file"),
                     ("read-zh", "PDF 提取文本"), ("read-operation", "pdf.read"), ("document-output", "create PDF"))])

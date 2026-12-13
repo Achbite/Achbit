@@ -174,6 +174,8 @@ trait ToolProvider: Send {
 
 struct ProductToolProvider(Arc<ProductTools>);
 
+pub(crate) const DOCUMENT_RENDER_TOOL: &str = "document.render";
+
 struct DocumentToolProvider {
     instance: String,
 }
@@ -188,8 +190,8 @@ impl ToolProvider for DocumentToolProvider {
                 provider_ref: "achbit:documents".into(),
                 plugin_uri: Some("plugin://documents@builtin".into()),
                 plugin_instance_ref: Some(self.instance.clone()),
-                contribution_ref: format!("{}/document.render", self.instance),
-                name: "document.render".into(),
+                contribution_ref: format!("{}/{DOCUMENT_RENDER_TOOL}", self.instance),
+                name: DOCUMENT_RENDER_TOOL.into(),
                 description: "Create and archive a document in the selected workspace. Supply complete HTML or Markdown, or self-contained Typst source for PDF. PDF images use inline bytes; its renderer reads the supplied source rather than external files or imports. Returns the file result and artifactId; use artifact.present to deliver it. Source limit: 1 MiB; PDF limit: 32 MiB.".into(),
                 input_schema: documents::input_schema(),
                 effect_class: None,
