@@ -29,7 +29,8 @@ export default function ThemePicker({ label, choices, selected, mode, accent, di
   const keyboardOpen = useRef(false);
   const restoreFocus = useRef<boolean | null>(null);
   const id = useId();
-  const current = choices.find((choice) => choice.id === selected)!;
+  const currentIndex = choices.findIndex(choice => choice.id === selected);
+  const current = choices[currentIndex]!;
   useLayoutEffect(() => {
     if (!open || !menu.current || !trigger.current) return;
     const popup = menu.current;
@@ -63,7 +64,7 @@ export default function ThemePicker({ label, choices, selected, mode, accent, di
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    if (keyboardOpen.current) options.current[choices.findIndex((choice) => choice.id === selected)]?.focus();
+    if (keyboardOpen.current) options.current[currentIndex]?.focus();
   }, [open]);
   useEffect(() => {
     if (!open && !disabled && restoreFocus.current !== null && origin.current) {
@@ -75,7 +76,8 @@ export default function ThemePicker({ label, choices, selected, mode, accent, di
   const expand = (keyboard: boolean) => {
     origin.current = interaction ? interaction.capture(trigger.current) : captureFocusReturn(trigger.current);
     keyboardOpen.current = keyboard;
-    setOpen(true);
+    if (open && keyboard) options.current[currentIndex]?.focus();
+    else setOpen(true);
   };
   const close = (keyboard = interaction?.keyboard ?? keyboardOpen.current) => {
     restoreFocus.current = keyboard;

@@ -1,4 +1,4 @@
-export async function checkDisplayPlugins({navigate, evaluate, until, record, click, cmd}) {
+export async function checkDisplayPlugins({navigate, evaluate, until, record, click, cmd, key}) {
   await navigate('session-handoff', {displayPlugins: 'fault'});
   const view = '[data-ui-owner="region.workbench.layout"][data-ui-plugin="layout"]';
   const alert = '[data-ui-owner="region.workbench.layout"][role="alert"]';
@@ -144,7 +144,18 @@ export async function checkDisplayPlugins({navigate, evaluate, until, record, cl
   await until(`document.querySelector('.plugin-import .settings-actions button:last-child')`);
   await click('.plugin-import .settings-actions button:last-child');
   await until(`!document.querySelector('.plugin-import')`);
-  await click(row('b') + ' .plugin-manager__detail .settings-actions .settings-button--quiet');
+  const remove = row('b') + ' .plugin-manager__detail .settings-actions button[data-variant=danger]';
+  const dialog = 'dialog[open] .achbit-gui-text-dialog footer';
+  await evaluate(`document.querySelector('${remove}').focus()`);
+  await key('Enter');
+  await until(`document.activeElement===document.querySelector('${dialog} button:first-child')`);
+  await key('Escape');
+  await until(`!document.querySelector('${dialog}') && document.activeElement===document.querySelector('${remove}')`);
+  const cancelled = await evaluate("!displayFixture.management.some(item=>item.action==='remove')");
+  await record('plugin-removal-cancel', {cancelled}, cancelled);
+  await click(remove);
+  await until(`document.querySelector('${dialog} button[data-variant=danger]')`);
+  await click(dialog + ' button[data-variant=danger]');
   await until(`!document.querySelector('${row('b')}') && document.querySelector('${toggle('a')}')?.checked`);
   const legacy = '[id="setting-plugin-ui:/fixture/theme"] input[role="switch"]';
   await click(legacy);

@@ -311,6 +311,7 @@
     "workspaceDialog.title": "Open Workspace",
     "workspaceDialog.parent": "Go to parent folder",
     "workspaceDialog.up": "Up",
+    "workspaceDialog.address": "Folder path",
     "workspaceDialog.addressPlaceholder": "Enter or paste an absolute path, then press Enter",
     "workspaceDialog.go": "Go",
     "workspaceDialog.systemFolder": "System Folder",

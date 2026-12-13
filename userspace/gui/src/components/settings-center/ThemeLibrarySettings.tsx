@@ -20,6 +20,7 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
   const [importing, setImporting] = useState(false);
   const [text, setText] = useState('');
   useInterfaceReloadGuard(importing && text.trim().length > 0, t(language, 'settings.themes.importTitle'), busy);
+  const json = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const target = useSettingsSearchTarget(THEME_LIBRARY_SETTING);
   useSettingsSearchEntries('themes', [{ id: THEME_LIBRARY_SETTING, category: 'gui', title: t(language, 'settings.themes.title'), keywords: '主题 配色 导入 浅色 深色 轻量工作台 温润阅读 雾银 theme colors import presets Light Workbench Warm Reading Mist Silver Catppuccin Gruvbox Nord' }]);
@@ -98,7 +99,7 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
       {notice && <p className="appearance-config-box__hint" role="status">{notice}</p>}
       {(configError || (!importing && error)) && <p className="settings-error" role="alert">{configError || error}</p>}
     </div>
-    {importing && <ModalDialog className="appearance-import-overlay" aria-labelledby="theme-import-heading" busy={busy} onClose={() => { setImporting(false); setError(null); }}>
+    {importing && <ModalDialog initialFocusRef={json} className="appearance-import-overlay" aria-labelledby="theme-import-heading" busy={busy} onClose={() => { setImporting(false); setError(null); }}>
       <div className="appearance-import-dialog">
         <h3 id="theme-import-heading">{t(language, 'settings.themes.importTitle')}</h3>
         <p>{t(language, 'settings.themes.importHint')}</p>
@@ -109,7 +110,7 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
         }} />
         <button type="button" className="settings-button" disabled={busy} onClick={() => file.current?.click()}>{t(language, 'settings.themes.chooseFile')}</button>
         <label className="appearance-import-input">{t(language, 'settings.themes.json')}
-          <textarea autoFocus value={text} disabled={busy} spellCheck={false} placeholder={'{ "name": "My Theme", "dark": { "accent": "…" } }'}
+          <textarea ref={json} value={text} disabled={busy} spellCheck={false} placeholder={'{ "name": "My Theme", "dark": { "accent": "…" } }'}
             onChange={(event) => { setText(event.target.value); setError(null); }} />
         </label>
         {pending && <div className="appearance-import-preview">

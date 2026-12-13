@@ -149,6 +149,7 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
           </button>
           <input
             className="ws-open-dialog__address"
+            aria-label={t(language, 'workspaceDialog.address')}
             value={addressInput}
             onChange={(event) => setAddressInput(event.target.value)}
             onKeyDown={(event) => {

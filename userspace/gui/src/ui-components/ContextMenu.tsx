@@ -12,7 +12,8 @@ export function ContextMenu({ x, y, className, id, label, anchor, align = 'start
   const menu = useRef<HTMLDivElement>(null);
   const interaction = useInteractionFocus();
   const trigger = useRef((interaction ? interaction.capture() : captureFocusReturn()).target);
-  useDismissibleLayer({ open: true, roots: [menu, anchor ?? trigger], trigger: anchor ? undefined : trigger, onDismiss: onClose });
+  // A focus return target may be the whole reading surface. Only an explicit anchor owns menu clicks.
+  useDismissibleLayer({ open: true, roots: anchor ? [menu, anchor] : [menu], trigger: anchor ? undefined : trigger, onDismiss: onClose });
   useLayoutEffect(() => {
     if (menu.current) focusOpenedPanel(menu.current, menu.current.querySelector('button:not(:disabled)'), interaction);
   }, [interaction]);

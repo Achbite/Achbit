@@ -293,10 +293,12 @@
   font-size: var(--ac-font-micro);
 }
 
-:root[data-product='achbit-gui'] .ws-open-dialog__address:focus {
-  border-color: var(--ac-border-strong, var(--line));
-  outline: none;
-  outline-offset: -1px;
+:root[data-product='achbit-gui'] .ws-open-dialog__address:focus-visible {
+  border-color: var(--ac-accent);
+}
+
+@media (forced-colors: active) {
+  :root[data-product='achbit-gui'] .ws-open-dialog__address:focus-visible { border-color: Highlight; }
 }
 
 :root[data-product='achbit-gui'] .ws-open-dialog__btn {
