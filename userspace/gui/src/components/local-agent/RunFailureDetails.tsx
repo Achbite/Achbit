@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { LocalAgentError, ProviderActivityProjection, ProviderAttemptFact, TranscriptRun, SessionProjection } from '@achbit/protocol';
+import type { LocalAgentError, ProviderActivityProjection, ProviderAttemptFact, TranscriptRun } from '@achbit/protocol';
 import { providerNeedsContinuation, runFailureKind } from '@achbit/protocol';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { useLocalAgentStore } from '../../state/localAgentStore';

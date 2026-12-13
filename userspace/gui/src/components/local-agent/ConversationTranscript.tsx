@@ -18,6 +18,7 @@ import { PlanPreviewCard } from './PlanPreviewCard';
 import ProviderStageStatus from './ProviderStageStatus';
 import { ConversationProcessToggle } from './ConversationProcess';
 import { SourceReferences } from './SourceReferences';
+import { MarkdownReading } from './MarkdownReading';
 import { BufferedMarkdown, MarkdownContent } from './BufferedMarkdown';
 import PlanCard from './PlanCard';
 import { ToolActivityGroup } from './ToolActivityDetails';
@@ -248,8 +249,9 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
             )}
           </div>
           {(item.value.role === 'assistant' || item.value.role === 'user') && (
-            <TranscriptMessageActions message={item.value} language={language} copied={copiedMessageId === item.value.messageId}
-              busy={submitting} canEdit={canEditMessage} onCopy={copyVisibleMessage}
+            <TranscriptMessageActions sessionId={sessionKey} message={item.value} language={language} copied={copiedMessageId === item.value.messageId}
+              busy={item.value.role === 'assistant' && submitting}
+              canEdit={item.value.role === 'user' && !item.value.runId && canEditMessage} onCopy={copyVisibleMessage}
               history={active && item.value.role === 'assistant' && sourceChats.has(item.value.runId)
                 ? <HistoryReferences sources={sourceChats.get(item.value.runId)!} language={language} /> : undefined}
               onBranch={projection?.agentContext || !sessionKey ? undefined : createBranch}
@@ -363,18 +365,26 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const navigation = useMemo(() => conversationNavigation(committedRounds, projection?.interactions), [committedRounds, projection?.interactions]);
   const latestUserRow = navigation.at(-1)?.key;
   const requestedAnchor = useMessageAnchor(sessionKey);
+  const requestedRow = useMemo(() => {
+    if (requestedAnchor) for (const round of committedRounds) {
+      const row = round.rows.find(candidate => candidate.item?.type === 'message'
+        && candidate.item.value.messageId === requestedAnchor.messageId);
+      if (row) return row.key;
+    }
+  }, [committedRounds, requestedAnchor]);
+  const rowKey = requestedRow ?? viewport.openingAnchor ?? committedRounds.at(-1)?.rows.at(-1)?.key;
+  const markdownReading = useMemo(() => ({ rowKey, beforeLayout: active ? viewport.beforeHistoryLayout : undefined }),
+    [rowKey, active, viewport.beforeHistoryLayout]);
   useEffect(() => {
     if (!active || loading || !requestedAnchor || !projection) return;
     const frame = window.requestAnimationFrame(() => {
       if (useLocalAgentStore.getState().sessionId !== sessionKey) return;
-      const row = committedRounds.flatMap(round => round.rows).find(candidate => candidate.item?.type === 'message'
-        && candidate.item.value.messageId === requestedAnchor.messageId);
-      if (row) viewport.scrollToAnchor(row.key);
+      if (requestedRow) viewport.scrollToAnchor(requestedRow);
       else setUiActionError(t(language, 'agent.message.unavailable'));
       consumeMessageAnchor(requestedAnchor);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [active, loading, requestedAnchor, projection, committedRounds, sessionKey, viewport, language, setUiActionError]);
+  }, [active, loading, requestedAnchor, projection, requestedRow, sessionKey, viewport, language, setUiActionError]);
   useEffect(() => {
     const diagnostics = globalThis.window?.__ACHBIT_DEBUG_UI__;
     const body = viewport.bodyRef.current;
@@ -468,7 +478,9 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       )}
       {history?.error && <p role="alert">{history.error}</p>}
       {history?.earlier && <button type="button" onClick={loadEarlier}>{t(language, 'agent.reasoning.earlier')}</button>}
-      {rounds.map(round => renderRound(round))}
+      <MarkdownReading.Provider value={markdownReading}>
+        {rounds.map(round => renderRound(round))}
+      </MarkdownReading.Provider>
       {content && <UiEventStack sessionId={content.sessionId} language={language} />}
       {runView && <StoppedRunStatus projection={runView} language={language} onError={setUiActionError} />}
       {runView && <RunFailureDetails key={runView.run?.runId} projection={runView} language={language} onError={setUiActionError} />}

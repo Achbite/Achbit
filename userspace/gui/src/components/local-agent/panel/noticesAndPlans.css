@@ -1,0 +1,180 @@
+/* Notification-type UI: published once, scoped to its Session and expired by the store. */
+.local-agent__ui-events { display: flex; flex-direction: column; gap: 2px; margin: 8px 0; }
+.local-agent__ui-event { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px;
+  color: var(--ac-muted); font-size: var(--ac-font-caption); }
+.local-agent__ui-event > svg { flex: none; }
+.local-agent__ui-event > span { min-width: 0; overflow-wrap: anywhere; }
+.local-agent__ui-event--success > svg { color: var(--ac-success); }
+.local-agent__ui-event--warning > svg { color: var(--ac-warning); }
+.local-agent__ui-event > button { flex: none; margin-left: auto; }
+
+.local-agent__plan-card {
+  width: 100%;
+  margin: 18px 0 24px;
+}
+
+.local-agent .local-agent__plan-card-summary {
+  display: grid;
+  width: 100%;
+  min-height: 48px;
+  grid-template-columns: 18px minmax(0, 1fr) auto 16px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 14px;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  background: var(--ac-surface);
+  box-shadow: none;
+  text-align: left;
+}
+
+.local-agent .local-agent__plan-card-summary:hover {
+  border-color: var(--ac-border-strong);
+  background: var(--ac-surface-hover);
+}
+
+.local-agent__plan-card-summary > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--ac-faint);
+}
+
+.local-agent__plan-card-summary > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-body);
+  font-weight: var(--ac-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent__plan-card-status {
+  color: var(--ac-muted);
+  font-size: var(--ac-font-micro);
+  white-space: nowrap;
+}
+
+.local-agent__plan-card--confirmed .local-agent__plan-card-status,
+.local-agent__plan-card--completed .local-agent__plan-card-status {
+  color: var(--ac-success);
+}
+
+.local-agent__plan-card--published .local-agent__plan-card-status {
+  color: var(--ac-warning);
+}
+
+.local-agent__plan-card-chevron {
+  display: grid;
+  place-items: center;
+  color: var(--ac-faint);
+}
+
+.local-agent__plan-card-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.local-agent__plan-document {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--ac-border);
+  border-radius: 14px;
+  background: var(--ac-surface);
+  box-shadow: none;
+}
+
+.local-agent .local-agent__plan-document-meta {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  width: 100%;
+  min-height: 46px;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--ac-border);
+  border-radius: 13px 13px 0 0;
+  background: var(--ac-surface);
+  box-shadow: none;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  text-align: left;
+}
+
+.local-agent .local-agent__plan-document-meta:hover {
+  background: var(--ac-surface-hover);
+  color: var(--ac-muted);
+}
+
+.local-agent__plan-document-meta svg {
+  width: 14px;
+  height: 14px;
+}
+
+.local-agent__plan-document-meta svg:last-child {
+  width: 13px;
+  height: 13px;
+}
+
+.conversation-plan-preview .local-agent__plan-document-meta > svg:last-child { margin-left: auto; }
+
+.local-agent__plan-document-meta .local-agent__plan-card-status {
+  margin-left: auto;
+}
+
+/* Plan prose shares the conversation Markdown scale, including preview content. */
+.conversation-plan-document-body {
+  min-width: 0;
+  padding: 14px 22px 22px;
+}
+
+.conversation-plan-document-content { font-size: var(--ac-font-body); color: var(--ac-foreground); }
+.conversation-plan-document-content > .conversation-plan-title { margin-top: 2px; font-size: 1.5em; }
+.conversation-plan-step h3 { font-size: 1.15em; margin-top: 1.4em; }
+.conversation-plan-step-number { color: var(--ac-muted); font-variant-numeric: tabular-nums; }
+.conversation-plan-verification { margin-top: .8em; }
+.conversation-plan-verification h4 { font-size: .9em; margin: 0; color: var(--ac-muted); }
+.conversation-plan-verification ul { margin-top: .3em; }
+.conversation-plan-verification li > .conversation-markdown > :first-child { margin-top: 0; }
+.conversation-plan-verification li > .conversation-markdown > :last-child { margin-bottom: 0; }
+.conversation-plan-revision-note { font-size: var(--ac-font-label); color: var(--ac-muted); margin: 14px 22px 0; }
+.conversation-plan-preview-note { display: block; color: var(--ac-muted); padding: 0 22px 18px; }
+.conversation-markdown-inline code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); }
+
+.local-agent__plan-manifest {
+  margin: 16px 0 0;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-label);
+}
+
+.local-agent__plan-manifest summary {
+  width: fit-content;
+  cursor: pointer;
+  user-select: none;
+}
+
+.local-agent__plan-manifest ul {
+  margin-top: 7px;
+  list-style: none;
+  padding-left: 0;
+}
+
+.local-agent__plan-manifest code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 620px) {
+  .conversation-plan-document-body {
+    padding: 14px 16px 18px;
+  }
+
+  .local-agent .local-agent__plan-card-summary { grid-template-columns: 16px minmax(0, 1fr) 14px; padding-block: 8px; }
+  .local-agent__plan-card-summary > .local-agent__plan-card-status { grid-column: 2; grid-row: 2; }
+  .local-agent__plan-card-summary > .local-agent__plan-card-chevron { grid-column: 3; grid-row: 1 / span 2; }
+}

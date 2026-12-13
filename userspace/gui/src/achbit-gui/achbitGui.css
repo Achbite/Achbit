@@ -334,7 +334,7 @@ textarea {
   overflow-wrap: anywhere;
 }
 @container sidebar-brand (max-width: 185px) {
-  .achbit-gui-brand:has(+ .project-collaboration-control) > span:last-child {
+  .achbit-gui-brand:has(+ .project-collaboration-control) > .achbit-gui-brand__name {
     position: absolute;
     clip-path: inset(50%);
     width: 1px;

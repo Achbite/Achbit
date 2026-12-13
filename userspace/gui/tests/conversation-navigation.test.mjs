@@ -213,3 +213,33 @@ test('short layouts and virtualized latest rows use the catalog end; hidden view
   assert.equal(active(anchors, 40, { scrollTop: 0, scrollHeight: 0, clientHeight: 0, latestKey: 'latest' }), 'old');
   assert.equal(active([], 40), undefined);
 });
+
+test('history filling above readable text keeps a visible anchor without targeting offscreen content', async t => {
+  const { firstReadingAnchor } = await loadGuiModule(t, '/src/components/local-agent/conversationAnchors.ts');
+  const rows = [0, 20, 50, 100].map((top, i) => ({
+    getBoundingClientRect: () => ({ top, bottom: top + 20 }),
+    querySelector: () => i < 2 ? {} : null,
+  }));
+  assert.equal(firstReadingAnchor(rows, 5, 100), rows[2], 'use the first readable row after the loading indicators');
+  assert.equal(firstReadingAnchor(rows, 5, 50), rows[0], 'keep the first row if nothing readable is in view');
+  assert.equal(firstReadingAnchor(rows, 55, 150), rows[2], 'keep a partially visible message');
+  assert.equal(firstReadingAnchor(rows, 130, 170), undefined);
+});
+
+test('a reflowed long message tracks its visible block only in the same mounted document', async t => {
+  const { ConversationAnchors } = await loadGuiModule(t, '/src/components/local-agent/conversationAnchors.ts');
+  let connected = true, top = 130;
+  const cell = { getBoundingClientRect: () => ({top}), closest: () => cell };
+  const row = { querySelector: () => null, dataset: { conversationAnchor: 'answer' }, contains: node => connected && node === cell,
+    getBoundingClientRect: () => ({ top: -20_000, height: 40_000, bottom: 20_000 }) };
+  const view = { top: 50, bottom: 850, left: 0, width: 800, height: 800 };
+  const body = { ownerDocument: { elementFromPoint: () => cell }, querySelectorAll: () => [row], getBoundingClientRect: () => view };
+  const anchors = new ConversationAnchors();
+  const saved = anchors.capture(body);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), { key: 'answer', offset: -20_050 });
+  top += 5000;
+  assert.equal(anchors.displacement(row, saved, view), 5000);
+  assert.equal(anchors.displacement(row, { ...saved }, view), 0, 'restoring a serialized anchor uses the row');
+  connected = false;
+  assert.equal(anchors.displacement(row, saved, view), 0, 'the original block has been replaced');
+});

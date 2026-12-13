@@ -90,13 +90,7 @@ export function useReadingViewport({
   const capturePosition = useCallback((): Pick<SessionViewport, 'scrollTop' | 'anchor'> => {
     const body = bodyRef.current;
     if (!body) return { scrollTop: observedScrollTopRef.current };
-    const top = body.getBoundingClientRect().top;
-    const node = firstReadingAnchor(anchors.read(body).nodes, top);
-    const bounds = node?.getBoundingClientRect();
-    // Between a disclosure and the next message the next ordered row can lie below
-    // the viewport. Its offset is still the reader's reference when the disclosure grows.
-    return { scrollTop: body.scrollTop, ...(node && bounds
-      ? { anchor: { key: node.dataset.conversationAnchor!, offset: bounds.top - top } } : {}) };
+    return { scrollTop: body.scrollTop, anchor: anchors.capture(body) };
   }, [anchors]);
   useEffect(() => rememberView ? registerInterfaceReloadView('conversationViewports', () => {
     const id = activeViewRef.current;
@@ -125,14 +119,49 @@ export function useReadingViewport({
     const anchor = saved.anchor;
     const node = anchor ? anchors.read(body).byKey.get(anchor.key) : undefined;
     if (!node || node.hidden || !anchor) { writeScrollTop(saved.scrollTop); return; }
-    const targetTop = body.scrollTop + node.getBoundingClientRect().top - body.getBoundingClientRect().top;
-    writeScrollTop(targetTop - anchor.offset);
-    const offset = targetTop - observedScrollTopRef.current;
+    const view = body.getBoundingClientRect();
+    const drift = anchors.displacement(node, anchor, view);
+    const target = body.scrollTop + drift;
+    writeScrollTop(target);
+    if (anchors.hasBlock(anchor) && activeViewRef.current) {
+      // Keep the row fallback accurate if this document is later evicted or reloaded.
+      const actual = node.getBoundingClientRect().top - view.top;
+      if (Math.abs(actual - anchor.offset) > 0.5) {
+        anchor.offset = actual;
+        rememberAnchor?.(activeViewRef.current, anchor, rowSequence(node));
+      }
+      return;
+    }
+    const offset = anchor.offset + target - observedScrollTopRef.current;
     if (saved.visibleOffset !== undefined && Math.abs(offset - saved.visibleOffset) > 0.5 && activeViewRef.current) {
       saved.visibleOffset = offset;
       rememberAnchor?.(activeViewRef.current, { key: anchor.key, offset }, rowSequence(node));
     }
   }, [anchors, writeScrollTop, rememberAnchor]);
+  // A delayed Markdown parse can add thousands of lines above the visible row in
+  // the same frame as a wheel event. Preserve only that row's displacement. A new
+  // answer below it must not move the reader or consume a pending gesture.
+  const historyRounding = useRef(0);
+  const beforeHistoryLayout = useCallback(() => {
+    const body = bodyRef.current;
+    if (!body || !sessionId || activeViewRef.current !== sessionId || pendingViewportRestoreRef.current) return;
+    const view = body.getBoundingClientRect();
+    const row = firstReadingAnchor(anchors.read(body).nodes, view.top, view.bottom);
+    if (!row) return;
+    const offset = row.getBoundingClientRect().top - historyRounding.current;
+    return () => {
+      if (body !== bodyRef.current || !body.contains(row) || activeViewRef.current !== sessionId) return;
+      const drift = row.getBoundingClientRect().top - offset;
+      const top = body.scrollTop;
+      if (drift) body.scrollTop = top + drift;
+      const shift = body.scrollTop - top;
+      // Fractional line heights accumulate across a burst, even with integer scrollTop.
+      historyRounding.current = Math.abs(drift - shift) < 1 ? drift - shift : 0;
+      observedScrollTopRef.current += shift;
+      if (gesture.current) gesture.current.edge += shift;
+    };
+  }, [anchors, sessionId]);
+
   const applyLatestFollowMode = useCallback((following: boolean) => {
     gesture.current = null;
     followingLatestRef.current = following;
@@ -156,6 +185,17 @@ export function useReadingViewport({
         rowSequence(anchors.read(bodyRef.current!).byKey.get(position.anchor.key)));
     }
   }, [applyLatestFollowMode, capturePosition, rememberAnchor, anchors]);
+
+  // Reflow can clamp native scrollTop to the end before the resize observer
+  // runs. Resolve the same block before interpreting that clamp as reader input.
+  const restoreReflow = useCallback(() => {
+    const body = bodyRef.current, id = activeViewRef.current;
+    if (!body || !id || pendingViewportRestoreRef.current || followingLatestRef.current) return false;
+    const saved = sessionViewportsRef.current.get(id);
+    if (!saved?.anchor || !anchors.reflowed(saved.anchor, body)) return false;
+    restorePosition(saved);
+    return true;
+  }, [anchors, restorePosition]);
 
   const resumeAtTail = useCallback(() => {
     const body = bodyRef.current;
@@ -233,7 +273,7 @@ export function useReadingViewport({
   // Ordinary React renders do not restore a previously saved reading position.
   const preserveReadingPosition = useCallback(() => {
     if (activeViewRef.current !== sessionId || pendingViewportRestoreRef.current !== null) return;
-    if (resumeAtTail()) return;
+    if (restoreReflow() || resumeAtTail()) return;
     if (placedFor.current && placedFor.current === activeViewRef.current) {
       const saved = sessionViewportsRef.current.get(placedFor.current);
       if (saved) restorePosition(saved);
@@ -251,7 +291,7 @@ export function useReadingViewport({
       const saved = activeViewRef.current ? sessionViewportsRef.current.get(activeViewRef.current) : undefined;
       if (saved?.mode === 'detached') { restorePosition(saved); resumeAtTail(); }
     });
-  }, [placeFollowing, restorePosition, resumeAtTail, sampleReaderPosition, sessionId, measureJump]);
+  }, [placeFollowing, restorePosition, restoreReflow, resumeAtTail, sampleReaderPosition, sessionId, measureJump]);
   const scheduleScrollToLatest = useCallback(() => {
     if (followingLatestRef.current && pendingViewportRestoreRef.current === null) preserveReadingPosition();
   }, [preserveReadingPosition]);
@@ -266,6 +306,7 @@ export function useReadingViewport({
         scrollFrameRef.current = null;
       }
       activeViewRef.current = sessionId;
+      historyRounding.current = 0;
       const saved = sessionId ? sessionViewportsRef.current.get(sessionId) : undefined;
       applyLatestFollowMode(saved?.mode !== 'detached');
     }
@@ -435,6 +476,7 @@ export function useReadingViewport({
     onScroll: (event) => {
       const body = event.currentTarget;
       if (event.target !== body || (loading && !surface)) return;
+      if (restoreReflow()) return;
       const previous = mouseScrollTop.current;
       if (previous !== null && body.scrollTop !== previous) {
         mouseScrollTop.current = body.scrollTop;
@@ -453,9 +495,9 @@ export function useReadingViewport({
   const saved = sessionId ? sessionViewportsRef.current.get(sessionId) : undefined;
   const openingAnchor = saved?.mode === 'detached' ? saved.anchor?.rowKey ?? saved.anchor?.key : undefined;
   const reading = useMemo(() => ({
-    bodyRef, transcriptRef, messageEndRef, anchors, followingLatest, openingAnchor,
+    bodyRef, transcriptRef, messageEndRef, anchors, followingLatest, openingAnchor, beforeHistoryLayout,
     setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, preserveReadingPosition,
-  }), [anchors, followingLatest, openingAnchor, setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, preserveReadingPosition]);
+  }), [anchors, followingLatest, openingAnchor, beforeHistoryLayout, setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, preserveReadingPosition]);
   return { ...reading, reading, bodyHandlers, showJumpToLatest: surface && showJumpToLatest };
 }
 

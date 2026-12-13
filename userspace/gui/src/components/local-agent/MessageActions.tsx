@@ -5,10 +5,25 @@ import type { MessageFeedback, ProjectionMessage } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { useConversationSessionId } from './ConversationSessionScope';
+
+const messageFormatters = new Map<UiLanguage, { time: Intl.DateTimeFormat; title: Intl.DateTimeFormat }>();
+
+function messageTime(language: UiLanguage) {
+  const cached = messageFormatters.get(language);
+  if (cached) return cached;
+  const formatters = {
+    time: new Intl.DateTimeFormat(language, { hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }),
+    title: new Intl.DateTimeFormat(language, {
+      year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+    }),
+  };
+  messageFormatters.set(language, formatters);
+  return formatters;
+}
 
 /** Shared message chrome; clipboard and Session commands stay with their owner. */
-export function MessageActions({ message, language, copied, busy, canEdit, onCopy, onFeedback, onEdit, onBranch, history }: {
+export function MessageActions({ sessionId, message, language, copied, busy, canEdit, onCopy, onFeedback, onEdit, onBranch, history }: {
+  sessionId?: string;
   message: ProjectionMessage;
   history?: ReactNode;
   language: UiLanguage;
@@ -23,15 +38,16 @@ export function MessageActions({ message, language, copied, busy, canEdit, onCop
   const [branching, setBranching] = useState(false);
   const origin = message.branchOrigin;
   const identity = useUiOwner('conversation.message-actions', undefined, {
-    sessionId: useConversationSessionId(), messageId: message.messageId,
+    sessionId, messageId: message.messageId,
   });
   const copyLabel = t(language, copied ? 'agent.message.copied'
     : message.role === 'user' ? 'agent.message.copyMessage' : 'agent.message.copyResponse');
   const createdAt = new Date(/^\d+$/.test(message.createdAt) ? Number(message.createdAt) : message.createdAt);
   // Display the journal's message time; never substitute render time for missing data.
+  const format = messageTime(language);
   const timestamp = Number.isNaN(createdAt.getTime()) ? null : <time
-    className="local-agent__message-time" dateTime={createdAt.toISOString()} title={createdAt.toLocaleString(language)}>
-    {createdAt.toLocaleTimeString(language, { hour: 'numeric', minute: '2-digit', hourCycle: 'h23' })}
+    className="local-agent__message-time" dateTime={createdAt.toISOString()} title={format.title.format(createdAt)}>
+    {format.time.format(createdAt)}
   </time>;
   return <div className="local-agent__message-actions" role="group" aria-label={t(language, 'agent.message.actions')}>
     {message.role === 'user' && timestamp}

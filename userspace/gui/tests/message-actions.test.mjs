@@ -44,6 +44,9 @@ test('assistant message time follows feedback controls with original feedback se
   feedback('down').props.onClick();
   assert.deepEqual(calls, [null, 'down']);
   assert.equal(findReactElement(tree, node => node.type === 'time').props.dateTime, expectedDate.toISOString());
+  const time = findReactElement(tree, node => node.type === 'time');
+  assert.equal(time.props.title, expectedDate.toLocaleString('en-US'));
+  assert.equal(time.props.children, expectedDate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }));
   assert.ok(html.includes('Copied'));
 });
 

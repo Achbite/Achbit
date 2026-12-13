@@ -1,11 +1,12 @@
 import { whenPreviewVisible } from './visibleImageReads';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { ContentImageSave } from './ContentImageSave';
-import { elementImage, readContentImage } from './contentImage';
+import { readContentImage } from './contentImage';
 import { t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
 import { useConversationHost } from './ConversationHost';
-import type { CodeSpan } from './codeLanguage';
+import { CodeSource } from './CodeSource';
+import { codeImage } from './codeImage';
 import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useConversationSessionId } from './ConversationSessionScope';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
@@ -22,32 +23,21 @@ export const CodeContent = memo(function CodeContent({ code, language, streaming
   const host = useConversationHost();
   const content = useRef<HTMLDivElement>(null);
   const [highlightError, setHighlightError] = useState('');
-  const [rendered, setRendered] = useState<{ code: string; spans: CodeSpan[] } | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{ code: string } | null>(null);
   const copied = copyFeedback?.code === code;
   const [copyError, setCopyError] = useState('');
   useAutoDismiss(copyFeedback, () => setCopyFeedback(null), 1500);
-  useEffect(() => {
-    if (streaming) return;
-    let current = true;
-    void import('./codeLanguage').then(({ highlightCode }) => highlightCode(code, language)).then((spans) => {
-      if (current) { setRendered({ code, spans }); setHighlightError(''); }
-    }).catch((error: unknown) => { if (current) { setRendered(null); setHighlightError(String(error)); } });
-    return () => { current = false; };
-  }, [code, language, streaming]);
   return <div className="conversation-code" ref={content}>
     <header data-image-export-exclude=""><span>{language || 'text'}</span>
       <ContentImageSave {...(target ? identity.action('save', 'click') : {})} disabled={streaming}
-        createImage={() => elementImage(content.current?.querySelector('pre') ?? null, language || 'code')} />
+        createImage={signal => codeImage(content.current?.querySelector('pre') ?? null, code, language, signal)} />
       <button {...(target ? identity.action('copy', 'click') : {})} type="button" disabled={copyPending} className="conversation-copy-button" aria-label={t(uiLanguage, copied ? 'content.code.copied' : 'content.code.copy')} onClick={() => {
       setCopyFeedback(null); setCopyError('');
       void host.copyText(code).then(() => setCopyFeedback({ code })).catch((error: unknown) => setCopyError(String(error)));
     }}><AchbitShellIcon name={copied ? 'check' : 'copy'} /><span className="conversation-copy-hint" role="status">{t(uiLanguage, copied ? 'content.code.copied' : 'content.code.copy')}</span></button></header>
     {copyError && <small className="conversation-copy-error" role="alert">{copyError}</small>}
     {highlightError && <small role="status">{t(uiLanguage, 'content.code.highlightError', { error: highlightError })}</small>}
-    {!streaming && rendered?.code === code
-      ? <pre><code>{rendered.spans.map((span, index) => span.className ? <span key={index} className={span.className}>{span.text}</span> : span.text)}</code></pre>
-      : <pre><code>{code}</code></pre>}
+    <pre><CodeSource code={code} language={language} streaming={streaming} onError={setHighlightError} /></pre>
   </div>;
 });
 

@@ -1,6 +1,9 @@
 import type { Root } from 'mdast';
 
+type ParseResult = { root: Root } | { error: string };
+
 interface ParseJob {
+  signal: AbortSignal;
   text: string;
   decisionProse: boolean;
   resolve(value: Root): void;
@@ -8,34 +11,43 @@ interface ParseJob {
   dispose(): void;
 }
 
-interface ActiveParse { job: ParseJob; worker?: Worker }
-
 const queue: ParseJob[] = [];
-let running: ActiveParse | undefined;
+let running: ParseJob | undefined;
+let worker: Worker | undefined;
 
-function startNext(): void {
+function releaseWorker() {
+  worker?.terminate();
+  worker = undefined;
+}
+
+function finish(job: ParseJob) {
+  if (running !== job) return;
+  job.dispose();
+  running = undefined;
+  if (queue.length) startNext();
+  else releaseWorker();
+}
+
+function startNext() {
   if (running) return;
   const job = queue.shift();
   if (!job) return;
-  const turn: ActiveParse = { job };
-  running = turn;
-  const finish = () => {
-    if (running !== turn) return;
-    turn.worker?.terminate();
-    job.dispose();
-    running = undefined;
-    startNext();
+  running = job;
+  const failed = (error: unknown) => {
+    if (running !== job) return;
+    releaseWorker();
+    job.reject(error);
+    finish(job);
   };
-  const failed = (error: unknown) => { job.reject(error); finish(); };
-  // Short conversations never download the background parser.
+  // One parser per burst of long messages. Never keep a worker for an idle transcript.
   void import('./markdownParser.worker?worker&inline').then(({ default: MarkdownWorker }) => {
-    if (running !== turn) return;
-    const worker = new MarkdownWorker();
-    turn.worker = worker;
-    worker.onmessage = ({ data }: MessageEvent<{ root: Root } | { error: string }>) => {
+    if (running !== job) return;
+    worker ??= new MarkdownWorker();
+    worker.onmessage = ({ data }: MessageEvent<ParseResult>) => {
+      if (running !== job) return;
       if ('error' in data) job.reject(new Error(data.error));
       else job.resolve(data.root);
-      finish();
+      finish(job);
     };
     worker.onerror = event => failed(new Error(event.message || 'markdown_worker_failed'));
     worker.onmessageerror = () => failed(new Error('markdown_worker_message_invalid'));
@@ -43,25 +55,31 @@ function startNext(): void {
   }).catch(failed);
 }
 
-/** Only the active parse owns a worker. Removing a view cancels its queued or running job. */
 export function parseMarkdownDocument(text: string, decisionProse: boolean, signal: AbortSignal): Promise<Root> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const job = { text, decisionProse, resolve, reject, dispose: () => signal.removeEventListener('abort', abort) };
+    const job = { signal, text, decisionProse, resolve, reject, dispose: () => signal.removeEventListener('abort', abort) };
     const abort = () => {
-      if (running?.job === job) {
-        running.worker?.terminate();
-        running = undefined;
+      reject(signal.reason);
+      if (running === job) {
+        // A late parse result must never be delivered to the next view.
+        releaseWorker();
+        finish(job);
       } else {
         const index = queue.indexOf(job);
         if (index >= 0) queue.splice(index, 1);
+        job.dispose();
       }
-      job.dispose();
-      reject(signal.reason);
-      startNext();
     };
     signal.addEventListener('abort', abort, { once: true });
     queue.push(job);
-    startNext();
+    // Collect the effects from the same commit before choosing the first document.
+    if (!running && queue.length === 1) queueMicrotask(startNext);
   });
+}
+
+/** An explicit navigation can arrive after the initial projection has already mounted. */
+export function prioritizeMarkdown(signal: AbortSignal) {
+  const index = queue.findIndex(job => job.signal === signal);
+  if (index > 0) queue.unshift(...queue.splice(index, 1));
 }
