@@ -3782,7 +3782,7 @@ test('environment settings keep Windows controls platform-specific and need no d
   t.after(() => { Object.assign(initialSnapshot, original); });
   Object.assign(initialSnapshot, { effectiveSettings: settings, environment: { os: 'macos' } });
   useSettingsStore.setState({ effectiveSettings: settings, environment: initialSnapshot.environment });
-  const mac = renderToStaticMarkup(React.createElement(AgentSettingsSection, { category: 'environment' }));
+  const mac = renderToStaticMarkup(React.createElement(AgentSettingsSection, { category: 'permissions' }));
   assert.doesNotMatch(mac, /aria-label="Windows Shell"/);
   assert.doesNotMatch(mac, /aria-label="Git Bash (路径|path)"/);
   assert.doesNotMatch(mac, /PDF generation environment|PDF 生成环境|WeasyPrint/);
@@ -3793,7 +3793,7 @@ test('environment settings keep Windows controls platform-specific and need no d
   }
   initialSnapshot.environment = { os: 'windows' };
   useSettingsStore.setState({ environment: initialSnapshot.environment });
-  const windows = renderToStaticMarkup(React.createElement(AgentSettingsSection, { category: 'environment' }));
+  const windows = renderToStaticMarkup(React.createElement(AgentSettingsSection, { category: 'permissions' }));
   assert.match(windows, /aria-label="Windows Shell"/);
   assert.match(windows, /aria-label="Git Bash (路径|path)"/);
   assert.equal(useSettingsStore.getState().effectiveSettings, settings);

@@ -10,7 +10,7 @@
 .settings-page:focus { outline: none; }
 
 .settings-nav {
-  width: clamp(176px, 24%, 210px);
+  width: clamp(max(176px, calc(78px + 7.5 * var(--ac-font-label))), 24%, 210px);
   flex-shrink: 0;
   overflow-y: auto;
   padding: 16px 12px;
@@ -76,6 +76,9 @@
 }
 
 .settings-nav-item > span:last-child { min-width: 0; overflow-wrap: anywhere; line-height: var(--ac-line-compact); }
+@container settings-panel (max-width: 800px) {
+  .settings-nav-item { gap: 6px; padding-inline: 6px; }
+}
 .settings-nav-item:hover {
   background: var(--ac-surface-hover);
   color: var(--text-main);
@@ -627,8 +630,6 @@
 /* Reviewed settings hierarchy: spacing between groups, no per-row rules. */
 .settings-center { container: settings-panel / inline-size; }
 .settings-body { padding: 32px clamp(12px, 5cqi, 44px) 48px; background: var(--ac-surface); }
-.settings-environment-facts { display: grid; gap: 4px; color: var(--ac-muted); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }
-.settings-environment-facts p { margin: 0; }
 .settings-system-path { overflow-wrap: anywhere; font: var(--ac-font-caption)/var(--ac-line-body) var(--ac-font-mono); }
 .settings-field__description { overflow-wrap: anywhere; line-height: var(--ac-line-body); color: var(--ac-muted); }
 .settings-center .settings-field__control > .ac-button, .settings-actions > .ac-button { max-width: 100%; white-space: normal; }

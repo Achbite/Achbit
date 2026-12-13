@@ -23,14 +23,14 @@ import AchbitShellIcon, { type AchbitShellIconName } from '../shared/AchbitShell
 import './settingsCenter.css';
 import { createInteractionFocus, InteractionFocusContext, useInteractionFocus } from '../shared/interactionFocus';
 
-type SettingsKey = 'members' | 'general' | 'about' | 'gui' | 'agent' | 'environment' | 'permissions' | 'llm' | 'plugins';
+type SettingsKey = 'members' | 'general' | 'about' | 'gui' | 'agent' | 'permissions' | 'llm' | 'plugins';
 
 interface SettingsCenterProps {
   apiStatus: string;
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
   workbenchNavigation?: boolean;
-  initialPage?: SettingsKey;
+  initialPage?: SettingsKey | 'environment';
   initialGeneralSetting?: string | null;
   initialTeam?: TeamSettingsTarget | null;
   initialModelTarget?: ModelSettingsTarget | null;
@@ -49,10 +49,11 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [localInteraction] = useState(createInteractionFocus);
   const interaction = inheritedInteraction ?? localInteraction;
   useEffect(() => () => interaction.clearReveal(), [interaction]);
-  const [activeKey, setActiveKey] = useState<SettingsKey>(
+  const [initialKey] = useState<SettingsKey | 'environment'>(
     () => initialTeam ? 'members' : initialModelTarget ? 'llm' : initialGeneralSetting ? 'general'
-      : initialPage ?? takeRestoredInterfaceView<SettingsKey>('settingsPage', 'general'),
+      : initialPage ?? takeRestoredInterfaceView<SettingsKey | 'environment'>('settingsPage', 'general'),
   );
+  const [activeKey, setActiveKey] = useState<SettingsKey>(initialKey === 'environment' ? 'permissions' : initialKey);
   const [teamPage, setTeamPage] = useState(() => initialTeam != null || takeRestoredInterfaceView('memberSettingsOpen', false));
   const teamLink = useRef<HTMLButtonElement>(null);
   useInterfaceReloadView('memberSettingsOpen', teamPage);
@@ -62,7 +63,9 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   useEffect(() => registerInterfaceReloadView('settingsScroll', () => scrollRef.current?.scrollTop ?? 0), []);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = takeRestoredInterfaceView('settingsScroll', 0); }, []);
   const targets = useRef(new Map<string, HTMLElement>());
-  const pendingTarget = useRef<string | null>(initialGeneralSetting ?? null);
+  const [pendingTarget, setPendingTarget] = useState<string | null>(initialKey === 'environment' ? 'page-environment' : initialGeneralSetting ?? null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const firstResult = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [pluginsView, setPluginsView] = useState<PluginsView>({ tab: 'all', search: '' });
   const [visited, setVisited] = useState<SettingsKey[]>([activeKey]);
@@ -77,7 +80,6 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     { key: 'gui', icon: UI_ICON_ROLES.settings.appearance, label: t(language, 'settings.nav.gui') },
     { key: 'agent', icon: UI_ICON_ROLES.settings.agent, label: t(language, 'settings.nav.agent') },
     { key: 'members', icon: 'subagents', label: t(language, 'collaboration.registry') },
-    { key: 'environment', icon: UI_ICON_ROLES.settings.environment, label: t(language, 'settings.nav.environment') },
     { key: 'permissions', icon: UI_ICON_ROLES.settings.permissions, label: t(language, 'settings.nav.permissions') },
     { key: 'llm', icon: UI_ICON_ROLES.settings.models, label: t(language, 'settings.nav.llm') },
     { key: 'plugins', icon: UI_ICON_ROLES.settings.plugins, label: t(language, 'settings.nav.plugins') },
@@ -85,11 +87,16 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   ];
 
   const searching = !!searchQuery.trim();
-  useSettingsEscape(searching, () => setSearchQuery(''));
+  useSettingsEscape(searching, () => {
+    setSearchQuery('');
+    searchInput.current?.focus();
+  });
   const environment = useSettingsStore((state) => state.environment);
   const definitions = settingsSearchDefinitions(language, environment?.os);
   const entries = [
     ...items.map((item) => ({ id: `page-${item.key}`, title: item.label, category: item.key, keywords: t(language, `settings.search.terms.${item.key}`) })),
+    { id: 'page-environment', category: 'permissions', title: t(language, 'settings.nav.environment'),
+      keywords: [t(language, 'settings.search.terms.environment'), language === 'zh-CN' ? '开发工具 本机环境' : 'developer tools local environment'].join(' ') },
     { id: 'team-settings', title: t(language, 'collaboration.settings'), category: 'members', keywords: t(language, 'settings.search.terms.collaboration') },
     ...definitions,
     ...Object.values(searchEntries).flat(),
@@ -97,7 +104,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const matches = entries.filter((entry) => items.some((item) => item.key === entry.category) && matchesSettingsQuery(searchQuery, entry.title, entry.keywords ?? ''));
   const navigate = (key: SettingsKey, target?: string) => {
     interaction.clearReveal();
-    pendingTarget.current = searching ? target ?? null : null;
+    setPendingTarget(searching || target === 'page-environment' ? target ?? null : null);
     if (key === 'members') {
       setTeamPage(target === 'team-settings');
       if (target === 'team-settings' && !searching && interaction.keyboard) {
@@ -121,10 +128,14 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     if (searching) setVisited((current) => [...new Set([...current, ...items.map((item) => item.key)])]);
   }, [searching]);
   useEffect(() => {
-    if (searching || !pendingTarget.current) return;
-    const element = targets.current.get(pendingTarget.current) ?? document.getElementById(`setting-${pendingTarget.current}`);
-    if (element) { interaction.reveal(element); pendingTarget.current = null; }
-  }, [searching, activeKey, visited, teamPage]);
+    if (searching || !pendingTarget) return;
+    const element = targets.current.get(pendingTarget) ?? document.getElementById(`setting-${pendingTarget}`);
+    if (!element) return;
+    const disclosure = element.closest('details');
+    if (disclosure) disclosure.open = true;
+    interaction.reveal(element === disclosure ? disclosure.querySelector('summary') ?? element : element);
+    setPendingTarget(null);
+  }, [searching, pendingTarget, activeKey, visited, teamPage, interaction]);
 
   const body = (key: SettingsKey) => {
     switch (key) {
@@ -133,15 +144,15 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       case 'gui':
         return (
           <GuiSettingsSection
+            active={!searching && activeKey === key}
             category={key === 'gui' ? 'appearance' : key}
             apiStatus={statusText(apiStatus)}
             serverVersion={serverVersion}
           />
         );
       case 'agent':
-      case 'environment':
       case 'permissions':
-        return <AgentSettingsSection category={key} />;
+        return <AgentSettingsSection category={key} initialEnvironmentOpen={initialKey === 'environment'} />;
       case 'members':
         return <>
           <div hidden={teamPage}><AgentRegistry language={language} active={!searching && activeKey === 'members' && !teamPage}
@@ -161,6 +172,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       pages: items.map(item => ({ id: item.key, label: item.label, icon: item.icon })),
       activePage: activeKey, searchQuery,
     }} actions={{ setSettingsSearch: setSearchQuery, selectSettingsPage: id => {
+      if (id === 'environment') return navigate('permissions', 'page-environment');
       const item = items.find(item => item.key === id);
       if (!item) throw new Error('settings_page_unavailable');
       navigate(item.key);
@@ -169,7 +181,15 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
         <label className="settings-search" aria-label={t(language, 'settings.search.placeholder')}>
           <span>{t(language, 'settings.search.label')}</span>
           <input
+            ref={searchInput}
             value={searchQuery}
+            onKeyDown={event => {
+              if (!searching || !matches.length || event.nativeEvent.isComposing || event.keyCode === 229
+                || event.repeat || !['ArrowDown', 'Enter'].includes(event.key)) return;
+              event.preventDefault();
+              if (event.key === 'ArrowDown') firstResult.current?.focus();
+              else navigate(matches[0].category as SettingsKey, matches[0].id);
+            }}
             onChange={(event) => setSearchQuery(event.target.value)}
             placeholder={t(language, 'settings.search.placeholder')}
           />
@@ -205,7 +225,16 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
         {searching && <div className="settings-search-results">
           <h2 className="settings-title">{t(language, 'settings.search.results')}</h2>
           <p role="status">{t(language, 'settings.search.count', { count: matches.length })}</p>
-          {matches.map((entry) => <button key={entry.id} type="button" className="settings-search-result" onClick={() => navigate(entry.category as SettingsKey, entry.id)}>
+          {matches.map((entry, index) => <button key={entry.id} type="button" className="settings-search-result"
+            ref={index === 0 ? firstResult : undefined}
+            onKeyDown={event => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              const target = event.key === 'ArrowDown' ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling;
+              if (target instanceof HTMLButtonElement) target.focus();
+              else if (event.key === 'ArrowUp') searchInput.current?.focus();
+            }}
+            onClick={() => navigate(entry.category as SettingsKey, entry.id)}>
             <strong>{entry.title}</strong><span>{items.find((item) => item.key === entry.category)?.label}</span>
           </button>)}
           {!matches.length && <p>{t(language, 'settings.noSearchMatch')}</p>}

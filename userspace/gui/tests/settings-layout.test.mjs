@@ -60,10 +60,10 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   const center = capture(SettingsCenter, { apiStatus: 'connected' });
   const navigation = findReactElement(center.tree, node => node.props.data?.kind === 'settingsNavigation').props.data;
   assert.equal(navigation.activePage, 'general');
-  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'members', 'environment', 'permissions', 'llm', 'plugins', 'about']);
+  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'about']);
   assert.deepEqual(navigation.pages.map(page => page.label), language === 'zh-CN'
-    ? ['通用', '外观', 'Agent 行为', 'Agent 管理', '执行环境', '工具权限', '模型与服务', '插件', '关于']
-    : ['General', 'Appearance', 'Agent behavior', 'Agent management', 'Execution environment', 'Tool permissions', 'Models & services', 'Plugins', 'About']);
+    ? ['通用', '外观', 'Agent 行为', 'Agent 管理', '工具权限', '模型与服务', '插件', '关于']
+    : ['General', 'Appearance', 'Agent behavior', 'Agent management', 'Tool permissions', 'Models & services', 'Plugins', 'About']);
   assert.match(center.html, /id="setting-page-general"/);
   const general = capture(GuiSettingsSection, { category: 'general', apiStatus: 'connected' });
   const agent = capture(AgentSettingsSection, { category: 'agent' });
@@ -73,7 +73,14 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   assert.equal(power.props.definition.control, 'boolean');
   const entry = settingsSearchDefinitions(language, 'macos').filter(item => item.id === power.props.definition.key);
   assert.deepEqual(entry.map(item => [item.category, item.title]), [['general', language === 'zh-CN' ? '任务运行时防止自动休眠' : 'Prevent idle sleep during tasks']]);
-  assert.deepEqual(fieldKeys(capture(AgentSettingsSection, { category: 'permissions' }).tree), accessKeys);
+  const permissions = capture(AgentSettingsSection, { category: 'permissions' });
+  assert.deepEqual(fieldKeys(permissions.tree), accessKeys);
+  assert.match(permissions.html, /<details[^>]*id="setting-page-environment"[^>]*><summary/);
+  assert.match(permissions.html, language === 'zh-CN' ? /执行环境/ : /Execution environment/);
+  assert.match(permissions.html, language === 'zh-CN' ? /刷新环境/ : /Refresh environment/);
+  const legacy = capture(SettingsCenter, { apiStatus: 'connected', initialPage: 'environment' });
+  assert.equal(findReactElement(legacy.tree, node => node.props.data?.kind === 'settingsNavigation').props.data.activePage, 'permissions');
+  assert.match(legacy.html, /<details[^>]*id="setting-page-environment"[^>]*open=""/);
   assert.deepEqual(fieldKeys(agent.tree), agentKeys);
   for (const page of [general, agent]) {
     assert.doesNotMatch(page.html, />(重置|Reset|保存|Save)<\/button>/,
@@ -119,21 +126,26 @@ test('interface reload restores the current settings page once, then subsequent 
 });
 
 for (const language of ['zh-CN', 'en-US']) test(`Windows automatic shell shows its observed name without fallback instructions (${language})`, async t => {
-  const [{ useSettingsStore }, { AgentSettingsSection }] = await loadGuiModules(t, [
+  const [{ useSettingsStore }, { AgentSettingsSection, settingsSearchDefinitions }] = await loadGuiModules(t, [
     '/src/state/settingsStore.ts', '/src/components/settings-center/sections/CategorizedSettingsSections.tsx',
   ]);
   const initial = fixture(t, useSettingsStore, language);
+  const windowsKeys = ['agent.windows.shell', 'agent.windows.gitBashPath'];
+  assert.deepEqual(settingsSearchDefinitions(language, 'windows').filter(entry => windowsKeys.includes(entry.id))
+    .map(entry => [entry.id, entry.category]), windowsKeys.map(key => [key, 'permissions']));
+  assert.equal(settingsSearchDefinitions(language, 'macos').some(entry => windowsKeys.includes(entry.id)), false);
   const fallback = { os: 'windows', shellAvailable: true, configuration: { windowsShell: 'auto' },
     workspaceSandbox: { available: true, backend: 'windows-lpac' },
     shell: { dialect: 'windowsPowerShell', executable: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' } };
   const render = environment => {
     initial.environment = environment;
-    const page = capture(AgentSettingsSection, { category: 'environment' });
+    const page = capture(AgentSettingsSection, { category: 'permissions' });
     const field = findReactElement(page.tree, node => node.props.definition?.key === 'agent.windows.shell');
     return { ...page, field };
   };
   for (const [dialect, name] of [['windowsPowerShell', 'Windows PowerShell 5.1'], ['powershell7', 'PowerShell 7']]) {
     const { html, field } = render({ ...fallback, shell: { ...fallback.shell, dialect } });
+    assert.doesNotMatch(html, /<details[^>]*id="setting-page-environment"[^>]*open=""/);
     assert.match(html, new RegExp(`<option value="auto" selected="">${name.replace('.', '\\.')}</option>`));
     assert.equal(field.props.definition.options.filter(option => option.label === name).length, 1);
     assert.equal(field.props.value, 'auto', 'displaying discovery must not pin the saved automatic preference');
@@ -147,6 +159,10 @@ for (const language of ['zh-CN', 'en-US']) test(`Windows automatic shell shows i
     { ...fallback, shellAvailable: false },
   ]) assert.equal(render(other).field.props.definition.options.find(option => option.value === 'auto').label, automatic,
     'unknown automatic discovery must not be inferred from a manual selection or an unavailable shell');
+  const unsupported = render({ ...fallback, workspaceSandbox: { available: false, reason: 'missing_support' } });
+  assert.match(unsupported.html, /<details[^>]*id="setting-page-environment"[^>]*open=""/);
+  assert.match(unsupported.html, /missing_support/);
+  assert.match(unsupported.html, language === 'zh-CN' ? /检查 Windows 支持/ : /Check Windows support/);
   initial.effectiveSettings['agent.windows.shell'] = 'powershell7';
   const explicit = render(fallback).field;
   assert.equal(explicit.props.value, 'powershell7');
@@ -156,5 +172,5 @@ for (const language of ['zh-CN', 'en-US']) test(`Windows automatic shell shows i
   await render(fallback).field.props.onChange('agent.windows.shell', 'windowsPowerShell');
   assert.deepEqual(writes, [['agent.windows.shell', 'windowsPowerShell']]);
   initial.environment = { ...fallback, os: 'linux' };
-  assert.doesNotMatch(capture(AgentSettingsSection, { category: 'environment' }).html, /aria-label="Windows [Ss]hell"/);
+  assert.doesNotMatch(capture(AgentSettingsSection, { category: 'permissions' }).html, /aria-label="Windows [Ss]hell"/);
 });
