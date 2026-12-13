@@ -161,18 +161,29 @@ pub(crate) fn start(host: &HostState) -> tokio::task::JoinHandle<()> {
     let host = std::sync::Arc::downgrade(&host.gui);
     tokio::spawn(async move {
         let mut initialized = false;
+        let mut after = String::new();
         while host.strong_count() > 0 {
             let source = history.clone();
-            let work = tokio::task::spawn_blocking(move || {
-                let db = source.db()?;
-                if !initialized {
-                    index::initialize(&db)?;
-                }
-                source.next_batch(&db)
+            let batch = tokio::task::spawn_blocking(move || {
+                let result = source.db().and_then(|db| {
+                    if !initialized {
+                        index::initialize(&db)?;
+                    }
+                    source.next_batch(&db, &mut after)
+                });
+                (after, result)
             })
             .await;
-            let delay = match work {
-                Ok(Ok(more)) => {
+            let result;
+            (after, result) = match batch {
+                Ok(batch) => batch,
+                Err(error) => {
+                    eprintln!("History worker failed: {error}");
+                    return;
+                }
+            };
+            let delay = match result {
+                Ok(more) => {
                     initialized = true;
                     if more {
                         25
@@ -180,16 +191,12 @@ pub(crate) fn start(host: &HostState) -> tokio::task::JoinHandle<()> {
                         1500
                     }
                 }
-                Ok(Err(error)) => {
+                Err(error) => {
                     eprintln!(
                         "History maintenance deferred: {}: {}",
                         error.code, error.message
                     );
                     5000
-                }
-                Err(error) => {
-                    eprintln!("History worker failed: {error}");
-                    return;
                 }
             };
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;

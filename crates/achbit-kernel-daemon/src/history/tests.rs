@@ -59,8 +59,9 @@ impl Fixture {
     }
 
     fn drain(&self) {
+        let mut after = String::new();
         for _ in 0..20 {
-            if !self.history.next_batch(&self.db).unwrap() {
+            if !self.history.next_batch(&self.db, &mut after).unwrap() {
                 return;
             }
         }
@@ -209,6 +210,49 @@ fn cold_backfill_live_visibility_edits_and_cascade() {
         .unwrap(),
         0
     );
+}
+
+#[test]
+fn desktop_search_marks_archives_and_prefers_openable_copies() {
+    let f = Fixture::new();
+    index::initialize(&f.db).unwrap();
+    f.session("source", None);
+    f.session("reader", None);
+    f.message("source", "question", "archivecandidate");
+    f.db.execute(
+        "INSERT INTO directory.session_archives VALUES ('source','now')",
+        [],
+    )
+    .unwrap();
+    f.drain();
+    let desktop = || {
+        f.history
+            .desktop(json!({"action":"search","query":"archivecandidate"}))
+            .unwrap()["hits"]
+            .clone()
+    };
+    assert_eq!(desktop()[0]["archived"], true);
+    f.session("branch", None);
+    f.event(
+        "branch",
+        "message.committed",
+        None,
+        json!({"messageId":"question","role":"user","content":"archivecandidate",
+        "branchOrigin":{"sessionId":"source","messageId":"question","sequence":3}}),
+    );
+    f.drain();
+    let matches = desktop();
+    assert_eq!(matches.as_array().unwrap().len(), 1);
+    assert_eq!(matches[0]["sessionId"], "branch");
+    assert!(matches[0].get("archived").is_none());
+    let model = f
+        .query(
+            "reader",
+            json!({"view":"search","query":"archivecandidate"}),
+        )
+        .unwrap();
+    assert_eq!(model["hits"][0]["sessionId"], "source");
+    assert!(model["hits"][0].get("archived").is_none());
 }
 
 #[test]
@@ -620,4 +664,147 @@ fn legacy_catalog_pending_first_index_exposes_no_text_or_missing_table_errors() 
         f.query("session:reader", query).unwrap()["hits"][0]["messageId"],
         "m"
     );
+}
+
+#[test]
+fn busy_history_paginates_after_restart_and_rechecks_revocation_during_reads() {
+    let f = Fixture::new();
+    index::initialize(&f.db).unwrap();
+    // Exceed the note list, message batch, and model page limits together.
+    let count = 128;
+    let tx = f.db.unchecked_transaction().unwrap();
+    f.session("reader", Some("A"));
+    f.session("other", Some("B"));
+    f.message("other", "foreign", "busyhistory");
+    for n in 0..count {
+        let id = format!("session:{n:03}");
+        f.session(&id, Some("A"));
+        f.message(&id, "question", "busyhistory");
+        tx.execute(
+            "INSERT INTO directory.task_notes VALUES(?1,'run','question',1,4,?2,'model','note')",
+            params![&id, n],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    assert!(f.history.next_batch(&f.db, &mut String::new()).unwrap());
+    let reopened = f.history.db().unwrap();
+    index::initialize(&reopened).unwrap();
+    let mut after = String::new();
+    for _ in 0..count + 4 {
+        if !f.history.next_batch(&reopened, &mut after).unwrap() {
+            break;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut offset = 0;
+    loop {
+        let page = f
+            .query(
+                "reader",
+                json!({"view":"search","query":"busyhistory","limit":50,"offset":offset}),
+            )
+            .unwrap();
+        assert_eq!(page["indexing"], false);
+        let hits = page["hits"].as_array().unwrap();
+        assert!(hits.len() <= 20);
+        for hit in hits {
+            assert!(seen.insert(hit["sessionId"].as_str().unwrap().to_owned()));
+        }
+        let Some(next) = page["nextOffset"].as_i64() else {
+            break;
+        };
+        assert!(next > offset && next <= count);
+        offset = next;
+    }
+    assert_eq!(
+        seen,
+        (0..count).map(|n| format!("session:{n:03}")).collect()
+    );
+    let query = json!({"sessionId":"session:000","view":"messages"});
+    let read = f.history.tool("reader", false, query.clone(), |_| {
+        policy::configure(
+            &reopened,
+            &json!({"enabled":false,"sessionId":"session:000"}),
+        )?;
+        Ok(json!("stale content"))
+    });
+    assert!(read.is_err(), "revoked while the session RPC was pending");
+    assert!(f.query("reader", query).is_err());
+    let size = |table: &str| {
+        f.db.query_row(
+            &format!("SELECT count(*) FROM directory.{table}"),
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(size("task_notes"), count - 1);
+    policy::configure(&reopened, &json!({"enabled":false})).unwrap();
+    assert_eq!(size("task_notes"), 0);
+    assert_eq!(size("session_catalog"), count + 2);
+    assert_eq!(
+        f.query("reader", json!({"view":"search","query":"busyhistory"}))
+            .unwrap()["hits"],
+        json!([])
+    );
+    policy::configure(&reopened, &json!({"enabled":true})).unwrap();
+    assert_eq!(size("task_notes"), 0);
+    assert!(f
+        .query(
+            "reader",
+            json!({"sessionId":"session:001","view":"messages"})
+        )
+        .is_ok());
+}
+
+#[test]
+fn backfill_gives_other_chats_a_turn_while_the_first_keeps_growing() {
+    let f = Fixture::new();
+    index::initialize(&f.db).unwrap();
+    f.session("a", None);
+    f.session("b", None);
+    f.message("a", "first", "first");
+    f.message("b", "second", "second");
+    let mut after = String::new();
+    assert!(f.history.next_batch(&f.db, &mut after).unwrap());
+    f.message("a", "third", "third");
+    assert!(f.history.next_batch(&f.db, &mut after).unwrap());
+    let hits = f
+        .query("a", json!({"view":"search","query":"second"}))
+        .unwrap();
+    assert_eq!(hits["hits"][0]["sessionId"], "b");
+    f.drain();
+    assert_eq!(policy::settings(&f.db).unwrap()["indexedMessages"], 3);
+}
+
+#[test]
+fn an_unreadable_chat_is_retried_without_hiding_the_other_chats() {
+    let f = Fixture::new();
+    index::initialize(&f.db).unwrap();
+    f.session("a", None);
+    f.session("z", None);
+    f.message("a", "broken", "first");
+    f.db.execute(
+        "UPDATE session_events SET payload_json='{}' WHERE event_type='run.started'",
+        [],
+    )
+    .unwrap();
+    f.message("z", "valid", "second");
+    let mut after = String::new();
+    let error = f.history.next_batch(&f.db, &mut after).unwrap_err();
+    assert!(f.history.next_batch(&f.db, &mut after).unwrap());
+    assert_eq!(
+        f.query("a", json!({"view":"search","query":"second"}))
+            .unwrap()["hits"][0]["sessionId"],
+        "z"
+    );
+    assert_eq!(
+        f.history.next_batch(&f.db, &mut after).unwrap_err().message,
+        error.message
+    );
+    f.db.execute("UPDATE session_events SET payload_json='{\"inputMessageId\":\"broken\"}' WHERE event_type='run.started' AND session_id='a'",[]).unwrap();
+    assert!(f.history.next_batch(&f.db, &mut after).unwrap());
+    assert_eq!(policy::settings(&f.db).unwrap()["indexedMessages"], 2);
+    assert!(!policy::indexing(&f.db).unwrap());
 }

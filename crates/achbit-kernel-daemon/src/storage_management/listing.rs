@@ -49,6 +49,7 @@ struct Entry {
     archived: bool,
     pending: bool,
     branch: bool,
+    branch_depth: i64,
     agents: i64,
     private_bytes: i64,
     shared_bytes: i64,
@@ -72,6 +73,7 @@ impl Entry {
             private_bytes: r.get(8)?,
             shared_bytes: r.get(9)?,
             branches: r.get(10)?,
+            branch_depth: r.get(11)?,
             active: false,
             inactive_preview: None,
         })
@@ -84,7 +86,7 @@ const ENTRIES: &str = "
 WITH RECURSIVE roots AS (
     SELECT c.session_id,c.title,p.title AS project,
            a.session_id IS NOT NULL AS archived,d.root_session_id IS NOT NULL AS pending,
-           b.session_id IS NOT NULL AS branch
+           b.session_id IS NOT NULL AS branch, coalesce(json_array_length(b.lineage_json),0) AS branch_depth
     FROM session_catalog c
     LEFT JOIN projects p USING(project_id)
     LEFT JOIN storage_session_stats s USING(session_id)
@@ -113,7 +115,7 @@ WITH RECURSIVE roots AS (
 )
 SELECT r.session_id,r.title,r.project,t.touched,r.archived,r.pending,r.branch,
        t.agents,t.private_bytes,t.shared_bytes,
-       (SELECT count(*) FROM session_branches b WHERE b.source_session_id=r.session_id)
+       (SELECT count(*) FROM session_branches b WHERE b.source_session_id=r.session_id),r.branch_depth
 FROM roots r JOIN totals t ON t.root=r.session_id WHERE t.touched<?6";
 
 const MEMBERS: &str = "
@@ -216,7 +218,7 @@ pub(super) fn page(db: &Connection, journal: &Connection, input: List) -> Storag
                 input.filter == Filter::Archived,
                 input.filter == Filter::Pending,
                 input.filter == Filter::Inactive,
-                Option::<String>::None,
+                input.session_id,
                 before
             ],
             Entry::from_row,

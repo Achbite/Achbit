@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS task_notes (
   model TEXT NOT NULL, body TEXT,
   PRIMARY KEY(session_id, run_id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS task_notes_recent ON task_notes(created_at DESC,session_id DESC,run_id DESC)
+    WHERE body IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS task_notes_opt_out AFTER INSERT ON history_disabled_sessions
 BEGIN
   UPDATE task_note_policy SET epoch=epoch+1;

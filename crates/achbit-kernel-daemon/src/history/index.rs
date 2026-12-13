@@ -81,21 +81,24 @@ struct Location {
 }
 
 impl History {
-    pub(super) fn next_batch(&self, db: &Connection) -> Result<bool> {
-        let Some((session, from, latest, generation, creation)) = db
-            .query_row(
-                "SELECT c.session_id,c.through_sequence,c.latest,c.generation,e.event_id FROM history_cursor c
+    pub(super) fn next_batch(&self, db: &Connection, after: &mut String) -> Result<bool> {
+        // Seek forward in the partial pending index, wrapping once at the end.
+        // A chat that is continuously appending, or fails to index, must not
+        // have first claim on every batch. SQLite still owns durable progress.
+        let mut pending = db.prepare(
+            "SELECT c.session_id,c.through_sequence,c.latest,c.generation,e.event_id FROM history_cursor c
              JOIN session_events e ON e.session_id=c.session_id AND e.sequence=1
-             WHERE c.through_sequence<c.latest
+             WHERE c.through_sequence<c.latest AND c.session_id>?1
              -- A branch publishes its catalog row and copied paste roots after
              -- committing the journal. Never advance its cursor before then.
              AND (EXISTS(SELECT 1 FROM directory.session_catalog d WHERE d.session_id=c.session_id)
                OR NOT EXISTS(SELECT 1 FROM session_events first WHERE first.session_id=c.session_id
                  AND first.sequence=2 AND first.event_type='message.committed'
                  AND json_type(first.payload_json,'$.branchOrigin')='object'))
-             ORDER BY c.session_id LIMIT 1",
-                [],
-                |row| {
+             ORDER BY c.session_id LIMIT 1")?;
+        let (session, from, latest, generation, creation) = loop {
+            if let Some(row) = pending
+                .query_row([after.as_str()], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
@@ -103,12 +106,17 @@ impl History {
                         row.get::<_, i64>(3)?,
                         row.get::<_, String>(4)?,
                     ))
-                },
-            )
-            .optional()?
-        else {
-            return Ok(false);
+                })
+                .optional()?
+            {
+                break row;
+            }
+            if after.is_empty() {
+                return Ok(false);
+            }
+            after.clear();
         };
+        after.clone_from(&session);
         // Read in bounded batches, off the write transaction. Finished and
         // interrupted work use the same input facts. Exclude assignments even
         // when an old worker recorded them as role=user.

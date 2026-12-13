@@ -207,6 +207,7 @@ pub(crate) async fn archive(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct List {
     filter: Filter,
+    session_id: Option<String>,
     #[serde(default)]
     after: Option<(i64, String)>,
     #[serde(default)]

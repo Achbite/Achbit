@@ -77,7 +77,7 @@ fn preview_counts_owned_agents_separately_from_independent_branches() {
         .unwrap();
     db.execute_batch("INSERT INTO session_catalog(session_id,title,workspace_bindings_json,created_at,updated_at)
         VALUES('session:branch','Branch','[]','11','11'),('session:agent','Agent','[]','12','12');
-        INSERT INTO session_branches VALUES('session:branch','session:one','msg:1',2,'[]');
+        INSERT INTO session_branches VALUES('session:branch','session:one','msg:1',2,json_array(json_object('sessionId','session:one','throughSequence',2)));
         INSERT INTO storage_session_stats VALUES('session:one',1,'10',NULL,1,1,100,2),
             ('session:branch',3,'11',NULL,1,0,200,0),
             ('session:agent',3,'12','session:one',0,1,40,4);").unwrap();
@@ -95,7 +95,26 @@ fn preview_counts_owned_agents_separately_from_independent_branches() {
         .unwrap()
     };
     assert_eq!(list(Filter::All)["items"].as_array().unwrap().len(), 2);
+    let all = list(Filter::All);
+    for item in all["items"].as_array().unwrap() {
+        let expected = if item["id"] == "session:branch" { 1 } else { 0 };
+        assert_eq!(item["branchDepth"], expected);
+    }
     set_archived(&db, "session:one", true).unwrap();
+    let archived = |id: &str| {
+        statistics::page(
+            &db,
+            &journal,
+            List {
+                filter: Filter::Archived,
+                session_id: Some(id.into()),
+                ..List::default()
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(archived("session:one")["items"][0]["id"], "session:one");
+    assert_eq!(archived("session:branch")["items"], json!([]));
     let result = list(Filter::Archived);
     let row = &result["items"][0];
     assert_eq!(row["privateBytes"], 140);

@@ -44,7 +44,9 @@ fn selection(id: &str, profile: &ResolvedLlmProfile) -> Selection {
     deny_unknown_fields
 )]
 pub(crate) enum Action {
-    Status,
+    Status {
+        before: Option<NoteCursor>,
+    },
     Configure {
         enabled: bool,
         selection: Option<Selection>,
@@ -145,11 +147,77 @@ fn resolve(state: &HostState, choice: &Selection) -> Result<ResolvedLlmProfile, 
     Ok(profile)
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NoteCursor {
+    epoch: i64,
+    created_at: i64,
+    session_id: String,
+    run_id: String,
+}
+
+fn forget_note(db: &Connection, session: &str, run: &str) -> Result<(), String> {
+    // Keep the dismissal so maintenance never pays to recreate this note.
+    db.execute(
+        "UPDATE task_notes SET body=NULL WHERE session_id=?1 AND run_id=?2",
+        params![session, run],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+fn note_page(
+    db: &Connection,
+    epoch: i64,
+    before: Option<&NoteCursor>,
+) -> Result<(Vec<Value>, Option<NoteCursor>), String> {
+    const PAGE_SIZE: usize = 100;
+    // A permission change invalidates every previously loaded page.
+    let before = before.filter(|key| key.epoch == epoch);
+    // The last visible key still works if that exact note is forgotten between requests.
+    let earlier = if before.is_some() {
+        "AND (created_at,session_id,run_id)<(?1,?2,?3)"
+    } else {
+        ""
+    };
+    let mut stmt = db
+        .prepare(&format!(
+            "SELECT created_at,session_id,run_id,message_id,model,body FROM task_notes n
+         WHERE body IS NOT NULL {earlier} AND {VALID}
+         ORDER BY created_at DESC,session_id DESC,run_id DESC LIMIT {}",
+            PAGE_SIZE + 1
+        ))
+        .map_err(err)?;
+    let mut rows = match before {
+        Some(key) => stmt.query(params![key.created_at, key.session_id, key.run_id]),
+        None => stmt.query([]),
+    }
+    .map_err(err)?;
+    let mut notes = Vec::new();
+    let mut last = None;
+    while let Some(row) = rows.next().map_err(err)? {
+        if notes.len() == PAGE_SIZE {
+            return Ok((notes, last));
+        }
+        let key = NoteCursor {
+            epoch,
+            created_at: row.get(0).map_err(err)?,
+            session_id: row.get(1).map_err(err)?,
+            run_id: row.get(2).map_err(err)?,
+        };
+        notes.push(json!({"createdAt":key.created_at,"sessionId":key.session_id,"runId":key.run_id,
+            "messageId":row.get::<_,String>(3).map_err(err)?, "model":row.get::<_,String>(4).map_err(err)?,
+            "body":row.get::<_,String>(5).map_err(err)?}));
+        last = Some(key);
+    }
+    Ok((notes, None))
+}
+
 fn manage(state: &HostState, action: Action) -> Result<Value, String> {
     let path = catalog(state);
     let db = sources(&path)?;
-    match action {
-        Action::Status => (),
+    let before = match action {
+        Action::Status { before } => before,
         Action::Configure {
             enabled,
             selection: choice,
@@ -169,32 +237,38 @@ fn manage(state: &HostState, action: Action) -> Result<Value, String> {
             }
             db.execute("UPDATE task_note_policy SET enabled=?1,selection=CASE WHEN ?1 THEN ?2 ELSE selection END,
               epoch=epoch+1,paused=NULL WHERE singleton=1",params![enabled,choice.map(|item|json!(item).to_string())]).map_err(err)?;
+            None
         }
         Action::Forget { session_id, run_id } => {
-            // Remember dismissal without retaining the generated body or silently paying to recreate it.
-            db.execute(
-                "UPDATE task_notes SET body=NULL WHERE session_id=?1 AND run_id=?2",
-                params![session_id, run_id],
-            )
-            .map_err(err)?;
+            forget_note(&db, &session_id, &run_id)?;
+            None
         }
-    }
-    let (enabled, stored, paused): (bool, Option<String>, Option<String>) = db
+    };
+    // Read permissions and notes from one catalog snapshot.
+    let snapshot = db.unchecked_transaction().map_err(err)?;
+    let (enabled, stored, paused, epoch): (bool, Option<String>, Option<String>, i64) = snapshot
         .query_row(
-            "SELECT enabled,selection,paused FROM task_note_policy WHERE singleton=1",
+            "SELECT enabled,selection,paused,epoch FROM task_note_policy WHERE singleton=1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map_err(err)?;
     let selected = stored
         .map(|v| serde_json::from_str::<Selection>(&v))
         .transpose()
         .map_err(err)?;
-    if !projection_ready(&db)? {
+    if !projection_ready(&snapshot)? {
         return Ok(
-            json!({"enabled":enabled,"selection":selected,"choices":[],"paused":paused,
+            json!({"epoch":epoch,"enabled":enabled,"selection":selected,"choices":[],"paused":paused,
             "notes":[],"initializing":true}),
         );
+    }
+    let (notes, next_cursor) = note_page(&snapshot, epoch, before.as_ref())?;
+    snapshot.commit().map_err(err)?;
+    // Only refresh the model picker on a first page. Ranking rereads a month
+    // of usage and is independent of which older summaries are visible.
+    if before.is_some_and(|key| key.epoch == epoch) {
+        return Ok(json!({"epoch":epoch,"notes":notes,"nextCursor":next_cursor}));
     }
     let ranked = popular(&db, &path)?;
     let mut choices = Vec::new();
@@ -218,15 +292,6 @@ fn manage(state: &HostState, action: Action) -> Result<Value, String> {
         }
     }
     choices.sort_by_key(|(count, default, _)| std::cmp::Reverse((*count, *default)));
-    let mut stmt = db
-        .prepare(&format!(
-            "SELECT session_id,run_id,message_id,model,created_at,body FROM task_notes n
-       WHERE body IS NOT NULL AND {VALID} ORDER BY created_at DESC LIMIT 100"
-        ))
-        .map_err(err)?;
-    let notes=stmt.query_map([],|r|Ok(json!({"sessionId":r.get::<_,String>(0)?,"runId":r.get::<_,String>(1)?,
-        "messageId":r.get::<_,String>(2)?,"model":r.get::<_,String>(3)?,"createdAt":r.get::<_,i64>(4)?,
-        "body":r.get::<_,String>(5)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
     let paused = paused.or_else(|| {
         selected
             .as_ref()
@@ -234,7 +299,7 @@ fn manage(state: &HostState, action: Action) -> Result<Value, String> {
             .and_then(|s| resolve(state, s).err())
     });
     Ok(
-        json!({"enabled":enabled,"selection":selected,"choices":choices.into_iter().map(|(_,_,v)|v).collect::<Vec<_>>(),"paused":paused,"notes":notes}),
+        json!({"epoch":epoch,"enabled":enabled,"selection":selected,"choices":choices.into_iter().map(|(_,_,v)|v).collect::<Vec<_>>(),"paused":paused,"notes":notes,"nextCursor":next_cursor}),
     )
 }
 
@@ -268,6 +333,21 @@ fn projection_ready(db: &Connection) -> Result<bool, String> {
     .map_err(err)
 }
 
+// Keep partial or unfinished conversations out of selection. A historical
+// run without a settlement is not evidence that the entire Host is busy.
+const READY_SESSIONS: &str = "SELECT session_id FROM journal.history_cursor
+    WHERE through_sequence=latest AND session_id NOT IN
+        (SELECT session_id FROM journal.history_runs WHERE outcome IS NULL)";
+
+const EXCERPT_CHARS: i64 = 2400;
+// Match Rust's Unicode whitespace check in SQLite. The default trim only
+// handles spaces, so a blank prefix could repeatedly win the newest slot.
+const WHITESPACE: &str = concat!(
+    "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}",
+    "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}",
+    "\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+);
+
 fn next_source(path: &Path) -> Result<Option<Source>, String> {
     let db = catalog_connection(path)?;
     let Some((epoch, json)) = db
@@ -287,28 +367,17 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
     if !projection_ready(&db)? {
         return Ok(None);
     }
-    if db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM journal.history_cursor WHERE through_sequence<latest)
-        OR EXISTS(SELECT 1 FROM journal.history_runs WHERE outcome IS NULL)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(err)?
-    {
-        return Ok(None);
-    }
     // A dirty index is transient; only discard a previously generated note on a confirmed revision.
     db.execute("DELETE FROM task_notes AS n WHERE EXISTS(SELECT 1 FROM journal.session_events e
       WHERE e.session_id=n.session_id AND e.sequence>n.last_seq AND e.event_type='conversation.revised'
       AND json_extract(e.payload_json,'$.fromSequence')<=n.last_seq
       AND json_extract(e.payload_json,'$.throughSequence')>=n.first_seq)",[]).map_err(err)?;
-    let sql="SELECT h.session_id,h.run_id,h.message_id,h.sequence,z.sequence
+    let sql=format!("SELECT h.session_id,h.run_id,h.message_id,h.sequence,z.sequence
       FROM journal.history_locations h JOIN session_catalog s ON s.session_id=h.session_id
       JOIN journal.session_events z ON z.session_id=h.session_id AND z.run_id=h.run_id AND z.event_type='run.settled'
-      WHERE h.run_id IS NOT NULL
+      WHERE h.run_id IS NOT NULL AND h.session_id IN ({READY_SESSIONS})
         AND EXISTS(SELECT 1 FROM journal.session_events u WHERE u.session_id=h.session_id AND u.sequence=h.sequence
-          AND json_type(u.payload_json,'$.branchOrigin') IS NULL AND length(trim(json_extract(u.payload_json,'$.content')))>0)
+          AND json_type(u.payload_json,'$.branchOrigin') IS NULL AND length(trim(substr(json_extract(u.payload_json,'$.content'),1,?1),?2))>0)
         AND (json_extract(z.payload_json,'$.outcome')<>'completed'
           OR EXISTS(SELECT 1 FROM journal.history_runs r WHERE r.session_id=h.session_id AND r.run_id=h.run_id AND r.failed=1)
           OR EXISTS(SELECT 1 FROM journal.session_events t WHERE t.session_id=h.session_id AND t.run_id=h.run_id
@@ -316,7 +385,11 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
           OR EXISTS(SELECT 1 FROM journal.session_events a JOIN journal.session_events c ON c.session_id=a.session_id
               AND c.event_type='conversation.revised' AND c.sequence<a.sequence
               AND json_extract(c.payload_json,'$.commandId')=json_extract(a.payload_json,'$.commandId')
-              WHERE a.session_id=h.session_id AND a.event_type='input.accepted' AND a.sequence<h.sequence
+              -- history_locations links each non-branch message to its last
+              -- accepted input. Seek once rather than replaying its prefix.
+              WHERE a.session_id=h.session_id AND a.event_type='input.accepted'
+              AND a.sequence=(SELECT max(i.sequence) FROM journal.session_events i
+                  WHERE i.session_id=h.session_id AND i.event_type='input.accepted' AND i.sequence<h.sequence)
               AND json_extract(a.payload_json,'$.messageId')=h.message_id))
         AND (CASE WHEN length(z.occurred_at)=13 AND z.occurred_at NOT GLOB '*[^0-9]*'
           THEN julianday(CAST(z.occurred_at AS REAL)/1000.0,'unixepoch') ELSE julianday(z.occurred_at) END) BETWEEN julianday('now','-30 days') AND julianday('now','-1 minute')
@@ -325,9 +398,9 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
         AND NOT EXISTS(SELECT 1 FROM task_notes n WHERE n.session_id=h.session_id AND n.run_id=h.run_id)
         AND NOT EXISTS(SELECT 1 FROM journal.session_events x WHERE x.session_id=h.session_id AND x.sequence>z.sequence AND x.event_type='conversation.revised'
           AND json_extract(x.payload_json,'$.fromSequence')<=z.sequence AND json_extract(x.payload_json,'$.throughSequence')>=h.sequence)
-      ORDER BY z.occurred_at DESC,h.sequence LIMIT 1";
+      ORDER BY z.occurred_at DESC,h.sequence LIMIT 1");
     let Some((session, run, message, first, last)) = db
-        .query_row(sql, [], |r| {
+        .query_row(&sql, params![EXCERPT_CHARS, WHITESPACE], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -348,7 +421,7 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
     // execution output, internal provider messages and earlier notes stay out of this request.
     let mut stmt=db.prepare("SELECT e.event_type,substr(json_extract(e.payload_json,'$.role'),1,16),
       CASE e.event_type
-        WHEN 'message.committed' THEN substr(json_extract(e.payload_json,'$.content'),1,2400)
+        WHEN 'message.committed' THEN substr(json_extract(e.payload_json,'$.content'),1,?5)
         WHEN 'tool.completed' THEN json_array(json_extract(e.payload_json,'$.record.toolName'),
           json_extract(e.payload_json,'$.record.outcome'),json_extract(e.payload_json,'$.record.error.code'))
         ELSE coalesce(json_extract(e.payload_json,'$.outcome'),json_extract(e.payload_json,'$.error.code')) END
@@ -361,7 +434,7 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
             AND json_extract(t.payload_json,'$.providerRequestId')=json_extract(e.payload_json,'$.providerRequestId'))))
       ORDER BY e.sequence LIMIT 32").map_err(err)?;
     let evidence = stmt
-        .query_map(params![session, first, last, run], |r| {
+        .query_map(params![session, first, last, run, EXCERPT_CHARS], |r| {
             Ok(json!([
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,
@@ -390,42 +463,65 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
     }))
 }
 
-fn commit(path: &Path, source: &Source, outcome: Result<&str, &str>) -> Result<bool, String> {
-    if !crate::history::can_share(path, &source.session)? {
-        return Ok(false);
-    }
-    let db = sources(path)?;
-    let epoch = source.epoch;
-    let source_sql=format!("SELECT EXISTS(SELECT 1 FROM (SELECT ?1 AS session_id,?2 AS message_id,?3 AS run_id,?4 AS first_seq,?5 AS last_seq) n
+// Require the same consent, source and policy again at both boundaries.
+// New activity defers dispatch, but cannot discard an already-paid result.
+fn source_validity(for_dispatch: bool) -> String {
+    let dispatch_guard = if for_dispatch {
+        format!(" AND n.session_id IN ({READY_SESSIONS})
+          AND NOT EXISTS(SELECT 1 FROM task_notes t WHERE t.session_id=n.session_id AND t.run_id=n.run_id)")
+    } else {
+        String::new()
+    };
+    format!("SELECT EXISTS(SELECT 1 FROM (SELECT ?1 AS session_id,?2 AS message_id,?3 AS run_id,?4 AS first_seq,?5 AS last_seq) n
       JOIN task_note_policy p ON p.epoch=?6 AND p.enabled AND p.paused IS NULL
-      WHERE {VALID})");
-    let args = params![
-        source.session,
-        source.message,
-        source.run,
-        source.first,
-        source.last,
-        epoch
-    ];
+      JOIN session_catalog s ON s.session_id=n.session_id
+      WHERE {VALID}{dispatch_guard})")
+}
+
+fn can_send(path: &Path, source: &Source) -> Result<bool, String> {
+    sources(path)?
+        .query_row(
+            &source_validity(true),
+            params![
+                source.session,
+                source.message,
+                source.run,
+                source.first,
+                source.last,
+                source.epoch
+            ],
+            |row| row.get(0),
+        )
+        .map_err(err)
+}
+
+fn commit(path: &Path, source: &Source, outcome: Result<&str, &str>) -> Result<bool, String> {
+    let db = sources(path)?;
+    let source_sql = source_validity(false);
     match outcome {
-        Ok("")=>db.query_row(&source_sql,args,|r|r.get(0)).map_err(err),
+        Ok("") => Ok(false),
         Ok(text)=>db.execute(&format!("INSERT OR IGNORE INTO task_notes(session_id,message_id,run_id,first_seq,last_seq,created_at,model,body)
           SELECT ?1,?2,?3,?4,?5,?7,?8,?9 WHERE ({source_sql})"),
-          params![source.session,source.message,source.run,source.first,source.last,epoch,i64::try_from(crate::model_auth::now_ms()).map_err(err)?,source.choice.model,text]).map(|n|n==1).map_err(err),
+          params![source.session,source.message,source.run,source.first,source.last,source.epoch,i64::try_from(crate::model_auth::now_ms()).map_err(err)?,source.choice.model,text]).map(|n|n==1).map_err(err),
         Err(code)=>db.execute(&format!("UPDATE task_note_policy SET paused=?7 WHERE ({source_sql})"),
-          params![source.session,source.message,source.run,source.first,source.last,epoch,code]).map(|n|n==1).map_err(err),
+          params![source.session,source.message,source.run,source.first,source.last,source.epoch,code]).map(|n|n==1).map_err(err),
     }
 }
 
-async fn summarize(state: &AppState, path: &Path, source: &Source) -> Result<String, String> {
+async fn authorize(state: &AppState, source: &Source) -> Result<ResolvedLlmProfile, String> {
     let mut profile = resolve(state, &source.choice)?;
     crate::model_auth::authorize(state, &mut profile)
         .await
         .map_err(|_| "task_note_auth_failed")?;
+    Ok(profile)
+}
+
+async fn summarize(
+    state: &AppState,
+    source: &Source,
+    profile: ResolvedLlmProfile,
+) -> Result<String, String> {
     resolve(state, &source.choice)?;
-    if !commit(path, source, Ok(""))? {
-        return Err("task_note_source_changed".into());
-    }
     let request_id = crate::new_runtime_ref("task-note")?;
     let mut usage = state.model_usage.begin(
         &profile,
@@ -445,37 +541,101 @@ async fn summarize(state: &AppState, path: &Path, source: &Source) -> Result<Str
     .map_err(|e| e.code.into())
 }
 
+// Older Session services report only ownership. Keep their stricter idle
+// check when they cannot distinguish a passive wait from execution.
+fn session_busy(activity: &Value) -> Result<bool, String> {
+    let active = activity["active"]
+        .as_bool()
+        .ok_or("invalid Session activity")?;
+    match activity.get("executing") {
+        None => Ok(active),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "invalid Session execution state".into()),
+    }
+}
+
+async fn busy(state: &AppState) -> Result<bool, String> {
+    let session = state.session_service.clone();
+    let activity = tokio::task::spawn_blocking(move || {
+        session.request("activity", json!({"includeExecution":true}))
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    if session_busy(&activity)? {
+        return Ok(true);
+    }
+    // A managed tool can still be running while its Session waits for input.
+    state
+        .local_agent
+        .kernel
+        .has_active_work()
+        .map_err(|e| format!("{}: {}", e.code, e.message))
+}
+
+async fn run_once(host: &HostState) -> Result<(), String> {
+    let Ok(services) = host.execution.admit(false) else {
+        return Ok(());
+    };
+    let path = catalog(host);
+    let candidate_path = path.clone();
+    let Some(source) = tokio::task::spawn_blocking(move || next_source(&candidate_path))
+        .await
+        .map_err(err)??
+    else {
+        return Ok(());
+    };
+    // Probe only for a genuinely eligible candidate. An unavailable activity
+    // reading defers the minute without charging or pausing the policy.
+    let state = AppState {
+        host: host.clone(),
+        session_service: services.session_service,
+        local_agent: services.local_agent,
+    };
+    if busy(&state).await? {
+        return Ok(());
+    }
+    let profile = match authorize(&state, &source).await {
+        Ok(profile) => profile,
+        Err(error) => return publish(path, source, Err(error)).await,
+    };
+    // Authorizing a model may have waited for a refresh. Probe activity again,
+    // then validate the source and route just before sending the excerpts.
+    if busy(&state).await? {
+        return Ok(());
+    }
+    let (source, path, ready) = tokio::task::spawn_blocking(move || {
+        let ready = can_send(&path, &source);
+        (source, path, ready)
+    })
+    .await
+    .map_err(err)?;
+    if !ready? || host.execution.admit_read().is_err() {
+        return Ok(());
+    }
+    let result = summarize(&state, &source, profile).await;
+    publish(path, source, result).await
+}
+
+async fn publish(
+    path: PathBuf,
+    source: Source,
+    result: Result<String, String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        commit(&path, &source, result.as_deref().map_err(String::as_str))
+    })
+    .await
+    .map_err(err)??;
+    Ok(())
+}
+
 pub(crate) async fn worker(host: HostState) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let Ok(services) = host.execution.admit(false) else {
-            continue;
-        };
-        let state = AppState {
-            host: host.clone(),
-            session_service: services.session_service,
-            local_agent: services.local_agent,
-        };
-        let path = catalog(&host);
-        let copy = path.clone();
-        let source = match tokio::task::spawn_blocking(move || next_source(&copy)).await {
-            Ok(Ok(Some(source))) => source,
-            Ok(Ok(None)) => continue,
-            other => {
-                eprintln!(
-                    "[task-notes] source unavailable: {}",
-                    match other {
-                        Ok(Err(e)) => e,
-                        Err(e) => e.to_string(),
-                        _ => unreachable!(),
-                    }
-                );
-                continue;
-            }
-        };
-        let result = summarize(&state, &path, &source).await;
-        if let Err(e) = commit(&path, &source, result.as_deref().map_err(String::as_str)) {
-            eprintln!("[task-notes] commit failed: {e}");
+        if let Err(error) = run_once(&host).await {
+            eprintln!("[task-notes] maintenance deferred: {error}");
         }
     }
 }

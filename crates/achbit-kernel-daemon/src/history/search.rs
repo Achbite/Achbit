@@ -103,10 +103,12 @@ impl History {
         let sql=format!("WITH eligible AS (
             SELECT h.session_id,h.sequence,h.message_id,h.run_id,h.occurred_at,target.title,
                    ifnull(r.failed,0) failed,r.outcome,r.profile_id,
-                   row_number() OVER(PARTITION BY h.origin ORDER BY h.run_id IS NULL,h.id) duplicate
+                   row_number() OVER(PARTITION BY h.origin ORDER BY
+                       (:caller IS NULL AND a.session_id IS NOT NULL),h.run_id IS NULL,h.id) duplicate
             FROM history_user_fts
             JOIN history_locations h ON h.id=history_user_fts.rowid
             JOIN directory.session_catalog target ON target.session_id=h.session_id
+            LEFT JOIN directory.session_archives a ON a.session_id=h.session_id
             LEFT JOIN history_runs r ON r.session_id=h.session_id AND r.run_id=h.run_id
             WHERE history_user_fts MATCH :terms
               AND (:project IS NULL OR target.project_id=:project)
@@ -169,21 +171,22 @@ impl History {
         // Revalidate after loading snippets, including potentially slow paste files.
         // This short transaction does not span file IO or calls to Session.
         let tx = db.unchecked_transaction()?;
-        for hit in &hits {
+        for hit in &mut hits {
             let target = id(hit, "sessionId")?;
-            let current:bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM history_locations h JOIN directory.session_catalog s USING(session_id)
+            let archived: Option<bool> = tx.query_row(
+                "SELECT a.session_id IS NOT NULL FROM history_locations h JOIN directory.session_catalog s USING(session_id)
+                 LEFT JOIN directory.session_archives a USING(session_id)
                  LEFT JOIN directory.session_family_cleanup d USING(session_id)
                  WHERE h.session_id=?1 AND h.sequence=?2 AND h.message_id=?3 AND d.session_id IS NULL
-                   AND (?4 IS NULL OR s.project_id=?4))",
-                params![target,hit["sequence"].as_i64(),id(hit,"messageId")?,q["projectId"].as_str()], |row|row.get(0))?;
-            if !current {
-                return Err(denied());
-            }
+                   AND (?4 IS NULL OR s.project_id=?4)",
+                params![target,hit["sequence"].as_i64(),id(hit,"messageId")?,q["projectId"].as_str()], |row|row.get(0)).optional()?;
+            let archived = archived.ok_or_else(denied)?;
             if let Some(caller) = caller {
                 if !policy::discoverable(&tx, caller, target)? {
                     return Err(denied());
                 }
+            } else if archived {
+                hit["archived"] = json!(true);
             }
         }
         let mut result = json!({"hits":hits,"indexing":policy::indexing(&tx)?});
