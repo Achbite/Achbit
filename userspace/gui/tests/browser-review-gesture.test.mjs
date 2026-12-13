@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const script = await readFile(new URL('../../../shells/shared/native_browser/review.js', import.meta.url), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function harness(t, { inModal = false } = {}) {
+function harness(t, { inModal = false, crypto = { randomUUID: () => 'annotation:one' } } = {}) {
   let now = 0, timerId = 0, host, root;
   const timers = new Map();
   class Node {
@@ -48,7 +48,7 @@ function harness(t, { inModal = false } = {}) {
   document.getSelection = () => ({ removeAllRanges() {} });
   const context = { document, window, innerWidth: 800, innerHeight: 600, scrollX: 0, scrollY: 0,
     location: { href: 'file:///review.html' }, CSS: { escape: value => value }, AbortController,
-    crypto: { randomUUID: () => 'annotation:one' },
+    crypto,
     setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, at: now + delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
   };
@@ -160,4 +160,28 @@ test('annotation suppresses the native context menu and Escape disposes the over
   h.shield.emit('pointerdown'); h.document.emit('keydown', { key: 'Escape' }); h.tick(600);
   assert.equal(h.host.removed, true); assert.equal(h.window.__achbitReview.active, false); assert.equal(h.window.__achbitReview.exitReason, 'escape');
   assert.equal(h.timers.size, 0); assert.equal(h.shield.hasPointerCapture(1), false);
+});
+
+
+test('HTTP pages without randomUUID can submit and acknowledge distinct review notes', t => {
+  let calls = 0;
+  const h = harness(t, { crypto: { getRandomValues(bytes) {
+    assert.equal(bytes.length, 16);
+    return bytes.fill(calls++ ? 0xff : 0);
+  } } });
+  const pick = () => {
+    h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+    return h.save();
+  };
+  const one = pick();
+  assert.equal(one.id, '00000000-0000-4000-8000-000000000000');
+  assert.equal(one.comment, 'Keep this area');
+  h.window.__achbitReview.acknowledge(one.id);
+  const two = pick();
+  assert.equal(two.id, 'ffffffff-ffff-4fff-bfff-ffffffffffff');
+  h.window.__achbitReview.acknowledge(one.id);
+  assert.equal(h.window.__achbitReview.pending.id, two.id);
+  h.window.__achbitReview.acknowledge(two.id);
+  assert.equal(h.window.__achbitReview.pending, null);
+  assert.equal(calls, 2);
 });

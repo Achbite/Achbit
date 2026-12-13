@@ -884,6 +884,7 @@ function ReaderDocument({
       )}
       <div
         ref={scroll}
+        data-review-path={path}
         className={`local-agent__resource-body${state.status === 'source' || state.status === 'text' ? ' reader-source-body' : ''}`}
         onScroll={() => {
           if (scroll.current) saveViewState(key + ':scroll', scroll.current.scrollTop);

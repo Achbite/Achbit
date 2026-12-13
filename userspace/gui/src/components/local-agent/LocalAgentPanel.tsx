@@ -20,6 +20,7 @@ import { CollaborationControl } from '../collaboration/CollaborationControl';
 import { useAgentComposer } from './useAgentComposer';
 import { FileChanges, roundChangeActivities } from './FileChanges';
 import { useDisplayedConversation } from './ConversationDisplayProvider';
+import { useSelectionReview } from './SelectionReview';
 import { ConversationComposer } from './ConversationComposer';
 import { blockingShells } from './shellProgress';
 import { ComposerDecisionPanels } from './ComposerDecisionPanels';
@@ -119,6 +120,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const { bodyRef, showJumpToLatest, scrollToLatest } = viewport;
   const [accessoryDock, setAccessoryDock] = useState<HTMLElement | null>(null);
   const composer = useAgentComposer(language, viewport.setLatestFollowMode);
+  const review = useSelectionReview(sessionId, language === 'zh-CN', composer.appendTextReview, setUiActionError);
   const projectQuestions = usesProjectQuestionCards(current);
   const hasQuestionDraft = current?.interactions.some(question => question.status === 'pending');
   const hasUnappliedInput = current?.queuedInputs.some(input => input.status === 'notApplied');
@@ -188,7 +190,8 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
     <JumpToLatest language={language} onClick={scrollToLatest}/>;
 
   return (
-    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
+    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section onContextMenuCapture={review.capture} className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
+      {review.layer}
       {headerTarget ? createPortal(header, headerTarget) : header}
       <ConversationSurface memberView={memberView} title={title || t(language, 'agent.conversation.main')} language={language} input={composer.textareaRef} leaveMember={leaveMember}>
       <div className="local-agent__viewport">
@@ -240,6 +243,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         conversationBodyRef={bodyRef} onAccessoryDock={setAccessoryDock}
         readerExpanded={resourcePreview.pane.displayed !== null}
         inspection={activeAgent?.agentSessionId ?? activeAgent?.project?.memberId ?? activeAgent?.project?.attempt?.attemptId ?? inspectedAttempt}
+        onEditTextReview={review.edit}
         onEditBrowserReview={resourcePreview.editBrowserReview}
         onOpenAttachment={async (...args) => {
           try { setUiActionError(null); await resourcePreview.openAttachment(...args); }

@@ -1,3 +1,5 @@
+import { IconButton } from '../../ui-components';
+import { useConversationHost } from './ConversationHost';
 import { showContentDialog } from '../shared/interactionFocus';
 import { ContentImageSave } from './ContentImageSave';
 import { elementImage } from './contentImage';
@@ -39,6 +41,21 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
   const language = useSettingsStore((state) => normalizeUiLanguage(state.effectiveSettings['workbench.language']));
   const chinese = language === 'zh-CN';
   const titleId = useId();
+  const host = useConversationHost();
+  const [copyState, setCopyState] = useState<'copied' | 'error'>();
+  useEffect(() => {
+    if (!copyState) return;
+    const timer = window.setTimeout(() => setCopyState(undefined), copyState === 'error' ? 4000 : 1600);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
+  async function copyTable() {
+    const table = viewport.current?.querySelector('table');
+    if (!table) return;
+    const text = Array.from(table.rows, row => Array.from(row.cells,
+      cell => cell.innerText.replace(/[\r\n\t]+/gu, ' ').trim()).join('\t')).join('\n');
+    try { await host.copyText(text); setCopyState('copied'); }
+    catch { setCopyState('error'); }
+  }
   const viewport = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const dialogBody = useRef<HTMLDivElement>(null);
@@ -115,12 +132,17 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
       <span className="conversation-table-hint" style={{ visibility: overflowing ? 'visible' : 'hidden' }} aria-hidden={!overflowing}>
         {chinese ? '横向滚动查看' : 'Scroll horizontally'}
       </span>
-      <ContentImageSave {...(target ? identity.action('save', 'click') : {})}
-        createImage={() => elementImage(viewport.current?.querySelector('table') ?? null, 'table')} />
-      <button {...(target ? identity.action('expand', 'click') : {})} type="button" aria-expanded={expanded} aria-haspopup="dialog" className="conversation-table-expand" onClick={() => setExpanded(true)}>
-        <AchbitShellIcon name="expand" />
-        {chinese ? '放大表格' : 'Expand table'}
-      </button>
+      {copyState === 'error' && <small role="alert">{chinese ? '复制失败，请重试' : 'Copy failed, please try again'}</small>}
+      <div className="conversation-table-actions">
+        <IconButton icon={copyState === 'copied' ? 'check' : 'copy'} size="compact" onClick={() => void copyTable()}
+          aria-label={copyState === 'copied' ? (chinese ? '已复制' : 'Copied') : (chinese ? '复制表格' : 'Copy table')} />
+        <ContentImageSave {...(target ? identity.action('save', 'click') : {})}
+          createImage={() => elementImage(viewport.current?.querySelector('table') ?? null, 'table')} />
+        <button {...(target ? identity.action('expand', 'click') : {})} type="button" aria-expanded={expanded} aria-haspopup="dialog" className="conversation-table-expand"
+          title={chinese ? '放大表格' : 'Expand table'} aria-label={chinese ? '放大表格' : 'Expand table'} onClick={() => setExpanded(true)}>
+          <AchbitShellIcon name="expand" />
+        </button>
+      </div>
     </div>
     <div className="conversation-table-scroll" ref={viewport} tabIndex={0} role="region"
       aria-label={chinese ? '表格，可横向滚动' : 'Table, horizontally scrollable'} data-scrolled={scrolled}

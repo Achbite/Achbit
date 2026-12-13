@@ -13,7 +13,7 @@ import { isImageAttachment, retainedAttachment } from './attachmentPreview';
 
 type Identity = Readonly<Record<`data-ui-${string}`, string>>;
 const isAnnotation = (reference: FilesystemReference) => reference.kind === 'file'
-  && reference.source === 'pastedText' && ['浏览器批注', 'Browser annotation'].includes(reference.displayName);
+  && reference.source === 'pastedText' && ['浏览器批注', 'Browser annotation', '文件批注', 'File annotation', '对话批注', 'Conversation annotation'].includes(reference.displayName);
 
 type AttachmentImage = { kind: 'text' } | { kind: 'image'; url: string; release?(): void };
 
@@ -23,6 +23,7 @@ export async function loadMessageAttachmentImage(sessionId: string, reference: F
   signal.throwIfAborted();
   let capture = reference;
   if (isAnnotation(reference)) {
+    if (!['浏览器批注', 'Browser annotation'].includes(reference.displayName)) return { kind: 'text' };
     const text = await host.resources.readResourceReference(sessionId,
       { workspaceId: reference.workspaceId, logicalPath: reference.logicalPath }, signal);
     signal.throwIfAborted();

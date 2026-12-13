@@ -12,6 +12,8 @@ Use the magnifying glass next to **New chat** to find your own earlier requests.
 
 Use **Branch to new chat** beside a completed answer to keep the visible conversation through that reply. Later turns, running jobs, prior compaction summaries and permission decisions stay with the source. The new chat has its own work directory. Project files still refer to the same project. Retained input copies and published files are independent of deleting the parent. The branch cannot automatically discover later answers through its ancestors or sibling branches. In CLI and TUI, use `/branch` after the last completed reply or supply the message ID.
 
+Select text within one message or a file preview, right-click, then choose **Annotate selection**. Type the comment and add it to your draft. Edit or remove individual comments before sending. Sending attaches the passage, source identifier and comment as a read-only input for the Agent. A preview annotation does not edit the file.
+
 ## Opening links and finding files
 
 An HTTP or HTTPS link opens in your browser, including web addresses that end in a filename. On desktop, a local folder link opens that folder in the system file manager. Expanding a tree row still navigates the built-in tree.
@@ -19,6 +21,8 @@ An HTTP or HTTPS link opens in your browser, including web addresses that end in
 Click a readable file to preview it in Achbit. You can keep an existing VS Code preference for supported files. To find a local original, right-click a file link or an output and choose **Show in folder**. macOS and Windows select the file. Linux opens its containing directory.
 
 Clicking a recognized archive, installer or unsupported binary takes you to its original location. Achbit does not run or unpack the file. For an unfamiliar file type, a local desktop click can check up to the first 8 KiB under the original file permission. The sample can miss a binary signature farther into a file. Use **Show in folder** if the file cannot be previewed. A remote session cannot reveal a remote path on your computer. A saved copy without an available original stays in the archive viewer.
+
+Hover over a table or focus it with the keyboard to copy its cells, save a picture or open a larger view. A wide table scrolls horizontally within the message.
 
 ## Markdown text, footnotes and images
 

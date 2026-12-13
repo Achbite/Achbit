@@ -1,7 +1,9 @@
+import { nextPanelId } from './panelId';
 import { usesProjectQuestionCards } from '../collaboration/projectView';
 import type { SessionProjection } from '@achbit/protocol';
 import { composerContentKey, readResubmittedInputs, rememberResubmittedInputs, restoreUnappliedInputs } from './composerRecovery';
 import type { QueuedInputProjection } from '@achbit/protocol';
+import { formatTextReview, type TextReview } from './textReview';
 import { formatBrowserAnnotation, type BrowserAnnotation } from './browserReview';
 import { localizePlugin, pluginSearchTerms, retiredDraftSkillNotice } from '../../pluginLocalization';
 import { nextEnabledIndex } from '../shared/keyboardNavigation';
@@ -746,24 +748,32 @@ export function useAgentComposer(
     }
   };
 
-  const appendBrowserReview = (annotation: BrowserAnnotation, previewId: string, screenshot?: string) => {
+  const appendReview = (item: PastedTextDraft) => {
+    const screenshot = item.browserReview?.screenshot;
     if (!sessionId) throw new Error(t(language, 'agent.annotation.openFirst'));
     // An annotation belongs to the normal message draft, including during a pending decision.
     const key = sessionId;
     const current = activeComposerStateKeyRef.current === key
       ? currentComposerStateRef.current : composerStatesRef.current.get(key) ?? readComposerDraft(key);
     const next = cloneComposerState(current);
-    const previous = next.pastedTexts.find(item => item.browserReview?.annotation.id === annotation.id);
+    const previous = next.pastedTexts.find(value => item.textReview
+      ? value.textReview?.id === item.textReview.id
+      : value.browserReview?.annotation.id === item.browserReview?.annotation.id);
+    const position = previous ? next.pastedTexts.indexOf(previous) : next.pastedTexts.length;
     next.pastedTexts = next.pastedTexts.filter(item => item !== previous);
     if (previous?.browserReview?.screenshot)
       next.filesystemPaths = next.filesystemPaths.filter(item => item.path !== previous.browserReview!.screenshot);
     if ((next.filesystemReferences?.length ?? 0) + next.filesystemPaths.length + next.pastedTexts.length + next.pastedImages.length + (screenshot ? 2 : 1) > 8)
       throw new Error(t(language, 'agent.attachment.error.maxFiles'));
-    next.pastedTexts.push({ inputId: nextPanelId('annotation'), text: formatBrowserAnnotation(annotation, previewId, language === 'zh-CN', screenshot),
-      expanded: false, browserReview: { annotation, previewId, screenshot } });
+    next.pastedTexts.splice(position, 0, item);
     if (screenshot) next.filesystemPaths.push({ path: screenshot, kind: 'file' });
     setComposerStateForKey(key, next);
   };
+  const appendBrowserReview = (annotation: BrowserAnnotation, previewId: string, screenshot?: string) =>
+    appendReview({ inputId: nextPanelId('annotation'), text: formatBrowserAnnotation(annotation, previewId, language === 'zh-CN', screenshot),
+      expanded: false, browserReview: { annotation, previewId, screenshot } });
+  const appendTextReview = (note: TextReview) =>
+    appendReview({ inputId: nextPanelId('annotation'), text: formatTextReview(note, language === 'zh-CN'), expanded: false, textReview: note });
   const removeBrowserReview = (inputId: string) => {
     const paste = pastedTexts.find(item => item.inputId === inputId);
     setPastedTexts(current => current.filter(item => item.inputId !== inputId));
@@ -931,6 +941,7 @@ export function useAgentComposer(
     selectModel,
     modelSelectionConfirmed,
     appendBrowserReview,
+    appendTextReview,
     removeBrowserReview,
     draft,
     pastedTexts,
@@ -990,12 +1001,6 @@ export function useAgentComposer(
 }
 
 export type AgentComposer = ReturnType<typeof useAgentComposer>;
-
-function nextPanelId(kind: string): string {
-  const random = globalThis.crypto?.randomUUID?.()
-    ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  return `${kind}:${random}`;
-}
 
 function mediaTypeForPath(absolutePath: string): string {
   return absolutePath.toLocaleLowerCase().endsWith('.pdf')

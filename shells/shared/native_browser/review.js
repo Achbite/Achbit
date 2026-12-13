@@ -145,9 +145,19 @@
   shield.addEventListener('lostpointercapture', event => { if (event.pointerId === pointerId && origin) cancel(); });
   shield.addEventListener('wheel', event => event.preventDefault(), { passive: false });
   root.querySelector('[data-cancel]').addEventListener('click', cancel);
+  function newAnnotationId() {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    // This script runs in the inspected page. HTTP development servers can
+    // still supply random bytes even when secure-context APIs are absent.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  }
   editor.addEventListener('submit', event => {
     event.preventDefault(); if (!selected || !input.value.trim()) return;
-    pending = { id: editingId ?? crypto.randomUUID(), ...selected, url: location.href, title: document.title,
+    pending = { id: editingId ?? newAnnotationId(), ...selected, url: location.href, title: document.title,
       viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY }, comment: input.value.trim() };
     state.pending = pending; editor.hidden = true;
   });

@@ -242,7 +242,7 @@ export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIde
   const [visible, setVisible] = useState(() => ({ identity: streamIdentity, text }));
   useLayoutEffect(() => {
     if (!active) { playback.active = false; return; }
-    if (!playback.active || playback.identity !== streamIdentity) {
+    if (!playback.active || playback.identity !== streamIdentity || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       playback.active = true;
       playback.identity = streamIdentity;
       playback.buffer = new StreamingTextBuffer(text);

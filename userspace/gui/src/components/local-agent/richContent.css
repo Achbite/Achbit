@@ -18,6 +18,29 @@
 .conversation-markdown blockquote { margin-inline: 0; padding-left: 1em; border-left: 2px solid var(--ac-border); color: var(--ac-muted); }
 .conversation-markdown hr { height: 1px; margin: 1.6em 0; border: 0; background: var(--ac-border); }
 .conversation-markdown :not(pre) > code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); overflow-wrap: anywhere; }
+/* The chat reading style is scoped to the transcript, independent of document previews. */
+.local-agent__transcript .conversation-markdown {
+  font-family: var(--ac-font-ui); font-weight: 400; line-height: 1.85;
+  color: var(--ac-foreground); font-kerning: normal;
+}
+.local-agent__transcript .conversation-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 560; color: var(--ac-foreground); line-height: 1.45;
+  margin-block: 1.35em .55em; text-wrap: pretty;
+}
+.local-agent__transcript .conversation-markdown > :first-child { margin-top: 0; }
+.local-agent__transcript .conversation-markdown strong { font-weight: 550; }
+.local-agent__transcript .conversation-markdown > p > strong:only-child { font-weight: 600; font-size: 1.08em; }
+.local-agent__transcript .conversation-markdown :not(pre) > code {
+  font: .91em/1.5 var(--ac-font-code); padding: .06em .24em; border-radius: .3em;
+  background: color-mix(in srgb, var(--ac-foreground) 4.5%, transparent);
+  color: color-mix(in srgb, var(--ac-foreground) 88%, var(--ac-surface));
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.local-agent__transcript .conversation-markdown :is(ul, ol) { padding-inline-start: 1.36em; }
+.local-agent__transcript .conversation-markdown li + li { margin-top: .82em; }
+@media (prefers-contrast: more) {
+  .local-agent__transcript .conversation-markdown :not(pre) > code { color: var(--ac-foreground); }
+}
 /* Scroll overlong inline math locally. The grid exports the math baseline; compensated
    ink space keeps ordinary italic subscripts and fraction glyphs out of the scrollbars. */
 .conversation-markdown :not(.katex-display) > .katex {
@@ -65,22 +88,51 @@
     transform: translateX(-50%);
   }
 }
-.conversation-table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; padding-bottom: 6px; }
-.conversation-table-hint { color: var(--ac-muted); font-size: calc(11px * var(--ac-ui-font-scale, 1)); }
-.conversation-table .conversation-table-expand { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; margin-left: auto; border: 0; border-radius: 5px; background: transparent; color: var(--ac-muted); font: calc(12px * var(--ac-ui-font-scale, 1))/1.5 var(--ac-font-ui); cursor: pointer; }
+.conversation-markdown > .conversation-table { margin-block: .35em 1.25em; }
+.conversation-markdown > p:has(+ .conversation-table) { margin-block-end: 0; }
+.conversation-markdown > p + .conversation-table { margin-block-start: 0; }
+.conversation-table-toolbar { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.conversation-table-hint { min-width: 0; color: var(--ac-muted); font-size: calc(11px * var(--ac-ui-font-scale, 1)); }
+/* Reserve the toolbar height to keep content and text selections still. Invisible actions stay in the tab order. */
+.conversation-table-actions {
+  flex: none; display: flex; align-items: center; gap: 1px; margin-inline-start: auto;
+  border: 1px solid var(--ac-border); padding: 1px 3px; border-radius: 999px;
+  background: var(--ac-surface); opacity: 0; pointer-events: none;
+}
+.conversation-table:is(:hover, :focus-within) > .conversation-table-toolbar .conversation-table-actions,
+.conversation-table-actions:has([aria-busy='true'], [role='alert']) { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .conversation-table-actions { transition: opacity 120ms ease; }
+  .conversation-table:focus-within .conversation-table-actions { transition: none; }
+}
+.conversation-table .conversation-table-expand {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--ac-muted); cursor: pointer;
+}
 .conversation-table-expand svg { width: 14px; height: 14px; }
 .conversation-table .conversation-table-expand:hover, .conversation-table .conversation-table-close:hover { color: var(--ac-foreground); background: var(--ac-surface-hover); }
-.conversation-table-scroll { position: relative; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-top: 1px solid var(--ac-border-strong); border-bottom: 1px solid var(--ac-border); }
-.conversation-table table { width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font-size: calc(14px * var(--ac-ui-font-scale, 1)); line-height: 1.65; overflow-wrap: normal; word-break: normal; }
+.conversation-table-scroll { position: relative; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.conversation-table table {
+  width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font: inherit;
+  font-variant-numeric: tabular-nums; line-height: 1.55; overflow-wrap: normal; word-break: normal;
+}
 .conversation-table[data-wide='true'] table { min-width: 860px; }
-.conversation-table th, .conversation-table td { min-width: 7.5em; border: 0; border-bottom: 1px solid var(--ac-border); padding: 12px 14px; text-align: left; vertical-align: top; background: var(--ac-surface); }
-.conversation-table th { padding-block: 10px; background: var(--ac-surface-subtle); border-bottom-color: var(--ac-border-strong); color: var(--ac-muted); font-weight: 500; }
+.conversation-table :is(th, td) {
+  min-width: 7.5em; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--ac-foreground) 9%, transparent);
+  padding: .78em 12px; text-align: left; vertical-align: top; background: var(--ac-surface);
+}
+.conversation-table :is(th, td):first-child { padding-inline-start: 0; }
+.conversation-table :is(th, td):last-child { padding-inline-end: 0; }
+.conversation-table th {
+  padding-block: .42em; border-bottom-color: color-mix(in srgb, var(--ac-foreground) 15%, transparent);
+  color: var(--ac-foreground); font-weight: 600;
+}
 .conversation-table [data-column='label'] { min-width: 12em; }
 .conversation-table [data-column='prose'] { min-width: 19em; }
 .conversation-table-scroll tr[data-pin-leading] > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
 .conversation-table-scroll[data-scrolled='true'] tr[data-pin-leading] > :is(th, td):first-child { box-shadow: 5px 0 7px -6px color-mix(in srgb, var(--ac-shadow-color) 26.67%, transparent); }
 .conversation-table-scroll[data-leading-crowds] tr[data-pin-leading] > :is(th, td):first-child { position: static; box-shadow: none; }
-.conversation-table td code { overflow-wrap: normal; word-break: normal; }
+.conversation-markdown .conversation-table :is(th, td) code { overflow-wrap: normal; word-break: normal; }
 .conversation-table :is(th, td) p { margin: 0; }
 .conversation-table tbody tr:last-child td { border-bottom: 0; }
 .conversation-table-dialog { font: calc(14px * var(--ac-ui-font-scale, 1))/1.65 var(--ac-font-ui); }

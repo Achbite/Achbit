@@ -45,6 +45,7 @@ interface ConversationComposerProps {
   composer: AgentComposer;
   uiActionError: string | null;
   onDismissUiActionError(): void;
+  onEditTextReview?(review: import('./textReview').TextReview, anchor: HTMLElement): void;
   onEditBrowserReview(review: BrowserAnnotationDraft): void;
   onOpenAttachment: OpenAttachment;
 }
@@ -58,7 +59,7 @@ export function ConversationComposer({
   composer,
   uiActionError,
   onDismissUiActionError,
-  onEditBrowserReview, onOpenAttachment,
+  onEditTextReview, onEditBrowserReview, onOpenAttachment,
 }: ConversationComposerProps) {
   const identity = useUiOwner('composer.controls', undefined, { conversationKey: composer.conversationKey });
   const [childInline, setChildInline] = useState(false);
@@ -207,7 +208,7 @@ export function ConversationComposer({
   useLayoutEffect(() => {
     commandMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [commandActiveIndex, draft]);
-  const annotations = composer.pastedTexts.filter(item => item.browserReview);
+  const annotations = composer.pastedTexts.filter(item => item.browserReview || item.textReview);
   const attachmentRail = useRef<HTMLDivElement>(null);
   const previousAttachments = useRef(new Set<string>());
   const inputMode = pendingApproval ? 'approval' : pendingPlan ? 'plan' : pendingInteraction ? 'interaction' : 'message';
@@ -476,15 +477,20 @@ export function ConversationComposer({
             data-reader-open={readerInputCollapsed && readerAttachmentsOpen || undefined}
             data-native-overlay={readerInputCollapsed && readerAttachmentsOpen || undefined}
             aria-label={language === 'zh-CN' ? '消息附件，可左右滚动查看' : 'Message attachments, scroll horizontally to browse'}>
-            {composer.pastedTexts.map(paste => paste.browserReview ? (
+            {composer.pastedTexts.map(paste => paste.browserReview || paste.textReview ? (
               <div className="local-agent__browser-annotation" key={paste.inputId} data-attachment-id={paste.inputId}>
-                <button type="button" className="local-agent__annotation-edit"
-                  title={`${paste.browserReview.annotation.title || paste.browserReview.annotation.url}\n\n${paste.browserReview.annotation.comment}`}
-                  onClick={() => { setReaderAttachmentsOpen(false); onEditBrowserReview(paste.browserReview!); }}>
+                <Button size="compact" className="local-agent__annotation-edit"
+                  title={paste.textReview?.excerpt ?? paste.browserReview?.annotation.text}
+                  onClick={event => {
+                    setReaderAttachmentsOpen(false);
+                    if (paste.textReview) onEditTextReview?.(paste.textReview, event.currentTarget);
+                    else if (paste.browserReview) onEditBrowserReview(paste.browserReview);
+                  }}>
                   <AchbitShellIcon name="compose" />
-                  <span><strong>{language === 'zh-CN' ? '批注' : 'Annotation'} {annotations.indexOf(paste) + 1} · {paste.browserReview.annotation.title || paste.browserReview.annotation.url}</strong><small>{paste.browserReview.annotation.comment}</small></span>
-                </button>
-                <button type="button" aria-label={language === 'zh-CN' ? '移除批注' : 'Remove annotation'} onClick={() => composer.removeBrowserReview(paste.inputId)}><AchbitShellIcon name="close" size={14} /></button>
+                  <span><strong>{language === 'zh-CN' ? '批注' : 'Annotation'} {annotations.indexOf(paste) + 1} · {paste.textReview?.title || paste.browserReview?.annotation.title || paste.browserReview?.annotation.url}</strong>
+                    <small>{paste.textReview?.comment ?? paste.browserReview?.annotation.comment}</small></span>
+                </Button>
+                <Button size="compact" aria-label={language === 'zh-CN' ? '移除批注' : 'Remove annotation'} onClick={() => composer.removeBrowserReview(paste.inputId)}><AchbitShellIcon name="close" size={14} /></Button>
               </div>
             ) : (
               <div className="local-agent__pasted-text" key={paste.viewId ?? paste.inputId} data-attachment-id={paste.viewId ?? paste.inputId}>
