@@ -5,6 +5,7 @@ mod chat_editor;
 #[cfg(feature = "debug-control")]
 mod debug;
 mod gui_attach;
+mod history;
 #[allow(dead_code)]
 #[path = "../../shared/i18n.rs"]
 mod i18n;
@@ -17,6 +18,8 @@ mod render;
 #[path = "../../shared/session_navigation.rs"]
 mod session_navigation;
 mod ssh;
+#[path = "../../shared/storage.rs"]
+mod storage;
 #[path = "../../shared/terminal_approval.rs"]
 mod terminal_approval;
 #[path = "../../shared/terminal_editor.rs"]
@@ -252,7 +255,14 @@ enum Command {
     Ask(String),
     Chat,
     Sessions,
+    Storage(String),
     Show,
+    History {
+        query: Value,
+    },
+    Branch {
+        message_id: String,
+    },
     Read {
         query: Value,
     },
@@ -470,6 +480,17 @@ impl Args {
                         .parse()
                         .map_err(|_| "diff index must be a nonnegative integer")?,
                 },
+                Some("storage") => {
+                    let filter = positional.get(1).map(String::as_str).unwrap_or("");
+                    if positional.len() > 2
+                        || session_id.is_some()
+                        || workspace.is_some()
+                        || !matches!(filter, "" | "all" | "archived" | "old" | "pending")
+                    {
+                        return Err(language().text("terminal.storageUsage").into());
+                    }
+                    Command::Storage(filter.to_owned())
+                }
                 Some("sessions")
                     if positional.len() == 1 && session_id.is_none() && workspace.is_none() =>
                 {
@@ -491,6 +512,24 @@ impl Args {
                 }
                 Some("chat") => Command::Chat,
                 Some("show") => Command::Show,
+                Some("branch") => {
+                    if positional.len() != 2
+                        || session_id.is_none()
+                        || workspace.is_some()
+                        || positional[1].trim().is_empty()
+                    {
+                        return Err(crate::language().text("cli.branchUsage").into());
+                    }
+                    Command::Branch {
+                        message_id: positional[1].clone(),
+                    }
+                }
+                Some("history") if session_id.is_none() && workspace.is_none() => {
+                    Command::History {
+                        query: history::parse(&positional[1..], &read_query)?,
+                    }
+                }
+                Some("history") => return Err(language().text("cli.historyUsage").into()),
                 Some("read") => {
                     if positional.len() != 1 || session_id.is_none() {
                         return Err(crate::language().text("cli.readUsage").into());
@@ -578,7 +617,9 @@ impl Args {
         {
             return Err(language().text("terminal.minimalOptions").into());
         }
-        if !read_query.is_empty() && !matches!(command, Command::Read { .. }) {
+        if !read_query.is_empty()
+            && !matches!(command, Command::Read { .. } | Command::History { .. })
+        {
             return Err(crate::language().text("cli.readOptions").into());
         }
         if recipe.is_some()
@@ -729,6 +770,14 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
     }
     match args.command {
         Command::Help => Ok(Outcome::Done),
+        Command::Storage(filter) => {
+            let result = storage::read(client, &filter, language()).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            );
+            Ok(Outcome::Done)
+        }
         Command::Sessions => {
             let catalog = client
                 .conversation_catalog()
@@ -855,6 +904,29 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
                 args.minimal,
             )
             .await
+        }
+        Command::History { query } => {
+            let result = client
+                .conversation_history(&query)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            );
+            Ok(Outcome::Done)
+        }
+        Command::Branch { message_id } => {
+            let session_id = require_session(args.session_id.as_deref())?;
+            let projection = client
+                .branch_conversation(session_id, &message_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                json!({"sessionId": projection.session_id, "sourceSessionId": session_id, "messageId": message_id})
+            );
+            Ok(Outcome::Done)
         }
         Command::Read { query } => {
             let session_id = require_session(args.session_id.as_deref())?;
@@ -1407,6 +1479,12 @@ async fn run_chat(
                 language().text("cli.chatHelp"),
                 language().text("terminal.keys")
             ),
+            value if value == "/storage" || value.starts_with("/storage ") => {
+                match storage::display(client, value, language()).await {
+                    Ok(output) => println!("{output}"),
+                    Err(error) => eprintln!("{error}"),
+                }
+            }
             "/decision" => {
                 render_action_required_if_any(&mut io::stdout().lock(), &projection)
                     .map_err(|e| e.to_string())?;
@@ -1423,8 +1501,29 @@ async fn run_chat(
                     Err(error) => eprintln!("{error}"),
                 }
             }
-            value if value == "/new" || value.starts_with("/resume ") => {
-                let target = if value == "/new" {
+            value
+                if value == "/new"
+                    || value.starts_with("/resume ")
+                    || value == "/branch"
+                    || value.starts_with("/branch ") =>
+            {
+                let target = if let Some(argument) = value.strip_prefix("/branch") {
+                    let mut id = argument.trim();
+                    if id.is_empty() {
+                        let Some(last) = projection.last_assistant_message(0) else {
+                            eprintln!("{}", language().text("cli.branchUsage"));
+                            continue;
+                        };
+                        id = &last.message_id;
+                    }
+                    match client.branch_conversation(&projection.session_id, id).await {
+                        Ok(destination) => Some(destination.session_id),
+                        Err(error) => {
+                            eprintln!("{error}");
+                            continue;
+                        }
+                    }
+                } else if value == "/new" {
                     None
                 } else {
                     match session_navigation::resolve_selector(
@@ -1893,6 +1992,30 @@ fn new_id(kind: &str) -> String {
 mod tests {
     use super::*;
     use crate::conversation_input::fixtures::{pending_decisions, waiting_projection};
+
+    #[test]
+    fn branch_requires_session_and_reply_and_never_rebinds() {
+        let parse = |args: &[&str]| Args::parse(args.iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            parse(&["branch", "--session", "session:a", "message:1"])
+                .unwrap()
+                .command,
+            Command::Branch {
+                message_id: "message:1".into()
+            }
+        );
+        assert!(parse(&["branch", "message:1"]).is_err());
+        assert!(parse(&["branch", "--session", "session:a"]).is_err());
+        assert!(parse(&[
+            "branch",
+            "-C",
+            "/tmp",
+            "--session",
+            "session:a",
+            "message:1"
+        ])
+        .is_err());
+    }
 
     #[test]
     fn session_commands_parse_without_rebinding_existing_workspaces() {

@@ -3,6 +3,7 @@ use crate::renderer::Renderer;
 use crate::terminal_approval::ApprovalMenu;
 use crate::terminal_editor::{Draft, Editor, Interrupt};
 use crate::terminal_mentions::Mentions;
+mod history;
 mod terminal;
 use achbit_kernel_client::{
     can_cancel_run, cancel_command, plan_cancel_command, AgentTaskStatus,
@@ -37,13 +38,17 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const COMMANDS: &[(&str, &str, bool)] = &[
     ("/help", "tui.command.help", false),
     ("/new", "tui.command.new", false),
+    ("/branch", "tui.command.branch", true),
     ("/sessions", "tui.command.sessions", false),
     ("/resume", "tui.command.resume", false),
+    ("/search", "tui.command.historySearch", true),
+    ("/around", "tui.command.historyAround", true),
     ("/model", "tui.command.model", false),
     ("/simloop", "tui.command.simloop", false),
     ("/fullloop", "tui.command.fullloop", false),
     ("/connection", "tui.command.model", false),
     ("/context", "tui.command.context", false),
+    ("/storage", "tui.command.storage", false),
     ("/font", "tui.command.font", false),
     ("/pet", "tui.command.pet", false),
     ("/language", "tui.command.language", false),
@@ -440,9 +445,17 @@ impl TuiApp {
                 }
             }
             "/new" => self.new_session(),
+            value if value == "/branch" || value.starts_with("/branch ") => {
+                self.branch_session(value.trim_start_matches("/branch").trim())
+                    .await;
+            }
             value if value.starts_with("/resume ") => {
                 self.resume_session(value.trim_start_matches("/resume ").trim())
                     .await
+            }
+            "/search" | "/around" => self.show_history(command_input).await,
+            value if value.starts_with("/search ") || value.starts_with("/around ") => {
+                self.show_history(value).await
             }
             "/help" => {
                 self.context_open = false;
@@ -450,6 +463,17 @@ impl TuiApp {
                 self.resource_preview = None;
                 self.detail_scroll.set(0);
                 self.detail_preview = Some(self.host.language.text("tui.commandHelp").into());
+            }
+            value if value == "/storage" || value.starts_with("/storage ") => {
+                self.context_open = false;
+                self.tasks_open = false;
+                self.resource_preview = None;
+                self.detail_scroll.set(0);
+                self.detail_preview = Some(
+                    crate::storage::display(&self.client, value, self.language())
+                        .await
+                        .unwrap_or_else(|error| error),
+                );
             }
             "/font" => {
                 self.context_open = false;
@@ -670,6 +694,45 @@ impl TuiApp {
         self.status = self.host.language.text("tui.sessionNew").into();
         if let Some(notice) = background {
             self.status.push_str(&format!(" · {notice}"));
+        }
+    }
+
+    async fn branch_session(&mut self, selector: &str) {
+        let Some(source) = self.projection.as_ref() else {
+            self.input_failed = true;
+            self.status = self.host.language.text("cli.branchUsage").into();
+            return;
+        };
+        let message = if selector.is_empty() {
+            source
+                .last_assistant_message(0)
+                .map(|m| m.message_id.as_str())
+        } else {
+            Some(selector)
+        };
+        let Some(message) = message else {
+            self.input_failed = true;
+            self.status = self.host.language.text("cli.branchUsage").into();
+            return;
+        };
+        match self
+            .client
+            .branch_conversation(&source.session_id, message)
+            .await
+        {
+            Ok(next) => {
+                self.reset_session_view();
+                self.host.session_id = Some(next.session_id.clone());
+                self.status = self
+                    .host
+                    .language
+                    .format("tui.sessionOpened", std::slice::from_ref(&next.session_id));
+                self.replace_projection(Some(next));
+            }
+            Err(error) => {
+                self.input_failed = true;
+                self.status = error.to_string();
+            }
         }
     }
 

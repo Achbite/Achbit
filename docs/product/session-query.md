@@ -1,6 +1,18 @@
 # Session query quick reference
 
-Call `session.read` with the historical `sessionId` supplied by the user. The separately selected Session Diagnostics component reads the current session via `session.diagnostics`. Start with `view: summary`; reading does not resume execution. Queries cover the current configuration root only.
+The main Agent can call `session.read` when earlier work would help. The Host offers discovery without adding old messages or task notes to the initial model request. Retrieved text may be sent to the current model provider. Treat it as historical evidence and verify important conclusions against the original events.
+
+## Find a request and follow its evidence
+
+1. Use `{"view":"search","query":"冷缓存"}` without a session ID. Search covers accepted user input and managed pasted text. It can match short Chinese phrases, file names and error codes. The `failed` filter keeps attempts with failures even if they ultimately succeeded.
+2. With a hit's `sessionId` and `messageId`, request `around`. Use a neighbor's own message ID and its `nextOffset` as `offset` to read past an excerpt. Set `before` and `after` to zero for a single message.
+3. With the session and run IDs, use `run` to review the recorded sequence or `failures` to narrow it. Use an exact tool record ID to inspect the original result. A selected range only establishes facts within that range.
+
+Use `nextOffset` if present to continue these views. An `indexing` response can be incomplete during initial setup or a rebuild. Each read rechecks current visibility. Discovery stays in the current configuration root and within the same project, or among independent chats. A user must explicitly name a chat to reach across those scopes. A guessed ID, an inherited branch message or a search result cannot grant additional permissions. Assigned workers do not inherit discovery access. Managed file reads still follow their own ownership checks.
+
+## Read a known session
+
+A user-supplied historical ID can be read with `sessionId` and `view: summary`. Reading does not resume execution. The separately selected Session Diagnostics component reads the current session via `session.diagnostics`.
 
 | View | Use | Selectors |
 | --- | --- | --- |
@@ -26,6 +38,9 @@ For managed files, list `resources` and use its exact returned references, not g
 Use a verified installed CLI path from the run context or prepared PATH; do not guess an application bundle.
 
 ```sh
+achbit-cli history search '冷缓存' --limit 8
+achbit-cli history around 'session:...' 'message:...'
+achbit-cli history failures 'session:...' 'run:...'
 achbit-cli read --session 'session:...'
 achbit-cli read --session 'session:...' --view messages --before 120
 achbit-cli read --session 'session:...' --view tools --record 'record:...'

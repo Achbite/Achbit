@@ -228,6 +228,39 @@ impl HttpKernelClient {
         api_data(value)
     }
 
+    pub async fn storage_overview(&self) -> KernelClientResult<Value> {
+        let reply = self
+            .http
+            .get(self.url("/api/conversation/storage/overview"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let data = api_data(reply)?;
+        if !data["storage"]["totalBytes"].is_u64() {
+            return Err(KernelClientError::Api("storage_overview_invalid".into()));
+        }
+        Ok(data)
+    }
+
+    pub async fn storage_sessions(&self, filter: &str) -> KernelClientResult<Value> {
+        let reply = self
+            .http
+            .post(self.url("/api/conversation/storage/sessions"))
+            .json(&json!({ "filter": filter }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let data = api_data(reply)?;
+        if !data["items"].is_array() {
+            return Err(KernelClientError::Api("storage_preview_invalid".into()));
+        }
+        Ok(data)
+    }
+
     pub async fn conversation_catalog(&self) -> KernelClientResult<ConversationCatalog> {
         let value = self
             .http
@@ -393,6 +426,38 @@ impl HttpKernelClient {
             .json::<Value>()
             .await?;
         decode_api_data(value)
+    }
+
+    /// A local, user-initiated query. Model reads use their captured run binding.
+    pub async fn conversation_history(&self, query: &Value) -> KernelClientResult<Value> {
+        let value = self
+            .http
+            .post(self.url("/api/conversation/history"))
+            .json(query)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let page = api_data(value)?;
+        if let Some(action) = query["action"].as_str() {
+            let valid = match action {
+                "search" => page["hits"].is_array(),
+                "around" | "run" | "failures" => {
+                    page["view"] == action
+                        && page["sessionId"] == query["sessionId"]
+                        && page["messageId"] == query["messageId"]
+                        && page["runId"] == query["runId"]
+                }
+                _ => page["disabledSessionIds"].is_array(),
+            };
+            if !valid {
+                return Err(KernelClientError::Api(
+                    "conversation_history_identity_mismatch".into(),
+                ));
+            }
+        }
+        Ok(page)
     }
 
     /// Read persisted facts without opening or recovering the target Session Actor.
