@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useUiLanguage } from '../../useUiLanguage';

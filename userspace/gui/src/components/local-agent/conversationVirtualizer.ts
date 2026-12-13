@@ -133,7 +133,8 @@ export class ConversationVirtualizer {
     const selection = node.ownerDocument.getSelection();
     return node.contains(node.ownerDocument.activeElement)
       || Boolean(selection && !selection.isCollapsed
-        && (node.contains(selection.anchorNode) || node.contains(selection.focusNode)));
+        && (node.contains(selection.anchorNode) || node.contains(selection.focusNode)
+          || selection.containsNode(node, true)));
   }
 
   private cancelRelease(row: ObservedRow): void {

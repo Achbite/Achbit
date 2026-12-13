@@ -168,7 +168,7 @@ export class UiPluginRuntime {
     if (!this.plugins.get(path)?.file.enabled) return;
     await this.replace([...this.plugins.values()].map(plugin => plugin.file), path);
   }
-  async replace(files: UiPluginFile[], force: boolean | string = false): Promise<void> {
+  async replace(files: UiPluginFile[], reloadPath?: string): Promise<void> {
     const next = new Map<string, LivePlugin>();
     const changed: LivePlugin[] = [];
     const removed: Array<[string, Promise<string | null>]> = [];
@@ -183,7 +183,7 @@ export class UiPluginRuntime {
           ? 'Duplicate UI plugin id: ' + manifest.id : 'UI plugin slot already selected by ' + overlap!.manifest!.name;
       }
       const previous = this.plugins.get(file.path);
-      if (previous && force !== true && force !== file.path && previous.selectionError === selectionError && JSON.stringify(previous.file) === JSON.stringify(file)) {
+      if (previous && reloadPath !== file.path && previous.selectionError === selectionError && JSON.stringify(previous.file) === JSON.stringify(file)) {
         next.set(file.path, previous);
         continue;
       }
