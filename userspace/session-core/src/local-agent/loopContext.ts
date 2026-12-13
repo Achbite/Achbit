@@ -79,6 +79,7 @@ export async function performContextCompaction(
     if (!lease.implementation.compaction) throw new LoopFailure('compaction_unavailable', 'This session has no context compaction component.');
     const prepared = await lease.implementation.compaction.prepare({
       toolStage: stageForRequest(lease.implementation, runtime, snapshot.state),
+      instructionProjectors: deps.composition.instructionProjectors,
       toolGuidance: deps.composition.toolGuidance,
       sessionId: snapshot.state.sessionId,
       runId,

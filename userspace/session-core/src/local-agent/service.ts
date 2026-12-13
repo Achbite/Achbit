@@ -941,7 +941,7 @@ export class SessionService implements ConversationPort {
       const recipe = recipeForMode(first.payload.recipe, mode);
       const configuration = recipe.configuration ?? first.payload.agentContext?.configuration;
       // Explicit prose selection is independent of installed Host features and executable plugins.
-      const promptRecipe = { ...recipe, productComponents: recipe.productComponents ?? [] };
+      const promptRecipe = this.configurations.promptRecipe(recipe, Boolean(first.payload.agentContext));
       const installed = await this.compositions.create({
         sessionId,
         workspaceBindings: first.payload.workspaceBindings.map((binding) => ({ ...binding })),
@@ -950,6 +950,7 @@ export class SessionService implements ConversationPort {
         codingTools: configuration?.context.id === 'coding',
       });
       try {
+        installed.composition.instructionProjectors = this.configurations.instructionProjectors(promptRecipe);
         const productToolGuidance = this.configurations.productToolGuidance(recipe);
         if (productToolGuidance.length) {
           installed.composition.toolGuidance = [...(installed.composition.toolGuidance ?? []), ...productToolGuidance];

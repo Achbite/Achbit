@@ -40,7 +40,8 @@ export function skillScopeInputs(events: readonly SessionEvent[], sources: reado
   return { skillSourceBindingIds: [...roots], skillReadCallIds: calls, ...(referenced.size ? {encounteredSkillUris: [...referenced]} : {}) };
 }
 
-export const skillLabel = 'Skill references (choose by summary; open an entry as needed):';
+export const skillLabel = 'Skill references:';
+const legacySkillLabel = 'Skill references (choose by summary; open an entry as needed):';
 export function discovered(e: SessionEvent): SkillReference[] | undefined {
   if (e.type === 'run.started') return e.payload.runtimeSnapshot.skillReferences;
   if (e.type === 'run.tools.prepared' || e.type === 'run.host.rebound') return e.payload.toolView.skillReferences;
@@ -64,9 +65,40 @@ export function skillText(refs: readonly DisplayRef[]): string {
 }
 /** Session-owned presentation only. Never parse a model summary as a discovery source. */
 export function displayedKeys(content:string): string[] {
-  if (!content.startsWith(skillLabel+'\n')) return [];
+  if (!content.startsWith(skillLabel+'\n') && !content.startsWith(legacySkillLabel+'\n')) return [];
   try { const refs = JSON.parse(content.split('\n')[1]!); return Array.isArray(refs) ? refs.map(r=>JSON.stringify(r)) : []; } catch { return []; }
 }
+
+/**
+ * A saved reminder records what was visible then. Project only reachable addresses now,
+ * once at their latest position across retained discoveries and segmented summaries.
+ * Never parse a user's text, a model's summary body or tool output as a Skill catalog.
+ */
+export function scopeSkillReminders(views: ContextMessageContribution[], surface: SkillSurface): void {
+  let visible: Map<string, DisplayRef> | undefined;
+  for (let i = views.length - 1; i >= 0; i--) {
+    const view = views[i]!;
+    if (view.contributionKind !== 'contextProviders') continue;
+    const checkpoint = view.contributionId.startsWith('context-checkpoint:');
+    if (!checkpoint && !view.contributionId.startsWith('skill-references:')) continue;
+    const content = view.message.content;
+    const keys = displayedKeys(content);
+    if (!keys.length) continue;
+    visible ??= new Map(displayRefs(surface.refs, surface).map(ref => [JSON.stringify(ref), ref]));
+    const refs: DisplayRef[] = [];
+    for (const key of keys) {
+      const ref = visible.get(key);
+      if (ref) refs.push(ref);
+      visible.delete(key);
+    }
+    const boundary = checkpoint ? content.indexOf('\n\n') : -1;
+    const suffix = boundary < 0 ? '' : content.slice(boundary + 2);
+    const next = [skillText(refs), suffix].filter(Boolean).join('\n\n');
+    if (!next) views.splice(i, 1);
+    else if (next !== content) views[i] = { ...view, message: { ...view.message, content: next } };
+  }
+}
+
 function identity(ref: SkillReference) {
   return JSON.stringify([ref.uri, ref.workspaceId, ref.path, ref.shortDescription, ref.displayName]);
 }

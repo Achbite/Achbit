@@ -1,6 +1,6 @@
 import type { AgentConfiguration, AgentContributionSelection, AgentRecipe, JsonObject } from '@achbit/protocol';
 import { SESSION_CONTROL_ARTIFACT_PRESENT, SESSION_CONTROL_SESSION, SESSION_CONTROL_TODO_UPDATE } from '@achbit/protocol';
-import type { SessionCapabilities } from './plugins.js';
+import type { InstructionProjector, SessionCapabilities } from './plugins.js';
 import { createContextCapability, createCompactionCapability, createControlCapability } from './sessionCapabilities.js';
 import { DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import type { ToolGuidanceContributor } from './toolPromptContributions.js';
@@ -24,8 +24,12 @@ export interface SessionProductComponent {
   id: string;
   /** An installed component contributes only when selected by the recipe or the product's defaults. */
   enabledByDefault?: boolean;
+  /** Text to include in new turns of ordinary top-level chats when the recipe omits prose selection. */
+  defaultForConversation?: boolean;
   /** Host metadata components run outside the model context. */
   text?: string;
+  /** Only the selected owner can project this section onto a particular Loop stage. */
+  project?: InstructionProjector;
   /** Resolve installed resources from the target environment when preparing a run. */
   environmentInstructions?: ProductEnvironmentInstructions;
   toolGuidance?: ToolGuidanceContributor;
@@ -57,8 +61,20 @@ export class SessionConfigurationRegistry {
       : product.enabledByDefault && recipe?.tools?.plugins !== false);
   }
 
+  promptRecipe(recipe: AgentRecipe, child: boolean): AgentRecipe {
+    if (recipe.productComponents !== undefined) return recipe;
+    const productComponents = child || recipe.tools?.plugins === false ? []
+      : [...this.#products.values()].filter(product => product.defaultForConversation).map(product => product.id);
+    return { ...recipe, productComponents };
+  }
+
   productInstructions(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>): InstructionContribution[] {
     return this.selectedProducts(recipe).flatMap(product => product.text !== undefined ? [{ id: product.id, text: product.text }] : []);
+  }
+
+  instructionProjectors(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>) {
+    return new Map(this.selectedProducts(recipe).flatMap(product =>
+      product.project ? [[product.id, product.project] as const] : []));
   }
 
   productEnvironmentInstructions(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>): ProductEnvironmentInstructions | undefined {
@@ -71,7 +87,7 @@ export class SessionConfigurationRegistry {
   }
 
   productComponents(): JsonObject[] {
-    return [...this.#products.values()].map(product => ({ id: product.id, enabledByDefault: product.enabledByDefault === true }));
+    return [...this.#products.values()].map(product => ({ id: product.id, enabledByDefault: product.enabledByDefault === true || product.defaultForConversation === true }));
   }
 
   describe(fullConfiguration: boolean): JsonObject {

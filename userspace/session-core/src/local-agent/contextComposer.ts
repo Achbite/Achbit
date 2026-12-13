@@ -29,10 +29,10 @@ import { LoopFailure } from './loopFailure.js';
 import { managedJobFromRecord, processResult, rejectionContent, toolError, toolResultContent, type ReadSurface } from './modelToolResult.js';
 import { primaryWorkingDirectory } from './sessionEnvironment.js';
 import { stableCoreInstructions } from './coreInstructions.js';
-import { projectCoordinatorInstruction } from './productInstructions.js';
+import { projectCoordinatorInstruction, replyInstructions } from './productInstructions.js';
 import { codingPromptInstructions } from './codingPrompt.js';
 import { mountedSkillEntries } from './skillPlugins.js';
-import { appendSkillReferences, scopedCheckpoint, skillSurface, type SkillSurface } from './skillDiscovery.js';
+import { appendSkillReferences, scopedCheckpoint, scopeSkillReminders, skillSurface, type SkillSurface } from './skillDiscovery.js';
 import { cancelledPlanResult, confirmedPlanResult } from './planStage.js';
 import { workspacePermissionInstruction } from './workspaceInstructions.js';
 import { journalModelViews, projectInputForModel, projectInputLabel } from './modelView.js';
@@ -51,7 +51,8 @@ import {
   type ProviderToolCodec,
 } from './providerToolCodec.js';
 import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionControls.js';
-import { applyToolGuidance, hostedToolGuidance, type ToolGuidanceContributor } from './toolPromptContributions.js';
+import type { PromptContributions } from './plugins.js';
+import { applyToolGuidance, hostedToolGuidance } from './toolPromptContributions.js';
 import { visualContextMessages } from './visualContext.js';
 import { controlWait, type WaitingControl } from './sessionWake.js';
 import { matchesProjectReply, type ConfirmedProjectReply } from './projectMailbox.js';
@@ -69,7 +70,7 @@ type CompletedProviderTurnEvent = ProviderTurnSettledEvent & {
   payload: Extract<ProviderTurnSettledEvent['payload'], { outcome: 'completed' }>;
 };
 
-type ConversationRequestInput = {
+type ConversationRequestInput = PromptContributions & {
   sessionId: string;
   runId: string;
   runtime: RunRuntimeSnapshot;
@@ -85,7 +86,6 @@ type ConversationRequestInput = {
   providerRequestId: string;
   toolStage?: SessionToolStage;
   optionalControlTools?: readonly string[];
-  toolGuidance?: readonly ToolGuidanceContributor[];
 };
 
 export async function buildAgentProviderRequest(input: ConversationRequestInput & {
@@ -128,7 +128,10 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const historyReader = surface.tools.find(tool => tool.name === 'session.read' && tool.availability === 'callable');
   const readScope = historyReader ? sessionReadScope(input.sessionId, input.historyEvents ?? modelViewEvents,
     Boolean((historyReader.inputSchema.properties as JsonObject | undefined)?.query)) : undefined;
+  const selectedUris = new Set(input.runtime.selectedPlugins.plugins.map(plugin => plugin.uri));
   const runtimeTools = surface.tools.filter(tool => tool.availability === 'callable'
+    && (tool.origin !== 'extension' || (input.runtime.toolSelection?.plugins !== false
+      && tool.pluginUri !== undefined && selectedUris.has(tool.pluginUri)))
     && (hasWorkspaceBindings || !tool.possibleEffects.some(effect =>
       effect === 'workspaceRead' || effect === 'workspaceMutation' || effect === 'process')))
     .flatMap(tool => tool.name === 'session.read' && readScope ? sessionReadTool(tool, readScope) : [tool]);
@@ -155,7 +158,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const journalCodecsByCallId = providerMessageCodecsByCallId(input.events);
   const resourceGuidance = new Map<string, string>();
   for (const usage of productUsage) {
-    if (!usage.contributionId) continue;
+    if (!usage.contributionId || !runtimeTools.some(tool => tool.name === usage.toolName)) continue;
     const previous = resourceGuidance.get(usage.contributionId);
     resourceGuidance.set(usage.contributionId, [...new Set([previous, usage.text].filter(Boolean))].join('\n\n'));
   }
@@ -190,7 +193,11 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const cwd = primaryWorkingDirectory(input.runtime, primaryId);
   const coding = input.runtime.coreToolInterface === 'shared' || input.runtime.codingTools;
   // Older snapshots contain policy text from preparation. Its only live owner is the current stage.
-  const activeInstructions = codingPromptInstructions(input.runtime, runtimeTools, toolCodec.wireByCanonical, cwd);
+  const activeInstructions = replyInstructions(
+    codingPromptInstructions(input.runtime, runtimeTools, toolCodec.wireByCanonical, cwd),
+    { runtime: input.runtime, userReply: input.purpose === 'agent' && !input.toolStage?.intermediate, tools: runtimeTools },
+    input.instructionProjectors,
+  );
   if (policy) activeInstructions.push(policy);
   const instructions = activeInstructions.map<ContextMessageContribution>((instruction) => ({
       contributionId: `instruction:${instruction.id}`,
@@ -260,6 +267,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       ? cloneModelMessage(fixedViews.get(contribution.contributionId)!.message)
       : encodeProviderMessage(contribution.message, toolCodec, journalCodecsByCallId),
   }));
+  scopeSkillReminders(providerSelected, discovery);
   // Files belong to the original user input. Reattach only messages still selected by
   // normal context/compaction, using this run's frozen Provider capabilities.
   const fileTypes = new Set(input.runtime.provider.fileInputMediaTypes ?? []);

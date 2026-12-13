@@ -226,6 +226,7 @@ export async function settleProviderTurn(
         const completedContext = await capabilities.context.prepare({
           sessionId: snapshot.state.sessionId, runId, runtime, events: modelContextEvents(snapshot.events), historyEvents: snapshot.events,
           responseConstraint: 'normal', ...runWorkspaceContext(snapshot, runId),
+          instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
           toolStage: stageForRequest(capabilities, runtime, snapshot.state),
           providerRequestId: deps.nextId('provider-request'),

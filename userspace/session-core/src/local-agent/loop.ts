@@ -207,6 +207,7 @@ export async function runAgentLoop(
           historyEvents: snapshot.events,
           projectReply,
           responseConstraint: 'normal',
+          instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
           toolStage: stageForRequest(capabilities, runtime, snapshot.state),
           ...workspaceContext,

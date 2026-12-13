@@ -3172,7 +3172,8 @@ test('a run without workspace bindings never exposes workspace-scoped tools', as
     'no-workspace-tools',
   );
 
-  await actor.submit(messageCommand(sessionId, 'command:no-workspace', 'Report your status.'));
+  await actor.submit({ ...messageCommand(sessionId, 'command:no-workspace', 'Report your status.'),
+    pluginSelections: [{ uri: 'plugin://echo@test', label: 'Echo', selectionId: 'selection:echo' }] });
   const projection = await waitForProjection(
     actor,
     (value) => value.run?.status === 'completed',
@@ -6628,10 +6629,13 @@ test('explicit GUI rebind preserves waiting and uses the new catalog only for su
     possibleEffects: ['external'], availability: 'callable', origin: 'extension', pluginUri: 'plugin://computer-use@builtin' };
   const preparation = fakeRunPreparation({ apiSurface: 'responses', tools: [tool], contextWindowTokens: 32768 });
   const prepare = preparation.port.prepare;
+  // The Kernel retains the active window across subsequent plugin refreshes for this run.
+  let windowBinding = oldBinding;
   preparation.port.prepare = async request => {
     const result = await prepare(request);
-    result.runtimeSnapshot.environment.hostBinding = request.rebindHost?.hostBinding ?? oldBinding;
-    if (request.rebindHost) result.runtimeSnapshot.kernelCatalogSnapshotRef = 'catalog:new-gui';
+    if (request.rebindHost) windowBinding = request.rebindHost.hostBinding;
+    result.runtimeSnapshot.environment.hostBinding = windowBinding;
+    if (windowBinding.hostInstanceId === newBinding.hostInstanceId) result.runtimeSnapshot.kernelCatalogSnapshotRef = 'catalog:new-gui';
     return result;
   };
   const requests = [], executions = [];
@@ -6648,7 +6652,8 @@ test('explicit GUI rebind preserves waiting and uses the new catalog only for su
     yield providerEvent(request.requestId, 'completed', {});
   } }, emptyKernel({ async execute(request) { executions.push(request); return completedExecutionReply(request, { status: 'ready' }); } }), preparation.port, 'host-rebind');
   t.after(() => actor.dispose());
-  await actor.submit({ ...messageCommand(sessionId, 'command:start', 'Wait before using a new GUI.'), hostBinding: oldBinding });
+  await actor.submit({ ...messageCommand(sessionId, 'command:start', 'Wait before using a new GUI.'), hostBinding: oldBinding,
+    pluginSelections: [{ uri: tool.pluginUri, label: 'Computer', selectionId: 'selection:computer' }] });
   const waiting = await waitForProjection(actor, p => p.run?.status === 'waiting');
   const command = { schemaVersion: 'achbit.command.v3', type: 'run.host.rebind', commandId: 'command:rebind',
     sessionId, runId: waiting.run.runId, expectedHostBinding: oldBinding, hostBinding: newBinding };
@@ -6666,6 +6671,7 @@ test('explicit GUI rebind preserves waiting and uses the new catalog only for su
   await waitForProjection(actor, p => p.run?.status === 'completed');
   assert.equal(executions.length, 1);
   assert.equal(executions[0].kernelCatalogSnapshotRef, 'catalog:new-gui');
+  assert.ok(requests[1].tools.some(item => item.name === 'computer_control'));
   const resumed = requests[1].messages;
   const callIndex = resumed.findIndex(m => m.providerOutputBlocks?.some(b => b.providerCallId === 'native:question'));
   const resultIndex = resumed.findIndex(m => m.role === 'tool' && m.providerCallId === 'native:question');

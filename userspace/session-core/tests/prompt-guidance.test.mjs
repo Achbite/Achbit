@@ -546,3 +546,103 @@ test('coding environment reports the target shell and target path using frozen K
   assert.doesNotMatch(wslText,/Working directory \(primary\)|C:\\/u);
   assert.doesNotMatch(environmentInstruction({...wsl,shellAvailable:false},['bash'],{}).text,/Shell:|Detected commands/u);
 });
+
+test('Full conversation formatting is an installed default only for user replies', () => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const id = 'achbit.conversation-format';
+  const select = (recipe, child = false) => registry.productInstructions(registry.promptRecipe(recipe, child));
+  assert.deepEqual(select({}).map(item => item.id), [id]);
+  assert.deepEqual(select({}, true), []);
+  assert.deepEqual(select({ tools: { plugins: false } }), []);
+  assert.deepEqual(select({ productComponents: [] }), []);
+  assert.deepEqual(select({ productComponents: ['achbit.rich-replies'] }).map(item => item.id), ['achbit.rich-replies']);
+  const standalone = new SessionConfigurationRegistry();
+  assert.deepEqual(standalone.productInstructions(standalone.promptRecipe({}, false)), []);
+  const runId = 'run:format';
+  const runtime = runtimeSnapshot(runId);
+  runtime.mode = 'full';
+  runtime.coreToolInterface = 'shared';
+  runtime.instructions.push(...select({}));
+  const input = { sessionId: 'session:format', runId, runtime, providerRequestId: 'request:format',
+    purpose: 'agent', responseConstraint: 'normal', events: [], workspaceBindings: [workspaceBinding] };
+  const format = overrides => {
+    const { request, receipt } = buildConversationProviderRequest({ ...input, ...overrides });
+    return request.messages.filter((_, i) => receipt.messages[i].contributionId === 'instruction:' + id).map(m => m.content);
+  };
+  const [guide] = format({});
+  assert.deepEqual(format({}), [guide]);
+  assert.match(guide, /^<presentation>\n(?:- [^\n]+\n){3,}<\/presentation>$/u);
+  assert.match(guide, /return exactly what was requested/u);
+  assert.match(guide, /Check comparisons and summaries against the original values and units/u);
+  assert.match(guide, /requested language and format[\s\S]*simple questions directly[\s\S]*numbered steps[\s\S]*Markdown tables/u);
+  assert.match(guide, /code blocks[\s\S]*LaTeX[\s\S]*links[\s\S]*consider a fenced mermaid block/u);
+  assert.doesNotMatch(guide, /plugin|MCP|Skill|achbit-preview|artifact\./u);
+  for (const patch of [{ mode:'minimal' }, { projectOpinion:true }, { projectAssignment:true }, { dutyReadOnly:true }]) {
+    assert.deepEqual(format({ runtime:{ ...runtime, ...patch } }), []);
+  }
+  assert.deepEqual(format({ purpose:'contextCompaction', responseConstraint:'answerOnly', summaryInstruction:'Summarize' }), []);
+  runtime.planMode = 'manual';
+  assert.deepEqual(format({ toolStage: requestedPlanToolStage(runtime, {}) }), []);
+  assert.deepEqual(format({ toolStage: requestedPlanToolStage(runtime, { activePlanRef:{} }) }), [guide]);
+});
+
+test('the current request owns extension declarations and automatic Skill reminders, even on replay', () => {
+  const runId = 'run:scope';
+  const tool = (name, fields = {}) => ({ name, origin:'coreBuiltin', availability:'callable', toolBindingRef:'binding:' + name,
+    description:name, possibleEffects:['workspaceRead'], inputSchema:{type:'object',properties:{},required:[]}, ...fields });
+  const uri = 'plugin://fixture@mcp';
+  const read = tool('fs.read');
+  const mcp = tool('fixture.lookup', { origin:'extension', pluginUri:uri, description:'MCP_PRIVATE_GUIDE' });
+  const runtime = runtimeSnapshot(runId, { tools:[read,mcp] });
+  const ref = name => ({ uri:'plugin://' + name + '@project', displayName:name, shortDescription:name + '_CAPABILITY',
+    path:name + '/SKILL.md', workspaceId:workspaceBinding.workspaceId });
+  const refs = [ref('alpha'), ref('beta')];
+  const events = [
+    { type:'message.committed', sequence:1, payload:{ role:'user', messageId:'message:scope', content:'Inspect this project.' } },
+    { type:'run.started', sequence:2, eventId:'event:scope', runId, payload:{ inputMessageId:'message:scope',
+      workspaceBindings:[workspaceBinding], runtimeSnapshot:{ ...structuredClone(runtime), skillReferences:refs } } },
+  ];
+  const compose = (skills, stage) => buildConversationProviderRequest({ purpose:'agent', responseConstraint:'normal',
+    sessionId:'session:scope', runId, providerRequestId:'request:scope', events, toolStage:stage,
+    workspaceBindings:[workspaceBinding], runtime:{ ...runtime, skillReferences:skills } });
+  const first = compose(refs);
+  const body = result => JSON.stringify([result.request.messages, result.request.tools]);
+  assert.match(body(first), /alpha_CAPABILITY.*beta_CAPABILITY/u);
+  assert.doesNotMatch(body(first), /MCP_PRIVATE_GUIDE|open an entry as needed/u);
+  events.push({type:'context.composed', sequence:3, runId, payload:first.receipt});
+  const frozen = structuredClone(events);
+  runtime.selectedPlugins.plugins = [{uri, displayName:'fixture', shortDescription:'example'}];
+  assert.match(body(compose([refs[0]])), /MCP_PRIVATE_GUIDE/u);
+  assert.match(body(compose([refs[0]])), /alpha_CAPABILITY/u);
+  assert.doesNotMatch(body(compose([refs[0]])), /beta_CAPABILITY/u);
+  assert.doesNotMatch(body(compose(refs, {tools:[],controls:[],webSearch:{owner:'unavailable'}})), /_CAPABILITY|MCP_PRIVATE_GUIDE/u);
+  runtime.tools[1].availability = 'blocked';
+  assert.doesNotMatch(body(compose([])), /_CAPABILITY|MCP_PRIVATE_GUIDE/u);
+  assert.match(body(compose(refs)), /alpha_CAPABILITY.*beta_CAPABILITY/u);
+  assert.deepEqual(events, frozen);
+});
+
+test('a selected instruction follows its owner and the callable surface for each request', () => {
+  const id = 'example.reply';
+  const component = { id, text: 'Brief guidance.', project: (text, { userReply, tools }) =>
+    userReply && tools.some(tool => tool.name === 'fs.read') ? text : undefined };
+  const registry = new SessionConfigurationRegistry(undefined, [component]);
+  const recipe = { productComponents: [id] };
+  const runId = 'run:projection';
+  const runtime = runtimeSnapshot(runId, { tools: [{ name:'fs.read', origin:'coreBuiltin', availability:'callable',
+    toolBindingRef:'binding:read', description:'Read.', possibleEffects:['workspaceRead'],
+    inputSchema:{type:'object',properties:{},required:[]} }] });
+  runtime.instructions.push(...registry.productInstructions(recipe));
+  const frozen = structuredClone(runtime);
+  const compose = (overrides = {}) => buildConversationProviderRequest({
+    sessionId:'session:projection', runId, runtime, purpose:'agent', responseConstraint:'normal', events:[],
+    workspaceBindings:[workspaceBinding], providerRequestId:'request:projection',
+    instructionProjectors:registry.instructionProjectors(recipe), ...overrides,
+  }).request.messages.filter(message => message.content === component.text).length;
+  assert.equal(compose(), 1);
+  assert.equal(compose({ workspaceBindings: [] }), 0);
+  assert.equal(compose({ purpose:'contextCompaction', responseConstraint:'answerOnly', summaryInstruction:'Summarize' }), 0);
+  assert.equal(compose(), 1);
+  assert.equal(registry.instructionProjectors({ productComponents: [] }).size, 0);
+  assert.deepEqual(runtime, frozen);
+});

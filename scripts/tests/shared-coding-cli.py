@@ -41,6 +41,12 @@ class Provider(h.MockProviderHandler):
             require(hashlib.sha256(intro.encode()).hexdigest() == INTRO_HASH, 'core introduction changed')
             require((rules.group() + '\n').encode('utf-8') == SHARED_RULES, 'shared four-tool rules changed')
             require(names[:4] == CORE and not set(names) & {'fs_read', 'fs_edit', 'fs_write', 'powershell'}, names)
+            require(text.count('Answer simple questions directly.') == (state.lane == 'default'),
+                    'unexpected conversation-format selection')
+            require(('consider a fenced mermaid block' in text) == (state.lane == 'default'), 'missing layout guidance')
+            require('achbit-preview' not in text and 'Frontend Design' not in text, 'dormant capability guidance in system')
+            if state.turn < 3:
+                require('document_render' not in names, 'inactive document tool reached the model')
             require(text.count('Prefer a fenced Mermaid diagram') == (state.lane == 'selected'), 'product slice selection')
             require('Match your approach to the requested task and stage' not in text and '<response>' not in text,
                     'a default Full prose component leaked into the shared prefix')

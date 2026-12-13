@@ -22,6 +22,7 @@ for (const owner of ['providerHosted', 'kernelAdapter', 'unavailable']) {
         hostedWebSearch: owner === 'providerHosted' ? 'web_search' : 'none', webSearch,
         tools: [tool('session.read', 'localRead'), tool('fs.read', 'workspaceRead'), tool('bash', 'process'), tool('web.fetch', 'network'),
           ...(owner === 'kernelAdapter' ? [tool('web.search', 'network')] : [])] });
+      runtime.instructions.push({ id:'achbit.conversation-format', text:'Conversation layout fixture.' });
       const state = emptySessionState(sessionId);
       if (stage === 'collaboration') runtime.collaborationRole = 'planner';
       if (stage.includes('plan')) runtime.planMode = 'manual';
@@ -46,6 +47,9 @@ for (const owner of ['providerHosted', 'kernelAdapter', 'unavailable']) {
           trigger: 'pressure', coveredThroughSequence: 3 } };
       const compaction = prepareContextCompaction({ ...input, requestEvent });
       const narrowed = stage === 'handoff' || stage === 'plan';
+      const layout = response => response.request.messages.filter(item => item.content === 'Conversation layout fixture.');
+      assert.equal(layout(agent).length, narrowed ? 0 : 1);
+      assert.equal(layout(compaction).length, 0);
       for (const { request, receipt } of [agent, compaction]) {
         assert.deepEqual(request.hostedTools, owner === 'providerHosted' && !narrowed
           ? [{ type: 'webSearch', providerToolType: 'web_search' }] : []);

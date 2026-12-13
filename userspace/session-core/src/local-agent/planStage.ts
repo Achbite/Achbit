@@ -21,6 +21,7 @@ export function requestedPlanToolStage(runtime: RunRuntimeSnapshot, state: Sessi
     tools: runtime.tools.filter(tool => (tool.origin === 'extension' || planReaders.has(tool.name))
       && tool.possibleEffects.every(effect => effect === 'workspaceRead' || effect === 'localRead')),
     webSearch: { owner: 'unavailable' },
+    intermediate: true,
     controls: [SESSION_CONTROL_INTERACTION_REQUEST, SESSION_CONTROL_PLAN_PUBLISH],
     instruction: `Use the available readers to prepare the plan. Submit it with ${providerWireName(runtime, SESSION_CONTROL_PLAN_PUBLISH)} and wait for confirmation. Publishing requests scope; you execute the steps with tools after confirmation. For shell steps, list only project directories the command must write; use writablePaths: [] when there are none.`,
   };

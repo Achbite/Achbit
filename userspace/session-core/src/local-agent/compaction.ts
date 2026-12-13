@@ -13,7 +13,7 @@ import {
   buildConversationProviderRequest,
   runInputMessageEvent,
 } from './contextComposer.js';
-import type { ToolGuidanceContributor } from './toolPromptContributions.js';
+import type { PromptContributions } from './plugins.js';
 import type { SessionState } from './reducer.js';
 
 export type ContextCompactionRequestEvent = Extract<
@@ -31,7 +31,7 @@ const COMPACTION_INSTRUCTIONS = `Write a concise Markdown handoff for continuing
 Preserve the goal, confirmed decisions and plans, constraints, open questions, completed and pending work, and the identifiers, paths, commands, errors and tool results needed to continue.
 Use the conversation's response language and preserve any explicit language request for the next turn. Distinguish facts, inferences and unknowns. Keep exact evidence references, note superseded conclusions, and describe past observations as past. Return only the handoff.`;
 
-export function prepareContextCompaction(input: {
+export function prepareContextCompaction(input: PromptContributions & {
   sessionId: string;
   runId: string;
   runtime: RunRuntimeSnapshot;
@@ -43,7 +43,6 @@ export function prepareContextCompaction(input: {
   projectReply?: import('./projectMailbox.js').ConfirmedProjectReply;
   toolStage?: import('./plugins.js').SessionToolStage;
   optionalControlTools?: readonly string[];
-  toolGuidance?: readonly ToolGuidanceContributor[];
 }, signal?: AbortSignal): PreparedContextCompaction {
   signal?.throwIfAborted();
   const cutoff = input.requestEvent.payload.coveredThroughSequence;
@@ -84,6 +83,7 @@ export function prepareContextCompaction(input: {
     responseConstraint: 'answerOnly',
     toolStage: input.toolStage,
     optionalControlTools: input.optionalControlTools,
+    instructionProjectors: input.instructionProjectors,
     toolGuidance: input.toolGuidance,
     summaryInstruction: COMPACTION_INSTRUCTIONS + (focus
       ? `\n\nFocus the handoff on existing evidence relevant to:\n${focus}` : ''),
