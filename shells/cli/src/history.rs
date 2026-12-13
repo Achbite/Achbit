@@ -59,6 +59,21 @@ mod tests {
             "25"
         ])
         .is_ok());
+        let super::super::Command::History { query } = parse(&[
+            "history",
+            "around",
+            "session:one",
+            "message:m",
+            "--before",
+            "0",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected history around");
+        };
+        assert_eq!(query["before"], 0);
+        assert!(parse(&["read", "--session", "session:one", "--before", "0"]).is_err());
         assert!(parse(&["history", "rebuild", "--limit", "2"]).is_err());
         assert!(parse(&["history", "sharing", "session:x", "yes"]).is_err());
         assert!(parse(&["history", "search", "one", "--session", "session:x"]).is_err());

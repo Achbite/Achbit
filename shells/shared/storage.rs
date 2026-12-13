@@ -23,15 +23,10 @@ pub async fn read(
 
 pub async fn display(
     client: &HttpKernelClient,
-    input: &str,
+    filter: &str,
     language: Language,
 ) -> Result<String, String> {
-    let data = read(
-        client,
-        input.trim_start_matches("/storage").trim(),
-        language,
-    )
-    .await?;
+    let data = read(client, filter, language).await?;
     let get = |name: &str| {
         data[name]
             .as_u64()

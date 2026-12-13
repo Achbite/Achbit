@@ -482,11 +482,8 @@ fn is_plan_confirmation_input(input: &str) -> bool {
 pub(crate) mod fixtures {
     use super::*;
 
-    pub(crate) fn waiting_projection(
-        field: &str,
-        decision: serde_json::Value,
-    ) -> SessionProjection {
-        let mut value = json!({
+    pub(crate) fn projection_value() -> serde_json::Value {
+        json!({
             "schemaVersion": achbit_kernel_client::SESSION_PROJECTION_VERSION, "permissionOverrides":{}, "effectivePermissions":null, "shellAuthorizations":[],
             "sessionId":"session:test", "revision":1, "display":{"creationTitle":"input"},
             "workspaceBindings":[], "sessionDirectoryIndexes":[], "timeline":[], "messages":[],
@@ -497,7 +494,14 @@ pub(crate) mod fixtures {
             "totalTokenUsage": {"providerCallCount":0,"reportedCallCount":0,"inputTokens":0,"outputTokens":0,
               "cacheReadInputTokens":0,"cacheMissInputTokens":0,"cacheAvailable":false,"cacheComplete":false},
             "run":{"runId":"run:test","profileId":"profile:current","workspaceBindings":[],"status":"waiting"}
-        });
+        })
+    }
+
+    pub(crate) fn waiting_projection(
+        field: &str,
+        decision: serde_json::Value,
+    ) -> SessionProjection {
+        let mut value = projection_value();
         if field == "pendingInteraction" {
             value["interactions"] = json!([decision.clone()]);
         }
@@ -777,6 +781,19 @@ mod tests {
     }
 
     #[test]
+    fn terminal_commands_only_split_at_the_first_unescaped_separator() {
+        for separator in [" ", "\t", "　", "\n", " \t　"] {
+            for name in [
+                "storage", "branch", "search", "around", "open", "attach", "model",
+            ] {
+                let text = format!("/{name}{separator}one  two\tthree　four  ");
+                assert_eq!(slash_command(&text), Some((name, "one  two\tthree　four")));
+                assert_eq!(slash_command(&format!("{separator}{text}")), None);
+            }
+        }
+    }
+
+    #[test]
     fn unclaimed_slash_text_preserves_body_references_and_plugins() {
         let projection = fixtures::waiting_projection("pendingPlan", serde_json::Value::Null);
         let references: Vec<FilesystemReference> = serde_json::from_value(json!([{
@@ -795,6 +812,11 @@ mod tests {
             "/api/v1",
             "/",
             "/unknown 请解释这个名字",
+            "/storage-extra\tall",
+            "/searchable　关键词",
+            " /storage\tall",
+            "\t/branch　message:tip",
+            "　/search 缓存  会话",
             "/focusdir",
             " /plan task",
             "/plan.md",
