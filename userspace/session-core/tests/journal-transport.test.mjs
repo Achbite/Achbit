@@ -151,3 +151,31 @@ test('a selected message publication requires its complete source revision befor
   reply=new Response('Not found',{status:404});
   assert.equal(await journal.readMessageHistory(sid),undefined);
 });
+
+for (const capability of [null, '1']) {
+  test(`message reads respect private audiences across Host versions (audience header ${capability})`, async () => {
+    const created = { ...event, type: 'session.created', sequence: 1, payload: { displayTitle: 'Fixture', workspaceBindings: [] } };
+    const audience = { ...event, type: 'provider.turn.settled', runId: 'run:one', sequence: 2,
+      payload: { providerRequestId: 'private', outputAudience: 'internal' } };
+    const internal = { ...event, type: 'message.committed', sequence: 3, runId: 'run:one',
+      payload: { role: 'assistant', providerRequestId: 'private', messageId: 'internal', content: 'Private' } };
+    const progress = { ...event, type: 'message.committed', sequence: 4, runId: 'run:one',
+      payload: { role: 'assistant', providerRequestId: 'public', messageId: 'progress', content: 'Public' } };
+    const complete = [created, audience, internal, progress];
+    let wholeReads = 0;
+    const journal = new HttpCommandJournal({ apiBase: 'http://fixture', serviceToken: 'fixture', fetchImpl: async url => {
+      const sparse = new URL(url).pathname.endsWith('/message-history');
+      if (!sparse) wholeReads++;
+      const events = sparse && !capability ? [created, internal, progress] : complete;
+      const reply = sequence(events.map(frame).join('') + frame({ count: events.length, revision: 4, permissions }), 37);
+      if (sparse && capability) reply.headers.set('x-achbit-message-audience', capability);
+      return reply;
+    } });
+    const { readConversation } = await import('../dist/local-agent/conversationRead.js');
+    const read = options => readConversation(journal, { sessionId: sid, view: 'messages', ...options });
+    assert.deepEqual((await read({ limit: 1 })).items.map(item => item.messageId), ['progress']);
+    assert.deepEqual((await read({ throughSequence: 3 })).items, []);
+    await assert.rejects(read({ messageId: 'internal' }), /message_not_found/);
+    assert.equal(wholeReads, capability ? 0 : 3);
+  });
+}

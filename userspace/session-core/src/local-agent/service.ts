@@ -1,44 +1,34 @@
-import { ownOverview } from './transcriptOverview.js';
-import { deserialize, serialize } from 'node:v8';
+import { LoopFailure } from './loopFailure.js';
+import {
+  type WorkspaceBindingDisplay, type ConversationPort, type CommandJournalPort, type AgentHostPort,
+  type CommandReply, type SessionCreationInput, type SessionProjection, decodeAgentSettings,
+  decodeAgentRecipe, type ConversationCommand, type SessionResourceProjection,
+  type PendingAgentDecision, type ConversationSessionStatus, type ContextCompositionProjection,
+  type ConversationReadResult, type SessionMode,
+} from '@achbit/protocol';
+import type { InstructionContribution } from './skillPlugins.js';
+import { type ProductEnvironmentInstructions, SessionConfigurationRegistry } from './sessionConfiguration.js';
+import type { AgentComposition, SessionCapabilities } from './plugins.js';
+import { AgentLoopRegistry } from './loopRegistry.js';
 import type { SessionObservationSink } from './observation.js';
-import { decodeAgentRecipe, decodeAgentSettings } from '@achbit/protocol';
-import { agentPresets } from './agentConfiguration.js';
-import { capacityInputId, type CapacityReservation } from './agentCapacity.js';
-import { reduceAgentLifecycle } from './agentLifecycle.js';
+import { SessionActor, humanApprovalRoutes, recoveredOpening, type SessionActivity } from './actor.js';
+import { ArchiveReader } from './service/archiveReader.js';
 import { AgentManager, type AgentManagementSnapshot } from './agentManager.js';
+import { agentPresets } from './agentConfiguration.js';
 import { admitSessionEvents } from './admission.js';
 import { loopSnapshot } from './loop.js';
-import type {
-  AgentHostPort,
-  SessionCreationInput,
-  CommandJournalPort,
-  CommandReply,
-  ContextCompositionProjection,
-  ConversationCommand,
-  ConversationPort,
-  ConversationReadResult,
-  ConversationSessionStatus,
-  SessionProjection,
-  SessionResourceProjection,
-  RunLifecycleCursor,
-  RunLifecycleRead,
-  PendingAgentDecision,
-  WorkspaceBindingDisplay,
-} from '@achbit/protocol';
-import { SessionActor, humanApprovalRoutes, recoveredOpening } from './actor.js';
-import type { AgentComposition, SessionCapabilities } from './plugins.js';
-import { decodeConversationReadQuery, readConversation, readSessionEvents } from './conversationRead.js';
-import { combineTokenUsage, projectSession, projectSessionHistory, projectResourceTool, projectTranscriptTurn, transcriptPageAt, type TranscriptTurn, type ArchivedReadingFacts, providerUsageFromEvents, recoverSession } from './reducer.js';
-import { projectSessionResources } from './resourceProjection.js';
-import { activeConversationEvents } from './conversationHistory.js';
+import { readSessionEvents, decodeConversationReadQuery, readConversation } from './conversationRead.js';
+import {
+  projectSession, recoverSession, combineTokenUsage, providerUsageFromEvents,
+  type ArchivedReadingFacts,
+} from './reducer.js';
+import type { RunLifecycleState } from './runLifecycle.js';
+import { ownOverview } from './transcriptOverview.js';
 import { requiresReadingProjection, selectReadingWindow } from './readingWindow.js';
-import { emptyRunLifecycle, reduceRunLifecycle, type RunLifecycleState } from './runLifecycle.js';
-import { SessionConfigurationRegistry, type ProductEnvironmentInstructions } from './sessionConfiguration.js';
-import type { InstructionContribution } from './skillPlugins.js';
-import { AgentLoopRegistry } from './loopRegistry.js';
-import { LoopFailure } from './loopFailure.js';
+import { type CapacityReservation, capacityInputId } from './agentCapacity.js';
+import { reduceAgentLifecycle } from './agentLifecycle.js';
 import { recipeForMode } from './sessionMode.js';
-import type { SessionMode } from '@achbit/protocol';
+
 
 function isMissingSession(error: unknown): boolean {
   // HTTP Journal errors carry a code separate from their localized message.
@@ -96,12 +86,6 @@ export class SessionDeletionError extends AggregateError {
   }
 }
 
-type StatusState = { revision: number; lifecycle: RunLifecycleState };
-
-// Retain only public projections for switching between two recently viewed sessions.
-const historyLimit = 2;
-const historyIdleMs = 30_000;
-
 export class SessionService implements ConversationPort {
   readonly readingWindowVersion = 1;
   readonly #actors = new Map<string, Promise<SessionActor>>();
@@ -110,12 +94,7 @@ export class SessionService implements ConversationPort {
   readonly #actorUsers = new Map<string, number>();
   readonly #retirements = new Map<string, Promise<void>>();
   readonly #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  readonly #statusStates = new Map<string, StatusState>();
-  readonly #historyReads = new Map<string, { version: string | undefined; result: Promise<Buffer> }>();
-  readonly #historyViews = new Map<string, { version: string; data: Buffer; dependent: boolean; timer: NodeJS.Timeout }>();
-  // Retain the current split turn and its most recent neighbor for cross-page reads.
-  #transcriptTurns: Array<{ sessionId: string; tip: string; start: number; end: number; revision: number; data: Buffer }> = [];
-  readonly #resourceReads = new Map<string, Promise<SessionResourceProjection>>();
+  readonly #archive: ArchiveReader;
   readonly #deletingSessionIds = new Set<string>();
   readonly #submissions = new Map<string, Set<Promise<CommandReply>>>();
   readonly #lifetime = new AbortController();
@@ -130,6 +109,7 @@ export class SessionService implements ConversationPort {
     readonly loops = new AgentLoopRegistry(),
     readonly observation?: SessionObservationSink,
   ) {
+    this.#archive = new ArchiveReader(journal, this.#lifetime.signal, observation);
     if (agentHost) this.#agents = new AgentManager(agentHost, {
       withActor: (id, operation, purpose) => purpose === 'stop'
         ? this.withStopActor(id, operation) : this.withActor(id, operation),
@@ -285,10 +265,8 @@ export class SessionService implements ConversationPort {
           }
         }
         this.assertOpen();
-        await this.journal.deleteSession(id);
-        this.#statusStates.delete(id);
-        this.dropHistory(id);
-        this.forgetTranscriptTurns(id);
+        await this.deleteArchive(id);
+        this.#archive.invalidate(id);
         deletedSessionIds.push(id);
       }
       return { deletedSessionIds };
@@ -299,6 +277,23 @@ export class SessionService implements ConversationPort {
     } finally {
       for (const release of releaseOwners.reverse()) release();
       for (const id of claimed) this.#deletingSessionIds.delete(id);
+    }
+  }
+
+  private async deleteArchive(sessionId: string): Promise<void> {
+    try {
+      await this.journal.deleteSession(sessionId);
+    } catch (error) {
+      // The archive existed at preflight. A lost DELETE response only counts
+      // as progress if the journal now explicitly reports that archive missing.
+      // A cursor beyond the tip avoids transferring the run history.
+      try {
+        await this.journal.readRunLifecycle(sessionId, Number.MAX_SAFE_INTEGER);
+      } catch (readError) {
+        if (isMissingSession(readError)) return;
+        throw new AggregateError([error, readError], 'session_delete_confirmation_failed');
+      }
+      throw error;
     }
   }
 
@@ -361,28 +356,16 @@ export class SessionService implements ConversationPort {
   }
 
   async resourceSnapshot(sessionId: string, recordIds: readonly string[] = []): Promise<SessionResourceProjection> {
-    const key = JSON.stringify([sessionId, recordIds]);
-    let pending = this.#resourceReads.get(key);
-    if (!pending) {
-      pending = (async () => {
-        const read = await this.journal.readResources(sessionId, recordIds);
-        if (read.sessionId !== sessionId) throw new Error('session_event_identity_mismatch');
-        return projectSessionResources(read, recordIds, projectResourceTool);
-      })();
-      this.#resourceReads.set(key, pending);
-    }
-    // Share overlapping previews only; later reads must see fresh facts/errors.
-    try { return structuredClone(await pending); }
-    finally { if (this.#resourceReads.get(key) === pending) this.#resourceReads.delete(key); }
+    return this.#archive.resourceSnapshot(sessionId, recordIds);
   }
 
-  async snapshot(sessionId: string): Promise<SessionProjection> {
-    const { projection } = await this.ownSnapshot(sessionId);
+  async snapshot(sessionId: string, options?: { waitForChildStart?: boolean }): Promise<SessionProjection> {
+    const { projection } = await this.ownSnapshot(sessionId, options?.waitForChildStart === true);
     return this.completeSnapshot(sessionId, projection);
   }
 
   async desktopSnapshot(sessionId: string) {
-    const own = await this.ownSnapshot(sessionId);
+    const own = await this.ownSnapshot(sessionId, true);
     const projection = await this.completeSnapshot(sessionId, own.projection);
     if (!own.reading) return projection;
     const deferredShells = [];
@@ -435,87 +418,14 @@ export class SessionService implements ConversationPort {
     return { ...projection, totalTokenUsage, ...(pendingAgentDecisions.length ? { pendingAgentDecisions } : {}) };
   }
 
-  private async ownSnapshot(sessionId: string): Promise<{ projection: SessionProjection; reading?: ArchivedReadingFacts }> {
+  private async ownSnapshot(sessionId: string, waitForChildStart: boolean): Promise<{ projection: SessionProjection; reading?: ArchivedReadingFacts }> {
+    // Host initialization itself reads the unstarted child while binding its workdir.
+    const pending = waitForChildStart && this.#agents?.pendingChildStart(sessionId);
+    if (pending) await pending;
     if (this.#retirements.has(sessionId)) await this.#retirements.get(sessionId);
     const live = this.#actors.get(sessionId);
     if (live) return { projection: await this.withActor(sessionId, actor => actor.snapshot()) };
-    const version = await this.journal.historyVersion?.();
-    const cached = this.#historyViews.get(sessionId);
-    if (cached && cached.version === version) {
-      this.#historyViews.delete(sessionId);
-      this.#historyViews.set(sessionId, cached);
-      cached.timer.refresh();
-      return deserialize(cached.data);
-    }
-    if (cached) this.dropHistory(sessionId);
-
-    let pending = this.#historyReads.get(sessionId);
-    if (!pending || pending.version !== version) {
-      const result = readSessionEvents(this.journal, sessionId, true).then(async events => {
-        const reading: ArchivedReadingFacts = { measurement: null, shellCompletions: new Map() };
-        const projection = projectSessionHistory(sessionId, events, reading);
-        // Each reader decodes its own view. The cache can retain the very same private bytes.
-        const data = serialize({ projection, reading });
-        // A commit during replay must never bind an older projection to a newer
-        // version. Ignore a read that another version or disposal superseded.
-        if (version !== undefined && await this.journal.historyVersion?.() === version
-          && this.#historyReads.get(sessionId)?.result === result && !this.#lifetime.signal.aborted) {
-          this.rememberHistory(sessionId, version, data, !!projection.agentContext);
-        }
-        return data;
-      });
-      pending = { version, result };
-      this.#historyReads.set(sessionId, pending);
-    }
-    try {
-      return deserialize(await pending.result);
-    } finally {
-      if (this.#historyReads.get(sessionId) === pending) this.#historyReads.delete(sessionId);
-    }
-  }
-
-  private rememberHistory(id: string, version: string, data: Buffer, dependent: boolean): void {
-    this.dropHistory(id);
-    if (this.#historyViews.size >= historyLimit) {
-      // A child read in the output rail may replace another child, but must preserve retained roots.
-      const oldestFirst = [...this.#historyViews];
-      const victim = oldestFirst.find(([, entry]) => entry.dependent) ?? (dependent ? undefined : oldestFirst[0]);
-      if (!victim) return;
-      this.dropHistory(victim[0]);
-    }
-    const timer = setTimeout(() => this.dropHistory(id), historyIdleMs);
-    timer.unref();
-    this.#historyViews.set(id, { version, data, dependent, timer });
-    this.reportReadingCacheUsage();
-  }
-
-  private dropHistory(id: string): void {
-    const cached = this.#historyViews.get(id);
-    if (cached) {
-      clearTimeout(cached.timer);
-      this.#historyViews.delete(id);
-      this.reportReadingCacheUsage();
-    }
-  }
-
-  private forgetTranscriptTurns(sessionId: string, keepTip?: string): void {
-    const retained = this.#transcriptTurns.filter(turn => turn.sessionId !== sessionId || turn.tip === keepTip);
-    if (retained.length === this.#transcriptTurns.length) return;
-    this.#transcriptTurns = retained;
-    this.reportReadingCacheUsage();
-  }
-
-  private reportReadingCacheUsage(): void {
-    if (!this.observation?.readingCacheChanged) return;
-    let snapshotBytes = 0;
-    for (const { data } of this.#historyViews.values()) snapshotBytes += data.byteLength;
-    const transcriptBytes = this.#transcriptTurns.reduce((sum, turn) => sum + turn.data.byteLength, 0);
-    try {
-      this.observation.readingCacheChanged({
-        snapshotEntries: this.#historyViews.size, snapshotBytes,
-        transcriptTurns: this.#transcriptTurns.length, transcriptBytes, totalBytes: snapshotBytes + transcriptBytes,
-      });
-    } catch { /* A runtime log cannot change the result of a reading request. */ }
+    return this.#archive.snapshot(sessionId);
   }
 
   private async agentDecisionRoutes(parent: Pick<SessionProjection, 'sessionId' | 'agentContext' | 'agentTasks'>,
@@ -557,73 +467,22 @@ export class SessionService implements ConversationPort {
     return decisions;
   }
 
-  async activity(): Promise<{ active: boolean; keepAwake: boolean }> {
-    if (this.#openingActors.size || this.#coldStops.size) return { active: true, keepAwake: true };
+  async activity(includeExecution = false): Promise<SessionActivity> {
+    if (this.#openingActors.size || this.#coldStops.size) {
+      return { active: true, keepAwake: true, ...(includeExecution ? { executing: true } : {}) };
+    }
     // Observe existing objects only; an idle read must never reopen a retiring child.
     const activity = await Promise.all([...this.#actors.values()].map(async pending =>
-      (await pending).activity()));
-    return { active: activity.some(value => value.active), keepAwake: activity.some(value => value.keepAwake) };
+      (await pending).activity(includeExecution)));
+    return {
+      active: activity.some(value => value.active),
+      keepAwake: activity.some(value => value.keepAwake),
+      ...(includeExecution ? { executing: activity.some(value => value.executing ?? value.active) } : {}),
+    };
   }
 
   async statuses(sessionIds: readonly string[]): Promise<ConversationSessionStatus[]> {
-    const statuses: ConversationSessionStatus[] = [];
-    for (let start = 0; start < sessionIds.length; start += 256) {
-      const ids = sessionIds.slice(start, start + 256);
-      const states = await this.lifecycleStates(ids);
-      states.forEach(({ revision, lifecycle }, i) => statuses.push({
-        sessionId: ids[i], revision, run: lifecycle.run ? { ...lifecycle.run } : null,
-      }));
-    }
-    return statuses;
-  }
-
-  private async fetchLifecycles(cursors: RunLifecycleCursor[]): Promise<RunLifecycleRead[]> {
-    const batch = await this.journal.readRunLifecycles?.(cursors);
-    if (batch !== undefined) {
-      if (!Array.isArray(batch) || batch.length !== cursors.length
-        || batch.some((read, i) => !read || read.sessionId !== cursors[i].sessionId)) throw new Error('session_event_identity_mismatch');
-      return batch;
-    }
-    const reads: RunLifecycleRead[] = [];
-    for (let start = 0; start < cursors.length; start += 16) {
-      reads.push(...await Promise.all(cursors.slice(start, start + 16).map(({ sessionId, after }) =>
-        this.journal.readRunLifecycle(sessionId, after))));
-    }
-    return reads;
-  }
-
-  private async lifecycleStates(ids: readonly string[]): Promise<StatusState[]> {
-    const previous = ids.map(id => this.#statusStates.get(id));
-    const reads = await this.fetchLifecycles(ids.map((sessionId, i) => ({ sessionId, after: previous[i]?.revision ?? 0 })));
-    const edited: number[] = [];
-    for (let i = 0; i < reads.length; i++) {
-      if (previous[i] && reads[i].events.some(event => event.type === 'conversation.revised')) edited.push(i);
-    }
-    if (edited.length) {
-      const restored = await this.fetchLifecycles(edited.map(i => ({ sessionId: ids[i], after: 0 })));
-      edited.forEach((i, k) => { reads[i] = restored[k]; previous[i] = undefined; });
-    }
-    return reads.map((read, i) => this.applyLifecycle(ids[i], previous[i], read));
-  }
-
-  private async readRunLifecycle(sessionId: string): Promise<StatusState> {
-    return (await this.lifecycleStates([sessionId]))[0];
-  }
-
-  private applyLifecycle(sessionId: string, previous: StatusState | undefined, read: RunLifecycleRead): StatusState {
-    // Return the requesting caller's snapshot even if a later concurrent read is already cached.
-    let lifecycle = previous?.lifecycle ?? emptyRunLifecycle();
-    if (read.sessionId !== sessionId) throw new Error('session_event_identity_mismatch');
-    for (const event of activeConversationEvents(read.events)) {
-      if (event.sessionId !== sessionId) throw new Error('session_event_identity_mismatch');
-      lifecycle = reduceRunLifecycle(lifecycle, event);
-    }
-    const state = { revision: read.revision, lifecycle };
-    if (state.revision === 0) throw new Error('session_not_found');
-    if (state.revision >= (this.#statusStates.get(sessionId)?.revision ?? 0)) {
-      this.#statusStates.set(sessionId, state);
-    }
-    return state;
+    return this.#archive.statuses(sessionIds);
   }
 
   async contextComposition(sessionId: string, providerRequestId: string): Promise<ContextCompositionProjection> {
@@ -664,29 +523,7 @@ export class SessionService implements ConversationPort {
         overview: { ...own, totalTokenUsage, childDeliverables, memberIds: [...seen].slice(1) } };
     }
     if (query.view === 'transcript') {
-      const saved = this.#transcriptTurns.find(t => {
-        const anchor = query.around ?? t.revision;
-        return t.sessionId === query.sessionId && anchor >= t.start && anchor <= t.end;
-      });
-      // One journal read checks its transaction's tip and supplies new facts on a change.
-      const facts = await this.journal.readTranscriptFacts(query.sessionId, query.around, saved?.tip);
-      let turn: TranscriptTurn;
-      if (facts) turn = projectTranscriptTurn(query.sessionId, facts);
-      else if (saved) turn = deserialize(saved.data) as TranscriptTurn;
-      else throw new Error('conversation_transcript_cut_missing');
-      const transcript = transcriptPageAt(turn, query.around);
-      if (facts && !this.#lifetime.signal.aborted) {
-        this.forgetTranscriptTurns(facts.sessionId, facts.tip);
-        if (transcript.start !== facts.start || transcript.end !== facts.end) {
-          const neighbor = this.#transcriptTurns.find(t => t.sessionId !== facts.sessionId || t.start !== facts.start);
-          const entry = { sessionId: facts.sessionId, tip: facts.tip, start: facts.start, end: facts.end,
-            revision: facts.revision, data: serialize(turn) };
-          this.#transcriptTurns = neighbor ? [entry, neighbor] : [entry];
-          this.reportReadingCacheUsage();
-        }
-      } else if (saved && this.#transcriptTurns.includes(saved)) {
-        this.#transcriptTurns = [saved, ...this.#transcriptTurns.filter(t => t !== saved)];
-      }
+      const transcript = await this.#archive.transcriptPage(query);
       if (transcript.current) {
         const actor = this.#actors.get(query.sessionId);
         if (actor) {
@@ -715,7 +552,7 @@ export class SessionService implements ConversationPort {
         return requiresReadingProjection(query.sessionId, family.revision);
       }
       const projection = await this.snapshot(query.sessionId);
-      if (projection.revision !== query.throughSequence || (await this.readRunLifecycle(query.sessionId)).revision !== projection.revision) {
+      if (projection.revision !== query.throughSequence || (await this.#archive.readRunLifecycle(query.sessionId)).revision !== projection.revision) {
         throw new Error('conversation_read_revision_changed');
       }
       return selectReadingWindow(projection, query);
@@ -736,12 +573,7 @@ export class SessionService implements ConversationPort {
     this.#lifetime.abort(new Error('session_service_disposed'));
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
-    this.#historyReads.clear();
-    if (this.#transcriptTurns.length) {
-      this.#transcriptTurns = [];
-      this.reportReadingCacheUsage();
-    }
-    for (const id of this.#historyViews.keys()) this.dropHistory(id);
+    this.#archive.disposeHistory();
     this.#disposeTask = this.disposeActors(cancelActiveRuns);
     return this.#disposeTask;
   }
@@ -771,7 +603,7 @@ export class SessionService implements ConversationPort {
     }));
     if (cancelActiveRuns) try { await this.#agents?.dispose(); } catch (error) { agentError = error; }
     this.#actors.clear();
-    this.#statusStates.clear();
+    this.#archive.clearStatuses();
     const errors = results.flatMap((result) => (
       result.status === 'rejected' ? [result.reason] : []
     ));
@@ -817,7 +649,7 @@ export class SessionService implements ConversationPort {
 
   private async agentManagement(sessionId: string): Promise<AgentManagementSnapshot & RunLifecycleState> {
     const relations = await this.agentRelations(sessionId);
-    const { lifecycle } = await this.readRunLifecycle(sessionId);
+    const { lifecycle } = await this.#archive.readRunLifecycle(sessionId);
     return { ...relations, ...lifecycle };
   }
 

@@ -30,6 +30,7 @@ for (const mode of ['inbox', 'deadline', 'schedule']) test(`power activity follo
     event.type === 'session.control.completed' && event.payload.operation.action === 'wait'), 'accepted event wait');
   await waitUntil(() => invalidations >= 2, 'actual wait invalidation');
   assert.deepEqual(await actor.activity(), { active: true, keepAwake: mode !== 'inbox' });
+  assert.equal((await actor.activity(true)).executing, false);
   const waitingRequests = requests;
   await delay(30);
   assert.equal(requests, waitingRequests, 'passive waiting never requests the model');
@@ -61,6 +62,7 @@ test('a pending human question keeps Host bindings without keeping the system aw
   await actor.submit(messageCommand(sessionId, 'command:question', 'Ask before choosing the direction.'));
   await waitForProjection(actor, value => value.run?.status === 'waiting');
   assert.deepEqual(await actor.activity(), { active: true, keepAwake: false });
+  assert.equal((await actor.activity(true)).executing, false);
   assert.equal(requests, 2);
 });
 
@@ -120,6 +122,7 @@ for (const phase of ['prepare', 'release']) test(`power stays owned until pendin
   const submitted = actor.submit(messageCommand(sessionId, 'command:start', 'Complete this task.'));
   await waitUntil(() => entered, `${phase} entered`);
   assert.deepEqual(await actor.activity(), { active: true, keepAwake: true });
+  assert.equal((await actor.activity(true)).executing, true);
   if (phase === 'prepare') assert.equal((await actor.snapshot()).run, null);
   else assert.equal((await actor.snapshot()).run.status, 'releasing');
   finish();

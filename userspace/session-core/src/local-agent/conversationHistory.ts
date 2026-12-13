@@ -1,6 +1,29 @@
 import { isSessionAuthorizationScope } from '@achbit/protocol';
 import type { ResourceJournalEvent, RunLifecycleEvent, SessionEvent } from '@achbit/protocol';
 
+export function isInternalOutput(turn: { outputAudience?: string } | undefined): boolean {
+  return turn?.outputAudience === 'internal';
+}
+
+/** A narrative can precede its settlement. Resolve the audience on the full
+ * journal cut before applying the requested page or historical boundary. */
+export function publicMessageFilter(origin: readonly SessionEvent[]) {
+  const internal = new Map<string, Set<string>>();
+  for (const event of origin) {
+    if (event.type !== 'provider.turn.settled' || !isInternalOutput(event.payload)) continue;
+    const { providerRequestId } = event.payload;
+    if (!providerRequestId || !event.runId) throw new Error('provider_turn_identity_missing');
+    const requests = internal.get(event.runId) ?? new Set<string>();
+    requests.add(providerRequestId);
+    internal.set(event.runId, requests);
+  }
+  return (event: SessionEvent): boolean => {
+    if (event.type === 'narrative.committed') return !internal.get(event.runId)?.has(event.payload.providerRequestId);
+    if (event.type !== 'message.committed') return false;
+    return event.payload.role !== 'assistant' || !internal.get(event.runId!)?.has(event.payload.providerRequestId);
+  };
+}
+
 /** Older project workers recorded their dispatch as a user message. The Host-owned
  * run snapshot and input reference identify it without interpreting anyone's text. */
 export function activeSessionEvents(events: readonly SessionEvent[], originEvents: readonly SessionEvent[] = events): SessionEvent[] {

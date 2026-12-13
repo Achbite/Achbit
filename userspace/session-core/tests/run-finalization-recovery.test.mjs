@@ -430,3 +430,40 @@ test('deletion registers exclusive review sessions and their own children before
   assert.deepEqual(await service.deleteSession(root, { trackCleanup: true }), { deletedSessionIds: [nested, opinion, root] });
   assert.deepEqual(checks, [[root], [nested, opinion, root], [root], [nested, opinion, root]]);
 });
+
+test('a lost physical release reply requires confirmation and preserves the original failure', async t => {
+  const journal = new InMemoryCommandJournal();
+  const sessionId = 'session:release-reply', runId = 'run:release-reply';
+  const { runtime, settlement } = await finishingRun(journal, sessionId, runId);
+  const requests = [];
+  let physicalReleases = 0;
+  const actor = actorWith(journal, sessionId, noProvider, emptyKernel(), {
+    async prepare() { assert.fail('cleanup must not recreate a runtime'); },
+    async release(request) {
+      requests.push(request);
+      if (!physicalReleases) {
+        physicalReleases++;
+        throw new Error('release_reply_lost');
+      }
+      return { kernelCatalogSnapshotRef: request.kernelCatalogSnapshotRef, alreadyReleased: true };
+    },
+  }, 'release-reply');
+  t.after(() => actor.dispose());
+  const cancel = { schemaVersion: 'achbit.command.v3', type: 'run.cancel', sessionId, runId, commandId: 'command:stop' };
+  assert.equal((await actor.submit(cancel)).status, 'accepted');
+  assert.equal((await actor.submit(cancel)).status, 'replayed');
+  assert.equal((await actor.snapshot()).run.status, 'releaseFailed');
+  assert.equal(requests.length, 1);
+  const failed = await readEvents(journal, sessionId);
+  assert.equal(failed.at(-1).type, 'run.runtime.release_failed');
+  assert.equal(failed.at(-1).payload.error.message, 'release_reply_lost');
+  assert.equal(failed.some(event => ['run.runtime.released', 'run.settled'].includes(event.type)), false);
+
+  await actor.submit({ ...cancel, commandId: 'command:confirm-release' });
+  const owner = { sessionId, runId, kernelCatalogSnapshotRef: runtime.kernelCatalogSnapshotRef };
+  assert.deepEqual(requests, [owner, owner]);
+  assert.equal(physicalReleases, 1);
+  const confirmed = await readEvents(journal, sessionId);
+  assert.deepEqual(confirmed.filter(event => event.type === 'run.runtime.released').map(event => event.payload.alreadyReleased), [true]);
+  assert.deepEqual(confirmed.filter(event => event.type === 'run.settled').map(event => event.payload), [settlement]);
+});

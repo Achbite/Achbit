@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeConversationReadQuery, readConversation } from '../dist/local-agent/conversationRead.js';
+import { messageHistoryFacts } from './support/memoryJournal.mjs';
 
 const sessionId = 'session:read-pagination';
 const encoder = new TextEncoder();
@@ -160,3 +161,43 @@ test('selected message facts preserve the original visible revision, edits, refe
   sparse[3]={...sparse[3],payload:{fromSequence:0,throughSequence:3}};
   await assert.rejects(readConversation(journal,{sessionId,view:'messages'}),/conversation_revision_range_invalid/);
 });
+
+for (const source of ['complete', 'sparse']) {
+  test(`${source} message pages and exact reads omit internal answers and narratives before paging`, async () => {
+    const runId = 'run:coordinator';
+    const settlement = outputAudience => ({
+      type: 'provider.turn.settled', runId, payload: { providerRequestId: outputAudience, outputAudience },
+    });
+    const answer = id => ({
+      type: 'message.committed', runId,
+      payload: { role: 'assistant', messageId: id, providerRequestId: id, content: id },
+    });
+    const { events, journal } = fixture([
+      { type: 'message.committed', payload: { role: 'user', messageId: 'human', content: 'Ask' } },
+      answer('legacy'),
+      settlement('progress'), answer('progress'),
+      { type: 'narrative.committed', runId, payload: {
+        providerRequestId: 'internal', narrativeId: 'internal-note', content: 'private narrative',
+      } },
+      settlement('internal'), answer('internal'),
+      settlement('acceptance'), answer('acceptance'),
+    ]);
+    const before = structuredClone(events);
+    const port = source === 'complete' ? journal : {
+      async readMessageHistory() { return messageHistoryFacts(events); },
+      async *read() { assert.fail('sparse history must not reload the whole journal'); },
+    };
+    const messages = options => readConversation(port, { sessionId, view: 'messages', ...options });
+    const ids = page => page.items.map(item => item.messageId ?? item.narrativeId);
+    assert.deepEqual(ids(await messages()), ['human', 'legacy', 'progress', 'acceptance']);
+    const first = await messages({ limit: 1 });
+    assert.deepEqual(ids(first), ['acceptance']);
+    const second = await messages({ before: first.nextBefore, limit: 1 });
+    assert.deepEqual(ids(second), ['progress']);
+    assert.deepEqual(ids(await messages({ throughSequence: 6 })), ['human', 'legacy', 'progress']);
+    assert.deepEqual(ids(await messages({ throughSequence: 8, limit: 1 })), ['progress']);
+    await assert.rejects(messages({ messageId: 'internal', offset: 1 }), /message_not_found/);
+    assert.deepEqual(ids(await messages({ messageId: 'progress' })), ['progress']);
+    assert.deepEqual(events, before);
+  });
+}

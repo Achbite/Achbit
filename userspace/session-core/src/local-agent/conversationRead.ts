@@ -3,7 +3,7 @@ import type {
 } from '@achbit/protocol';
 import { reasoningReadItem } from './reasoningRead.js';
 import { projectTimeline, recoverSession } from './reducer.js';
-import { activeSessionEvents } from './conversationHistory.js';
+import { activeSessionEvents, publicMessageFilter } from './conversationHistory.js';
 import { imageCatalog, readImageReferences } from './visualContext.js';
 
 const MAX_PAGE_BYTES = 48 * 1024;
@@ -143,13 +143,13 @@ export async function readConversation(journal: CommandJournalPort, query: Conve
       tokenUsage: { ...state.tokenUsage },
     };
   }
+  const publicMessage = view === 'messages' ? publicMessageFilter(allEvents) : undefined;
   const candidates = events.filter((event) => {
     if (event.sequence >= (query.before ?? Infinity)) return false;
     switch (view) {
       case 'summary': return isToolHistory(event);
-      case 'messages': return event.type === 'message.committed'
-        ? !query.messageId || event.payload.messageId === query.messageId
-        : event.type === 'narrative.committed' && !query.messageId;
+      case 'messages': return publicMessage!(event)
+        && (!query.messageId || event.type === 'message.committed' && event.payload.messageId === query.messageId);
       case 'tools': return event.type === 'tool.completed'
         ? !query.recordId || event.payload.record.recordId === query.recordId
         : !query.recordId && (event.type === 'tool.interrupted' || isToolHistory(event));

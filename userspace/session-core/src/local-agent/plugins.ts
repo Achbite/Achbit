@@ -1,7 +1,6 @@
 import type {
   PreparedToolDescriptor,
   ContextCompositionPartitionKind,
-  SessionEvent,
   PreparedRunRuntime,
   ContextManagementSettings,
   RunRuntimeSnapshot,

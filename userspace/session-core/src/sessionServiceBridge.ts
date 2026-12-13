@@ -187,7 +187,7 @@ async function dispatch(
 ): Promise<unknown> {
   switch (request.operation) {
     case 'activity':
-      return await service.activity();
+      return await service.activity(request.data.includeExecution === true);
     case 'health':
       return { state: 'ready' };
     case 'createSession':
@@ -220,7 +220,7 @@ async function dispatch(
     case 'snapshot': {
       const id = requiredString(request.data, 'sessionId');
       return request.data.desktopHistory === true && typeof service.desktopSnapshot === 'function'
-        ? await service.desktopSnapshot(id) : await service.snapshot(id);
+        ? await service.desktopSnapshot(id) : await service.snapshot(id, { waitForChildStart: request.data.waitForChildStart === true });
     }
     case 'resourceSnapshot': {
       const recordIds = request.data.recordIds ?? [];
