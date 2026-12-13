@@ -224,7 +224,7 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
       event.preventDefault();apply({...draft,words:draft.words.trim()});close();
     }}>
       <label>{tr('bus.searchTerms')}<input autoFocus type="search" value={draft.words}
-        placeholder={tr('bus.searchHint')} onChange={event=>setDraft({...draft,words:event.target.value})}/></label>
+        placeholder={tr('bus.searchPlaceholder')} title={tr('bus.searchHint')} onChange={event=>setDraft({...draft,words:event.target.value})}/></label>
       <fieldset><legend>{tr('bus.agents')}</legend>{members.map(m=><label key={m.id}>
         <input type="checkbox" checked={draft.agents.includes(m.id)} onChange={event=>setDraft({...draft,agents:event.target.checked?[...draft.agents,m.id]:draft.agents.filter(id=>id!==m.id)})}/>
         {m.name}</label>)}</fieldset>
@@ -286,8 +286,12 @@ export function ProjectBus({scope,events,throughSequence,historyError,total,memb
     const value=event.currentTarget.open;
     setView(previous=>previous.expanded===value ? previous : {...previous,expanded:value});
   }}>
-    <DisclosureSummary className="project-bus-heading"><strong className="project-section-name">{tr('bus.title')}</strong>
-      <small className="project-bus-count">{typeof total==='number' ? tr('bus.total',{n:total}) : tr('bus.loaded',{n:events.length})}</small></DisclosureSummary>
+    <DisclosureSummary className="project-bus-heading">
+      <span className="project-bus-heading-copy">
+        <strong className="project-section-name">{tr('bus.title')}</strong>
+        <small className="project-bus-count">{typeof total==='number' ? tr('bus.total',{n:total}) : tr('bus.loaded',{n:events.length})}</small>
+      </span>
+    </DisclosureSummary>
     {expanded && <><div className="project-bus-tools"><SegmentedControl aria-label={tr('eventType')}>
       {(['all','communication','status'] as const).map(key=><Button key={key} size="compact" aria-pressed={category===key} onClick={()=>{setView(previous=>({...previous,category:key}));}}>{tr('bus.'+key)}</Button>)}
     </SegmentedControl><FilterMenu members={members} filter={filter} apply={changeFilter} tr={tr}/></div>

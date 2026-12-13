@@ -1,5 +1,5 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { CollaborationRegistration, RegistrationReference, RegistrationRemovalReceipt } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { collaboration, readProjectAttempt } from '../../services/collaboration';
@@ -74,7 +74,6 @@ export function RegistrationRemoval({ entry, language, onRemoved, onRefresh, onO
   const [receipt, setReceipt] = useState<RegistrationRemovalReceipt | null>(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
-  useLayoutEffect(() => { if (open) cancel.current?.focus({ preventScroll: true }); }, [open]);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -93,7 +92,7 @@ export function RegistrationRemoval({ entry, language, onRemoved, onRefresh, onO
   };
   const close = () => {
     if (busy) return;
-    setOpen(false); trigger.current?.focus();
+    setOpen(false);
     if (refreshOnDismiss.current) { refreshOnDismiss.current = false; onRefresh?.(); }
   };
   const submit = async () => {
@@ -114,7 +113,8 @@ export function RegistrationRemoval({ entry, language, onRemoved, onRefresh, onO
       className="achbit-gui-session-context-menu" onClose={reason => { setMenu(null); if (reason === 'escape') trigger.current?.focus(); }}>
       <Button role="menuitem" onClick={() => { setMenu(null); setReceipt(null); setError(''); setOpen(true); }}>{tr('removal.action')}</Button>
     </ContextMenu>}
-    {open && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={title} busy={busy} onClose={close}>
+    {open && <ModalDialog className="achbit-gui-text-dialog-backdrop" initialFocusRef={cancel}
+      returnFocusRef={trigger} aria-label={title} busy={busy} onClose={close}>
       <section className="achbit-gui-text-dialog">
         <header><h2>{title}</h2></header>
         <p className="achbit-gui-text-dialog__message">{tr('removal.scope')}</p>

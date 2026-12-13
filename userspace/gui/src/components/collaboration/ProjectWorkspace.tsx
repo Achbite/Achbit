@@ -38,6 +38,14 @@ function emptyMember(): CollaborationMember {
     canDelegate: false, canBroadcast: false, enabled: true, revision: 0 };
 }
 
+// A late membership update can remove a row after the reader has already returned focus.
+function trackMemberLink(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (button.matches(':focus-visible')) button.closest('.project-session-members')?.querySelector('h3')?.focus();
+  };
+}
+
 function MemberHistoryLink({ member, activity, language, read }: {
   member: CollaborationMember; activity: ReturnType<typeof memberActivity>; language: UiLanguage; read?(): void;
 }) {
@@ -50,7 +58,7 @@ function MemberHistoryLink({ member, activity, language, read }: {
       <small id={statusId} className="project-status" data-status={activity.status}>{tr(activity.status)}</small>}
     {read && <UiIcon name="chevronRight" size={12}/>}
   </>;
-  return read ? <Button className="project-member-link" size="compact" data-history-member={member.id} onClick={read}
+  return read ? <Button ref={trackMemberLink} className="project-member-link" size="compact" data-history-member={member.id} onClick={read}
     aria-label={tr('memberHistory.open', { name: member.name })} aria-describedby={statusId}>{content}</Button>
     : <div className="project-member-link">{content}</div>;
 }
@@ -59,7 +67,7 @@ function SessionMembersPanel({ tr, count, busy, manage, children }: {
   tr: Tr; count?: number; busy?: boolean; manage(trigger: HTMLButtonElement): void; children: React.ReactNode;
 }) {
   return <section className="project-panel project-session-members" aria-busy={busy}>
-    <PanelHeader><h3>{tr('sessionMembers')}{count !== undefined && <> <small className="project-count">{count}</small></>}</h3>
+    <PanelHeader><h3 tabIndex={-1}>{tr('sessionMembers')}{count !== undefined && <> <small className="project-count">{count}</small></>}</h3>
       <IconButton data-project-manage size="compact" icon="more" disabled={busy} aria-label={tr('teamManagement')}
         onClick={event => manage(event.currentTarget)} /></PanelHeader>
     {children}

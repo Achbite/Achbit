@@ -31,6 +31,14 @@ export async function checkSettingsPages(controls) {
       await click(nav);
       await until(`document.querySelector('#setting-page-${page}:not([hidden]) h2')`);
       if (page === 'members') {
+        const registry = '#setting-page-members .project-registry-table';
+        await until(`document.querySelector('${registry} td[role=status], ${registry} td [role=status]')`);
+        const empty = await evaluate(`(() => {
+          const table=document.querySelector('${registry}'), cell=table.querySelector('tbody td');
+          return {columns:table.querySelectorAll('th[scope=col]').length, span:cell.colSpan, center:getComputedStyle(cell).textAlign,
+            selectable:table.querySelectorAll('tbody button').length};
+        })()`);
+        await record('settings-empty-agents-'+mode, empty, empty.columns===4 && empty.span===4 && empty.center==='center' && empty.selectable===0);
         const link = '.project-registry-settings-link';
         const entryIcons = await evaluate(`document.querySelector('${link}').querySelectorAll('svg').length`);
         await click(link);

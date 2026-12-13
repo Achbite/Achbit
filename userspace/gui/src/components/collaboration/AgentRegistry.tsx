@@ -7,7 +7,8 @@ import { Button, DisclosureSummary, NativeSelect, PanelHeader, SegmentedControl,
 import { collaboration } from '../../services/collaboration';
 import { projectText } from './projectView';
 import './collaboration.css';
-import { runnerNames, useRegistrations } from './useRegistrations';
+import './registryTable.css';
+import { runnerNames, useRegistrations, useRegistryChoice } from './useRegistrations';
 import { TemplateLibrary } from './TemplateLibrary';
 import { ExternalAccount } from './ExternalAccount';
 import { Editor } from './Editor';
@@ -43,6 +44,7 @@ export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
   const [receipt, setReceipt] = useState<{ id: string; revision: number; value: string; error: boolean } | null>(null);
   const rows = registry.entries.filter(row => filter === 'all' || (row.kind === 'native' ? 'native' : 'cli') === filter);
   const selected = rows.find(row => row.id === selection) ?? rows[0];
+  const choice = useRegistryChoice(active && !choosing && !setupEntry, selected?.id, filter);
   const latest = receipt && receipt.id === selected?.id && receipt.revision === selected.revision ? receipt : null;
   const verified = selected?.probe?.revision === selected?.revision ? selected?.probe : undefined;
   const probeDetail = latest?.value ?? verified?.reason ?? (verified?.details && JSON.stringify(verified.details, null, 2));
@@ -86,8 +88,6 @@ export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
       {filter === 'templates' ? <Button variant="secondary" onClick={() => setAddingTemplate(true)}>{tr('addTemplate')}</Button> :
       <Button variant="secondary" disabled={probing} onClick={() => { setOperationError(''); setChoosing(true); }}>{tr('register')}</Button>}
     </PanelHeader>
-    {onOpenTeam && <Button ref={teamLink} {...identity.action('team-settings', 'click')} className="project-registry-settings-link"
-      onClick={onOpenTeam}><UiIcon name="settings" size={15}/>{tr('settings')}</Button>}
     {!!conversations?.recent.length && <details className="project-registration-recent">
       <DisclosureSummary chevronPosition="leading">{tr('setup.recent')}</DisclosureSummary>
       <div className="project-preset-list">{conversations.recent.map(chat => <Button key={chat.sessionId}
@@ -95,16 +95,34 @@ export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
           catch (cause) { setOperationError(String(cause)); } }}>{chat.title}</Button>)}</div>
     </details>}
     {operationError && <CollaborationErrorNotice language={language} error={operationError}/>}
-    <SegmentedControl aria-label={tr('registry')}>{(['all', 'native', 'cli', 'templates'] as const).map(value =>
-      <Button key={value} size="compact" aria-pressed={filter === value} onClick={() => setFilter(value)}>{tr(value)}</Button>)}</SegmentedControl>
+    <div className="project-registry-toolbar">
+      <SegmentedControl aria-label={tr('registry')}>{(['all', 'native', 'cli', 'templates'] as const).map(value =>
+        <Button key={value} size="compact" aria-pressed={filter === value} onClick={() => setFilter(value)}>{tr(value)}</Button>)}</SegmentedControl>
+      {onOpenTeam && <Button ref={teamLink} {...identity.action('team-settings', 'click')} className="project-registry-settings-link"
+        onClick={onOpenTeam}><UiIcon name="settings" size={15}/>{tr('settings')}</Button>}
+    </div>
     {filter === 'templates' ? <TemplateLibrary language={language} active={active} initialSelection={linkedTemplate} adding={addingTemplate} endAdding={() => setAddingTemplate(false)} /> : <>
     {registry.error && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
     <div className="project-registry-layout">
-      <div className="project-list" aria-label={tr('bindings')}>{rows.map(entry => <Button {...identity.action('binding', 'click', { registrationId: entry.id })} className="project-member-choice" key={entry.id}
-        aria-pressed={selected?.id === entry.id} onClick={() => setSelection(entry.id)}>
-        <strong>{entry.name}</strong><small>{runnerNames[entry.kind]} · {tr(entry.pendingRemoval ? 'removal.pending' : entry.enabled ? 'enabled' : 'disabled')}</small>
-      </Button>)}</div>
-      {selected ? <section className="project-panel">
+      {selected ? <div className="project-registry-list" role="group" aria-label={tr('bindings')}>
+        {rows.map(entry => <Button key={entry.id} {...identity.action('binding', 'click', { registrationId: entry.id })}
+          ref={selected.id === entry.id ? choice : undefined} className="project-member-choice"
+          aria-pressed={selected.id === entry.id} onClick={() => setSelection(entry.id)}>
+          <strong>{entry.name}</strong>
+          <small>{runnerNames[entry.kind]} · {tr(entry.pendingRemoval ? 'removal.pending' : entry.enabled ? 'enabled' : 'disabled')}</small>
+        </Button>)}
+      </div> : !registry.error && <table className="project-registry-table" aria-label={tr('bindings')}>
+        <thead><tr>
+          <th scope="col">{tr('name')}</th>
+          <th scope="col">{tr('runner')}</th>
+          <th scope="col" className="project-registry-model">{tr('defaultModel')}</th>
+          <th scope="col">{tr('status')}</th>
+        </tr></thead>
+        <tbody><tr><td colSpan={4} className="project-registry-empty">
+          <span role="status">{tr(registry.loaded ? `empty.${filter}` : 'loading')}</span>
+        </td></tr></tbody>
+      </table>}
+      {selected && <section className="project-panel">
         <PanelHeader><h3>{selected.name}</h3>
           <RegistrationRemoval key={selected.id} entry={selected} language={language} onRefresh={registry.refresh}
             onOpenTemplate={id => { setLinkedTemplate(id); setFilter('templates'); }} onRemoved={() => {
@@ -143,7 +161,7 @@ export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
             onClick={() => void enable(selected)}>{tr('setup.enable')}</Button>}
           <Button variant="secondary" disabled={probing} onClick={() => setEditing({ ...selected })}>{tr('edit')}</Button>
           <Button {...identity.action('probe', 'click', { registrationId: selected.id })} disabled={probing} onClick={() => void probe(selected)}>{tr(status === 'failed' ? 'setup.retryProbe' : 'probe')}</Button></div></>}
-      </section> : !registry.error && <p role="status">{tr(registry.loaded ? 'empty' : 'loading')}</p>}
+      </section>}
     </div>
     </>}
     </>}

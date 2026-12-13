@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CollaborationRegistration, CollaborationAgentKind } from '@achbit/protocol';
 import { collaboration } from '../../services/collaboration';
 
@@ -21,4 +21,19 @@ export function useRegistrations(active: boolean) {
     return () => controller.abort();
   }, [active, generation]);
   return { entries, loaded, error, refresh: () => setGeneration(v => v + 1) };
+}
+
+// Keep the selected row visible when switching categories without scrolling the settings page.
+export function useRegistryChoice(active: boolean, id?: string, filter?: string) {
+  const choice = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const item = choice.current;
+    const list = item?.parentElement;
+    if (!active || !item || !list || list.scrollHeight <= list.clientHeight) return;
+    const row = item.getBoundingClientRect();
+    const bounds = list.getBoundingClientRect();
+    if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+  }, [active, id, filter]);
+  return choice;
 }

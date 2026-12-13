@@ -5,7 +5,7 @@ import type { UiLanguage } from '../../i18n';
 import { Button, NativeSelect, PanelHeader, ToggleSwitch } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import { projectText } from './projectView';
-import { useRegistrations } from './useRegistrations';
+import { useRegistrations, useRegistryChoice } from './useRegistrations';
 import { Editor } from './Editor';
 
 type TemplateRole = CollaborationTemplate['members'][number];
@@ -39,6 +39,7 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
   const [removalBusy,setRemovalBusy] = useState(false);
   const [editing, setEditing] = useState<CollaborationTemplate | null>(null);
   const current = selected ? templates.find(t => t.id === selected) : templates[0];
+  const choice = useRegistryChoice(active, current?.id);
   useEffect(() => {
     if (adding) setEditing({ id: crypto.randomUUID(), name: '', members: [blankRole()], revision: 0 });
   }, [adding]);
@@ -46,9 +47,17 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
   return <>
     {error && <CollaborationErrorNotice language={language} error={error} onRetry={refresh}/>}
     <div className="project-registry-layout">
-      <div className="project-list">{templates.map(t => <Button key={t.id} className="project-member-choice" aria-pressed={t.id === current?.id} onClick={() => setSelected(t.id)}>
-        <strong>{t.name}</strong><small>{tr('memberCount', { n: t.members.length })}</small>
-      </Button>)}</div>
+      {templates.length > 0 ? <div className="project-registry-list" role="group" aria-label={tr('templates')}>
+        {templates.map(t => <Button key={t.id} className="project-member-choice"
+          ref={t.id === current?.id ? choice : undefined} aria-pressed={t.id === current?.id} onClick={() => setSelected(t.id)}>
+          <strong>{t.name}</strong><small>{tr('memberCount', { n: t.members.length })}</small>
+        </Button>)}
+      </div> : !error && <table className="project-registry-table" aria-label={tr('templates')}>
+        <thead><tr><th scope="col">{tr('templateName')}</th><th scope="col">{tr('bus.agents')}</th></tr></thead>
+        <tbody><tr><td colSpan={2} className="project-registry-empty">
+          <span role="status">{tr(loading ? 'loading' : selected ? 'removal.templateMissing' : 'empty.templates')}</span>
+        </td></tr></tbody>
+      </table>}
       {current ? <section className="project-panel"><PanelHeader><h3>{current.name}</h3></PanelHeader>
         <p className="project-hint">{tr('templateScope')}</p>
         {current.members.map(m => <div key={m.id} className="project-item"><strong>{m.name}</strong>
@@ -60,7 +69,7 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
           <Button size="compact" disabled={removalBusy} onClick={()=>{setRemovalBusy(true);void collaboration.deleteTemplate(current, 'remove-'+current.id+'-'+current.revision).then(()=>{setSelected('');setRemoving('');refresh();}).catch(e=>setRemovalError(String(e))).finally(()=>setRemovalBusy(false));}}>{tr('removeTemplate')}</Button>
           <Button size="compact" disabled={removalBusy} onClick={()=>setRemoving('')}>{tr('cancel')}</Button>
           {removalError && <CollaborationErrorNotice language={language} error={removalError}/>}</div>}
-      </section> : !error && <p role="status">{tr(loading ? 'loading' : selected ? 'removal.templateMissing' : 'empty')}</p>}
+      </section> : !error && !loading && templates.length > 0 && <p role="status">{tr('removal.templateMissing')}</p>}
     </div>
     {editing && <TemplateEditor language={language} initial={editing} onClose={close} onSave={() => { close(); setSelected(editing.id); refresh(); }} />}
   </>;
