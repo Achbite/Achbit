@@ -112,3 +112,75 @@ test('opening management only requests counts and a lightweight list, concurrent
   await storage.storageOverview();
   assert.equal(calls.length, 4);
 });
+
+test('inactive cleanup orders selected ancestors by lineage without renewing a changed preview', async t => {
+  const { storage } = await fixture(t);
+  const rows = [4, 2, 1].map(depth => ({
+    id: 'branch:' + depth, branch: true, branchDepth: depth, branches: 1,
+    inactivePreview: 'original:' + depth, archived: depth === 1,
+  }));
+  const attempted = [];
+  const outcomes = await storage.removeInactiveChats(rows, async (id, source, preview) => {
+    attempted.push([id, source, preview]);
+    if (id === 'branch:2') throw new Error('storage_inactive_preview_changed');
+  }, () => {});
+  assert.deepEqual(attempted, [
+    ['branch:1', 'archived', 'original:1'],
+    ['branch:2', undefined, 'original:2'],
+    ['branch:4', undefined, 'original:4'],
+  ]);
+  assert.deepEqual(outcomes.map(result => result.failed ? result.error.message : result.row.id),
+    ['branch:1', 'storage_inactive_preview_changed', 'branch:4']);
+  assert.deepEqual(rows.map(row => row.branchDepth), [4, 2, 1]);
+});
+
+test('a source lookup only offers restoration for the exact archived chat and never changes it', async t => {
+  const target = 'session:archived';
+  let items = [{ id: target, title: 'Archived original', archived: true }];
+  const { storage, calls } = await fixture(t, () => Response.json({ ok: true, data: { items, next: null } }));
+  assert.deepEqual(await storage.findArchivedSession(target), items[0]);
+  items = [{ id: 'session:unrelated', archived: true }];
+  assert.equal(await storage.findArchivedSession(target), undefined);
+  items = [{ id: target, archived: true, pending: true }];
+  assert.equal(await storage.findArchivedSession(target), undefined);
+  items = [{ id: target, archived: false }];
+  assert.equal(await storage.findArchivedSession(target), undefined);
+  assert.equal(calls.length, 4);
+  for (const { target: url, body } of calls) {
+    assert.equal(url.pathname, '/api/conversation/storage/sessions');
+    assert.deepEqual(body, { filter: 'archived', light: true, sort: 'recent', query: '', sessionId: target });
+  }
+});
+
+test('a mismatched archive receipt cannot navigate to a different chat', async t => {
+  const { storage, calls } = await fixture(t, () => Response.json({ ok: true,
+    data: { sessionId: 'session:unrelated', archived: false } }));
+  await assert.rejects(storage.changeArchive('session:original', false), /storage_archive_response_invalid/);
+  assert.deepEqual(calls.map(call => call.body), [{ sessionId: 'session:original', archived: false }]);
+});
+
+test('only an old Host rejecting the exact archive filter falls back to paged light reads', async t => {
+  const id = 'session:archived';
+  const archived = { id, title: 'Legacy chat', archived: true };
+  const responses = [
+    new Response('unknown field sessionId', { status: 422 }),
+    Response.json({ ok: true, data: { items: [{ id: 'different', archived: true }], next: [1, 'different'] } }),
+    Response.json({ ok: true, data: { items: [archived], next: null } }),
+    new Response('service unavailable', { status: 503 }),
+  ];
+  const { storage, calls } = await fixture(t, () => responses.shift());
+  assert.deepEqual(await storage.findArchivedSession(id), archived);
+  await assert.rejects(storage.findArchivedSession(id), { status: 503 });
+  assert.deepEqual(calls.map(({ body }) => [body.sessionId, body.after, body.light]), [
+    [id, undefined, true], [undefined, undefined, true], [undefined, [1, 'different'], true], [id, undefined, true],
+  ]);
+});
+
+test('cache cleanup distinguishes unconfirmed release from a live task and retains unknown failures', async t => {
+  const [{ failure }] = await loadGuiModules(t, ['/src/components/settings-center/sections/storage/storageFormat.ts']);
+  const unconfirmed = new Error('storage_cache_cleanup_unconfirmed');
+  assert.match(failure(unconfirmed, true), /尚未确认旧任务已释放资源/);
+  assert.match(failure(unconfirmed, false), /resource release is confirmed/);
+  assert.match(failure('storage_cache_in_use', false), /running tasks/);
+  assert.equal(failure(new Error('EIO reading cache'), true), 'EIO reading cache');
+});

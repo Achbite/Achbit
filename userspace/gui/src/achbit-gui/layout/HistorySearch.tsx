@@ -15,7 +15,7 @@ export function HistorySearch({ chinese: zh, busy }: { chinese: boolean; busy: b
   </>;
 }
 
-type SearchItem = Pick<Hit, 'title' | 'sessionId' | 'occurredAt'> & Partial<Pick<Hit, 'messageId' | 'failed' | 'snippet'>>;
+type SearchItem = Pick<Hit, 'title' | 'sessionId' | 'occurredAt' | 'archived'> & Partial<Pick<Hit, 'messageId' | 'failed' | 'snippet'>>;
 
 function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(): void }) {
   const search = useRef<HTMLInputElement>(null);
@@ -25,7 +25,9 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
   const [query, setQuery] = useState('');
   const [failed, setFailed] = useState(false);
   const [project, setProject] = useState('');
-  const [offset, setOffset] = useState(0);
+  // The Host may cut a page short to fit the response byte budget.
+  const [pageStarts, setPageStarts] = useState([0]);
+  const offset = pageStarts.at(-1)!;
   const [page, setPage] = useState<SearchPage>();
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
@@ -86,18 +88,18 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
     else if (index === 0) search.current?.focus();
     else rows[field ? rows.length - 1 : index - 1].focus();
   };
-  const goTo = (start: number) => {
+  const goTo = (starts: number[]) => {
     search.current?.focus();
-    setOffset(start);
+    setPageStarts(starts);
   };
   return <ModalDialog initialFocusRef={search} className="achbit-gui-text-dialog-backdrop" aria-label={label} onClose={close}>
     <section className="history-search-panel" onKeyDown={onKeyDown}>
       <PanelHeader>
         <label className="history-search-field"><UiIcon name="search" size={22} />
           <input type="search" aria-label={label} aria-description={help} title={help} ref={search}
-            placeholder={zh ? label : 'Search chats'} value={query} onChange={e => { setQuery(e.target.value); setOffset(0); }} />
+            placeholder={zh ? label : 'Search chats'} value={query} onChange={e => { setQuery(e.target.value); setPageStarts([0]); }} />
         </label>
-        {query && <Button size="compact" onClick={() => { setQuery(''); goTo(0); }}>{zh ? '清空' : 'Clear'}</Button>}
+        {query && <Button size="compact" onClick={() => { setQuery(''); goTo([0]); }}>{zh ? '清空' : 'Clear'}</Button>}
         <CloseButton aria-label={zh ? '关闭' : 'Close'} onClick={close}/>
       </PanelHeader>
       <div className="history-search-results" ref={results} key={offset} role="group" aria-label={group}>
@@ -109,9 +111,9 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
               const stamp = /^\d{13}$/u.test(item.occurredAt) ? Number(item.occurredAt) : Date.parse(item.occurredAt);
               return <Button key={item.sessionId + '/' + (item.messageId ?? '')}
                 aria-current={!term && item.sessionId === activeSession ? 'page' : undefined}
-                onClick={() => { close(); openConversationMessage(item.sessionId, item.messageId); }}>
+                onClick={() => { close(); openConversationMessage(item.sessionId, item.messageId, item.archived ? title : undefined); }}>
                 {item.failed && !failed ? <UiIcon name="warning" size={17} title={failures}/> : <UiIcon name="message" size={17}/>}
-                <strong title={title}>{title}</strong>
+                <strong title={title}>{item.archived && (zh ? '已归档 · ' : 'Archived · ')}{title}</strong>
                 <time>{Number.isFinite(stamp) ? dates.format(stamp) : item.occurredAt.slice(0, 10)}</time>
                 {item.messageId && <span title={item.snippet}>{item.snippet}</span>}
               </Button>;
@@ -123,15 +125,15 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
           <label className="history-search-scope" data-active={!!project} title={scope}>
             <UiIcon name={project ? 'folder' : 'session'} size={16}/>
             <span aria-hidden="true">{scope ?? unavailable}</span>
-            <UiIcon name="chevronDown" size={14}/>
+            <UiIcon name="chevronDown" className="history-search-scope__arrow" size={14}/>
             <NativeSelect aria-label={zh ? '项目范围' : 'Project'} value={project} disabled={!project && !projects.length}
-              onChange={e => { setProject(e.target.value); setOffset(0); }}>
+              onChange={e => { setProject(e.target.value); setPageStarts([0]); }}>
               <option value="">{all}</option>
               {scope == null && <option value={project} disabled>{unavailable}</option>}
               {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
             </NativeSelect>
           </label>
-          <Button aria-pressed={failed} onClick={() => { setFailed(!failed); setOffset(0); }}>
+          <Button aria-pressed={failed} onClick={() => { setFailed(!failed); setPageStarts([0]); }}>
             <UiIcon name={failed ? 'check' : 'warning'} size={16}/>{failures}
           </Button>
         </div>
@@ -139,8 +141,8 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
           title={zh ? '刷新' : 'Refresh'} onClick={() => { search.current?.focus(); setVersion(v => v + 1); }}>
           <UiIcon name="refresh" size={16}/><span>{indexing}</span>
         </Button>}
-        {offset > 0 && <IconButton icon="chevronLeft" aria-label={zh ? '上一页' : 'Previous'} onClick={() => goTo(Math.max(0, offset - 15))}/>}
-        {page?.nextOffset != null && <IconButton icon="chevronRight" aria-label={zh ? '下一页' : 'Next'} onClick={() => goTo(page.nextOffset!)}/>}
+        {offset > 0 && <IconButton icon="chevronLeft" aria-label={zh ? '上一页' : 'Previous'} onClick={() => goTo(pageStarts.slice(0, -1))}/>}
+        {page?.nextOffset != null && <IconButton icon="chevronRight" aria-label={zh ? '下一页' : 'Next'} onClick={() => goTo([...pageStarts, page.nextOffset!])}/>}
       </footer>
     </section>
   </ModalDialog>;

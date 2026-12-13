@@ -146,7 +146,7 @@
   font: inherit;
   cursor: pointer;
 }
-.history-search-scope:has(select:disabled) > svg:last-of-type { display: none; }
+.history-search-scope:has(select:disabled) > .history-search-scope__arrow { display: none; }
 .history-search-scope:has(select:disabled) select { cursor: default; }
 .history-search-scope:has(select:enabled:hover,select:focus-visible) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
 .history-search-scope[data-active=true] { background: var(--ac-selection); color: var(--ac-foreground-strong); }

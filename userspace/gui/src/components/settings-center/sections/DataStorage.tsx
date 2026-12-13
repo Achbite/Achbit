@@ -4,7 +4,9 @@ import { clearPackageCache, storageCounts, storageOverview, storageSessions, typ
 import { HistorySettings } from './HistorySettings';
 import { useUiOwner } from '../../../ui-ownership/useUiOwner';
 import { SessionManager } from './StorageSessions';
-import { bytes, failure } from './storageFormat';
+import { bytes, failure } from './storage/storageFormat';
+import { useLocalAgentStore } from '../../../state/localAgentStore';
+import { readStorageWhenReady } from '../../../services/storageRead';
 import './dataStorage.css';
 
 const conversationCategories = [
@@ -94,6 +96,10 @@ function StorageUsage({ summary, chinese: zh }: { summary: StorageOverview; chin
 
 export default function DataStorage({ chinese: zh, active }: { chinese: boolean; active: boolean }) {
   const identity = useUiOwner('storage');
+  const ready = useLocalAgentStore(state => state.runtimeReady);
+  const startupError = useLocalAgentStore(state => state.errorSource === 'initialization' ? state.error : null);
+  const [countError, setCountError] = useState('');
+  const countRequest = useRef<AbortController | null>(null);
   const [summary, setSummary] = useState<StorageOverview | null>(null);
   const [counts, setCounts] = useState<ChatCounts>();
   const [revision, setRevision] = useState(0);
@@ -108,25 +114,32 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
   const [cleared, setCleared] = useState(false);
   const scanRequest = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (!active) return;
+    if (!active || !ready) return;
     const controller = new AbortController();
+    countRequest.current = controller;
+    setCountError('');
     storageCounts(controller.signal).then(data => {
       if (!controller.signal.aborted) setCounts(data);
-    }).catch(reason => { if (!controller.signal.aborted) setError(failure(reason, zh)); });
+    }).catch(reason => { if (!controller.signal.aborted) setCountError(failure(reason, zh)); });
     return () => controller.abort();
-  }, [active, zh, revision]);
-  useEffect(() => () => scanRequest.current?.abort(), []);
+  }, [active, ready, zh, revision]);
+  useEffect(() => {
+    if (!active || !ready) setBusy(false);
+    return () => scanRequest.current?.abort();
+  }, [active, ready]);
 
   // Only explicit scans walk the filesystem. Closing a preview or archiving a chat
   // must not kick off another scan.
   async function scan() {
-    if (busy || clearing) return;
+    if (!ready || busy || clearing) return;
     const controller = new AbortController();
     scanRequest.current = controller;
     setBusy(true); setError('');
     try {
-      const fresh = await storageOverview();
+      const fresh = await readStorageWhenReady(storageOverview, controller.signal);
       if (controller.signal.aborted) return;
+      countRequest.current?.abort();
+      setCountError('');
       setSummary(fresh); setStale(false); setCleared(false); setEstimate(undefined);
       setCounts({ sessions: fresh.main + fresh.branches, branches: fresh.branches, archived: fresh.archived, pending: fresh.pending });
       const { total, privateBytes } = await storageSessions({ filter: 'inactive', sort: 'largest', inactiveDays: 30, query: '' }, null, controller.signal);
@@ -154,7 +167,7 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     <div className="storage-row">
       <div><strong>{label}</strong><p className="settings-field__description">{description}</p></div>
       <Button variant="secondary" {...identity.action('manage.' + key, 'click')} aria-label={(review ? (zh ? '查看' : 'Review ') : (zh ? '管理' : 'Manage ')) + label}
-        disabled={busy} onClick={() => setFilter(key)}>{review ? (zh ? '查看' : 'Review') : (zh ? '管理' : 'Manage')}</Button>
+        disabled={!ready || busy} onClick={() => setFilter(key)}>{review ? (zh ? '查看' : 'Review') : (zh ? '管理' : 'Manage')}</Button>
     </div>;
   const inactive = estimate && !stale ? (zh
     ? '至少 30 天未更新 · ' + estimate.total + ' 个对话 · 私有文件 ' + bytes(estimate.privateBytes)
@@ -166,7 +179,7 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     <section className="storage-scan">
       <div className="storage-heading">
         <h3>{storage ? (zh ? 'Achbit 占用 ' : 'Achbit uses ') + bytes(storage.totalBytes) : (zh ? '设备存储' : 'Device storage')}</h3>
-        <Button variant={storage ? 'secondary' : 'primary'} {...identity.action('scan', 'click')} disabled={busy || clearing} onClick={() => void scan()}>
+        <Button variant={storage ? 'secondary' : 'primary'} {...identity.action('scan', 'click')} disabled={!ready || busy || clearing} onClick={() => void scan()}>
           <UiIcon name={storage ? 'refresh' : 'search'} size={14} />
           {busy ? (zh ? '扫描中…' : 'Scanning…') : storage ? (zh ? '重新扫描' : 'Scan again') : (zh ? '扫描空间' : 'Scan storage')}
         </Button>
@@ -177,6 +190,8 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
       </div> : !storage ? <p className="settings-field__description">{zh ? '查看对话、工作目录和缓存的占用，选择要清理的项目。扫描不会删除文件。'
         : 'Check the space used by chats, workspaces and caches. Scanning leaves all files intact.'}</p>
         : stale && <p className="settings-field__description" role="status">{zh ? '显示上次扫描的占用。重新扫描可更新数据。' : 'Showing previous usage. Scan again to update it.'}</p>}
+      {active && !ready && (startupError ? <p role="alert" className="settings-error">{startupError}</p>
+        : <p role="status">{zh ? '正在启动，稍后自动更新…' : 'Starting up. This page will update automatically…'}</p>)}
       {error && <p role="alert" className="settings-error">{error}</p>}
     </section>
     {summary && storage && <>
@@ -188,7 +203,7 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
             <div><strong>{cleared ? (zh ? '缓存已清理' : 'Cache cleared') : (zh ? '可清理缓存' : 'Removable cache') + ' · ' + bytes(storage.reclaimableBytes)}</strong>
               <p className="settings-field__description">{zh ? '仅清理可重新下载的依赖包，保留对话和工作文件。' : 'Remove downloaded packages only. Chats and working files are kept.'}</p>
             </div>
-            <Button variant="secondary" {...identity.action('cache.review', 'click')} disabled={busy || clearing || cleared || !storage.cachePreview}
+            <Button variant="secondary" {...identity.action('cache.review', 'click')} disabled={!ready || busy || clearing || cleared || !storage.cachePreview}
               onClick={() => { setPreview(storage); setChecked(false); }}>{zh ? '查看' : 'Review'}</Button>
           </div>
           {manage('inactive', zh ? '不活跃的对话' : 'Inactive chats', inactive, true)}
@@ -198,6 +213,10 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     <section className="settings-group">
       <h3 className="settings-card__title">{zh ? '会话管理' : 'Chat management'}</h3>
       <div className="settings-card settings-card__body">
+        {ready && countError && <div className="storage-row">
+          <p className="settings-error" role="alert">{countError}</p>
+          <Button size="compact" onClick={() => setRevision(n => n + 1)}>{zh ? '重试' : 'Retry'}</Button>
+        </div>}
         {manage('all', zh ? '全部对话' : 'All chats', counts ? (zh
           ? (counts.sessions - counts.branches) + ' 个主对话 · ' + counts.branches + ' 个独立分支'
           : (counts.sessions - counts.branches) + ' chats · ' + counts.branches + ' branches')
@@ -208,12 +227,12 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
           zh ? '查看中断的清理任务并继续。' : 'Review interrupted cleanup jobs and resume them.', true)}
       </div>
     </section>
-    {active && <HistorySettings chinese={zh} />}
-    {active && filter && <SessionManager identity={identity} initial={filter} chinese={zh} scan={!summary ? { start: scan, busy, error } : undefined} onChange={removed => {
+    {active && ready && <HistorySettings chinese={zh} />}
+    {active && ready && filter && <SessionManager identity={identity} initial={filter} chinese={zh} scan={!summary ? { start: scan, busy, error } : undefined} onChange={removed => {
       setRevision(n => n + 1);
       if (removed) setStale(true);
     }} onClose={() => setFilter(null)} />}
-    {active && preview && <ModalDialog className="storage-modal" aria-label={zh ? '清理缓存' : 'Clear cache'} busy={clearing} onClose={() => setPreview(null)}>
+    {active && ready && preview && <ModalDialog className="storage-modal" aria-label={zh ? '清理缓存' : 'Clear cache'} busy={clearing} onClose={() => setPreview(null)}>
       <div className="storage-sheet storage-sheet--small">
         <h3>{zh ? '清理缓存' : 'Clear cache'}</h3>
         <label className="storage-cache-choice"><input type="checkbox" checked={checked} disabled={clearing}

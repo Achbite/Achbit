@@ -1,4 +1,6 @@
-import { onConversationNavigation } from '../openConversationMessage';
+import { onConversationNavigation, type Destination } from '../openConversationMessage';
+import { findArchivedSession } from '../../services/storageManagement';
+import { RestoreConversationDialog } from './RestoreConversationDialog';
 import { createPortal } from 'react-dom';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { UsageWidget } from '../../ui-plugins/UsageWidget';
@@ -147,6 +149,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     : { entries: [], cursor: -1 });
   const [navigationPending, setNavigationPending] = useState<{ index: number; location: WorkbenchLocation } | null>(null);
   const [navigationError, setNavigationError] = useState<string | null>(null);
+  const [restoreDestination, setRestoreDestination] = useState<Destination>();
   const navigationRequestId = useRef(0);
   const [readerLayout, setReaderLayout] = useState<ConversationReaderLayout>({ visible: false, expanded: false, conversationBounds: null });
   const [inspectedAttempt, setInspectedAttempt] = useState<string>();
@@ -222,6 +225,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     : null;
   const selectionBusy = submitting || catalogBusy || !!navigationPending;
   const runtimeReady = useLocalAgentStore(state => state.runtimeReady);
+  useEffect(() => { if (!runtimeReady) setRestoreDestination(undefined); }, [runtimeReady]);
   const busy = !runtimeReady || loading || selectionBusy;
   useEffect(() => {
     if (loading || !readerLocation || readerLocation.sessionId !== activeSessionId) return;
@@ -271,7 +275,21 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     return true;
   };
 
-  useEffect(() => onConversationNavigation(async id => {
+  useEffect(() => onConversationNavigation(async (destination, current) => {
+    setNavigationError(null);
+    setRestoreDestination(undefined);
+    const { sessionId: id } = destination;
+    const initial = useLocalAgentStore.getState();
+    // Summary links and branch origins have no search-hit metadata. A missing
+    // sidebar entry alone cannot distinguish an archive from a deleted chat.
+    if (destination.archivedTitle !== undefined || !initial.catalog.sessions.some(item => item.id === id)) {
+      const title = destination.archivedTitle ?? (await findArchivedSession(id))?.title;
+      if (!current() || useLocalAgentStore.getState().sessionId !== initial.sessionId) return false;
+      if (title !== undefined) {
+        setRestoreDestination({ ...destination, archivedTitle: title });
+        return false;
+      }
+    }
     if (!await selectSession(id)) return false;
     const state = useLocalAgentStore.getState();
     if (state.sessionId !== id && state.error) throw new Error(state.error);
@@ -734,6 +752,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         </ModalDialog>
       )}
 
+      {restoreDestination && <RestoreConversationDialog destination={restoreDestination}
+        chinese={language === 'zh-CN'} close={() => setRestoreDestination(undefined)} />}
       {departureDialog}
       {settingsOpen && (
         <section ref={settingsPanel} tabIndex={-1} className="achbit-gui-settings-panel" data-native-overlay aria-label={t(language, 'settings.title')}>

@@ -43,10 +43,10 @@ export function HistoryReferences({ sources, language }: {
       <div className="achbit-gui-session-context-menu__title">{label}</div>
       {[...sources.values()].map(({sessionId, messageId}) => {
         const session = sessions.find(row => row.id === sessionId);
-        return <Button role="menuitem" key={sessionId} disabled={!session} title={session?.title}
+        return <Button role="menuitem" key={sessionId} title={session?.title}
           onClick={() => { close(); openConversationMessage(sessionId, messageId); }}>
           <UiIcon name="message" className="achbit-gui-menu-icon" />
-          <span>{session?.title || t(language, 'agent.message.historyMissing')}</span>
+          <span>{session?.title || (language === 'zh-CN' ? '查看原对话' : 'Open source chat')}</span>
         </Button>;
       })}
     </ContextMenu>}

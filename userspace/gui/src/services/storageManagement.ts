@@ -1,9 +1,10 @@
+import { readStorageWhenReady } from './storageRead';
 import { getKernelApiBase } from './hostTarget';
-import { request } from './localAgentApi';
+import { ConversationRequestError, request } from './localAgentApi';
 
 export type StorageSession = {
   id: string; title: string; project: string | null; touched: number;
-  active: boolean; archived: boolean; pending: boolean; branch: boolean;
+  active: boolean; archived: boolean; pending: boolean; branch: boolean; branchDepth?: number;
   agents: number; privateBytes: number; sharedBytes: number; branches: number; inactivePreview?: string;
 };
 export type StorageFilter = 'all' | 'archived' | 'inactive' | 'pending';
@@ -32,7 +33,7 @@ function post<T>(route: string, data: unknown, signal?: AbortSignal) {
 
 const scans = new Map<string, Promise<StorageOverview>>();
 export function storageCounts(signal: AbortSignal) {
-  return request<ChatCounts>(path() + '/overview?light=true', { method: 'GET', signal });
+  return readStorageWhenReady(() => request<ChatCounts>(path() + '/overview?light=true', { method: 'GET', signal }), signal);
 }
 export function storageOverview() {
   // Share an in-flight walk when a pane is re-opened, scoped to the current Host.
@@ -44,14 +45,39 @@ export function storageOverview() {
   return result;
 }
 export function storageSessions({ filter, query, sort, inactiveDays }: StorageQuery, after: Page['next'], signal: AbortSignal, light = false) {
-  return post<Page>('/sessions', {
+  return readStorageWhenReady(() => post<Page>('/sessions', {
     filter, query, sort, after: after ?? undefined,
     light: light || undefined,
     inactiveDays: filter === 'inactive' ? inactiveDays : undefined,
-  }, signal);
+  }, signal), signal);
 }
-export function changeArchive(sessionId: string, archived: boolean) {
-  return post<{sessionId: string; archived: boolean}>('/archive', { sessionId, archived });
+export async function findArchivedSession(sessionId: string, signal?: AbortSignal) {
+  const query = { filter: 'archived', sort: 'recent', query: '', light: true };
+  const matches = (item: StorageSession) => item.id === sessionId && item.archived === true && !item.pending;
+  try {
+    const page = await post<Page>('/sessions', { ...query, sessionId }, signal);
+    return page.items.find(matches);
+  } catch (error) {
+    // Legacy Hosts reject the new field during JSON decoding. Paginate their
+    // lightweight archive list only for an explicit request to open a missing source.
+    if (!(error instanceof ConversationRequestError) || error.status !== 422) throw error;
+  }
+  let after: Page['next'] = null;
+  do {
+    const page: Page = await post<Page>('/sessions', { ...query, after: after ?? undefined }, signal);
+    const found = page.items.find(matches);
+    if (found) return found;
+    if (page.next && after && page.next[0] === after[0] && page.next[1] === after[1]) {
+      throw new Error('storage_archive_cursor_unchanged');
+    }
+    after = page.next;
+  } while (after);
+  return undefined;
+}
+export async function changeArchive(sessionId: string, archived: boolean) {
+  const receipt = await post<{sessionId: string; archived: boolean}>('/archive', { sessionId, archived });
+  if (receipt.sessionId !== sessionId || receipt.archived !== archived) throw new Error('storage_archive_response_invalid');
+  return receipt;
 }
 export function clearPackageCache(preview: string) {
   return post<{released: number}>('/clear-cache', { preview });
@@ -63,13 +89,18 @@ export function canCleanInactive(row: StorageSession) {
 
 export type Removal = { row: StorageSession; failed: false } | { row: StorageSession; failed: true; error: unknown };
 
+function removalDepth(row: StorageSession) {
+  // Older Hosts only distinguish roots and branches.
+  return row.branchDepth ?? Number(!!row.branch);
+}
+
 /** Each removal is separately authorized. Keep earlier outcomes if a later chat changed. */
 export async function removeInactiveChats(rows: StorageSession[],
   remove: (id: string, source: 'archived' | undefined, preview: string) => Promise<void>,
   progress: (completed: number) => void) {
   const results: Removal[] = [];
   // Prefer parents first. Removing a branch can invalidate its parent's preview.
-  for (const row of [...rows].sort((a, b) => Number(!!a.branch) - Number(!!b.branch) || (b.branches ?? 0) - (a.branches ?? 0))) {
+  for (const row of [...rows].sort((a, b) => removalDepth(a) - removalDepth(b) || (b.branches ?? 0) - (a.branches ?? 0))) {
     try {
       if (!canCleanInactive(row) || !row.inactivePreview) throw new Error('storage_inactive_preview_changed');
       await remove(row.id, row.archived ? 'archived' : undefined, row.inactivePreview);
