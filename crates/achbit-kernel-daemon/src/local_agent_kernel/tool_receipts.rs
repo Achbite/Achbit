@@ -1,0 +1,341 @@
+use super::*;
+
+fn effect_names(scope: PreparedEffectScope) -> Vec<&'static str> {
+    match scope {
+        PreparedEffectScope::LocalRead => vec!["localRead"],
+        PreparedEffectScope::WorkspaceRead => vec!["workspaceRead"],
+        PreparedEffectScope::WorkspaceMutation => vec!["workspaceMutation"],
+        PreparedEffectScope::Process => vec!["process"],
+        PreparedEffectScope::Network => vec!["network"],
+        PreparedEffectScope::External => vec!["external"],
+    }
+}
+
+pub(super) fn process_effect_names(prepared: &PreparedEffect) -> Vec<&'static str> {
+    if prepared.binding.is_browser_service() && prepared.is_host_process() {
+        return vec!["process", "external"];
+    }
+    if prepared.scope != PreparedEffectScope::Process {
+        return effect_names(prepared.scope);
+    }
+    let mut effects = vec!["process"];
+    if prepared.process_workspace_mode.as_deref() == Some("write") {
+        effects.push("workspaceMutation");
+    }
+    if prepared.process_execution_scope.as_deref() == Some("host") {
+        effects.push("external");
+    }
+    effects
+}
+
+pub(super) fn effect_summary(
+    tool_name: &str,
+    targets: &[String],
+    canonical_arguments: &Value,
+) -> String {
+    if is_shell_tool(tool_name) {
+        let command = canonical_arguments
+            .get("command")
+            .and_then(Value::as_str)
+            .expect("canonical bash arguments include command");
+        return format!("执行 {tool_name}：{command}");
+    }
+    if tool_name == "browser.service" && canonical_arguments["action"] == "start" {
+        return format!(
+            "启动服务：{} {}，目录 {}",
+            canonical_arguments["command"],
+            canonical_arguments["args"],
+            canonical_arguments["directory"]
+        );
+    }
+    if targets.is_empty() {
+        format!("执行 {tool_name}")
+    } else {
+        format!("执行 {tool_name}：{}", targets.join(", "))
+    }
+}
+
+pub(super) fn tool_record_from_execution_result(
+    request: &LocalToolExecutionRequest,
+    prepared: &PreparedEffect,
+    authority: Value,
+    started_at: &str,
+    completed_at: &str,
+    result: KernelToolExecutionResult,
+) -> Result<Value, LocalAgentKernelError> {
+    match result.outcome {
+        KernelToolExecutionOutcome::Completed => {
+            if result.error.is_some() {
+                return Err(LocalAgentKernelError::new(
+                    "tool_execution_result_invalid",
+                    "Kernel completed result 不能携带 failure。",
+                ));
+            }
+            tool_record(
+                request,
+                prepared,
+                authority,
+                started_at,
+                completed_at,
+                "completed",
+                Some(result.output),
+                None,
+            )
+        }
+        KernelToolExecutionOutcome::Failed => {
+            let error = result.error.ok_or_else(|| {
+                LocalAgentKernelError::new(
+                    "tool_execution_result_invalid",
+                    "Kernel failed result 缺少 failure。",
+                )
+            })?;
+            tool_record(
+                request,
+                prepared,
+                authority,
+                started_at,
+                completed_at,
+                "failed",
+                Some(result.output),
+                Some(json!({
+                    "code": error.code,
+                    "message": error.message,
+                })),
+            )
+        }
+    }
+}
+
+pub(super) fn tool_record(
+    request: &LocalToolExecutionRequest,
+    prepared: &PreparedEffect,
+    authority: Value,
+    started_at: &str,
+    completed_at: &str,
+    outcome: &str,
+    output: Option<Value>,
+    error: Option<Value>,
+) -> Result<Value, LocalAgentKernelError> {
+    let mut record = json!({
+        "recordId": random_id("record")?,
+        "sessionId": request.session_id,
+        "runId": request.run_id,
+        "extensionGenerationRef": request.extension_generation_ref,
+        "kernelCatalogSnapshotRef": request.kernel_catalog_snapshot_ref,
+        "toolBindingRef": request.tool_binding_ref,
+        "callId": request.call_id,
+        "attemptId": request.attempt_id,
+        "toolName": request.tool_name,
+        "input": request.input,
+        "preparedEffect": prepared.projection(request),
+        "authority": authority,
+        "startedAt": started_at,
+        "completedAt": completed_at,
+        "outcome": outcome,
+    });
+    if let Some(output) = output {
+        record["output"] = output;
+    }
+    if let Some(error) = error {
+        record["error"] = error;
+    }
+    Ok(record)
+}
+
+pub(super) fn input_rejection(
+    request: &LocalToolExecutionRequest,
+    error: LocalAgentKernelError,
+) -> Value {
+    json!({
+        "sessionId": request.session_id,
+        "runId": request.run_id,
+        "extensionGenerationRef": request.extension_generation_ref,
+        "kernelCatalogSnapshotRef": request.kernel_catalog_snapshot_ref,
+        "toolBindingRef": request.tool_binding_ref,
+        "callId": request.call_id,
+        "attemptId": request.attempt_id,
+        "toolName": request.tool_name,
+        "input": request.input,
+        "rejectedAt": crate::now_text(),
+        "error": { "code": error.code, "message": error.message, "issues": error.input_issues }
+    })
+}
+
+pub(super) fn input_rejection_reply(
+    request: &LocalToolExecutionRequest,
+    error: LocalAgentKernelError,
+) -> Value {
+    json!({
+        "schemaVersion": KERNEL_REPLY_VERSION,
+        "type": "tool.execution",
+        "requestId": request.request_id,
+        "callId": request.call_id,
+        "status": "inputRejected",
+        "rejection": input_rejection(request, error),
+    })
+}
+
+pub(super) fn approval_reply(
+    kernel: &LocalAgentKernel,
+    request: &LocalToolExecutionRequest,
+    prepared: &PreparedEffect,
+) -> Result<Value, LocalAgentKernelError> {
+    let mut preview = prepared.preview(&prepared.operation);
+    if let Some(authority) = &request.non_workspace_authority {
+        let reason = kernel
+            .call_authority_invalidation(request, prepared)?
+            .ok_or_else(|| {
+                LocalAgentKernelError::new(
+                    "approval_no_progress",
+                    "已记录的授权仍有效，但同一操作再次要求审批；未重复审查或执行。",
+                )
+            })?;
+        preview["revalidation"] = json!({"authorityId":authority.authority_id,"reason":reason});
+    }
+    let (subject, mode) = prepared.review_policy();
+    preview["reviewPolicy"] = json!({"subject":subject,"mode":mode,
+        "commandRule":prepared.command_rule(),"constraints":prepared.permissions.constraints,
+        "reviewGrant":"thisCallOnly"});
+    preview["approvalReviewer"] = json!(if prepared.agent_can_review() {
+        "agent"
+    } else {
+        "user"
+    });
+    if prepared.file_authority_required
+        && crate::local_agent_authorities::allows_delegated_read_grant(&preview)
+    {
+        preview["reviewPolicy"]["reviewGrant"] = json!("runFiles");
+    }
+    Ok(json!({
+        "schemaVersion": KERNEL_REPLY_VERSION,
+        "type": "tool.execution",
+        "requestId": request.request_id,
+        "callId": request.call_id,
+        "status": "approvalRequired",
+        "approvalId": random_id("approval")?,
+        "preview": preview,
+    }))
+}
+
+pub(super) fn execution_reply(request: &LocalToolExecutionRequest, record: &Value) -> Value {
+    json!({
+        "schemaVersion": KERNEL_REPLY_VERSION,
+        "type": "tool.execution",
+        "requestId": request.request_id,
+        "callId": request.call_id,
+        "status": record.get("outcome").cloned().unwrap_or(Value::Null),
+        "record": record,
+    })
+}
+
+pub(super) fn cancel_reply(
+    call_id: &str,
+    attempt_id: &str,
+    status: &str,
+    record: Option<Value>,
+) -> Value {
+    let mut reply = json!({
+        "schemaVersion": KERNEL_REPLY_VERSION,
+        "type": "tool.cancelled",
+        "requestId": format!("cancel:{call_id}"),
+        "callId": call_id,
+        "attemptId": attempt_id,
+        "status": status,
+    });
+    if let Some(record) = record {
+        reply["record"] = record;
+    }
+    reply
+}
+
+pub(super) fn validate_record_replay(
+    record: &Value,
+    request: &LocalToolExecutionRequest,
+) -> Result<(), LocalAgentKernelError> {
+    let exact = [
+        ("sessionId", request.session_id.as_str()),
+        ("runId", request.run_id.as_str()),
+        (
+            "extensionGenerationRef",
+            request.extension_generation_ref.as_str(),
+        ),
+        (
+            "kernelCatalogSnapshotRef",
+            request.kernel_catalog_snapshot_ref.as_str(),
+        ),
+        ("toolBindingRef", request.tool_binding_ref.as_str()),
+        ("callId", request.call_id.as_str()),
+        ("attemptId", request.attempt_id.as_str()),
+        ("toolName", request.tool_name.as_str()),
+    ]
+    .into_iter()
+    .all(|(field, expected)| record.get(field).and_then(Value::as_str) == Some(expected));
+    if !exact || record.get("input") != Some(&request.input) {
+        return Err(LocalAgentKernelError::new(
+            "tool_call_identity_conflict",
+            "callId 已绑定到其他工具调用。",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn required_record_string<'a>(
+    record: &'a Value,
+    field: &str,
+) -> Result<&'a str, LocalAgentKernelError> {
+    record.get(field).and_then(Value::as_str).ok_or_else(|| {
+        LocalAgentKernelError::new("tool_record_invalid", format!("ToolRecord 缺少 {field}。"))
+    })
+}
+
+pub(super) fn verify_tool_record_store(
+    connection: &Connection,
+) -> Result<(), LocalAgentKernelError> {
+    let present: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tool_records')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            LocalAgentKernelError::new("tool_record_store_verify_failed", error.to_string())
+        })?;
+    if !present {
+        return Err(LocalAgentKernelError::new(
+            "tool_record_store_schema_incomplete",
+            "ToolRecord Store 缺少 tool_records 表。",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_tool_record_store_version(
+    connection: &Connection,
+) -> Result<(), LocalAgentKernelError> {
+    let version: u32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| {
+            LocalAgentKernelError::new("tool_record_store_version_failed", error.to_string())
+        })?;
+    if version != TOOL_RECORD_STORE_VERSION {
+        return Err(LocalAgentKernelError::new(
+            "tool_record_store_version_mismatch",
+            format!(
+                "ToolRecord Store schema {version} 不是当前 schema {TOOL_RECORD_STORE_VERSION}。"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn sqlite_is_empty(connection: &Connection) -> Result<bool, LocalAgentKernelError> {
+    connection
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            LocalAgentKernelError::new("tool_record_store_empty_check_failed", error.to_string())
+        })
+}

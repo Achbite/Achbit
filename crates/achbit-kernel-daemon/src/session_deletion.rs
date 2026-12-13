@@ -203,7 +203,7 @@ pub(crate) fn stage(
         {
             // Persist exactly the rechecked identities. A second independent
             // lookup must never adopt a different directory after review.
-            let key = if let Some(verified) = &mut reviewed {
+            let directory_file_key = if let Some(verified) = &mut reviewed {
                 verified
                     .remove(path)
                     .filter(|(owner, _)| owner == id)
@@ -213,9 +213,17 @@ pub(crate) fn stage(
                 private_root::access(runtime, path, private_root::Action::Identify)
                     .map_err(|e| db_error(format!("{}: {e}", path.display())))?
             };
-            crate::storage_management::verify_private_root(&tx, id, path, key.as_deref())
-                .map_err(db_error)?;
-            tx.execute("INSERT INTO session_cleanup_directory_identity(session_id,path,file_key) VALUES (?1,?2,?3)",params![id,path.to_string_lossy(),key]).map_err(db_error)?;
+            crate::storage_management::verify_private_root(
+                &tx,
+                id,
+                path,
+                directory_file_key.as_deref(),
+            )
+            .map_err(db_error)?;
+            tx.execute(
+                "INSERT INTO session_cleanup_directory_identity(session_id,path,file_key) VALUES (?1,?2,?3)",
+                params![id, path.to_string_lossy(), directory_file_key],
+            ).map_err(db_error)?;
         }
     }
     if reviewed.is_some_and(|roots| !roots.is_empty()) {
@@ -242,9 +250,18 @@ pub(crate) fn remove_roots(catalog: &Path, member: &Member) -> Result<(), String
         .chain(member.workdir.iter())
         .chain(home_reserved.then_some(&external_home))
     {
-        let key=db.query_row("SELECT file_key FROM session_cleanup_directory_identity WHERE session_id=?1 AND path=?2",params![member.id,path.to_string_lossy()],|row|row.get::<_,Option<String>>(0)).optional().map_err(|e|e.to_string())?.flatten();
-        private_root::access(runtime, path, private_root::Action::Remove(key.as_deref()))
-            .map_err(|e| format!("{} [private directory {}] {e}", member.id, path.display()))?;
+        // Legacy rows and directories missing at admission both have no usable file key.
+        let directory_file_key = db.query_row(
+            "SELECT file_key FROM session_cleanup_directory_identity WHERE session_id=?1 AND path=?2",
+            params![member.id, path.to_string_lossy()],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional().map_err(|error| error.to_string())?.flatten();
+        private_root::access(
+            runtime,
+            path,
+            private_root::Action::Remove(directory_file_key.as_deref()),
+        )
+        .map_err(|e| format!("{} [private directory {}] {e}", member.id, path.display()))?;
     }
     Ok(())
 }
@@ -258,12 +275,12 @@ fn active() -> &'static std::sync::Mutex<HashSet<(PathBuf, String)>> {
 }
 impl ActiveDeletion {
     pub(crate) fn claim(path: &Path, root: &str) -> Option<Self> {
-        let key = (path.to_path_buf(), root.to_owned());
+        let deletion_key = (path.to_path_buf(), root.to_owned());
         let claimed = active()
             .lock()
             .expect("active session deletion")
-            .insert(key.clone());
-        claimed.then(|| Self(key))
+            .insert(deletion_key.clone());
+        claimed.then(|| Self(deletion_key))
     }
 }
 impl Drop for ActiveDeletion {

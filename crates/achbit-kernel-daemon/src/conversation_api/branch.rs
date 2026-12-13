@@ -1,5 +1,7 @@
 //! Branching is a user operation. Host snapshots only message-owned resources,
 //! and publishes the destination catalog, provenance and ownership together.
+use super::attachments::{reference_storage_segment, valid_reference_logical_path};
+use super::sessions::create_registered_session;
 use super::*;
 use crate::local_agent_store::branch::{BranchSource, Delivery};
 use crate::session_deletion::private_root::{access, Action};
