@@ -40,6 +40,7 @@ interface ConversationComposerProps {
   onAccessoryDock?(dock: HTMLElement | null): void;
   conversationBodyRef?: React.RefObject<HTMLDivElement | null>;
   readerExpanded?: boolean;
+  floating?: boolean;
   inspection?: string;
   language: UiLanguage;
   composer: AgentComposer;
@@ -54,6 +55,7 @@ export function ConversationComposer({
   foregroundShells, showChildDecisions = false, changeBar, projectQuestions, onAccessoryDock,
   conversationBodyRef,
   readerExpanded = false,
+  floating = false,
   inspection,
   language,
   composer,
@@ -88,8 +90,8 @@ export function ConversationComposer({
   const inputId = useId();
   const [readerInputExpanded, setReaderInputExpanded] = useState(false);
   const [expandedInspection, setExpandedInspection] = useState<string>();
-  useLayoutEffect(() => setExpandedInspection(undefined), [inspection]);
-  useLayoutEffect(() => setReaderInputExpanded(false), [readerExpanded, composer.conversationKey]);
+  useLayoutEffect(() => setExpandedInspection(floating ? inspection : undefined), [inspection, floating]);
+  useLayoutEffect(() => setReaderInputExpanded(floating), [readerExpanded, floating, composer.conversationKey]);
   const lastModelRequest = useRef(composer.modelPanelRequest);
   useLayoutEffect(() => {
     if (lastModelRequest.current !== composer.modelPanelRequest) {

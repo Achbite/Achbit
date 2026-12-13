@@ -2,6 +2,7 @@ import { UiRegion } from '../../ui-plugins/UiRegion';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { normalizeUiLanguage, t } from '../../i18n';
+import { hasNativeBrowser } from '../../services/nativeBrowser';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSettingsStore } from '../../state/settingsStore';
 import { stillLocal } from '../../state/localInputs';
@@ -135,6 +136,8 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const activeAgent = resourcePreview.visible && activeReader?.kind === 'agent' ? activeReader : null;
   const memberView = resourcePreview.expanded && activeAgent && (activeAgent.agentSessionId || activeAgent.project?.memberId)
     ? JSON.stringify([sessionId, activeAgent.project?.projectId, activeAgent.project?.memberId, activeAgent.agentSessionId]) : null;
+  const floatingFor = resourcePreview.pane.displayed === 'expanded'
+    ? memberView ?? JSON.stringify([composer.conversationKey]) : null;
   function leaveMember() {
     if (!activeAgent) return;
     if ((activeAgent.returnToConversation || activeAgent.project?.returnToRail) && resourcePreview.activeId) {
@@ -193,7 +196,14 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
     <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section onContextMenuCapture={review.capture} className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
       {review.layer}
       {headerTarget ? createPortal(header, headerTarget) : header}
-      <ConversationSurface memberView={memberView} title={title || t(language, 'agent.conversation.main')} language={language} input={composer.textareaRef} leaveMember={leaveMember}>
+      <ConversationSurface floatingFor={floatingFor} title={title || t(language, 'agent.conversation.main')} language={language}
+        input={composer.textareaRef} leaveMember={memberView ? leaveMember : undefined}
+        nativePage={activeReader?.kind === 'browser' && hasNativeBrowser()}
+        hasDraft={Boolean(composer.draft || composer.editingMessage)}
+        attachmentCount={composer.pendingFilesystemPaths.length + composer.pastedTexts.length + composer.pastedImages.length + composer.recoveredContent.filesystemReferences.length}
+        needsReply={Boolean(composer.pendingApproval || composer.pendingPlan || composer.pendingInteraction || composer.pendingScopeAddition
+          || (projectQuestions && hasQuestionDraft) || current?.pendingAgentDecisions?.length)}
+        modelRequest={composer.modelPanelRequest?.sequence}>
       <div className="local-agent__viewport">
       <ConversationBodies sessionId={sessionId} createdAt={activeSummary?.createdAt} projection={projection} viewport={viewport} draftCommand={localInputs[0]?.commandId}>
         <ConversationTranscript
@@ -241,7 +251,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         showChildDecisions={hostReady && current?.sessionId === sessionId}
         foregroundShells={foregroundShells}
         conversationBodyRef={bodyRef} onAccessoryDock={setAccessoryDock}
-        readerExpanded={resourcePreview.pane.displayed !== null}
+        readerExpanded={resourcePreview.pane.displayed !== null} floating={floatingFor !== null}
         inspection={activeAgent?.agentSessionId ?? activeAgent?.project?.memberId ?? activeAgent?.project?.attempt?.attemptId ?? inspectedAttempt}
         onEditTextReview={review.edit}
         onEditBrowserReview={resourcePreview.editBrowserReview}

@@ -13,6 +13,17 @@ export function usageRevision(history: ReadonlyArray<{ providerCallCount: number
   return (history ?? []).reduce((total, run) => total + run.providerCallCount + run.inputTokens + run.outputTokens, 0);
 }
 
+// The summary needs 182px plus the 16px inset and an 8px gap to the input.
+export function usageWidgetLayout(pane: Pick<DOMRect, 'right' | 'height'>, composer?: Pick<DOMRect, 'right' | 'height'>) {
+  const room = composer?.height ? pane.right - composer.right - 24 : Infinity;
+  const compact = room < 182;
+  return {
+    compact,
+    height: compact && composer ? Math.max(0, pane.height - composer.height - 8) : pane.height,
+    summaryWidth: compact ? 320 : Math.min(320, Math.floor(room)),
+  };
+}
+
 export function UsageWidget({ readerLayout, hidden, onSettings }: {
   readerLayout: ConversationReaderLayout;
   hidden: boolean;
@@ -26,37 +37,44 @@ export function UsageWidget({ readerLayout, hidden, onSettings }: {
   const revision = useLocalAgentStore(state => usageRevision(state.projection?.tokenUsageHistory));
   const patch = useSettingsStore(state => state.patchUserSetting);
   const [expanded, setExpanded] = useState(false);
-  const [readerVisibility, setReaderVisibility] = useState<'summary' | 'collapsed'>('collapsed');
+  const [compact, setCompact] = useState(false);
+  const [dockVisibility, setDockVisibility] = useState<'summary' | 'collapsed'>('collapsed');
   const boundary = useRef<HTMLDivElement>(null);
   const theme = useDisplayTheme();
   const costDisplay = useUsageCostDisplay();
   useLayoutEffect(() => {
-    setReaderVisibility('collapsed');
+    setDockVisibility('collapsed');
     setExpanded(false);
-  }, [readerLayout.visible]);
+  }, [readerLayout.visible, compact]);
   useLayoutEffect(() => {
     const element = boundary.current;
     const page = element?.parentElement;
     if (!element || !page) return;
     const target = readerLayout.visible ? readerLayout.conversationBounds : page;
     if (!target) return;
+    const composer = page.querySelector<HTMLElement>('.local-agent--workbench .local-agent__composer-shell');
     const align = () => {
       const pageRect = page.getBoundingClientRect();
       const rect = target.getBoundingClientRect();
+      const fit = usageWidgetLayout(rect, composer?.getBoundingClientRect());
+      setCompact(fit.compact);
+      element.style.setProperty('--ac-usage-summary-room', fit.summaryWidth + 'px');
       Object.assign(element.style, {
         left: `${rect.left - pageRect.left}px`, top: `${rect.top - pageRect.top}px`,
-        width: `${rect.width}px`, height: `${rect.height}px`,
+        width: `${rect.width}px`, height: `${fit.height}px`,
       });
     };
     align();
     const observer = new ResizeObserver(align);
     observer.observe(page);
+    if (composer) observer.observe(composer);
     if (target !== page) observer.observe(target);
     return () => observer.disconnect();
-  }, [enabled, readerLayout.visible, readerLayout.conversationBounds]);
+  }, [enabled, hidden, readerLayout.visible, readerLayout.conversationBounds]);
+  const temporaryDock = readerLayout.visible || compact;
   const concealed = hidden || (readerLayout.visible && readerLayout.expanded);
   const displayVisibility = concealed || visibility === 'hidden' ? 'hidden'
-    : readerLayout.visible ? readerVisibility : visibility === 'collapsed' ? 'collapsed' : 'summary';
+    : temporaryDock ? dockVisibility : visibility === 'collapsed' ? 'collapsed' : 'summary';
   // Conversation text streams independently of usage. Do not redraw the plugin for every token.
   const input = useMemo<UiPluginInput>(() => ({ kind: 'usage.widget', connection, modelId: profile?.model ?? null,
     visibility: displayVisibility, expanded, revision, locale, theme,
@@ -67,8 +85,8 @@ export function UsageWidget({ readerLayout, hidden, onSettings }: {
     <UiPluginSlotView slot="usage.widget" input={input}
       actions={{ setExpanded, setUsageVisibility: value => {
         if (value !== 'summary') setExpanded(false);
-        // Opening Reader is a temporary disclosure change, not a saved preference.
-        if (readerLayout.visible && value !== 'hidden') setReaderVisibility(value);
+        // A narrow pane or the Reader temporarily overrides the saved preference.
+        if (temporaryDock && value !== 'hidden') setDockVisibility(value);
         else void patch('gui.usageWidget.visibility', value);
       }, openUsageSettings: onSettings }}>{null}</UiPluginSlotView>
   </div>;

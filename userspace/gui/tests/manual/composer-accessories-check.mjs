@@ -68,6 +68,10 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
   }
   await metrics(1440,850);await open('split','off');await type(input,'待发草稿 · 不发送');await evaluate(`void(window.rimInput=${q(input)});rimInput.setSelectionRange(1,4,'backward')`);
   await back();await click(rail);await frame();assert.ok(rowOK(await boxes()));await click(rail);await frame();assert.ok(rowOK(await boxes()));
+  // Both in-motion measurements above must hold. Click at the settled coordinates.
+  await until("document.querySelector('.achbit-gui-workbench').getAnimations().length === 0");
+  assert.ok((await boxes()).toggle.hit);
+  assert.equal(await evaluate(q(elements.toggle) + ".getAttribute('aria-expanded')"), 'false');
   await click(elements.toggle);await until(`${q(elements.toggle)}.getAttribute('aria-expanded')==='true'`);
   assert.ok(await evaluate(`rimInput===${q(input)}&&rimInput.value==='待发草稿 · 不发送'&&rimInput.selectionStart===1&&rimInput.selectionEnd===4`));
   await evaluate('window.setSurfaceQueue(true)');await until(vis('.local-agent__queued-preview'));const queued=await boxes();

@@ -4127,6 +4127,22 @@ test('usage revision advances with every provider response inside a run', async 
   assert.notEqual(usageRevision([{ ...round, providerCallCount: 2 }]), first, 'a completion without usage still changes the revision');
 });
 
+test('usage disclosure fits beside the composer or temporarily docks above it', async t => {
+  const { usageWidgetLayout } = await loadGuiModule(t, '/src/ui-plugins/UsageWidget.tsx');
+  const pane = { height: 839, right: 728 };
+  const tight = usageWidgetLayout(pane, { right: 724, height: 156 });
+  assert.equal(tight.compact, true);
+  assert.ok(tight.height <= 839 - 156);
+  assert.equal(usageWidgetLayout(pane, { right: 724, height: 321 }).height, tight.height - 165);
+  const roomy = usageWidgetLayout(pane, { right: 460, height: 156 });
+  assert.equal(roomy.compact, false);
+  assert.equal(roomy.height, pane.height);
+  assert.ok(roomy.summaryWidth >= 182 && roomy.summaryWidth + 16 < pane.right - 460);
+  assert.equal(usageWidgetLayout(pane, { right: 724, height: 0 }).compact, false);
+  assert.equal(usageWidgetLayout(pane).height, pane.height);
+  assert.equal(usageWidgetLayout({ height: 240, right: 410 }, { right: 404, height: 300 }).height, 0);
+});
+
 async function createUsageWidgetHarness(t, savedPositions = new Map()) {
   const { default: plugin } = await import('../src/ui-plugins/builtinUsage.mjs');
   const { usageWidgetLabels } = await loadGuiModule(t, '/src/ui-plugins/usageWidgetLabels.ts');
