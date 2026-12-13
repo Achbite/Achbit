@@ -23,7 +23,7 @@ export function sessionReadScope(currentId: string, events: readonly SessionEven
   let images = false;
   const children = new Set<string>();
   for (const event of events) {
-    if (event.type === 'message.committed' && event.payload.role === 'user' && !assignments.has(event.payload.messageId)) {
+    if (event.type === 'message.committed' && event.payload.role === 'user' && !event.payload.assignmentTaskId && !event.payload.branchOrigin && !assignments.has(event.payload.messageId)) {
       // The normal Session identifier is session:<id>. An explicit sessionId="..." also
       // names caller-assigned identifiers supported by the public Session API.
       for (const match of event.payload.content.matchAll(/(?<![\w:./-])(session:[\w:@./-]+)|\bsessionId\s*=\s*"([^"\r\n]+)"/gu)) {

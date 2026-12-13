@@ -1040,6 +1040,8 @@ export type ContextCompactionRequestPayload = {
 export interface ContextCompactedPayload {
   /** Older checkpoints keep their original role and bytes. */
   contextFormat?: 'referencesThenSummary';
+  /** The enclosing event owns sessionId. Unmarked legacy handoffs cover the full prefix. */
+  segment?: { fromSequence: number; revision: number; firstMessageId?: string; firstCallId?: string; firstRunId?: string };
   compactionId: string;
   providerRequestId: string;
   trigger: ContextCompactionTrigger;
@@ -1202,6 +1204,7 @@ export type SessionEvent =
       runId: string;
       callId?: string;
       payload: {
+        branchOrigin?: BranchOrigin;
         messageId: string;
         role: 'assistant';
         content: string;
@@ -1216,6 +1219,7 @@ export type SessionEvent =
       runId?: string;
       callId?: string;
       payload: {
+        branchOrigin?: BranchOrigin;
         messageId: string;
         role: 'user' | 'tool' | 'system';
         /** Parent task that issued this native agent input. */
@@ -1493,7 +1497,18 @@ export interface SourceReferences {
   unresolved: boolean;
 }
 
+/** Copied evidence in an independent conversation. It conveys no live authority. */
+export interface BranchOrigin {
+  sessionId: string;
+  sequence: number;
+  messageId: string;
+  tip: boolean;
+  question?: string;
+  choice?: string;
+}
+
 interface ProjectionMessageBase {
+  branchOrigin?: BranchOrigin;
   /** Internal task identity for an ordinary subagent assignment. */
   assignmentTaskId?: string;
   publicationKind?: 'progress'|'acceptance';
@@ -2818,6 +2833,8 @@ export interface StoredCommand {
 }
 
 export interface SessionCreationInput {
+  /** Host-approved journal copy request, never supplied by model tools. */
+  branch?: { sessionId: string; messageId: string; sequence: number; workspaces: Record<string, string>; deliveries?: Record<string, unknown> };
   subagentSettings?: AgentSettings;
   recipe?: AgentRecipe;
   agentContext?: AgentContext;

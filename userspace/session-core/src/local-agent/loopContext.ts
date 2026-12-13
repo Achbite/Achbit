@@ -120,6 +120,7 @@ export async function performContextCompaction(
         trigger: requestEvent.payload.trigger,
         coveredThroughSequence: cutoff,
         summary: compacted.summary,
+        ...(prepared.segment ? {segment: prepared.segment} : {}),
         ...(runtime.skillReferences !== undefined ? {contextFormat:'referencesThenSummary' as const} : {}),
       },
     });

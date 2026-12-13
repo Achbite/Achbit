@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
+pub(crate) mod branch;
 #[cfg(feature = "debug-control")]
 mod debug_input;
 mod permission_replay;
@@ -487,6 +488,7 @@ impl LocalAgentJournal {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_session_with_recipe(
         &self,
@@ -497,6 +499,30 @@ impl LocalAgentJournal {
         agent_context: Option<&Value>,
         recipe: Option<&Value>,
         subagent_settings: Option<&Value>,
+    ) -> Result<Value, LocalAgentStoreError> {
+        self.create_session_with_branch(
+            session_id,
+            display_title,
+            workspace_bindings,
+            profile_id,
+            agent_context,
+            recipe,
+            subagent_settings,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_session_with_branch(
+        &self,
+        session_id: &str,
+        display_title: &str,
+        workspace_bindings: &Value,
+        profile_id: Option<&str>,
+        agent_context: Option<&Value>,
+        recipe: Option<&Value>,
+        subagent_settings: Option<&Value>,
+        branch: Option<&branch::BranchSource>,
     ) -> Result<Value, LocalAgentStoreError> {
         if let Some(settings) = subagent_settings {
             validate_subagent_settings(settings)?;
@@ -554,6 +580,15 @@ impl LocalAgentJournal {
         });
         let event = strip_null_object_fields(event);
         let committed = insert_event(&transaction, validate_new_event(&event, true)?)?;
+        if let Some(origin) = branch {
+            if agent_context.is_some() {
+                return Err(LocalAgentStoreError::new(
+                    "branch_invalid",
+                    "Cannot branch into a worker.",
+                ));
+            }
+            origin.copy_messages(&transaction, session_id)?;
+        }
         self.commit_with_permissions(
             transaction,
             std::slice::from_ref(&committed),
@@ -1429,6 +1464,7 @@ impl LocalAgentJournal {
             "SELECT DISTINCT r.value->>'$.logicalPath' FROM session_events e, json_each(e.payload_json,'$.filesystemReferences') r
              WHERE e.session_id=?1 AND e.event_type='message.committed' AND r.value->>'$.workspaceId'=?2
              AND ((e.payload_json->>'$.role'='user' AND (?3 IS NULL OR e.payload_json->>'$.assignmentTaskId' IS NOT NULL))
+               OR (?3 IS NULL AND e.payload_json->>'$.role'='assistant' AND json_type(e.payload_json,'$.branchOrigin')='object')
                OR (e.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events run
                  WHERE run.session_id=e.session_id AND run.event_type='run.started'
                  AND run.payload_json->>'$.inputMessageId'=e.payload_json->>'$.messageId'
@@ -1482,6 +1518,7 @@ impl LocalAgentJournal {
              WHERE input.session_id=?1 AND input.sequence<?2 AND (
                (input.event_type IN ('session.directory-index.attached','session.workspaces.updated') AND input.sequence>?3)
                OR (input.event_type='message.committed' AND (input.payload_json->>'$.role'='user'
+                 OR (input.payload_json->>'$.role'='assistant' AND json_type(input.payload_json,'$.branchOrigin')='object')
                  OR (input.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events assignment
                    WHERE assignment.session_id=input.session_id AND assignment.event_type='run.started' AND assignment.sequence<?2
                    AND assignment.payload_json->>'$.inputMessageId'=input.payload_json->>'$.messageId'
@@ -3520,8 +3557,28 @@ fn validate_new_event(
                     "coveredThroughSequence",
                     "summary",
                 ],
-                &["contextFormat"],
+                &["contextFormat", "segment"],
             )?;
+            if let Some(segment) = payload.get("segment") {
+                exact_object(
+                    segment,
+                    &["fromSequence", "revision"],
+                    &["firstMessageId", "firstCallId", "firstRunId"],
+                )?;
+                let from = required_u64(segment, "fromSequence")?;
+                let through = required_u64(payload, "coveredThroughSequence")?;
+                if from == 0 || from > through || through > required_u64(segment, "revision")? {
+                    return Err(LocalAgentStoreError::new(
+                        "session_event_invalid",
+                        "Invalid compaction segment.",
+                    ));
+                }
+                for field in ["firstMessageId", "firstCallId", "firstRunId"] {
+                    if segment.get(field).is_some() {
+                        validate_id(field, required_string(segment, field)?)?;
+                    }
+                }
+            }
             if payload
                 .get("contextFormat")
                 .is_some_and(|v| v != "referencesThenSummary")

@@ -166,8 +166,10 @@ export class SessionService implements ConversationPort {
         ...(input.agentContext ? { agentContext: input.agentContext } : {}),
         ...(input.profileId ? { profileId: input.profileId } : {}) },
     }]);
+    if (input.branch && input.agentContext) throw new Error('branch_invalid');
     await this.journal.createSession({
       sessionId: input.sessionId,
+      ...(input.branch ? {branch: input.branch} : {}),
       displayTitle: input.displayTitle,
       ...(input.subagentSettings ? { subagentSettings: input.subagentSettings } : {}),
       ...(input.recipe ? { recipe: input.recipe } : {}),

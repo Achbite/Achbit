@@ -38,7 +38,13 @@ export function requestResourceBindings(
 ): WorkspaceBindingDisplay[] {
   const visible = events.filter(event => event.sequence <= throughSequence);
   const start = visible.findLast(event => event.type === 'run.started');
+  // Archived outputs in a branch are addressable like files, but never
+  // converted to native input parts or delegated as user attachments.
   const inputs = new Set(inputReferenceMessages(visible));
+  for (const event of visible) {
+    if (event.type === 'message.committed' && event.payload.role === 'assistant'
+      && event.payload.branchOrigin && event.payload.filesystemReferences?.length) inputs.add(event);
+  }
   const references = [...inputs].flatMap(event => event.payload.filesystemReferences ?? []);
   const available = new Set([...bindings, ...references].map(binding => binding.workspaceId));
   const result = (start?.payload.workspaceBindings ?? bindings).map(binding => ({ ...binding }));

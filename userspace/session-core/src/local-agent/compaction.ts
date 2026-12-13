@@ -22,6 +22,7 @@ export type ContextCompactionRequestEvent = Extract<
 >;
 
 export interface PreparedContextCompaction {
+  segment?: Extract<SessionEvent, { type: 'context.compacted' }>['payload']['segment'];
   request: ProviderRequest;
   receipt: Extract<ContextCompositionReceipt, { purpose: 'agent' | 'contextCompaction' }>;
 }
@@ -47,6 +48,23 @@ export function prepareContextCompaction(input: {
   signal?.throwIfAborted();
   const cutoff = input.requestEvent.payload.coveredThroughSequence;
   const sourceEvents = input.events.filter((event) => event.sequence <= cutoff);
+  const previous = sourceEvents.findLast(event => event.type === 'context.compacted');
+  let fromSequence = previous ? previous.payload.coveredThroughSequence + 1 : sourceEvents[0]?.sequence ?? 1;
+  // A second /focus without new work re-reads the last original range. Never
+  // summarize an already summarized model view just to change the focus.
+  if (previous && input.requestEvent.payload.trigger === 'userFocus' && !sourceEvents.some(event =>
+    event.sequence >= fromSequence && (event.type === 'message.committed' || event.type === 'tool.completed'
+      || event.type === 'narrative.committed'))) {
+    fromSequence = previous.payload.segment?.fromSequence ?? sourceEvents[0]!.sequence;
+  }
+  const facts = sourceEvents.filter(event => event.sequence >= fromSequence);
+  const message = facts.find(event => event.type === 'message.committed');
+  const call = facts.find(event => event.type === 'tool.completed');
+  const run = facts.find(event => event.type === 'run.started');
+  const segment = { fromSequence, revision: Math.max(cutoff, (input.requestEvent.sequence ?? cutoff + 1) - 1),
+    ...(message ? { firstMessageId: message.payload.messageId } : {}),
+    ...(call ? { firstCallId: call.callId } : {}),
+    ...(run || call ? { firstRunId: (run ?? call)!.runId } : {}) };
   const focus = 'focus' in input.requestEvent.payload
     ? input.requestEvent.payload.focus
     : undefined;
@@ -62,6 +80,7 @@ export function prepareContextCompaction(input: {
     directoryBindings: input.directoryBindings,
     providerRequestId: input.requestEvent.payload.providerRequestId,
     purpose: 'contextCompaction',
+    compactionFrom: fromSequence,
     responseConstraint: 'answerOnly',
     toolStage: input.toolStage,
     optionalControlTools: input.optionalControlTools,
@@ -70,7 +89,7 @@ export function prepareContextCompaction(input: {
       ? `\n\nFocus the handoff on existing evidence relevant to:\n${focus}` : ''),
   });
   signal?.throwIfAborted();
-  return { request, receipt };
+  return { request, receipt, segment };
 }
 
 /** Resume a known failed summary at its original history boundary and focus. */

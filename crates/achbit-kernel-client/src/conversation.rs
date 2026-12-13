@@ -825,6 +825,20 @@ impl SessionProjection {
                     .assignment_task_id
                     .as_deref()
                     .is_some_and(|id| message.role != "user" || id.is_empty() || id.trim() != id)
+                || message.branch_origin.as_ref().is_some_and(|origin| {
+                    origin.session_id.is_empty()
+                        || origin.session_id == self.session_id
+                        || origin.message_id != message.message_id
+                        || origin.sequence < 2
+                        || origin.tip && message.role != "assistant"
+                        || origin
+                            .question
+                            .as_ref()
+                            .is_some_and(|q| message.role != "user" || q.trim().is_empty())
+                        || origin.choice.as_ref().is_some_and(|answer| {
+                            origin.question.is_none() || answer.trim().is_empty()
+                        })
+                })
                 || message.reply_to_interaction.as_ref().is_some_and(|reply| {
                     message.role != "user"
                         || reply.interaction_id.is_empty()
@@ -1670,7 +1684,19 @@ pub struct WorkspaceBindingDisplay {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BranchOrigin {
+    pub session_id: String,
+    pub message_id: String,
+    pub sequence: u64,
+    pub tip: bool,
+    pub question: Option<String>,
+    pub choice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectionMessage {
+    pub branch_origin: Option<BranchOrigin>,
     pub guidance_references: Option<Vec<GuidanceReference>>,
     pub assignment_task_id: Option<String>,
     pub message_id: String,

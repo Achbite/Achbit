@@ -232,6 +232,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       break;
     }
     case 'message.committed':
+      if (event.payload.branchOrigin) throw new Error('branch_import_creation_only');
       if ('assignmentTaskId' in event.payload && (event.payload.role !== 'user' || !state.agentContext)) {
         throw new Error('agent_assignment_input_invalid');
       }
@@ -436,6 +437,10 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       if (request.payload.providerRequestId !== event.payload.providerRequestId
         || request.payload.trigger !== event.payload.trigger
         || request.payload.coveredThroughSequence !== event.payload.coveredThroughSequence) throw new Error('context_compaction_completion_mismatch');
+      const {segment, coveredThroughSequence} = event.payload;
+      if (segment && (!Number.isSafeInteger(segment.fromSequence) || segment.fromSequence < 1
+        || segment.fromSequence > coveredThroughSequence || segment.revision < coveredThroughSequence
+        || segment.revision !== request.sequence - 1)) throw new Error('context_compaction_segment_invalid');
       if (events.some((item) => item.type === 'context.compacted'
         && item.payload.compactionId === event.payload.compactionId)) throw new Error('context_compaction_completion_invalid');
       break;

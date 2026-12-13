@@ -192,6 +192,7 @@ async function dispatch(
       return { state: 'ready' };
     case 'createSession':
       return await service.createSession({
+        ...(request.data.branch !== undefined ? { branch: decodeBranch(request.data.branch) } : {}),
         ...(request.data.subagentSettings !== undefined ? { subagentSettings: decodeAgentSettings(request.data.subagentSettings) } : {}),
         sessionId: requiredString(request.data, 'sessionId'),
         displayTitle: requiredString(request.data, 'displayTitle'),
@@ -660,6 +661,18 @@ function optionalString(value: Record<string, unknown>, field: string): string |
     throw new Error(`session_service_field_invalid:${field}`);
   }
   return candidate;
+}
+
+function decodeBranch(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('branch_invalid');
+  const branch = value as Record<string, unknown>;
+  const { workspaces, sequence, deliveries } = branch;
+  if (deliveries !== undefined && !isRecord(deliveries)) throw new Error('branch_deliveries_invalid');
+  if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence <= 1
+      || !workspaces || typeof workspaces !== 'object' || Array.isArray(workspaces)
+      || Object.values(workspaces).some(id => typeof id !== 'string' || !id)) throw new Error('branch_invalid');
+  return { sessionId: requiredString(branch, 'sessionId'), messageId: requiredString(branch, 'messageId'),
+    sequence, workspaces: workspaces as Record<string, string>, ...(deliveries ? { deliveries } : {}) };
 }
 
 function decodeWorkspaceBindings(value: unknown): Array<{

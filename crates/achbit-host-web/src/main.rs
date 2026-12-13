@@ -527,6 +527,7 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
         | ("DELETE", ["api", "llm", "auth", _])
         | ("POST", ["api", "llm", "connections", _, "logout"])
         | ("GET", ["api", "llm", "connections", _, "quota"])
+        | ("POST", ["api", "conversation", "sessions", _, "branch"])
         | ("POST", ["api", "conversation", "sessions", _, "commands"])
         | ("PATCH", ["api", "conversation", "projects", _])
         | ("DELETE", ["api", "conversation", "projects", _])

@@ -258,6 +258,31 @@ impl HttpKernelClient {
         decode_projection(value, request.session_id.as_deref())
     }
 
+    pub async fn branch_conversation(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> KernelClientResult<SessionProjection> {
+        let value = self
+            .http
+            .post(self.url(&format!("/api/conversation/sessions/{session_id}/branch")))
+            .json(&json!({"messageId":message_id}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let projection = decode_projection(value, None)?;
+        let tip = projection
+            .messages
+            .last()
+            .and_then(|m| m.branch_origin.as_ref());
+        if tip.is_none_or(|o| !o.tip || o.session_id != session_id || o.message_id != message_id) {
+            return Err(KernelClientError::Api("branch_source_mismatch".into()));
+        }
+        Ok(projection)
+    }
+
     pub async fn conversation_plugin_catalog(&self) -> KernelClientResult<PluginCatalogProjection> {
         let value = self
             .http

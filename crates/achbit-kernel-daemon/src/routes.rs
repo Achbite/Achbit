@@ -308,6 +308,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             patch(conversation_session_update).delete(conversation_session_delete),
         )
         .route(
+            "/api/conversation/sessions/:session_id/branch",
+            post(crate::conversation_api::branch::create),
+        )
+        .route(
             "/api/conversation/sessions/:session_id/commands",
             post(conversation_command_submit).layer(DefaultBodyLimit::max(34 * 1024 * 1024)),
         )

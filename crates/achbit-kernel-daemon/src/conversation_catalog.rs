@@ -167,6 +167,17 @@ impl ConversationCatalog {
         project: Option<ConversationProjectRecord>,
         session: Option<ConversationSessionRecord>,
     ) -> Result<(), String> {
+        self.write_rows_with_branch(path, workspaces, project, session, None)
+    }
+
+    pub(crate) fn write_rows_with_branch(
+        &mut self,
+        path: &FsPath,
+        workspaces: Vec<ConversationWorkspaceRecord>,
+        project: Option<ConversationProjectRecord>,
+        session: Option<ConversationSessionRecord>,
+        branch: Option<&crate::conversation_api::branch::PreparedBranch>,
+    ) -> Result<(), String> {
         if let Some(session) = &session {
             if session.workspace_bindings.iter().any(|binding| {
                 self.workspace(&binding.workspace_id).is_none()
@@ -253,6 +264,9 @@ impl ConversationCatalog {
                  workspace_bindings_json=excluded.workspace_bindings_json, profile_id=excluded.profile_id, updated_at=excluded.updated_at",
                 params![session.id, session.title, session.project_id, bindings, session.profile_id, session.created_at, session.updated_at],
             ).map_err(|error| format!("Write session catalog: {error}"))?;
+            if let Some(origin) = branch {
+                origin.record_lineage(&transaction, &session.id)?;
+            }
             if let Some(source) = session.title_source {
                 transaction
                     .execute(

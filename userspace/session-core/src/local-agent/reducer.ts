@@ -458,6 +458,7 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
         if (acceptedInput) delete next.acceptedInputs[acceptedInput[0]];
         const common = {
           messageId: event.payload.messageId,
+          ...(event.payload.branchOrigin ? {branchOrigin: {...event.payload.branchOrigin}} : {}),
           ...(event.payload.role === 'user' && acceptedInput ? { commandId: acceptedInput[0] } : {}),
           content: event.payload.content,
           ...(event.payload.guidanceReferences?.length ? {guidanceReferences:structuredClone(event.payload.guidanceReferences)} : {}),
@@ -474,6 +475,16 @@ function reduceSessionEvent(previous: SessionState, event: SessionEvent, replay?
         };
         if (event.payload.role === 'assistant') {
           if (!event.runId) throw new Error('assistant_message_run_identity_missing');
+          if (event.payload.branchOrigin) {
+            // Branch rows are read-only history in a fresh journal. No provider
+            // state, run or costs are replayed into the destination.
+            const origin = event.payload.branchOrigin;
+            const expected = `branch-reply:${origin.sequence}`;
+            if (!replay || next.run || origin.sessionId === event.sessionId || origin.messageId !== common.messageId
+              || event.runId !== expected || event.payload.providerRequestId !== expected) throw new Error('branch_reply_invalid');
+            next.messages.push({ ...common, role: 'assistant', runId: expected, providerRequestId: expected });
+            break;
+          }
           const turn = requiredProviderTurn(
             next,
             event.runId,
@@ -1971,7 +1982,7 @@ function timelineGroups(state: SessionState, compositions?: readonly TranscriptC
   const index = timelineIndexes(state, compositions);
   const groups: TimelineGroup[] = [];
   for (const message of state.messages) {
-    if (message.role !== 'user') continue;
+    if (message.role !== 'user' && !(message.role === 'assistant' && message.branchOrigin)) continue;
     groups.push({
       sequence: message.sequence, runId: message.runId,
       items: [{
@@ -1979,6 +1990,9 @@ function timelineGroups(state: SessionState, compositions?: readonly TranscriptC
         timelineId: `message:${message.messageId}`,
         sequence: message.sequence,
         messageId: message.messageId,
+        ...(message.role === 'assistant' ? {
+          streamId: providerTextStreamId(state.sessionId, message.runId, message.providerRequestId),
+        } : {}),
       }],
     });
   }

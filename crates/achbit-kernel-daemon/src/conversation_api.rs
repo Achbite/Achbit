@@ -1,3 +1,4 @@
+pub(crate) mod branch;
 use crate::conversation_catalog::{
     automatic_conversation_title, canonical_folder_path, clean_title, workspace_display_name,
     ConversationCatalog, ConversationProjectRecord, ConversationSessionRecord,
@@ -1494,6 +1495,7 @@ pub(crate) async fn conversation_session_create(
         None,
         recipe.map(|recipe| json!(recipe)),
         Some(subagent_settings),
+        None,
     )
     .await
 }
@@ -1505,6 +1507,7 @@ async fn create_registered_session(
     agent_context: Option<Value>,
     recipe: Option<Value>,
     subagent_settings: Option<Value>,
+    branch: Option<&branch::PreparedBranch>,
 ) -> Json<ApiResponse> {
     let session_id = session.id.clone();
     let mut creation = json!({
@@ -1513,6 +1516,9 @@ async fn create_registered_session(
         "workspaceBindings": session.workspace_bindings,
         "profileId": session.profile_id,
     });
+    if let Some(branch) = branch {
+        creation["branch"] = json!(branch.origin);
+    }
     if let Some(recipe) = recipe {
         creation["recipe"] = recipe;
     }
@@ -1544,8 +1550,12 @@ async fn create_registered_session(
                 "项目在 Session 创建期间已被删除。".to_string(),
             ))
         } else {
-            persist_catalog_rows(&mut gui, Vec::new(), None, Some(session))
-                .map_err(|error| ("conversation_catalog_write_failed", error))
+            if let Some(branch) = branch {
+                branch.publish(&mut gui, session)
+            } else {
+                persist_catalog_rows(&mut gui, Vec::new(), None, Some(session))
+            }
+            .map_err(|error| ("conversation_catalog_write_failed", error))
         }
     };
     if let Err((code, error)) = persist_result {
@@ -1746,6 +1756,7 @@ pub(crate) async fn create_agent_session(
         Some(body.agent_context),
         Some(json!(recipe)),
         body.subagent_settings,
+        None,
     )
     .await;
     if !created.0.ok {

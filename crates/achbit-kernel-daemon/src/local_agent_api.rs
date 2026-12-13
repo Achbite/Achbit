@@ -1367,6 +1367,7 @@ pub(crate) struct RetireToolViewsRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CreateLocalSessionRequest {
+    branch: Option<crate::local_agent_store::branch::BranchSource>,
     session_id: String,
     display_title: String,
     workspace_bindings: Value,
@@ -1604,7 +1605,7 @@ pub(crate) async fn local_agent_session_create(
         &state,
         &body.workspace_bindings,
         || {
-            state.local_agent.journal.create_session_with_recipe(
+            state.local_agent.journal.create_session_with_branch(
                 &body.session_id,
                 &body.display_title,
                 &body.workspace_bindings,
@@ -1612,6 +1613,7 @@ pub(crate) async fn local_agent_session_create(
                 body.agent_context.as_ref(),
                 body.recipe.as_ref(),
                 body.subagent_settings.as_ref(),
+                body.branch.as_ref(),
             )
         },
     ) {

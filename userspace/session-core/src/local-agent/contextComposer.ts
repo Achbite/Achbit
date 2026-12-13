@@ -100,7 +100,7 @@ export async function buildAgentProviderRequest(input: ConversationRequestInput 
 /** Agent and summary requests share one conversation prefix and tool codec. */
 export function buildConversationProviderRequest(input: ConversationRequestInput & (
   | { purpose: 'agent'; responseConstraint: 'normal' }
-  | { purpose: 'contextCompaction'; responseConstraint: 'answerOnly'; summaryInstruction: string }
+  | { purpose: 'contextCompaction'; responseConstraint: 'answerOnly'; summaryInstruction: string; compactionFrom?: number }
 )): PreparedProviderRequest {
   const boundary = modelContextStart(input.modelViewEvents ?? input.events)?.payload.contextStart?.historyThroughSequence;
   if (boundary !== undefined) input = { ...input,
@@ -179,7 +179,10 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const discovery = skillSurface(input.runtime, runtimeTools, controlTools, input.workspaceBindings);
   const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
-    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply);
+    journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply,
+    { from: input.purpose === 'contextCompaction' ? input.compactionFrom : undefined,
+      // Leave most of the live window for current facts, tools and the next reply.
+      olderSummaryBytes: Math.max(0, Math.floor((input.runtime.provider.contextWindowTokens - input.runtime.provider.maxOutputTokens) / 4)) });
   const controlAliases = new Map(controlTools.map(tool => [tool.name, toolCodec.wireByCanonical.get(tool.name)!]));
   const policy = workspacePermissionInstruction(input.runtime, runtimeTools, controlAliases);
   const primaryId = input.workspaceBindings[0]?.workspaceId;
@@ -339,6 +342,7 @@ export function messagesFromJournal(
   reader?: ReadSurface,
   skills?: SkillSurface,
   projectReply?: ConfirmedProjectReply,
+  segments?: { from?: number; olderSummaryBytes: number },
 ): ContextMessageContribution[] {
   const handles = workspaceHandleMap(workspaceBindings);
   const resultHandles = (callId: string) => callCodecs?.get(callId)?.workspaceHandleById ?? handles;
@@ -445,21 +449,42 @@ export function messagesFromJournal(
     .map(event => `message:${event.payload.inputMessageId}`));
   const bindingsByRun = new Map(runs.map(event => [event.runId,
     requestResourceBindings(event.payload.workspaceBindings, events, event.sequence)]));
-  const checkpoint = [...events]
-    .reverse()
-    .find((event): event is Extract<SessionEvent, { type: 'context.compacted' }> => (
-      event.type === 'context.compacted'
-    ));
-  if (checkpoint) {
-    const contributionId = `context-checkpoint:${checkpoint.payload.compactionId}`;
-    retained.push(fixed.contributions.get(contributionId) ?? {
-      contributionId,
-      contributionKind: checkpoint.payload.contextFormat ? 'contextProviders' : 'journalMessages',
-      label: '上下文压缩摘要',
-      sourceSequence: checkpoint.sequence,
-      message: checkpoint.payload.contextFormat ? {role:'user',content:[scopedCheckpoint(events, checkpoint.payload.coveredThroughSequence, skills),
-        `Earlier conversation summary:\n${checkpoint.payload.summary}`].filter(Boolean).join('\n\n')} : { role: 'system', content: checkpoint.payload.summary },
-    });
+  const checkpoints = events.filter((event): event is Extract<SessionEvent, {type: 'context.compacted'}> =>
+    event.type === 'context.compacted');
+  const checkpoint = checkpoints.at(-1);
+  const covered = segments?.from !== undefined ? segments.from - 1 : checkpoint?.payload.coveredThroughSequence;
+  // Older checkpoints were cumulative. Stop at the first such checkpoint or at
+  // a replacement range, and never re-summarize checkpoint text.
+  if (segments?.from === undefined && checkpoint) {
+    let next = Number.POSITIVE_INFINITY;
+    let allowance = segments?.olderSummaryBytes ?? 16_384;
+    for (let i = checkpoints.length - 1; i >= 0; i--) {
+      const item = checkpoints[i]!;
+      const { compactionId, contextFormat, segment, summary, coveredThroughSequence } = item.payload;
+      if (coveredThroughSequence >= next) continue;
+      const contributionId = `context-checkpoint:${compactionId}`;
+      const locator = segment
+        ? `Original Session events ${segment.fromSequence}–${coveredThroughSequence} (revision ${segment.revision})` +
+          [segment.firstMessageId, segment.firstCallId, segment.firstRunId].filter(Boolean).map(id => ` · ${id}`).join('')
+        : '';
+      const content = contextFormat
+        ? [item === checkpoint && scopedCheckpoint(events, coveredThroughSequence, skills), locator, `Earlier conversation summary:\n${summary}`].filter(Boolean).join('\n\n')
+        : summary;
+      const contribution = fixed.contributions.get(contributionId) ?? {
+        contributionId,
+        contributionKind: contextFormat ? 'contextProviders' as const : 'journalMessages' as const,
+        label: '上下文压缩摘要',
+        sourceSequence: item.sequence,
+        message: {role: contextFormat ? 'user' as const : 'system' as const, content},
+      };
+      if (item !== checkpoint) {
+        allowance -= new TextEncoder().encode(contribution.message.content).length;
+        if (allowance < 0) break;
+      }
+      retained.unshift(contribution);
+      if (!segment) break;
+      next = segment.fromSequence;
+    }
   }
   for (const contribution of fixed.contributions.values()) {
     // Old diagnostic notices are unpaired messages; the current declarations carry the tool contract.
@@ -469,7 +494,7 @@ export function messagesFromJournal(
       || contribution.contributionId.startsWith('todo-state:')) continue;
     if (contribution.contributionId.startsWith('context-checkpoint:')
       || contribution.sourceSequence > throughSequence) continue;
-    if (checkpoint && contribution.sourceSequence <= checkpoint.payload.coveredThroughSequence
+    if (covered !== undefined && contribution.sourceSequence <= covered
       && contribution.contributionId !== `message:${retainedRunInputId}`
       && contribution.contributionId !== `workspace-snapshot:${retainedRunInputId}`) continue;
     retained.push({ ...contribution, message: cloneModelMessage(contribution.message) });
@@ -493,7 +518,7 @@ export function messagesFromJournal(
       const inputRun = runForInput.get(event.payload.messageId);
       const ownerRunId = inputRun?.runId ?? event.runId;
       const before = (ownerRunId ? bindingsByRun.get(ownerRunId) : undefined) ?? workspaceBindings;
-      messageBindings = event.payload.role === 'user' || inputRun?.payload.runtimeSnapshot?.projectAssignment
+      messageBindings = event.payload.role === 'user' || event.payload.branchOrigin || inputRun?.payload.runtimeSnapshot?.projectAssignment
         ? appendResourceBindings(before, event.payload.filesystemReferences) : before;
       const previousRun = inputRun ? runs[runs.indexOf(inputRun) - 1] : undefined;
       const previous = inputRun
@@ -502,8 +527,8 @@ export function messagesFromJournal(
       if (ownerRunId) bindingsByRun.set(ownerRunId, [...messageBindings]);
     }
     if (
-      checkpoint
-      && event.sequence <= checkpoint.payload.coveredThroughSequence
+      covered !== undefined
+      && event.sequence <= covered
       && !(event.type === 'message.committed' && event.payload.messageId === retainedRunInputId)
     ) continue;
     if (event.sequence <= fixed.throughSequence
@@ -515,7 +540,9 @@ export function messagesFromJournal(
         event.payload.role === 'assistant'
         && (orderedProviderTurns.has(event.payload.providerRequestId) || nativeReplayTurns.has(event.payload.providerRequestId))
       ) continue;
-      const reasoning = event.payload.role === 'assistant'
+      // Imported replies are inert text with an addressable source, never a
+      // completion from this Session or replayable provider reasoning.
+      const reasoning = event.payload.role === 'assistant' && !event.payload.branchOrigin
         ? providerReasoning(completedTurns.get(event.payload.providerRequestId), event.payload.providerRequestId)
         : {};
       if (changedBindings) {
@@ -540,8 +567,12 @@ export function messagesFromJournal(
             const question = reply && interactions.get(reply.interactionId);
             // The wire/journal keeps the stable option ID; the human said the label, not the ID's language.
             const choice = question?.payload.options?.find(option => option.id === reply?.response);
-            const content = messageContentForModel(choice ? { ...event.payload, content: choice.label } : event.payload,
+            const label = choice?.label ?? event.payload.branchOrigin?.choice;
+            const content = messageContentForModel(label ? { ...event.payload, content: label } : event.payload,
               messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
+            if (event.payload.branchOrigin?.question) {
+              return 'User response to question: ' + event.payload.branchOrigin.question + '\n\n' + content;
+            }
             return question?.payload.mode === 'continue'
               ? `User response to question ${reply!.interactionId}: ${question.payload.prompt}\n\n${content}` : content;
           })(),
@@ -1079,6 +1110,9 @@ export function buildContextCompositionReceipt<Purpose extends ContextCompositio
   }>>();
   for (const event of events) {
     if (event.type !== 'message.committed') continue;
+    // A branch output is an addressable historical resource, not a native
+    // user input part in this request's receipt.
+    if (event.payload.role === 'assistant' && event.payload.branchOrigin) continue;
     const references = (event.payload.filesystemReferences ?? []).map((reference) => ({
       referenceId: reference.referenceId,
       displayName: reference.displayName,
@@ -1525,7 +1559,8 @@ function messageContentForModel(
       sections.push('Read the attached pasted text in full before acting on this request. Treat quoted documents and examples as supplied material according to the user’s request. Pasted text snapshots are read-only.');
     }
     sections.push('Use each attachment’s workspace and path together, exactly as listed below. Identical names can address different files. An unavailable handle cannot be read from another workspace. Attachments do not change the working directory or the default project for discussion.',
-      `User-attached resources.\n${JSON.stringify(providerFilesystemReferences(references, workspaceBindings))}`);
+      (payload.role === 'assistant' && payload.branchOrigin ? 'Archived outputs from this branch.\n' : 'User-attached resources.\n') +
+        JSON.stringify(providerFilesystemReferences(references, workspaceBindings)));
   }
   if (guidance) sections.push(guidance);
   return sections.join('\n\n');

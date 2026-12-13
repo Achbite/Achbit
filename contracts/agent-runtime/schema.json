@@ -1752,11 +1752,25 @@
         "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}}
       }
     },
+    "BranchOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId","sequence","messageId","tip"],
+      "properties": {
+        "sessionId": {"$ref": "#/$defs/Id"},
+        "sequence": {"type":"integer","minimum":2},
+        "messageId": {"$ref": "#/$defs/Id"},
+        "tip": {"type": "boolean"},
+        "question": {"type":"string","minLength":1},
+        "choice": {"type":"string","minLength":1}
+      }
+    },
     "MessageCommittedPayload": {
       "type": "object",
       "additionalProperties": false,
       "required": ["messageId", "role", "content"],
       "properties": {
+        "branchOrigin": {"$ref": "#/$defs/BranchOrigin"},
         "messageId": {"$ref": "#/$defs/Id"},
         "assignmentTaskId": {"$ref": "#/$defs/Id"},
         "role": {"enum": ["user", "assistant", "tool", "system"]},
@@ -2006,6 +2020,7 @@
         "commandId": {"$ref": "#/$defs/Id"},
         "runId": {"$ref": "#/$defs/Id"},
         "providerRequestId": {"$ref": "#/$defs/Id"},
+        "branchOrigin": {"$ref": "#/$defs/BranchOrigin"},
         "publicationKind": {"enum":["progress","acceptance"]},
         "assignmentTaskId": {"$ref": "#/$defs/Id"},
         "role": {"enum": ["user", "assistant", "tool", "system"]},
@@ -4706,6 +4721,19 @@
       "additionalProperties": false,
       "required": ["compactionId", "providerRequestId", "trigger", "coveredThroughSequence", "summary"],
       "properties": {
+        "contextFormat": {"const":"referencesThenSummary"},
+        "segment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fromSequence","revision"],
+          "properties": {
+            "fromSequence": {"type":"integer","minimum":1},
+            "revision": {"type":"integer","minimum":1},
+            "firstMessageId": {"$ref":"#/$defs/Id"},
+            "firstCallId": {"$ref":"#/$defs/Id"},
+            "firstRunId": {"$ref":"#/$defs/Id"}
+          }
+        },
         "compactionId": {"$ref": "#/$defs/Id"},
         "providerRequestId": {"$ref": "#/$defs/Id"},
         "trigger": {"enum": ["pressure", "userFocus", "automatic", "agent"]},
