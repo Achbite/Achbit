@@ -6,6 +6,12 @@ The six most recently visited Sessions retain their desktop reading views in mem
 
 While preparing a cold conversation, the desktop shows loading until it has the selected projection and model information. Image attachments already occupy their ordered slots. Visible thumbnails and file details load separately. Child outputs with information still outstanding show a loading status in the output panel. Actual read failures retain their source error.
 
+## Search, branch and annotate
+
+Use the magnifying glass next to **New chat** to find your own earlier requests. Select a result to open the source. The desktop search is a user action. The model sees a narrower scope described in [Session query](session-query.md). Review the history button beside an answer to inspect sources the Agent actually opened.
+
+Use **Branch to new chat** beside a completed answer to keep the visible conversation through that reply. Later turns, running jobs, prior compaction summaries and permission decisions stay with the source. The new chat has its own work directory. Project files still refer to the same project. Retained input copies and published files are independent of deleting the parent. The branch cannot automatically discover later answers through its ancestors or sibling branches. In CLI and TUI, use `/branch` after the last completed reply or supply the message ID.
+
 ## Markdown text, footnotes and images
 
 Conversation messages and Markdown files use the same emphasis rules: for example, `**标签：**正文` emphasizes the label and colon, not the following text. Each rendered document owns its footnotes, including links back to repeated citations. A question option keeps its paragraphs and image descriptions readable as text; selecting it still submits the option ID.

@@ -1,3 +1,4 @@
+import { onConversationNavigation } from '../openConversationMessage';
 import { createPortal } from 'react-dom';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { UsageWidget } from '../../ui-plugins/UsageWidget';
@@ -270,6 +271,13 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     return true;
   };
 
+  useEffect(() => onConversationNavigation(async id => {
+    if (!await selectSession(id)) return false;
+    const state = useLocalAgentStore.getState();
+    if (state.sessionId !== id && state.error) throw new Error(state.error);
+    return state.sessionId === id;
+  }, setNavigationError));
+
   const openProjectCreateMenu = (event: React.MouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -382,12 +390,14 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     }
   };
 
-  const confirmDeleteProject = async (project: ConversationProject) => {
+  const [removal, setRemoval] = useState<ConversationProject | null>(null);
+  const [allowSharing, setAllowSharing] = useState(false);
+  const [removalError, setRemovalError] = useState('');
+  const confirmDeleteProject = (project: ConversationProject) => {
     setProjectMenu(null);
-    const confirmed = window.confirm(
-      t(language, 'achbitGui.project.deleteConfirm', { title: project.title }),
-    );
-    if (confirmed) await deleteProject(project.id);
+    setAllowSharing(false);
+    setRemovalError('');
+    setRemoval(project);
   };
 
   const openSettings = (target: ModelSettingsTarget | null, team: TeamSettingsTarget | null = null, link?: SettingsLink, opener?: HTMLElement) => {
@@ -609,6 +619,20 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       {linkedMove && <SessionMoveDialog key={linkedMove.session.id} session={linkedMove.session} projects={catalog.projects}
         initialDestination={linkedMove.destination ?? ''} language={language} close={() => setLinkedMove(null)}
         move={id => updateSession(linkedMove.session.id,{projectId:id})}/>}
+      {removal && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-labelledby="remove-project-title" busy={catalogBusy} onClose={() => setRemoval(null)}>
+        <div className="achbit-gui-text-dialog achbit-gui-text-dialog--delete-session">
+          <PanelHeader><h2 id="remove-project-title">{t(language, 'achbitGui.project.delete')}</h2>
+            <CloseButton aria-label={t(language, 'agent.session.cancel')} disabled={catalogBusy} onClick={() => setRemoval(null)} /></PanelHeader>
+          <p className="achbit-gui-text-dialog__message">{t(language, 'achbitGui.project.deleteConfirm', { title: removal.title })}</p>
+          <label><input type="checkbox" checked={allowSharing} disabled={catalogBusy} onChange={e => setAllowSharing(e.target.checked)} />
+            {language === 'zh-CN' ? '允许这些对话与其他普通对话相互检索' : 'Allow these chats and other independent chats to search one another'}</label>
+          {removalError && <p className="achbit-gui-text-dialog__error" role="alert">{removalError}</p>}
+          <footer><Button disabled={catalogBusy} onClick={() => setRemoval(null)}>{t(language, 'agent.session.cancel')}</Button>
+            <Button variant="danger" disabled={catalogBusy} onClick={() => {
+              void deleteProject(removal.id, allowSharing).then(() => setRemoval(null)).catch(e => setRemovalError(String(e)));
+            }}>{t(language, 'achbitGui.project.delete')}</Button></footer>
+        </div>
+      </ModalDialog>}
       {deleteSessionCandidate && (
         <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-labelledby="achbit-delete-session-title" busy={catalogBusy} onClose={() => setDeleteSessionCandidate(null)}>
           <div className="achbit-gui-text-dialog achbit-gui-text-dialog--delete-session" onMouseDown={(event) => event.stopPropagation()}>

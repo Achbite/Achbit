@@ -1,3 +1,6 @@
+import { useState, type ReactNode } from 'react';
+import { IconButton } from '../../ui-components';
+import { openConversationMessage } from '../../achbit-gui/openConversationMessage';
 import type { MessageFeedback, ProjectionMessage } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
@@ -5,8 +8,9 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useConversationSessionId } from './ConversationSessionScope';
 
 /** Shared message chrome; clipboard and Session commands stay with their owner. */
-export function MessageActions({ message, language, copied, busy, canEdit, onCopy, onFeedback, onEdit }: {
+export function MessageActions({ message, language, copied, busy, canEdit, onCopy, onFeedback, onEdit, onBranch, history }: {
   message: ProjectionMessage;
+  history?: ReactNode;
   language: UiLanguage;
   copied: boolean;
   busy: boolean;
@@ -14,7 +18,10 @@ export function MessageActions({ message, language, copied, busy, canEdit, onCop
   onCopy(): void;
   onFeedback(feedback: MessageFeedback | null): void;
   onEdit(): void;
+  onBranch?(messageId: string): Promise<void>;
 }) {
+  const [branching, setBranching] = useState(false);
+  const origin = message.branchOrigin;
   const identity = useUiOwner('conversation.message-actions', undefined, {
     sessionId: useConversationSessionId(), messageId: message.messageId,
   });
@@ -32,7 +39,7 @@ export function MessageActions({ message, language, copied, busy, canEdit, onCop
       <AchbitShellIcon name={copied ? 'check' : 'copy'} />
       <span className="conversation-copy-hint" role="status">{t(language, copied ? 'agent.message.copied' : 'agent.message.copy')}</span>
     </button>
-    {message.role === 'user' && !message.replyToInteraction && !message.runId && <button {...identity.action('edit', 'click')} type="button"
+    {message.role === 'user' && !origin && !message.replyToInteraction && !message.runId && <button {...identity.action('edit', 'click')} type="button"
       aria-label={t(language, 'agent.message.edit')} title={t(language, canEdit ? 'agent.message.edit' : 'agent.message.editWait')}
       disabled={!canEdit} onClick={onEdit}>
       <AchbitShellIcon name="compose" />
@@ -45,6 +52,15 @@ export function MessageActions({ message, language, copied, busy, canEdit, onCop
         <AchbitShellIcon name={feedback === 'up' ? 'thumbUp' : 'thumbDown'} />
       </button>;
     })}
+    {message.role === 'assistant' && onBranch && <IconButton {...identity.action('branch', 'click')}
+      variant="ghost" size="compact" icon="branch" aria-label={t(language, branching ? 'agent.message.branching' : 'agent.message.branch')}
+      disabled={busy || branching} onClick={async () => {
+        setBranching(true);
+        try { await onBranch(message.messageId); } finally { setBranching(false); }
+      }} />}
+    {origin?.tip && <IconButton {...identity.action('openSource', 'click')} icon="link" variant="ghost" size="compact"
+      aria-label={t(language, 'agent.message.openBranchSource')} onClick={() => openConversationMessage(origin.sessionId, origin.messageId)} />}
+    {history}
     {message.role === 'assistant' && timestamp}
   </div>;
 }

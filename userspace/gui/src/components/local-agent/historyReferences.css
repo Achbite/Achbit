@@ -1,0 +1,24 @@
+.local-agent .local-agent__message-actions .conversation-history-references {
+  display: inline-flex;
+  width: auto;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px;
+  font-size: var(--ac-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+.local-agent__message-actions:has(.conversation-history-references[aria-expanded='true']) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.conversation-history-menu[role='menu'] {
+  width: min(310px, calc(100vw - 16px));
+}
+.conversation-history-menu[role='menu'] button {
+  justify-content: flex-start;
+}
+.conversation-history-menu button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

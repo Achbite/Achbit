@@ -1,3 +1,5 @@
+import { consumeMessageAnchor, openConversationMessage, useMessageAnchor } from '../../achbit-gui/openConversationMessage';
+import { branchConversation } from '../../services/localAgentApi';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { parseLocalTarget, type SourcePosition } from './resourceLinks';
 import { ConversationBodyLinkScope, useConversationBodyLinks } from './useConversationBodyLinks';
@@ -31,6 +33,7 @@ import { conversationNavigation } from './conversationWindow';
 import { ConversationLayoutCache, ConversationVirtualizer } from './conversationVirtualizer';
 import { ConversationVirtualRow } from './ConversationVirtualRow';
 import { MessageActions } from './MessageActions';
+import { HistoryReferences, historyByRun } from './HistoryReferences';
 import { MessageAttachments } from './MessageAttachments';
 import { retainedAttachment } from './attachmentPreview';
 import type { OpenAttachment } from './fileOpening';
@@ -120,6 +123,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const host = useConversationHost();
   const content = projection;
   const runView = projection;
+  const sourceChats = useMemo(() => historyByRun(projection?.activities ?? []), [projection?.activities]);
   const sessionKey = projection?.sessionId ?? '';
   const interaction = useInteractionFocus();
   const referencesIdentity = useUiOwner('conversation.references', undefined, { sessionId: sessionKey });
@@ -209,6 +213,19 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     }
   }, [setMessageFeedback, setUiActionError]);
 
+  const createBranch = useCallback(async (messageId: string) => {
+    const requestedView = currentSessionRef.current;
+    try {
+      const created = await branchConversation(sessionKey, messageId);
+      await useLocalAgentStore.getState().refreshCatalog();
+      if (currentSessionRef.current !== requestedView || useLocalAgentStore.getState().sessionId !== sessionKey) return;
+      setUiActionError(null);
+      openConversationMessage(created.sessionId);
+    } catch (error) {
+      if (currentSessionRef.current === requestedView) setUiActionError(error instanceof Error ? error.message : String(error));
+    }
+  }, [sessionKey, setUiActionError]);
+
   const renderItem = (item: Exclude<ProjectionItem, { type: 'toolGroup' }>): React.ReactNode => item.type === 'reasoning' ? (
     <ReasoningDetails sessionId={sessionKey} requestId={item.value.spans[0]!.requestId} spans={item.value.spans} />
   ) : item.type === 'message' ? (
@@ -218,6 +235,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
         >
           <div className="local-agent__message-content">
             {item.value.publicationKind && <small>{t(language, `collaboration.publication.${item.value.publicationKind}`)}</small>}
+            {item.value.branchOrigin?.question && <blockquote>{item.value.branchOrigin.question}</blockquote>}
             {item.value.replyToInteraction && <InteractionReplyQuote sessionId={sessionKey} interactionId={item.value.replyToInteraction.interactionId}
               prompt={item.value.replyToInteraction.prompt} language={language} onToggle={viewport.anchorDisclosure} />}
             {(item.value.content.trim() || item.value.replyToInteraction) && (
@@ -228,7 +246,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
                       item.value.displayContent ?? item.value.content,
                       presentation.content(`message:${item.value.messageId}:content`),
                     )
-                  : item.value.replyToInteraction ? <MarkdownContent>{messageDisplayText(item.value, content?.interactions ?? [])}</MarkdownContent>
+                  : item.value.replyToInteraction || item.value.branchOrigin?.choice ? <MarkdownContent>{messageDisplayText(item.value, content?.interactions ?? [])}</MarkdownContent>
                   : presentation.content(`message:${item.value.messageId}:content`)}
               </div>
             )}
@@ -242,6 +260,9 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
           {(item.value.role === 'assistant' || item.value.role === 'user') && (
             <TranscriptMessageActions message={item.value} language={language} copied={copiedMessageId === item.value.messageId}
               busy={submitting} canEdit={canEditMessage} onCopy={copyVisibleMessage}
+              history={active && item.value.role === 'assistant' && sourceChats.has(item.value.runId)
+                ? <HistoryReferences sources={sourceChats.get(item.value.runId)!} language={language} /> : undefined}
+              onBranch={projection?.agentContext || !sessionKey ? undefined : createBranch}
               onFeedback={updateMessageFeedback} onEdit={editMessage} />
           )}
         </article>
@@ -351,6 +372,19 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const virtualizer = useMemo(() => new ConversationVirtualizer(layoutCache.session(sessionKey), () => preservePosition.current()), [layoutCache, sessionKey]);
   const navigation = useMemo(() => conversationNavigation(committedRounds, projection?.interactions), [committedRounds, projection?.interactions]);
   const latestUserRow = navigation.at(-1)?.key;
+  const requestedAnchor = useMessageAnchor(sessionKey);
+  useEffect(() => {
+    if (!active || loading || !requestedAnchor || !projection) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (useLocalAgentStore.getState().sessionId !== sessionKey) return;
+      const row = committedRounds.flatMap(round => round.rows).find(candidate => candidate.item?.type === 'message'
+        && candidate.item.value.messageId === requestedAnchor.messageId);
+      if (row) viewport.scrollToAnchor(row.key);
+      else setUiActionError(t(language, 'agent.message.unavailable'));
+      consumeMessageAnchor(requestedAnchor);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [active, loading, requestedAnchor, projection, committedRounds, sessionKey, viewport, language, setUiActionError]);
   useEffect(() => {
     const diagnostics = globalThis.window?.__ACHBIT_DEBUG_UI__;
     const body = viewport.bodyRef.current;

@@ -11,11 +11,12 @@ export interface SessionReadScope {
   childWorkdirs: string[];
   historyThroughSequence?: number;
   handoffPending?: boolean;
+  discovery?: boolean;
 }
 
 /** Only human input can name history. In a managed Session every run starts from
  * an assignment, even on continuation; its sender and text are not read grants. */
-export function sessionReadScope(currentId: string, events: readonly SessionEvent[]): SessionReadScope {
+export function sessionReadScope(currentId: string, events: readonly SessionEvent[], indexed = false): SessionReadScope {
   const managed = events.find(event => event.type === 'session.created')?.payload.agentContext;
   const assignments = new Set(events.flatMap(event => event.type === 'run.started'
     && (managed || event.payload.runtimeSnapshot.projectAssignment) ? [event.payload.inputMessageId] : []));
@@ -36,11 +37,13 @@ export function sessionReadScope(currentId: string, events: readonly SessionEven
   }
   const namedCurrent = named.delete(currentId);
   const boundary = modelContextStart(events)?.payload.contextStart?.historyThroughSequence;
+  const hasArchive = boundary !== undefined || events.some(event => event.type === 'context.compacted');
   const handoffPending = boundary !== undefined && !events.some(event => event.type === 'tool.completed'
     && event.sequence > boundary && isHandoffRead(event.payload.record, currentId, boundary));
-  return { currentId, history: [...named], childWorkdirs: [...children].filter(id => !named.has(id)),
+  const discovery = indexed && !managed && !events.some(event => event.type === 'run.started' && event.payload.runtimeSnapshot?.projectAssignment);
+  return { currentId, discovery, history: [...named], childWorkdirs: [...children].filter(id => !named.has(id)),
     ...(boundary === undefined ? {} : { historyThroughSequence: boundary, handoffPending }), currentViews: [
-    ...(boundary === undefined ? [] : ['summary', 'messages', 'tools', 'plans', 'context', 'reasoning']),
+    ...(hasArchive ? ['summary', 'messages', 'tools', 'plans', 'context', 'reasoning'] : []),
     ...(images ? ['images'] : []), ...(children.size || namedCurrent ? ['resources'] : []),
   ] };
 }
@@ -50,6 +53,18 @@ export function sessionReadAllowed(scope: SessionReadScope, input: JsonObject): 
   if (scope.handoffPending && (input.sessionId !== scope.currentId || (input.view ?? 'summary') !== 'summary')) return false;
   if (input.sessionId === scope.currentId && scope.historyThroughSequence !== undefined
     && input.throughSequence !== undefined && input.throughSequence !== scope.historyThroughSequence) return false;
+  if (scope.discovery && !scope.handoffPending) {
+    if (input.view === 'search') return input.sessionId === undefined && input.throughSequence === undefined
+      && typeof input.query === 'string' && input.query.trim().length > 0;
+    // A candidate ID is not a grant. The bound Host verifies the live project,
+    // opt-outs, branch ancestry and deletion state before any data is returned.
+    if (typeof input.sessionId === 'string' && input.sessionId && !scope.childWorkdirs.includes(input.sessionId)
+      && ['summary', 'messages', 'tools', 'plans', 'around', 'run', 'failures'].includes(String(input.view ?? 'summary'))) {
+      if (input.view === 'around') return typeof input.messageId === 'string';
+      if (input.view === 'run' || input.view === 'failures') return typeof input.runId === 'string';
+      return true;
+    }
+  }
   return typeof input.sessionId === 'string' && (scope.history.includes(input.sessionId)
     || input.view === 'resources' && scope.childWorkdirs.includes(input.sessionId)
     || input.sessionId === scope.currentId && scope.currentViews.includes(String(input.view ?? 'summary')));
@@ -63,6 +78,13 @@ export function sessionReadTool(tool: PreparedToolDescriptor, scope: SessionRead
       sessionId: { type: 'string', const: currentId }, view: { type: 'string', const: 'summary' },
     } },
   }];
+  if (scope.discovery) {
+    const schema = structuredClone(tool.inputSchema);
+    const properties = schema.properties as JsonObject;
+    delete properties.throughSequence;
+    const guidance = currentViews.includes('images') ? ' ' + visualContextInstruction(currentId) : '';
+    return [{ ...tool, description: tool.description + guidance, inputSchema: schema }];
+  }
   const targets = [...history, ...childWorkdirs, ...(currentViews.length ? [currentId] : [])];
   if (!targets.length) return [];
   const schema = structuredClone(tool.inputSchema);
@@ -76,7 +98,7 @@ export function sessionReadTool(tool: PreparedToolDescriptor, scope: SessionRead
   const imageGuidance = currentViews.includes('images') ? ' ' + visualContextInstruction(currentId) : '';
   // The inclusive handoff cutoff is applied by the Session decoder, not chosen by the model.
   delete properties.throughSequence;
-  if (history.length || scope.historyThroughSequence !== undefined) return [{ ...tool, description: tool.description + imageGuidance, inputSchema: schema }];
+  if (history.length || currentViews.includes('messages')) return [{ ...tool, description: tool.description + imageGuidance, inputSchema: schema }];
 
   const views = [...new Set([...currentViews, ...(childWorkdirs.length ? ['resources'] : [])])];
   const fields = new Set(['sessionId', 'view', 'before', 'limit']);

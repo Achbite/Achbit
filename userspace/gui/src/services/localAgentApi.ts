@@ -96,6 +96,18 @@ export async function createLocalAgentSession(
   return decodeProjection(projection, input.sessionId);
 }
 
+export async function branchConversation(sessionId: string, messageId: string): Promise<SessionProjection> {
+  const value = await request<unknown>(`${API_BASE}/conversation/sessions/${encodeURIComponent(sessionId)}/branch`, {
+    method: 'POST', body: JSON.stringify({ messageId }),
+  });
+  const projection = decodeProjection(value);
+  const origin = projection.messages.at(-1)?.branchOrigin;
+  if (projection.sessionId === sessionId || !origin?.tip || origin.sessionId !== sessionId || origin.messageId !== messageId) {
+    throw new Error('conversation_branch_mismatch');
+  }
+  return projection;
+}
+
 export async function getConversationCatalog(
   signal?: AbortSignal,
 ): Promise<ConversationCatalog> {
@@ -186,9 +198,10 @@ export async function updateConversationProject(
 export async function deleteConversationProject(
   projectId: string,
   signal?: AbortSignal,
+  allowHistorySharing = false,
 ): Promise<ConversationCatalog> {
   return decodeCatalog(await request<unknown>(
-    `${API_BASE}/conversation/projects/${encodeURIComponent(projectId)}`,
+    `${API_BASE}/conversation/projects/${encodeURIComponent(projectId)}${allowHistorySharing ? '?allowHistorySharing=true' : ''}`,
     { method: 'DELETE', signal },
   ));
 }
@@ -1634,7 +1647,11 @@ function isFileChange(change: unknown): boolean {
 }
 
 function isToolActivity(value: unknown, activityStatus: string): boolean {
-  return isExactRecord(value, ['operation', 'resources'], ['shell', 'shellIntents', 'process', 'fileChanges', 'computer', 'recordId', 'error', 'projectionError'])
+  return isExactRecord(value, ['operation', 'resources'], ['shell', 'shellIntents', 'process', 'fileChanges', 'computer', 'recordId', 'error', 'projectionError', 'historyReference'])
+    && (value.historyReference === undefined || activityStatus === 'completed'
+      && isExactRecord(value.historyReference, ['sessionId'], ['messageId'])
+      && isIdentifier(value.historyReference.sessionId)
+      && (value.historyReference.messageId === undefined || isIdentifier(value.historyReference.messageId)))
     && (value.error === undefined || isLocalAgentError(value.error))
     && (value.projectionError === undefined || isLocalAgentError(value.projectionError))
     && (value.shellIntents === undefined || isArrayOf(value.shellIntents, intent =>

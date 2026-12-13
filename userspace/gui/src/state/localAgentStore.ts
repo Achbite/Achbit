@@ -202,7 +202,7 @@ export interface LocalAgentState {
     displayName: string;
     canonicalRoot: string;
   }>>;
-  deleteProject(projectId: string): Promise<void>;
+  deleteProject(projectId: string, allowHistorySharing?: boolean): Promise<void>;
   updateSession(sessionId: string, input: { title?: string; projectId?: string | null }): Promise<void>;
   deleteSession(sessionId: string, source?: 'archived', inactivePreview?: string): Promise<void>;
   clearError(): void;
@@ -1296,8 +1296,8 @@ const store = create<LocalAgentState>((set, get) => ({
     });
   },
 
-  deleteProject: async (projectId) => {
-    await mutateCatalog(set, async () => await deleteProjectRequest(projectId));
+  deleteProject: async (projectId, allowHistorySharing) => {
+    await mutateCatalog(set, async () => await deleteProjectRequest(projectId, undefined, allowHistorySharing));
     if (get().draftProjectId === projectId) get().startNewSession(null);
   },
 

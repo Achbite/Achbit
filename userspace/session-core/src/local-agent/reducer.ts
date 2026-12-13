@@ -1,3 +1,4 @@
+import { historyReference } from './historyReference.js';
 import { selectTranscriptPage, type TimelineGroup } from './transcriptPage.js';
 import type { TranscriptComposition, TranscriptContent, TranscriptFacts, TranscriptPage, TranscriptRun } from '@achbit/protocol';
 import { isHandoffRead } from './modelContext.js';
@@ -2576,6 +2577,8 @@ function projectToolRecord(record: ToolExecutionRecord, activities: SessionState
     operation: preparedEffect.operation,
     resources: [],
   };
+  const source = historyReference(record);
+  if (source) tool.historyReference = source;
   let artifacts: ArtifactProjection[] = [];
   try {
     if ('error' in record && record.error) {

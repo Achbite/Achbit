@@ -1,4 +1,5 @@
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
+import { HistorySearch } from './HistorySearch';
 import React, { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   ConversationProject,
@@ -314,6 +315,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
           <AchbitShellIcon name="compose" className="achbit-gui-sidebar-icon" />
           <span hidden={collapsed}>{t(language, 'achbitGui.nav.newChat')}</span>
         </button>
+        <HistorySearch chinese={language === 'zh-CN'} busy={busy}/>
       </div>
 
       <section ref={listRef} id="achbit-navigation-content" className="achbit-gui-sidebar-section" hidden={collapsed} inert={collapsed}>

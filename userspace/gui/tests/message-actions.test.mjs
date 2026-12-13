@@ -56,3 +56,16 @@ test('message actions retain edit restrictions and never invent a missing timest
   const { html } = await setup(t, 'user', { message: { ...message('user'), replyToInteraction: { interactionId: 'question:1', prompt: '确认' } } });
   assert.doesNotMatch(html, /data-ui-action="conversation.message-actions.edit"/);
 });
+
+test('an assistant reply can branch after feedback, while inherited user messages remain read-only', async t => {
+  const branches = [];
+  const { tree, html } = await setup(t, 'assistant', { onBranch: async id => { branches.push(id); } });
+  const action = findReactElement(tree, node => node.props['data-ui-action'] === 'conversation.message-actions.branch');
+  assert.ok(html.lastIndexOf('conversation.message-actions.feedback') < html.indexOf('conversation.message-actions.branch'));
+  assert.equal(action.props['aria-label'], '分支至新聊天');
+  await action.props.onClick();
+  assert.deepEqual(branches, ['message:assistant']);
+  const previous = await setup(t, 'user', {message:{...message('user'),
+    branchOrigin:{sessionId:'session:parent',messageId:'message:user',sequence:2,tip:false}}});
+  assert.doesNotMatch(previous.html, /conversation.message-actions.edit|conversation.message-actions.branch/);
+});

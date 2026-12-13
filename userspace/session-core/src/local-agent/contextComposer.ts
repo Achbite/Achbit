@@ -125,8 +125,9 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     ? requestResourceBindings(firstRun.payload.workspaceBindings, input.events, firstRun.sequence)
     : input.workspaceBindings;
   const surface = input.toolStage ?? input.runtime;
-  const readScope = surface.tools.some(tool => tool.name === 'session.read' && tool.availability === 'callable')
-    ? sessionReadScope(input.sessionId, input.historyEvents ?? modelViewEvents) : undefined;
+  const historyReader = surface.tools.find(tool => tool.name === 'session.read' && tool.availability === 'callable');
+  const readScope = historyReader ? sessionReadScope(input.sessionId, input.historyEvents ?? modelViewEvents,
+    Boolean((historyReader.inputSchema.properties as JsonObject | undefined)?.query)) : undefined;
   const runtimeTools = surface.tools.filter(tool => tool.availability === 'callable'
     && (hasWorkspaceBindings || !tool.possibleEffects.some(effect =>
       effect === 'workspaceRead' || effect === 'workspaceMutation' || effect === 'process')))

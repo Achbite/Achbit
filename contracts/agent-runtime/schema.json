@@ -5007,6 +5007,10 @@
         "recordId": {"$ref": "#/$defs/Id"},
         "error": {"$ref": "#/$defs/LocalAgentError"},
         "projectionError": {"$ref": "#/$defs/LocalAgentError"},
+        "historyReference": {
+          "type": "object", "additionalProperties": false, "required": ["sessionId"],
+          "properties": { "sessionId": {"$ref": "#/$defs/Id"}, "messageId": {"$ref": "#/$defs/Id"} }
+        },
         "operation": {"type": "string"},
         "resources": {"type": "array", "items": {"$ref": "#/$defs/ActivityResourceProjection"}},
         "shell": {"$ref": "#/$defs/ShellActivityProjection"},

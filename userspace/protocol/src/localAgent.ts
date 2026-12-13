@@ -1787,6 +1787,8 @@ export interface ShellCommandIntent {
 }
 
 export interface ToolActivityProjection {
+  /** Only completed cross-session reads. This is a navigation hint, never an access grant. */
+  historyReference?: {sessionId: string; messageId?: string};
   recordId?: string;
   error?: LocalAgentError;
   /** Detail decoding failed; the execution status and original record are unchanged. */

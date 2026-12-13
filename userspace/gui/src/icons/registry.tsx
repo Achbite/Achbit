@@ -35,6 +35,7 @@ export const UI_ICON_GLYPHS = {
   session: <><path d="M5 5h14v11H9l-4 3V5Z" /></>,
   question: <><path d="M7 19 3 21l1-5a9 9 0 1 1 3 3Z"/><path d="M9.5 8a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2M12 16h.01"/></>,
   copy: <><rect x="8" y="8" width="11" height="11" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>,
+  branch: <><path d="M4 19h3c5 0 5-8 10-8h3M15 6l5 5-5 5M4 5h3c2.5 0 3.8 2.1 5 4" /></>,
   thumbUp: <><path d="M7 10v10H4V10h3Z" /><path d="M7 19h9.2a2 2 0 0 0 1.9-1.4l1.7-5.4A2 2 0 0 0 17.9 9H14l.6-2.8A2.5 2.5 0 0 0 12.2 3L7 10v9Z" /></>,
   thumbDown: <><path d="M7 14V4H4v10h3Z" /><path d="M7 5h9.2a2 2 0 0 1 1.9 1.4l1.7 5.4a2 2 0 0 1-1.9 2.6H14l.6 2.8a2.5 2.5 0 0 1-2.4 3.2L7 14V5Z" /></>,
   stop: <><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none" /></>,
