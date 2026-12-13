@@ -2,13 +2,11 @@ import { useEffect, useRef, useState, type InputHTMLAttributes } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import { reconcileSettingDraft } from '../settings-center/settingDraft';
-import { Button } from '../../ui-components';
 
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'defaultValue' | 'onChange' | 'onKeyDown'> & {
   value: number | undefined;
   language: UiLanguage;
   label: string;
-  presets?: readonly { value: number; label: string }[];
   onCommit(value: number | undefined): Promise<boolean | void>;
   /** Forms can submit the current numeric draft without first pressing Enter. */
   onDraftChange?(value: number | undefined): void;
@@ -16,7 +14,7 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'def
 
 const sameNumber = (text: string, saved: string) => text === saved || text !== '' && saved !== '' && Number(text) === Number(saved);
 
-export default function ConfirmedNumberInput({ value, language, label, presets, onCommit, onDraftChange, disabled, ...props }: Props) {
+export default function ConfirmedNumberInput({ value, language, label, onCommit, onDraftChange, disabled, ...props }: Props) {
   const saved = value === undefined || !Number.isFinite(value) ? '' : String(value);
   const [draft, setDraft] = useState({ saved, text: saved });
   const [saving, setSaving] = useState(false);
@@ -62,9 +60,6 @@ export default function ConfirmedNumberInput({ value, language, label, presets, 
         if (next !== undefined && !Number.isFinite(next)) { setError(t(language, 'settings.edit.validNumber')); return; }
         await commit(next);
       }} />
-    {presets?.map(preset => <Button key={preset.value} size="compact" disabled={disabled || saving}
-      aria-label={`${label} · ${preset.label}`} aria-pressed={sameNumber(draft.text, String(preset.value))}
-      onClick={() => preset.value === value ? resetDraft() : void commit(preset.value)}>{preset.label}</Button>)}
     {error && <span className="settings-error" role="alert">{error}</span>}
   </>;
 }

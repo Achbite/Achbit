@@ -1,6 +1,8 @@
 // Production model settings with isolated catalog/settings fixtures. No Provider calls.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { Button, ModalDialog } from '../../src/ui-components';
+import { useSettingsHelp } from '../../src/components/settings-center/SettingsHelp';
 import LlmSection from '../../src/components/settings-center/sections/LlmSection';
 import { useLocalAgentStore } from '../../src/state/localAgentStore';
 import { useSettingsStore } from '../../src/state/settingsStore';
@@ -30,6 +32,23 @@ useSettingsStore.setState({ patchUserSettingsBatch: async patches => {
   useSettingsStore.setState({ effectiveSettings: { ...useSettingsStore.getState().effectiveSettings, ...patches } });
   return 'nextRun';
 } });
+// Exercise the shared floating help separately from the model editor's persistent descriptions.
+function DialogHelpFixture() {
+  const [open, setOpen] = React.useState(false);
+  const cancel = React.useRef<HTMLButtonElement>(null);
+  const { helpId, helpEvents, help } = useSettingsHelp('发送一次测试请求，计入用量', { compact: true });
+  return <>
+    <Button id="open-help" onClick={() => setOpen(true)}>打开帮助示例</Button>
+    {open && <ModalDialog aria-label="帮助浮层" initialFocusRef={cancel} onClose={() => setOpen(false)}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '25vh 25vw' }}>
+        <button id="dialog-help" aria-label="查看说明" aria-describedby={helpId} {...helpEvents}
+          style={{ width: 20, height: 20, padding: 0 }}>?</button>
+        {help}
+        <Button ref={cancel} onClick={() => setOpen(false)}>取消</Button>
+      </div>
+    </ModalDialog>}
+  </>;
+}
 function Fixture() {
   const settings = useSettingsStore(state => state.effectiveSettings);
   return <>
@@ -39,5 +58,5 @@ function Fixture() {
     <main><LlmSection /></main><output aria-label="已保存审批设置">{JSON.stringify({ model: settings['agent.approvalReview.profileId'], effort: settings['agent.approvalReview.reasoningEffort'] })}</output>
   </>;
 }
-const root = createRoot(document.getElementById('root')!); root.render(<Fixture />);
+const root = createRoot(document.getElementById('root')!); root.render(new URLSearchParams(location.search).has('dialogHelp') ? <DialogHelpFixture /> : <Fixture />);
 window.addEventListener('pagehide', () => { window.fetch = originalFetch; root.unmount(); }, { once: true });

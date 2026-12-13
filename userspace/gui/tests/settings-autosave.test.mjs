@@ -173,21 +173,28 @@ test('existing model choices persist independently and reuse confirmed state; ne
   assert.equal(await number.props.onCommit(64_000), true);
   assert.equal(saved.contextWindowTokens, 64_000);
   assert.equal(saved.enabled, false, 'the next change uses the acknowledged profile, not the opening snapshot');
-  const shortcut = (field, label) => elements(capture(field.type, field.props).tree, node => node.props.children === label)[0];
-  for (const [label, value] of [['1M', 1_000_000], ['512K', 512_000]]) {
+  const enterBudget = (field, value) => {
+    const input = elements(capture(field.type, field.props).tree, node => node.type === 'input' && node.props.name === 'contextWindowTokens')[0];
+    assert.equal(input.props.type, 'number');
+    return input.props.onKeyDown({
+      key: 'Enter', nativeEvent: {}, preventDefault() {}, stopPropagation() {},
+      currentTarget: { value: String(value), valueAsNumber: value, reportValidity: () => true },
+    });
+  };
+  for (const value of [1_000_000, 512_000]) {
     const previous = saved;
-    shortcut(number, label).props.onClick();
+    await enterBudget(number, value);
     await flush();
     assert.deepEqual(saved, { ...previous, contextWindowTokens: value });
   }
   const created = capture(ModelEditor, { ...props, profile: { ...props.profile, id: 'model:new' }, onRemove() {} });
   assert.match(created.html, /type="submit"[^>]*>Add model/);
   const count = writes.length;
-  shortcut(contextField(capture(ModelEditor, { ...props, profile: saved })), '512K').props.onClick();
+  await enterBudget(contextField(capture(ModelEditor, { ...props, profile: saved })), 512_000);
   await flush();
-  assert.equal(writes.length, count, 'selecting the saved window does not repeat the write');
+  assert.equal(writes.length, count, 'entering the saved window does not repeat the write');
   await contextField(created).props.onCommit(32_000);
-  shortcut(contextField(created), '1M').props.onClick();
+  await enterBudget(contextField(created), 1_000_000);
   let stage = 0;
   function NewDraft() {
     const field = contextField({ tree: ModelEditor({ ...props, onRemove() {} }) });

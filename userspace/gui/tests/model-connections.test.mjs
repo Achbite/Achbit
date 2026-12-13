@@ -65,7 +65,7 @@ test('creating a Kimi connection saves a custom first model with its provider be
   assert.equal(profile.thinking, undefined);
 });
 
-test('new model drafts use 512K, with opt-in 1M and no oversized choices for smaller presets', async t => {
+test('context budgets use a single number input and preserve saved, custom and preset values', async t => {
   const { default: Editor, newModelDraft } = await loadGuiModule(t, '/src/components/settings-center/model-services/ModelEditor.tsx');
   const adapter = { id: 'kimi-coding', protocols: ['responses'], models: ['k3-256k', 'kimi-for-coding-highspeed'].map(model => ({
     model, name: model, kind: 'responses', providerFlavor: 'moonshot', enabled: true, contextWindowTokens: 262_144, maxOutputTokens: 32_768,
@@ -75,8 +75,12 @@ test('new model drafts use 512K, with opt-in 1M and no oversized choices for sma
   assert.equal(custom.contextWindowTokens, 512_000);
   const previous = render({ ...custom, contextWindowTokens: 128_000 });
   assert.match(previous, /name="contextWindowTokens"[^>]*value="128000"/);
-  assert.match(previous, />512K<\/button>/);
-  assert.match(previous, />1M<\/button>/);
+  for (const html of [previous, render(custom), render({ ...custom, contextWindowTokens: 1_000_000 })]) {
+    assert.equal(html.match(/name="contextWindowTokens"/g)?.length, 1);
+    assert.doesNotMatch(html, />(?:512K|1M)<\/button>/);
+    assert.doesNotMatch(html, /(?:服务商和账号|计入用量|actual limit|towards usage|Esc 撤销|Esc to cancel)[。.]/);
+  }
+  assert.match(render({ ...custom, contextWindowTokens: 1_000_000 }), /name="contextWindowTokens"[^>]*value="1000000"/);
   assert.match(previous, /服务商和账号|provider and account/);
   for (const { model } of adapter.models) {
     const draft = newModelDraft(custom.connectionId, adapter, model);

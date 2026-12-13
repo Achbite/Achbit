@@ -87,7 +87,7 @@ Plan billing does not imply OAuth. API-key plans never enter the Codex login flo
 
 To see what is configured on the target Host, run `achbit-cli --host-data-dir DIR connections` for connections and their profiles, or `achbit-cli --host-data-dir DIR models list` for saved profile details. See [Configure through the CLI](#configure-through-the-cli) for the data directory. Neither command queries the provider's model inventory or proves that your account can use a model.
 
-New profiles start with **512K** (512,000 tokens). In Models & services, choose **1M** (1,000,000) on a supported account or type a budget. This changes local context management, including when history is compacted. Check the provider's input and output limits separately. A subscription, proxy, or local model may accept less. The two 256K Kimi Code presets start at 262,144. Existing profiles keep their saved values.
+New profiles start with **512K** (512,000 tokens). In Models & services, enter the token budget in **Context window** and press Enter to save. For a supported 1M account, enter **1000000**. This changes local context management, including when history is compacted. Check the provider's input and output limits separately. A subscription, proxy, or local model may accept less. The two 256K Kimi Code presets start at 262,144. Existing profiles keep their saved values.
 
 Choose a preset before creating a connection to apply the protocol, image support, output budget and reasoning settings together. If the catalog is empty, enter an ID offered by your account. Kimi and MiniMax start with an editable 32K output budget.
 

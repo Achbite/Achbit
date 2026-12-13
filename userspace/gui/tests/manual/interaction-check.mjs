@@ -326,7 +326,35 @@ try {
   await click('[data-ui-action="settings.model-picker.custom"]');
   const restored = await evaluate(`document.querySelector('${customName}').value`);
   await record('model-picker-draft', { restored }, restored === '手写网关模型');
-  const hintSelector = 'dialog[open] .model-hint > button';
+  // TCR: T-077-Storage_Management-20261213/accepted/models/TCR.md
+  // Model help is always visible. Verify the association and real keyboard traversal.
+  await evaluate(`document.querySelector('dialog[open] .model-editor .model-wide select').focus()`);
+  await key('Tab');
+  const contextHelp = await evaluate(`(() => {
+    const input = document.querySelector('dialog[open] [name="contextWindowTokens"]');
+    const description = document.getElementById(input.getAttribute('aria-describedby'));
+    return { focused: input === document.activeElement, visible: !!description?.getClientRects().length,
+      text: description?.innerText, inRow: description?.closest('.model-context-row') === input.closest('.model-context-row') };
+  })()`);
+  await record('model-picker-context-help', contextHelp, contextHelp.focused && contextHelp.visible && contextHelp.inRow
+    && ['实际可用上限取决于服务商和账号', 'Your provider and account determine the actual limit'].includes(contextHelp.text));
+  await evaluate(`(() => { const actions=[...document.querySelectorAll('dialog[open] .model-editor .model-actions button')];
+    const cancel=actions.find(b=>b.getClientRects().length && ['取消','Cancel'].includes(b.textContent.trim()));
+    if (!cancel) throw Error('Visible Cancel action missing from the model editor'); cancel.focus(); })()`);
+  await key('Tab', 'Tab', 8);
+  const staticHelp = await evaluate(`(() => {
+    const actions = document.querySelector('dialog[open] .model-editor .model-actions');
+    const description = actions.querySelector('.settings-field__description');
+    return { focusRetained: document.activeElement === actions.querySelector('[role=switch]'),
+      visible: !!description?.getClientRects().length, text: description?.innerText };
+  })()`);
+  await record('model-picker-static-help', staticHelp, staticHelp.focusRetained && staticHelp.visible
+    && ['发送一次测试请求，计入用量', 'Send one test request that counts towards usage'].includes(staticHelp.text));
+  await key('Escape');
+  await until('!document.querySelector("dialog[open]")');
+  await navigate('approval-model', { dialogHelp: 1 });
+  await click('#open-help');
+  const hintSelector = 'dialog[open] #dialog-help';
   const anchor = await evaluate(`(() => {
     const button = document.querySelector('${hintSelector}');
     button.scrollIntoView({ block: 'center' });
@@ -353,15 +381,16 @@ try {
   await key('Escape');
   const modalRemained = await evaluate("!!document.querySelector('dialog[open]') && !document.querySelector('[role=tooltip]:popover-open')");
   await record('settings-help-pointer-and-nested-escape', { readable, modalRemained }, readable && modalRemained);
-  await evaluate(`(() => { const actions=[...document.querySelectorAll('dialog[open] .model-editor .model-actions button')];
+  await evaluate(`(() => { const actions=[...document.querySelectorAll('dialog[open] button')];
     const cancel=actions.find(b=>b.getClientRects().length && ['取消','Cancel'].includes(b.textContent.trim()));
-    if (!cancel) throw Error('Visible Cancel action missing from the model editor'); cancel.focus(); })()`);
+    if (!cancel) throw Error('Visible Cancel action missing from the help dialog'); cancel.focus(); })()`);
   await key('Tab', 'Tab', 8);
   const hintFocused = await evaluate(`document.activeElement.matches('${hintSelector}') && !!document.querySelector('[role=tooltip]:popover-open')`);
   await key('Escape');
   const focusRetained = await evaluate(`document.activeElement.matches('${hintSelector}') && !document.querySelector('[role=tooltip]:popover-open')`);
   await record('settings-help-keyboard-focus', { hintFocused, focusRetained }, hintFocused && focusRetained);
   await key('Escape');
+  await until('!document.querySelector("dialog[open]")');
   const open = async mode => { await navigate('path-picker'); await click('#open-' + mode); await until('window.__sharedControlsAudit.observe().address==="/audit/A" && !window.__sharedControlsAudit.snapshot().requests.some(x=>x.status==="pending")'); await frame(); };
   const go = async path => { await type('.ws-open-dialog__address', path); await key('Enter'); await frame(); };
   await open('directory'); await go('/audit/missing/child'); await until('Boolean(window.__sharedControlsAudit.observe().error)');

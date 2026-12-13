@@ -57,7 +57,7 @@ export function UsageTrendLegend({ rows, totals, hidden, toggle, groupBy }: {
   rows: TrendRow[]; totals: UsageTotals; hidden: Set<string>; toggle(key: string): void; groupBy: UsageSeries['groupBy'];
 }) {
   const { language, text } = useModelLanguage();
-  if (!rows.length) return <p className="model-empty">{text('此范围内没有已记录的调用。', 'No recorded calls in this range.')}</p>;
+  if (!rows.length) return <p className="model-empty">{text('此范围内没有已记录的调用', 'No recorded calls in this range')}</p>;
   const total = reportedTokens(totals);
   const format = (value: number | null) => value === null ? '—' : value.toLocaleString(language);
   const percent = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 });

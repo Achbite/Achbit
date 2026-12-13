@@ -1,8 +1,8 @@
 import { useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ConnectionSummary, UsageBucket, UsageReport } from '@achbit/protocol';
 import { Button, SegmentedControl } from '../../../ui-components';
+import { useUsageNavigation } from './useUsageNavigation';
 import { useModelLanguage } from './modelServiceSettings';
-import { ModelSettingsHelp } from './ModelSettingsHelp';
 import { cacheHitRate, formatUsageTokens, usageTokenBreakdown } from './usageFormatting';
 import { useMoneyFormatter } from './UsageCost';
 import UsageChartTooltip, { type UsageAnchor } from './UsageChartTooltip';
@@ -29,13 +29,18 @@ export default function UsageChart({ report, connections, metric, showCost, onMe
   const tooltipId = useId();
   const [hovered, setHovered] = useState<UsageAnchor | null>(null);
   const [focused, setFocused] = useState<UsageAnchor | null>(null);
+  const point = useUsageNavigation(report, (index, bar) => {
+    setHovered(null); setFocused({ index, bar });
+  });
   const active = hovered ?? focused;
   const { buckets, coverageFrom, query } = report;
   const isTokens = metric === 'tokens', isDaily = query.granularity === 'day';
   const grouping = isTokens && report.series ? query.groupBy : undefined;
   const asOf = useMemo(() => Date.now(), [report]);
   const values = buckets.map(b => isTokens ? b.inputTokens + b.outputTokens : b.estimatedCost ?? 0);
-  const max = Math.max(1, ...values);
+  const highest = Math.max(0, ...values);
+  const max = highest || 1;
+  const peak = highest > 0 ? buckets[values.indexOf(highest)] : undefined;
   const breakdowns = buckets.map(usageTokenBreakdown);
   const series = tokenSeries.filter(s => s.id !== 'unknown' || breakdowns.some(b => b.unknown > 0));
   const selected = active && buckets[active.index];
@@ -58,14 +63,14 @@ export default function UsageChart({ report, connections, metric, showCost, onMe
         {showCost && <Button size="compact" aria-pressed={!isTokens} onClick={() => onMetricChange('cost')}>{text('费用', 'Cost')}</Button>}
       </SegmentedControl>
       {isTokens && !grouping && <div className="model-chart-legend">{series.map(s => <span key={s.id} data-series={s.id}><i className="model-chart-swatch" aria-hidden="true" />{text(s.zh, s.en)}</span>)}</div>}
-      <ModelSettingsHelp>{text('记录起始', 'Records since')}: {new Date(coverageFrom).toLocaleString(language)}{isDaily && ` · ${text('点击某天查看小时分布。', 'Select a day for hourly usage.')}`}
-        {grouping && ` · ${text('点击表中名称可显示或隐藏曲线。占比按此范围内已报告的 Token 计算。', 'Select a name in the table to show or hide its line. Shares use all reported tokens in this range.')}`}
-        {grouping === 'requestedModel' && !query.connectionId && ` · ${text('相同请求模型 ID 跨连接合并。', 'Identical requested model IDs are combined across connections.')}`}
-      </ModelSettingsHelp>
+      {peak && <span className="usage-peak">{text('总量峰值', 'Total peak')} · {peak.label} <b>{isTokens ? exact(highest) + ' tokens' : money(highest)}</b></span>}
+      {!peak && !report.totals.calls && <span className="usage-peak">{text('此周期暂无调用', 'No calls in this period')}</span>}
+      {!peak && report.totals.calls > 0 && (isTokens ? !report.totals.reportedCalls : report.totals.estimatedCost === null) &&
+        <span className="usage-peak">{isTokens ? text('服务未报告用量', 'Usage was not reported') : text('暂无可估算费用的调用', 'No calls with cost estimates')}</span>}
     </div>
     {grouping ? <UsageTrendChart report={report} groupBy={grouping} connections={connections} asOf={asOf} onSelectDay={onSelectDay} />
       : <div className="model-chart-region">
-      <div ref={plot} className="model-chart" role="group" aria-label={text('用量统计图', 'Usage chart')}>
+      <div ref={plot} className="model-chart" role="group" aria-label={text('用量统计图，方向键切换时间点', 'Usage chart, use the arrow keys to change the time point')}>
         <div className="model-chart-grid" aria-hidden="true"><span>{isTokens ? formatUsageTokens(max) : money(max)}</span><span>0</span></div>
         <div className="model-bars">
           {buckets.map((bucket, index) => {
@@ -76,9 +81,9 @@ export default function UsageChart({ report, connections, metric, showCost, onMe
           const description = isTokens && !unrecorded && bucket.reportedCalls > 0 ? rowsFor(bucket, index).map(r => `${r.label}: ${r.value}`).join(' · ') : undefined;
           return <button key={bucket.start} className={`model-bar${unrecorded ? ' model-bar--unrecorded' : ''}`} aria-label={`${bucket.label}: ${valueLabel}`}
             aria-description={description} aria-describedby={active?.index === index ? tooltipId : undefined}
-            onFocus={e => { if (e.currentTarget.matches(':focus-visible')) { setHovered(null); setFocused({ index, bar: e.currentTarget }); } }} onBlur={() => setFocused(null)}
+            {...point(index)} onBlur={() => setFocused(null)}
             onMouseEnter={e => hover(index, e)} onMouseMove={e => hover(index, e)} onMouseLeave={() => setHovered(null)}
-            onClick={e => { if (isDaily) onSelectDay(bucket); else if (e.detail) hover(index, e); else setFocused({ index, bar: e.currentTarget }); }}>
+            onClick={e => { if (isDaily) onSelectDay(e.detail === 0 && hovered ? buckets[hovered.index] : bucket); else if (e.detail) hover(index, e); else setFocused({ index, bar: e.currentTarget }); }}>
             <span className="model-bar-fill" aria-hidden="true" style={{ height: `${values[index] / max * 100}%`, minHeight: values[index] > 0 ? 3 : 0 }}>
               {isTokens && series.map(s => {
                 const count = breakdowns[index][s.id];
@@ -96,7 +101,7 @@ export default function UsageChart({ report, connections, metric, showCost, onMe
           {isTokens && selected.reportedCalls > 0 && <dl className="model-chart-breakdown">{rowsFor(selected, active.index).map(r =>
             <div key={r.id} data-series={r.id}><dt><i className="model-chart-swatch" aria-hidden="true" />{r.label}</dt><dd>{r.value}</dd></div>
           )}</dl>}
-          {!isTokens && showCost && <span>{money(selected.estimatedCost)}{selected.estimatedCost !== null && selected.pricedCalls < selected.calls && ` · ${text('部分计价', 'Partially priced')}`}</span>}
+          {!isTokens && showCost && <span>{money(selected.estimatedCost)}{query.connectionId && selected.estimatedCost !== null && selected.pricedCalls < selected.calls && ` · ${text('部分计价', 'Partially priced')}`}</span>}
         </>}
       </UsageChartTooltip>}
     </div>}
