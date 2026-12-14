@@ -125,9 +125,10 @@ pub(super) fn macos_workspace_profile(
             // SBPL regex literals preserve regex escapes; ordinary string
             // escaping would turn an escaped path character into a backslash.
             let escaped = pattern.replace('"', "\\\"");
-            let cache = macos_sandbox_path(&path.join("xcrun_db"), "toolchain cache")?;
+            let directory = macos_sandbox_path(&path, "toolchain cache")?;
+            let cache = directory.trim_end_matches('/');
             rules.push_str(&format!(
-                "\n(allow file-read* file-write* (literal \"{cache}\") (regex #\"{escaped}\"))"
+                "\n(allow file-read* file-write* (literal \"{cache}/xcrun_db\") (regex #\"{escaped}\"))"
             ));
         }
     }

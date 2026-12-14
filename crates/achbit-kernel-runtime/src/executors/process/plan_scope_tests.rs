@@ -341,11 +341,11 @@ fn workspace_policy_grants_only_the_confirmed_plan_paths() {
     let temporary = Path::new("/fixture/private-temp");
     let targets = [
         WorkspaceWriteTarget {
-            path: root.join("src/main.cpp"),
+            path: PathBuf::from("/fixture/workspace/src/main.cpp"),
             directory: false,
         },
         WorkspaceWriteTarget {
-            path: root.join("build"),
+            path: PathBuf::from("/fixture/workspace/build"),
             directory: true,
         },
     ];
