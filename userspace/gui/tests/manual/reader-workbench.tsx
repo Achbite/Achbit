@@ -7,6 +7,7 @@ import { BrowserChrome } from '../../src/components/local-agent/BrowserChrome';
 import { measureBrowserSurface } from '../../src/components/local-agent/nativeBrowserLayout';
 import '../../src/components/local-agent/documentPreview.css';
 import type { BrowserViewport, NativePage } from '../../src/services/nativeBrowser';
+import { mountReaderTreeReplay } from './readerTreeReplay';
 import { attachmentWorkbench } from './attachmentWorkbench';
 import { artifactOpeningSession } from './artifactOpeningSession';
 import { InteractionPreview } from './InteractionPreview';
@@ -216,7 +217,9 @@ function PageToolsFixture({ viewport }: { viewport: BrowserViewport }) {
     <div ref={surface} style={{height:300}} /></>;
 }
 const toolsFixture = new URLSearchParams(location.search).get('pageTools');
-createRoot(document.getElementById('root')!).render(toolsFixture
+const container = document.getElementById('root')!;
+if (new URLSearchParams(location.search).has('treeReplay')) mountReaderTreeReplay(container, host);
+else createRoot(container).render(toolsFixture
   ? <InteractionPreview><PageToolsFixture viewport={toolsFixture === 'fixed' ? { mode:'fixed',width:1440,height:900 } : { mode:'adaptive' }} /></InteractionPreview>
   : <InputPolicy><UiPluginsProvider><ConversationDisplayProvider>
     <AchbitWorkbenchLayout apiStatus="checking" />

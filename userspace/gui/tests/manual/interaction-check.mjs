@@ -18,6 +18,7 @@ import { checkCollaborationEditors } from './collaboration-editor-check.mjs';
 import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs';
 import { checkReviewStabilization } from './review-stabilization-check.mjs';
 import { checkPaneMotion } from './pane-motion-check.mjs';
+import { checkReaderTreeReplay } from './reader-tree-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
@@ -201,6 +202,8 @@ try {
     await checkSettingsFill(controls);
   } else if (process.argv.includes('--composer-accessories')) {
     await checkComposerAccessories({ ...controls, type }, process.argv.includes('--baseline'));
+  } else if (process.argv.includes('--reader-tree')) {
+    await checkReaderTreeReplay(controls);
   } else if (process.argv.includes('--reader-details')) {
     await checkReaderLocationAndSize(controls);
   } else if (process.argv.includes('--display-plugins')) {
@@ -271,7 +274,7 @@ try {
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
     checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
-    checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
+    checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkReaderTreeReplay, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
     await resetFixture();
     await check(workbenchControls);
