@@ -28,6 +28,31 @@ fn archive_roundtrip_is_local_and_deleted_with_session() {
     assert!(archived_ids(&path).unwrap().is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn private_root_receipts_cover_both_win32_and_verbatim_paths() {
+    let (root, catalog, db) = fixture();
+    let win32 = crate::external_agent::session_home_path(root.path(), "session:one");
+    let verbatim = crate::external_agent::session_home_path(
+        &root.path().canonicalize().unwrap(),
+        "session:one",
+    );
+    assert_ne!(win32, verbatim);
+    prepare_root(&catalog, "session:one", "external", &win32, true).unwrap();
+    prepare_root(&catalog, "session:one", "external", &verbatim, true).unwrap();
+    let key = access(root.path(), &verbatim, Action::Identify)
+        .unwrap()
+        .unwrap();
+    verify_private_root(&db, "session:one", &verbatim, Some(&key)).unwrap();
+    assert!(verify_private_root(&db, "session:one", &verbatim, Some("changed")).is_err());
+    db.execute(
+        "INSERT INTO storage_private_roots VALUES ('session:one','external',?,?)",
+        params![verbatim.to_string_lossy(), key],
+    )
+    .unwrap();
+    assert!(verify_private_root(&db, "session:one", &win32, Some(&key)).is_err());
+}
+
 #[test]
 fn creation_records_protect_replaced_and_missing_roots_before_delete() {
     let (root, path, db) = fixture();

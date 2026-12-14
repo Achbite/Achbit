@@ -2,7 +2,7 @@
 //! manifest then pins that SAME identity through retries and across restarts.
 use crate::conversation_catalog::catalog_connection;
 use crate::session_deletion::private_root::{access, Action};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, Statement};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,9 +29,7 @@ pub(super) fn reviewed_roots<'a>(
          LIMIT 2",
         )
         .map_err(super::error)?;
-    let mut registered = db
-        .prepare("SELECT session_id,file_key FROM storage_private_roots WHERE path=?")
-        .map_err(super::error)?;
+    let mut registered = Registrations::new(db)?;
     let mut roots = ReviewedRoots::new();
     for id in members {
         let mut paths = vec![
@@ -56,14 +54,8 @@ pub(super) fn reviewed_roots<'a>(
             // Legacy directories have no creation receipt. Observe their current
             // identity without mutating the catalog. Never adopt a replacement
             // for a registered or incompletely registered root.
-            if let Some((owner, expected)) = registered
-                .query_row(params![path.to_string_lossy()], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })
-                .optional()
-                .map_err(super::error)?
-            {
-                if owner != id || expected.is_none() || expected != actual {
+            if let Some((_, expected)) = registered.recorded(id, &path)? {
+                if expected.is_none() || expected != actual {
                     return Err("storage_private_root_changed".into());
                 }
             }
@@ -85,14 +77,69 @@ fn key(path: &Path, catalog: &Path) -> Result<Option<String>, String> {
     access(runtime, path, Action::Identify).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn recorded(db: &Connection, session: &str, path: &Path) -> Result<Option<Option<String>>, String> {
-    db.query_row(
-        "SELECT file_key FROM storage_private_roots WHERE session_id=? AND path=?",
-        params![session, path.to_string_lossy()],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|e| e.to_string())
+struct Registrations<'a> {
+    query: Statement<'a>,
+    #[cfg(windows)]
+    runtimes: [PathBuf; 3],
+}
+
+impl<'a> Registrations<'a> {
+    fn new(db: &'a Connection) -> Result<Self, String> {
+        // SQLite can return a short Win32 path while a creator used a long
+        // or verbatim one. Resolve the runtime once, never a private leaf.
+        #[cfg(windows)]
+        let runtimes = {
+            let runtime = db
+                .path()
+                .and_then(|p| Path::new(p).parent())
+                .ok_or("storage_runtime_unavailable")?;
+            let canonical = runtime.canonicalize().map_err(super::error)?;
+            let visible = achbit_kernel_runtime::file_access::process_visible_path(&canonical);
+            [runtime.to_owned(), canonical, visible]
+        };
+        Ok(Self {
+            query: db
+                .prepare("SELECT session_id, file_key FROM storage_private_roots WHERE path=?")
+                .map_err(super::error)?,
+            #[cfg(windows)]
+            runtimes,
+        })
+    }
+
+    fn recorded(
+        &mut self,
+        session: &str,
+        path: &Path,
+    ) -> Result<Option<(PathBuf, Option<String>)>, String> {
+        #[cfg(windows)]
+        let paths = {
+            let runtime = path.ancestors().nth(2).ok_or("storage_root_invalid")?;
+            if !self.runtimes.iter().any(|root| root == runtime) {
+                return Err("storage_root_invalid".into());
+            }
+            let suffix = path.strip_prefix(runtime).map_err(super::error)?;
+            self.runtimes.each_ref().map(|root| root.join(suffix))
+        };
+        #[cfg(not(windows))]
+        let paths = [path];
+        let mut receipt = None;
+        for (index, candidate) in paths.iter().enumerate() {
+            if paths[..index].contains(candidate) {
+                continue;
+            }
+            let mut rows = self
+                .query
+                .query([candidate.to_string_lossy()])
+                .map_err(super::error)?;
+            if let Some(row) = rows.next().map_err(super::error)? {
+                if receipt.is_some() || row.get::<_, String>(0).map_err(super::error)? != session {
+                    return Err("storage_private_root_changed".into());
+                }
+                receipt = Some((candidate.to_path_buf(), row.get(1).map_err(super::error)?));
+            }
+        }
+        Ok(receipt)
+    }
 }
 
 pub(crate) fn verify_private_root(
@@ -101,7 +148,7 @@ pub(crate) fn verify_private_root(
     path: &Path,
     actual: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(expected) = recorded(db, session, path)? {
+    if let Some((_, expected)) = Registrations::new(db)?.recorded(session, path)? {
         // Missing roots release no data. A replacement must never be adopted,
         // including a directory created during an interrupted registration.
         if actual.is_some() && expected.as_deref() != actual {
@@ -124,10 +171,10 @@ pub(crate) fn prepare_root(
     let _admission = ADMISSION.lock().map_err(|e| e.to_string())?;
     let db = catalog_connection(catalog)?;
     let prior = key(path, catalog)?;
-    if let Some(expected) = recorded(&db, session, path)? {
+    if let Some((stored, expected)) = Registrations::new(&db)?.recorded(session, path)? {
         return match (expected, prior) {
             (Some(a), Some(b)) if a == b => Ok(()),
-            (None, None) if allocate => materialize(&db, catalog, session, path),
+            (None, None) if allocate => materialize(&db, catalog, session, &stored),
             _ => Err(format!("storage_private_root_changed: {}", path.display())),
         };
     }
