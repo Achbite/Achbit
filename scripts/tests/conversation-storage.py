@@ -139,6 +139,8 @@ def check_session_navigation(daemon, provider, session_id: str, other_id: str, r
                             text=True, capture_output=True, timeout=15)
     require(listed.returncode == 0 and session_id in listed.stdout and other_id in listed.stdout,
             f"CLI did not list shared sessions: {listed.stdout}\n{listed.stderr}")
+    # /sessions already prints both IDs. Only the second conversation has this reply.
+    selected_reply = "storage-message-2"
     ordered = sorted(before["sessions"], key=lambda item: item["id"])
     ordered.sort(key=lambda item: item["updatedAt"], reverse=True)
     ordinal = next(index + 1 for index, item in enumerate(ordered) if item["id"] == other_id)
@@ -148,6 +150,7 @@ def check_session_navigation(daemon, provider, session_id: str, other_id: str, r
     require(result.returncode == 0, f"CLI navigation failed: {stdout}\n{stderr}")
     require(other_id in stdout and "session:missing-navigation" in stderr,
             f"CLI did not open the selected Session or preserve the missing-session error: {stdout}\n{stderr}")
+    require(selected_reply in stdout, "CLI /resume by number did not show the selected conversation's reply")
     after = request(daemon, "/api/conversation/catalog")
     new_ids = {item["id"] for item in after["sessions"]} - {item["id"] for item in before["sessions"]}
     require(len(new_ids) == 1, "CLI /new did not create exactly one Session")
@@ -166,6 +169,7 @@ def check_session_navigation(daemon, provider, session_id: str, other_id: str, r
     require(tui.returncode == 0 and other_id in tui.stdout and "New conversation ready" in tui.stdout,
             f"TUI navigation failed: {tui.stdout}\n{tui.stderr}")
     require("session:missing-navigation" in tui.stdout, "TUI hid the original missing-session error")
+    require(selected_reply in tui.stdout, "TUI /resume by ID did not show the selected conversation's reply")
     require(request(daemon, "/api/conversation/catalog") == before,
             "Listing, resuming or opening an unsent TUI draft mutated the catalog")
     require(len(provider.requests) == provider_count, "Navigation unexpectedly started a Provider request")

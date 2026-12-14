@@ -19,14 +19,28 @@ require = fixture.require
 WINDOWS = os.name == 'nt'
 
 
+def path_spelling(path):
+    # Windows may return a verbatim drive or UNC path. Preserve the reported path elsewhere.
+    if not WINDOWS:
+        return path
+    path = os.path.normcase(path)
+    if path.startswith('\\\\?\\unc\\'):
+        return '\\\\' + path[8:]
+    return path.removeprefix('\\\\?\\')
+
+
 def resolved_path(value):
-    # The Windows kernel returns verbatim paths. Compare canonical names, not file IDs.
-    path = str(Path(value).resolve(strict=True))
-    if WINDOWS and path.startswith('\\\\?\\UNC\\'):
-        path = '\\\\' + path[8:]
-    elif WINDOWS and path.startswith('\\\\?\\'):
-        path = path[4:]
-    return Path(path)
+    return path_spelling(str(Path(value).resolve(strict=True)))
+
+
+def check_workspace_request(requests, workspace_id, candidate):
+    # Resolving the reported root would hide a symlink or a noncanonical path in the Plan.
+    root = resolved_path(candidate)
+    expected = [{'workspaceId': workspace_id, 'rootPath': root}]
+    reported = [{**item, 'rootPath': path_spelling(item['rootPath'])} for item in requests]
+    require(reported == expected, f'Permission request lost its actual path: {requests!r}, expected {expected!r}')
+    if WINDOWS:
+        require(resolved_path(requests[0]['rootPath']) == root, 'Windows workspace root resolves to another directory')
 
 
 def powershell_quote(value):
@@ -330,9 +344,7 @@ def check_project_workspace_and_permission(daemon, server, root, workspace):
         fixture.wait_until(lambda: fixture.projection(daemon, sid).get('pendingPlan'), 20, 'Missing workspace did not produce a user decision')
         waiting = fixture.projection(daemon, sid)
         plan = waiting['pendingPlan']
-        requests = [{**item, 'rootPath': resolved_path(item['rootPath'])} for item in plan['workspaceRequests']]
-        require(requests == [{'workspaceId': requested_id, 'rootPath': resolved_path(candidate)}],
-                'Permission request lost its actual path')
+        check_workspace_request(plan['workspaceRequests'], requested_id, candidate)
         require(requested_id not in ids(sid) and requested_id not in ids(peer), 'Unconfirmed request expanded bindings')
         require(target.read_text() == 'unchanged', 'Permission request changed the target before approval')
         if decision == 'cancel':
