@@ -146,6 +146,9 @@ fn create(app: &AppHandle, instance: &str, frame: Frame) -> Result<(), String> {
             crate::native_browser::debug::initialization_script(),
         );
     let window = builder.build().map_err(|e| e.to_string())?;
+    // A frameless Win32 window still inherits the application menu and its height.
+    #[cfg(windows)]
+    window.remove_menu().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     panel::attach(&window)?;
     #[cfg(not(target_os = "macos"))]
