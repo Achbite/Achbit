@@ -390,7 +390,7 @@ pub(super) fn activity_color(status: &str) -> Color {
     if status == "completed" {
         Color::Green
     } else if status == "active" {
-        Color::Cyan
+        Color::Reset
     } else if matches!(status, "failed" | "denied" | "indeterminate") {
         Color::Red
     } else {

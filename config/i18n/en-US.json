@@ -2200,6 +2200,8 @@
     "tui.retryWaiting": "Retrying this request · waiting for attempt {0}",
     "tui.retryConnecting": "Retrying this request · attempt {0}",
     "tui.running": "Running",
+    "tui.activeTools": "{0} running",
+    "tui.queuedTools": "{0} queued",
     "tui.waitingApproval": "Awaiting authorization",
     "tui.waitingPlan": "Awaiting plan confirmation",
     "tui.waitingReply": "Awaiting reply",

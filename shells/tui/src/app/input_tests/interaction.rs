@@ -476,6 +476,55 @@ fn spinner_follows_shared_status_and_stops_on_waiting_or_disconnect() {
 }
 
 #[test]
+fn working_line_tracks_only_current_tools_and_provider_stage() {
+    use crate::renderer::working_indicator;
+    let mut app = test_app();
+    let mut projection = waiting_projection("pendingPlan", serde_json::Value::Null);
+    projection.run.as_mut().unwrap().status = "running".into();
+    projection.assistant_draft = Some(
+        serde_json::from_value(json!({
+            "runId": "run:test", "turnId": "request:test", "blocks": [],
+            "activity": {"phase": "reasoning", "purpose": "conversation", "startedAt": "1"}
+        }))
+        .unwrap(),
+    );
+    app.projection = Some(projection.clone());
+    assert!(working_indicator(&app, 0).unwrap().contains("正在推理"));
+    let tool = |name: &str, run: &str, state: &str| {
+        serde_json::from_value(json!({
+            "activityId": name, "kind": "tool", "label": name, "runId": run, "status": state, "sequence": 1
+        })).unwrap()
+    };
+    projection.activities = vec![
+        tool("read", "run:test", "active"),
+        tool("edit", "run:test", "active"),
+        tool("build", "run:test", "requested"),
+        tool("finished", "run:test", "completed"),
+        tool("unrelated", "old", "active"),
+    ];
+    app.projection = Some(projection.clone());
+    let status = working_indicator(&app, 1).unwrap();
+    assert!(
+        status.contains("2 项执行中 · 1 项待执行 · edit"),
+        "{status}"
+    );
+    assert!(!status.contains("正在推理"));
+    projection.activities.truncate(1);
+    app.projection = Some(projection.clone());
+    assert!(working_indicator(&app, 1)
+        .unwrap()
+        .contains("运行中 · read"));
+    projection.activities.clear();
+    let draft = projection.assistant_draft.as_mut().unwrap();
+    draft.activity.as_mut().unwrap().phase = "generatingOutput".into();
+    app.projection = Some(projection.clone());
+    assert!(working_indicator(&app, 2).unwrap().contains("正在回答"));
+    projection.assistant_draft.as_mut().unwrap().run_id = "old".into();
+    app.projection = Some(projection);
+    assert!(!working_indicator(&app, 2).unwrap().contains("正在回答"));
+}
+
+#[test]
 fn streaming_markdown_updates_without_a_journal_revision_change() {
     let mut app = test_app();
     let mut projection = waiting_projection("pendingPlan", serde_json::Value::Null);

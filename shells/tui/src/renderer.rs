@@ -90,9 +90,34 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
     let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let mut label = run_label(language, Some(projection));
     if run.status == "running" {
-        if let Some(activity) = projection.activities.iter().rev().find(|activity| {
-            activity.kind == "tool" && activity.status == "active" && activity.run_id == run.run_id
-        }) {
+        let mut active = 0;
+        let mut queued = 0;
+        let mut latest = None;
+        for activity in projection.activities.iter().rev() {
+            if activity.run_id != run.run_id
+                || activity.kind != "tool"
+                || activity.not_executed.is_some()
+            {
+                continue;
+            }
+            match activity.status.as_str() {
+                "active" => {
+                    active += 1;
+                    latest.get_or_insert(activity);
+                }
+                "requested" => queued += 1,
+                _ => {}
+            }
+        }
+        if active > 1 {
+            label.push_str(" · ");
+            label.push_str(&language.format("tui.activeTools", &[active.to_string()]));
+        }
+        if queued > 0 {
+            label.push_str(" · ");
+            label.push_str(&language.format("tui.queuedTools", &[queued.to_string()]));
+        }
+        if let Some(activity) = latest {
             label.push_str(&format!(
                 " · {}",
                 activity
@@ -108,14 +133,24 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
             }
         }
     }
-    if run.status == "running"
-        && label == language.text("tui.running")
-        && projection
+    if run.status == "running" && label == language.text("tui.running") {
+        if let Some(draft) = projection
             .assistant_draft
             .as_ref()
-            .is_some_and(|d| d.blocks.iter().any(|b| b.text().is_some()))
-    {
-        label = language.text("tui.answering").into();
+            .filter(|d| d.run_id == run.run_id)
+        {
+            let key = match draft.activity.as_ref() {
+                Some(a) if a.purpose == "contextCompaction" => "agent.activity.compacting",
+                Some(a) if a.purpose == "approvalReview" => "agent.activity.reviewing",
+                Some(a) if a.phase == "reasoning" => "agent.activity.reasoning",
+                Some(a) if a.phase == "waitingResponse" => "agent.activity.waitingResponse",
+                Some(a) if a.phase == "awaitingOutput" => "agent.activity.awaitingOutput",
+                Some(a) if a.phase == "generatingOutput" => "tui.answering",
+                _ if draft.blocks.iter().any(|block| block.text().is_some()) => "tui.answering",
+                _ => "tui.running",
+            };
+            label = language.text(key).into();
+        }
     }
     Some(
         language.format(
@@ -127,7 +162,7 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
                     "•"
                 }
                 .into(),
-                format!("{}", label),
+                label,
             ],
         ),
     )
@@ -314,8 +349,14 @@ impl Renderer {
         });
         if let Some(label) = dock {
             frame.render_widget(
-                Paragraph::new(clipped(&label, rows[3].width))
-                    .style(Style::default().fg(Color::Cyan)),
+                Paragraph::new(clipped(&label, rows[3].width)).style(Style::default().fg(
+                    match run.map(|r| r.status.as_str()) {
+                        Some("failed" | "releaseFailed") => Color::Red,
+                        Some("waiting" | "indeterminate") => Color::Yellow,
+                        Some("completed") => Color::Green,
+                        _ => Color::Reset,
+                    },
+                )),
                 rows[3],
             );
         }
@@ -520,7 +561,7 @@ impl Renderer {
                     let (marker, color) = match item.status.as_str() {
                         "completed" => ("✓", Color::Green),
                         "inProgress" if ended => ("○", Color::DarkGray),
-                        "inProgress" => ("●", Color::Cyan),
+                        "inProgress" => ("●", Color::Reset),
                         "blocked" => ("!", Color::Yellow),
                         _ => ("○", Color::DarkGray),
                     };
