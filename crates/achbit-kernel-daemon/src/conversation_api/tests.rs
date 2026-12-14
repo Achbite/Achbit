@@ -45,6 +45,31 @@ fn stale_catalog_after_neighbor_deletion_keeps_only_recoverable_roots() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn startup_deletion_recovery_keeps_the_gui_and_async_worker_available() {
+    let tree = TemporaryTree::new("startup-recovery");
+    let state = crate::GuiState::open_at(&tree.0).unwrap();
+    let lock =
+        crate::conversation_catalog::catalog_connection(&state.paths.catalog_store_path).unwrap();
+    let gui = Mutex::new(state);
+    lock.execute_batch(
+        "BEGIN EXCLUSIVE;
+         INSERT INTO session_catalog VALUES ('pending','Title',NULL,'[]',NULL,'now','now');
+         INSERT INTO session_family_cleanup VALUES ('pending','pending',0,NULL,'a','o');",
+    )
+    .unwrap();
+    let roots = super::deletion::pending_deletion_roots(&gui);
+    tokio::pin!(roots);
+    tokio::select! {
+        biased;
+        _ = &mut roots => panic!("startup recovery returned while the catalog was locked"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+    }
+    assert!(gui.try_lock().is_ok());
+    lock.execute_batch("COMMIT").unwrap();
+    assert_eq!(roots.await.unwrap(), ["pending"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn catalog_waiting_on_sqlite_leaves_the_gui_and_async_worker_available() {
     let tree = TemporaryTree::new("catalog-contention");
     let gui = Mutex::new(crate::GuiState::open_at(&tree.0).unwrap());

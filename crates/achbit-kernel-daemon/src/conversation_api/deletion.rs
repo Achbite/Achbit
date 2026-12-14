@@ -198,12 +198,24 @@ fn deletion_error(error: SessionServiceError) -> Json<ApiResponse> {
     }
 }
 
+pub(super) async fn pending_deletion_roots(
+    gui: &Mutex<crate::GuiState>,
+) -> Result<Vec<String>, String> {
+    // First-run catalog writers can keep SQLite busy while the GUI is still
+    // discovering this Host. Leave both the GUI lock and the async worker free.
+    let catalog = gui
+        .lock()
+        .expect("gui state lock")
+        .paths
+        .catalog_store_path
+        .clone();
+    tokio::task::spawn_blocking(move || crate::session_deletion::pending_roots(&catalog))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 pub(crate) async fn recover_session_deletions(state: AppState) {
-    let roots = {
-        let gui = state.gui.lock().expect("gui state lock");
-        crate::session_deletion::pending_roots(&gui.paths.catalog_store_path)
-    };
-    match roots {
+    match pending_deletion_roots(&state.gui).await {
         Ok(roots) => {
             for root in roots {
                 let reply =
