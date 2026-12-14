@@ -159,7 +159,7 @@ mod tests {
                 vec![crate::conversation_catalog::ConversationWorkspaceRecord {
                     workspace_id: "workspace:child".into(),
                     display_name: "Workdir".into(),
-                    canonical_root: path.to_string_lossy().into(),
+                    canonical_root: path.canonicalize().unwrap().to_string_lossy().into(),
                     owner_session_id: Some("session:child".into()),
                     session_workdir: true,
                     created_at: crate::now_text(),

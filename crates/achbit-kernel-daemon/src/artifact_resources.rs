@@ -115,8 +115,11 @@ mod tests {
     use super::*;
     #[test]
     fn file_versions_archive_bytes_and_preserve_logical_identity() {
-        let root =
-            std::env::temp_dir().join(crate::utils::new_runtime_ref("artifact-resource").unwrap());
+        let root = std::env::temp_dir().join(
+            crate::utils::new_runtime_ref("artifact-resource")
+                .unwrap()
+                .replace(':', "-"),
+        );
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("report.md");
         std::fs::write(&source, "first version").unwrap();

@@ -228,7 +228,11 @@ async fn probe_send_failure_keeps_native_cause_without_credentials() {
     assert_eq!(failure.code, "provider_transport_failed");
     let message = failure.safe_message();
     assert!(message.contains("[send]"));
-    assert!(message.contains("Connection refused"), "{message}");
+    #[cfg(windows)]
+    let refused = "os error 10061"; // WSAECONNREFUSED, regardless of the OS language.
+    #[cfg(not(windows))]
+    let refused = "Connection refused";
+    assert!(message.contains(refused), "{message}");
     assert!(!message.contains("probe-secret"));
 }
 

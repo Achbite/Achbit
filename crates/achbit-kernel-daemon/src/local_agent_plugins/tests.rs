@@ -339,7 +339,7 @@ fn empty_selection_does_not_load_the_plugin_catalog() {
 
 #[test]
 fn bundled_skill_catalog_uses_published_files_and_respects_individual_switches() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let root = Path::new("../../skills");
     let disabled = "plugin://achbit-backend-design@builtin";
     let entries = bundled_skill_entries(&[disabled.to_owned()]).unwrap();
     assert_eq!(entries.len(), 4);
@@ -398,7 +398,7 @@ fn unavailable_plugins_preserve_their_errors_without_blocking_selected_skills() 
     .unwrap();
     fs::write(
         directory.0.join("good/SKILL.md"),
-        "# Good Skill\nRead the selected document.",
+        "# Good Skill\nRead the selected fixture-only document.",
     )
     .unwrap();
     let unreadable = directory.0.join("bad/SKILL.md");
@@ -422,11 +422,17 @@ fn unavailable_plugins_preserve_their_errors_without_blocking_selected_skills() 
         .unwrap();
     assert_eq!(good["available"], true);
     let found = search_plugins(&settings, &[], "good", 10, 0, false).unwrap();
-    assert_eq!(
-        search_plugins(&settings, &[], "selected document", 10, 0, false).unwrap()["total"],
-        0
-    );
-    assert_eq!(found["total"], 1);
+    let by_body = search_plugins(
+        &settings,
+        &[],
+        "selected fixture-only document",
+        10,
+        0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(by_body["total"], 0, "{by_body}");
+    assert_eq!(found["total"], 1, "{found}");
     for key in ["uri", "displayName", "shortDescription"] {
         assert_eq!(found["plugins"][0][key], good[key]);
     }
@@ -441,7 +447,7 @@ fn unavailable_plugins_preserve_their_errors_without_blocking_selected_skills() 
         (
             "good",
             "Good Skill",
-            "Read the selected document.",
+            "Read the selected fixture-only document.",
             "good",
             "提供任务方法与指导资料。",
         ),

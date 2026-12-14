@@ -684,7 +684,7 @@ fn native_pdf_reads_original_bytes_and_keeps_workspace_authority() {
     let bytes = b"%PDF-1.7\n\0\xffbinary";
     fs::write(tree.0.join("source.pdf"), bytes).unwrap();
     let mut workspace = catalog_fixture().workspaces.remove(0);
-    workspace.canonical_root = tree.0.to_string_lossy().to_string();
+    workspace.canonical_root = tree.0.canonicalize().unwrap().to_string_lossy().to_string();
     workspace.owner_session_id = Some("session:pdf".into());
     let mut reference = crate::local_agent_api::LocalProviderFileReference {
         workspace_id: workspace.workspace_id.clone(),

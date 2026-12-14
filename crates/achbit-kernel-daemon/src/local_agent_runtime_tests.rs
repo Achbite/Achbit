@@ -89,7 +89,7 @@ for line in sys.stdin:
 "#).unwrap();
         gui.lock().unwrap().user_settings["mcp.servers"] = json!(serde_json::to_string(&json!([{
             "id":"prepare-gate", "name":"Prepare gate", "transport":"stdio", "command":"python3",
-            "args":format!("{} {}", script.display(), listener.local_addr().unwrap().port()), "enabled":true
+            "args":format!("'{}' {}", script.display().to_string().replace('\'', "'\\''"), listener.local_addr().unwrap().port()), "enabled":true
         }])).unwrap());
         // Match the settings API: registrations publish to both GUI configuration
         // and the immediate settings projection before a run captures them.
