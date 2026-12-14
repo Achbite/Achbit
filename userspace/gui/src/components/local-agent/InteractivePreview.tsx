@@ -76,8 +76,8 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
     if (!frameHovered) return;
     // A move back to the host may be delivered without a pointerout in the frame.
     const leave = () => setFrameHovered(false);
-    window.addEventListener('pointermove', leave, true);
-    window.addEventListener('blur', leave);
+    window.addEventListener('pointermove', leave, { capture: true, once: true });
+    window.addEventListener('blur', leave, { once: true });
     return () => {
       window.removeEventListener('pointermove', leave, true);
       window.removeEventListener('blur', leave);
@@ -157,7 +157,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const actions = <>
       <PreviewAction labelled={labelled} {...identity.action('toggle-source', 'click')} icon="code" size={inline ? 'compact' : 'standard'}
         aria-label={sourceLabel} aria-pressed={showSource} disabled={content === null}
-        onClick={() => { setShowSource(value => !value); setPanel(null); retain(); finishTool(); }} />
+        onClick={() => { setShowSource(value => !value); setFrameHovered(false); setPanel(null); retain(); finishTool(); }} />
       <ContentImageSave withLabel={labelled} {...identity.action('save', 'click')} disabled={!ready || showSource}
         createImage={signal => previewImage(frame.current?.contentWindow ?? null, title, signal)} />
       <PreviewAction labelled={labelled} {...identity.action('reload', 'click')} icon="refresh" size={inline ? 'compact' : 'standard'} aria-label={reloadLabel}
