@@ -31,7 +31,7 @@
 .local-agent { --reader-tree-surface:color-mix(in srgb,var(--ac-surface) 97%,var(--ac-foreground)); }
 /* Two coordinated cards in split view, separated only by the existing resize hit area. */
 .local-agent--reading:not(.local-agent--expanded) { isolation:isolate; background:var(--ac-background); }
-.local-agent--reading:not(.local-agent--expanded)::before { content:''; position:absolute; inset:0; grid-column:1 / 2; grid-row:2 / -1; z-index:0; border-radius:var(--ac-radius-inner); background:var(--ac-surface); pointer-events:none; }
+.local-agent--reading:not(.local-agent--expanded)::before { content:''; position:absolute; inset:0; grid-column:1 / 2; grid-row:2 / -1; z-index:0; border-radius:var(--ac-radius-inner); background:var(--conversation-paper); pointer-events:none; }
 .local-agent--reading.local-agent--external-header:not(.local-agent--expanded)::before { grid-row:1 / -1; }
 .local-agent--reading > .local-agent__chat-surface > .local-agent__viewport { z-index:1; }
 .local-agent--reading > .local-agent__reader { position:relative; z-index:1; }

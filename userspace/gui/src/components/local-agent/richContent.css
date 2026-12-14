@@ -20,28 +20,30 @@
 .conversation-markdown :not(pre) > code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); overflow-wrap: anywhere; }
 /* The chat reading style is scoped to the transcript, independent of document previews. */
 .local-agent__transcript .conversation-markdown {
-  font-family: var(--ac-font-ui); font-weight: 400; line-height: 1.85;
-  color: var(--ac-foreground); font-kerning: normal;
+  font-family: var(--ac-font-ui); font-weight: 400; line-height: 1.8;
+  color: var(--ac-foreground-strong); font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
 }
 .local-agent__transcript .conversation-markdown :is(h1, h2, h3, h4, h5, h6) {
-  font-weight: 560; color: var(--ac-foreground); line-height: 1.45;
+  font-weight: var(--ac-weight-semibold); color: inherit; line-height: 1.45;
   margin-block: 1.35em .55em; text-wrap: pretty;
 }
 .local-agent__transcript .conversation-markdown > :first-child { margin-top: 0; }
-.local-agent__transcript .conversation-markdown strong { font-weight: 550; }
-.local-agent__transcript .conversation-markdown > p > strong:only-child { font-weight: 600; font-size: 1.08em; }
+.local-agent__transcript .conversation-markdown strong { font-weight: var(--ac-weight-semibold); }
+.local-agent__transcript .conversation-markdown > p > strong:only-child { font-size: 1.08em; }
 .local-agent__transcript .conversation-markdown :not(pre) > code {
-  font: .91em/1.5 var(--ac-font-code); padding: .06em .24em; border-radius: .3em;
-  background: color-mix(in srgb, var(--ac-foreground) 4.5%, transparent);
-  color: color-mix(in srgb, var(--ac-foreground) 88%, var(--ac-surface));
+  font: .91em/1.5 var(--ac-font-code); padding: 0 .4em; border-radius: .44em;
+  background: color-mix(in srgb, var(--ac-foreground-strong) 9.5%, transparent);
+  color: inherit;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
+.local-agent__transcript .conversation-markdown li::marker { color: color-mix(in srgb, currentColor 73%, transparent); }
 .local-agent__transcript .conversation-markdown :is(ul, ol) { padding-inline-start: 1.36em; }
 .local-agent__transcript .conversation-markdown li + li { margin-top: .82em; }
 /* On Windows inline code can fill almost the entire line box. Tight lists have no paragraph spacing. */
 .local-agent__transcript[data-platform='windows'] .conversation-markdown li > .conversation-code { margin-block: .35em; }
 @media (prefers-contrast: more) {
-  .local-agent__transcript .conversation-markdown :not(pre) > code { color: var(--ac-foreground); }
+  .local-agent__transcript .conversation-markdown :not(pre) > code { outline: 1px solid var(--ac-muted); }
 }
 /* Scroll overlong inline math locally. The grid exports the math baseline; compensated
    ink space keeps ordinary italic subscripts and fraction glyphs out of the scrollbars. */
@@ -129,6 +131,14 @@
   padding-block: .42em; border-bottom-color: color-mix(in srgb, var(--ac-foreground) 15%, transparent);
   color: var(--ac-foreground); font-weight: 600;
 }
+/* Opaque cells also cover scrolled text under the pinned first column. */
+.local-agent__transcript .conversation-table :is(th, td) {
+  background: var(--conversation-paper, var(--ac-surface));
+  color: inherit; line-height: 1.65;
+  border-bottom-color: color-mix(in srgb, currentColor 5%, transparent);
+}
+.local-agent__transcript .conversation-table th { border-bottom-color: color-mix(in srgb, currentColor 12%, transparent); }
+.local-agent__transcript .conversation-table td { padding-block: .65em; }
 .conversation-table [data-column='label'] { min-width: 12em; }
 .conversation-table [data-column='prose'] { min-width: 19em; }
 .conversation-table-scroll tr[data-pin-leading] > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
