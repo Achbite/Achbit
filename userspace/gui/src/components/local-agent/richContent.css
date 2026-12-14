@@ -38,6 +38,8 @@
 }
 .local-agent__transcript .conversation-markdown :is(ul, ol) { padding-inline-start: 1.36em; }
 .local-agent__transcript .conversation-markdown li + li { margin-top: .82em; }
+/* On Windows inline code can fill almost the entire line box. Tight lists have no paragraph spacing. */
+.local-agent__transcript[data-platform='windows'] .conversation-markdown li > .conversation-code { margin-block: .35em; }
 @media (prefers-contrast: more) {
   .local-agent__transcript .conversation-markdown :not(pre) > code { color: var(--ac-foreground); }
 }

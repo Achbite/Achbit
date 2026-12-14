@@ -27,4 +27,26 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
       neighborHit:button.contains(document.elementFromPoint(n.left+n.width/2,n.top+n.height/2)) };
   })()`);
   await record('rich-content-narrow-pane-boundaries', { math, table }, math.extent<=math.pane+1 && math.local>0 && math.source>400 && math.trailing && table.columns===6 && table.end && table.lastHit && table.lastValue && table.neighborHit);
+
+  // Exercise the platform gate in the real transcript, not native macOS font rendering.
+  const userAgent = await evaluate('navigator.userAgent');
+  try {
+    for (const platform of ['Win32', 'MacIntel', 'Linux x86_64']) {
+      await cmd('Emulation.setUserAgentOverride', { userAgent, platform });
+      await navigate('messages', { 'code-spacing': '1', width: 'narrow' });
+      await until(`document.querySelector('.local-agent__transcript li > .conversation-code')`);
+      const layout = await evaluate(`(() => {
+        const block = document.querySelector('.local-agent__transcript li > .conversation-code');
+        const md = block.closest('.conversation-markdown'), size = parseFloat(getComputedStyle(md).fontSize);
+        const style = getComputedStyle(block), topLevel = md.querySelector(':scope > .conversation-code');
+        return { above: parseFloat(style.marginTop) / size, below: parseFloat(style.marginBottom) / size,
+          outside: parseFloat(getComputedStyle(topLevel).marginTop) / size };
+      })()`);
+      const expected = platform === 'Win32' ? .35 : 0;
+      await record('chat-code-spacing-' + platform.split(' ')[0], layout, Math.abs(layout.above - expected) < .01
+        && Math.abs(layout.below - expected) < .01 && Math.abs(layout.outside - .8) < .01);
+    }
+  } finally {
+    await cmd('Emulation.setUserAgentOverride', { userAgent: '' });
+  }
 }
