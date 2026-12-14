@@ -133,6 +133,23 @@ def check_minimal_project(host, view, workspace):
     return managed
 
 
+def check_local_commands(term, state):
+    """Errors must consume the submitted command without swallowing the next line."""
+    requests = len(state.requests)
+    for command in (b'/cancel-plan', b'/attach', b'/detach', b'/resume bad-selector', b'/show'):
+        mark = len(term.data)
+        term.send(command + b'\r')
+
+        def committed():
+            term.pump()
+            return re.search(rb'achbit> ([^\r\n\x1b]*)\r*\n', term.data[mark:])
+
+        line = h.wait_until(committed, 8, f'No submitted line for {command!r}')
+        h.require(line.group(1) == command, f'Expected {command!r}, got {line.group(1)!r}')
+        term.seen(b'achbit> ', mark + line.end())
+    h.require(len(state.requests) == requests, 'A local command reached the Provider')
+
+
 def exercise(hst, state, workspace, tui, env):
     args = ['achbit-tui' if tui else 'achbit', '--minimal', '-C', '.', '--no-auto-start-kernel']
     if tui: args += ['--language','en-US']
@@ -141,6 +158,7 @@ def exercise(hst, state, workspace, tui, env):
     try:
         term.seen(b'\x1b[?2004h'); term.seen(b'Ready' if tui else b'achbit> ')
         if tui: h.require(sessions(hst)==before, 'Opening a TUI draft created a Session')
+        else: check_local_commands(term, state)
         term.send('xy'); term.send(b'\x1b[D'); term.send('中'); term.send(b'\r')
         sid = h.wait_until(lambda: next(iter(sessions(hst)-before),None),12,'no fresh session')
         def p(): return h.projection(hst,sid)

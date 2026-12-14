@@ -70,6 +70,17 @@ export async function checkFileAttachmentCards({ navigate, evaluate, cmd, until,
     assert.ok(!(await texts(card(html))).includes('unexpected')); assert.match(await texts(card(html)),/只读 HTML 正例/);
     await record('attachment-cards-'+mode,{mode,folder:owner+folder,vscode:[text,html,pdf],thumbnails:['text','inert HTML','PDF first page','decode/size error'],lightbox:true},true);
     await hit(card(text)); await until(`document.querySelector('${pane} .cm-content')?.textContent.includes('保留输入区原文')`);
+    if (mode === 'sent') {
+      // Opening a neighbouring file narrows the transcript. A tail correction must
+      // not put a different card under the pointer when the next file is clicked.
+      await frame();
+      const inView = await evaluate(`(() => {
+        const card = document.querySelector('${card(html)}'), r = card.getBoundingClientRect();
+        const body = card.closest('.local-agent__body').getBoundingClientRect();
+        return r.top >= body.top && r.bottom <= body.bottom && card.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+      })()`);
+      assert.ok(inView, 'sent HTML card remains visible beside the first text preview');
+    }
     await showRail(); await hit(card(html)); await untilVisible(pane+' iframe[sandbox=""]');
     const markup = await evaluate(`document.querySelector('${pane} iframe').srcdoc`); assert.match(markup,/<h1>只读 HTML 正例<\/h1>/);
     // The iframe swaps processes when its sandboxed srcdoc commits. Re-observe the

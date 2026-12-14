@@ -4,9 +4,11 @@ import './modalDialog.css';
 import { captureFocusReturn, focusOpenedPanel, returnInteractionFocus, useInteractionFocus } from '../components/shared/interactionFocus';
 
 /** The native top layer owns focus containment, nested dialogs and background inertness. */
-export default function ModalDialog({ children, onClose, busy = false, className = '', ...label }: {
+export default function ModalDialog({ children, onClose, initialFocusRef, returnFocusRef, busy = false, className = '', ...label }: {
   children: React.ReactNode;
   onClose: () => void;
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
   busy?: boolean;
   className?: string;
   'aria-label'?: string;
@@ -14,20 +16,27 @@ export default function ModalDialog({ children, onClose, busy = false, className
 }) {
   const interaction = useInteractionFocus();
   // Capture before children with autoFocus mount, including mouse triggers on macOS.
-  const origin = useRef(interaction ? interaction.capture() : captureFocusReturn());
+  const origin = useRef(interaction ? interaction.capture(returnFocusRef?.current) : captureFocusReturn(returnFocusRef?.current));
   const ref = useRef<HTMLDialogElement>(null);
   const state = useRef({ onClose, busy });
   state.current = { onClose, busy };
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
+    // Child refs are attached before the layout effect. A closed dialog cannot receive focus.
+    const field = initialFocusRef?.current;
+    if (field && dialog.contains(field)) field.focus({ preventScroll: true });
     const active = dialog.ownerDocument.activeElement;
-    if (interaction?.keyboard === false && active instanceof HTMLElement
+    if (active !== field && interaction?.keyboard === false && active instanceof HTMLElement
       && active.matches('button, summary, a[href], select, input[type="checkbox"], input[type="radio"], input[type="range"], [role="button"], [role="tab"]')) {
       focusOpenedPanel(dialog, null, interaction);
     }
     return () => {
       dialog.close();
+      // A removed menu item cannot receive native focus. The old button may still be
+      // active inside the closing dialog until React unmounts the portal.
+      const remaining = dialog.ownerDocument.activeElement;
+      if (remaining instanceof HTMLElement && dialog.contains(remaining)) remaining.blur();
       if (interaction) interaction.restore(origin.current);
       else returnInteractionFocus(origin.current, true);
     };

@@ -22,7 +22,7 @@ export async function checkCompletionWindow({ navigateEntry, evaluate, cmd, clic
 // Cross the production settings navigation and measure the active pane, not the window width.
 export async function checkSettingsPages(controls) {
   const { navigate, evaluate, cmd, click, until, frame, record } = controls;
-  const pages = ['general', 'gui', 'agent', 'members', 'environment', 'permissions', 'llm', 'plugins', 'about'];
+  const pages = ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'storage', 'about'];
   for (const [mode, viewport, language, font] of [['light',1120,'zh-CN','normal'], ['dark',620,'en-US','large']]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width: viewport, height: 780, deviceScaleFactor: 1, mobile: false });
     await navigate('settings-layout', { fullSettings: '1', theme: mode, lang: language, font });
@@ -30,7 +30,27 @@ export async function checkSettingsPages(controls) {
       const nav = `.settings-nav-group > button:nth-of-type(${index + 1})`;
       await click(nav);
       await until(`document.querySelector('#setting-page-${page}:not([hidden]) h2')`);
+      if (page === 'permissions') {
+        const env = '#setting-page-permissions details#setting-page-environment';
+        await until(`document.querySelector('${env} > summary')`);
+        if (!await evaluate(`document.querySelector('${env}').open`)) await click(env+' > summary');
+        await until(`document.querySelector('${env}[open] > button')?.getClientRects().length > 0`);
+        const facts = await evaluate(`(() => {
+          const detail = document.querySelector('${env}');
+          return {heading:detail.querySelector('summary').innerText, fields:detail.querySelectorAll('dd').length,
+            refresh:detail.querySelector(':scope > button').innerText, border:getComputedStyle(detail).borderBottomWidth};
+        })()`);
+        await record('settings-environment-'+mode, facts, !!facts.heading && facts.fields>=2 && !!facts.refresh && facts.border==='0px');
+      }
       if (page === 'members') {
+        const registry = '#setting-page-members .project-registry-table';
+        await until(`document.querySelector('${registry} td[role=status], ${registry} td [role=status]')`);
+        const empty = await evaluate(`(() => {
+          const table=document.querySelector('${registry}'), cell=table.querySelector('tbody td');
+          return {columns:table.querySelectorAll('th[scope=col]').length, span:cell.colSpan, center:getComputedStyle(cell).textAlign,
+            selectable:table.querySelectorAll('tbody button').length};
+        })()`);
+        await record('settings-empty-agents-'+mode, empty, empty.columns===4 && empty.span===4 && empty.center==='center' && empty.selectable===0);
         const link = '.project-registry-settings-link';
         const entryIcons = await evaluate(`document.querySelector('${link}').querySelectorAll('svg').length`);
         await click(link);
@@ -54,7 +74,14 @@ export async function checkSettingsPages(controls) {
       }
       const choices = {gui: '.settings-theme-card', members: '#setting-page-members .ac-segmented-control button', plugins: '.plugin-manager__nav button'}[page];
       if (choices) actual.sameSelection = await evaluate(`(async()=>{const a=document.querySelector('${choices}[aria-pressed=true]'),b=document.querySelector('${nav}');
-        await Promise.all([a,b].flatMap(el=>el.getAnimations().map(t=>t.finished)));return getComputedStyle(a).backgroundColor===getComputedStyle(b).backgroundColor})()`);
+        const painted=a.querySelector('.settings-theme-label') || a;
+        await Promise.all([a,b,painted].flatMap(el=>el.getAnimations().map(t=>t.finished)));
+        if (a.matches('.settings-theme-card')) {
+          const check = a.querySelector('.settings-selection-check');
+          if (painted===a || !check || getComputedStyle(check).visibility!=='visible' ||
+            [...document.querySelectorAll('.settings-theme-card[aria-pressed=false] .settings-selection-check')].some(e=>getComputedStyle(e).visibility!=='hidden')) return false;
+        }
+        return getComputedStyle(painted).backgroundColor===getComputedStyle(b).backgroundColor})()`);
       await record(`settings-${page}-${mode}`,actual,actual.sameSelection!==false && actual.uniformSelection!==false && !!actual.title && actual.navSelected==='page' && actual.visiblePages===1 && actual.actions>0 && actual.overflow<=1 && actual.navOverflow<=1 && !actual.outside.length && !actual.alerts.length);
       if (page === 'llm') await checkModelSourceSelection(controls, mode, nav);
     }

@@ -88,16 +88,34 @@ class State(fixture.ProviderState):
                     if event['type'] == 'agent.task.created' and event['payload'].get('createsAgent')}
         expected_targets = children | ({sid} if children else set())
         snapshot = next(event['payload']['runtimeSnapshot'] for event in reversed(history) if event['type'] == 'run.started')
-        if not any(tool['name'] == 'session.read' and tool['availability'] == 'callable' for tool in snapshot['tools']):
+        descriptor = next((tool for tool in snapshot['tools']
+                           if tool['name'] == 'session.read' and tool['availability'] == 'callable'), None)
+        if not descriptor:
             expected_targets.clear()
+        indexed = bool(descriptor and 'query' in descriptor['inputSchema']['properties'])
+        managed = any(event['type'] == 'session.created' and event['payload'].get('agentContext')
+                      or event['type'] == 'run.started' and event['payload']['runtimeSnapshot'].get('projectAssignment')
+                      for event in history)
+        discovery = indexed and not managed
+        require(not discovery or lane.startswith('MAIN_'), f'{lane}: unexpected history discovery')
         reader = names.get('session.read')
-        require(bool(reader) == bool(expected_targets), f'{lane}: history availability differs from {expected_targets}')
+        require(bool(reader) == (discovery or bool(expected_targets)),
+                f'{lane}: history availability differs from {expected_targets}, discovery={discovery}')
         if reader:
             schema = next(tool['function']['parameters'] for tool in body['tools'] if tool['function']['name'] == reader)
-            require(set(schema['properties']['sessionId']['enum']) == expected_targets,
-                    f'{lane}: history exposes the wrong Session targets')
-            require(set(schema['properties']['view']['enum']) == {'resources'},
-                    f'{lane}: creation alone must not expose a member transcript')
+            properties = schema['properties']
+            require('throughSequence' not in properties, f'{lane}: handoff boundary exposed')
+            if discovery:
+                require(properties['query']['type'] == 'string' and 'sessionId' not in schema.get('required', [])
+                        and 'enum' not in properties['sessionId']
+                        and set(properties['view']['enum']) == {'summary', 'messages', 'tools', 'plans', 'context',
+                            'reasoning', 'images', 'resources', 'search', 'around', 'run', 'failures'},
+                        f'{lane}: ordinary Session cannot discover eligible history')
+            else:
+                require('query' not in properties and set(properties['sessionId']['enum']) == expected_targets,
+                        f'{lane}: history exposes the wrong Session targets')
+                require(set(properties['view']['enum']) == {'resources'},
+                        f'{lane}: creation alone must not expose a member transcript')
         with self.lock:
             previous = self.lanes.setdefault(lane, [])
             if previous:
@@ -108,7 +126,8 @@ class State(fixture.ProviderState):
                 require(current_fixed == previous_fixed, f'{lane}: unrelated tool directory changed between requests')
                 if body['tools'] != previous[-1]['tools'] and reader:
                     old_reader = next((tool for tool in previous[-1]['tools'] if tool['function']['name'] == reader), None)
-                    require(not old_reader or set(old_reader['function']['parameters']['properties']['sessionId']['enum']) != expected_targets,
+                    require(not discovery and (not old_reader or
+                            set(old_reader['function']['parameters']['properties']['sessionId']['enum']) != expected_targets),
                             f'{lane}: history definition changed without a change of scope')
             previous.append(body)
             ordinal = len(previous)

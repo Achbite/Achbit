@@ -14,10 +14,9 @@ export const isImageAttachment = (ref: FilesystemReference) => ref.kind === 'fil
 
 export type ThumbnailFormat = 'text' | 'html' | 'pdf' | 'binary';
 export function thumbnailFormat(path: string, mediaType = ''): ThumbnailFormat {
+  if (isUnpreviewableBinary(path, mediaType)) return 'binary';
   const format = documentFormat(path, mediaType);
   if (format === 'pdf' || format === 'html') return format;
-  if (format === 'markdown' || mediaType.startsWith('text/')) return 'text';
-  if (isUnpreviewableBinary(path, mediaType)) return 'binary';
   return 'text'; // Let the bounded, strict decoder decide for unknown and extensionless files.
 }
 

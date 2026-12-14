@@ -89,7 +89,11 @@ window.__TAURI__ = {
     if (command === 'achbit_save_plugin_text') marketplace.nativeExports.push({ filename: String(args?.filename), text: String(args?.text) });
     if (command === 'achbit_open_external_url') marketplace.externalUrls.push(String(args?.url));
     if (command === 'achbit_update_status') return status as T;
-    if (command === 'achbit_update_check') publish('current');
+    if (command === 'achbit_update_check') {
+      publish('checking');
+      await frame();
+      publish('current');
+    }
     if (command === 'achbit_completion_sound') return { path: '/fixture/completion.wav', custom: true } as T;
     if (command === 'achbit_set_completion_sound') return { path: '/fixture/default.wav', custom: false } as T;
     return undefined as T;
@@ -102,6 +106,14 @@ window.__TAURI__ = {
 window.fetch = async (input, init) => {
   const url = new URL(String(input), location.href);
   const path = url.pathname;
+  if (path === '/api/conversation/storage/overview' && url.searchParams.has('light')) {
+    return Response.json({ ok: true, data: { sessions: 7, branches: 1, archived: 2, pending: 0 } });
+  }
+  if (path === '/api/conversation/history') return Response.json({ ok: true, data: { enabled: true, disabledSessionIds: [], indexedMessages: 9, indexing: false } });
+  if (path === '/api/conversation/task-notes') return Response.json({ ok: true, data: { enabled: false, notes: [], choices: [] } });
+  if (path === '/api/conversation/collaboration' && JSON.parse(String(init?.body)).action === 'template.list') {
+    return Response.json({ ok: true, data: { templates: [] } });
+  }
   if (url.hostname === 'api.github.com' || url.hostname === 'registry.npmjs.org') {
     marketplace.externalReads.push(url.href);
     if (path === '/repos/example/plugins/contents/plugins.json') return Response.json({ plugins: [
@@ -279,9 +291,31 @@ function Fixture() {
             if (bounds(feedback).y < actionBottom - 1) measured.issues.push('feedback interrupts actions');
           });
           if (phase === 'checking' && !(buttons()[0] as HTMLButtonElement).disabled) measured.issues.push('busy action enabled');
+          if (phase === 'current' && document.querySelector('.settings-runtime-card [role="status"]')?.textContent) {
+            measured.issues.push('automatic status replayed as a manual result');
+          }
           issues.push(...measured.issues.map(issue => `${lang}/${size}/${phase}: ${issue}`));
           results.push({ page: 'about', size, lang, fontScale, phase, ...measured });
         }
+      }
+      configure('about', 620, 'en-US'); publish('idle'); await frame();
+      const checkButton = document.querySelector<HTMLButtonElement>('.settings-runtime-card .settings-actions button')!;
+      const checks = () => calls.filter(command => command === 'achbit_update_check').length;
+      const before = checks();
+      checkButton.focus(); checkButton.click();
+      await Promise.resolve(); checkButton.click();
+      await frame(); await frame();
+      const feedback = () => document.querySelector('.settings-runtime-card [role="status"]')?.textContent;
+      if (checks() !== before + 1 || document.activeElement !== checkButton) issues.push('duplicate check or lost focus');
+      if (!feedback()?.includes('You are up to date')) issues.push('manual check result missing');
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      if (!feedback()?.includes('You are up to date')) issues.push('manual check feedback disappeared early');
+      await new Promise(resolve => setTimeout(resolve, 700));
+      if (feedback()) issues.push('manual check feedback did not expire');
+      publish('error'); await frame();
+      await new Promise(resolve => setTimeout(resolve, 3200));
+      if (!document.querySelector('.settings-runtime-card [role="alert"]')?.textContent?.includes('original error retained')) {
+        issues.push('error did not persist');
       }
       for (const next of ['appearance', 'plugins', 'general'] as const) {
         configure(next, 380, 'en-US'); await frame();

@@ -30,7 +30,7 @@ export default function ModelPickerDialog({ connection, adapter, onClose, onSave
     try {
       const profile = { ...preset, id: custom.id, connectionId: connection.id };
       const saved = requireServiceData(await patchLlmProfiles({ profile }));
-      if (!saved.profiles.some(item => item.id === profile.id)) throw new Error(text('保存结果中没有此模型。', 'Saved model is missing from the response.'));
+      if (!saved.profiles.some(item => item.id === profile.id)) throw new Error(text('保存结果中没有此模型', 'Saved model is missing from the response'));
       await onSaved();
     } catch (reason) { setError(serviceErrorMessage(reason)); }
     finally { pending.current = false; setBusy(false); }
@@ -62,7 +62,7 @@ export default function ModelPickerDialog({ connection, adapter, onClose, onSave
                 <span className="model-picker-candidate__check" aria-hidden="true"><UiIcon name="check" size={14} /></span></span>
             </Button>)}
           </div>
-          {!candidates.length && <p className="model-picker-empty">{adapter.models.length ? text('没有匹配的型号', 'No matching models') : text('此提供商没有内置型号模板，可添加自定义模型。', 'This provider has no model templates. Add a custom model.')}</p>}
+          {!candidates.length && <p className="model-picker-empty">{adapter.models.length ? text('没有匹配的型号', 'No matching models') : text('此提供商没有内置型号模板，可添加自定义模型', 'Add a custom model for this provider without built-in templates')}</p>}
           {error && <p className="settings-error" role="alert">{error}</p>}
         </div>
         <footer><span className="model-picker-status" role="status">{busy ? text('正在添加…', 'Adding…') : preset?.model ?? text('请选择具体型号', 'Choose a model')}</span>

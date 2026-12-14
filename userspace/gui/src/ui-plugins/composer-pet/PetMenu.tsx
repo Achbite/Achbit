@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { settingText, t, type UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import { Button, ContextMenu, UiIcon } from '../../ui-components';
 import { useUiPlugins } from '../UiPlugins';
-import { BUILTIN_PETS, installedPets, PET_SETTING } from './catalog';
+import { petChoices, PET_SETTING } from './catalog';
 
 export interface PetMenuPosition { x: number; y: number; origin: HTMLElement | null }
 
@@ -16,9 +16,7 @@ export function PetMenu({ id, position, anchor, language, sleeping, canSleep, on
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const restore = useRef(true);
-  const labels = settingText(language, PET_SETTING)?.options;
-  const choices = [...BUILTIN_PETS.map(value => ({ value, label: labels?.[value] ?? value })),
-    ...installedPets(entries).map(pet => ({ value: pet.value, label: pet.name }))];
+  const choices = petChoices(language, entries);
 
   useLayoutEffect(() => {
     const menu = document.getElementById(id);

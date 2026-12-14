@@ -6,7 +6,13 @@ import { readFile } from 'node:fs/promises';
 // --conversation-composer-overlap, so the last 68px+composer of the scroll range is
 // unreachable. Anything end-aligned at the transcript tail must therefore keep the
 // composer clearance or it parks behind the editor with no scroll left to reach it.
-const css = await readFile(new URL('../src/components/local-agent/localAgentPanel.css', import.meta.url), 'utf8');
+const entry = new URL('../src/components/local-agent/localAgentPanel.css', import.meta.url);
+const imports = (await readFile(entry, 'utf8')).trim().split('\n');
+const css = (await Promise.all(imports.map(line => {
+  const match = /^@import '(.+)';$/.exec(line);
+  assert.ok(match, `Expected a local panel stylesheet import, got ${line}`);
+  return readFile(new URL(match[1], entry), 'utf8');
+}))).join('\n');
 
 function ruleBody(selector) {
   const start = css.indexOf(selector + ' {');

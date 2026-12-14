@@ -1,14 +1,20 @@
-//! The Kernel Host registers its own trusted executable as a shell supervisor.
-//! The supervisor owns sandbox-exec directly, including when the PTY becomes
-//! the controlling terminal. The Host's NOTE_EXIT registration precedes spawn.
+//! A fresh guardian owns the command and remains its group leader on a pipe or PTY.
+//! On unexpected Host exit only this live guardian can stop its own Host Shell group.
+//! macOS workspace commands also retain the existing sandbox scope cleanup.
+mod host_group;
 mod receipt;
-use super::{exit_wait, terminate_process_scope, AgentShellTempDir, PreparedShellCommand};
+#[cfg(target_os = "macos")]
+use super::terminate_process_scope;
+use super::{exit_wait, AgentShellTempDir, PreparedShellCommand};
+#[cfg(target_os = "macos")]
+use crate::workspace_sandbox::MACOS_SANDBOX_EXEC;
 use achbit_kernel_abi::{KernelError, KernelResult};
 pub(super) use receipt::Receipt;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::io::Write;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -20,7 +26,7 @@ use std::time::{Duration, Instant};
 const ENTRY: &str = "--workspace-shell-guardian";
 static HOST: OnceLock<PathBuf> = OnceLock::new();
 
-/// Called before the Host creates its async runtime or launches a workspace shell.
+/// Called before the Host creates its async runtime or launches a shell.
 pub fn initialize_workspace_shell_owner() -> io::Result<()> {
     let binary = std::env::current_exe()?;
     let mut args = std::env::args_os().skip(1);
@@ -46,7 +52,7 @@ pub fn initialize_workspace_shell_owner() -> io::Result<()> {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "invalid workspace Shell owner or temporary directory",
+        "invalid Shell owner or temporary directory",
     )
 }
 
@@ -70,23 +76,32 @@ pub(super) fn wrap(
     temporary: &Path,
     owner_root: &AgentShellTempDir,
 ) -> KernelResult<(PreparedShellCommand, Option<Receipt>)> {
-    let Some(host) = HOST.get().filter(|_| execution_scope == "workspace") else {
+    let Some(host) = HOST.get() else {
+        return Ok((command, None));
+    };
+    let host_shell = execution_scope == "host";
+    // Linux workspace execution already has a bubblewrap death watch. Exiting
+    // PID 1 also terminates all other processes in its PID namespace.
+    if cfg!(target_os = "linux") && (!host_shell || std::process::id() == 1) {
         return Ok((command, None));
     };
     let scope = owner_root.scope.as_str();
     let root = owned_root(temporary, scope)
         .and_then(fs::symlink_metadata)
-        .map_err(|e| KernelError::Other(format!("workspace Shell scratch identity: {e}")))?;
-    if !root.is_dir()
-        || (root.dev(), root.ino()) != owner_root.identity
-        || command.program != Path::new("/usr/bin/sandbox-exec")
-    {
+        .map_err(|e| KernelError::Other(format!("Shell scratch identity: {e}")))?;
+    #[cfg(target_os = "macos")]
+    if !host_shell && command.program != Path::new(MACOS_SANDBOX_EXEC) {
         return Err(KernelError::Other(
-            "workspace Shell requires its original sandbox and scratch".into(),
+            "Workspace Shell requires its original sandbox".into(),
         ));
     }
-    let receipt = Receipt::create(temporary)
-        .map_err(|e| KernelError::Other(format!("workspace Shell launch receipt: {e}")))?;
+    if !root.is_dir() || (root.dev(), root.ino()) != owner_root.identity {
+        return Err(KernelError::Other(
+            "Shell requires its original scratch".into(),
+        ));
+    }
+    let receipt = Receipt::create(temporary, host_shell)
+        .map_err(|e| KernelError::Other(format!("Shell launch receipt: {e}")))?;
     let receipt_inode = receipt
         .inode()
         .map_err(|e| KernelError::Other(e.to_string()))?;
@@ -98,6 +113,8 @@ pub(super) fn wrap(
         owner_root.identity.0.to_string().into(),
         owner_root.identity.1.to_string().into(),
         receipt_inode.to_string().into(),
+        execution_scope.into(),
+        command.program.into_os_string(),
     ];
     args.extend(command.arguments);
     Ok((
@@ -115,6 +132,14 @@ fn number<T: std::str::FromStr>(args: &mut impl Iterator<Item = OsString>) -> io
         .ok_or_else(invalid)
 }
 
+#[cfg(target_os = "linux")]
+fn same_executable(owner: i32, binary: &Path) -> io::Result<bool> {
+    let origin = fs::metadata(format!("/proc/{owner}/exe"))?;
+    let own = binary.metadata()?;
+    Ok(origin.dev() == own.dev() && origin.ino() == own.ino())
+}
+
+#[cfg(target_os = "macos")]
 fn same_executable(owner: i32, binary: &Path) -> io::Result<bool> {
     let mut bytes = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let size = unsafe { libc::proc_pidpath(owner, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
@@ -188,6 +213,14 @@ fn supervise(binary: &Path, mut args: impl Iterator<Item = OsString>) -> io::Res
     let device = number(&mut args)?;
     let inode = number(&mut args)?;
     let receipt_inode = number(&mut args)?;
+    let execution_scope = args.next().ok_or_else(invalid)?;
+    let program = PathBuf::from(args.next().ok_or_else(invalid)?);
+    let host_shell = match execution_scope.to_str() {
+        Some("host") if unsafe { libc::getpgrp() == libc::getpid() } => true,
+        #[cfg(target_os = "macos")]
+        Some("workspace") if program == Path::new(MACOS_SANDBOX_EXEC) => false,
+        _ => return Err(invalid()),
+    };
     let tail = scope
         .strip_prefix(&format!("com.achbit.process-scope.{owner}."))
         .ok_or_else(invalid)?;
@@ -201,8 +234,8 @@ fn supervise(binary: &Path, mut args: impl Iterator<Item = OsString>) -> io::Res
         return Err(invalid());
     }
     let root = owned_root(&scratch, &scope)?;
-    let identity = fs::symlink_metadata(root)?;
-    if !identity.is_dir() || (identity.dev(), identity.ino()) != (device, inode) {
+    let (_directory, identity) = super::shell_scratch::pin_directory(root)?;
+    if identity != (device, inode) {
         return Err(invalid());
     }
     if unsafe { libc::getppid() } != owner || !same_executable(owner, binary)? {
@@ -210,16 +243,15 @@ fn supervise(binary: &Path, mut args: impl Iterator<Item = OsString>) -> io::Res
     }
     let mask = block_terminal_signals()?;
     let owner_exit = exit_wait::watch_pid(owner as u32)?;
-    // Recheck parentage *after* installing NOTE_EXIT. If the PID was recycled
+    // Recheck parentage *after* installing the exit watch. If the PID was recycled
     // in between, this process is already reparented and must not launch.
-    if owner_exit.is_none() || unsafe { libc::getppid() } != owner {
+    if (cfg!(target_os = "macos") && owner_exit.is_none()) || unsafe { libc::getppid() } != owner {
         remove_owned(root, device, inode)?;
-        return Err(io::Error::other(
-            "workspace Shell owner exited before launch",
-        ));
+        return Err(io::Error::other("Shell owner exited before launch"));
     }
     let mut launch = receipt::take(&scratch, device, receipt_inode)?;
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    let group = host_shell.then(host_group::Group::own);
+    let mut cmd = Command::new(program);
     cmd.args(args);
     // Inherit stdin, pipes, foreground group, controlling TTY, working directory
     // and the complete prepared environment unchanged.
@@ -234,37 +266,61 @@ fn supervise(binary: &Path, mut args: impl Iterator<Item = OsString>) -> io::Res
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            let _ = write!(launch, "could not spawn sandbox-exec: {e}");
+            let _ = write!(launch, "could not spawn Shell backend: {e}");
             return Err(e);
         }
     };
-    let observed = launch
-        .write_all(b"1")
-        .and_then(|_| exit_wait::wait_for_child_or_fd(&child, &owner_exit.unwrap()));
+    let observed = launch.write_all(b"1").and_then(|_| match owner_exit {
+        Some(exit) => exit_wait::wait_for_child_or_fd(&child, &exit),
+        None => {
+            // Older Linux kernels can lack pidfds. Observe actual parentage
+            // and the unreaped child directly, never an archived PID.
+            while unsafe { libc::getppid() } == owner && child.try_wait()?.is_none() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(unsafe { libc::getppid() } != owner)
+        }
+    });
     let status = reap(&mut child);
-    let cleanup = terminate_process_scope(&scope).map_err(io::Error::other);
-    // Parent-side cleanup stays an idempotent fallback. A normal health check
-    // still needs its verification evidence when its child finishes.
-    let removed = if cleanup.is_ok()
-        && status.is_ok()
-        && (scratch == root || unsafe { libc::getppid() } != owner)
+    // The exit event can arrive just before the OS updates parentage.
+    let owner_gone = matches!(observed, Ok(true)) || unsafe { libc::getppid() } != owner;
+    if let Some(group) = group {
+        return group.finish(observed.and(status), launch, || {
+            let removed = remove_owned(root, device, inode);
+            // A live Host retries against the same inode and reports any error.
+            if owner_gone {
+                removed
+            } else {
+                Ok(())
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
     {
-        remove_owned(root, device, inode)
-    } else {
-        Ok(())
-    };
-    // When the Host is alive it performs both cleanup checks itself and
-    // records their errors alongside the original shell outcome.
-    if unsafe { libc::getppid() } != owner {
-        cleanup?;
-        removed?;
+        let cleanup = terminate_process_scope(&scope).map_err(io::Error::other);
+        // Parent-side cleanup stays an idempotent fallback. A normal health check
+        // still needs its verification evidence when its child finishes.
+        let removed = if cleanup.is_ok()
+            && status.is_ok()
+            && (scratch == root || owner_gone || unsafe { libc::getppid() } != owner)
+        {
+            remove_owned(root, device, inode)
+        } else {
+            Ok(())
+        };
+        // When the Host is alive it performs both cleanup checks itself and
+        // records their errors alongside the original shell outcome.
+        if owner_gone || unsafe { libc::getppid() } != owner {
+            cleanup?;
+            removed?;
+        }
     }
     let status = observed.and(status);
     match &status {
         Ok(_) => launch.write_all(b"C")?,
         Err(error) => write!(
             launch,
-            "guardian could not observe or reap sandbox-exec: {error}"
+            "guardian could not observe or reap Shell backend: {error}"
         )?,
     }
     status
@@ -277,23 +333,35 @@ mod tests {
     fn a_fast_guardian_failure_cannot_become_the_shells_exit_125() {
         let scope = super::super::new_process_scope_id();
         let temp = super::super::AgentShellTempDir::create(None, &scope).unwrap();
-        let launch = Receipt::create(temp.path()).unwrap();
+        let launch = Receipt::create(temp.path(), false).unwrap();
         let mut writer =
             receipt::take(temp.path(), temp.identity.0, launch.inode().unwrap()).unwrap();
         writer.write_all(b"1failed to watch child").unwrap();
         launch.confirm(std::process::id()).unwrap();
-        let err = Receipt::completed(Some(&launch), Ok((125, false, false))).unwrap_err();
+        let err = Receipt::completed(
+            Some(&launch),
+            Ok((ExitStatus::from_raw(125 << 8), false, false)),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("failed to watch child"));
         assert_eq!(
-            Receipt::completed(Some(&launch), Ok((125, false, true))).unwrap(),
-            (125, false, true)
+            Receipt::completed(
+                Some(&launch),
+                Ok((ExitStatus::from_raw(125 << 8), false, true))
+            )
+            .unwrap(),
+            (ExitStatus::from_raw(125 << 8), false, true)
         );
-        let ok = Receipt::create(temp.path()).unwrap();
+        let ok = Receipt::create(temp.path(), false).unwrap();
         let mut writer = receipt::take(temp.path(), temp.identity.0, ok.inode().unwrap()).unwrap();
         writer.write_all(b"1C").unwrap();
         assert_eq!(
-            Receipt::completed(Some(&ok), Ok((125, false, false))).unwrap(),
-            (125, false, false)
+            Receipt::completed(
+                Some(&ok),
+                Ok((ExitStatus::from_raw(125 << 8), false, false))
+            )
+            .unwrap(),
+            (ExitStatus::from_raw(125 << 8), false, false)
         );
     }
     #[test]

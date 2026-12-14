@@ -1,4 +1,20 @@
 const REVEAL_WINDOW_MS = 120;
+const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** Keep the visible frontier on whole graphemes and nearby word boundaries.
+ * Never re-segment a whole growing transcript on each animation frame. */
+function readableBoundary(source: string, previous: number, wanted: number): number {
+  if (wanted >= source.length) return source.length;
+  const from = Math.max(0, wanted - 48);
+  const window = source.slice(from, wanted + 48);
+  const cluster = graphemes?.segment(window).containing(wanted - from - 1);
+  const end = cluster ? from + cluster.index + cluster.segment.length : wanted;
+  const tail = source.slice(Math.max(previous, end - 12), end);
+  const incomplete = /[A-Za-z0-9_]+$/u.exec(tail);
+  if (incomplete && /[A-Za-z0-9_]/u.test(source[end] ?? '') && incomplete[0].length < 12 &&
+      end - incomplete[0].length > previous) return end - incomplete[0].length;
+  return end;
+}
 
 /** Reveal only received text. Each active window catches up within 120 ms,
  * regardless of chunk size; new arrivals cannot extend an existing deadline. */
@@ -34,7 +50,8 @@ export class StreamingTextBuffer {
   advance(now: number): string {
     if (this.complete || now <= this.lastFrame) return this.text;
     const fraction = now >= this.deadline ? 1 : (now - this.lastFrame) / (this.deadline - this.lastFrame);
-    this.length += Math.ceil((this.source.length - this.length) * fraction);
+    const wanted = this.length + Math.ceil((this.source.length - this.length) * fraction);
+    this.length = readableBoundary(this.source, this.length, wanted);
     // Keep UTF-16 surrogate pairs intact while revealing Unicode text.
     const previous = this.source.charCodeAt(this.length - 1);
     const next = this.source.charCodeAt(this.length);

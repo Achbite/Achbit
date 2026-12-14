@@ -1,0 +1,33 @@
+.annotation-count {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 2px;
+  margin-block: 2px;
+  border: 1px solid var(--ac-border);
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.annotation-count .ac-icon-button, .annotation-count .ac-button > svg { color: var(--ac-muted); }
+.annotation-list {
+  position: fixed;
+  z-index: 10000;
+  width: min(384px, calc(100vw - 16px));
+  box-sizing: border-box;
+  margin: 0;
+  padding: 3px 6px;
+  list-style: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ac-border);
+  border-radius: 14px;
+  color: var(--ac-foreground);
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+  font: var(--ac-font-body, 14px)/1.5 var(--ac-font-ui);
+}
+.annotation-list > li { padding: 7px 7px 10px; }
+.annotation-list > li + li { border-top: 1px solid var(--ac-border); }
+.annotation-list__heading { display: flex; align-items: center; gap: 5px; color: var(--ac-muted); font-size: var(--ac-font-caption); }
+.annotation-list__heading img { width: 30px; height: 21px; object-fit: contain; border: 1px solid var(--ac-border); border-radius: 5px; }
+.annotation-list__kind { margin-right: auto; background: var(--ac-surface-subtle); padding: 1px 6px; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; }
+.annotation-list > li > p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

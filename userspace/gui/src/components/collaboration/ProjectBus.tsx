@@ -224,7 +224,7 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
       event.preventDefault();apply({...draft,words:draft.words.trim()});close();
     }}>
       <label>{tr('bus.searchTerms')}<input autoFocus type="search" value={draft.words}
-        placeholder={tr('bus.searchHint')} onChange={event=>setDraft({...draft,words:event.target.value})}/></label>
+        placeholder={tr('bus.searchPlaceholder')} title={tr('bus.searchHint')} onChange={event=>setDraft({...draft,words:event.target.value})}/></label>
       <fieldset><legend>{tr('bus.agents')}</legend>{members.map(m=><label key={m.id}>
         <input type="checkbox" checked={draft.agents.includes(m.id)} onChange={event=>setDraft({...draft,agents:event.target.checked?[...draft.agents,m.id]:draft.agents.filter(id=>id!==m.id)})}/>
         {m.name}</label>)}</fieldset>
@@ -234,8 +234,8 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
   </div>;
 }
 
-export function ProjectBus({scope,events,throughSequence,historyError,total,members,tasks,language,name,inspect,open,earlier,loading,loadEarlier}:{
-  scope?:BusScope;events:CollaborationEvent[];throughSequence?:number;historyError?:string;total?:number;members:CollaborationMember[];tasks:CollaborationTask[];language:UiLanguage;
+export function ProjectBus({active = true,scope,events,throughSequence,historyError,total,members,tasks,language,name,inspect,open,earlier,loading,loadEarlier}:{
+  active?:boolean;scope?:BusScope;events:CollaborationEvent[];throughSequence?:number;historyError?:string;total?:number;members:CollaborationMember[];tasks:CollaborationTask[];language:UiLanguage;
   name(id:string):string;inspect(id:string):void;open:RowProps['open'];earlier:boolean;loading:boolean;loadEarlier():void;
 }) {
   const tr=projectText(language);
@@ -260,7 +260,7 @@ export function ProjectBus({scope,events,throughSequence,historyError,total,memb
     terms:terms.length ? terms : undefined,
   };
   useEffect(()=>{
-    if (!expanded || !remote || !scope) return;
+    if (!active || !expanded || !remote || !scope) return;
     const controller=new AbortController();
     setPending(true);setError('');
     // An exclusive upper cursor asks the Host for the newest matches instead of the first 80.
@@ -270,9 +270,9 @@ export function ProjectBus({scope,events,throughSequence,historyError,total,memb
       setPending(false);
     },cause=>{if(!controller.signal.aborted){setPending(false);setError(String(cause));}});
     return ()=>controller.abort();
-  },[expanded,queryKey,remote,through,retry]);
+  },[active,expanded,queryKey,remote,through,retry]);
   const currentPage=remote && page?.key===queryKey ? page.tail : null;
-  const history=useBusHistory(queryKey, scope, currentPage, expanded && remote, filters);
+  const history=useBusHistory(queryKey, scope, currentPage, active && expanded && remote, filters);
   const source=currentPage ? history.events : events;
   const more=remote ? history.more : earlier;
   const load=remote ? history.loadEarlier : loadEarlier;
@@ -286,8 +286,12 @@ export function ProjectBus({scope,events,throughSequence,historyError,total,memb
     const value=event.currentTarget.open;
     setView(previous=>previous.expanded===value ? previous : {...previous,expanded:value});
   }}>
-    <DisclosureSummary className="project-bus-heading"><strong className="project-section-name">{tr('bus.title')}</strong>
-      <small className="project-bus-count">{typeof total==='number' ? tr('bus.total',{n:total}) : tr('bus.loaded',{n:events.length})}</small></DisclosureSummary>
+    <DisclosureSummary className="project-bus-heading">
+      <span className="project-bus-heading-copy">
+        <strong className="project-section-name">{tr('bus.title')}</strong>
+        <small className="project-bus-count">{typeof total==='number' ? tr('bus.total',{n:total}) : tr('bus.loaded',{n:events.length})}</small>
+      </span>
+    </DisclosureSummary>
     {expanded && <><div className="project-bus-tools"><SegmentedControl aria-label={tr('eventType')}>
       {(['all','communication','status'] as const).map(key=><Button key={key} size="compact" aria-pressed={category===key} onClick={()=>{setView(previous=>({...previous,category:key}));}}>{tr('bus.'+key)}</Button>)}
     </SegmentedControl><FilterMenu members={members} filter={filter} apply={changeFilter} tr={tr}/></div>

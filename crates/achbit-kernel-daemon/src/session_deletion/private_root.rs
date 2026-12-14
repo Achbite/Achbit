@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-pub(super) enum Action<'a> {
+pub(crate) enum Action<'a> {
     Identify,
     Remove(Option<&'a str>),
 }
@@ -25,7 +25,7 @@ fn verify(actual: &str, action: &Action<'_>) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn access(
+pub(crate) fn access(
     runtime: &Path,
     root: &Path,
     action: Action<'_>,

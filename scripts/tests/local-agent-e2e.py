@@ -26,6 +26,7 @@ spec.loader.exec_module(fixture)
 
 GENERATION_ONE = "SKILL_GENERATION_ONE"
 GENERATION_TWO = "SKILL_GENERATION_TWO"
+SIBLING_CONTENT = "EXPLICITLY_APPROVED_SIBLING"
 ATTACHMENT_CONTENT = "LOCAL_ATTACHMENT_CONTENT_MUST_NOT_REACH_PROVIDER"
 LONG_INPUT = "  原始任务约束与资料🙂\n" * 4000
 PDF_CONTENT = "ACHBIT_FIRST_PARTY_PDF_BINDING_OK"
@@ -179,7 +180,8 @@ class ProviderState:
                 "第一轮 web.fetch ToolRecord 未进入 Provider continuation",
             )
             fixture.require(
-                any(ATTACHMENT_CONTENT in content for content in results.values()),
+                ATTACHMENT_CONTENT in results.get("provider-call-read-one", "")
+                and SIBLING_CONTENT in results.get("provider-call-sibling", ""),
                 "第一轮 fs.read 未按逻辑引用惰性读取文件快照",
             )
             fixture.require(
@@ -365,6 +367,10 @@ class MockProviderHandler(fixture.MockProviderHandler):
                     "等待第一轮运行时更新超时",
                 )
                 self._send_tool_calls([
+                    ("provider-call-sibling", wire_names["read"], {
+                        "workspace": wire_names["readWorkspace"],
+                        "path": "unselected-note.txt",
+                    }),
                     ("provider-call-read-one", wire_names["read"], {
                         "workspace": wire_names["readWorkspace"],
                         "path": "e2e-note.txt",
@@ -664,8 +670,8 @@ def assert_projection_flow(value: dict[str, Any]) -> None:
         if activity.get("kind") == "tool" and activity.get("status") == "completed"
     ]
     fixture.require(
-        len(completed_tools) == 11,
-        "两轮十个业务工具调用与一次接手读取未形成十一个 completed activity",
+        len(completed_tools) == 12,
+        "两轮十一个业务工具调用与一次接手读取未形成十二个 completed activity",
     )
 
     usage = value.get("tokenUsage") or {}
@@ -737,7 +743,7 @@ def assert_persisted_tool_bindings_and_release(config_root: Path, session_id: st
             "WHERE session_id=? ORDER BY completed_at, call_id",
             (session_id,),
         ).fetchall()
-    fixture.require(len(record_rows) == 11, "两轮链路必须保留十个业务 ToolRecord 和一个接手读取 ToolRecord")
+    fixture.require(len(record_rows) == 12, "两轮链路必须保留十一个业务 ToolRecord 和一个接手读取 ToolRecord")
     records_by_run: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for run_id, call_id, encoded in record_rows:
         records_by_run.setdefault(run_id, []).append((call_id, json.loads(encoded)))
@@ -835,7 +841,7 @@ def assert_persisted_tool_bindings_and_release(config_root: Path, session_id: st
             "MCP prepared tool 缺少精确 pluginUri",
         )
         run_records = records_by_run.get(run_id, [])
-        expected_record_count = 6 if run_index == 0 else 5
+        expected_record_count = 7 if run_index == 0 else 5
         fixture.require(
             len(run_records) == expected_record_count,
             f"当前 run 没有精确 {expected_record_count} 个 ToolRecord",
@@ -940,7 +946,7 @@ def assert_persisted_tool_bindings_and_release(config_root: Path, session_id: st
             if event_type == "tool.completed"
         ]
         expected_completed_order = (
-            ["fs.read", tool.get("name"), "pdf.read", "web.search", "web.fetch", "fs.read"]
+            ["fs.read", "fs.read", tool.get("name"), "pdf.read", "web.search", "web.fetch", "fs.read"]
             if run_index == 0
             else ["session.read", tool.get("name"), "web.search", "web.fetch", "fs.read"]
         )
@@ -1087,6 +1093,8 @@ def main() -> None:
             workspace_root.mkdir()
             skill_root.mkdir()
             write_pdf_fixture(workspace_root / "fixture.pdf", PDF_CONTENT)
+            sibling_file = root / "unselected-note.txt"
+            sibling_file.write_text(SIBLING_CONTENT, encoding="utf-8")
             attachment_file = root / "e2e-note.txt"
             attachment_file.write_text(ATTACHMENT_CONTENT, encoding="utf-8")
             skill_file = skill_root / "SKILL.md"
@@ -1188,30 +1196,45 @@ def main() -> None:
                 current = fixture.projection(daemon_one, session_id)
                 run = current.get("run") or {}
                 fixture.require(run.get("status") not in {"failed", "cancelled", "indeterminate", "releaseFailed"},
-                                f"首个附件读取在批准前终止：{current.get('terminalError')}")
+                                f"首个相邻文件读取在批准前终止：{current.get('terminalError')}")
                 return current if run.get("status") == "waiting" and current.get("pendingApproval") else None
 
-            waiting = fixture.wait_until(first_file_read_waiting, 20, "首个外部附件读取没有等待明确批准")
+            waiting = fixture.wait_until(first_file_read_waiting, 20, "未附加的相邻文件读取没有等待明确批准")
             approval = waiting["pendingApproval"]
             preview = approval["preview"]
             operation = preview.get("operation") or {}
             arguments = operation.get("arguments") or {}
             fixture.require(waiting.get("pendingApprovals") == [approval], "出现未登记的其他待审批请求")
-            fixture.require(operation.get("toolName") == "fs.read" and arguments.get("path") == attachment_file.name,
-                            "首个审批不是预期的附件读取")
-            fixture.require((Path(operation.get("workspaceRoot", "")) / arguments["path"]).resolve() == attachment_file.resolve(),
-                            "附件读取审批没有指向原始文件")
-            fixture.require(preview.get("fileAccess") == {"read": [str(attachment_file.resolve())], "write": []},
-                            "附件审批超出精确的原文件读取范围")
+            fixture.require(operation.get("toolName") == "fs.read" and arguments.get("path") == sibling_file.name,
+                            "只应对未附加文件请求审批")
+            fixture.require((Path(operation.get("workspaceRoot", "")) / arguments["path"]).resolve() == sibling_file.resolve(),
+                            "相邻文件读取审批没有指向相邻文件")
+            fixture.require(preview.get("fileAccess") == {"read": [str(sibling_file.resolve())], "write": []},
+                            "相邻文件审批超出精确的相邻文件读取范围")
             first_tool = next(activity for activity in waiting["activities"] if activity.get("kind") == "tool")
             fixture.require(first_tool["callId"] == approval["callId"] and provider.count() == 1,
-                            "附件读取审批没有对应首个 Provider 请求的第一个工具")
+                            "相邻文件读取审批没有对应首个 Provider 请求的第一个工具")
+            ref = waiting["messages"][0]["filesystemReferences"][0]
+            base = f"/api/conversation/sessions/{urllib.parse.quote(session_id, safe='')}/resources"
+            query = {"workspaceId": ref["workspaceId"], "logicalPath": ref["logicalPath"]}
+            direct = fixture.api_json(daemon_one.base_url, base + "/read", token=daemon_one.token,
+                                      method="POST", body=query)
+            fixture.require(direct["content"] == ATTACHMENT_CONTENT, "已附加文件在审批前应可直接读取")
+            for action, relative in [("read", sibling_file.name), ("list", "."), ("list", "")]:
+                denied = fixture.api_envelope(daemon_one.base_url, base + "/" + action, token=daemon_one.token,
+                                              method="POST", body={**query, "logicalPath": relative})
+                fixture.require(denied.get("ok") is False and denied.get("error") == "conversation_resource_not_found",
+                                f"文件引用越权或错误类型不符 {action} {relative} {denied.get('error')}")
+            roots = fixture.api_json(daemon_one.base_url, base + "/roots", token=daemon_one.token)
+            selected = [entry for entry in roots if entry["resource"].get("workspaceId") == ref["workspaceId"]]
+            fixture.require(len(selected) == 1 and selected[0]["kind"] == "file" and selected[0]["resource"] == query,
+                            "资源列表应只显示已附加的文件")
             cli_stdout, cli_stderr = cli_ask.communicate(timeout=18)
             fixture.require(cli_ask.returncode == 5, f"CLI ask --file 未返回待审批状态：{cli_stdout}\n{cli_stderr}")
             cli_ask = None
             approved = fixture.cli(daemon_one, session_id, "/reply 1")
             first = fixture.wait_completed(daemon_one, provider, session_id, "first run completed")
-            fixture.require("round-one-complete" in approved.stdout, "CLI 批准附件读取后未显示第一轮回答")
+            fixture.require("round-one-complete" in approved.stdout, "CLI 批准相邻文件读取后未显示第一轮回答")
             fixture.require(first.get("messages", [])[-1].get("content") == "round-one-complete", "第一轮回答未贯通")
             first_input = first.get("messages", [])[0]
             filesystem_references = first_input.get("filesystemReferences")

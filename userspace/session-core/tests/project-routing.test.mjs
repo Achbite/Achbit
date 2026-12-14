@@ -185,3 +185,21 @@ test('cluster progress stays available and only a successful Host acceptance per
   await assert.rejects(run(acceptance,async()=>({accepted:true})),/receipt_invalid/);
   assert.throws(()=>decodeAgentOperation({action:'projectPublish',kind:'pretend'}));
 });
+
+test('planner discovery and execution agree on required member override fields', () => {
+  const definitions = agentOperationDefinitions({ messaging: true, delegation: true, continuation: false },
+    { project: true, projectPlanner: true });
+  const definition = definitions.find(item => item.action === 'projectConfigureModel');
+  const validate = new Ajv2020({ strict: false }).compile(definition.inputSchema);
+  const input = { action: 'projectConfigureModel', member: 'Reviewer' };
+  for (const fields of [{}, { effort: 'extreme' }, { model: '' }, { model: 'm', executable: 'other' }]) {
+    const operation = { ...input, ...fields };
+    assert.equal(validate(operation), false, JSON.stringify(fields));
+    assert.throws(() => decodeAgentOperation(operation));
+  }
+  for (const fields of [{ model: 'inherit' }, { effort: 'inherit' }, { effort: 'high' }, { model: 'm', effort: 'low' }]) {
+    const operation = { ...input, ...fields };
+    assert.equal(validate(operation), true, JSON.stringify(fields));
+    assert.deepEqual(decodeAgentOperation(operation), operation);
+  }
+});

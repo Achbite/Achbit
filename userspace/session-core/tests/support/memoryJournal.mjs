@@ -64,6 +64,12 @@ export class InMemoryCommandJournal {
     return stored ? structuredClone(stored) : null;
   }
 
+  async readMessageHistory(sessionId) {
+    const events = this.#events.get(sessionId);
+    if (!events) throw new Error('session_not_found');
+    return messageHistoryFacts(events);
+  }
+
   async readRunLifecycle(sessionId, afterSequence = 0) {
     const events = this.#events.get(sessionId);
     if (!events) throw new Error('session_not_found');
@@ -211,6 +217,22 @@ export class InMemoryCommandJournal {
     this.#tail = result.then(() => undefined, () => undefined);
     return await result;
   }
+}
+
+// Mirrors the sparse journal projection, including the audience without the
+// provider response, raw replay data or tool payloads.
+export function messageHistoryFacts(events) {
+  const selected = [];
+  for (const event of events) {
+    if (event.type === 'provider.turn.settled' && event.payload.outputAudience === 'internal') {
+      const { providerRequestId, outputAudience } = event.payload;
+      selected.push({ ...event, payload: { providerRequestId, outputAudience } });
+    } else if (['session.created', 'run.started', 'conversation.revised', 'message.committed',
+      'narrative.committed', 'approval.requested', 'approval.resolved', 'approval.revoked'].includes(event.type)) {
+      selected.push(event);
+    }
+  }
+  return { revision: events.at(-1).sequence, events: structuredClone(selected) };
 }
 
 function commandKey(sessionId, commandId) {

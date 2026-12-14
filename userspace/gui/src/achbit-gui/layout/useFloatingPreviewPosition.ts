@@ -1,28 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
+import type { PreviewPoint } from '../../components/shared/usePreviewMove';
 import type { ConversationReaderLayout } from '../../components/local-agent/LocalAgentPanel';
 import { constrainPreviewPosition, previewPlacement, previewRailElements } from '../../services/computerPreview';
 
 import { previewStack } from './previewStack';
-
-export type PreviewPoint = { left:number; top:number };
-export function usePreviewMove(getPosition:()=>PreviewPoint|null, onMove:(p:PreviewPoint)=>void) {
-  const drag=useRef<{id:number;x:number;y:number;left:number;top:number;handle:HTMLElement}|null>(null), moved=useRef(false);
-  useEffect(()=>()=>{const a=drag.current; drag.current=null; if(a?.handle.hasPointerCapture(a.id))a.handle.releasePointerCapture(a.id);},[]);
-  function end(e:ReactPointerEvent<HTMLElement>, cancel=false) {
-    const a=drag.current;if(a?.id!==e.pointerId)return; drag.current=null;
-    if(cancel)moved.current=true; delete a.handle.dataset.dragging;
-    if(a.handle.hasPointerCapture(e.pointerId))a.handle.releasePointerCapture(e.pointerId);
-  }
-  return { moved, handlers:{
-    onPointerDown:(e:ReactPointerEvent<HTMLElement>)=>{
-      if(e.button!==0||!e.isPrimary)return; moved.current=false; const p=getPosition(); if(!p)return;
-      drag.current={id:e.pointerId,x:e.clientX,y:e.clientY,left:p.left,top:p.top,handle:e.currentTarget};e.currentTarget.setPointerCapture(e.pointerId);
-    }, onPointerMove:(e:ReactPointerEvent<HTMLElement>)=>{
-      const a=drag.current;if(!a||a.id!==e.pointerId)return;const dx=e.clientX-a.x,dy=e.clientY-a.y;
-      if(!moved.current&&Math.hypot(dx,dy)<4)return;moved.current=true;e.preventDefault();a.handle.dataset.dragging='true';onMove({left:a.left+dx,top:a.top+dy});
-    },onPointerUp:(e:ReactPointerEvent<HTMLElement>)=>end(e),onPointerCancel:(e:ReactPointerEvent<HTMLElement>)=>end(e,true),onLostPointerCapture:(e:ReactPointerEvent<HTMLElement>)=>end(e,true),
-  } };
-}
 
 /** The existing rail/Reader/composer geometry remains the authority for one card's position. */
 export function useFloatingPreviewPosition(readerLayout:ConversationReaderLayout, index:number, count:number, aspect:number|undefined, concealed:boolean, overlay:RefObject<HTMLDivElement|null>) {

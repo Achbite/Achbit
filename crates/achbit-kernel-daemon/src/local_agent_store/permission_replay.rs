@@ -5,6 +5,15 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use std::fmt;
 
+// With raw_value enabled, serde_json::Value reinterprets maps beginning with
+// this key. Defer to the full decoder, including for escaped spellings.
+fn check_key<E: serde::de::Error>(text: &str) -> Result<(), E> {
+    if text == "$serde_json::private::RawValue" {
+        return Err(E::custom("raw value requires full decoding"));
+    }
+    Ok(())
+}
+
 // Serde's IgnoredAny skips some number, Unicode and depth checks. Visit discarded
 // values with the normal JSON decoder, without allocating their arrays or maps.
 struct Discard;
@@ -25,7 +34,8 @@ impl<'de> Visitor<'de> for Discard {
     fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
         Ok(self)
     }
-    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self, E> {
+        check_key(text)?;
         Ok(self)
     }
     fn visit_unit<E>(self) -> Result<Self, E> {
@@ -45,38 +55,48 @@ impl<'de> Deserialize<'de> for Discard {
         d.deserialize_any(Self)
     }
 }
-struct ProviderFact(Map<String, Value>);
-impl<'de> Deserialize<'de> for ProviderFact {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> Visitor<'de> for Fields {
-            type Value = ProviderFact;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a provider fact")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut fields = Map::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    if KernelAuthorityModel::PROVIDER_FACT_FIELDS.contains(&key.as_str()) {
-                        fields.insert(key, map.next_value()?);
-                    } else {
-                        map.next_value::<Discard>()?;
-                    }
-                }
-                Ok(ProviderFact(fields))
-            }
+
+pub(super) fn selected_fields(
+    encoded: &str,
+    names: &[&str],
+    code: &'static str,
+) -> Result<Value, LocalAgentStoreError> {
+    struct Fields<'a>(&'a [&'a str]);
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = Value;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a JSON object")
         }
-        d.deserialize_map(Fields)
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut fields = Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                check_key(&key)?;
+                if self.0.contains(&key.as_str()) {
+                    fields.insert(key, map.next_value()?);
+                } else {
+                    map.next_value::<Discard>()?;
+                }
+            }
+            Ok(Value::Object(fields))
+        }
     }
+    let mut decoder = serde_json::Deserializer::from_str(encoded);
+    if let Ok(fields) = decoder.deserialize_map(Fields(names)) {
+        if decoder.end().is_ok() {
+            return Ok(fields);
+        }
+    }
+    // Historical non-object payloads and invalid data retain the original
+    // decoder's result, including its location and localized error.
+    decode_json(encoded, code)
 }
 
 pub(super) fn provider_fact(encoded: &str) -> Result<Value, LocalAgentStoreError> {
-    match serde_json::from_str::<ProviderFact>(encoded) {
-        Ok(fact) => Ok(Value::Object(fact.0)),
-        // Historical non-object payloads and invalid data retain the original
-        // decoder's result, including its location and localized error.
-        Err(_) => decode_json(encoded, "permission_model_restore_failed"),
-    }
+    selected_fields(
+        encoded,
+        &KernelAuthorityModel::PROVIDER_FACT_FIELDS,
+        "permission_model_restore_failed",
+    )
 }
 
 #[cfg(test)]
@@ -92,6 +112,9 @@ mod tests {
             "[]",
             "42",
             r#"{"unused":1e999}"#,
+            r#"{"unused":{"$serde_json::private::RawValue":false}}"#,
+            r#"{"unused":[{"\u0024serde_json::private::RawValue":false}]}"#,
+            r#"{"$serde_json::private::RawValue":"{\"purpose\":\"agent\"}"}"#,
             r#"{"unused":"\uD800"}"#,
             r#"{"unused":{"\uD800":4}}"#,
             r#"{"outcome":[],"x":true} trailing"#,

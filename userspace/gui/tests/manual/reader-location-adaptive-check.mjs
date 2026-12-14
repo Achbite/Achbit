@@ -21,6 +21,11 @@ export async function checkReaderLocationAndSize({ navigate, evaluate, until, cl
   await evaluate(`window.readerWorkbench.openDocument('responsive.html')`); await until(q(frameSelector));
   await until(`${q(frameSelector)}.getBoundingClientRect().width>300`); await evaluate(`void (window.readerFrame=${q(frameSelector)})`);
   const measure=async()=>{
+    // Read both documents in the settled layout. The sidebar animates across the narrow breakpoint.
+    await frame();
+    await evaluate(`Promise.all(document.getAnimations().filter(a=>a instanceof CSSTransition &&
+      ['grid-template-columns','width','inline-size'].includes(a.transitionProperty)).map(a=>a.finished.catch(()=>{}))).then(()=>true)`);
+    await frame();
     const chrome=await evaluate(`(()=>{const f=${q(frameSelector)},r=f.getBoundingClientRect(),b=f.parentElement.getBoundingClientRect();return {panel:b.width,width:r.width,height:r.height,same:f===window.readerFrame,isolated:f.getAttribute('sandbox')==='',selects:${q(visiblePane)}.querySelectorAll('.document-preview__toolbar select').length}})()`);
     const layout=await frameContent(frameSelector,`({width:innerWidth,height:innerHeight,columns:getComputedStyle(document.querySelector('main')).gridTemplateColumns.split(' ').length,scrollWidth:document.documentElement.scrollWidth})`);
     assert.ok(Math.abs(chrome.panel-chrome.width)<1 && Math.abs(chrome.width-layout.width)<1 && Math.abs(chrome.height-layout.height)<1);

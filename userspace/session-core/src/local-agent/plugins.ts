@@ -1,6 +1,6 @@
 import type {
+  PreparedToolDescriptor,
   ContextCompositionPartitionKind,
-  SessionEvent,
   PreparedRunRuntime,
   ContextManagementSettings,
   RunRuntimeSnapshot,
@@ -50,6 +50,8 @@ export interface PluginActivationInput {
 /** A controls component may narrow the current request's tool surface. */
 export interface SessionToolStage extends Pick<RunRuntimeSnapshot, 'tools' | 'webSearch'> {
   readonly controls?: readonly string[];
+  /** A required intermediate step owns the response format until normal work resumes. */
+  readonly intermediate?: boolean;
   readonly instruction?: string;
 }
 
@@ -81,9 +83,21 @@ export interface SessionCapabilities {
   dispose(): Promise<void>;
 }
 
-/** Trusted ports assembled by the Host; extension activation remains in Kernel. */
-export interface AgentComposition {
+/** An installed owner may narrow its captured text at request time. */
+export type InstructionSurface = {
+  readonly runtime: RunRuntimeSnapshot;
+  readonly userReply: boolean;
+  readonly tools: readonly PreparedToolDescriptor[];
+};
+export type InstructionProjector = (text: string, surface: InstructionSurface) => string | undefined;
+
+export interface PromptContributions {
+  instructionProjectors?: ReadonlyMap<string, InstructionProjector>;
   toolGuidance?: readonly ToolGuidanceContributor[];
+}
+
+/** Trusted ports assembled by the Host; extension activation remains in Kernel. */
+export interface AgentComposition extends PromptContributions {
   provider: ProviderPort;
   kernel: KernelPort;
   runPreparation: RunPreparationPort;

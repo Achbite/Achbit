@@ -821,45 +821,35 @@ impl Drop for OwnedSessionService {
 
 fn read_frame(reader: &mut impl BufRead) -> Result<Vec<u8>, SessionServiceError> {
     let mut encoded = Vec::new();
-    loop {
-        let (consumed, terminated) = {
-            let available = reader.fill_buf().map_err(|error| {
-                SessionServiceError::new(
-                    "session_service_response_read_failed",
-                    format!("读取 Session Service 回复失败：{error}"),
-                )
-            })?;
-            if available.is_empty() {
-                return Err(SessionServiceError::new(
-                    if encoded.is_empty() {
-                        "session_service_response_missing"
-                    } else {
-                        "session_service_response_invalid"
-                    },
-                    if encoded.is_empty() {
-                        "Session Service 未返回回复。"
-                    } else {
-                        "Session Service 回复未按本地行协议结束。"
-                    },
-                ));
-            }
-            let newline = available.iter().position(|byte| *byte == b'\n');
-            let consumed = newline.map_or(available.len(), |index| index + 1);
-            if encoded.len().saturating_add(consumed) > MAX_FRAME_BYTES + 1 {
-                return Err(SessionServiceError::new(
-                    "session_service_response_invalid",
-                    "Session Service 回复超过本地 transport 上限。",
-                ));
-            }
-            encoded.extend_from_slice(&available[..consumed]);
-            (consumed, newline.is_some())
-        };
-        reader.consume(consumed);
-        if terminated {
-            break;
-        }
+    // Bound even an unterminated line. The extra byte distinguishes a full
+    // frame ending in LF from one exceeding the existing wire limit.
+    let size = reader
+        .take((MAX_FRAME_BYTES + 2) as u64)
+        .read_until(b'\n', &mut encoded)
+        .map_err(|error| {
+            SessionServiceError::new(
+                "session_service_response_read_failed",
+                format!("读取 Session Service 回复失败：{error}"),
+            )
+        })?;
+    if size == 0 {
+        return Err(SessionServiceError::new(
+            "session_service_response_missing",
+            "Session Service 未返回回复。",
+        ));
     }
-    encoded.pop();
+    if size > MAX_FRAME_BYTES + 1 {
+        return Err(SessionServiceError::new(
+            "session_service_response_invalid",
+            "Session Service 回复超过本地 transport 上限。",
+        ));
+    }
+    if encoded.pop() != Some(b'\n') {
+        return Err(SessionServiceError::new(
+            "session_service_response_invalid",
+            "Session Service 回复未按本地行协议结束。",
+        ));
+    }
     if encoded.last() == Some(&b'\r') {
         encoded.pop();
     }
@@ -1485,6 +1475,35 @@ input.once('line', line => {
                 .unwrap(),
             ("next".to_string(), json!({"ok": true}))
         );
+    }
+
+    #[test]
+    fn bounded_frames_keep_the_next_line_and_distinguish_missing_or_truncated_input() {
+        let mut wire = vec![b'x'; MAX_FRAME_BYTES];
+        wire.extend_from_slice(b"\nnext\r\n");
+        let mut reader = BufReader::with_capacity(137, Cursor::new(wire));
+        assert_eq!(read_frame(&mut reader).unwrap().len(), MAX_FRAME_BYTES);
+        assert_eq!(read_frame(&mut reader).unwrap(), b"next");
+        assert_eq!(
+            read_frame(&mut reader).unwrap_err().code,
+            "session_service_response_missing"
+        );
+        let short = read_frame(&mut Cursor::new("truncated")).unwrap_err();
+        assert_eq!(short.code, "session_service_response_invalid");
+        assert!(short.message.contains("行协议"));
+        let mut crlf = vec![b'x'; MAX_FRAME_BYTES - 1];
+        crlf.extend_from_slice(b"\r\n");
+        let frame = read_frame(&mut Cursor::new(crlf)).unwrap();
+        assert_eq!(frame.len(), MAX_FRAME_BYTES - 1);
+        let mut unterminated = Cursor::new(vec![b'x'; MAX_FRAME_BYTES * 2]);
+        let error = read_frame(&mut unterminated).unwrap_err();
+        assert!(error.message.contains("上限"));
+        assert!(unterminated.position() <= (MAX_FRAME_BYTES + 2) as u64);
+        let mut oversized = vec![b'x'; MAX_FRAME_BYTES + 1];
+        oversized.push(b'\n');
+        let error = read_frame(&mut Cursor::new(oversized)).unwrap_err();
+        assert_eq!(error.code, "session_service_response_invalid");
+        assert!(error.message.contains("上限"));
     }
 
     #[test]

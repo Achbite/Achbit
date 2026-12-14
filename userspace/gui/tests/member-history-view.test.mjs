@@ -118,3 +118,45 @@ test('attempt paging retains a requested stream across overlapping and disjoint 
   assert.equal(appendAttemptPage(changed,'activity',105,receipt(95,104,95)),changed,'a page from the old source cannot reenter');
   assert.deepEqual(numbers(updateAttemptReading(view,receipt(116,117,null)).activity),[116,117],'a complete authoritative window can withdraw old rows');
 });
+
+test('an older retried assignment is refreshed from its scoped history without replacing the selected page', async t => {
+  const [{ initialMemberHistory, appendMemberHistoryPage, memberHistoryTasks, changedEarlierTask, replaceEarlierTask }] =
+    await loadGuiModules(t, [path + 'memberHistoryView.ts']);
+  const failed = { ...task('old'), status: 'failed', attempts: [{ id: 'first', status: 'failed' }] };
+  const first = initialMemberHistory(history(['recent'], cursor(5, 'recent'), { focusedTask: task('focused') }));
+  const view = appendMemberHistoryPage(first, history([], cursor(3, 'old'), { tasks: [failed] }), first.nextBefore);
+  const running = { ...failed, status: 'running', attempts: [...failed.attempts, { id: 'retry', status: 'running' }] };
+  const summary = { ...running, title: 'redacted' };
+  assert.equal(changedEarlierTask(view, [failed]), undefined);
+  assert.equal(changedEarlierTask(view, [{ ...summary, memberId: 'other' }]), undefined);
+  const change = changedEarlierTask(view, [summary]);
+  assert.equal(change.task.id, 'old');
+  const full = { ...running, title: 'full history', attempts: [failed.attempts[0], { ...running.attempts[1], readerDispatch: 'retry' }] };
+  const next = replaceEarlierTask(view, change.task, history(['recent'], null, { focusedTask: full }));
+  assert.deepEqual(memberHistoryTasks(next), [first.latest.focusedTask, full, ...first.latest.tasks]);
+  assert.equal(next.nextBefore, view.nextBefore);
+  assert.equal(changedEarlierTask(next, [summary]), undefined);
+  const done = { ...running, status: 'succeeded', attempts: [failed.attempts[0], { id: 'retry', status: 'succeeded' }] };
+  const update = changedEarlierTask(next, [done]);
+  const settled = replaceEarlierTask(next, update.task, history([], null, { tasks: [done] }));
+  assert.equal(settled.earlier[0].status, 'succeeded');
+  assert.equal(replaceEarlierTask(settled, change.task, history([], null, { focusedTask: full })), settled);
+});
+
+test('review and supervision updates on the same sealed attempt refresh its unredacted history', async t => {
+  const [{ initialMemberHistory, appendMemberHistoryPage, changedEarlierTask }] =
+    await loadGuiModules(t, [path + 'memberHistoryView.ts']);
+  const head = initialMemberHistory(history(['recent'], cursor(3, 'recent')));
+  const review = { decisionId: 'review', status: 'pending' };
+  const attempt = { id: 'attempt', status: 'succeeded', review: { ...review, note: 'private' } };
+  const old = { ...task('old'), attempts: [attempt] };
+  const view = appendMemberHistoryPage(head, history([], null, { tasks: [old] }), head.nextBefore);
+  const summary = update => [{ ...old, attempts: [{ ...attempt, review, ...update }] }];
+  assert.equal(changedEarlierTask(view, summary({})), undefined);
+  const accepted = summary({ review: { ...review, status: 'accepted' } });
+  const change = changedEarlierTask(view, accepted);
+  assert.equal(change.task, old);
+  const confirmed = new WeakMap([[old, change.revision]]);
+  assert.equal(changedEarlierTask(view, accepted, confirmed), undefined);
+  assert.equal(changedEarlierTask(view, summary({ supervision: { status: 'human' } }), confirmed).task, old);
+});

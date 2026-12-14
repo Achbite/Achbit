@@ -1,5 +1,6 @@
 use crate::conversation_api::{
-    projection_references_workspace, request_service, session_service_error, valid_id,
+    projection_binds_directory, request_service, session_service_error, valid_id,
+    workspace_references,
 };
 use crate::prelude::*;
 use crate::ReadyState;
@@ -97,6 +98,16 @@ pub(crate) fn resolve_resource(
     projection: &Value,
     resource: &ResourceReference,
 ) -> Result<PathBuf, ResourceError> {
+    resolve_resource_for_read(state, session_id, projection, resource, false)
+}
+
+pub(crate) fn resolve_resource_for_read(
+    state: &HostState,
+    session_id: &str,
+    projection: &Value,
+    resource: &ResourceReference,
+    path_only: bool,
+) -> Result<PathBuf, ResourceError> {
     if let Some(reference) = &resource.change {
         if resource.workspace_id.is_some()
             || resource.file_grant.is_some()
@@ -167,15 +178,37 @@ pub(crate) fn resolve_resource(
             let workspace = gui.conversation_catalog.workspace(id).ok_or_else(|| {
                 ApiResponse::error("conversation_workspace_not_found", "工作目录不存在。")
             })?;
-            if !projection_references_workspace(projection, id)
+            let root = PathBuf::from(&workspace.canonical_root);
+            if !projection_binds_directory(projection, id)
                 && !managed_descendant_workdir(state, session_id, workspace)?
             {
-                return Err(ApiResponse::error(
-                    "conversation_resource_workspace_not_bound",
-                    "资源不属于当前对话及后代 Agent 的托管目录。",
-                ));
+                let mut files = workspace_references(projection, id)
+                    .filter(|reference| reference["kind"] == "file")
+                    .peekable();
+                if files.peek().is_none() {
+                    return Err(ApiResponse::error(
+                        "conversation_resource_workspace_not_bound",
+                        "资源不属于当前对话及后代 Agent 的托管目录。",
+                    ));
+                }
+                // Link resolution uses the base path as coordinates. This never
+                // applies to openPath, content, enumeration, changes or watches.
+                if path_only && resource.logical_path == "." {
+                    return Ok(root);
+                }
+                let selected = files.any(|file| file["logicalPath"] == resource.logical_path);
+                drop(gui);
+                return selected
+                    .then(|| crate::host_inspection::attached_file(&root, &resource.logical_path))
+                    .flatten()
+                    .ok_or_else(|| {
+                        ApiResponse::error(
+                            "conversation_resource_not_found",
+                            "该文件不在当前对话的附件范围内。",
+                        )
+                    });
             }
-            PathBuf::from(&workspace.canonical_root)
+            root
         }
         (None, Some(reference)) => {
             let grant = projection["shellAuthorizations"]
@@ -305,7 +338,34 @@ fn resource_roots(
             projection["sessionId"].as_str().unwrap_or(""),
             workspace,
         )?;
-        if !descendant && !projection_references_workspace(projection, &workspace.workspace_id) {
+        if !descendant && !projection_binds_directory(projection, &workspace.workspace_id) {
+            let mut seen = std::collections::HashSet::new();
+            for file in workspace_references(projection, &workspace.workspace_id) {
+                let Some(path) = file["logicalPath"].as_str() else {
+                    continue;
+                };
+                if file["kind"] != "file" || !seen.insert(path) {
+                    continue;
+                }
+                let Some(target) = crate::host_inspection::attached_file(
+                    std::path::Path::new(&workspace.canonical_root),
+                    path,
+                ) else {
+                    continue;
+                };
+                let mut entry = resource_entry(
+                    file["displayName"].as_str().unwrap_or(path).into(),
+                    ResourceReference {
+                        workspace_id: Some(workspace.workspace_id.clone()),
+                        logical_path: path.into(),
+                        file_grant: None,
+                        change: None,
+                    },
+                    &target,
+                );
+                entry.category = Some("attachment");
+                roots.push(entry);
+            }
             continue;
         }
         let reference = ResourceReference {

@@ -1,173 +1,149 @@
+<h1 align="center"><img src="assets/readme/achbit-loop.jpg" alt="Achbit · Agent Loop, plugins and teams" width="100%"></h1>
+
 <p align="center">
-  <img src="assets/brand/ac-mark.png" alt="Achbit AC logo" width="112">
-</p>
-<p align="center">
-  <a href="https://github.com/Achbite/Achbit/releases">Download</a> ·
-  <a href="docs/product/deepseek.md">DeepSeek setup</a> ·
-  <a href="examples/README.md">Examples</a> ·
-  <strong>English</strong> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
+  <a href="https://github.com/Achbite/Achbit/releases"><strong>Download</strong></a> ·
+  <a href="#quick-start">Start</a> ·
+  <a href="assets/readme/walkthrough-en.mp4">41s demo</a> ·
+  <a href="README.zh-CN.md" lang="zh-CN">中文</a>
 </p>
 
-# Achbit
+**Achbit is a local-first coding agent.** Read code, edit files, and run commands in the terminal. Pick up the same conversation on the desktop to try the result. Choose your model, bring in a plugin for a specific task, or ask another agent for an independent review.
 
-Achbit is a local-first coding agent with a desktop GUI, TUI, and CLI. Read and edit a project, run commands, work in a browser, and inspect the result in one conversation.
+## One checklist, four tasks
 
-Connect your preferred model service, then extend the agent with Skills, CLI tools, MCP, and plugins. The **AC** mark recalls “Accepted” in programming contests.
+Check two boxes in the [launch checklist](examples/launch-checklist/README.md), then filter by **Completed**. Should the progress bar stay at **50%** or jump to **100%**?
 
-[Overview](#see-it-in-action) · [Quick start](#quick-start) · [Collaboration](#collaboration-mode-experimental) · [Computer Use](#computer-use) · [Terminal](#terminal) · [Plugins](#plugins) · [Architecture](#how-it-fits-together) · [Build](#build-from-source) · [Documentation](#documentation)
+[![Check Build and Verify in the inline preview, then select Completed. Two tasks remain visible and progress stays at 2 / 4 and 50%.](assets/readme/loop-en.gif)](assets/readme/loop-en.gif)
 
-## See it in action
+[01 Agent Loop](#agent-loop) → [02 Plugins](#plugins) → [03 Team](#collaboration)
 
-![Achbit animated overview: a project conversation, browser interactions, GUI/TUI/CLI, and model and plugin extensions](assets/readme/achbit-overview-en.gif)
-
-A 24-second workflow overview, combining an actual Achbit interface screenshot with illustrated browser interactions and terminal commands. [Watch / download MP4](assets/readme/achbit-overview-en.mp4) · [Animation source](assets/readme/achbit-overview.html)
-
-## What you can do
-
-| Work you want to do | How Achbit helps |
-| --- | --- |
-| **Understand and change a project** | Read files, edit code, run commands, and review results in one conversation. |
-| **Check a running interface** | Use the built-in browser, Chrome DevTools MCP, or native macOS / Windows tools to observe and interact with applications. [Computer Use →](#computer-use) |
-| **Work from the desktop or terminal** | GUI, TUI, and CLI share conversations and saved model connections. [Terminal →](#terminal) |
-| **Choose a model service** | Connect supported APIs, local Ollama, or supported Coding Plans. Model profiles keep your endpoint and capability settings. [Models & services →](docs/product/model-services.md) |
-| **Bring your own tools** | Add Skills, CLI tools, MCP servers, hosted services, and UI modules. Import or update plugin ZIPs from settings. [Plugins →](#plugins) |
-| **Keep useful work with its result** | Inspect files, tool output, browser previews, and generated deliverables alongside the conversation. [Try a complete task →](examples/deepseek-browser-checklist/README.md) |
-
-Start with a small task, then continue in the same conversation: **read the project → make a change → open the page → inspect the result**.
+Recorded with scripted local model replies. Achbit read the source, wrote files, and dispatched tasks in an isolated project with workspace writes and delegation enabled.
 
 ## Quick start
 
-Download a package from [Releases](https://github.com/Achbite/Achbit/releases).
+1. [Download the desktop app](https://github.com/Achbite/Achbit/releases). Open **Settings → Models & services** and connect an API, local Ollama, or a supported subscription. [Set up DeepSeek](docs/product/deepseek.md) · [Choose a model](docs/product/model-services.md)
+2. Pick a project folder and model. To follow along, open `examples/launch-checklist` from this repository. It runs without a server.
+3. Start with a question you can verify in the code.
 
-| Platform | Start Achbit |
-| --- | --- |
-| macOS Apple Silicon | Install the `.pkg`, then open `~/Applications/Achbit.app`, or open `Achbit.app` from the portable archive. |
-| Windows x64 | Run the Setup installer, or open `Achbit.exe` from the portable ZIP. |
-| Linux | Run the executable `.AppImage` for your architecture, or extract the tar archive and run `./Achbit`. |
+> Read `index.html`. What denominator does the progress bar use when I switch to Completed? Cite the relevant code and give me three steps to check it. Leave the files unchanged.
 
-1. Open **Settings → Models & services** and add an API connection or supported subscription. [DeepSeek setup →](docs/product/deepseek.md)
-2. Choose a project folder and a model.
-3. Give it a task: **“Read this project's README, explain its entry points, and cite the files you read.”**
+<details>
+<summary>Installation and updates · macOS, Windows, Linux</summary>
 
-![Achbit GUI with an English conversation and browser preview](assets/readme/achbit-computer-use-en.png)
+- **macOS on Apple Silicon** — Install the `.pkg` and open `~/Applications/Achbit.app`, or open `Achbit.app` from the portable archive.
+- **Windows x64** — Run Setup, or open `Achbit.exe` from the extracted portable ZIP.
+- **Linux** — Run the executable `.AppImage` for your architecture, or extract the tar archive and run `./Achbit`.
 
-The navigation holds your projects and conversations. Tool results stay with the conversation; files and browser previews open beside it.
+Packages include the runtime. See the [installation guide](docs/distribution.md) for system dependencies, updates, and available architectures. Upgrading from before 0.6.61 leaves earlier data and credentials in place without importing them automatically. See [data directories](docs/distribution.md#product-identity-and-data-directories).
 
-Packages include their runtime. See [platform requirements and installation](docs/distribution.md) for WebView2, Linux desktop dependencies, and the packages available for each release.
+</details>
 
-Starting with 0.6.61, application data directories, environment variables and integration identifiers use Achbit names. A default first launch uses a new data directory; previous data and credentials are left untouched and are not automatically imported. See the [data directory guide](docs/distribution.md#product-identity-and-data-directories) when configuring launchers or integrations.
+## Agent Loop
 
-## Collaboration mode (experimental)
+**Each session runs one Agent Loop.** The CLI, TUI, and desktop app share the conversation and tool history when connected to the same Host.
 
-Use **Team** in the desktop app when a task calls for a coordinator and several contributors. Each main conversation has its own team and conversation bus.
+For the progress question, [Session](userspace/session-core) sends the model your request and the available tools. When the model asks to read `index.html`, the [Kernel](crates/achbit-kernel-runtime) checks permissions, reads the file, and records the result. Session returns the code to the model so it can explain [`count / tasks.length`](examples/launch-checklist/index.html#L43) or continue with a preview. You can inspect actions that need approval or cancel the run.
 
-1. Open a main conversation, select **Team** beside the Achbit logo, and the **Project collaboration** panel opens. If the panel is collapsed, choose **Open project collaboration**.
-2. Under **Session members**, open **… → Organization and dependencies → Manage team → Add member**. Give the member a name and a deliverable, choose a runner, and save. A new conversation also offers **Add member** and **Apply template** directly.
-3. Send your goal in the main conversation. For example, “Have the documentation reviewer check the installation steps and report any missing prerequisites.” To assign a specific task yourself, use **Assign task** in **Collaboration management**.
-4. Open **Conversation bus** to follow handoffs. Select a member to inspect their tasks, tool calls, and results. Return to the main conversation for the coordinator’s summary.
+| Loop mode | When to use it | Available tools |
+| --- | --- | --- |
+| **Minimal** | Read code, edit a formula, run tests | Read, the platform Shell, Edit, Write |
+| **Full** | Try a preview, deliver a document, assign a review | Core tools plus planning, plugins, and delegation as configured |
 
-Start with the built-in Achbit runner. To use Codex CLI, DeepSeek Harness, or Pi, first add and configure it under **Settings → Agent management → Add external Agent**.
+**The answer is 50%.** Filtering changes the visible rows. The denominator stays at four. To try it, ask “Keep the original file intact and make a separate preview I can use in your reply.” Check two boxes in the [interactive preview](docs/product/interactive-previews.md) and switch filters. The count stays at `2 / 4`.
 
-![Switching to Team, adding a documentation reviewer, and opening the conversation bus in an example Achbit project](assets/readme/collaboration-en.gif)
+<details>
+<summary>Run in a terminal · minimal chat, one-shot question, full-screen TUI</summary>
 
-[View the conversation bus as a still image](assets/readme/collaboration-bus-en.png)
-
-## Computer Use
-
-Move from code to its running interface. Achbit can open project pages in its built-in browser, inspect their contents, interact with controls, and capture the result. Chrome DevTools MCP and native macOS / Windows interaction provide additional ways to work with applications.
-
-Try the **[Launch checklist](examples/launch-checklist/README.md)** project. It is a single HTML page with four tasks, filters, and saved progress. No installation or server is required.
-
-> Open index.html in the built-in browser. Check two tasks, confirm 2 / 4 and 50%, filter the completed items, then reload and verify that the selections persist.
-
-Open `examples/launch-checklist` as a project and use its [full prompt](examples/launch-checklist/prompt.en.txt). For a task that also creates a deliverable, see the [DeepSeek browser research example](examples/deepseek-browser-checklist/README.md).
-
-See [Computer Use](plugins/computer-use/README.md) and [Chrome integration](plugins/chrome-devtools/README.md) for platform support and permissions.
-
-## Terminal
-
-After installing the macOS PKG, if your terminal cannot find `achbit`, run `~/.local/bin/achbit path install --shell zsh` and open a new terminal. Windows Setup already registers the user PATH. `achbit path status` distinguishes saved registration from the current terminal's PATH; `achbit path remove` undoes that registration.
+With a model configured, run any one of these commands in your project directory.
 
 ```sh
-achbit-cli connections
-achbit-cli --model <profile-id> chat -C /path/to/project
-achbit-tui -C /path/to/project
+achbit --minimal -C .
+achbit --minimal ask "Explain how this project works" -C .
+achbit-tui -C .
 ```
 
-To start in minimal mode from your project directory, choose one:
+`--minimal` applies `/simloop` before a new session’s first task. In an existing session, use `/simloop` to switch and `/fullloop` to restore the original configuration. Existing permissions and limits still apply. All three interfaces use the Host’s saved model connections. In the TUI, use `/sessions` to resume and `/model` to pick a model.
 
-```sh
-achbit --minimal -C .                             # chat in the current terminal
-achbit-tui --minimal -C .                         # full-screen chat
-achbit --minimal ask "Explain this project" -C .  # one-shot question
-```
+**Choose a saved profile and set up your PATH**
 
-`--minimal` applies `/simloop` before the new session's first task. It changes neither global settings nor permissions. In an existing session, use `/simloop` to switch or `/fullloop` to restore the session's creation recipe.
+Run `achbit-cli connections` and use the saved profile ID in `achbit-cli --model <profile-id> chat -C .`.
 
-Copy the saved profile ID from `connections`. In TUI, use `/model` to choose a model and `/sessions` to continue a conversation. GUI, TUI, and CLI share connections and Session state. Portable launchers are listed in the [distribution guide](docs/distribution.md).
+If your shell cannot find `achbit` after installing the macOS PKG, run `~/.local/bin/achbit path install --shell zsh` and open a new terminal. Windows Setup registers the user PATH. Check the current shell and saved registration with `achbit path status`. Undo registration with `achbit path remove`.
+
+</details>
 
 ## Plugins
 
-In **Settings → Plugins → Marketplace**, browse Skills, UI extensions, CLI tools or services. Select **Install & enable** to install a listed ZIP on the connected Host. Open the details to check its source, license and verification record, or download the package from its author. [Public plugin directory](https://github.com/Achbite/achbit-plugins)
+**Turn the check into a file.** Type `@` in the composer, select **Documents** from the suggestions, and ask “Save the three acceptance steps to checklist.md.” Open the file in **Outputs** and expand the execution details to inspect the write.
 
-Import an external plugin from **Settings → Plugins → All → Add…**, selecting its ZIP, directory or manifest. Achbit recognizes CLI tools (`achbit-tool.json`), hosted services (`achbit-service.json`), display modules (`achbit-ui.json`) and Skills (`SKILL.md`). MCP servers use the existing MCP settings. ZIP packages are extracted and validated by the Host before installation or update.
+<details>
+<summary>Watch · 9s from picking a plugin to opening checklist.md</summary>
 
-Plugins use shared discovery, invocation and cleanup protocols. A hosted service starts when enabled and releases its process/port when disabled; a compatible model endpoint is configured through the usual model connection settings. Task tools and context are assembled before model requests, keeping optional capabilities separate from the main Loop.
+[![Choose Documents, name the file, and open checklist.md to read the three acceptance steps.](assets/readme/plugins-en.gif)](assets/readme/plugins-en.gif)
 
-See the **[complete plugin development rules](docs/plugins/README.md)** for artifact layout, manifest fields, stdin/stdout contracts, lifecycle, file transport and validation. This describes generic extension contracts and does not add experimental plugins to the built-in catalog.
+</details>
 
-## How it fits together
+- **Choose a capability.** Check the source and license in **Settings → Plugins → Marketplace**. Under **All**, import a ZIP, directory, or manifest. [Public plugin directory](https://github.com/Achbite/achbit-plugins)
+- **Load tools on demand.** The agent can use `plugin.search` to find enabled capabilities and `plugin.activate` to prepare tools for the next model request. Tool calls still go through permission checks.
+- **Build an extension.** Put instructions in `SKILL.md`, run operations through a CLI tool or hosted service, and display results with a UI plugin. Configure MCP servers separately. [Plugin contracts](docs/plugins/README.md) · [UI extensions](docs/product/ui-plugins.md)
 
-| Part | Responsibility |
-| --- | --- |
-| [Session](userspace/session-core) | One agent loop for model turns, context, waiting, cancellation, and conversation history. |
-| [Kernel](crates/achbit-kernel-runtime) | Tool execution, permissions, results, and resource lifetimes. |
-| [GUI](userspace/gui), [TUI](shells/tui), [CLI](shells/cli) | Interfaces over the shared Session projection. |
-| [Plugins](plugins) and Skills | Capabilities discovered and activated for the task. |
+## Collaboration
 
-File operations can run together when their dependencies permit it. Long-running commands retain their running state, so later work waits for the result it needs. Computer Use follows the same tool and conversation lifecycle.
+For **a second opinion**, ask the main agent to delegate a check to a subagent. For ongoing work, open **Team** (experimental). Projects can reuse team templates. Each main conversation has its own members, assignments, and conversation bus.
+
+1. In **Team**, open **…** beside **Session members**. Under **Organization and dependencies**, expand **Manage team**. Choose **Add member** and create a tester using the built-in Achbit runner.
+2. In **Collaboration management**, choose **Assign task**. Try “Read index.html independently. Give me steps to reproduce the filter behavior and the expected result.”
+3. Follow the handoff in **Conversation bus**. Open the tester’s conversation and expand the execution details to see what they read and delivered. Return to the main conversation to review the work.
+
+<details>
+<summary>Watch · 14s from adding a tester to reading their report</summary>
+
+[![Add a tester, assign an independent check, follow the handoff on the conversation bus, and inspect the tester’s file read](assets/readme/team-en.gif)](assets/readme/team-en.gif)
+
+</details>
+
+To use [Codex CLI, DeepSeek Harness, or Pi](docs/product/external-agent-setup.md), open **Settings → Agent management → Add external Agent**.
+
+## Explore further
+
+- **Test what survives a reload.** Pick a model with image input. Use the [example prompt](examples/launch-checklist/prompt.en.txt) to open the original `index.html` in the built-in browser, try the filter, reload, and capture the saved selections. [Computer Use](docs/product/computer-use.md) · [Chrome](plugins/chrome-devtools/README.md)
+- **Resume earlier work.** Search past requests, branch from an answer, or annotate a passage or part of a page in place. [Reading and annotations](docs/product/conversation-reading.md) · [Cross-session retrieval](docs/product/session-query.md)
+- **Manage local data.** Scan disk usage and manage archives and memory in **Settings → Data & storage**. Project files and conversation records stay on your machine. Prompts, selected context, and images go to your chosen model service. Connected tools may contact external services. [Execution environments and permissions](docs/product/execution-environments.md)
+
+[Product guides](docs/product/README.md) · [More examples](examples/README.md) · [Contributing](CONTRIBUTING.md)
 
 ## Build from source
 
-Install Docker and GNU Make. On Windows, use WSL2 with Docker integration. macOS native packaging also needs Xcode Command Line Tools, the repository's Rust toolchain, and Node.js.
+Already have the app? [Quick start](#quick-start) covers connecting a model and opening a project.
 
-On the host:
+<details>
+<summary>Development environment, build commands, and required checks</summary>
+
+Install Docker and GNU Make. On Windows, use WSL2 with Docker integration. Native macOS packaging also needs Xcode Command Line Tools, the repository’s Rust toolchain, and Node.js. For Windows packages, configure [Windows signing](docs/development.md#windows-authenticode-signing) first.
+
+Enter the development environment from the host.
 
 ```sh
 git clone https://github.com/Achbite/Achbit.git
 cd Achbit
-# macOS only, once before building:
+# Run the next line once on macOS only
 bash scripts/setup-macos-signing.sh
 make shell
 ```
 
-`make shell` automatically checks and updates the development image before entering. Docker reuses unchanged layers and rebuilds affected layers when the Dockerfile, entrypoint or image build arguments change. No separate image-update command is needed.
-
-To produce the standard Windows x64 ZIP and installer, prepare the [Windows signing profile](docs/development.md#windows-authenticode-signing) on the host before entering the container. Mac, Linux and Windows via WSL2 can reuse the same external profile.
-
-Inside the container:
+Build and run checks inside the container.
 
 ```sh
-bash ./build.sh           # Runnable build for the development host
-bash ./test.sh required  # Standard checks
+bash ./build.sh
+bash ./test.sh required
 ```
 
-Return to the host and open the program in `bin/macos-arm64`, `bin/win64`, or the matching Linux directory. Use `bash ./build.sh --stage package` when you need archives and installers. See [development and validation](docs/development.md) for individual targets and Debug builds.
+Open the program in your platform directory under `bin/` on the host. Run `bash ./build.sh --stage package` for archives and installers. See the [development guide](docs/development.md).
 
-## Documentation
-
-- [Models, subscriptions, and usage](docs/product/model-services.md)
-- [Conversations, settings, and extensions](docs/product/operations.md)
-- [Plugin development and protocols](docs/plugins/README.md)
-- [Workspace environments and permissions](docs/product/execution-environments.md)
-- [Installation, updates, and local data](docs/distribution.md)
-- [Examples](examples/README.md)
-- [Contributing, issue and PR templates, and commit messages](CONTRIBUTING.md)
-
-Project files and conversation records are stored locally. Prompts, selected context, and images are sent to your configured model service; connected tools may contact their own services.
+</details>
 
 ## License
 
-The software is available under MIT. The sprite sheets and animation frames of the five built-in pets are available under CC BY-NC 4.0, with an additional permission for use in the official application, including at work. [Software license](LICENSE) · [Pet artwork license](docs/product/composer-pet-art-license.md)
+The [software](LICENSE) is available under MIT. The five built-in pets’ sprite sheets and animation frames use [CC BY-NC 4.0](docs/product/composer-pet-art-license.md) with additional permission to use them in the official Achbit app, including at work.
 
 [Attributions](ATTRIBUTION.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Citation](CITATION.cff)

@@ -975,11 +975,13 @@ mod tests {
 
     #[test]
     fn tightening_propagates_rules_read_roots_and_revokes_old_child_approvals() {
+        let tools = std::env::temp_dir().join("tools");
+        let sdk = std::env::temp_dir().join("sdk");
         let mut model = KernelPermissionModel::default();
         let context =
             json!({"command":"git status", "workspaceId":"workspace:test", "environment":{}});
         let broad = json!({"agent.permissions.shell":"allow", "agent.permissions.shellAccess":"full",
-            "agent.permissions.commandDenylist":[], "agent.permissions.runtimeReadRoots":["/tools","/sdk"]});
+            "agent.permissions.commandDenylist":[], "agent.permissions.runtimeReadRoots":[tools,sdk]});
         create(&mut model, "parent", None, broad.clone());
         let mut local = broad.clone();
         local["agent.permissions.commandDenylist"] = json!(["git reset --hard"]);
@@ -995,11 +997,11 @@ mod tests {
         assert!(!model.revoked("child", "grant:old"));
         model.apply(&json!({"type":"session.permissions.updated","sessionId":"parent","payload":{"patches":{
             "agent.permissions.shell":"ask", "agent.permissions.commandDenylist":["git clean"],
-            "agent.permissions.runtimeReadRoots":["/tools"]}}})).unwrap();
+            "agent.permissions.runtimeReadRoots":[tools]}}})).unwrap();
         let settings = &model.effective("child").unwrap().settings;
         assert_eq!(
             settings["agent.permissions.runtimeReadRoots"],
-            json!(["/tools"])
+            json!([tools])
         );
         assert_eq!(
             settings["agent.permissions.commandDenylist"],

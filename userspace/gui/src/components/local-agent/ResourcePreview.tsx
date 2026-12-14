@@ -23,7 +23,7 @@ import { useId, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo
 import { revealActiveReaderTab } from './readerTabVisibility';
 import { useConversationHost } from './ConversationHost';
 import { openFilesystemAttachment, type OpenAttachment } from './fileOpening';
-import type { SourcePosition } from './resourceLinks';
+import { resourceFilename as readerFilename, type SourcePosition } from './resourceLinks';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import {
   isBinaryResourceReadError,
@@ -31,7 +31,7 @@ import {
 } from '../../services/localAgentApi';
 import { documentFormat, imageMediaType, isUnpreviewableBinary, readDocumentText, selectedFilePreview, type DocumentFormat } from './documentResources';
 import { documentImageLoader, ReaderImageScope } from './documentImages';
-import { READER_OPEN_EVENT, readViewState, saveViewState, readReaderViewState, reconcileReaderPages, removeReaderTab, selectReaderTarget, identifyReaderFiles, isReaderFile, type ReaderFileTarget, type ReaderViewState, type ReaderTab, type ResolvedReaderTarget, type ReaderTarget, readerTargetKey as targetKey } from './readerState';
+import { READER_OPEN_EVENT, readViewState, saveViewState, readReaderViewState, reconcileReaderPages, removeReaderTab, selectReaderTarget, settleReaderOpen, identifyReaderFiles, isReaderFile, type ReaderFileTarget, type ReaderViewState, type ReaderTab, type ResolvedReaderTarget, type ReaderTarget, readerTargetKey as targetKey } from './readerState';
 import { NativeBrowserPreview } from './NativeBrowserPreview';
 import { browserAddressError } from './BrowserChrome';
 import { ReaderFileLocation } from './ReaderFileLocation';
@@ -65,14 +65,7 @@ type DocumentState =
   | { status: 'unsupported' }
   | { status: 'text'; result: ConversationResourceReadResult }
   | { status: 'error'; error: string };
-export function readerFilename(path: string): string {
-  return (
-    path
-      .replace(/[\\/]+$/u, '')
-      .split(/[\\/]/u)
-      .at(-1) || path
-  );
-}
+export { readerFilename };
 export function readerPageName(url: string): string {
   try {
     const value = new URL(url);
@@ -112,7 +105,8 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const [reviewEdit, setReviewEdit] = useState<(BrowserReviewEdit & { sessionId: string | null }) | null>(null);
   const bindings = useRef(new Map<string, NativeHostBinding>());
   const stateRef = useRef(state);
-  const agentOpener = useRef<{element:HTMLElement; sessionId:string; member?:string} | null>(null);
+  const interaction = useInteractionFocus();
+  const agentOpener = useRef<{element: HTMLElement; sessionId: string; member?: string; keyboard: boolean} | null>(null);
   stateRef.current = state;
   const openSequence = useRef(0);
   const openLifetime = useRef({});
@@ -141,26 +135,35 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     },
     [sessionId],
   );
-  const openTarget = useCallback((target: ReaderTarget, startReview = false) => {
+  const reportFileError = useCallback((reason: unknown) => {
+    setState(old => old.sessionId === sessionId ? { ...old, visible: true } : old);
+    setError(reason instanceof Error ? reason.message : String(reason));
+  }, [sessionId]);
+  const beginFileResolution = useCallback(() => {
+    const lifetime = openLifetime.current, sequence = ++openSequence.current;
+    return () => openLifetime.current === lifetime && currentSession.current === sessionId && openSequence.current === sequence;
+  }, [sessionId]);
+  const openTarget = useCallback((target: ReaderTarget, startReview = false, beforeFilePreview?: () => void) => {
     if (!sessionId) {
       if (target.kind === 'file' && !target.sourceSessionId) selectTarget(target);
       return;
     }
     const sequence = ++openSequence.current;
     const lifetime = openLifetime.current;
+    const isCurrent = () => currentSession.current === sessionId && openLifetime.current === lifetime;
+    const isLatest = () => sequence === openSequence.current;
     if (isReaderFile(target)) {
       const tabs = stateRef.current.sessionId === sessionId ? stateRef.current.tabs : [];
-      void identifyReaderFiles(sessionId, target, tabs, async (owner, file) => {
+      const request = identifyReaderFiles(sessionId, target, tabs, async (owner, file) => {
         if (file.kind === 'file') return host.selectedFilePath(file.path);
         const reference = file.kind === 'resource' ? file.resource : { workspaceId: file.workspaceId, logicalPath: file.logicalPath };
         return (await host.resources.resolveResourceReference(owner, reference)).path;
-      }).then(({ located, restored }) => {
-        if (currentSession.current === sessionId && openLifetime.current === lifetime) selectTarget(located, sequence === openSequence.current, restored);
-      }).catch(reason => {
-        if (currentSession.current !== sessionId || openLifetime.current !== lifetime || sequence !== openSequence.current) return;
-        setState(old => old.sessionId === sessionId ? { ...old, visible: true } : old);
-        setError(reason instanceof Error ? reason.message : String(reason));
       });
+      void settleReaderOpen(request, isCurrent, isLatest, ({ located, restored }, activate) => {
+        // Hold the source row just as the split changes its width, after resolving the file.
+        if (activate && !stateRef.current.visible) beforeFilePreview?.();
+        selectTarget(located, activate, restored);
+      }, reportFileError);
       return;
     }
     if (target.kind !== 'browser') {
@@ -174,16 +177,15 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     const open = async () => {
       const binding = await nativeHostBinding();
       if (!binding) throw new Error('Native browser requires the desktop GUI Host.');
-      const page = await nativeBrowserCommand<NativePage>({ ...binding, sessionId }, target.selfPreview
+      return nativeBrowserCommand<NativePage>({ ...binding, sessionId }, target.selfPreview
         ? { action: 'openSelf', viewport: { mode: 'adaptive' } }
         : { action: 'open', viewport: { mode: 'adaptive' }, ...(target.filePath ? { filePath: target.filePath, ...(startReview ? { documentReview: true } : {}) } : nativeNavigationInput(target.url ?? '')) });
-      if (currentSession.current !== sessionId || openLifetime.current !== lifetime) return;
-      const activate = openSequence.current === sequence;
+    };
+    void settleReaderOpen(open(), isCurrent, isLatest, (page, activate) => {
       selectTarget({ kind: 'browser', previewId: page.previewId }, activate);
       if (activate && startReview) setReviewEdit({ sessionId, previewId: page.previewId, requestId: crypto.randomUUID() });
-    };
-    void open().catch((reason) => { if (currentSession.current === sessionId) setError(browserAddressError(reason, language)); });
-  }, [sessionId, selectTarget, language, host]);
+    }, reason => setError(browserAddressError(reason, language)));
+  }, [sessionId, selectTarget, language, host, reportFileError]);
   useEffect(() => {
     bindings.current.clear();
     setState(current => current.sessionId === sessionId ? current : readReaderViewState(sessionId));
@@ -196,7 +198,10 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
       const detail = (event as CustomEvent<{ sessionId: string; target: ReaderTarget }>).detail;
       if (detail.sessionId === sessionId && agentOpener.current?.sessionId !== sessionId && detail.target.kind === 'agent'
           && (detail.target.agentSessionId || detail.target.project?.memberId) && document.activeElement instanceof HTMLElement) {
-        agentOpener.current = {element:document.activeElement, sessionId, member:detail.target.agentSessionId || detail.target.project?.memberId};
+        agentOpener.current = {
+          element: document.activeElement, sessionId, member: detail.target.agentSessionId || detail.target.project?.memberId,
+          keyboard: interaction?.keyboard ?? document.activeElement.matches(':focus-visible'),
+        };
       }
       if (detail.sessionId === sessionId) openTarget(detail.target);
       // A child result opens in the main view, retaining its own file/archive identity.
@@ -204,7 +209,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     };
     window.addEventListener(READER_OPEN_EVENT, listener);
     return () => window.removeEventListener(READER_OPEN_EVENT, listener);
-  }, [sessionId, openTarget]);
+  }, [sessionId, openTarget, interaction]);
   useEffect(() => {
     // Never save the outgoing session's visibility under the incoming session.
     if (sessionId && state.sessionId === sessionId) saveViewState(sessionId + ':visible', state.visible);
@@ -227,18 +232,23 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const pane = usePanePresence<HTMLElement>(live.visible ? expanded ? 'expanded' : 'split' : null, sessionId);
   const wasInspectingMember = useRef(false);
   useLayoutEffect(() => {
+    // The outgoing reader still hides the entire rail until its opacity transition finishes.
+    if (pane.leaving) return;
     if (wasInspectingMember.current && !inspectingMember) {
       const opener = agentOpener.current;
       agentOpener.current = null;
-      if (opener?.sessionId === sessionId) {
-        const fallback = Array.from(document.querySelectorAll<HTMLElement>('[data-history-member]'))
-          .find(row => row.dataset.historyMember === opener.member && row.getClientRects().length);
-        const element = opener.element.isConnected && opener.element !== document.body && opener.element.getClientRects().length ? opener.element : fallback;
-        element?.focus({preventScroll:true});
+      if (opener?.sessionId === sessionId && opener.keyboard) {
+        const original = opener.element;
+        const link = original !== document.body && original.getClientRects().length ? original :
+          Array.from(document.querySelectorAll<HTMLElement>('[data-history-member]'))
+            .find(row => row.dataset.historyMember === opener.member && row.getClientRects().length);
+        const target = link ?? document.querySelector<HTMLElement>('.project-session-members h3');
+        returnFocusTo(target, interaction, null);
+        if (!link && target && document.activeElement === target) target.scrollIntoView({ block: 'nearest' });
       }
     }
     wasInspectingMember.current = Boolean(inspectingMember);
-  }, [inspectingMember, sessionId]);
+  }, [inspectingMember, sessionId, pane.leaving, interaction]);
   useEffect(() => {
     if (selectedTarget && sessionId && state.sessionId === sessionId) saveViewState(sessionId + ':selection', selectedTarget);
   }, [selectedTarget, sessionId, state.sessionId]);
@@ -285,15 +295,21 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   }, []);
   const openWorkspaceResource = useCallback(async (workspaceId: string, logicalPath: string, position?: SourcePosition) => {
     if (!sessionId) return;
-    await openBoundResource(host, sessionId, workspaceId, logicalPath, position, () => currentSession.current === sessionId, openTarget);
-  }, [host, sessionId, openTarget]);
-  const openAttachment: OpenAttachment = useCallback(async (source, kind, mediaType) => {
-    const lifetime = openLifetime.current, sequence = ++openSequence.current;
-    const current = () => openLifetime.current === lifetime && currentSession.current === sessionId && openSequence.current === sequence;
+    const current = beginFileResolution();
+    try {
+      await openBoundResource(host, sessionId, workspaceId, logicalPath, position, current, openTarget);
+    } catch (reason) {
+      if (current()) reportFileError(reason);
+    }
+  }, [host, sessionId, openTarget, beginFileResolution, reportFileError]);
+  const openAttachment: OpenAttachment = useCallback(async (source, kind, mediaType, beforePreview) => {
+    const current = beginFileResolution();
     if (!('path' in source) && source.sessionId !== sessionId) throw new Error('conversation_session_changed');
-    try { await openFilesystemAttachment(host, source, kind, openTarget, current, mediaType); }
+    try {
+      await openFilesystemAttachment(host, source, kind, target => openTarget(target, false, beforePreview), current, mediaType);
+    }
     catch (reason) { if (current()) throw reason; }
-  }, [host, openTarget, sessionId]);
+  }, [host, openTarget, sessionId, beginFileResolution]);
   const removeTab = (id: string, selectRemaining = false, restoreConversation = false) => {
     openLifetime.current = {};
     navigation?.onTabClosed(sessionId, id);
@@ -869,6 +885,7 @@ function ReaderDocument({
       )}
       <div
         ref={scroll}
+        data-review-path={path}
         className={`local-agent__resource-body${state.status === 'source' || state.status === 'text' ? ' reader-source-body' : ''}`}
         onScroll={() => {
           if (scroll.current) saveViewState(key + ':scroll', scroll.current.scrollTop);

@@ -37,6 +37,17 @@ export interface ReaderViewState {
   expanded: boolean;
 }
 
+/** An older success may still add a background tab. Only the latest opening owns the error bar. */
+export async function settleReaderOpen<T>(request: Promise<T>, isCurrent: () => boolean, isLatest: () => boolean,
+  select: (target: T, activate: boolean) => void, report: (reason: unknown) => void) {
+  try {
+    const target = await request;
+    if (isCurrent()) select(target, isLatest());
+  } catch (reason) {
+    if (isCurrent() && isLatest()) report(reason);
+  }
+}
+
 /** Restoring a selection is not an explicit request to reveal the Reader. */
 export function readReaderViewState(sessionId: string | null): ReaderViewState {
   const selected = sessionId ? readViewState<ReaderTarget | null>(sessionId + ':selection', null) : null;

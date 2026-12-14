@@ -894,7 +894,8 @@ test('moved and independent chats keep their team scope on management commands',
   await collaboration.changeTask('retry','S1','T','retry-1','S1','A2');
   await collaboration.changeTask('cancel','S1','T','cancel-1','S1','A2');
   await collaboration.review(target,'decision','accept','checked','review-1');
-  await collaboration.issuePairing(target,'A');
+  await collaboration.issuePairing(target);
+  assert.equal(sent.at(-1).memberId, target.memberId);
   await collaboration.revokePairing('S1','pair','S1');
   await collaboration.decideEvidence('S1','ev','allow','S1');
   await collaboration.previewRule('S1','rule','S1');

@@ -1,7 +1,7 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import {failureSummary} from './attemptPresentation';
 import {projectText} from './projectView';
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary } from '../../ui-components';
 import { readMemberRequest, type RequestDetail, type RequestInput, type RequestList, type RequestTarget } from '../../services/collaboration';

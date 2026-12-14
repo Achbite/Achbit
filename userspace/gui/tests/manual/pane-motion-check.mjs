@@ -14,9 +14,11 @@ function geometry() {
   const list = q('#achbit-navigation-content'), nav = q('.achbit-gui-navigation-body');
   const body = q('.local-agent__body'), pane = q('.local-agent__reader'), area = q('.local-agent__viewport');
   const grip = q('.reader-resize'), tree = q('.reader-tree-panel');
-  const before = getComputedStyle(q('.local-agent'), '::before');
+  // Both paper surfaces extend into the resize target.
+  const chatEdge = parseFloat(getComputedStyle(q('.local-agent'), '::before').right);
+  const readerEdge = parseFloat(getComputedStyle(q('.local-agent'), '::after').left);
   const cardGap = grip?.getBoundingClientRect().width
-    ? pane.getBoundingClientRect().left - area.getBoundingClientRect().right + parseFloat(before.right) : null;
+    ? pane.getBoundingClientRect().left - area.getBoundingClientRect().right + chatEdge + readerEdge : null;
   const message = [...body.querySelectorAll('[data-message-id]')].find(el => el.getBoundingClientRect().bottom > body.getBoundingClientRect().top + 5);
   return {
     navigation: rect(nav), listScroll: list.scrollTop, row: rect(q('[data-sidebar-id="pane-session-17"]')),
@@ -26,7 +28,7 @@ function geometry() {
     rootScroll: [document.documentElement.scrollLeft, document.body.scrollLeft, q('#root').scrollLeft],
     pane: rect(pane), paneOpacity: Number(getComputedStyle(pane).opacity), leaving: pane.hasAttribute('data-pane-leaving'),
     inert: pane.inert, tree: rect(tree), treeInert: tree?.inert, treeOpacity: tree ? Number(getComputedStyle(tree).opacity) : null,
-    cardGap, hitWidth: rect(grip)?.[2] ?? 0,
+    cardGap, centered: chatEdge === readerEdge, hitWidth: rect(grip)?.[2] ?? 0,
   };
 }
 
@@ -109,7 +111,7 @@ export async function checkPaneMotion({ navigate, cmd, click, evaluate, until, f
     const close = await trace(toggle), open = await trace(toggle);
     const initial = close[0], final = open.at(-1);
     const stable = sample => ['navigation','listScroll','row','brand','paints','rootScroll'].every(k => JSON.stringify(sample[k]) === JSON.stringify(initial[k]));
-    const gap = !final.hitWidth || (final.cardGap === 3 && final.hitWidth >= 6);
+    const gap = !final.hitWidth || (final.cardGap === 3 && final.centered && final.hitWidth >= 6);
     const fades = close.some(s => s.leaving && s.inert && s.paneOpacity > 0 && s.paneOpacity < 1);
     const rapid = await trace(toggle, 2);
     const fixed = [...close, ...open, ...rapid].every(stable);

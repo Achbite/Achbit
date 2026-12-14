@@ -46,14 +46,21 @@ export function ConversationNavigation({ sessionId, entries, viewport, onNavigat
     const body = viewport.bodyRef.current;
     if (!body) return;
     let frame: number | null = null;
+    let previousNodes: HTMLElement[] | undefined;
+    let anchors: Array<{ key: string; top: number }> = [];
     const update = () => {
       frame = null;
       const top = body.getBoundingClientRect().top + 40;
-      const index = viewport.anchors.read(body);
-      const anchors = index.nodes.flatMap(node => {
-        const key = node.dataset.conversationAnchor!;
-        return indices.has(key) ? [{ key, get top() { return node.getBoundingClientRect().top; } }] : [];
-      });
+      const { nodes } = viewport.anchors.read(body);
+      // Membership changes on commit. Only the positions used by the binary search change on scroll.
+      if (nodes !== previousNodes) {
+        previousNodes = nodes;
+        anchors = [];
+        for (const node of nodes) {
+          const key = node.dataset.conversationAnchor!;
+          if (indices.has(key)) anchors.push({ key, get top() { return node.getBoundingClientRect().top; } });
+        }
+      }
       setActive(activeConversationAnchor(anchors, top, {
         scrollTop: body.scrollTop,
         scrollHeight: body.scrollHeight,
@@ -143,7 +150,7 @@ export function ConversationNavigation({ sessionId, entries, viewport, onNavigat
           selectedTick.current = paged && entry.key !== markerKey ? { key: entry.key, index } : null;
           onNavigate(entry);
         }}
-      ><span /></button>]; })}{spacer(entries.length - (mounted.at(-1) ?? -1) - 1, 'gap:end')}
+      ><span className="conversation-navigation__mark" /></button>]; })}{spacer(entries.length - (mounted.at(-1) ?? -1) - 1, 'gap:end')}
     </div>
     {preview && <div className="conversation-navigation__preview" role="tooltip">{preview.label}</div>}
   </nav>;

@@ -49,6 +49,7 @@ export function SessionDeleteImpact({session,language}:{session:ConversationSess
     return run && ['running','waiting','releasing','releaseFailed'].includes(run.status)?[{...s,run}]:[];
   });
   return <section className="achbit-gui-delete-impact">
+    <p>{t(language,'agent.message.branchRetained')}</p>
     {view && <p role="status">{t(language,'achbitGui.session.deleteImpact',{members:members.length,attempts:attempts.length})}</p>}
     {(members.length>0 || attempts.length>0) && <details><DisclosureSummary>{t(language,'achbitGui.session.deleteRelated')}</DisclosureSummary>
       {members.length>0 && <p>{members.map(m=>m.name).join(language==='zh-CN'?'、':', ')}</p>}

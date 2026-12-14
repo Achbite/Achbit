@@ -1,6 +1,10 @@
 import type { toSvg as domToSvg } from 'html-to-image';
 
 export interface ContentImage { blob: Blob; filename: string }
+interface SnapshotContent {
+  exclude: string;
+  populate(svg: Document): void;
+}
 
 export function contentImage(blob: Blob, title: string): ContentImage {
   if (!blob.size) throw new Error('The exported image is empty.');
@@ -39,7 +43,7 @@ export async function rasterizeSvg(svg: string, width: number, height: number, b
  * The same implementation runs inside an interactive preview with its current DOM/canvas.
  */
 export async function renderElementPng(node: HTMLElement, toSvg: typeof domToSvg,
-  rasterize: typeof rasterizeSvg): Promise<Blob> {
+  rasterize: typeof rasterizeSvg, content?: SnapshotContent): Promise<Blob> {
   await node.ownerDocument.fonts.ready;
   const width = Math.ceil(Math.max(node.offsetWidth, node.scrollWidth));
   const height = Math.ceil(Math.max(node.offsetHeight, node.scrollHeight));
@@ -54,7 +58,8 @@ export async function renderElementPng(node: HTMLElement, toSvg: typeof domToSvg
     width, height, includeQueryParams: true, preferredFontFormat: 'woff2',
     style: { width: width + 'px', height: height + 'px', maxWidth: 'none', maxHeight: 'none',
       margin: '0', overflow: 'visible', transform: 'none', zoom: '1' },
-    filter: element => !element.matches?.('[data-image-export-exclude], script'),
+    filter: element => !element.matches?.('[data-image-export-exclude], script')
+      && !(content && element.matches?.(content.exclude)),
     // The library otherwise replaces failed resources with empty image data.
     get imagePlaceholder(): string {
       resourceError = new Error('An image or font could not be loaded for export.');
@@ -73,13 +78,14 @@ export async function renderElementPng(node: HTMLElement, toSvg: typeof domToSvg
   svg.querySelectorAll('input').forEach((input, index) => input.toggleAttribute('checked', inputs[index]?.checked ?? false));
   const options = node.querySelectorAll('option');
   svg.querySelectorAll('option').forEach((option, index) => option.toggleAttribute('selected', options[index]?.selected ?? false));
+  content?.populate(svg);
   return rasterize(new XMLSerializer().serializeToString(svg), width, height, background);
 }
 
-export async function elementImage(node: HTMLElement | null, title: string): Promise<ContentImage> {
+export async function elementImage(node: HTMLElement | null, title: string, content?: SnapshotContent): Promise<ContentImage> {
   if (!node) throw new Error('The content is no longer available.');
   const { toSvg } = await import('html-to-image');
-  return contentImage(await renderElementPng(node, toSvg, rasterizeSvg), title);
+  return contentImage(await renderElementPng(node, toSvg, rasterizeSvg, content), title);
 }
 
 export async function diagramImage(svg: string, title: string, format: 'png' | 'svg', background: string): Promise<ContentImage> {

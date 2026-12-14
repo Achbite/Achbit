@@ -13,7 +13,7 @@ pub(super) fn require_dispatch_support(kind: Kind, transport: &str) -> Result<()
     if kind == Kind::Custom && transport == "oneshot-stdio" {
         Ok(())
     } else {
-        Err("external_agent_interactive_sandbox_unavailable: Windows driver transport is not implemented".into())
+        Err("external_agent_interactive_sandbox_unavailable: Windows supports managed dispatch only for a custom native .exe using oneshot-stdio".into())
     }
 }
 

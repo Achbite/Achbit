@@ -1,0 +1,119 @@
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { Button, ContextMenu, IconButton, UiIcon } from '../../ui-components';
+import { useDismissibleLayer } from '../shared/useDismissibleLayer';
+import { useConversationHost } from './ConversationHost';
+import { nextPanelId } from './panelId';
+import type { TextReview } from './textReview';
+import { followReviewAnchor, type ReviewAnchor } from './selectionReviewPosition';
+import './selectionReview.css';
+
+type Target = { session: string; anchor: ReviewAnchor; note: TextReview } & (
+  { editing: false; x: number; y: number } | { editing: true }
+);
+const selectionRoot = '.local-agent__message-text, [data-review-path]';
+
+function selectedPassage(event: MouseEvent, chinese: boolean) {
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest('textarea, input, button, dialog, [role="menu"]')) return null;
+  const root = target.closest<HTMLElement>(selectionRoot);
+  const selection = window.getSelection();
+  if (!root || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return null;
+  // A pre-existing selection elsewhere in the same answer must not take over a link menu.
+  if ((event.clientX || event.clientY) && !Array.from(range.getClientRects()).some(r =>
+    r.left - 3 <= event.clientX && r.right + 3 >= event.clientX && r.top - 3 <= event.clientY && r.bottom + 3 >= event.clientY)) return null;
+  const file = root.dataset.reviewPath;
+  const location = file || root.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
+  const excerpt = selection.toString();
+  if (!location || !excerpt.trim()) return null;
+  const note: TextReview = { id: nextPanelId('excerpt'), location, source: file ? 'file' : 'message',
+    title: file?.split(/[\\/]/).at(-1) || (chinese ? '对话选段' : 'Conversation excerpt'), excerpt, comment: '' };
+  const initial = range.getBoundingClientRect();
+  const anchor = { range: range.cloneRange(), surface: root, initial, pointerY: event.clientY || initial.top };
+  return { note, anchor };
+}
+
+export function useSelectionReview(session: string | null, chinese: boolean, add: (note: TextReview) => void,
+  report: (error: string) => void) {
+  const host = useConversationHost();
+  const [current, setCurrent] = useState<Target | null>(null);
+  const target = current?.session === session ? current : null;
+  useEffect(() => { setCurrent(null); }, [session]);
+  // A retiring menu's focus listener must not dismiss its successor.
+  const close = () => setCurrent(active => active === target ? null : active);
+  function capture(event: MouseEvent) {
+    if (!session) return;
+    const selection = selectedPassage(event, chinese);
+    if (!selection) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { initial } = selection.anchor;
+    setCurrent({ session, ...selection, editing: false, x: event.clientX || initial.left, y: event.clientY || initial.bottom });
+  }
+  function edit(note: TextReview, row: HTMLElement) {
+    if (session) setCurrent({ session, anchor: { row: row.getBoundingClientRect() }, note, editing: true });
+  }
+  const label = chinese ? '添加批注' : 'Annotate selection';
+  const layer = target && (target.editing
+    ? <ReviewEditor key={target.note.id} target={target} chinese={chinese} close={close} add={add} />
+    : <ContextMenu x={target.x} y={target.y} label={chinese ? '所选文字' : 'Selected text'} className="selection-review-menu" onClose={close}>
+        <Button role="menuitem" onClick={() => setCurrent({ ...target, editing: true })}><UiIcon name="compose"/>{label}</Button>
+        <Button role="menuitem" onClick={() => { void host.copyText(target.note.excerpt).catch(e => report(String(e))); close(); }}>
+          <UiIcon name="copy"/>{chinese ? '复制' : 'Copy'}</Button>
+      </ContextMenu>);
+  return { capture, edit, layer };
+}
+
+function fitComment(input: HTMLTextAreaElement) {
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight + 'px';
+}
+
+function ReviewEditor({ target, chinese, close, add }: {
+  target: Target; chinese: boolean; close(): void; add(note: TextReview): void;
+}) {
+  const panel = useRef<HTMLFormElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+  const [comment, setComment] = useState(target.note.comment);
+  const [error, setError] = useState('');
+  const label = chinese ? '批注' : 'Annotation';
+  useDismissibleLayer({ open: true, roots: [panel], onDismiss: reason => {
+    if (reason === 'escape' || !comment.trim() || comment === target.note.comment) close();
+  } });
+  useLayoutEffect(() => { if (field.current) fitComment(field.current); }, [comment]);
+  useLayoutEffect(() => {
+    const stop = followReviewAnchor(panel.current!, target.anchor);
+    const focus = requestAnimationFrame(() => field.current?.focus({ preventScroll: true }));
+    return () => { cancelAnimationFrame(focus); stop(); };
+  }, [target.anchor]);
+  return createPortal(<form role="dialog" aria-label={label} ref={panel} className="selection-review-editor" data-native-overlay
+    onSubmit={e => {
+      e.preventDefault();
+      if (composing.current || !comment.trim()) return;
+      try { add({ ...target.note, comment: comment.trim() }); close(); }
+      catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    }}>
+    <textarea ref={field} rows={1} aria-label={label} value={comment}
+      placeholder={chinese ? '输入批注…' : 'Add a comment…'} onChange={e => setComment(e.target.value)}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onKeyDown={e => {
+        if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+          e.stopPropagation();
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          if (!e.repeat) panel.current?.requestSubmit();
+        }
+      }} />
+    <IconButton icon="close" aria-label={chinese ? '取消' : 'Cancel'} aria-keyshortcuts="Escape" onClick={close} />
+    <IconButton icon="arrowUp" type="submit" disabled={!comment.trim()} variant="primary"
+      aria-keyshortcuts="Control+Enter Meta+Enter"
+      aria-label={target.note.comment ? (chinese ? '更新批注' : 'Update annotation') : (chinese ? '加入输入框' : 'Add to draft')} />
+    {error && <p role="alert">{error}</p>}
+  </form>, document.body);
+}

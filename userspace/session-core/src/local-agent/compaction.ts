@@ -13,7 +13,7 @@ import {
   buildConversationProviderRequest,
   runInputMessageEvent,
 } from './contextComposer.js';
-import type { ToolGuidanceContributor } from './toolPromptContributions.js';
+import type { PromptContributions } from './plugins.js';
 import type { SessionState } from './reducer.js';
 
 export type ContextCompactionRequestEvent = Extract<
@@ -22,6 +22,7 @@ export type ContextCompactionRequestEvent = Extract<
 >;
 
 export interface PreparedContextCompaction {
+  segment?: Extract<SessionEvent, { type: 'context.compacted' }>['payload']['segment'];
   request: ProviderRequest;
   receipt: Extract<ContextCompositionReceipt, { purpose: 'agent' | 'contextCompaction' }>;
 }
@@ -30,7 +31,7 @@ const COMPACTION_INSTRUCTIONS = `Write a concise Markdown handoff for continuing
 Preserve the goal, confirmed decisions and plans, constraints, open questions, completed and pending work, and the identifiers, paths, commands, errors and tool results needed to continue.
 Use the conversation's response language and preserve any explicit language request for the next turn. Distinguish facts, inferences and unknowns. Keep exact evidence references, note superseded conclusions, and describe past observations as past. Return only the handoff.`;
 
-export function prepareContextCompaction(input: {
+export function prepareContextCompaction(input: PromptContributions & {
   sessionId: string;
   runId: string;
   runtime: RunRuntimeSnapshot;
@@ -42,11 +43,27 @@ export function prepareContextCompaction(input: {
   projectReply?: import('./projectMailbox.js').ConfirmedProjectReply;
   toolStage?: import('./plugins.js').SessionToolStage;
   optionalControlTools?: readonly string[];
-  toolGuidance?: readonly ToolGuidanceContributor[];
 }, signal?: AbortSignal): PreparedContextCompaction {
   signal?.throwIfAborted();
   const cutoff = input.requestEvent.payload.coveredThroughSequence;
   const sourceEvents = input.events.filter((event) => event.sequence <= cutoff);
+  const previous = sourceEvents.findLast(event => event.type === 'context.compacted');
+  let fromSequence = previous ? previous.payload.coveredThroughSequence + 1 : sourceEvents[0]?.sequence ?? 1;
+  // A second /focus without new work re-reads the last original range. Never
+  // summarize an already summarized model view just to change the focus.
+  if (previous && input.requestEvent.payload.trigger === 'userFocus' && !sourceEvents.some(event =>
+    event.sequence >= fromSequence && (event.type === 'message.committed' || event.type === 'tool.completed'
+      || event.type === 'narrative.committed'))) {
+    fromSequence = previous.payload.segment?.fromSequence ?? sourceEvents[0]!.sequence;
+  }
+  const facts = sourceEvents.filter(event => event.sequence >= fromSequence);
+  const message = facts.find(event => event.type === 'message.committed');
+  const call = facts.find(event => event.type === 'tool.completed');
+  const run = facts.find(event => event.type === 'run.started');
+  const segment = { fromSequence, revision: Math.max(cutoff, (input.requestEvent.sequence ?? cutoff + 1) - 1),
+    ...(message ? { firstMessageId: message.payload.messageId } : {}),
+    ...(call ? { firstCallId: call.callId } : {}),
+    ...(run || call ? { firstRunId: (run ?? call)!.runId } : {}) };
   const focus = 'focus' in input.requestEvent.payload
     ? input.requestEvent.payload.focus
     : undefined;
@@ -62,15 +79,17 @@ export function prepareContextCompaction(input: {
     directoryBindings: input.directoryBindings,
     providerRequestId: input.requestEvent.payload.providerRequestId,
     purpose: 'contextCompaction',
+    compactionFrom: fromSequence,
     responseConstraint: 'answerOnly',
     toolStage: input.toolStage,
     optionalControlTools: input.optionalControlTools,
+    instructionProjectors: input.instructionProjectors,
     toolGuidance: input.toolGuidance,
     summaryInstruction: COMPACTION_INSTRUCTIONS + (focus
       ? `\n\nFocus the handoff on existing evidence relevant to:\n${focus}` : ''),
   });
   signal?.throwIfAborted();
-  return { request, receipt };
+  return { request, receipt, segment };
 }
 
 /** Resume a known failed summary at its original history boundary and focus. */

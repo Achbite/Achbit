@@ -108,7 +108,6 @@ fn provider_import_and_catalog_are_independent_of_another_denied_legacy_entry() 
     let root = tempfile::tempdir().unwrap();
     let paths = HostPaths::at(root.path());
     let legacy = &paths.llm_secrets_path;
-    let scope = service(legacy);
     let mut doc = llm_profiles::fixture_profiles();
     let mut second = doc["connections"][0].clone();
     second["id"] = json!("connection:other");
@@ -122,6 +121,7 @@ fn provider_import_and_catalog_are_independent_of_another_denied_legacy_entry() 
     )
     .unwrap();
     let source = fs::read(legacy).unwrap();
+    let scope = service(legacy);
     native::lock(&scope, true);
     let gui = GuiState::open_at(root.path()).unwrap();
     let pending = load(legacy).unwrap().unwrap().pending_imports.unwrap();

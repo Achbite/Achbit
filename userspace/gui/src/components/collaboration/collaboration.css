@@ -27,7 +27,7 @@
 .project-choice-set { border: 1px solid var(--ac-border); border-radius: var(--ac-radius-control); min-width: 0; }
 .project-item { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding-top: 8px; border-top: 1px solid var(--ac-border); }
 .project-item > .ac-button { justify-self: start; white-space: normal; text-align: start; }
-.project-events, .project-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.project-events { list-style: none; margin: 8px 0 0; padding: 0; }
 .project-events summary { cursor: pointer; }
 .project-event-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; flex: 1; }
 .project-event-summary time { margin-inline-start: auto; font-size: .85em; color: var(--ac-muted); }
@@ -53,9 +53,6 @@
 .project-setup-path { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
 .project-setup-form .project-actions { justify-content: flex-end; margin-block-start: 4px; padding-block-start: 12px; border-block-start: 1px solid var(--ac-border); }
 .project-setup-form textarea { resize: vertical; }
-.project-registry-layout { display: grid; grid-template-columns: minmax(9em,1fr) minmax(0,2fr); align-items: start; gap: 15px; margin-top: 12px; }
-.project-list { display: grid; gap: 4px; margin: 0; }
-.project-list .project-member-choice { display: grid; justify-content: stretch; text-align: start; padding: 9px; }
 .achbit-gui-context-panel.project-rail-expanded {
   padding: 0;
   overflow: hidden;
@@ -76,7 +73,6 @@
     border-start-end-radius: var(--ac-radius-inner);
   }
 }
-@container (max-width: 35rem) { .project-registry-layout { grid-template-columns: minmax(0,1fr); } }
 @media (max-width: 1120px) {
   .achbit-gui-shell:has(.project-rail-expanded):not(:has(.local-agent--reading)) { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
   .achbit-gui-shell:has(.project-rail-expanded):not(:has(.local-agent--reading)) .achbit-gui-session-main { grid-area: 1 / 1; visibility: hidden; }
@@ -93,7 +89,6 @@
 .project-policy-body p, .collaboration-settings .project-policy-feedback { margin: 0; }
 .collaboration-settings .project-policy-feedback { color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .collaboration-settings .settings-field__description { display: block; font-weight: var(--ac-weight-regular); }
-.project-registry-settings-link { justify-self: start; align-self: flex-start; gap: 8px; }
 .collaboration-settings .project-settings-back { color: var(--ac-muted); margin-bottom: 8px; }
 .project-work-summary__heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .project-summary-status { display: flex; gap: 10px; flex-wrap: wrap; }

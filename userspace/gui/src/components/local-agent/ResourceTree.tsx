@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
+import { loadTreeChildren, type ResourceTreeNode as Node } from './resourceTreeLoader';
 import { ResourceTreeRows } from './ResourceTreeRows';
 import { ResourceTreeMenu, type AttachTreeResource } from './ResourceTreeMenu';
 import { asyncDataLoaderFeature, hotkeysCoreFeature, createTree, type TreeConfig, type ItemInstance } from '@headless-tree/core';
@@ -12,8 +13,6 @@ import type { ReaderTarget } from './readerState';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
-
-type Node = { name: string; parentId?: string; entry?: ResourceEntry; children?: ResourceEntry[]; childIds?: string[]; error?: string };
 
 // A Headless Tree instance owns its item handles for its entire lifetime. When a
 // directory withdraws an item, reproject only the still-reachable snapshots.
@@ -126,11 +125,20 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
         if (!node) throw new Error('resource_tree_item_missing');
         return node;
       },
-      getChildrenWithData: async id => {
-        const project = (children: { id: string; data: Node }[]) => {
+      getChildrenWithData: id => loadTreeChildren(id, {
+        chinese,
+        currentSignal: () => activeTree.current === tree ? lifetime.current?.signal : undefined,
+        read: signal => {
+          if (id === 'root') return resources.listResourceRoots(sessionId, signal);
+          const node = nodes.current.get(id);
+          if (node?.children) return Promise.resolve(node.children);
+          if (!node?.entry) throw new Error('resource_tree_item_missing');
+          return resources.listResourceDirectory(sessionId, node.entry.resource, signal);
+        },
+        project: children => {
           const current = nodes.current;
           const parent = current.get(id);
-          if (activeTree.current !== tree || !parent || lifetime.current?.signal.aborted) return [];
+          if (activeTree.current !== tree || !parent) return [];
           const nextIds = children.map(child => child.id);
           const retained = new Set(nextIds);
           let withdrawn = parent.childIds?.some(child => !retained.has(child));
@@ -166,36 +174,8 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
             return [];
           }
           return children;
-        };
-        try {
-          const node = nodes.current.get(id);
-          const children = id === 'root'
-            ? await resources.listResourceRoots(sessionId, lifetime.current?.signal)
-            : node?.children ?? await resources.listResourceDirectory(sessionId, node!.entry!.resource, lifetime.current?.signal);
-          const result: { id: string; data: Node }[] = [];
-          const add = (child: ResourceEntry) => {
-            const childId = resourceKey(child.resource);
-            const data: Node = { entry: child, parentId: id, name: child.category === 'session' ? (chinese ? '会话文件' : 'Session files') : child.name, error: child.error };
-            result.push({ id: childId, data });
-          };
-          if (id === 'root') {
-            children.filter(child => child.category === 'project').forEach(add);
-            for (const [category, label] of [['reference', chinese ? '引用目录' : 'Referenced folders'], ['attachment', chinese ? '会话附件' : 'Attachments'], ['resource', chinese ? '已授权资源' : 'Granted resources'], ['agent', chinese ? '子代理文件' : 'Agent files']] as const) {
-              const entries = children.filter(child => child.category === category);
-              if (!entries.length) continue;
-              const groupId = 'group:' + category;
-              const data: Node = { name: label, parentId: 'root', children: entries };
-              result.push({ id: groupId, data });
-            }
-            children.filter(child => child.category === 'session').forEach(add);
-          } else children.forEach(add);
-          return project(result);
-        } catch (error) {
-          if (lifetime.current?.signal.aborted) return [];
-          const data = { name: String(error), error: String(error) };
-          return project([{ id: `${id}:error`, data }]);
-        }
-      },
+        },
+      }),
     },
     features: [asyncDataLoaderFeature, hotkeysCoreFeature],
   });

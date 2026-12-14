@@ -3,6 +3,7 @@ import type { FilesystemReference } from '@achbit/protocol';
 export interface BrowserAnnotation {
   id: string;
   mode: 'element' | 'region';
+  tag?: string | null;
   url: string;
   title: string;
   selector: string | null;

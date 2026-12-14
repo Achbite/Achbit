@@ -92,6 +92,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             "/api/llm/connections",
             get(model_connections::get).patch(model_connections::patch),
         )
+        .route(
+            "/api/conversation/task-notes",
+            post(crate::task_notes::control),
+        )
         .route("/api/llm/usage", post(model_usage::query))
         .route("/api/llm/prices", get(model_usage::catalog))
         .route("/api/llm/auth", post(model_auth::start))
@@ -252,12 +256,33 @@ pub(crate) fn build_app(state: HostState) -> Router {
             "/api/external-agent/member",
             post(crate::collaboration::paired_command),
         )
+        .route("/api/conversation/history", post(crate::history::api))
         .route("/api/conversation/catalog", get(conversation_catalog_get))
         .route(
             "/api/conversation/catalog/events",
             get(conversation_catalog_events),
         )
         .route("/api/conversation/statuses", get(conversation_statuses_get))
+        .route(
+            "/api/conversation/storage/overview",
+            get(crate::storage_management::overview),
+        )
+        .route(
+            "/api/conversation/storage/sessions",
+            post(crate::storage_management::sessions),
+        )
+        .route(
+            "/api/conversation/storage/sessions/:session_id/inactive",
+            delete(crate::conversation_api::conversation_inactive_delete),
+        )
+        .route(
+            "/api/conversation/storage/archive",
+            post(crate::storage_management::archive),
+        )
+        .route(
+            "/api/conversation/storage/clear-cache",
+            post(crate::storage_management::clear_cache),
+        )
         .route(
             "/api/conversation/plugins",
             get(conversation_plugin_catalog_get),
@@ -281,6 +306,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
         .route(
             "/api/conversation/sessions/:session_id",
             patch(conversation_session_update).delete(conversation_session_delete),
+        )
+        .route(
+            "/api/conversation/sessions/:session_id/branch",
+            post(crate::conversation_api::branch::create),
         )
         .route(
             "/api/conversation/sessions/:session_id/commands",

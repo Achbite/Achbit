@@ -1,3 +1,5 @@
+import { bindPetGestures, type DesktopMotion } from './gestures';
+import { observeTyping, type PetTyping } from './typing';
 import type { ComposerPetInput } from '../types';
 import { activityBeat, ballPosition, clamp, motions, poseFrame, type PerchPose, type PetBaseline, type PetMotionId } from './motion';
 
@@ -15,8 +17,10 @@ function readPerchPosition() {
   return windowPosition;
 }
 
-export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotionId, show: (state: PetState) => void) {
-  const callArea = rail.querySelector<HTMLElement>('.composer-pet__call-area')!;
+type Surface = { editor: HTMLElement; desktop?: never } | { desktop: DesktopMotion; editor?: never };
+
+export function mountPerch(rail: HTMLElement, { editor, desktop }: Surface, id: PetMotionId, show: (state: PetState) => void) {
+  const callArea = rail.querySelector<HTMLElement>('.composer-pet__call-area');
   const actor = rail.querySelector<HTMLElement>('.composer-pet__actor')!;
   const ball = rail.querySelector<HTMLElement>('.composer-pet__ball')!;
   const controller = new AbortController();
@@ -24,8 +28,9 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   const motion = motions[id];
   const now = () => performance.now();
+  let scale = 1;
   let width = 0, trackLeft = 0, trackWidth = 1;
-  let position = readPerchPosition(), from = position, target = position, facing = -1;
+  let position = desktop ? .5 : readPerchPosition(), from = position, target = position, facing = -1;
   let savedPosition = position;
   let baseline: PetBaseline = 'rest';
   let pose: PerchPose = baseline, entered = now(), activity = entered, scratchEnds = 0;
@@ -34,11 +39,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   const contactMs = 125;
   const typingLinger = motion.octopus ? 720 : 1900;
   let pinnedSleep = false, visible = true, disposed = false;
-  let clock: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined;
+  let clock: ReturnType<typeof setTimeout> | undefined;
   let callPress: PointerEvent | undefined;
-  let press: { id: number; x: number; y: number } | null = null, consumed = false;
   let previous: PetState | undefined;
-  const xAt = (fraction: number) => Math.round((trackLeft + fraction * trackWidth) / 2) * 2;
+  const xAt = (fraction: number) => desktop ? width / 2
+    : clamp(Math.round((trackLeft + fraction * trackWidth) / 2) * 2, trackLeft, width - trackLeft);
   function savePosition() {
     if (position === savedPosition) return;
     savedPosition = windowPosition = position;
@@ -56,7 +61,7 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     if (disposed || !visible || document.hidden || !width) return;
     const at = now(), reduced = media.matches;
     const age = at - entered;
-    if (pose === 'travel') {
+    if (!desktop && pose === 'travel') {
       const distance = Math.abs(target - from) * trackWidth;
       const progress = reduced || distance === 0 ? 1 : Math.min(1, age * motion.speed / 1000 / distance);
       position = from + (target - from) * progress;
@@ -71,12 +76,13 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     if (motion.octopus && pose === 'alert') frame = reduced ? 0 : at < lastStroke + contactMs ? typingHand : 2;
     const lift = !reduced && pose === 'travel' && frame === 1 ? (id === 'huajuan' ? 4 : id === 'ahuang' ? 2 : 0) : 0;
     actor.style.left = x + 'px';
-    actor.style.bottom = lift + 'px';
+    actor.style.bottom = lift * scale + 'px';
     ball.hidden = pose !== 'play';
     if (!ball.hidden) {
-      const point = ballPosition(id, ms, reduced, x, width, facing);
-      ball.style.left = Math.round(point.x / 2) * 2 - 5 + 'px';
-      ball.style.bottom = Math.round(point.y / 2) * 2 - 5 + 'px';
+      // Sprite contacts and ball flight are authored at 100%, including the ball radius.
+      const point = ballPosition(id, ms, reduced, x / scale, width / scale, facing);
+      ball.style.left = (Math.round(point.x / 2) * 2 - 5) * scale + 'px';
+      ball.style.bottom = (Math.round(point.y / 2) * 2 - 5) * scale + 'px';
     }
     const next: PetState = { pose, frame, facing: facing === -1 ? 'left' : 'right', reducedMotion: reduced };
     if (!previous || previous.pose !== pose || previous.frame !== frame || previous.facing !== next.facing || previous.reducedMotion !== reduced) {
@@ -84,7 +90,10 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
       show(next);
     }
     let delay = 55;
-    if (pose === 'working' || pose === 'waiting') {
+    if (desktop && pose === 'travel') {
+      if (reduced) return;
+      delay = motion.step - ms % motion.step;
+    } else if (pose === 'working' || pose === 'waiting') {
       if (reduced) return;
       const beat = activityBeat(id, pose);
       delay = beat - ms % beat;
@@ -113,47 +122,42 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     if (pose !== next || restart) setPose(next, activity);
     draw();
   }
-  function clearPress(cancelled = false) {
-    clearTimeout(hold);
-    if (!press) return;
-    const pointerId = press.id;
-    press = null;
-    if (cancelled) consumed = true;
-    if (actor.hasPointerCapture(pointerId)) actor.releasePointerCapture(pointerId);
-    if (pose === 'scratch') { activity = now(); scratchEnds = activity + 720; draw(); }
-  }
-  actor.addEventListener('pointerdown', event => {
-    // Keep the draft's caret on a secondary press too. contextmenu arrives after native focus changes.
-    if (event.button === 2 || event.ctrlKey) { event.preventDefault(); clearPress(true); return; }
-    if (event.button !== 0 || !event.isPrimary) return;
-    event.preventDefault();
-    clearPress(); consumed = false;
-    press = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    actor.setPointerCapture(event.pointerId);
-    hold = setTimeout(() => { consumed = true; scratchEnds = Infinity; act('scratch'); }, 470);
-  }, { signal });
-  actor.addEventListener('pointermove', event => {
-    if (press && !consumed && press.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) clearPress(true);
-  }, { signal });
-  actor.addEventListener('pointerup', event => { if (press?.id === event.pointerId) clearPress(); }, { signal });
-  actor.addEventListener('pointercancel', () => clearPress(true), { signal });
-  actor.addEventListener('lostpointercapture', () => clearPress(true), { signal });
-  actor.addEventListener('click', event => {
-    if (event.button !== 0 || event.ctrlKey || consumed) return;
-    if (event.detail === 2) {
-      facing = position >= .5 ? -1 : 1;
-      act('play');
-    } else if (event.detail <= 1) act('happy');
-  }, { signal });
+  const gestures = bindPetGestures(actor, signal, {
+    scratch(holding) {
+      if (holding) { scratchEnds = Infinity; act('scratch'); }
+      else { scratchEnds = now() + 720; draw(); }
+    },
+    travel(direction) {
+      if (pose === 'travel' && (!direction || direction === facing)) return;
+      if (direction) facing = direction;
+      act('travel', false);
+    },
+    drop(cancelled) {
+      if (cancelled) { act(composing ? 'alert' : baseline); return; }
+      desktop?.react('land');
+      act('happy');
+    },
+    tap(reaction) {
+      if (reaction === 'play') {
+        if (!desktop) facing = position >= .5 ? -1 : 1;
+        act('play');
+      } else {
+        desktop?.react(reaction);
+        act(reaction === 'hop' ? 'look' : 'happy');
+      }
+    },
+  }, desktop);
   const follow = (event: PointerEvent) => {
-    if (!visible || event.pointerType === 'touch' || event.buttons || press || pinnedSleep
+    if (!visible || event.pointerType === 'touch' || event.buttons || gestures.pressed() || pinnedSleep
       || !(pose === 'rest' || pose === 'look' || pose === 'sleep')) return;
     // The workbench can mount the composer in a detached slot before placing it beside the transcript.
-    const conversation = editor.closest('.local-agent') ?? editor.parentElement;
-    if (!(event.target instanceof Node) || !conversation?.contains(event.target)) return;
+    if (editor) {
+      const conversation = editor.closest('.local-agent') ?? editor.parentElement;
+      if (!(event.target instanceof Node) || !conversation?.contains(event.target)) return;
+    }
     const rect = rail.getBoundingClientRect();
     const above = rect.bottom - event.clientY;
-    if (!rect.width || above < 0 || above > 45) return;
+    if (!rect.width || above < 0 || above > 45 * scale) return;
     const delta = (event.clientX - rect.left) * width / rect.width - xAt(position);
     if (Math.abs(delta) < 4 || Math.abs(delta) > Math.min(135, width * .43)) return;
     const direction = delta < 0 ? -1 : 1;
@@ -170,28 +174,32 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     facing = target > from ? 1 : -1;
     act('travel');
   }
-  const plainMouse = (event: PointerEvent) => event.pointerType === 'mouse' && event.isPrimary && event.button === 0
-    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-  const withinClick = (event: PointerEvent) => callPress?.pointerId === event.pointerId
-    && Math.hypot(event.clientX - callPress.clientX, event.clientY - callPress.clientY) <= 5;
-  callArea.addEventListener('pointerdown', event => {
-    callPress = plainMouse(event) ? event : undefined;
-    if (callPress) event.preventDefault(); // Keep the current draft focus and selection.
-  }, { signal });
-  callArea.addEventListener('pointermove', event => {
-    if (event.pointerType !== 'mouse') return;
-    callArea.style.setProperty('--call-x', Math.round(event.offsetX / 2) * 2 + 'px');
-    if (callPress && !withinClick(event)) callPress = undefined;
-  }, { signal, passive: true });
-  const cancelCall = () => { callPress = undefined; };
-  callArea.addEventListener('pointerleave', cancelCall, { signal });
-  callArea.addEventListener('pointercancel', cancelCall, { signal });
-  callArea.addEventListener('pointerup', event => {
-    if (plainMouse(event) && withinClick(event)) callOver(event.clientX);
-    cancelCall();
-  }, { signal });
-  function respondToTyping(event: Event) {
-    if (!(event.target instanceof HTMLTextAreaElement)) return;
+  if (callArea) {
+    const plainMouse = (event: PointerEvent) => event.pointerType === 'mouse' && event.isPrimary && event.button === 0
+      && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const withinClick = (event: PointerEvent) => callPress?.pointerId === event.pointerId
+      && Math.hypot(event.clientX - callPress.clientX, event.clientY - callPress.clientY) <= 5;
+    callArea.addEventListener('pointerdown', event => {
+      callPress = plainMouse(event) ? event : undefined;
+      if (callPress) event.preventDefault(); // Keep the current draft focus and selection.
+    }, { signal });
+    callArea.addEventListener('pointermove', event => {
+      if (event.pointerType !== 'mouse') return;
+      callArea.style.setProperty('--call-x', Math.round(event.offsetX / 2) * 2 + 'px');
+      if (callPress && !withinClick(event)) callPress = undefined;
+    }, { signal, passive: true });
+    const cancelCall = () => { callPress = undefined; };
+    callArea.addEventListener('pointerleave', cancelCall, { signal });
+    callArea.addEventListener('pointercancel', cancelCall, { signal });
+    callArea.addEventListener('pointerup', event => {
+      if (plainMouse(event) && withinClick(event)) callOver(event.clientX);
+      cancelCall();
+    }, { signal });
+  }
+  function typing(action: PetTyping) {
+    if (action === 'compositionstart') composing = true;
+    if (action === 'compositionend' || action === 'focusout') composing = false;
+    if (action === 'focusout') { draw(); return; }
     if (pose === 'travel' || pose === 'play' || pose === 'scratch') return;
     const at = now();
     if (motion.octopus && (pose !== 'alert' || at - lastStroke >= contactMs / 2)) {
@@ -200,30 +208,19 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     }
     act('alert', false);
   }
-  editor.addEventListener('input', respondToTyping, { signal });
-  editor.addEventListener('compositionstart', event => {
-    composing = true; respondToTyping(event);
-  }, { signal });
-  const endComposition = (event: Event) => {
-    if (!composing) return;
-    composing = false;
-    if (event.type === 'compositionend') respondToTyping(event);
-    else draw();
-  };
-  editor.addEventListener('compositionend', endComposition, { signal });
-  editor.addEventListener('focusout', endComposition, { signal });
+  const stopTyping = editor && observeTyping(editor, typing);
   function syncVisibility() {
-    if (!visible || document.hidden) { savePosition(); clearPress(true); }
+    if (!visible || document.hidden) { savePosition(); gestures.cancel(); }
     draw();
   }
   window.addEventListener('pagehide', savePosition, { signal });
-  window.addEventListener('blur', () => clearPress(true), { signal });
+  window.addEventListener('blur', () => gestures.cancel(), { signal });
   document.addEventListener('visibilitychange', syncVisibility, { signal });
   media.addEventListener('change', draw, { signal });
   function measure() {
     width = rail.clientWidth;
-    trackLeft = callArea.offsetLeft;
-    trackWidth = Math.max(1, callArea.clientWidth);
+    trackLeft = callArea?.offsetLeft ?? 0;
+    trackWidth = Math.max(1, callArea?.clientWidth ?? width);
     draw();
     if (width) rail.dataset.positioned = 'true';
   }
@@ -233,6 +230,14 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
   intersection.observe(actor);
   measure();
   return {
+    typing,
+    setSize(percent: number) {
+      if (scale === percent / 100) return;
+      gestures.cancel();
+      scale = percent / 100;
+      rail.style.setProperty('--pet-scale', String(scale));
+      measure();
+    },
     setBaseline(next: PetBaseline) {
       if (baseline === next) return;
       baseline = next;
@@ -242,11 +247,11 @@ export function mountPerch(rail: HTMLElement, editor: HTMLElement, id: PetMotion
     },
     setSleeping(sleeping: boolean) {
       if (sleeping && baseline !== 'rest') return;
-      clearPress(true); act(sleeping ? 'sleep' : 'happy');
+      gestures.cancel(); act(sleeping ? 'sleep' : 'happy');
     },
     dispose() {
       savePosition();
-      disposed = true; controller.abort(); clearPress(true); clearTimeout(clock); clearTimeout(hold);
+      disposed = true; controller.abort(); gestures.cancel(); clearTimeout(clock); stopTyping?.();
       resize.disconnect(); intersection.disconnect();
     },
   };

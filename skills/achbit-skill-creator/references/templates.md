@@ -54,11 +54,11 @@ Example lesson:
 
 ## Design principles
 
-<Explain the preferred approach, its reason and useful alternatives.>
+<Explain the desired result, what would change the choice and how to verify the outcome.>
 
 ## Agreed direction
 
-<Describe choices already aligned with the user. Keep candidate changes identifiable as proposals.>
+<For a project Skill, record agreed local choices here. For a general Skill, keep examples adaptable and describe the conditions under which they help.>
 
 ## Responsibilities and composition
 
@@ -75,7 +75,7 @@ Example lesson:
 
 Example direction:
 
-> Use the shared component catalog for reusable controls, declared slots for replaceable regions, and feature-local components for ordinary layout. This keeps reuse and extension aligned with their existing owners.
+> In a project with a component catalog and extension slots, use the shared component catalog for reusable controls, declared slots for replaceable regions, and feature-local components for ordinary layout. This keeps reuse and extension aligned with their existing owners.
 
 ## Workflow template
 

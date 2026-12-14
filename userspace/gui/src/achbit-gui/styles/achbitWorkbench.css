@@ -128,15 +128,10 @@
 .achbit-gui-shell:has(.local-agent--reading:not(.local-agent--expanded)) .achbit-gui-session-main { border-radius: 0; background: transparent; }
 .achbit-gui-shell:has(.local-agent--reading) .achbit-gui-context-panel { display: none; }
 
-/* Keep the transcript and its reading anchor mounted when another reading surface claims space. */
+/* Only a dedicated reading surface takes over navigation. Tasks and outputs can change mid-read. */
 .achbit-gui-main-surfaces:has(> .project-rail-expanded) > .achbit-gui-session-main .conversation-navigation,
 .achbit-gui-session-main .local-agent--reading > .local-agent__chat-surface .conversation-navigation {
   display: none;
-}
-@media (min-width: 1121px) {
-  .achbit-gui-main-surfaces:has(> .achbit-gui-context-panel :is(
-    .achbit-gui-task-item, .achbit-gui-output-item, .achbit-gui-agent-member, .project-summary-status, [role="alert"]
-  )) > .achbit-gui-session-main .conversation-navigation { display: none; }
 }
 
 .achbit-gui-settings-panel {

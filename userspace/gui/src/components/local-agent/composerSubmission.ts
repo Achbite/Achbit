@@ -6,7 +6,7 @@ import type { PastedTextInput } from '../../services/pastedText';
 export interface ComposerState {
   draft: string;
   /** Stable view identity is separate from the versioned upload inputId. */
-  pastedTexts: Array<PastedTextInput & { viewId?: string; expanded: boolean; browserReview?: BrowserAnnotationDraft }>;
+  pastedTexts: Array<PastedTextInput & { viewId?: string; expanded: boolean; browserReview?: BrowserAnnotationDraft; textReview?: import('./textReview').TextReview }>;
   pastedImages: PastedImageInput[];
   filesystemPaths: Array<{ path: string; kind: 'file' | 'directory' }>;
   pluginSelections: PluginSelectionInput[];

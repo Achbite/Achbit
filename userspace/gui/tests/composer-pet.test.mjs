@@ -94,3 +94,190 @@ test('the selected octopuses keep stored skin choices and separate input, work, 
   for (const choice of ['off', 'ahuang', 'plugin:feiwan-beard', 'new-pet']) assert.equal(canonicalPetSelection(choice), choice);
   assert.equal(atlasCell('ahuang', 'alert', 1).sheet, 'base');
 });
+
+test('desktop taps preserve a greeting and ball play and distinguish the head and feet', async t => {
+  const [{ tapReaction }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
+  for (const [height, reaction] of [[.25, 'pat'], [.5, 'greet'], [.8, 'hop']]) {
+    assert.equal(tapReaction(1, height), reaction);
+    assert.equal(tapReaction(2, height), 'play');
+  }
+});
+
+test('a native pet menu waits for release and never opens for a cancelled press', async t => {
+  const [{ bindDesktopPetMenu }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
+  const rail = new EventTarget(), opened = [];
+  rail.setPointerCapture = () => {};
+  const unbind = bindDesktopPetMenu(rail, (x, y) => opened.push([x, y]));
+  t.after(unbind);
+  const emit = (type, fields = {}) => rail.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
+    button: 2, pointerId: 1, clientX: 33, clientY: 41, ...fields,
+  }));
+  emit('pointerdown');
+  emit('contextmenu');
+  assert.deepEqual(opened, [], 'WebKit must receive the release before AppKit starts tracking the menu');
+  emit('pointerup', { clientY: 45 });
+  assert.deepEqual(opened.splice(0), [[33, 41]]);
+
+  emit('pointerdown', { button: 0, ctrlKey: true });
+  emit('contextmenu');
+  emit('pointercancel');
+  emit('pointerup');
+  assert.deepEqual(opened, []);
+  emit('pointerdown');
+  emit('pointerup');
+  emit('contextmenu');
+  assert.deepEqual(opened, [[33, 41]], 'a menu requested after release opens immediately');
+});
+
+test('desktop dragging uses the initial grab, survives a long press, and cannot become a click', async t => {
+  const [{ bindPetGestures }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
+  const actor = new EventTarget(), controller = new AbortController(), calls = [];
+  let captured = false;
+  actor.setPointerCapture = () => { captured = true; };
+  actor.hasPointerCapture = () => captured;
+  actor.releasePointerCapture = () => { captured = false; };
+  actor.getBoundingClientRect = () => ({ top: 20, height: 50 });
+  const gestures = bindPetGestures(actor, controller.signal, {
+    scratch: holding => calls.push(['scratch', holding]),
+    tap: kind => calls.push(['tap', kind]),
+    travel: direction => calls.push(['travel', direction]),
+    drop: cancelled => calls.push(['drop', cancelled]),
+  }, {
+    move: (grab, dropped) => calls.push(['move', ...grab, dropped]),
+    cancelMove: () => calls.push(['cancelMove']),
+  });
+  t.after(() => { gestures.cancel(); controller.abort(); });
+  const emit = (type, screenX = 400, screenY = 600, clientX = 34) =>
+    actor.dispatchEvent(Object.assign(new Event(type), {
+      button: 0, detail: 1, isPrimary: true, pointerId: 4, clientX, clientY: 44, screenX, screenY,
+    }));
+
+  emit('pointerdown'); emit('pointermove', 402, 602); emit('pointerup'); emit('click');
+  assert.deepEqual(calls.splice(0), [['tap', 'greet']]);
+  emit('pointerdown'); emit('pointermove', 400, 620); emit('pointermove', 400, 600, 40);
+  emit('pointerup'); emit('lostpointercapture'); emit('click');
+  assert.equal(captured, false);
+  assert.deepEqual(calls.splice(0), [
+    ['travel', 0], ['move', 34, 44, false], ['travel', 0], ['move', 34, 44, false],
+    ['move', 34, 44, true], ['drop', false],
+  ]);
+
+  emit('pointerdown');
+  await new Promise(done => setTimeout(done, 500));
+  emit('pointermove', 200, 610); emit('pointercancel'); emit('pointerup'); emit('click');
+  assert.deepEqual(calls.splice(0), [
+    ['scratch', true], ['travel', -1], ['move', 34, 44, false], ['cancelMove'], ['drop', true],
+  ]);
+  assert.equal(gestures.pressed(), false);
+  assert.equal(captured, false);
+  emit('pointerdown'); emit('lostpointercapture'); emit('click');
+  assert.deepEqual(calls, []);
+});
+
+test('desktop typing forwards only phases and ends unfinished composition when the editor unmounts', async t => {
+  const [{ observeTyping }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/typing.ts']);
+  const previous = globalThis.HTMLTextAreaElement;
+  globalThis.HTMLTextAreaElement = class extends EventTarget {};
+  t.after(() => {
+    if (previous) globalThis.HTMLTextAreaElement = previous;
+    else delete globalThis.HTMLTextAreaElement;
+  });
+  const editor = new HTMLTextAreaElement(), sent = [];
+  editor.value = 'private draft';
+  const dispose = observeTyping(editor, (...args) => sent.push(args));
+  const send = name => editor.dispatchEvent(Object.assign(new Event(name), { data: editor.value }));
+  send('compositionstart'); send('input'); send('compositionend'); send('focusout');
+  send('compositionstart'); dispose(); send('input');
+  assert.deepEqual(sent, [['compositionstart'], ['input'], ['compositionend'], ['compositionstart'], ['focusout']]);
+});
+
+test('pet lists only navigable live chats, prioritizes decisions and keeps duplicate titles addressable', async t => {
+  const [{ petActivity, sameActivity }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/activity.ts']);
+  const catalog = { projects: [{ id: 'p', title: 'A & B' }], sessions: [
+    { id: 'session:111111', title: 'First\nchat', projectId: 'p' },
+    { id: 'session:222222', title: 'First chat', projectId: 'p' },
+    { id: 'decision', title: 'Review' }, { id: 'cleanup', title: 'Closing' },
+    { id: 'finished', title: 'Past' }, { id: 'missing', title: 'No data' },
+  ] };
+  const running = { run: { status: 'running' } };
+  const statuses = {
+    'session:111111': running, 'session:222222': running,
+    decision: { run: { status: 'waiting', waitingReason: 'approval' } },
+    cleanup: { run: { status: 'releasing' } }, finished: { run: { status: 'completed' } },
+    outsideCatalog: running,
+  };
+  const first = petActivity(catalog, statuses, 'zh-CN');
+  assert.equal(first.baseline, 'waiting');
+  assert.deepEqual(first.sessions.map(s => s.id), ['decision', 'session:111111', 'session:222222', 'cleanup']);
+  assert.match(first.sessions[0].label, /等待授权.*Review/);
+  assert.match(first.sessions[1].label, /运行中.*First chat.*A & B.*111111/);
+  assert.match(first.sessions[2].label, /222222/);
+  assert.match(first.sessions[3].label, /正在释放资源/);
+  assert.ok(sameActivity(first, petActivity(catalog, { ...statuses, decision: { ...statuses.decision, revision: 36 } }, 'zh-CN')));
+  const next = petActivity(catalog, { ...statuses, decision: { run: null } }, 'en-US');
+  assert.equal(next.baseline, 'working');
+  assert.equal(sameActivity(first, next), false);
+  assert.match(next.sessions[0].label, /Running.*First chat/);
+  for (const status of ['completed', 'failed', 'cancelled', 'indeterminate', 'releaseFailed']) {
+    assert.deepEqual(petActivity(catalog, { decision: { run: { status } } }, 'zh-CN'), { baseline: 'rest', sessions: [] });
+  }
+});
+
+test('a readiness failure restores the embedded pet without affecting a later window', async t => {
+  const [{ createDesktopPetPublisher }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/desktopPublisher.ts']);
+  const changes = [], calls = [];
+  const publish = createDesktopPetPublisher(error => changes.push(error), async (appearance, failed) => {
+    calls.push({ appearance, failed });
+  });
+  const pet = { id: 'ahuang', language: 'zh-CN', choices: [], baseline: 'rest', sessions: [] };
+  await publish(pet);
+  await publish({ ...pet });
+  assert.equal(calls.length, 1, 'a duplicate activity notification keeps the existing channel');
+  calls[0].failed('monitor unavailable');
+  assert.equal(changes.at(-1), 'monitor unavailable');
+  await publish(pet);
+  assert.equal(calls.length, 2, 'a failed creation can be retried even with an unchanged appearance');
+  assert.equal(changes.at(-1), null);
+  calls[0].failed('old window');
+  await publish(null);
+  calls[1].failed('disabled window');
+  assert.equal(changes.at(-1), null);
+  assert.equal(calls.at(-1).appearance, null);
+});
+
+test('ready can fail before creation returns, or while a replacement is queued', async t => {
+  const [{ createDesktopPetPublisher }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/desktopPublisher.ts']);
+  const changes = [], calls = [];
+  const opening = Promise.withResolvers();
+  const publish = createDesktopPetPublisher(error => changes.push(error), async (appearance, failed) => {
+    calls.push(appearance.id);
+    if (appearance.id === 'ahuang') {
+      failed('placement failed');
+      await opening.promise;
+    } else throw new Error('creation rejected');
+  });
+  const pet = { id: 'ahuang', language: 'zh-CN', choices: [], baseline: 'rest', sessions: [] };
+  const first = publish(pet);
+  const second = publish({ ...pet, id: 'sixi' });
+  await Promise.resolve();
+  assert.deepEqual(calls, ['ahuang']);
+  opening.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(changes, ['placement failed', 'creation rejected']);
+});
+
+test('size changes reach the current desktop pet and survive a skin change without duplicate updates', async t => {
+  const [{ createDesktopPetPublisher }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/desktopPublisher.ts']);
+  const changes = [];
+  const publish = createDesktopPetPublisher(assert.ifError, async next => { changes.push([next.id, next.size]); });
+  const pet = { id: 'ahuang', language: 'zh-CN', choices: [], baseline: 'rest', sessions: [] };
+  for (const size of [100, 75, 75, 200]) await publish({ ...pet, size });
+  await publish({ ...pet, id: 'feiwan', size: 200 });
+  assert.deepEqual(changes, [['ahuang', 100], ['ahuang', 75], ['ahuang', 200], ['feiwan', 200]]);
+});
+
+test('an older setting or malformed value keeps a usable default size', async t => {
+  const [{ petSize }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/catalog.ts']);
+  for (const saved of [undefined, null, '150', NaN, Infinity, 0, 74, 201, 102.5]) assert.equal(petSize(saved), 100);
+  for (const saved of [75, 100, 125, 200]) assert.equal(petSize(saved), saved);
+});

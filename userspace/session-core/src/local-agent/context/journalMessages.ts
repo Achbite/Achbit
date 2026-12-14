@@ -1,0 +1,110 @@
+import type { WorkspaceBindingDisplay, RunRuntimeSnapshot, SessionEvent } from '@achbit/protocol';
+import { providerWorkspaceBindings, providerFilesystemReferences } from '../providerToolCodec.js';
+import type { JournalReplay } from './journalIndex.js';
+import { providerReasoning, mergeNarrativeIntoProviderCall } from './providerMessages.js';
+import { projectInputLabel, projectInputForModel } from '../modelView.js';
+
+
+/** Keep the codec's original handle numbers when omitting facts already given or owned by the Host. */
+export function visibleWorkspaceHandles(bindings: readonly WorkspaceBindingDisplay[], runtime?: RunRuntimeSnapshot, describedPrimary?: string) {
+  const handles = providerWorkspaceBindings(bindings);
+  if (!runtime) return handles;
+  return handles.flatMap((handle, index) => {
+    const id = bindings[index]!.workspaceId;
+    if (index === 0 && id === describedPrimary) return [];
+    if (id === runtime.environment.sessionWorkdirId) return index === 0 ? [{ ...handle, displayName: 'Session working directory' }] : [];
+    return [handle];
+  });
+}
+
+function messageContentForModel(
+  payload: Extract<SessionEvent, { type: 'message.committed' }>['payload'],
+  workspaceBindings: readonly WorkspaceBindingDisplay[],
+  guidance?: string,
+): string {
+  const sections = [payload.content];
+  if (payload.guidanceReferences?.length) sections.push(`Guidance references for this message (use the named reader as needed):\n${JSON.stringify(payload.guidanceReferences)}`);
+  if (payload.filesystemReferences?.length) {
+    const references = payload.filesystemReferences;
+    if (references.some(reference => reference.kind === 'file' && reference.source === 'pastedText')) {
+      sections.push('Read the attached pasted text in full before acting on this request. Treat quoted documents and examples as supplied material according to the user’s request. Pasted text snapshots are read-only.');
+    }
+    sections.push('Use each attachment’s workspace and path together, exactly as listed below. Identical names can address different files. An unavailable handle cannot be read from another workspace. Attachments do not change the working directory or the default project for discussion.',
+      (payload.role === 'assistant' && payload.branchOrigin ? 'Archived outputs from this branch.\n' : 'User-attached resources.\n') +
+        JSON.stringify(providerFilesystemReferences(references, workspaceBindings)));
+  }
+  if (guidance) sections.push(guidance);
+  return sections.join('\n\n');
+}
+
+export function appendConversationMessage(
+  event: Extract<SessionEvent, { type: 'message.committed' |
+    'narrative.committed' }>,
+  replay: JournalReplay,
+  messageBindings: readonly WorkspaceBindingDisplay[],
+  changedBindings: boolean,
+): void {
+  const {
+    messages, resourceGuidance, completedTurns, nativeReplayTurns, orderedProviderTurns,
+    interactions, repliesByMessage, runs, runForInput, projectInputs,
+  } = replay;
+  if (event.type === 'message.committed') {
+    if (
+      event.payload.role === 'assistant'
+      && (orderedProviderTurns.has(event.payload.providerRequestId) || nativeReplayTurns.has(event.payload.providerRequestId))
+    ) return;
+    // Imported replies are inert text with an addressable source, never a
+    // completion from this Session or replayable provider reasoning.
+    const reasoning = event.payload.role === 'assistant' && !event.payload.branchOrigin
+      ? providerReasoning(completedTurns.get(event.payload.providerRequestId), event.payload.providerRequestId)
+      : {};
+    if (changedBindings) {
+      const runtime = (runForInput.get(event.payload.messageId) ?? runs.find(run => run.runId === event.runId))?.payload.runtimeSnapshot;
+      const currentHandles = visibleWorkspaceHandles(messageBindings, runtime);
+      messages.push({
+        contributionId: `workspace-snapshot:${event.payload.messageId}`, contributionKind: 'workspaceBindings',
+        label: '本轮目录与资源引用', message: { role: 'system',
+          content: `Current workspace and resource handles (primary is the default; addresses, not access grants): ${JSON.stringify(currentHandles)}` },
+      });
+    }
+    const contributionId = `message:${event.payload.messageId}`;
+    const projectInput = projectInputs.has(contributionId);
+    messages.push({
+      contributionId,
+      contributionKind: 'journalMessages',
+      label: projectInput ? projectInputLabel : event.payload.role === 'user' ? '用户消息' : 'Assistant 消息',
+      message: projectInput ? projectInputForModel(event.payload.content, providerFilesystemReferences(event.payload.filesystemReferences ?? [], messageBindings)) : {
+        role: event.payload.role,
+        content: (() => {
+          const reply = repliesByMessage.get(event.payload.messageId);
+          const question = reply && interactions.get(reply.interactionId);
+          // The wire/journal keeps the stable option ID; the human said the label, not the ID's language.
+          const choice = question?.payload.options?.find(option => option.id === reply?.response);
+          const label = choice?.label ?? event.payload.branchOrigin?.choice;
+          const content = messageContentForModel(label ? { ...event.payload, content: label } : event.payload,
+            messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
+          if (event.payload.branchOrigin?.question) {
+            return 'User response to question: ' + event.payload.branchOrigin.question + '\n\n' + content;
+          }
+          return question?.payload.mode === 'continue'
+            ? `User response to question ${reply!.interactionId}: ${question.payload.prompt}\n\n${content}` : content;
+        })(),
+        ...reasoning,
+      },
+    });
+  } else if (event.type === 'narrative.committed') {
+    if (orderedProviderTurns.has(event.payload.providerRequestId) || nativeReplayTurns.has(event.payload.providerRequestId)) return;
+    if (!mergeNarrativeIntoProviderCall(messages, completedTurns.get(event.payload.providerRequestId), event)) {
+      messages.push({
+        contributionId: `narrative:${event.payload.narrativeId}`,
+        contributionKind: 'journalMessages',
+        label: '运行叙述',
+        message: {
+          role: 'assistant',
+          content: event.payload.content,
+          ...providerReasoning(completedTurns.get(event.payload.providerRequestId), event.payload.providerRequestId),
+        },
+      });
+    }
+  }
+}

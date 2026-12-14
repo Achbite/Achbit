@@ -1,5 +1,5 @@
 const css = `
-.ac-usage {position:absolute;pointer-events:auto;width:max-content;font:12px var(--ac-font-ui,system-ui);color:var(--ac-foreground);max-width:min(320px,calc(100% - 32px))}
+.ac-usage {position:absolute;pointer-events:auto;width:max-content;font:12px var(--ac-font-ui,system-ui);color:var(--ac-foreground);max-width:min(var(--ac-usage-summary-room,320px),calc(100% - 32px))}
 .ac-usage [hidden] {display:none!important}
 .ac-usage button {font:inherit;color:inherit;cursor:pointer;border:0;background:transparent;border-radius:8px;padding:9px;text-align:left}
 .ac-usage button:hover {background:var(--ac-surface-hover)}
@@ -70,8 +70,8 @@ export default { apply(context) {
       const box = root.getBoundingClientRect();
       // The compact handle docks at an edge; the summary opens into the panel.
       // Layout changes constrain rendering, not the user's remembered position.
-      // Until moved, the summary follows the current right edge.
-      position ??= { x: null, centerY: height - 16 - box.height / 2 };
+      // Until moved, follow the available bottom-right corner as the pane changes.
+      if (position?.x == null) position = { x: null, centerY: height - 16 - box.height / 2 };
       const docked = input.visibility === 'collapsed' && !drag?.started;
       const x = docked ? dock === 'left' ? 0 : width - box.width
         : clamp(position.x ?? width - box.width - 16, 8, width - box.width - 8);

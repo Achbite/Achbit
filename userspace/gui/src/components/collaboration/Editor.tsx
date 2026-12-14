@@ -1,5 +1,5 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import React, { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { Button, CloseButton, ModalDialog, PanelHeader } from '../../ui-components';
 import WindowControls from '../window-controls/WindowControls';

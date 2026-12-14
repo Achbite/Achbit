@@ -1,12 +1,11 @@
 import { ConfirmRemoval } from '../ConfirmRemoval';
-import { useId } from 'react';
 import { useAutoDismiss } from '../../shared/useAutoDismiss';
-import { captureFocusReturn, returnInteractionFocus, useInteractionFocus } from '../../shared/interactionFocus';
+import { captureFocusReturn, returnInteractionFocus, useInteractionFocus, type FocusReturn } from '../../shared/interactionFocus';
 import { Button, DisclosureSummary, NativeSelect } from '../../../ui-components';
 import { connectedModelReasoningEfforts, type UserSettings } from '@achbit/protocol';
 import { t } from '../../../i18n';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ConnectionSummary, ConnectionsResult, LlmProviderProfile, LlmProfilesResult, ModelConnection, ProviderAdapterDescriptor, UsageReport } from '@achbit/protocol';
 import { getLlmProfiles, getModelConnections, patchModelConnections, queryModelUsage } from '../../../services/apiClient';
 import { useLocalAgentStore } from '../../../state/localAgentStore';
@@ -143,10 +142,10 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
           {!current && <label>{text('首个模型', 'First model')}<input required value={initialModel} list="connection-model-templates" placeholder={text('输入服务商提供的模型 ID', 'Enter a model ID from your provider')} onChange={event => setInitialModel(event.target.value)} /><datalist id="connection-model-templates">{adapter.models.map(model => <option key={model.model} value={model.model}>{model.name}</option>)}</datalist></label>}
         </div>
         <p className="model-connection-hint">{draft.credentialKind === 'oauth'
-          ? text('使用订阅账号登录，支持浏览器授权或设备码。', 'Sign in with your subscription account using a browser or device code.')
-          : draft.credentialKind === 'none' ? text('连接本机模型服务，无需 API Key。', 'Connect to a local model service without an API key.')
-          : mode === 'subscription' ? text('填写对应地区的套餐 Key。', 'Plan keys are specific to your region.')
-          : text('使用该服务的 API Key，费用按服务商规则计算。', 'Use this service’s API key. Your provider determines billing.')}</p>
+          ? text('使用订阅账号登录，支持浏览器授权或设备码', 'Sign in with your subscription account using a browser or device code')
+          : draft.credentialKind === 'none' ? text('连接本机模型服务，无需 API Key', 'Connect to a local model service without an API key')
+          : mode === 'subscription' ? text('填写对应地区的套餐 Key', 'Plan keys are specific to your region')
+          : text('使用该服务的 API Key，费用按服务商规则计算', 'Use this service’s API key · Your provider determines billing')}</p>
         <div className="model-actions"><span className="model-feedback" role="status">{saved ? text('已保存', 'Saved') : ''}</span><Button className="model-push" type="submit" variant="primary">{current ? text('保存连接', 'Save connection') : draft.credentialKind === 'oauth' ? text('创建并继续登录', 'Create and continue to sign in') : text('创建连接', 'Create connection')}</Button></div>
       </fieldset>
     </form>
@@ -165,7 +164,7 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
           try { requireServiceData(await patchModelConnections({removeConnectionId:draft.id})); await onSaved(); onBack(); }
           catch(e) { setError(serviceErrorMessage(e)); }
           finally { setBusy(false); }
-        }}/>{models.length > 0 && <ModelSettingsHelp>{text('先移除连接下的模型，再移除连接。', 'Remove the models before removing this connection.')}</ModelSettingsHelp>}</div>
+        }}/>{models.length > 0 && <ModelSettingsHelp>{text('先移除连接下的模型，再移除连接', 'Remove the models before removing this connection')}</ModelSettingsHelp>}</div>
     </>}
   </>;
 }
@@ -183,13 +182,34 @@ export default function LlmSection({ active = true, initialModelTarget }: { acti
   const [usageError, setUsageError] = useState('');
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
-  const addButton = useRef<HTMLButtonElement>(null);
+  // The list unmounts on entry. Restore by connection and action, never by row position.
+  const [source, setSource] = useState('');
+  const title = useRef<HTMLHeadingElement>(null);
+  const destination = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<(FocusReturn & { moved?: HTMLButtonElement }) | null>(null);
+  const navigate = (next: Page) => {
+    pendingFocus.current = captureFocusReturn();
+    setPage(next);
+  };
+  const entry = (key: string, next: Page) => ({
+    ref: source === key ? destination : undefined,
+    onClick: () => { setSource(key); navigate(next); },
+  });
+  useLayoutEffect(() => {
+    const origin = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!origin || !active) return;
+    // Moving to the first or last position disables the pressed arrow.
+    const moved = origin.moved;
+    const arrow = moved?.disabled ? moved.parentElement?.querySelector<HTMLButtonElement>('button:enabled') : moved;
+    const target = arrow ?? (destination.current?.getClientRects().length ? destination.current : title.current);
+    returnInteractionFocus({ ...origin, target }, interaction?.keyboard ?? true);
+    if (target && document.activeElement === target) target.scrollIntoView({ block: 'nearest' });
+  }, [active, interaction, page, catalog]);
+  const goBack = () => navigate({ kind: 'list' });
   const backToPeriod = useRef<(() => boolean) | null>(null);
   useSettingsEscape(active && page.kind !== 'list', () => {
-    if (backToPeriod.current?.()) return;
-    const origin = captureFocusReturn();
-    setPage({ kind: 'list' });
-    requestAnimationFrame(() => returnInteractionFocus({ ...origin, target: addButton.current }, interaction?.keyboard ?? true));
+    if (!backToPeriod.current?.()) goBack();
   });
   const refresh = useCallback(async (id?: string) => {
     const [connectionsResult, profilesResult] = await Promise.all([getModelConnections(), getLlmProfiles()]);
@@ -209,42 +229,78 @@ export default function LlmSection({ active = true, initialModelTarget }: { acti
   }, [revision]);
   useSettingsSearchEntries('llm', [{ id: 'llm-connections', category: 'llm', title: text('模型与服务', 'Models & services'), keywords: 'API Coding Plan OpenAI Codex subagent delegation 子代理 协作成员 并发 连接 模型 用量 订阅' }]);
   const current = page.kind === 'connection' ? catalog?.connections.find(c => c.id === page.id) : undefined;
-  const goBack = () => setPage({ kind: 'list' });
-  const reorder = async (id: string, delta: number) => {
+  const reorder = async (button: HTMLButtonElement, id: string, neighbour: string) => {
     if (!catalog) return;
     const order = catalog.connections.map(c => c.id); const index = order.indexOf(id);
-    [order[index], order[index + delta]] = [order[index + delta], order[index]];
-    try { setCatalog(requireServiceData(await patchModelConnections({ order }))); } catch (e) { setError(serviceErrorMessage(e)); }
+    const next = order.indexOf(neighbour);
+    if (index < 0 || next < 0) return;
+    [order[index], order[next]] = [order[next], order[index]];
+    try {
+      const reordered = requireServiceData(await patchModelConnections({ order }));
+      if (document.activeElement === button) pendingFocus.current = { ...captureFocusReturn(), moved: button };
+      setCatalog(reordered);
+    } catch (e) { setError(serviceErrorMessage(e)); }
   };
   return <section className="model-services" id="llm-connections">
-    {page.kind !== 'list' && <nav className="model-breadcrumb"><button onClick={goBack}>← {text('模型与服务', 'Models & services')}</button><span>›</span><span>{page.kind === 'usage' ? text('用量统计', 'Usage') : page.kind === 'web' ? text('Web 工具', 'Web tools') : current?.name ?? text('添加连接', 'Add connection')}</span></nav>}
+    {page.kind !== 'list' && <nav className="model-breadcrumb"><button ref={destination} onClick={goBack}>← {text('模型与服务', 'Models & services')}</button><span>›</span><span>{page.kind === 'usage' ? text('用量统计', 'Usage') : page.kind === 'web' ? text('Web 工具', 'Web tools') : current?.name ?? text('添加连接', 'Add connection')}</span></nav>}
     {error && <div className="settings-error" role="alert">{error}</div>}
     {!loading && page.kind === 'connection' && (!current || page.profileId && !profiles?.profiles.some(profile => profile.id === page.profileId && profile.connectionId === page.id))
       && <div className="settings-error" role="alert">{t(language, 'settings.llm.targetUnavailable')}</div>}
     {loading && <div role="status">{text('正在读取…', 'Loading…')}</div>}
     {page.kind === 'list' && <>
-      <div className="model-heading"><h2>{text('模型与服务', 'Models & services')}</h2><div className="model-connection-entry"><Button variant="secondary" ref={addButton} onClick={() => setPage({ kind: 'new', mode: 'metered' })}>+ {text('API 连接', 'API connection')}</Button><Button variant="secondary" onClick={() => setPage({ kind: 'new', mode: 'subscription' })}>+ Coding Plan</Button></div></div>
-      <div className="model-actions model-subheading"><span>{text('新对话默认', 'New chat default')} · {profiles?.profiles.find(p => p.id === profiles.defaultProfileId)?.name ?? '—'}</span><button className="model-push" onClick={() => setPage({ kind: 'usage' })}>{text('用量统计', 'Usage')} ↗</button></div>
-      {profiles && <ApprovalReviewerModel profiles={profiles.profiles} connections={profiles.connections} />}
-      {profiles && <SubagentSettings profiles={profiles.profiles} connections={profiles.connections} />}
+      <div className="model-heading connection-title">
+        <h2 ref={title} tabIndex={-1}>{text('模型与服务', 'Models & services')}</h2>
+        <div className="model-connection-entry">
+          <Button variant="secondary" {...entry('api', { kind: 'new', mode: 'metered' })}>+ {text('API 连接', 'API connection')}</Button>
+          <Button variant="secondary" {...entry('plan', { kind: 'new', mode: 'subscription' })}>+ Coding Plan</Button>
+        </div>
+      </div>
+      <div className="model-actions model-subheading"><span>{text('新对话默认', 'New chat default')}<strong>{profiles?.profiles.find(p => p.id === profiles.defaultProfileId)?.name ?? '—'}</strong></span>
+        <Button size="compact" className="model-push usage-link" {...entry('usage', { kind: 'usage' })}>{text('用量统计', 'Usage')} ↗</Button>
+      </div>
+
       {catalog && (['metered', 'subscription'] as const).map(mode => {
         const list = catalog.connections.filter(c => c.billingMode === mode);
-        return <section className="model-connection-group" key={mode}><div className="model-heading"><h3>{mode === 'metered' ? text('API 连接', 'API connections') : 'Coding Plan'}</h3><span>{text('近 30 天', 'Last 30 days')}</span></div>{mode === 'metered' && <ModelSettingsHelp>{text('显示已记录请求的 API 费用估算，非服务方账单。', 'Estimated cost of recorded requests; not a provider invoice.')}</ModelSettingsHelp>}
-          {list.length === 0 ? <div className="model-empty">{text('暂无连接', 'No connections')}</div> : list.map(c => {
+        return <section className="model-connection-group" key={mode}>
+          <div className="connection-columns">
+            <h3>{mode === 'metered' ? text('API 连接', 'API connections') : 'Coding Plan'}</h3>
+            <span>{text('近 30 天', 'Last 30 days')}</span>
+          </div>
+          {list.length === 0 ? <div className="model-empty">{text('暂无连接', 'No connections')}</div> : list.map((c, index) => {
             const stat = usage?.connections.find(v => v.connectionId === c.id);
-            const index = catalog!.connections.findIndex(v => v.id === c.id);
+            const count = profiles?.profiles.filter(p => p.connectionId === c.id && p.enabled).length ?? 0;
+            const adapterName = catalog.adapters.find(a => a.id === c.adapterId)?.name ?? c.adapterId;
             return <div className="model-connection-row" key={c.id}>
-              <button className="model-connection-open" onClick={() => setPage({ kind: 'connection', id: c.id })}><span className={`model-status model-status--${c.authStatus}`} /><span><strong>{c.name}</strong><small>{c.credentialKind === 'oauth' ? subscriptionLoginLabel(c, text) : `${catalog?.adapters.find(a => a.id === c.adapterId)?.name ?? c.adapterId} · ${c.authStatus === 'ready' ? text('已配置', 'Configured') : text('待配置', 'Not configured')}`} · {profiles?.profiles.filter(p => p.connectionId === c.id && p.enabled).length ?? 0} {text('个模型', 'models')}</small></span></button>
-              <button className="model-connection-usage" onClick={() => setPage({ kind: 'usage', connectionId: c.id })}>{mode === 'metered' ? <UsageCost totals={stat} /> : <span>{stat?.reportedCalls ? formatUsageTokens(stat.inputTokens + stat.outputTokens) : '—'} tokens</span>}<small>{stat?.calls ?? (usage ? 0 : '—')} {text('次调用', 'calls')}</small></button>
-              <div className="model-reorder"><button aria-label={text('上移', 'Move up')} disabled={index === 0} onClick={() => void reorder(c.id, -1)}>↑</button><button aria-label={text('下移', 'Move down')} disabled={index === (catalog?.connections.length ?? 0)-1} onClick={() => void reorder(c.id, 1)}>↓</button></div>
-              <button aria-label={text('配置连接', 'Configure connection')} onClick={() => setPage({ kind: 'connection', id: c.id })}>›</button>
+              <button className="model-connection-open" {...entry('open:' + c.id, { kind: 'connection', id: c.id })}>
+                <span className={`model-status model-status--${c.authStatus}`} />
+                <span><strong>{c.name}</strong>
+                <small>{c.credentialKind === 'oauth' ? subscriptionLoginLabel(c, text)
+                  : [adapterName === c.name ? '' : adapterName, c.authStatus === 'ready' ? text('已配置', 'Configured') : text('待配置', 'Not configured')].filter(Boolean).join(' · ')} · {count} {text('个模型', count === 1 ? 'model' : 'models')}</small></span>
+              </button>
+              <button className="model-connection-usage" title={text('查看用量统计', 'View usage')} {...entry('usage:' + c.id, { kind: 'usage', connectionId: c.id })}>
+                {mode === 'metered' ? stat?.calls && stat.estimatedCost == null ? <span className="unpriced">{text('未计价', 'Unpriced')}</span> : <UsageCost totals={stat} />
+                  : <span>{stat?.reportedCalls ? formatUsageTokens(stat.inputTokens + stat.outputTokens) : '—'} tokens</span>}
+                <small>{stat?.calls.toLocaleString(language) ?? (usage ? 0 : '—')} {text('次调用', stat?.calls === 1 ? 'call' : 'calls')}</small>
+              </button>
+              {list.length > 1 && <div className="model-reorder">
+                <button aria-label={text('上移', 'Move up')} disabled={index === 0} onClick={e => void reorder(e.currentTarget, c.id, list[index - 1].id)}>↑</button>
+                <button aria-label={text('下移', 'Move down')} disabled={index === list.length - 1} onClick={e => void reorder(e.currentTarget, c.id, list[index + 1].id)}>↓</button>
+              </div>}
+              <button aria-label={text('配置连接', 'Configure connection')} {...entry('configure:' + c.id, { kind: 'connection', id: c.id })}>›</button>
             </div>;
           })}
+          {mode === 'metered' && <details className="usage-billing">
+            <DisclosureSummary>{text('计费说明', 'About billing')}</DisclosureSummary>
+            <ModelSettingsHelp>{text('按请求时的 API 单价估算，未计价的请求仍可能产生费用，金额以服务商账单为准', 'Estimates use API prices at request time. Unpriced requests may still incur charges. Check your provider for the final bill')}</ModelSettingsHelp>
+          </details>}
         </section>;
       })}
+      {profiles && <h3 className="model-other-title">{text('模型分工', 'Model roles')}</h3>}
+      {profiles && <ApprovalReviewerModel profiles={profiles.profiles} connections={profiles.connections} />}
+      {profiles && <SubagentSettings profiles={profiles.profiles} connections={profiles.connections} />}
       {catalog && <UiSettingsContributions slot="settings.models.overview" input={{ kind: 'settings.models', connections: catalog.connections, adapters: catalog.adapters, locale: language, theme }} />}
       {usageError && <div className="settings-error" role="alert">{usageError}</div>}
-      <div className="model-actions model-divider"><button onClick={() => setPage({ kind: 'web' })}>{text('Web 工具', 'Web tools')} ›</button><button className="model-push" onClick={() => void refresh().catch(e => setError(serviceErrorMessage(e)))}>{text('重新加载', 'Reload')}</button></div>
+      <div className="model-actions model-divider model-utilities"><button {...entry('web', { kind: 'web' })}>{text('Web 工具', 'Web tools')} ›</button><button className="model-push" onClick={() => void refresh().catch(e => setError(serviceErrorMessage(e)))}>{text('重新加载', 'Reload')}</button></div>
     </>}
     {catalog && profiles && (page.kind === 'new' || current) && <ConnectionDetail key={current?.id ?? (page.kind === 'new' ? page.mode : '')} current={current} adapters={catalog.adapters} profiles={profiles.profiles} defaultId={profiles.defaultProfileId} targetProfileId={page.kind === 'connection' ? page.profileId : undefined} mode={current?.billingMode ?? (page.kind === 'new' ? page.mode : 'metered')} onMode={mode => setPage({ kind: 'new', mode })} onSaved={refresh} onBack={goBack} />}
     {page.kind === 'usage' && catalog && <UsageView connections={catalog.connections} initialConnection={page.connectionId} backToPeriodRef={backToPeriod} />}

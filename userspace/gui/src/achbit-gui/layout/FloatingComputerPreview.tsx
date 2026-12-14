@@ -6,7 +6,8 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { Button, CloseButton, ContextMenu, DisclosureSummary, IconButton, PanelHeader, UiIcon } from '../../ui-components';
 import { returnFocusTo, useInteractionFocus } from '../../components/shared/interactionFocus';
 import { presentWindow, windowPreviewLabels, type WindowView } from './windowPreviewPresentation';
-import { useFloatingPreviewPosition, usePreviewMove, type PreviewPoint } from './useFloatingPreviewPosition';
+import { useFloatingPreviewPosition } from './useFloatingPreviewPosition';
+import { usePreviewMove, type PreviewPoint } from '../../components/shared/usePreviewMove';
 import './computerTargetPreview.css';
 
 export type ShowWindowTarget = (target:PreviewWindowTarget, sessionId:string, runId:string, signal:AbortSignal)=>Promise<unknown>;

@@ -1,0 +1,285 @@
+use super::*;
+
+struct NoExecution;
+impl WorkspaceResolverPort for NoExecution {
+    fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
+        panic!("an archived attempt cannot authorize execution")
+    }
+}
+
+#[test]
+fn cold_delete_transfers_only_missing_cleanup_and_rolls_back_on_storage_failure() {
+    for (scope, terminal, expected) in [
+        ("workspace", false, Some("workspace_shell_unconfirmed")),
+        ("host", false, Some("process_unconfirmed")),
+        ("workspace", true, None),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let session_path = root.path().join("sessions.sqlite3");
+        let tools = root.path().join("tool-record.sqlite3");
+        let resolver: Arc<dyn WorkspaceResolverPort> = Arc::new(NoExecution);
+        let (template, req, _) = kernel_with_request(
+            resolver.clone(),
+            "process",
+            json!({"workspaceId":"workspace:test","action":"start","tool":"bash",
+                "input":{"command":"sensitive-command"}}),
+        );
+        let payload = template
+            .journal
+            .read_events(&req.session_id, 0)
+            .unwrap()
+            .into_iter()
+            .find(|event| event["type"] == "run.started")
+            .unwrap()["payload"]
+            .clone();
+        drop(template);
+        let journal = LocalAgentJournal::open(&session_path).unwrap();
+        let session = req.session_id.as_str();
+        journal
+            .create_session(
+                session,
+                "Private title",
+                &payload["workspaceBindings"],
+                None,
+                None,
+            )
+            .unwrap();
+        journal.append(&json!({"type":"run.started","sessionId":session,"runId":req.run_id,"payload":payload})).unwrap();
+        let append = |kind: &str, payload: Value| {
+            journal
+                .append(&json!({"type":kind,"sessionId":session,"runId":req.run_id,
+                "callId":req.call_id,"payload":payload}))
+                .unwrap()
+        };
+        append(
+            "tool.requested",
+            json!({"providerCallId":"provider:lost","attemptId":req.attempt_id,
+            "toolName":req.tool_name,"input":req.input}),
+        );
+        append(
+            "tool.started",
+            json!({"attemptId":req.attempt_id,"startedAt":"1"}),
+        );
+        let mut job = json!({"jobId":"job:owned","sessionId":session,"runId":req.run_id,
+            "callId":req.call_id,"attemptId":req.attempt_id,"status":"active","revision":1});
+        let records = LocalToolRecordStore::open(&tools).unwrap();
+        records
+            .insert(
+                &json!({"recordId":"record:started","sessionId":session,"runId":req.run_id,
+            "callId":req.call_id,"attemptId":req.attempt_id,"toolName":req.tool_name,
+            "preparedEffect":{"operation":"bash","processExecutionScope":scope},
+            "outcome":"completed","startedAt":"1","completedAt":"2","output":{"job":job}}),
+            )
+            .unwrap();
+        drop(records);
+        append("process.updated", json!({"job":job}));
+        job["revision"] = json!(2);
+        job["status"] = json!("completed");
+        if !terminal {
+            job["attemptId"] = json!("attempt:other");
+        }
+        append("process.updated", json!({"job":job}));
+        let open = || {
+            LocalAgentKernel::open(
+                &tools,
+                LocalAgentJournal::open(&session_path).unwrap(),
+                resolver.clone(),
+            )
+            .unwrap()
+        };
+        drop(journal);
+        let kernel = open();
+        let delete = || {
+            kernel.delete_cold_archive(session, |pending| {
+                kernel
+                    .journal
+                    .delete_archive(&session_path, &tools, session, pending)
+            })
+        };
+        let inspect = Connection::open(&tools).unwrap();
+        inspect
+            .execute_batch(
+                "CREATE TRIGGER reject_transfer BEFORE INSERT ON unconfirmed_runtime_resources
+          BEGIN SELECT RAISE(ABORT, 'fixture cannot record cleanup'); END;",
+            )
+            .unwrap();
+        if expected.is_some() {
+            let error = delete().unwrap_err();
+            assert!(error.message.contains("fixture cannot record cleanup"));
+            assert!(kernel.journal.read_events(session, 0).unwrap().len() >= 5);
+            assert!(kernel.records.read(&req.call_id).unwrap().is_some());
+            inspect
+                .execute_batch(
+                    "DROP TRIGGER reject_transfer;
+                CREATE TRIGGER ignore_transfer BEFORE INSERT ON unconfirmed_runtime_resources
+                BEGIN SELECT RAISE(IGNORE); END;",
+                )
+                .unwrap();
+            assert_eq!(
+                delete().unwrap_err().code,
+                "session_cleanup_evidence_write_failed"
+            );
+            assert!(kernel.records.read(&req.call_id).unwrap().is_some());
+            inspect
+                .execute_batch("DROP TRIGGER ignore_transfer;")
+                .unwrap();
+        }
+        assert_eq!(delete().unwrap(), 1);
+        assert!(kernel.records.read(&req.call_id).unwrap().is_none());
+        assert!(kernel.journal.read_events(session, 0).is_err());
+        let release =
+            ReleaseToolCatalogRequest::new(session, &req.run_id, &req.kernel_catalog_snapshot_ref);
+        for owner in [kernel, open(), open()] {
+            let rows = inspect.prepare("SELECT session_id,run_id,call_id,attempt_id,job_id,reason FROM unconfirmed_runtime_resources")
+                .unwrap().query_map([],|row| (0..6).map(|i| row.get::<_,String>(i)).collect::<Result<Vec<_>,_>>())
+                .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+            let retained = expected
+                .into_iter()
+                .map(|reason| {
+                    vec![
+                        session,
+                        &req.run_id,
+                        &req.call_id,
+                        &req.attempt_id,
+                        "job:owned",
+                        reason,
+                    ]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows, retained);
+            assert_eq!(
+                owner.release_catalog(release.clone()).unwrap_err().code,
+                "tool_catalog_run_binding_not_found"
+            );
+            let cleanup = owner.while_cache_idle(|| Ok(()));
+            if expected == Some("workspace_shell_unconfirmed") {
+                assert_eq!(cleanup.unwrap_err(), "storage_cache_cleanup_unconfirmed");
+            } else {
+                cleanup.unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_shell_cannot_start_without_an_identity_or_repeat_when_its_receipt_is_lost() {
+    struct Fixture(tempfile::TempDir);
+    impl WorkspaceResolverPort for Fixture {
+        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
+            Ok(ResolvedWorkspace {
+                root: self.0.path().to_string_lossy().into(),
+                access: WorkspaceAccess::Project,
+            })
+        }
+    }
+    let project = Arc::new(Fixture(tempfile::tempdir().unwrap()));
+    let marker = project.0.path().join("entered");
+    let (kernel, request, _) = kernel_with_executor(
+        project.clone(),
+        "bash",
+        json!({"workspaceId":"workspace:test","command":"printf x >> entered",
+               "requestHostPermission":"Exercise a private fixture"}),
+        crate::local_agent_product_tools::test_product_tools(),
+        KernelExecutorConfig {
+            shell_program: Some(
+                achbit_kernel_runtime::shell_environment::discover("bash").unwrap(),
+            ),
+            execution_path: Some(
+                achbit_kernel_runtime::shell_environment::resolved_agent_shell_path()
+                    .unwrap()
+                    .into_string()
+                    .unwrap(),
+            ),
+            ..Default::default()
+        },
+    );
+    let pending = || {
+        let facts = kernel
+            .journal
+            .run_cleanup_facts(&request.session_id, &request.run_id)
+            .unwrap();
+        kernel
+            .records
+            .missing_cleanup(&request.session_id, &request.run_id, facts)
+            .unwrap()
+            .len()
+    };
+    let execute_sql = |sql: &str| {
+        kernel
+            .records
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap()
+    };
+    assert_eq!(
+        kernel.execute(request.clone()).unwrap()["status"],
+        "approvalRequired"
+    );
+    assert_eq!(pending(), 0);
+    kernel.journal.append(&json!({"type":"session.permissions.updated","sessionId":request.session_id,
+        "payload":{"commandId":"command:allow","patches":{"agent.permissions.shell":"allow","agent.permissions.shellAccess":"full"}}})).unwrap();
+    execute_sql(
+        "CREATE TRIGGER deny_launch BEFORE INSERT ON unconfirmed_runtime_resources
+        BEGIN SELECT RAISE(ABORT,'cannot register'); END;",
+    );
+    assert!(kernel
+        .execute(request.clone())
+        .unwrap_err()
+        .message
+        .contains("cannot register"));
+    assert!(!marker.exists());
+    assert_eq!(pending(), 0);
+    execute_sql(
+        "DROP TRIGGER deny_launch;
+        CREATE TRIGGER lose_receipt BEFORE INSERT ON tool_records
+        BEGIN SELECT RAISE(ABORT,'fixture receipt lost'); END;",
+    );
+    assert!(kernel
+        .execute(request.clone())
+        .unwrap_err()
+        .message
+        .contains("fixture receipt lost"));
+    assert_eq!(std::fs::read(&marker).unwrap(), b"x");
+    assert_eq!(pending(), 1);
+    assert!(!kernel.records.unresolved_cache_user().unwrap());
+    execute_sql("DROP TRIGGER lose_receipt");
+    assert_eq!(
+        kernel.execute(request.clone()).unwrap_err().code,
+        "tool_execution_registration_failed"
+    );
+    assert_eq!(std::fs::read(&marker).unwrap(), b"x");
+    assert_eq!(pending(), 1);
+}
+
+#[test]
+fn restart_indeterminate_attempt_without_progress_or_job_is_not_released() {
+    let (kernel, req, _) = kernel_with_request(Arc::new(NoExecution), "process", json!({}));
+    kernel
+        .records
+        .track_shell_launch(&req, Some("workspace"))
+        .unwrap();
+    kernel
+        .records
+        .insert(
+            &json!({"recordId":"record:interrupted","sessionId":req.session_id,"runId":req.run_id,
+        "callId":req.call_id,"attemptId":req.attempt_id,"toolName":req.tool_name,
+        "preparedEffect":{"operation":"bash","processExecutionScope":"workspace"},
+        "outcome":"indeterminate","startedAt":"1","completedAt":"2"}),
+        )
+        .unwrap();
+    let facts = kernel
+        .journal
+        .run_cleanup_facts(&req.session_id, &req.run_id)
+        .unwrap();
+    assert_eq!(
+        kernel
+            .records
+            .missing_cleanup(&req.session_id, &req.run_id, facts)
+            .unwrap()
+            .len(),
+        1
+    );
+}

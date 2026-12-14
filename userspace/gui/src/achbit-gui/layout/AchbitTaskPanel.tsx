@@ -8,7 +8,6 @@ import { useAgentDeliveries } from '../../components/local-agent/useAgentDeliver
 import { AgentOverview } from '../../components/local-agent/AgentOverview';
 import { ArtifactLinks } from '../../components/local-agent/ArtifactLinks';
 import { MarkdownInline } from '../../components/local-agent/BufferedMarkdown';
-import { requestWorkspacePreview } from '../../components/local-agent/readerState';
 import { DraftProjectWorkspace, ProjectWorkspace, type ProjectSetupAction } from '../../components/collaboration/ProjectWorkspace';
 import type { ProjectWorkTarget } from '../../components/local-agent/readerState';
 import { ProjectWorkSummary } from '../../components/collaboration/CollaborationControl';
@@ -60,8 +59,7 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
     <ProjectWorkSummary active={active} language={language} onOpen={projectId => { setFocusOnOpen(true); setExpanded({ projectId }); }} />
     {showContextRail && <><UiRegion slot="artifact.panel" data={{ kind: 'artifacts', artifacts, expanded: showAllArtifacts }} actions={{ setExpanded: setShowAllArtifacts }}>
       <ConversationOutputs key={sessionId} artifacts={artifacts} language={language}
-        loading={waitingForChildren} expanded={showAllArtifacts} onExpandedChange={setShowAllArtifacts}
-        onOpen={(workspaceId, path) => requestWorkspacePreview(sessionId!, workspaceId, path)} />
+        loading={waitingForChildren} expanded={showAllArtifacts} onExpandedChange={setShowAllArtifacts} />
     </UiRegion>
     {childDeliveries.error && <p role="alert" className="local-agent__resource-error">{childDeliveries.error}</p>}
     {projection && <AgentOverview projection={projection} language={language} />}</>}
@@ -70,7 +68,7 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
 
 export function ConversationOutputs({ artifacts, language, expanded, onExpandedChange, onOpen, loading = false }: {
   loading?: boolean; artifacts: readonly ArtifactProjection[]; language: UiLanguage; expanded: boolean; onExpandedChange(value: boolean): void;
-  onOpen(workspaceId: string, logicalPath: string): Promise<void>;
+  onOpen?(workspaceId: string, logicalPath: string): Promise<void>;
 }) {
   return <OutputListCard language={language} expanded={expanded} canExpand={!loading && artifacts.length > 3} onExpandedChange={onExpandedChange}>
     {loading ? <p role="status" className="achbit-gui-task-list-card__empty">{language === 'zh-CN' ? '正在读取产出…' : 'Loading outputs…'}</p>

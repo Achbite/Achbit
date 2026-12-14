@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "camelCase")]
 pub enum SelectedFileFormat {
     Path,
+    OpenPath,
 }
 
 fn canonical_file(path: &Path) -> Result<PathBuf, String> {
@@ -41,6 +42,12 @@ pub async fn achbit_read_local_file(
                 let target = canonical_file(path)?;
                 let json = serde_json::to_string(&target).map_err(|error| error.to_string())?;
                 Ok(tauri::ipc::Response::new(json))
+            }
+            Some(SelectedFileFormat::OpenPath) => {
+                let target = canonical_file(path)?;
+                let binary = achbit_host_connection::selected_file::binary_hint(&target)?;
+                let value = serde_json::json!({"path":target,"kind":"file","binary":binary});
+                Ok(tauri::ipc::Response::new(value.to_string()))
             }
             None => {
                 achbit_host_connection::selected_file::read(path).map(tauri::ipc::Response::new)

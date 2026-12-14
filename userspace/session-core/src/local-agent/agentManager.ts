@@ -56,6 +56,7 @@ export class AgentManager {
   #closing = false;
   readonly #blockedOwners = new Map<string, number>();
   #activeAdmission?: { sessionId: string; runId: string; completion: Promise<unknown> };
+  #startingChild?: { sessionId: string; ready: Promise<void>; publish: () => void };
 
   constructor(
     readonly host: AgentHostPort,
@@ -63,6 +64,17 @@ export class AgentManager {
     readonly configurations = new SessionConfigurationRegistry(),
     readonly loops = new AgentLoopRegistry(),
   ) {}
+
+  pendingChildStart(sessionId: string): Promise<void> | undefined {
+    if (this.#startingChild?.sessionId === sessionId) return this.#startingChild.ready;
+  }
+
+  private reserveChild(sessionId: string): () => void {
+    let publish!: () => void;
+    const ready = new Promise<void>(resolve => { publish = resolve; });
+    this.#startingChild = { sessionId, ready, publish };
+    return publish;
+  }
 
   forSession(sessionId: string): AgentSessionRuntime {
     return {
@@ -382,6 +394,8 @@ export class AgentManager {
       displayName: existingChild?.displayName ?? operation.name, text: operation.task,
       delivery: operation.delivery, parentRunId: runId, status: 'running',
     };
+    // Recovery requires publishing the reservation before the Host creates the child's journal.
+    const publishChild = existingChild ? undefined : this.reserveChild(task.agentSessionId);
     await this.sessions.withActor(caller.sessionId, parent => parent.recordAgentEvents([{ type: 'agent.task.created', sessionId: caller.sessionId, runId, callId,
       payload: { taskId: task.taskId, agentSessionId: task.agentSessionId, capabilities, createsAgent: !existingChild, ...(entry ? {helperId:entry.id} : {}),
         displayName: task.displayName, text: task.text, delivery: task.delivery } }]));
@@ -407,6 +421,8 @@ export class AgentManager {
           sessionId: task.agentSessionId, commandId: grant ? capacityInputId(task.taskId) : id('agent-input'),
           text: `Task from agent ${caller.sessionId}:\n${task.text}`,
           ...(references.length ? { filesystemReferences: references } : {}), ...modelSelection }, {taskId:task.taskId, beforeRunStart:async childRunId => {
+            // The child committed run.started. Its readers need not wait for the parent acknowledgement.
+            publishChild?.();
             await this.sessions.withActor(caller.sessionId, parent => parent.recordAgentEvents([{ type: 'agent.task.started', sessionId: caller.sessionId, runId,
               payload: { taskId: task.taskId, childRunId } }]));
             task.childRunId = childRunId;
@@ -422,6 +438,7 @@ export class AgentManager {
           const cleaned = await this.sessions.withActor(task.agentSessionId, async child => {
             const running = await child.agentSnapshot();
             if (running.run && running.run.runId !== previousChildRunId) {
+              publishChild?.();
               if (!task.childRunId) {
                 task.childRunId = running.run.runId;
                 await this.sessions.withActor(caller.sessionId, parent => parent.recordAgentEvents([{ type: 'agent.task.started', sessionId: caller.sessionId, runId,
@@ -697,7 +714,12 @@ export class AgentManager {
       const active = { sessionId, runId, completion };
       this.#activeAdmission = active;
       try { return await completion; }
-      finally { if (this.#activeAdmission === active) this.#activeAdmission = undefined; }
+      finally {
+        // Admissions are serialized. A failed reservation must also let readers consult the journal.
+        this.#startingChild?.publish();
+        this.#startingChild = undefined;
+        if (this.#activeAdmission === active) this.#activeAdmission = undefined;
+      }
     });
     this.#admissions = result.then(() => undefined, () => undefined);
     return result;

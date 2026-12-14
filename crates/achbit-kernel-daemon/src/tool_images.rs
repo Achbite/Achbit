@@ -189,8 +189,11 @@ mod tests {
     struct Archive(std::path::PathBuf);
     impl Archive {
         fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(crate::utils::new_runtime_ref("tool-images").unwrap());
+            let path = std::env::temp_dir().join(
+                crate::utils::new_runtime_ref("tool-images")
+                    .unwrap()
+                    .replace(':', "-"),
+            );
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }

@@ -1,5 +1,5 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { Button } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
@@ -25,7 +25,7 @@ export function PairingControl({ projectId, scopeSessionId, memberId, taskId, at
         await collaboration.revokePairing(projectId, issued.pairingId, scopeSessionId);
         setIssued(null);
       } else {
-        const receipt = await collaboration.issuePairing({ projectId, scopeSessionId, memberId, taskId, attemptId }, memberId);
+        const receipt = await collaboration.issuePairing({ projectId, scopeSessionId, memberId, taskId, attemptId });
         setIssued(receipt);
       }
     } catch (cause) { setError(String(cause)); } finally { setBusy(false); }

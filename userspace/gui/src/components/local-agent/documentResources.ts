@@ -18,13 +18,24 @@ export function imageMediaType(path: string): string | null {
   return 'image/' + (extension === 'jpg' ? 'jpeg' : extension === 'svg' ? 'svg+xml' : extension);
 }
 
-/** A generic octet-stream or an unknown suffix is not evidence of a binary file. */
+// A generic octet-stream or an unknown suffix alone is not binary evidence.
+// Check actual archive names before MIME hints: some producers call every output text/plain.
+const binarySuffix = /\.(?:zipx?|7z|rar|tar|t(?:gz|bz2?|xz|zst|lz|az)|gz|bz2?|xz|zst|zstd|lz4?|lzma|br|cab|iso|xar|cpio|ar|apk|apks|aab|ipa|deb|rpm|appimage|app|exe|msi|dmg|pkg|bin|dll|dylib|so(?:\.\d+)*|wasm|jar|war|class|lib|a|o|obj|node|pyd|pyc|rlib|rmeta|sqlite3?|woff2?|[ot]tf|mp[34]|mov|avi|mkv|webm|flac|wav|m4[av]|docx?|xlsx?|pptx?)$/iu;
+const binaryMime = /^(?:(?:audio|video|font)\/|application\/(?:vnd\.android\.package-archive|(?:x-)?(?:zip(?:-compressed)?|gzip|bzip2?|tar|xz|zstd|rar(?:-compressed)?)|x-(?:7z-compressed|compressed-tar|executable|msdownload|apple-diskimage)|vnd\.rar|java-archive|wasm)$)/u;
+
 export function isUnpreviewableBinary(path: string, mediaType = ''): boolean {
+  if (binarySuffix.test(path)) return true;
   const mime = mediaType.split(';', 1)[0].trim().toLowerCase();
-  if (documentFormat(path, mime) || imageMediaType(path) || mime.startsWith('image/') || mime.startsWith('text/') || mime === 'application/json') return false;
-  return /\.(?:apk|aab|apks|ipa|exe|msi|dmg|pkg|bin|dll|dylib|so|wasm|jar|class|zip|7z|gz|xz|tar|rar|woff2?|ttf|mp[34]|mov|docx?|xlsx?|pptx?)$/iu.test(path)
-    || /^(?:audio|video|font)\//u.test(mime)
-    || ['application/vnd.android.package-archive', 'application/zip', 'application/gzip', 'application/wasm'].includes(mime);
+  return !documentFormat(path) && !imageMediaType(path) && binaryMime.test(mime);
+}
+
+/** Only sample unrecognized files on a desktop primary click. Ordinary text
+ * and supported documents go straight to their existing reader. */
+export function needsBinaryProbe(path: string, mediaType = ''): boolean {
+  const mime = mediaType.split(';', 1)[0].trim().toLowerCase();
+  return !isUnpreviewableBinary(path, mime) && !documentFormat(path, mime) && !imageMediaType(path)
+    && !mime.startsWith('image/')
+    && !/\.(?:txt|csv|tsv|json[lc]?|xml|log|ini|toml|ya?ml|conf|cfg|env|rst|tex|s?css|less|[cm]?[jt]sx?|vue|svelte|rs|py|sh|bash|zsh|go|[ch](?:pp|xx)?|java|kt|swift|rb|sql|lua|php|patch|diff|lock)$/iu.test(path);
 }
 
 /** The file picker returns raw bytes on desktop; supply the image type for its Blob URL. */

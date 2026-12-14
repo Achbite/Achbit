@@ -18,8 +18,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const anchors = async () => Promise.all([toggle, back, forward, gear+' svg', fresh+' svg'].map(point));
   const opened = () => evaluate(q(toggle)+`.getAttribute('aria-expanded')==='true'`);
   const hit = s => evaluate(`(()=>{const e=${q(s)},r=e.getBoundingClientRect();return !!r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
+  const settled = () => until("document.querySelector('.achbit-gui-workbench').getAnimations().length === 0");
   const checkCycle = async n => {
-    const settled = () => until("document.querySelector('.achbit-gui-workbench').getAnimations().length === 0");
     await settled();
     const before = await anchors(), start = await opened();
     await evaluate(`void(window.railNode=${q(toggle)})`);
@@ -143,6 +143,9 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await at(points[3]); assert.equal(await evaluate(`!!${q(settings)}`),true); await click(close); await until('!'+q(settings)); assert.equal(await opened(),false);
   await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-item')); await key('Escape'); await until('!'+q(settings));
   assert.equal(await evaluate(`document.activeElement===window.gearNode && ${q(toggle)}.getAttribute('aria-controls')==='achbit-navigation-content'`),true); await at(points[0]);
+  await settled();
+  await evaluate(q(other) + ".scrollIntoView({block:'nearest'})");
+  assert.ok(await hit(other), 'The expanded rail must expose the session under the pointer');
   await click(other); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
   await click(back); await until(`window.echoFixture.selected()==='session:echo' && !${q(forward)}.disabled`);
   await click(forward); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);

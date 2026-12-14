@@ -1,0 +1,312 @@
+.local-agent {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  /* Wide message content must scroll inside its row, not size the shared column. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 58px minmax(0, 1fr) auto;
+  overflow: hidden;
+  background: var(--ac-surface);
+  color: var(--ac-foreground);
+}
+
+.local-agent__header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 18px;
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--ac-surface) 94%, transparent);
+}
+
+.local-agent__heading,
+.local-agent__header-actions,
+.local-agent__decision-actions {
+  display: flex;
+  align-items: center;
+}
+
+.local-agent__heading {
+  min-width: 0;
+  gap: 10px;
+}
+
+.local-agent__heading-mark {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  place-items: center;
+  border: 1px solid var(--ac-border);
+  border-radius: 9px;
+  background: var(--ac-surface-subtle);
+  color: var(--ac-muted);
+}
+
+.local-agent__heading-mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.local-agent__heading > div {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.local-agent__heading strong,
+.local-agent__heading > div > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent__heading strong {
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-body);
+  font-weight: var(--ac-weight-semibold);
+}
+
+.local-agent__heading > div > span {
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+}
+
+.local-agent__header-actions {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.local-agent__header-conversation,
+.local-agent__header-preview { display: flex; align-items: center; min-width: 0; gap: 10px; }
+.local-agent__header-conversation { flex: 1; }
+.local-agent__header-conversation .local-agent__heading { flex: 1; }
+.local-agent__header-preview { justify-content: flex-end; }
+.local-agent__header-preview .reader-header-tabs { min-width: 0; flex: 1; }
+
+.local-agent__run-label {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+  white-space: nowrap;
+}
+
+.local-agent__run-status-icon,
+.local-agent__run-status-spinner {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.local-agent__run-status-spinner {
+  box-sizing: border-box;
+  animation: local-agent-run-spinner 800ms linear infinite;
+}
+
+.local-agent__run-label--running,
+.local-agent__run-label--releasing {
+  color: var(--ac-foreground);
+}
+
+.local-agent__run-label--waiting {
+  color: var(--ac-warning);
+}
+
+.local-agent__run-label--completed > svg {
+  color: var(--ac-success);
+}
+
+.local-agent__run-label--failed,
+.local-agent__run-label--releaseFailed,
+.local-agent__run-label--indeterminate {
+  color: var(--ac-danger);
+}
+
+.local-agent__run-label--compact {
+  min-height: 16px;
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .local-agent__run-status-spinner {
+    animation: none;
+  }
+}
+
+.local-agent__viewport {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.local-agent__body {
+  /* Both axes are assigned by the conversation viewport (including split Reader). */
+  container: conversation / size;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior-y: none;
+}
+
+.local-agent__body[data-following-tail] {
+  overflow-anchor: none;
+}
+
+/* Read through empty accessory space; only persistent footer rows bound the transcript. */
+.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body {
+  height: calc(100% + var(--conversation-composer-overlap, 0px));
+  --conversation-end-stops: black calc(100% - 72px), rgba(0,0,0,.78) calc(100% - 44px), rgba(0,0,0,.28) calc(100% - 18px), transparent;
+  scroll-padding-block-end: calc(var(--reading-clearance, 0px) + 26px);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, var(--conversation-end-stops));
+  mask-image: linear-gradient(to bottom, black 0%, var(--conversation-end-stops));
+}
+
+/* Change only the mask. Inherited custom properties would restyle every history row on scroll. */
+.local-agent.local-agent--workbench:where(:not(.local-agent--empty):not(.local-agent--expanded)) .local-agent__body[data-fade-start] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%), var(--conversation-end-stops));
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%), var(--conversation-end-stops));
+  scroll-padding-block-start: min(40px, 14%);
+}
+
+/* Both the standalone conversation and the workbench must let the final link scroll clear of the editor. */
+.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__transcript { padding-bottom: calc(68px + var(--reading-clearance, 0px)); }
+@media (forced-colors: active) { .local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body { -webkit-mask-image: none; mask-image: none; } }
+
+/* This viewport keeps keyboard scrolling and restored focus without a control outline. */
+:root[data-product='achbit-gui'] .local-agent__body:focus {
+  outline: none;
+}
+
+/* Keep wheel, touch and keyboard scrolling; the conversation rail provides navigation. */
+:root[data-product='achbit-gui'] .local-agent__body,
+:root[data-product='achbit-gui'] .conversation-navigation__ticks {
+  scrollbar-width: none;
+}
+
+:root[data-product='achbit-gui'] .local-agent__body::-webkit-scrollbar,
+:root[data-product='achbit-gui'] .conversation-navigation__ticks::-webkit-scrollbar {
+  display: none;
+}
+
+.conversation-navigation {
+  position: absolute;
+  z-index: 5;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  transition: width 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.conversation-navigation:is(:hover, :has(:focus-visible)) {
+  width: 36px;
+}
+
+.conversation-navigation__ticks {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 55vh);
+  overflow-y: auto;
+  /* Mounting a different slice of numbered ticks doesn't change the wheel's destination. */
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
+}
+
+/* Override the shared .local-agent button surface without changing other controls. */
+.local-agent .conversation-navigation__ticks button {
+  flex: 0 0 14px;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.conversation-navigation__ticks button .conversation-navigation__mark {
+  width: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ac-muted);
+  opacity: .4;
+  transition:
+    width 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 110ms ease,
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.conversation-navigation__ticks button[aria-current] .conversation-navigation__mark {
+  width: 12px;
+  opacity: .85;
+  background: var(--ac-foreground-strong);
+}
+
+.conversation-navigation:is(:hover, :has(:focus-visible)) .conversation-navigation__ticks button .conversation-navigation__mark {
+  width: var(--conversation-tick-width, 14px);
+  opacity: var(--conversation-tick-opacity, .55);
+}
+
+.conversation-navigation__ticks :where(button:has(+ button + button + button:is(:hover, :focus-visible)), button:is(:hover, :focus-visible) + button + button + button) {
+  --conversation-tick-width: 16px;
+  --conversation-tick-opacity: .6;
+}
+
+.conversation-navigation__ticks :where(button:has(+ button + button:is(:hover, :focus-visible)), button:is(:hover, :focus-visible) + button + button) {
+  --conversation-tick-width: 18px;
+  --conversation-tick-opacity: .65;
+}
+
+.conversation-navigation__ticks :where(button:has(+ button:is(:hover, :focus-visible)), button:is(:hover, :focus-visible) + button) {
+  --conversation-tick-width: 20px;
+  --conversation-tick-opacity: .75;
+}
+
+.conversation-navigation:is(:hover, :has(:focus-visible)) .conversation-navigation__ticks button:is(:hover, :focus-visible, [aria-current]) .conversation-navigation__mark {
+  width: 22px;
+  opacity: 1;
+  background: var(--ac-foreground-strong);
+}
+
+.conversation-navigation__ticks button:is(:hover, :focus-visible) .conversation-navigation__mark {
+  transform: scaleY(1.35);
+}
+
+.conversation-navigation__preview {
+  position: absolute;
+  top: 50%;
+  left: 40px;
+  width: min(360px, 60vw);
+  transform: translateY(-50%);
+  padding: 12px 14px;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  background: var(--ac-surface);
+  color: var(--ac-foreground-strong);
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--ac-shadow-color) 13.33%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-navigation,
+  .conversation-navigation__ticks button .conversation-navigation__mark {
+    transition: none;
+  }
+}

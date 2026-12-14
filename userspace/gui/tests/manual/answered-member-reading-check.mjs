@@ -117,4 +117,7 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
   await until(body+'.innerText.includes("准备邮寄问题")');
   assert.doesNotMatch(await evaluate(body+'.innerText'),/收到答复后核对/);
   await record('member-mail-pause-folds-separately',{disclosures:2,firstContainsWaitWork:true,secondStaysCollapsed:true},true);
+  await click('.project-member-page button[aria-keyshortcuts="Escape"]');
+  await until(exists('.project-session-members [data-history-member="helper"]')+' && !document.querySelector(".project-member-page")');
+  await record('member-return-before-main-session', {returned:true}, true);
 }

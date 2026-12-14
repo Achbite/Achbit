@@ -56,9 +56,11 @@ function numberedQuestion(index: number): InteractionProjection {
   return questionFact({ ...scopeQuestion, interactionId: `question:preview:${index}`,
     prompt: `第 ${index + 1} 个问题：${scopeQuestion.prompt}` }, index);
 }
-useLocalAgentStore.setState({ sessionId: 'session:composer-preview', loading: false, catalogBusy: false, submitting: false,
+// Separate scenarios must not inherit each other's saved draft. Reloads within each keep it.
+const previewSession = new URLSearchParams(location.search).has('pet') ? 'session:pet-preview' : 'session:composer-preview';
+useLocalAgentStore.setState({ sessionId: previewSession, loading: false, catalogBusy: false, submitting: false,
   profiles: [{ id: 'profile:preview', name: 'DeepSeek Flash', enabled: true, thinking: 'auto', reasoningEffort: 'medium' }] as never, selectedProfileId: 'profile:preview',
-  projection: { sessionId: 'session:composer-preview', revision: 0, contextCompositions: [], queuedInputs: [], plans: [], interactions: [], pendingApproval: approval,
+  projection: { sessionId: previewSession, revision: 0, contextCompositions: [], queuedInputs: [], plans: [], interactions: [], pendingApproval: approval,
     run: { runId: approval.runId, status: 'waiting', waitingReason: 'approval' } } as never,
 });
 

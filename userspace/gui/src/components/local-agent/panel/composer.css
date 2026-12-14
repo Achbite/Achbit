@@ -1,0 +1,402 @@
+.local-agent__composer-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 76dvh;
+  position: relative;
+  /* Picker and permission panels belong above transcript floating actions. */
+  z-index: 5;
+  padding: 0 20px;
+  background: transparent;
+  /* Transparent space above the input still belongs to the scrollable transcript. */
+  pointer-events: none;
+}
+
+.local-agent__composer-shell > * {
+  pointer-events: auto;
+}
+
+.local-agent__composer-shell > .conversation-change-dock {
+  pointer-events: none;
+}
+
+.conversation-change-dock > * {
+  pointer-events: auto;
+}
+
+/* The change count is an accessory, not another editor row. Decisions and expanded Reader controls retain their space. */
+.local-agent:not(.local-agent--expanded) .local-agent__composer-shell:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
+  position: absolute; inset: auto auto 100% 50%; transform: translateX(-50%);
+  width: min(760px, 100cqi); min-height: 0; padding-block-end: 6px; margin: 0;
+}
+/* The existing 16px call strip already separates the controls from the editor. */
+.local-agent:not(.local-agent--expanded) .local-agent__composer-shell:has(.composer-pet) > .conversation-change-dock { padding-block-end: 0; }
+/* A native expanded Reader ends above the footer. Keep a raised control within that footer. */
+.local-agent--expanded .conversation-change-dock { margin-block-start: var(--accessory-rise, 0px); }
+
+.local-agent__composer-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.local-agent__decision-switcher {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: min(760px, 100%);
+  margin: 0 auto 10px;
+}
+
+.local-agent .local-agent__decision-switcher > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ac-muted);
+  font: inherit;
+  font-size: var(--ac-font-body);
+  cursor: pointer;
+}
+
+.local-agent .local-agent__decision-switcher > button:hover {
+  background: var(--ac-surface-hover);
+}
+
+.local-agent .local-agent__decision-switcher > button[aria-pressed='true'] {
+  background: var(--ac-selection);
+  color: var(--ac-foreground-strong);
+}
+
+.local-agent__composer,
+.local-agent__error,
+.local-agent__composer-hint {
+  width: min(760px, 100%);
+  margin-inline: auto;
+}
+
+.local-agent__composer {
+  flex: 0 0 auto;
+  position: relative;
+  /* Keep menus in this isolated surface above the sibling change dock. */
+  z-index: 6;
+  overflow: visible;
+  border: 1px solid var(--ac-border);
+  border-radius: 18px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-small);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.local-agent__composer:not(.local-agent__composer--approval) {
+  isolation: isolate;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* A separate surface gives focus feedback without moving text, caret or hit targets. */
+.local-agent__composer:not(.local-agent__composer--approval)::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  border: 0;
+  border-radius: inherit;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-small);
+  transform-origin: center bottom;
+  transition: transform var(--ac-motion-reveal) var(--ac-ease-out),
+    background-color var(--ac-motion-feedback) ease;
+}
+
+/* A fine rim and downward contact shadow separate the normal editor from the page. */
+.local-agent__composer--message:not(.local-agent__composer--collapsed)::before {
+  border: 1px solid color-mix(in srgb, var(--ac-border) 60%, transparent);
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--ac-shadow-color) 16%, transparent);
+}
+
+.local-agent__composer:not(.local-agent__composer--approval):hover::before {
+  background: color-mix(in srgb, var(--ac-surface-raised) 85%, var(--ac-surface-hover));
+}
+
+/* Engagement can end after a send while keyboard focus remains in the editor.
+   Keep vertical feedback bounded: tall attachments must not lift the surface
+   into the change/disclosure row above it. */
+.local-agent__composer[data-press-feedback]:has(> textarea:focus)::before {
+  background: var(--ac-surface-raised);
+  transform: translateY(-3px) scaleX(1.012);
+}
+
+/* Click feedback is separate from the sustained lift, so every click responds. */
+.local-agent__composer[data-press-feedback]::before {
+  animation-duration: 280ms;
+  animation-timing-function: ease-out;
+}
+
+.local-agent__composer[data-press-feedback='a']::before {
+  animation-name: local-agent-composer-press-a;
+}
+
+.local-agent__composer[data-press-feedback='b']::before {
+  animation-name: local-agent-composer-press-b;
+}
+
+@keyframes local-agent-composer-press-a {
+  0%, 100% { scale: 1; }
+  35% { scale: 1.01 1; }
+}
+
+@keyframes local-agent-composer-press-b {
+  0%, 100% { scale: 1; }
+  35% { scale: 1.01 1; }
+}
+
+/* Composer chrome is not prose; editable fields and decision details remain selectable. */
+.local-agent__composer :is(
+  input, textarea,
+  .local-agent__decision, .local-agent__auto-review,
+  .local-agent__message-edit-notice, .local-agent__message-edit-references,
+  .local-agent__profile-notice, .local-agent__pasted-text,
+  .local-agent__attachment-name
+) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.local-agent__composer-hint {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.local-agent__composer--approval {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-color: var(--ac-border);
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.local-agent__composer textarea {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  max-height: 220px;
+  overflow-y: auto;
+  resize: none;
+  padding: 14px 15px 7px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  caret-color: var(--ac-foreground-strong);
+  color: var(--ac-foreground);
+  cursor: text;
+  font-family: inherit;
+  font-size: var(--ac-font-reading-size, var(--ac-font-body-large));
+  line-height: var(--ac-line-body);
+  opacity: 1;
+  user-select: text;
+  -webkit-text-fill-color: var(--ac-foreground);
+}
+
+/* The committed draft owns height. Do not let intermediate native editing states resize the transcript. */
+.local-agent__composer > textarea,
+.local-agent__question-form > textarea { field-sizing: fixed; }
+
+.local-agent__composer textarea::placeholder {
+  color: var(--ac-faint);
+  -webkit-text-fill-color: var(--ac-faint);
+}
+
+.local-agent__command-suggestions {
+  position: absolute;
+  z-index: 9;
+  right: 10px;
+  bottom: calc(100% + 7px);
+  left: 10px;
+  padding: 6px;
+  max-height: min(360px, 45vh);
+  overflow-y: auto;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+}
+
+.local-agent .local-agent__command-suggestions > button {
+  display: grid;
+  width: 100%;
+  min-height: 48px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.local-agent .local-agent__command-suggestions > button[aria-selected="true"] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
+.local-agent .local-agent__command-suggestions > button:disabled { opacity: .45; }
+
+.local-agent__command-suggestions svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ac-muted);
+}
+
+.local-agent__command-suggestions > button > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.local-agent__command-suggestions b {
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-semibold);
+}
+
+.local-agent__command-suggestions small {
+  overflow: hidden;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent__command-suggestions kbd {
+  color: var(--ac-faint);
+  font: var(--ac-font-micro)/1 var(--ac-font-mono);
+}
+
+.local-agent__plugin-picker {
+  position: absolute;
+  z-index: 10;
+  right: 10px;
+  bottom: calc(100% + 7px);
+  left: 10px;
+  max-height: min(360px, 48vh);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 12px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+}
+
+.local-agent__plugin-picker-heading,
+.local-agent__plugin-picker-empty {
+  padding: 7px 9px;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+}
+
+.local-agent .local-agent__plugin-picker [role=option] {
+  display: grid;
+  width: 100%;
+  min-height: 50px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.local-agent .local-agent__plugin-picker [role=option]:hover,
+.local-agent .local-agent__plugin-picker [role=option][data-active='true'] {
+  background: var(--ac-surface-hover);
+}
+
+.local-agent .local-agent__plugin-picker [role=option][aria-selected='true'] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
+
+.local-agent__plugin-picker [role=option] > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.local-agent__plugin-picker b {
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-label);
+}
+
+.local-agent__plugin-picker small,
+.local-agent__plugin-picker code {
+  overflow: hidden;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent__plugin-picker code {
+  max-width: 190px;
+  font-family: var(--ac-font-code);
+}
+
+.local-agent__resource-body {
+  min-height: 180px;
+  overflow: auto;
+  padding: 14px;
+}
+
+.local-agent__resource-body > p {
+  color: var(--ac-muted);
+}
+
+.local-agent__resource-error {
+  color: var(--ac-danger) !important;
+}
+
+.local-agent__resource-body pre {
+  min-width: max-content;
+  margin: 0;
+  color: var(--ac-foreground);
+  font: var(--ac-font-code-size)/var(--ac-line-code) var(--ac-font-code);
+  tab-size: 2;
+  white-space: pre;
+}
+
+.local-agent__draft-attachments {
+  padding: 0 13px 5px;
+}
+
+.local-agent__draft-plugin {
+  border-color: color-mix(in srgb, var(--ac-accent) 38%, var(--ac-border)) !important;
+  color: var(--ac-accent) !important;
+}
+
+.local-agent__draft-attachments > span > button {
+  flex: 0 0 18px;
+  width: 18px;
+  min-height: 18px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--ac-faint);
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+.local-agent__draft-attachments > span:hover > button,
+.local-agent__draft-attachments > span > button:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .local-agent__draft-attachments > span > button { opacity: 1; }
+}

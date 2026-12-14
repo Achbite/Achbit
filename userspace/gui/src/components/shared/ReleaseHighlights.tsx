@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useUiLanguage } from '../../useUiLanguage';
@@ -35,7 +35,8 @@ export function ReleaseNotesButton({ language, version = packageVersion, compact
   if (!loadNotes) return null;
   const label = t(language, 'productUpdate.highlights.notes');
   return <>
-    <Button {...identity.action('open', 'click')} className={compact ? 'release-notice__link' : undefined} size={compact ? 'compact' : 'standard'}
+    <Button {...identity.action('open', 'click')} variant={compact ? 'ghost' : 'secondary'}
+      className={compact ? 'release-notice__link' : undefined} size={compact ? 'compact' : 'standard'}
       onClick={() => setOpen(true)}>{label}{compact && <UiIcon name="chevronRight" size={12}/>}</Button>
     {open && <ModalDialog aria-labelledby={heading} className="release-notes-shade" onClose={() => setOpen(false)}>
       <article {...identity.part('notes')} className="release-notes-page">

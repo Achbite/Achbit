@@ -171,6 +171,97 @@ fn workspace_shell_routes_through_registered_backend_and_never_falls_back() {
 }
 
 #[test]
+fn workspace_shell_never_launches_with_unavailable_or_mismatched_sandbox_evidence() {
+    use crate::workspace_sandbox::{
+        SandboxBackend, SandboxBackendRegistry, SandboxProcessRequest, SandboxStatus,
+    };
+    struct Unusable(SandboxStatus);
+    impl SandboxBackend for Unusable {
+        fn id(&self) -> &str {
+            "selected"
+        }
+        fn probe(&self) -> SandboxStatus {
+            self.0.clone()
+        }
+        fn execute(&self, _: SandboxProcessRequest<'_>) -> KernelResult<KernelToolExecutionResult> {
+            panic!("must not dispatch a command to an unconfirmed backend")
+        }
+    }
+    let workspace = TempWorkspace::new("sandbox-preflight");
+    for (name, available, expected) in [
+        ("selected", false, "isolation unavailable"),
+        ("another", true, "another"),
+    ] {
+        let backend = Unusable(SandboxStatus {
+            backend: name.into(),
+            available,
+            reason: (!available).then(|| expected.into()),
+        });
+        let executor = ConfiguredShellExecutor {
+            environment_revision: 12,
+            program: None,
+            execution_path: None,
+            temporary_root: None,
+            sandbox_backends: Arc::new(
+                SandboxBackendRegistry::new(vec![Box::new(backend)]).unwrap(),
+            ),
+        };
+        let mut context = context_with_target(&workspace.0, ".");
+        context.file_access.sandbox_backend = Some("selected".into());
+        let input = invocation(
+            "denied",
+            "bash",
+            serde_json::json!({
+                "command":"echo never", "workspaceMode":"read", "executionScope":"workspace"
+            }),
+        );
+        let Err(KernelError::Structured {
+            code,
+            message,
+            details,
+            ..
+        }) = executor.invoke(input, context)
+        else {
+            panic!("expected a structured preflight failure")
+        };
+        assert_eq!(code, "bash_workspace_sandbox_unavailable");
+        assert!(message.contains(expected), "{message}");
+        let trace = &details["sandbox"];
+        assert_eq!(trace["selectedBackend"], "selected");
+        assert_eq!(trace["operation"], "healthCheck");
+        assert_eq!(trace["commandStarted"], "no");
+        assert!(trace.get("actualBackend").is_none());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn workspace_shell_rejects_lpac_only_grants_before_starting_a_native_backend() {
+    let workspace = TempWorkspace::new("sandbox-lpac-grant");
+    let mut context = context_with_target(&workspace.0, ".");
+    context.file_access.git_tag_grant = Some(crate::file_access::GitTagGrant {
+        metadata: workspace.0.join(".git"),
+        directory_ids: Vec::new(),
+    });
+    let input = invocation(
+        "unsupported",
+        "bash",
+        serde_json::json!({
+            "command":"echo never", "workspaceMode":"read", "executionScope":"workspace"
+        }),
+    );
+    let Err(KernelError::Structured {
+        message, details, ..
+    }) = shell_executor().invoke(input, context)
+    else {
+        panic!("unexpected dispatch of a Windows-specific grant")
+    };
+    assert!(message.contains("one-call Git tag grant"));
+    assert_eq!(details["sandbox"]["commandStarted"], "no");
+    assert!(details["sandbox"].get("actualBackend").is_none());
+}
+
+#[test]
 fn edit_preview_exposes_line_joins_without_changing_requested_text() {
     let original = "# script\necho ready\nif true; then\n  echo done\nfi\n";
     let patch = apply_exact_text_edits(

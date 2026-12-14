@@ -1,0 +1,843 @@
+use super::*;
+
+#[test]
+fn capability_search_reads_cli_tools_and_mcp_descriptions_without_starting_programs() {
+    struct Directory(PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory = Directory(std::env::temp_dir().join(format!(
+        "achbit-discovery-{}-{}",
+        std::process::id(),
+        crate::now_millis()
+    )));
+    fs::create_dir(&directory.0).unwrap();
+    let marker = directory.0.join("started");
+    let entry = directory.0.join("main.py");
+    fs::write(
+        &entry,
+        format!("from pathlib import Path\nPath({:?}).touch()\n", marker),
+    )
+    .unwrap();
+    fs::write(
+        directory.0.join("achbit-tool.json"),
+        serde_json::to_vec(&json!({
+            "id":"warehouse", "name":"Warehouse bridge", "description":"Work with stock records.",
+            "command":"python3", "entry":"main.py", "tools":[{
+                "name":"list_inventory", "description":"Read warehouse stock counts.",
+                "inputSchema":{"type":"object"}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let settings = json!({
+        "plugins.sources":serde_json::to_string(&json!([{
+            "id":"warehouse", "path":directory.0
+        }])).unwrap(),
+        "mcp.servers":serde_json::to_string(&json!([{
+            "id":"lab", "name":"Lab bridge", "description":"Inspect thermometers and read ambient temperature.",
+            "command":"python3", "args":entry
+        }])).unwrap()
+    });
+    for (query, uri) in [
+        ("LIST_INVENTORY", "plugin://warehouse@cli"),
+        ("warehouse.list_inventory", "plugin://warehouse@cli"),
+        ("stock counts", "plugin://warehouse@cli"),
+        ("ambient temperature", "plugin://lab@mcp"),
+    ] {
+        let found = search_plugins(&settings, &[], query, 20, 0, false).unwrap();
+        assert_eq!(found["total"], 1, "{query}");
+        assert_eq!(found["plugins"][0]["uri"], uri);
+        assert_eq!(found["plugins"][0].as_object().unwrap().len(), 3);
+        assert!(found["plugins"][0]["displayName"].is_string());
+        assert!(found["plugins"][0]["shortDescription"].is_string());
+    }
+    let missing = search_plugins(&settings, &[], "stock ambient", 20, 0, false).unwrap();
+    assert_eq!(
+        missing["total"], 0,
+        "all keywords must match the same plugin"
+    );
+    assert_eq!(missing["plugins"], json!([]));
+    assert!(missing["nextOffset"].is_null());
+    assert!(
+        !marker.exists(),
+        "discovery must not execute a plugin entrypoint"
+    );
+}
+
+#[test]
+fn catalog_browsing_can_continue_until_all_results_are_read() {
+    let settings = json!({});
+    let all = search_plugins(&settings, &[], "", usize::MAX, 0, false).unwrap();
+    let expected = all["plugins"].as_array().unwrap();
+    assert!(expected.len() > 2);
+    let mut seen = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = search_plugins(&settings, &[], "", 2, offset, false).unwrap();
+        assert_eq!(page["total"], all["total"]);
+        let plugins = page["plugins"].as_array().unwrap();
+        assert!(!plugins.is_empty());
+        seen.extend(plugins.iter().cloned());
+        let Some(next) = page["nextOffset"].as_u64() else {
+            break;
+        };
+        assert_eq!(next as usize, offset + plugins.len());
+        offset = next as usize;
+    }
+    assert_eq!(&seen, expected);
+    let exhausted = search_plugins(&settings, &[], "", 2, expected.len(), false).unwrap();
+    assert_eq!(exhausted["plugins"], json!([]));
+    assert!(exhausted["nextOffset"].is_null());
+}
+
+#[test]
+fn diagnostics_is_a_user_selected_component_outside_agent_discovery() {
+    let settings = json!({});
+    let catalog = plugin_catalog_projection(&settings).unwrap();
+    assert!(catalog["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["uri"] == SESSION_DIAGNOSTICS_URI && p["available"] == true));
+    let browse = search_plugins(&settings, &[], "", usize::MAX, 0, false).unwrap();
+    assert!(!browse["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["uri"] == SESSION_DIAGNOSTICS_URI));
+    let mut selections = vec![PluginSelectionInput {
+        selection_id: "user:selection".into(),
+        previous_mcp_registration: None,
+        uri: SESSION_DIAGNOSTICS_URI.into(),
+        label: "Diagnostics".into(),
+    }];
+    assert!(
+        resolve_plugin_selection(&settings, &[], &mut selections, false, &[])
+            .unwrap()
+            .diagnostics_instance()
+            .is_some()
+    );
+}
+
+#[test]
+fn scoped_lookup_matches_operations_and_ranks_exact_ids_before_paging() {
+    let documents = "plugin://documents@builtin";
+    for query in [
+        "documents markdown render",
+        "document.render",
+        "document_render",
+        "渲染 Markdown",
+        "Markdown render",
+        documents,
+    ] {
+        let page = search_plugins(&json!({}), &[], query, 1, 0, false).unwrap();
+        assert_eq!(page["plugins"][0]["uri"], documents, "{query}");
+        assert_eq!(page["plugins"][0].as_object().unwrap().len(), 3);
+    }
+    // Supply a deterministic exact-id match even without packaged sidecars.
+    let settings = json!({"mcp.servers":json!([{
+        "id":"render", "name":"Demo renderer", "description":"Show an example.",
+        "command":"python3", "args":"example.py"
+    }]).to_string()});
+    let exact = search_plugins(&settings, &[], "render", 1, 0, false).unwrap();
+    assert_eq!(exact["plugins"][0]["uri"], "plugin://render@mcp");
+    let more = search_plugins(&settings, &[], "render", 1, 1, false).unwrap();
+    assert_eq!(more["plugins"][0]["uri"], documents);
+    let disabled = json!({"plugins.disabled":json!([documents]).to_string()});
+    for query in ["document.render", "documents markdown render", documents] {
+        assert_eq!(
+            search_plugins(&disabled, &[], query, 20, 0, false).unwrap()["total"],
+            0
+        );
+    }
+}
+
+#[test]
+fn computer_discovery_describes_when_to_select_it_and_retains_capability_keywords() {
+    let found = search_plugins(
+        &json!({}),
+        &[],
+        "browser desktop accessibility screenshot",
+        20,
+        0,
+        false,
+    )
+    .unwrap();
+    let item = found["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["uri"] == "plugin://computer-use@builtin")
+        .unwrap();
+    assert!(item["shortDescription"]
+        .as_str()
+        .unwrap()
+        .contains("需要界面交互或视觉确认"));
+}
+
+#[test]
+fn computer_plugin_has_selected_identity_and_honors_disabled_setting() {
+    let catalog = plugin_catalog_projection(&json!({})).unwrap();
+    for uri in [
+        "plugin://computer-use@builtin",
+        "plugin://containers@builtin",
+        "plugin://documents@builtin",
+    ] {
+        let item = catalog["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|plugin| plugin["uri"] == uri)
+            .unwrap();
+        assert_eq!(item["contributionKind"], "host", "{uri}");
+        assert_eq!(item["source"], "builtin", "{uri}");
+    }
+    let mut selections = vec![PluginSelectionInput {
+        selection_id: "selection:computer".into(),
+        previous_mcp_registration: None,
+        uri: "plugin://computer-use@builtin".into(),
+        label: "Computer Use".into(),
+    }];
+    let selected = resolve_plugin_selection(&json!({}), &[], &mut selections, false, &[]).unwrap();
+    assert!(selected.computer_use_instance().is_some());
+    assert!(selected
+        .mcp_sources
+        .iter()
+        .all(|source| source.descriptor.uri != "plugin://computer-use@builtin"));
+    assert!(resolve_plugin_selection(
+        &json!({"plugins.disabled":"[\"plugin://computer-use@builtin\"]"}),
+        &[],
+        &mut selections,
+        false,
+        &[]
+    )
+    .is_err());
+    let disabled = json!({"plugins.disabled":"[\"plugin://computer-use@builtin\"]"});
+    let found = search_plugins(
+        &disabled,
+        &[],
+        "plugin://computer-use@builtin",
+        20,
+        0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(found["total"], 0);
+    assert_eq!(found["plugins"], json!([]));
+    assert!(found["nextOffset"].is_null());
+    let catalog = plugin_catalog_projection(&disabled).unwrap();
+    let item = catalog["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plugin| plugin["uri"] == "plugin://computer-use@builtin")
+        .unwrap();
+    assert_eq!(item["enabled"], false);
+    assert!(
+        resolve_plugin_selection(&json!({}), &[], &mut vec![], false, &[])
+            .unwrap()
+            .computer_use_instance()
+            .is_none()
+    );
+}
+
+#[test]
+fn live_registration_refresh_keeps_provider_environment_and_permission_defaults_frozen() {
+    let mut frozen = json!({"plugins.sources":"[]", "agent.systemPrompt":"original", "agent.permissions.shell":"ask", "mcp.servers":"[]"});
+    let current = json!({"plugins.sources":"[{\"id\":\"new\"}]", "agent.systemPrompt":"changed", "agent.permissions.shell":"allow", "skills.mounts":"[]"});
+    let original = frozen.clone();
+    refresh_registration_settings(&mut frozen, &current);
+    assert_eq!(frozen["plugins.sources"], current["plugins.sources"]);
+    assert_eq!(frozen["agent.systemPrompt"], original["agent.systemPrompt"]);
+    assert_eq!(
+        frozen["agent.permissions.shell"],
+        original["agent.permissions.shell"]
+    );
+    assert!(frozen.get("mcp.servers").is_none());
+    assert!(!same_registration_settings(&original, &frozen));
+    assert!(same_registration_settings(&frozen, &current));
+}
+
+#[test]
+fn inherited_plugins_use_current_registration_and_keep_explicit_selection_errors() {
+    let selection = |id: &str, uri: &str| PluginSelectionInput {
+        selection_id: id.into(),
+        previous_mcp_registration: None,
+        uri: uri.into(),
+        label: uri.into(),
+    };
+    let computer = "plugin://computer-use@builtin";
+    let documents = "plugin://documents@builtin";
+    let containers = "plugin://containers@builtin";
+    let inherited = vec![
+        selection("old:computer", computer),
+        selection("old:documents", documents),
+        selection("old:removed", "plugin://removed@local"),
+    ];
+    let settings = json!({"plugins.disabled": format!("[\"{documents}\"]")});
+    let mut explicit = vec![
+        selection("new:computer", computer),
+        selection("new:containers", containers),
+    ];
+    let selected =
+        resolve_plugin_selection(&settings, &[], &mut explicit, false, &inherited).unwrap();
+    assert_eq!(explicit.len(), 2);
+    assert_eq!(explicit[0].selection_id, "new:computer");
+    assert_eq!(
+        selected
+            .plugins
+            .iter()
+            .map(|plugin| plugin.public.uri.as_str())
+            .collect::<Vec<_>>(),
+        vec![computer, containers]
+    );
+    let next = resolve_plugin_selection(&settings, &[], &mut vec![], false, &inherited).unwrap();
+    assert_eq!(next.plugins.len(), 1);
+    assert_ne!(
+        selected.computer_use_instance(),
+        next.computer_use_instance(),
+        "inheriting activation must prepare a new plugin instance"
+    );
+    assert!(resolve_plugin_selection(
+        &settings,
+        &[],
+        &mut vec![selection("new:disabled", documents)],
+        false,
+        &inherited
+    )
+    .unwrap_err()
+    .starts_with("plugin_selection_disabled:"));
+    assert!(resolve_plugin_selection(
+        &settings,
+        &[],
+        &mut vec![selection("new:missing", "plugin://removed@local")],
+        false,
+        &inherited
+    )
+    .unwrap_err()
+    .starts_with("plugin_selection_unavailable:"));
+}
+
+#[test]
+fn empty_selection_does_not_load_the_plugin_catalog() {
+    let selected = resolve_plugin_selection(
+        &json!({"skills.mounts":"not JSON", "mcp.servers":"not JSON"}),
+        &[],
+        &mut vec![],
+        false,
+        &[],
+    )
+    .unwrap();
+    assert!(selected.plugins.is_empty());
+    assert!(selected.mcp_plugin_instances.is_empty());
+    assert!(selected.extension_tool_prompt_providers().is_empty());
+}
+
+#[test]
+fn bundled_skill_catalog_uses_published_files_and_respects_individual_switches() {
+    let root = Path::new("../../skills");
+    let disabled = "plugin://achbit-backend-design@builtin";
+    let entries = bundled_skill_entries(&[disabled.to_owned()]).unwrap();
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        let PluginCatalogEntry::Skill(mut locator) = entry else {
+            panic!("expected Skill")
+        };
+        let uri = locator.public.uri.clone();
+        assert_eq!(locator.public.enabled, uri != disabled);
+        assert_eq!(locator.public.management.as_ref().unwrap()["id"], uri);
+        locator.path = root.join(&locator.id).join("SKILL.md");
+        let loaded = skill_plugin(&locator).unwrap();
+        assert_eq!(loaded.public.display_name, locator.public.display_name);
+        assert_eq!(loaded.file_entry(), Some(locator.path.as_path()));
+        match locator.id.as_str() {
+            "achbit-frontend-design" => {
+                assert!(loaded.capability_summary.contains("tooltip toast"))
+            }
+            "achbit-backend-design" => {
+                assert!(loaded.capability_summary.contains("singleflight"))
+            }
+            "achbit-code-simplification" => assert!(loaded.capability_summary.contains("冗余")),
+            "achbit-skill-creator" => assert!(locator
+                .path
+                .parent()
+                .unwrap()
+                .join("references/templates.md")
+                .is_file()),
+            other => panic!("unexpected {other}"),
+        }
+    }
+}
+
+#[test]
+fn unavailable_plugins_preserve_their_errors_without_blocking_selected_skills() {
+    struct TestDirectory(PathBuf);
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "achbit-plugin-test-{}-{}",
+        std::process::id(),
+        crate::now_millis()
+    ));
+    fs::create_dir(&root).unwrap();
+    let directory = TestDirectory(root);
+    fs::create_dir(directory.0.join("good")).unwrap();
+    fs::create_dir(directory.0.join("metadata")).unwrap();
+    fs::create_dir(directory.0.join("bad")).unwrap();
+    fs::write(
+        directory.0.join("metadata/SKILL.md"),
+        "---\nname: metadata-skill\ndescription: Use the declared capability.\n---\n# A different heading\nRead the full guidance unchanged.",
+    )
+    .unwrap();
+    fs::write(
+        directory.0.join("good/SKILL.md"),
+        "# Good Skill\nRead the selected fixture-only document.",
+    )
+    .unwrap();
+    let unreadable = directory.0.join("bad/SKILL.md");
+    fs::write(&unreadable, [0xff]).unwrap();
+    let original_error = fs::read_to_string(&unreadable).unwrap_err().to_string();
+    let settings = json!({
+        "skills.mounts": serde_json::to_string(&json!([
+            {"id":"fixtures", "path":directory.0, "enabled":true},
+            {"id":"missing", "path":directory.0.join("missing"), "enabled":true},
+            {"id":"disabled", "path":directory.0.join("disabled"), "enabled":false}
+        ])).unwrap(),
+        "mcp.servers": serde_json::to_string(&json!([
+            {"id":"broken", "name":"Broken MCP", "command":"", "enabled":true}
+        ])).unwrap(),
+    });
+    let catalog = plugin_catalog_projection(&settings).unwrap();
+    let plugins = catalog["plugins"].as_array().unwrap();
+    let good = plugins
+        .iter()
+        .find(|plugin| plugin["displayName"] == "good")
+        .unwrap();
+    assert_eq!(good["available"], true);
+    let found = search_plugins(&settings, &[], "good", 10, 0, false).unwrap();
+    let by_body = search_plugins(
+        &settings,
+        &[],
+        "selected fixture-only document",
+        10,
+        0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(by_body["total"], 0, "{by_body}");
+    assert_eq!(found["total"], 1, "{found}");
+    for key in ["uri", "displayName", "shortDescription"] {
+        assert_eq!(found["plugins"][0][key], good[key]);
+    }
+    assert_eq!(found["plugins"][0].as_object().unwrap().len(), 3);
+    let selection = |plugin: &Value| PluginSelectionInput {
+        selection_id: "selection:test".into(),
+        previous_mcp_registration: None,
+        uri: plugin["uri"].as_str().unwrap().into(),
+        label: plugin["displayName"].as_str().unwrap().into(),
+    };
+    for (directory_name, expected_name, expected_description, catalog_name, catalog_description) in [
+        (
+            "good",
+            "Good Skill",
+            "Read the selected fixture-only document.",
+            "good",
+            "提供任务方法与指导资料。",
+        ),
+        (
+            "metadata",
+            "metadata-skill",
+            "Use the declared capability.",
+            "metadata-skill",
+            "Use the declared capability.",
+        ),
+    ] {
+        let path = directory.0.join(directory_name).join("SKILL.md");
+        let inspected =
+            achbit_host_connection::plugin_artifact::inspect_plugin(path.to_str().unwrap())
+                .unwrap();
+        assert_eq!(inspected["id"], expected_name);
+        assert_eq!(inspected["name"], expected_name);
+        assert_eq!(inspected["description"], expected_description);
+        let listed = plugins
+            .iter()
+            .find(|plugin| plugin["displayName"] == catalog_name)
+            .unwrap();
+        assert_eq!(listed["shortDescription"], catalog_description);
+        let found = search_plugins(&settings, &[], catalog_name, 10, 0, false).unwrap();
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["plugins"][0]["uri"], listed["uri"]);
+        assert_eq!(found["plugins"][0]["shortDescription"], catalog_description);
+        let selected =
+            resolve_plugin_selection(&settings, &[], &mut vec![selection(listed)], false, &[])
+                .unwrap();
+        let config = local_agent_plugin_config(&settings, &selected).unwrap();
+        assert_eq!(config["selectedPlugins"][0]["displayName"], catalog_name);
+        assert_eq!(
+            config["selectedPlugins"][0]["capabilitySummary"],
+            catalog_description
+        );
+    }
+    let selected =
+        resolve_plugin_selection(&settings, &[], &mut vec![selection(good)], false, &[]).unwrap();
+    assert_eq!(selected.plugins.len(), 1);
+    assert_eq!(selected.plugins[0].public.uri, good["uri"]);
+
+    let bad = plugins
+        .iter()
+        .find(|plugin| {
+            plugin["displayName"] == "bad" && plugin["error"]["code"] == "skill_load_failed"
+        })
+        .unwrap();
+    assert_eq!(bad["available"], false);
+    assert!(bad["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains(&original_error));
+    let found = search_plugins(&settings, &[], bad["uri"].as_str().unwrap(), 10, 0, false).unwrap();
+    assert_eq!(found["total"], 0);
+    assert_eq!(found["plugins"], json!([]));
+    assert!(found["nextOffset"].is_null());
+    let rejected = resolve_plugin_selection(&settings, &[], &mut vec![selection(bad)], false, &[])
+        .unwrap_err();
+    assert!(rejected.contains(&original_error));
+
+    fs::write(&unreadable, "# Repaired Skill\nAn unrelated skill changed.").unwrap();
+    let selected_after_unrelated_change =
+        resolve_plugin_selection(&settings, &[], &mut vec![selection(good)], false, &[]).unwrap();
+    assert_eq!(
+        selected_after_unrelated_change.plugins[0].capability_summary,
+        selected.plugins[0].capability_summary
+    );
+
+    let revised_instructions = format!(
+        "# Good Skill\n{}\nRead the newly selected document.",
+        "Preserve the selected document and verify the result.\n".repeat(100)
+    );
+    fs::write(directory.0.join("good/SKILL.md"), &revised_instructions).unwrap();
+    let selected_after_content_change =
+        resolve_plugin_selection(&settings, &[], &mut vec![selection(good)], false, &[]).unwrap();
+    assert_eq!(
+        selected_after_content_change.plugins[0].capability_summary,
+        selected.plugins[0].capability_summary
+    );
+    assert_eq!(
+        fs::read_to_string(directory.0.join("good/SKILL.md")).unwrap(),
+        revised_instructions
+    );
+    assert!(plugins
+        .iter()
+        .any(|plugin| plugin["error"]["code"] == "skill_mount_unavailable"));
+    let disabled = plugins
+        .iter()
+        .find(|plugin| plugin["enabled"] == false)
+        .unwrap();
+    assert_eq!(disabled["available"], false);
+    assert!(disabled.get("error").is_none());
+    assert!(
+        resolve_plugin_selection(&settings, &[], &mut vec![selection(disabled)], false, &[])
+            .unwrap_err()
+            .starts_with("plugin_selection_disabled:")
+    );
+
+    let broken_mcp = plugins
+        .iter()
+        .find(|plugin| plugin["uri"] == "plugin://broken@mcp")
+        .unwrap();
+    assert_eq!(broken_mcp["available"], false);
+    assert_eq!(broken_mcp["error"]["code"], "mcp_server_command_missing");
+    let selected_mcp =
+        BTreeMap::from([("plugin://broken@mcp".into(), "plugin-instance:test".into())]);
+    match crate::local_agent_mcp::McpRuntime::from_selected_sources(
+        &crate::local_agent_mcp::available_server_sources(&settings).unwrap(),
+        &selected_mcp,
+        None,
+    ) {
+        Err(error) => assert_eq!(error.code, "mcp_server_command_missing"),
+        Ok(_) => panic!("selected invalid MCP server must fail before process startup"),
+    }
+}
+
+fn write_skill(path: &Path, name: &str, description: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\nBody.\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn project_skills_follow_the_bound_workspace_and_its_directory_precedence() {
+    struct Directory(PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory = Directory(std::env::temp_dir().join(format!(
+        "achbit-project-skills-{}-{}",
+        std::process::id(),
+        crate::now_millis()
+    )));
+    fs::create_dir_all(&directory.0).unwrap();
+    let workspace = directory.0.canonicalize().unwrap().join("workspace");
+    let project = workspace.join("project");
+    let other = directory.0.canonicalize().unwrap().join("other");
+    // A shared cross-tool directory above the bound project still applies.
+    write_skill(
+        &workspace.join(".agents/skills/from-workspace/SKILL.md"),
+        "from-workspace",
+        "Shared guidance for every project below this directory.",
+    );
+    // Within one directory the product directory wins over the shared one.
+    write_skill(
+        &workspace.join(".agents/skills/override/SKILL.md"),
+        "override",
+        "Shared variant.",
+    );
+    write_skill(
+        &workspace.join(".achbit/skills/override/SKILL.md"),
+        "override",
+        "Product variant.",
+    );
+    // A nearer directory wins over every ancestor.
+    write_skill(
+        &project.join(".agents/skills/override/SKILL.md"),
+        "override",
+        "Nearest variant.",
+    );
+    // A flat Markdown file is a Skill too.
+    write_skill(
+        &project.join(".achbit/skills/flat.md"),
+        "flat",
+        "Flat file guidance.",
+    );
+    // Noise stays out: hidden directories, dependency trees and files without frontmatter.
+    write_skill(
+        &project.join(".agents/skills/.hidden/SKILL.md"),
+        "hidden",
+        "Hidden guidance.",
+    );
+    write_skill(
+        &project.join(".agents/skills/node_modules/SKILL.md"),
+        "dependencies",
+        "Dependency guidance.",
+    );
+    fs::create_dir_all(project.join(".agents/skills/no-description")).unwrap();
+    fs::write(
+        project.join(".agents/skills/no-description/SKILL.md"),
+        "---\nname: no-description\n---\n\n# Missing description\n",
+    )
+    .unwrap();
+    write_skill(
+        &other.join(".agents/skills/override/SKILL.md"),
+        "override",
+        "Other workspace variant.",
+    );
+
+    let settings = json!({});
+    let found = search_plugins(&settings, &[project.clone()], "", usize::MAX, 0, false).unwrap();
+    let mut project_skills: Vec<(String, String)> = found["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|plugin| plugin["uri"].as_str().unwrap().ends_with("@project"))
+        .map(|plugin| {
+            (
+                plugin["displayName"].as_str().unwrap().to_string(),
+                plugin["shortDescription"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    project_skills.sort();
+    assert_eq!(
+        project_skills,
+        vec![
+            ("flat".into(), "Flat file guidance.".into()),
+            ("override".into(), "Nearest variant.".into()),
+        ]
+    );
+    assert!(found["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|plugin| plugin["uri"] == "plugin://override@project"));
+
+    let scoped = SkillScope {
+        roots: vec![workspace.clone()],
+        focus: vec![project.clone()],
+        user: None,
+    };
+    assert_eq!(
+        search_scoped(&settings, &scoped, "from-workspace", 20, 0, false).unwrap()["total"],
+        1
+    );
+    // Separate roots must retain distinct addresses, even when the names match.
+    let shared = search_plugins(
+        &settings,
+        &[project.clone(), other.clone()],
+        "other workspace",
+        20,
+        0,
+        false,
+    )
+    .unwrap();
+    assert!(shared["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|plugin| plugin["uri"].as_str().unwrap().ends_with("@project")));
+    let other_only = search_plugins(&settings, &[other.clone()], "", usize::MAX, 0, false).unwrap();
+    let variant = other_only["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plugin| plugin["uri"] == "plugin://override@project")
+        .unwrap();
+    assert_eq!(variant["shortDescription"], "Other workspace variant.");
+
+    // Without bound workspaces nothing outside the installed catalog is advertised.
+    let unscoped = search_plugins(&settings, &[], "", usize::MAX, 0, false).unwrap();
+    assert!(!unscoped["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|plugin| plugin["uri"].as_str().unwrap().ends_with("@project")));
+
+    // Activation resolves the same entry to the file the reader opens.
+    let mut selections = vec![PluginSelectionInput {
+        selection_id: "user:selection".into(),
+        previous_mcp_registration: None,
+        uri: "plugin://override@project".into(),
+        label: "override".into(),
+    }];
+    let selected =
+        resolve_plugin_selection(&settings, &[project.clone()], &mut selections, false, &[])
+            .unwrap();
+    assert_eq!(selected.plugins.len(), 1);
+    assert_eq!(selected.plugins[0].public.uri, "plugin://override@project");
+    assert_eq!(selected.plugins[0].capability_summary, "Nearest variant.");
+    let snapshot = selected_plugin_snapshot(&selected, "extension-generation:test");
+    let entry = snapshot["plugins"][0]["skillEntryPath"].as_str().unwrap();
+    assert!(
+        Path::new(entry).ends_with(".agents/skills/override/SKILL.md"),
+        "{entry}"
+    );
+}
+
+#[test]
+fn localized_project_skill_names_keep_distinct_stable_identities() {
+    struct Directory(PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory = Directory(std::env::temp_dir().join(format!(
+        "achbit-localized-skills-{}-{}",
+        std::process::id(),
+        crate::now_millis()
+    )));
+    fs::create_dir_all(&directory.0).unwrap();
+    let project = directory
+        .0
+        .canonicalize()
+        .unwrap()
+        .join("workspace/project");
+    let entries = [
+        (
+            project.join(".agents/skills/build/SKILL.md"),
+            "构建",
+            "Build guidance.",
+        ),
+        (
+            project.join(".agents/skills/release/SKILL.md"),
+            "发布",
+            "Release guidance.",
+        ),
+        (
+            project.join(".agents/skills/plugin/SKILL.md"),
+            "plugin",
+            "Plugin guidance.",
+        ),
+        (
+            project.join(".agents/skills/build-guide/SKILL.md"),
+            "Build Guide",
+            "Spaced ASCII guidance.",
+        ),
+    ];
+    for (path, name, description) in &entries {
+        write_skill(path, name, description);
+    }
+    let settings = json!({});
+    let discover = || {
+        search_plugins(&settings, &[project.clone()], "", usize::MAX, 0, false).unwrap()["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|plugin| plugin["uri"].as_str().unwrap().ends_with("@project"))
+            .map(|plugin| {
+                (
+                    plugin["displayName"].as_str().unwrap().to_string(),
+                    plugin["uri"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let uri = |name: &str, found: &[(String, String)]| {
+        found
+            .iter()
+            .find(|(label, _)| label == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    let mut first = discover();
+    first.sort();
+    assert_eq!(
+        first
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["Build Guide", "plugin", "发布", "构建"]
+    );
+    let ids = first
+        .iter()
+        .map(|(_, uri)| uri.clone())
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 4, "localized names collapsed onto one URI");
+    assert_eq!(uri("plugin", &first), "plugin://plugin@project");
+    assert_eq!(uri("Build Guide", &first), "plugin://build-guide@project");
+    assert!(first
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "plugin" | "Build Guide"))
+        .all(|(_, uri)| uri.starts_with("plugin://localized-")));
+    // A rescan keeps every identity; activation by a discovered URI opens that entry alone.
+    let second = discover();
+    for (name, id) in &first {
+        assert_eq!(uri(name, &second), *id);
+    }
+    for (path, name, description) in &entries {
+        let mut selections = vec![PluginSelectionInput {
+            selection_id: "user:selection".into(),
+            previous_mcp_registration: None,
+            uri: uri(name, &first),
+            label: (*name).to_string(),
+        }];
+        let selected =
+            resolve_plugin_selection(&settings, &[project.clone()], &mut selections, false, &[])
+                .unwrap();
+        assert_eq!(selected.plugins.len(), 1, "{name}");
+        assert_eq!(selected.plugins[0].public.uri, uri(name, &first));
+        assert_eq!(selected.plugins[0].file_entry(), Some(path.as_path()));
+        assert_eq!(selected.plugins[0].capability_summary, *description);
+    }
+}

@@ -131,7 +131,8 @@ for (const phase of ['current', 'waiting']) test(`a late initial status failure 
   if (phase === 'current') {
     assert.equal(notice.html, '', 'a current installation has no update warning');
     const about = capture(GuiSettingsSection, { category: 'about', apiStatus: 'connected' });
-    assert.match(about.html, /当前已是最新版本|You are up to date/);
+    assert.match(about.html, /role="status"/);
+    assert.doesNotMatch(about.html, /当前已是最新版本|You are up to date/, 'an automatic check has no persistent About receipt');
   } else {
     assert.match(notice.html, /data-ui-icon="refresh"/, 'a downloaded update still offers installation');
     findReactElement(notice.tree, node => node.type === 'button').props.onClick(); await flush();
@@ -404,9 +405,9 @@ for (const language of ['zh-CN', 'en-US']) test(`About keeps update feedback out
   b.window.location = new URL('achbit-gui://localhost/index.html');
   b.window.__ACHBIT_HOST_BOOT__ = { schemaVersion: 'achbit.host-ui-bootstrap', host: '127.0.0.1', port: '32123',
     uiToken: 'acui_' + 'a'.repeat(64), windowChrome: 'custom', remote: false };
-  const [updates, { GuiSettingsSection }, { useSettingsStore }, { Button }] = await loadGuiModules(t, [
+  const [updates, { GuiSettingsSection }, { useSettingsStore }, { Button }, { ReleaseNotesButton }] = await loadGuiModules(t, [
     '/src/services/productUpdates.ts', '/src/components/settings-center/sections/CategorizedSettingsSections.tsx',
-    '/src/state/settingsStore.ts', '/src/ui-components/index.ts',
+    '/src/state/settingsStore.ts', '/src/ui-components/index.ts', '/src/components/shared/ReleaseHighlights.tsx',
   ]);
   const initial = useSettingsStore.getInitialState(), original = { ...initial };
   initial.effectiveSettings = { ...initial.effectiveSettings, 'workbench.language': language };
@@ -420,7 +421,10 @@ for (const language of ['zh-CN', 'en-US']) test(`About keeps update feedback out
     b.handlers.get('achbit:product-update')({ payload: { ...b.status, phase, error } });
     const { html, tree } = capture(GuiSettingsSection, { category: 'about', apiStatus: 'connected' });
     const actions = findReactElement(tree, node => node.props.className === 'settings-actions');
-    const [update, reload] = Children.toArray(actions.props.children);
+    const [update, notes, reload] = Children.toArray(actions.props.children);
+    assert.equal(notes.type, ReleaseNotesButton);
+    assert.equal(notes.props.version, b.status.currentVersion);
+    assert.equal(renderToStaticMarkup(notes), '', 'missing notes do not leave a dead action');
     assert.ok(isButton(update) && isButton(reload));
     const row = renderToStaticMarkup(actions);
     const labels = [...row.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(match => match[1]);
@@ -429,7 +433,10 @@ for (const language of ['zh-CN', 'en-US']) test(`About keeps update feedback out
     assert.equal(update.props.disabled, ['checking', 'downloading', 'preparing', 'installing'].includes(phase));
     assert.notEqual(reload.props.disabled, true, 'update feedback does not disable interface reload');
     reload.props.onClick();
-    if (phase === 'current') assert.match(html, /role="status"/);
+    if (phase === 'current') {
+      assert.match(html, /role="status"/);
+      assert.doesNotMatch(html, /当前已是最新版本|You are up to date/);
+    }
     if (error) { assert.match(html, /role="alert"/); assert.ok(html.includes(error)); }
     if (!update.props.disabled) {
       update.props.onClick(); await flush();
@@ -437,6 +444,13 @@ for (const language of ['zh-CN', 'en-US']) test(`About keeps update feedback out
     }
   }
   assert.equal(reloads, 7);
+  b.handlers.get('achbit:product-update')({ payload: { ...b.status, currentVersion: '0.8.3', phase: 'idle' } });
+  const available = capture(GuiSettingsSection, { category: 'about', apiStatus: 'connected' });
+  const row = renderToStaticMarkup(findReactElement(available.tree, node => node.props.className === 'settings-actions'));
+  const buttons = [...row.matchAll(/<button\b[^>]*data-variant="secondary"[^>]*>([^<]*)<\/button>/g)].map(match => match[1]);
+  assert.deepEqual(buttons, language === 'zh-CN'
+    ? ['检查更新', '更新说明', '重新加载界面', '退出 Achbit']
+    : ['Check for updates', 'Release notes', 'Reload interface', 'Quit Achbit']);
   b.handlers.get('achbit:product-update')({ payload: { ...b.status, phase: 'disabled' } });
   const disabled = capture(GuiSettingsSection, { category: 'about', apiStatus: 'connected' });
   const reload = findReactElement(disabled.tree, isButton);

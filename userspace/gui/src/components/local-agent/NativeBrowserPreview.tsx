@@ -11,6 +11,8 @@ import {
   type NativeHostBinding,
   type NativePage,
 } from '../../services/nativeBrowser';
+import { Button } from '../../ui-components';
+import { createBrowserReviewReader } from './browserReviewDelivery';
 import { type BrowserAnnotation, type BrowserReviewEdit } from './browserReview';
 
 export function NativeBrowserPreview({
@@ -32,8 +34,8 @@ export function NativeBrowserPreview({
   onReview?: (annotation: BrowserAnnotation, previewId: string, screenshot?: string) => void;
   reviewEdit?: BrowserReviewEdit | null;
 }) {
-  const callbacks = useRef({ onClosed, onReady, onReview });
-  callbacks.current = { onClosed, onReady, onReview };
+  const callbacks = useRef({ onClosed, onReady, onReview, sessionId, previewId, active });
+  callbacks.current = { onClosed, onReady, onReview, sessionId, previewId, active };
   const surface = useRef<HTMLDivElement>(null);
   const owner = useRef<{ binding: NativeHostBinding; page: NativePage; sequence: number; layoutKey?: string; pending?: Promise<NativePage> } | null>(
     null,
@@ -42,7 +44,9 @@ export function NativeBrowserPreview({
   const [page, setPage] = useState<NativePage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retryReview, setRetryReview] = useState<(() => void) | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const exitReview = useRef<(() => void) | null>(null);
   const [reviewOptions, setReviewOptions] = useState<{ annotation?: BrowserAnnotation }>({});
   const handledEdit = useRef<string | null>(null);
   const startReview = () => { setError(null); setReviewOptions({}); setReviewing(true); };
@@ -194,53 +198,74 @@ export function NativeBrowserPreview({
   useEffect(() => {
     if (!reviewing || !active || page?.status !== 'ready' || !owner.current) return;
     const current = owner.current;
+    if (current.binding.sessionId !== sessionId || current.page.previewId !== previewId) return;
     let ended = false, timer = 0;
-    const delivered = new Set<string>();
+    const isCurrent = () => !ended && owner.current === current && callbacks.current.active
+      && callbacks.current.sessionId === sessionId && callbacks.current.previewId === previewId;
     const reviewId = crypto.randomUUID();
     const request = <T,>(input: Record<string, unknown>) => nativeBrowserCommand<T>(current.binding, { previewId: current.page.previewId, reviewId, ...input });
+    const readReview = createBrowserReviewReader({
+      request, isCurrent,
+      deliver: (note, image) => callbacks.current.onReview?.(note, previewId, image),
+    });
+    // Startup and each capture own the reader until completion. A toolbar
+    // exit during either must not race the pending screenshot or its receipt.
+    let reading = true, exiting = false;
+    const resume = () => {
+      if (!isCurrent()) return;
+      setRetryReview(null);
+      setError(null);
+      void read();
+    };
     const read = async () => {
+      if (reading || !isCurrent()) return;
+      reading = true;
+      clearTimeout(timer);
       try {
-        const state = await request<{ active: boolean; exitReason: string | null; pending: BrowserAnnotation | null }>({ action: 'reviewRead' });
-        if (ended) return;
-        if (!state.active) { if (state.exitReason === 'escape') setReviewing(false); return; }
-        if (state.pending) {
-          const note = state.pending;
-          if (!delivered.has(note.id)) {
-            const status = await request<{ captureAvailable: boolean }>({ action: 'hostStatus' });
-            const screenshot = status.captureAvailable ? await request<{ contentRef: string }>({ action: 'capture' }) : null;
-            if (ended) return;
-            callbacks.current.onReview?.(note, current.page.previewId, screenshot?.contentRef);
-            delivered.add(note.id);
-          }
-          await request({ action: 'reviewAcknowledge', id: note.id });
-        }
-        if (!ended) timer = window.setTimeout(read, 400);
+        const exit = exiting;
+        let state = await readReview({ exit });
+        if (!exit && exiting && state?.active) state = await readReview({ exit: true });
+        if (!state || !isCurrent()) return;
+        if (state.active) timer = window.setTimeout(read, 400);
+        else setReviewing(false);
       } catch (reason) {
-        if (!ended) { setError(String(reason)); }
-      }
+        if (isCurrent()) {
+          setError(String(reason));
+          setRetryReview(() => resume);
+        }
+      } finally { reading = false; }
+    };
+    exitReview.current = () => {
+      exiting = true;
+      resume();
     };
     const begin = async () => {
       // Reopening a draft can mount a hidden native page. Its layout must be
       // acknowledged before the review command checks visibility and geometry.
       const displayed = await updateLayout();
-      if (ended) return;
+      if (!isCurrent()) return;
       if (!displayed?.visible) throw new Error(t(language, 'reader.annotation.covered'));
       await request({ action: 'reviewStart', labels: Object.fromEntries(
         ['annotation', 'comment', 'placeholder', 'cancel', 'save', 'hint', 'pageChanged', 'viewportChanged', 'notVisible'].map(key => [key, t(language, `reader.annotation.${key}`)])), ...reviewOptions });
+      reading = false;
       if (!ended) void read();
       else void request({ action: 'reviewEnd' }).catch(console.error);
     };
-    void begin()
-      .catch(reason => { if (!ended) { setError(String(reason)); } });
+    void begin().catch(reason => {
+      if (!isCurrent()) return;
+      setError(String(reason));
+      setReviewing(false);
+    });
     return () => {
-      ended = true; clearTimeout(timer);
-      void request({ action: 'reviewEnd' }).catch(console.error);
+      ended = true; exitReview.current = null; clearTimeout(timer); setRetryReview(null);
+      void readReview.stop().catch(console.error);
     };
-  }, [reviewing, active, page?.previewId, page?.status, language, reviewOptions, updateLayout]);
+  }, [reviewing, active, sessionId, previewId, page?.previewId, page?.status, language, reviewOptions, updateLayout]);
   return (
     <section className="native-browser-preview">
       <BrowserChrome page={page} active={active} busy={busy} language={language} reviewing={reviewing}
-        onAction={act} onError={setError} onReview={onReview ? startReview : undefined} onExitReview={() => setReviewing(false)}
+        onAction={act} onError={setError} onReview={onReview ? startReview : undefined}
+        onExitReview={() => exitReview.current ? exitReview.current() : setReviewing(false)}
         onFind={(text, backwards) => command<{ found: boolean }>({ action: 'find', text, backwards })}
         onEndFind={() => command({ action: 'endFind' })}
         onFocusChrome={() => command({ action: 'focusChrome' })}
@@ -248,7 +273,10 @@ export function NativeBrowserPreview({
         onClose={onRequestClose}
         control={page?.control && owner.current ? <NativeBrowserControl key={page.previewId}
           binding={owner.current.binding} previewId={page.previewId} language={language} onError={setError} /> : null} />
-      {(error || page?.loadError) && <p role="alert" className="local-agent__resource-error">{error || page?.loadError}</p>}
+      {(error || page?.loadError) && <p role="alert" className="local-agent__resource-error">
+        {error || page?.loadError}
+        {retryReview && <Button size="compact" onClick={retryReview}>{t(language, 'achbitGui.statusAction.retry')}</Button>}
+      </p>}
       <div
         className="native-browser-preview__surface"
         ref={surface}

@@ -1,0 +1,564 @@
+use super::*;
+
+impl LocalAgentKernel {
+    #[cfg(test)]
+    pub(crate) fn execute(
+        &self,
+        request: LocalToolExecutionRequest,
+    ) -> Result<Value, LocalAgentKernelError> {
+        self.execute_with_progress(request, Default::default())
+    }
+
+    pub(crate) fn execute_with_progress(
+        &self,
+        request: LocalToolExecutionRequest,
+        progress: achbit_kernel_runtime::executors::KernelProgressSink,
+    ) -> Result<Value, LocalAgentKernelError> {
+        let accepted = Instant::now();
+        validate_request(&request)?;
+        self.validate_session_snapshot(&request)?;
+        if let Some(record) = self.records.read(&request.call_id)? {
+            validate_record_replay(&record, &request)?;
+            return Ok(execution_reply(&request, &record));
+        }
+
+        let prepared = match self.prepare_tool(&request) {
+            Ok(prepared) => prepared,
+            Err(error) if error.input_issues.is_some() => {
+                return Ok(input_rejection_reply(&request, error));
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(targets) = prepared.file_mutation_targets() {
+            self.validate_prepared_file_call(&request, &targets)?;
+        }
+        let admission = self.admit(&request, &prepared)?;
+        match admission {
+            Admission::ApprovalRequired => approval_reply(self, &request, &prepared),
+            Admission::Denied { authority, error } => {
+                let now = crate::now_text();
+                let record = tool_record(
+                    &request,
+                    &prepared,
+                    authority,
+                    &now,
+                    &now,
+                    "denied",
+                    None,
+                    Some(error),
+                )?;
+                self.records.insert(&record)?;
+                Ok(execution_reply(&request, &record))
+            }
+            Admission::Allowed(authority) => {
+                let started_at = crate::now_text();
+                let control = AttemptControl::default();
+                {
+                    let mut active = self.lock_active()?;
+                    if active.contains_key(&request.call_id) {
+                        return Err(LocalAgentKernelError::new(
+                            "tool_call_in_progress",
+                            "相同 callId 的工具调用仍在执行。",
+                        ));
+                    }
+                    active.insert(
+                        request.call_id.clone(),
+                        ActiveCall {
+                            request: request.clone(),
+                            control: control.clone(),
+                        },
+                    );
+                }
+                self.jobs.notify_activity_changed();
+
+                let final_result = (|| {
+                    let mut prepared = prepared;
+                    let mut authority = authority;
+                    let targets = prepared.file_mutation_targets();
+                    let _file_guard = targets
+                        .as_ref()
+                        .map(|targets| {
+                            self.file_mutations.acquire(
+                                &request.call_id,
+                                targets.clone(),
+                                &control.cancellation(),
+                            )
+                        })
+                        .transpose()?
+                        .flatten();
+                    if _file_guard.is_some() {
+                        // Preparation fixes target identity, never an authorization.
+                        // Refresh only after ownership of the complete read/modify/write
+                        // interval is available, including change snapshots.
+                        let fresh = match self.prepare_tool(&request) {
+                            Ok(fresh) => fresh,
+                            Err(error) if error.input_issues.is_some() => {
+                                return Ok(input_rejection_reply(&request, error));
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        if fresh.file_mutation_targets() != targets {
+                            return Err(LocalAgentKernelError::new(
+                                "file_preparation_changed",
+                                "等待文件目标锁期间真实目标发生变化。",
+                            ));
+                        }
+                        self.validate_prepared_file_call(&request, targets.as_ref().unwrap())?;
+                        prepared = fresh;
+                        match self.admit(&request, &prepared)? {
+                            Admission::Allowed(fresh_authority) => authority = fresh_authority,
+                            Admission::ApprovalRequired => {
+                                if control.claim_outcome().is_none() {
+                                    return approval_reply(self, &request, &prepared);
+                                }
+                            }
+                            Admission::Denied {
+                                authority: denied_authority,
+                                error,
+                            } => {
+                                if control.claim_outcome().is_none() {
+                                    let now = crate::now_text();
+                                    let record = tool_record(
+                                        &request,
+                                        &prepared,
+                                        denied_authority,
+                                        &started_at,
+                                        &now,
+                                        "denied",
+                                        None,
+                                        Some(error),
+                                    )?;
+                                    self.records.insert(&record)?;
+                                    return Ok(execution_reply(&request, &record));
+                                }
+                            }
+                        }
+                    }
+                    let start_execution = control.start_execution();
+                    if start_execution && is_shell_tool(&prepared.operation) {
+                        self.records.track_shell_launch(
+                            &request,
+                            prepared.process_execution_scope.as_deref(),
+                        )?;
+                    }
+                    let result = start_execution.then(|| {
+                    if !is_shell_tool(&prepared.operation)
+                        && !matches!(&prepared.input, PreparedToolInput::Container { input, .. } if input.action != "inspect")
+                    {
+                        progress.started();
+                    }
+                    self.execute_prepared(
+                        &prepared,
+                        &request,
+                        &authority,
+                        control.cancellation(),
+                        progress,
+                    )
+                });
+                    let cancel_phase = control.claim_outcome();
+                    let completed_at = crate::now_text();
+                    let record_result = match (cancel_phase, result) {
+                        (Some(ActivePhase::Prepared), _) => tool_record(
+                            &request,
+                            &prepared,
+                            authority,
+                            &started_at,
+                            &completed_at,
+                            "cancelled",
+                            None,
+                            None,
+                        ),
+                        (Some(ActivePhase::Executing), Some(Ok(result)))
+                            if is_confirmed_workspace_shell_cancellation(&prepared, &result) =>
+                        {
+                            tool_record(
+                                &request,
+                                &prepared,
+                                authority,
+                                &started_at,
+                                &completed_at,
+                                "cancelled",
+                                Some(result.output),
+                                None,
+                            )
+                        }
+                        (Some(ActivePhase::Executing), result) => {
+                            let output = result
+                                .as_ref()
+                                .and_then(|value| value.as_ref().ok())
+                                .map(|value| value.output.clone());
+                            let failure = match result {
+                                Some(Err(message)) => Some(message),
+                                Some(Ok(result)) => result
+                                    .error
+                                    .map(|error| format!("{}: {}", error.code, error.message)),
+                                None => None,
+                            };
+                            let mut message =
+                                "取消发生时工具 effect 已进入执行边界，结果无法确定。".to_string();
+                            if let Some(failure) = failure {
+                                message.push_str(&format!(" 原始执行失败：{failure}"));
+                            }
+                            tool_record(
+                                &request,
+                                &prepared,
+                                authority,
+                                &started_at,
+                                &completed_at,
+                                "indeterminate",
+                                output,
+                                Some(json!({
+                                    "code": "tool_effect_outcome_unknown",
+                                    "message": message,
+                                })),
+                            )
+                        }
+                        (None, Some(Ok(result))) => tool_record_from_execution_result(
+                            &request,
+                            &prepared,
+                            authority,
+                            &started_at,
+                            &completed_at,
+                            result,
+                        ),
+                        (None, Some(Err(message))) => tool_record(
+                            &request,
+                            &prepared,
+                            authority,
+                            &started_at,
+                            &completed_at,
+                            "failed",
+                            None,
+                            Some(json!({
+                                "code": "tool_execution_failed",
+                                "message": message,
+                            })),
+                        ),
+                        (None, None) => Err(LocalAgentKernelError::new(
+                            "tool_call_state_lost",
+                            "工具调用在进入执行前丢失了确定状态。",
+                        )),
+                    };
+                    record_result.and_then(|mut record| {
+                        record["timing"] = json!({"owner":"kernel", "source":"sessionRun", "clockDomain":self.clock.domain,
+                            "acceptToResultUs":accepted.elapsed().as_micros(),
+                            "executor":self.take_execution_timing(&request.attempt_id)?,
+                            "resultStore":{"coverage":"notMeasured"}});
+                        self.records.insert(&record)?;
+                        Ok(execution_reply(&request, &record))
+                    })
+                })();
+                let remove_result = self
+                    .lock_active()
+                    .map(|mut active| active.remove(&request.call_id));
+                control.finish();
+                self.jobs.notify_activity_changed();
+                remove_result?;
+                final_result
+            }
+        }
+    }
+
+    pub(crate) fn cancel(
+        &self,
+        call_id: &str,
+        attempt_id: &str,
+    ) -> Result<Value, LocalAgentKernelError> {
+        validate_id("callId", call_id)?;
+        validate_id("attemptId", attempt_id)?;
+        if let Some(record) = self.records.read(call_id)? {
+            if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
+                return Err(LocalAgentKernelError::new(
+                    "tool_call_identity_conflict",
+                    "callId 已绑定到其他 attemptId。",
+                ));
+            }
+            if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
+                self.jobs
+                    .control(
+                        required_record_string(&record, "sessionId")?,
+                        required_record_string(&record, "runId")?,
+                        job_id,
+                        "cancel",
+                        None,
+                        &KernelCancellationToken::default(),
+                    )
+                    .map_err(|message| {
+                        LocalAgentKernelError::new("managed_process_cancel_failed", message)
+                    })?;
+            }
+            let outcome = required_record_string(&record, "outcome")?.to_string();
+            return Ok(cancel_reply(call_id, attempt_id, &outcome, Some(record)));
+        }
+        let active = self.lock_active()?.get(call_id).cloned();
+        let Some(active) = active else {
+            if let Some(record) = self.records.read(call_id)? {
+                if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
+                    return Err(LocalAgentKernelError::new(
+                        "tool_call_identity_conflict",
+                        "callId 已绑定到其他 attemptId。",
+                    ));
+                }
+                if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
+                    self.jobs
+                        .control(
+                            required_record_string(&record, "sessionId")?,
+                            required_record_string(&record, "runId")?,
+                            job_id,
+                            "cancel",
+                            None,
+                            &KernelCancellationToken::default(),
+                        )
+                        .map_err(|message| {
+                            LocalAgentKernelError::new("managed_process_cancel_failed", message)
+                        })?;
+                }
+                let outcome = required_record_string(&record, "outcome")?.to_string();
+                return Ok(cancel_reply(call_id, attempt_id, &outcome, Some(record)));
+            }
+            return Ok(cancel_reply(call_id, attempt_id, "notFound", None));
+        };
+        if active.request.attempt_id != attempt_id {
+            return Err(LocalAgentKernelError::new(
+                "tool_call_identity_conflict",
+                "callId 已绑定到其他 attemptId。",
+            ));
+        }
+        active.control.request_cancel();
+        if !active.control.wait_complete(ATTEMPT_CLEANUP_TIMEOUT) {
+            return Err(LocalAgentKernelError::new(
+                "tool_cancel_cleanup_timeout",
+                "工具取消后物理资源未在限定时间内完成回收。",
+            ));
+        }
+        let record = match self.records.read(call_id)? {
+            Some(record) => record,
+            None if active.control.completed_before_execution() => {
+                return Ok(cancel_reply(call_id, attempt_id, "notFound", None));
+            }
+            None => {
+                return Err(LocalAgentKernelError::new(
+                    "tool_call_state_lost",
+                    "工具执行 owner 完成清理后没有写入唯一终态记录。",
+                ))
+            }
+        };
+        validate_record_replay(&record, &active.request)?;
+        let outcome = required_record_string(&record, "outcome")?.to_string();
+        Ok(cancel_reply(call_id, attempt_id, &outcome, Some(record)))
+    }
+
+    fn execute_prepared(
+        &self,
+        prepared: &PreparedEffect,
+        request: &LocalToolExecutionRequest,
+        authority: &Value,
+        cancellation: KernelCancellationToken,
+        progress: achbit_kernel_runtime::executors::KernelProgressSink,
+    ) -> Result<KernelToolExecutionResult, String> {
+        let lease = prepared
+            .binding
+            .begin_attempt()
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        self.execute_with_lease(prepared, request, authority, cancellation, progress, lease)
+    }
+
+    fn execute_with_lease(
+        &self,
+        prepared: &PreparedEffect,
+        request: &LocalToolExecutionRequest,
+        authority: &Value,
+        cancellation: KernelCancellationToken,
+        progress: achbit_kernel_runtime::executors::KernelProgressSink,
+        lease: PhysicalAttemptLease,
+    ) -> Result<KernelToolExecutionResult, String> {
+        if prepared.source_binding.is_some()
+            || (prepared.generation.catalog.has_process_control()
+                && (is_shell_tool(&prepared.operation)
+                    || matches!(&prepared.input, PreparedToolInput::Container { input, .. } if input.action != "inspect")))
+        {
+            let kernel = self.clone();
+            let mut inner = prepared.clone();
+            inner.source_binding = None;
+            let invocation_id = request.attempt_id.clone();
+            let request = request.clone();
+            let authority = authority.clone();
+            // Transfer the already acquired lease; retirement cannot interrupt this owned job.
+            let explicit_start = prepared.source_binding.is_some();
+            let command = match &inner.input {
+                PreparedToolInput::Builtin(
+                    KernelCanonicalInvocation::ProcessShell { command, .. }
+                    | KernelCanonicalInvocation::ProcessPowerShell { command, .. },
+                ) => Some(command.clone()),
+                PreparedToolInput::Container { input, .. } => {
+                    Some(input.command.clone().unwrap_or_else(|| {
+                        format!(
+                            "container {} {}",
+                            input.action,
+                            input.image.as_deref().unwrap_or("")
+                        )
+                    }))
+                }
+                _ if inner.binding.uses_external_runtime() => Some(inner.operation.clone()),
+                _ => None,
+            }
+            .ok_or("Managed command missing")?;
+            let snapshot = json!({
+                "jobId": random_id("job").map_err(|e| e.message)?,
+                "sessionId": request.session_id, "runId": request.run_id, "callId": request.call_id,
+                "toolName": inner.operation, "attemptId": invocation_id,
+                "command": command,
+                "targets": inner.logical_targets,
+            });
+            let execute = move |cancellation, progress| {
+                kernel.execute_owned(&inner, &request, &authority, cancellation, progress, lease)
+            };
+            if !explicit_start {
+                return self
+                    .jobs
+                    .foreground(snapshot, cancellation, progress, execute);
+            }
+            let job = self.jobs.start(snapshot, execute)?;
+            return Ok(KernelToolExecutionResult {
+                invocation_id,
+                outcome: KernelToolExecutionOutcome::Completed,
+                output: json!({ "job": job }),
+                error: None,
+            });
+        }
+        if let PreparedToolInput::Process(input) = &prepared.input {
+            let job = self.jobs.control(
+                &request.session_id,
+                &request.run_id,
+                input.job_id.as_deref().ok_or("jobId missing")?,
+                if input.action == "wait" {
+                    "status"
+                } else {
+                    &input.action
+                },
+                input.wait_seconds,
+                &cancellation,
+            )?;
+            return Ok(KernelToolExecutionResult {
+                invocation_id: request.attempt_id.clone(),
+                outcome: KernelToolExecutionOutcome::Completed,
+                output: if input.action == "wait" {
+                    json!({ "job": job, "wait": {
+                    "jobId": input.job_id, "timeoutSeconds": input.wait_seconds } })
+                } else {
+                    json!({ "job": job })
+                },
+                error: None,
+            });
+        }
+        self.execute_owned(prepared, request, authority, cancellation, progress, lease)
+    }
+
+    fn execute_owned(
+        &self,
+        prepared: &PreparedEffect,
+        request: &LocalToolExecutionRequest,
+        authority: &Value,
+        cancellation: KernelCancellationToken,
+        progress: achbit_kernel_runtime::executors::KernelProgressSink,
+        lease: PhysicalAttemptLease,
+    ) -> Result<KernelToolExecutionResult, String> {
+        let workspace_authority = if authority["source"] == "composite" {
+            &authority["workspaceAuthority"]
+        } else {
+            authority
+        };
+        let workspace_write_targets = if is_shell_tool(&prepared.operation)
+            && prepared.process_execution_scope.as_deref() == Some("workspace")
+            && workspace_authority["source"] == "plan"
+        {
+            let root = prepared
+                .workspace_policy
+                .as_ref()
+                .map(|policy| policy.root.as_path())
+                .ok_or("workspace root missing")?;
+            let boundary = WorkspaceBoundary::new(root);
+            let paths = workspace_authority["writablePaths"]
+                .as_array()
+                .ok_or("Plan writablePaths missing")?;
+            Some(
+                paths
+                    .iter()
+                    .map(|target| {
+                        let path = target["path"]
+                            .as_str()
+                            .ok_or("Plan writable path missing")?;
+                        let resolved = boundary.resolve_mutation(path).map_err(|error| error.to_string())?;
+                        if target["kind"] != "directory" || resolved == std::fs::canonicalize(root).map_err(|e| e.to_string())? {
+                            return Err("Shell writablePaths must name test/output directories, not project files or the workspace root".into());
+                        }
+                        Ok(achbit_kernel_runtime::executors::WorkspaceWriteTarget { path: resolved, directory: true })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+            )
+        } else {
+            None
+        };
+        let result = self.invoke_measured(
+            prepared,
+            &request.attempt_id,
+            KernelToolExecutionContext {
+                output_directory: Some(
+                    self.session_output_directory(&request.session_id)
+                        .join(output_directory_key(&request.attempt_id)),
+                ),
+                workspace_root: prepared.workspace_root.clone(),
+                workspace_id: prepared.workspace_id.clone(),
+                private_resolved_targets: prepared.private_resolved_targets.clone(),
+                workspace_write_targets,
+                file_access: prepared.execution_file_access(),
+                cancellation,
+                progress,
+            },
+        );
+        drop(lease);
+        result
+    }
+
+    pub(super) fn invoke_measured(
+        &self,
+        prepared: &PreparedEffect,
+        attempt_id: &str,
+        context: KernelToolExecutionContext,
+    ) -> Result<KernelToolExecutionResult, String> {
+        let started_at = crate::now_text();
+        let start_offset_us = self.clock.origin.elapsed().as_micros();
+        let start = Instant::now();
+        let result = prepared
+            .binding
+            .invoke(attempt_id, prepared.input.clone(), context)
+            .map_err(|error| format!("{}: {}", error.code, error.message));
+        let elapsed = start.elapsed();
+        let timing = json!({
+            "owner":"kernel", "phase":"executor", "clockDomain":self.clock.domain,
+            "threadId":format!("{:?}", std::thread::current().id()),
+            "startedAt":started_at, "completedAt":crate::now_text(),
+            "startOffsetUs":start_offset_us, "endOffsetUs":start_offset_us + elapsed.as_micros(),
+            "durationUs":elapsed.as_micros(), "coverage":"measured",
+        });
+        self.measurements
+            .lock()
+            .map_err(|_| "tool_timing_lock_failed".to_owned())?
+            .insert(attempt_id.to_owned(), timing);
+        result
+    }
+
+    pub(super) fn take_execution_timing(
+        &self,
+        attempt_id: &str,
+    ) -> Result<Value, LocalAgentKernelError> {
+        Ok(self
+            .measurements
+            .lock()
+            .map_err(|_| {
+                LocalAgentKernelError::new("tool_timing_lock_failed", "Tool timing lock poisoned")
+            })?
+            .remove(attempt_id)
+            .unwrap_or_else(|| json!({"phase":"executor","coverage":"notApplicable"})))
+    }
+}

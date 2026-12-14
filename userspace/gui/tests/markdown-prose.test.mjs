@@ -47,3 +47,17 @@ test('identical cached documents have distinct footnotes, matching return links 
     for (const id of targets) assert.ok(block.includes(`id="${id}"`), id);
   }
 });
+
+test('plain conversation paragraphs preserve rendered prose and keep Markdown syntax, links and indentation', async t => {
+  const { MarkdownContent } = await components(t);
+  for (const text of [
+    '记录 32 在很长的会话里，保留中文与 English 交错的正文。',
+    '  前后空格  ', '    indented code', '自动链接 https://example.com/path', '完整 **加粗**',
+    '一段\n\n二段', '列 1 | 列 2\n---|---\n值 1 | 值 2', 'x = $3 + 4$',
+  ]) {
+    // Force the final grammar for these sources without escaped paragraph separators.
+    const parsed = render(h(MarkdownContent, { decisionProse: true }, text));
+    if (!text.includes('|')) assert.equal(parsed, render(h(MarkdownContent, { documentPreview: true }, text)), text);
+    assert.equal(render(h(MarkdownContent, null, text)), parsed, text);
+  }
+});

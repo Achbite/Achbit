@@ -1,5 +1,9 @@
+import { consumeMessageAnchor, openConversationMessage, useMessageAnchor } from '../../achbit-gui/openConversationMessage';
+import { branchConversation } from '../../services/localAgentApi';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { parseLocalTarget, type SourcePosition } from './resourceLinks';
+import { artifactLinkId, parseLocalTarget, type SourcePosition } from './resourceLinks';
+import { workspaceResourceLink } from './documentResources';
+import { FileLocationMenu } from './FileLocationMenu';
 import { ConversationBodyLinkScope, useConversationBodyLinks } from './useConversationBodyLinks';
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MessageFeedback, SessionProjection } from '@achbit/protocol';
@@ -8,14 +12,13 @@ import { useConversationHost } from './ConversationHost';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import type { PresentedCommittedContent } from '../../presentation/PresentationRuntime';
 import { useAutoDismiss } from '../shared/useAutoDismiss';
-import { useDismissibleLayer } from '../shared/useDismissibleLayer';
-import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
 import { FileChanges, roundChangeActivities } from './FileChanges';
 import { ReasoningDetails, useReasoningHistory } from './ReasoningDetails';
 import { PlanPreviewCard } from './PlanPreviewCard';
 import ProviderStageStatus from './ProviderStageStatus';
 import { ConversationProcessToggle } from './ConversationProcess';
 import { SourceReferences } from './SourceReferences';
+import { MarkdownReading } from './MarkdownReading';
 import { BufferedMarkdown, MarkdownContent } from './BufferedMarkdown';
 import PlanCard from './PlanCard';
 import { ToolActivityGroup } from './ToolActivityDetails';
@@ -31,6 +34,7 @@ import { conversationNavigation } from './conversationWindow';
 import { ConversationLayoutCache, ConversationVirtualizer } from './conversationVirtualizer';
 import { ConversationVirtualRow } from './ConversationVirtualRow';
 import { MessageActions } from './MessageActions';
+import { HistoryReferences, historyByRun } from './HistoryReferences';
 import { MessageAttachments } from './MessageAttachments';
 import { retainedAttachment } from './attachmentPreview';
 import type { OpenAttachment } from './fileOpening';
@@ -120,8 +124,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const host = useConversationHost();
   const content = projection;
   const runView = projection;
+  const sourceChats = useMemo(() => historyByRun(projection?.activities ?? []), [projection?.activities]);
   const sessionKey = projection?.sessionId ?? '';
-  const interaction = useInteractionFocus();
   const referencesIdentity = useUiOwner('conversation.references', undefined, { sessionId: sessionKey });
   const { transcriptRef, messageEndRef, setLatestFollowMode } = viewport;
   const onPlanToggle = (card: HTMLElement, expanded: boolean) => {
@@ -144,8 +148,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const [copyFeedback, setCopyFeedback] = useState<{ messageId: string } | null>(null);
   const copiedMessageId = copyFeedback?.messageId ?? null;
   useAutoDismiss(copyFeedback, () => setCopyFeedback(null), 1500);
-  const [pathMenu, setPathMenu] = useState<{ path: string; x: number; y: number } | null>(null);
-  const pathMenuRef = useRef<HTMLDivElement>(null);
+  const [pathMenu, setPathMenu] = useState<{ href: string; path: string; x: number; y: number } | null>(null);
   const pathTriggerRef = useRef<HTMLAnchorElement>(null);
   const bodyLinks = useConversationBodyLinks(active ? projection : null, language, setUiActionError, true);
   const activeId = active ? sessionKey : null;
@@ -155,15 +158,6 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     setCopyFeedback(null);
     setPathMenu(null);
   }, [activeId]);
-  useEffect(() => {
-    if (!pathMenu) return;
-    const menu = pathMenuRef.current;
-    if (menu) focusOpenedPanel(menu, menu.querySelector<HTMLButtonElement>('[role="menuitem"]'), interaction);
-    const dismiss = () => setPathMenu(null);
-    window.addEventListener('resize', dismiss);
-    return () => window.removeEventListener('resize', dismiss);
-  }, [pathMenu, interaction]);
-  useDismissibleLayer({ open: !!pathMenu, roots: [pathMenuRef], trigger: pathTriggerRef, onDismiss: () => setPathMenu(null) });
   const committedProviderContent = (identity: string | undefined, content: string, committed: React.ReactNode): React.ReactNode => {
     if (!identity) throw new Error('conversation_timeline_stream_missing');
     // Custom presentation renderers retain their output; the builtin Markdown keeps its stream node.
@@ -209,6 +203,19 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     }
   }, [setMessageFeedback, setUiActionError]);
 
+  const createBranch = useCallback(async (messageId: string) => {
+    const requestedView = currentSessionRef.current;
+    try {
+      const created = await branchConversation(sessionKey, messageId);
+      await useLocalAgentStore.getState().refreshCatalog();
+      if (currentSessionRef.current !== requestedView || useLocalAgentStore.getState().sessionId !== sessionKey) return;
+      setUiActionError(null);
+      openConversationMessage(created.sessionId);
+    } catch (error) {
+      if (currentSessionRef.current === requestedView) setUiActionError(error instanceof Error ? error.message : String(error));
+    }
+  }, [sessionKey, setUiActionError]);
+
   const renderItem = (item: Exclude<ProjectionItem, { type: 'toolGroup' }>): React.ReactNode => item.type === 'reasoning' ? (
     <ReasoningDetails sessionId={sessionKey} requestId={item.value.spans[0]!.requestId} spans={item.value.spans} />
   ) : item.type === 'message' ? (
@@ -218,6 +225,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
         >
           <div className="local-agent__message-content">
             {item.value.publicationKind && <small>{t(language, `collaboration.publication.${item.value.publicationKind}`)}</small>}
+            {item.value.branchOrigin?.question && <blockquote>{item.value.branchOrigin.question}</blockquote>}
             {item.value.replyToInteraction && <InteractionReplyQuote sessionId={sessionKey} interactionId={item.value.replyToInteraction.interactionId}
               prompt={item.value.replyToInteraction.prompt} language={language} onToggle={viewport.anchorDisclosure} />}
             {(item.value.content.trim() || item.value.replyToInteraction) && (
@@ -228,7 +236,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
                       item.value.displayContent ?? item.value.content,
                       presentation.content(`message:${item.value.messageId}:content`),
                     )
-                  : item.value.replyToInteraction ? <MarkdownContent>{messageDisplayText(item.value, content?.interactions ?? [])}</MarkdownContent>
+                  : item.value.replyToInteraction || item.value.branchOrigin?.choice ? <MarkdownContent>{messageDisplayText(item.value, content?.interactions ?? [])}</MarkdownContent>
                   : presentation.content(`message:${item.value.messageId}:content`)}
               </div>
             )}
@@ -236,12 +244,17 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
             {item.value.filesystemReferences.length > 0 && (
               <MessageAttachments sessionId={sessionKey} references={item.value.filesystemReferences} language={language}
                 identity={reference => referencesIdentity.action('open', 'click', { messageId: item.value.messageId, referenceId: reference.referenceId })}
-                onOpen={ref => openAttachment(retainedAttachment(sessionKey, ref), ref.kind, ref.mediaType)} onError={setUiActionError} />
+                onOpen={ref => openAttachment(retainedAttachment(sessionKey, ref), ref.kind, ref.mediaType,
+                  viewport.followingLatest ? () => setLatestFollowMode(false) : undefined)} onError={setUiActionError} />
             )}
           </div>
           {(item.value.role === 'assistant' || item.value.role === 'user') && (
-            <TranscriptMessageActions message={item.value} language={language} copied={copiedMessageId === item.value.messageId}
-              busy={submitting} canEdit={canEditMessage} onCopy={copyVisibleMessage}
+            <TranscriptMessageActions sessionId={sessionKey} message={item.value} language={language} copied={copiedMessageId === item.value.messageId}
+              busy={item.value.role === 'assistant' && submitting}
+              canEdit={item.value.role === 'user' && !item.value.runId && canEditMessage} onCopy={copyVisibleMessage}
+              history={active && item.value.role === 'assistant' && sourceChats.has(item.value.runId)
+                ? <HistoryReferences sources={sourceChats.get(item.value.runId)!} language={language} /> : undefined}
+              onBranch={projection?.agentContext || !sessionKey ? undefined : createBranch}
               onFeedback={updateMessageFeedback} onEdit={editMessage} />
           )}
         </article>
@@ -351,6 +364,27 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const virtualizer = useMemo(() => new ConversationVirtualizer(layoutCache.session(sessionKey), () => preservePosition.current()), [layoutCache, sessionKey]);
   const navigation = useMemo(() => conversationNavigation(committedRounds, projection?.interactions), [committedRounds, projection?.interactions]);
   const latestUserRow = navigation.at(-1)?.key;
+  const requestedAnchor = useMessageAnchor(sessionKey);
+  const requestedRow = useMemo(() => {
+    if (requestedAnchor) for (const round of committedRounds) {
+      const row = round.rows.find(candidate => candidate.item?.type === 'message'
+        && candidate.item.value.messageId === requestedAnchor.messageId);
+      if (row) return row.key;
+    }
+  }, [committedRounds, requestedAnchor]);
+  const rowKey = requestedRow ?? viewport.openingAnchor ?? committedRounds.at(-1)?.rows.at(-1)?.key;
+  const markdownReading = useMemo(() => ({ rowKey, beforeLayout: active ? viewport.beforeHistoryLayout : undefined }),
+    [rowKey, active, viewport.beforeHistoryLayout]);
+  useEffect(() => {
+    if (!active || loading || !requestedAnchor || !projection) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (useLocalAgentStore.getState().sessionId !== sessionKey) return;
+      if (requestedRow) viewport.scrollToAnchor(requestedRow);
+      else setUiActionError(t(language, 'agent.message.unavailable'));
+      consumeMessageAnchor(requestedAnchor);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [active, loading, requestedAnchor, projection, requestedRow, sessionKey, viewport, language, setUiActionError]);
   useEffect(() => {
     const diagnostics = globalThis.window?.__ACHBIT_DEBUG_UI__;
     const body = viewport.bodyRef.current;
@@ -411,21 +445,27 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       onClick={bodyLinks.open}
       onAuxClick={bodyLinks.open}
       onContextMenu={(event) => {
-        const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
-        const target = anchor && parseLocalTarget(anchor.getAttribute('href') ?? '');
-        if (!target) return;
+        if (event.defaultPrevented || !active) return;
+        const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href], a[data-artifact-link]') : null;
+        if (!anchor || !event.currentTarget.contains(anchor)) return;
+        const href = anchor.getAttribute('data-artifact-link') ?? anchor.getAttribute('href') ?? '';
+        const artifactId = artifactLinkId(href);
+        const artifact = artifactId && projection?.artifacts.find(item => item.sessionId === sessionKey && item.artifactId === artifactId);
+        const path = parseLocalTarget(href)?.path ?? workspaceResourceLink(href)?.logicalPath
+          ?? (artifact && artifact.workspaceId && artifact.logicalPath);
+        if (!path) return;
         event.preventDefault();
         pathTriggerRef.current = anchor;
-        setPathMenu({ path: target.path, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 50)) });
+        const rect = anchor.getBoundingClientRect();
+        setPathMenu({ href, path, x: event.clientX || rect.left, y: event.clientY || rect.bottom });
       }}
     >
-      {pathMenu && <div ref={pathMenuRef} className="local-agent__path-menu" role="menu" tabIndex={-1} style={{ left: pathMenu.x, top: pathMenu.y }}>
-        <button type="button" role="menuitem" onClick={() => {
+      {pathMenu && <FileLocationMenu x={pathMenu.x} y={pathMenu.y} anchor={pathTriggerRef}
+        locate={host.locatePath ? () => void bodyLinks.showInFolder(pathMenu.href) : undefined}
+        copy={() => {
           const requestedView = currentSessionRef.current;
           void host.copyText(pathMenu.path).catch((reason) => { if (currentSessionRef.current === requestedView) setUiActionError(String(reason)); });
-          setPathMenu(null);
-        }}>{language === 'zh-CN' ? '复制路径' : 'Copy path'}</button>
-      </div>}
+        }} close={() => setPathMenu(null)} />}
       {loading && !content && <div role="status" className="local-agent__empty">{t(language, 'agent.chat.opening')}</div>}
       {!hasConversationContent && !loading && (!selectedSession || content) && (
         <div className="local-agent__empty local-agent__empty--welcome">
@@ -438,7 +478,9 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       )}
       {history?.error && <p role="alert">{history.error}</p>}
       {history?.earlier && <button type="button" onClick={loadEarlier}>{t(language, 'agent.reasoning.earlier')}</button>}
-      {rounds.map(round => renderRound(round))}
+      <MarkdownReading.Provider value={markdownReading}>
+        {rounds.map(round => renderRound(round))}
+      </MarkdownReading.Provider>
       {content && <UiEventStack sessionId={content.sessionId} language={language} />}
       {runView && <StoppedRunStatus projection={runView} language={language} onError={setUiActionError} />}
       {runView && <RunFailureDetails key={runView.run?.runId} projection={runView} language={language} onError={setUiActionError} />}

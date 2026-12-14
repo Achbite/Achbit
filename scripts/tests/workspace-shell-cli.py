@@ -44,37 +44,7 @@ class Provider(fixture.MockProviderHandler):
             self.send_header('content-type', 'text/event-stream')
             self.send_header('connection', 'close')
             self.end_headers()
-            # An ordinary Shell call returns an active receipt at the foreground
-            # deadline. Like the real model, wait for its own terminal job before
-            # interpreting output or submitting the next phase's commands.
-            terminal = getattr(state, 'workspace_terminal', {})
-            for payload in fixture.json_payloads(body):
-                job = payload.get('process')
-                if isinstance(job, dict) and job.get('status') in ('completed', 'failed', 'cancelled'):
-                    terminal[job['jobId']] = job
-            for call, value in results.items():
-                if call.startswith('wait-shell-') and isinstance(value, dict) and value.get('status') in ('completed', 'failed', 'cancelled'):
-                    terminal[value['jobId']] = value
-            state.workspace_terminal = terminal
-            pending = []
-            waits = getattr(state, 'workspace_waits', 0)
-            for call, result in list(results.items()):
-                if call.startswith('wait-shell-') or not isinstance(result, dict) or result.get('status') != 'active':
-                    continue
-                job_id = result['jobId']
-                job = terminal.get(job_id)
-                if job is None:
-                    pending.append(job_id)
-                else:
-                    result = job.get('result', job)
-                    results[call] = result if job['status'] == 'completed' else {**job, 'result': result}
-            if pending:
-                require(waits < 16, f'Workspace jobs never became terminal: {pending}')
-                name = next(tool['function']['name'] for tool in body['tools']
-                            if 'wait' in tool['function']['parameters'].get('properties', {}).get('action', {}).get('enum', []))
-                state.workspace_waits = waits + 1
-                self._send_tool_calls([(f'wait-shell-{waits}-{i}', name, {'action': 'wait', 'jobId': job})
-                                       for i, job in enumerate(pending)])
+            if self.wait_for_shells(body, results):
                 return
             ordinal = getattr(state, 'workspace_stage', 0) + 1
             state.workspace_stage = ordinal
@@ -324,6 +294,29 @@ def main():
                                                           env=env, timeout=15, text=True))
             require(negative['backend'] == 'sandbox-exec' and not negative['available']
                     and 'allowed-write sample' in negative['reason'], negative)
+            # Use separate regular files. Never write through the symlink to true.
+            for number, (script, reason) in enumerate([
+                ("IFS= read -r line < read-only.txt && printf '%s\\n' \"$line\" > allowed/proof",
+                 'both denied operations'),
+                ("exit 23", 'forbidden sibling'),
+                ("echo 'sandbox-exec: sandbox_apply: Operation not permitted' >&2; exit 71",
+                 'sandbox_apply: Operation not permitted'),
+                ("echo 'sandbox-exec: unbound variable: private-probe-text' >&2; exit 65",
+                 'unbound variable'),
+                ("echo 'private-probe-text' >&2; exit 71", 'exit 71'),
+            ]):
+                directory = Path(fixture_dir) / f'control-{number}'
+                directory.mkdir()
+                exe = directory / 'bash'
+                exe.write_text('#!/bin/sh\n' + script + '\n', encoding='utf-8')
+                exe.chmod(0o700)
+                control = json.loads(subprocess.check_output(
+                    [str(fixture.DAEMON_BINARY), '--workspace-sandbox-status'], timeout=15, text=True,
+                    env=dict(env, PATH=str(directory) + os.pathsep + os.environ['PATH'])))
+                require(control['backend'] == 'sandbox-exec' and not control['available']
+                        and reason in control['reason'] and 'private-probe-text' not in control['reason'], control)
+                if reason == 'exit 71':
+                    require('sandbox_apply' not in control['reason'], control)
     # OS scratch is deliberately writable by macOS tools. Exercise project
     # boundaries outside that grant, while retaining disposable fixture ownership.
     scratch = Path(os.environ.get('ACHBIT_E2E_SCRATCH', str(fixture.ROOT / '.build-cache')))

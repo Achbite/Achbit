@@ -1,0 +1,58 @@
+.selection-review-menu, .selection-review-editor {
+  position: fixed; z-index: 10000; box-sizing: border-box; background: var(--ac-surface);
+  color: var(--ac-foreground); border: 1px solid var(--ac-border); border-radius: 14px;
+  font: var(--ac-font-body, 14px)/1.5 var(--ac-font-ui);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--ac-shadow-color) 12%, transparent);
+  max-height: calc(100vh - 16px); max-width: calc(100vw - 16px); overflow: auto;
+}
+.selection-review-menu { display: grid; padding: 5px; min-width: min(154px, calc(100vw - 16px)); }
+.selection-review-menu .ac-button { justify-content: start; }
+.selection-review-editor {
+  width: 296px;
+  --ac-control-size: 30px;
+  --ac-radius-control: 50%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  column-gap: 3px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 22px;
+  background: var(--ac-surface-raised);
+  overscroll-behavior: contain;
+}
+.selection-review-editor:focus-within { border-color: var(--ac-border-strong); }
+.selection-review-editor:has(textarea:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--ac-foreground) 11%, transparent);
+}
+.selection-review-editor [type='submit'] {
+  --ac-accent: var(--ac-foreground-strong);
+  --ac-accent-contrast: var(--ac-surface-raised);
+}
+.selection-review-editor textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: 30px;
+  max-height: min(6lh, 26dvh);
+  padding: 4px 0;
+  border: 0;
+  outline: none;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.selection-review-editor textarea::placeholder { color: var(--ac-muted); }
+.selection-review-editor p {
+  grid-column: 1 / -1;
+  color: var(--ac-danger);
+  margin: 4px 8px 4px 0;
+  overflow-wrap: anywhere;
+}
+::highlight(achbit-review-passage) {
+  background: color-mix(in srgb, var(--ac-accent) 22%, transparent);
+  color: inherit;
+}

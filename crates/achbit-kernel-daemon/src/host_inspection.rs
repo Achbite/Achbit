@@ -88,6 +88,20 @@ fn host_home_dir() -> Option<PathBuf> {
         .filter(|path| path.is_dir())
 }
 
+/// A file reference authorizes one ordinary file, never a directory or a
+/// symlink substituted after selection. Catalog roots are canonical at attach.
+pub(crate) fn attached_file(root: &Path, relative: &str) -> Option<PathBuf> {
+    let relative = Path::new(relative);
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let selected = root.join(relative);
+    (selected.canonicalize().ok()? == selected && selected.is_file()).then_some(selected)
+}
+
 pub(crate) fn resolve_workspace_read_path(
     root: &Path,
     relative: &str,

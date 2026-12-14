@@ -2,6 +2,7 @@
 //! There is no Host executor fallback. The fixed Git binary is the Apple CLT binary,
 //! not xcrun, a login PATH entry, a repository helper, or a caller-supplied command.
 use super::*;
+use achbit_kernel_runtime::workspace_sandbox::MACOS_SANDBOX_EXEC;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -162,7 +163,7 @@ impl Runner<'_> {
         let stdout = File::create(self.stage.join(output)).map_err(|_| "git_fetch_stage_failed")?;
         let stderr =
             File::create(self.stage.join("diagnostic")).map_err(|_| "git_fetch_stage_failed")?;
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        let mut cmd = Command::new(MACOS_SANDBOX_EXEC);
         cmd.args(["-p", &policy])
             .arg(exe)
             .args(args)

@@ -8,7 +8,7 @@ import { MarkdownTable } from './MarkdownTable';
 import { formatDecisionProse, cachedMarkdown, completeMarkdown, StreamingMarkdownParser, type MarkdownBlock } from './streamingMarkdown';
 import { StreamingTextBuffer } from './streamingText';
 import { scopeFootnotes } from './markdownFootnotes';
-import { parseMarkdownDocument } from './markdownParseQueue';
+import { parseMarkdownDocument, prioritizeMarkdown } from './markdownParseQueue';
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 import './richContent.css';
 import { artifactLinkId, parseLocalTarget, readableResourceLinks } from './resourceLinks';
@@ -20,6 +20,8 @@ import { InlineInteractivePreview } from './InteractivePreview';
 import { RichContentScope } from './RichContentIdentity';
 import { t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
+
+import { MarkdownLayout, MarkdownReading } from './MarkdownReading';
 
 const FootnoteScope = createContext<string | undefined>(undefined);
 
@@ -120,8 +122,25 @@ function DocumentMarkdownBlocks({ text, decisionProse, blocks }: { text: string;
   return <><MarkdownBlocks blocks={visible} provisional={!blocks} />{!blocks && <pre className="conversation-markdown__pending-source">{text.slice(first.length)}</pre>}</>;
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ children: text, streaming = false, decisionProse = false, active = true, documentPreview = false }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent(props: MarkdownContentProps) {
+  const text = props.children;
+  // A single literal paragraph has no grammar, inline resources or document-wide references.
+  if (!props.streaming && !props.documentPreview && !props.decisionProse && text.length <= 24_000
+    && text.trim() === text && /^[\p{L}\p{N} ，。？！、；：]+$/u.test(text)) {
+    return <div className="conversation-markdown"><p>{text}</p></div>;
+  }
+  return <ParsedMarkdownContent {...props} />;
+});
+
+function ParsedMarkdownContent({ children: text, streaming = false, decisionProse = false, active = true, documentPreview = false }: MarkdownContentProps) {
   const scope = useFootnoteScope(text);
+  const reading = useContext(MarkdownReading);
+  const target = useContext(RichContentScope);
+  const opening = !!reading.rowKey && target?.rowKey === reading.rowKey;
+  const queued = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (opening && queued.current) prioritizeMarkdown(queued.current.signal);
+  }, [opening]);
   const surface = useRef<HTMLDivElement>(null);
   const parser = useRef<StreamingMarkdownParser | null>(null);
   const lastLive = useRef<{ text: string; decisionProse: boolean; blocks: MarkdownBlock[] } | null>(null);
@@ -144,6 +163,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children: text, s
   useEffect(() => {
     if (!deferred || !active || blocks || current?.error) return;
     const controller = new AbortController();
+    queued.current = controller;
     void parseMarkdownDocument(text, decisionProse, controller.signal).then(root => {
       if (controller.signal.aborted) return;
       const completed = completeMarkdown(root, decisionProse ? undefined : text);
@@ -163,15 +183,19 @@ export const MarkdownContent = memo(function MarkdownContent({ children: text, s
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setResult({ text, decisionProse, error: reason instanceof Error ? reason.message : String(reason) });
     });
-    return () => controller.abort();
+    if (opening) prioritizeMarkdown(controller.signal);
+    return () => { queued.current = null; controller.abort(); };
   }, [deferred, text, decisionProse, active, blocks, current?.error, displayed, documentPreview]);
   const pending = deferred && !blocks && !current?.error;
-  return <FootnoteScope.Provider value={scope}><div className="conversation-markdown" ref={surface} aria-busy={deferred ? pending : undefined} data-conversation-pending={pending && !displayed && !documentPreview || undefined}>
+  const content = <FootnoteScope.Provider value={scope}><div className="conversation-markdown" ref={surface} aria-busy={deferred ? pending : undefined} data-conversation-pending={pending && !displayed && !documentPreview || undefined}>
     {documentPreview ? <DocumentMarkdownBlocks text={text} decisionProse={decisionProse} blocks={displayed} />
       : displayed ? <MarkdownBlocks blocks={displayed} /> : pending && <MarkdownStatus />}
     {current?.error && <p role="alert">{current.error}</p>}
   </div></FootnoteScope.Provider>;
-});
+  return <MarkdownLayout pending={pending && !displayed && !documentPreview} beforeLayout={reading.beforeLayout}>
+    {content}
+  </MarkdownLayout>;
+}
 
 // Reading surfaces share the grammar. Only a scoped conversation can open a
 // resource; static opening-page text mounts neither links nor image requests.
@@ -242,7 +266,7 @@ export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIde
   const [visible, setVisible] = useState(() => ({ identity: streamIdentity, text }));
   useLayoutEffect(() => {
     if (!active) { playback.active = false; return; }
-    if (!playback.active || playback.identity !== streamIdentity) {
+    if (!playback.active || playback.identity !== streamIdentity || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       playback.active = true;
       playback.identity = streamIdentity;
       playback.buffer = new StreamingTextBuffer(text);

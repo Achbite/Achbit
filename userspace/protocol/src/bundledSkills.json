@@ -2,7 +2,7 @@
   "achbit-frontend-design": {
     "name": "Frontend Design",
     "summary": "Design pages, components, interactions and feedback.",
-    "terms": "UI UX tooltip toast snackbar banner dialog alert popover feedback coachmark notification onboarding layout accessibility 前端 界面 页面 交互 组件 工具提示 轻提示 提示 通知 浮层 弹窗 键盘 引导"
+    "terms": "UI UX tooltip toast snackbar banner dialog alert popover feedback coachmark notification onboarding layout accessibility grouping divider separator splitter 分组 分割线 分隔线 分隔条 前端 界面 页面 交互 组件 工具提示 轻提示 提示 通知 浮层 弹窗 键盘 引导"
   },
   "achbit-backend-design": {
     "name": "Backend Design",

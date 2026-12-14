@@ -41,6 +41,17 @@ pub(super) fn private_home(
     member: &str,
     registration: &str,
 ) -> io::Result<PathBuf> {
+    let catalog = runtime_dir.join("catalog.sqlite3");
+    if catalog.is_file() {
+        crate::storage_management::prepare_root(
+            &catalog,
+            session,
+            "external",
+            &session_home_path(runtime_dir, session),
+            true,
+        )
+        .map_err(io::Error::other)?;
+    }
     let runtime = runtime_dir.canonicalize()?;
     let base = directory(&runtime, "external-agent-sessions".as_ref())?;
     let expected = session_home_path(&runtime, session);

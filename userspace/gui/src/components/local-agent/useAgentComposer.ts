@@ -1,7 +1,10 @@
+import { addAnnotation, removeAnnotation } from './annotationDraft';
+import { nextPanelId } from './panelId';
 import { usesProjectQuestionCards } from '../collaboration/projectView';
 import type { SessionProjection } from '@achbit/protocol';
 import { composerContentKey, readResubmittedInputs, rememberResubmittedInputs, restoreUnappliedInputs } from './composerRecovery';
 import type { QueuedInputProjection } from '@achbit/protocol';
+import { formatTextReview, type TextReview } from './textReview';
 import { formatBrowserAnnotation, type BrowserAnnotation } from './browserReview';
 import { localizePlugin, pluginSearchTerms, retiredDraftSkillNotice } from '../../pluginLocalization';
 import { nextEnabledIndex } from '../shared/keyboardNavigation';
@@ -21,17 +24,7 @@ import { clipboardImages, readPastedImage } from '../../services/pastedImage';
 import { isLongPastedText } from '../../services/pastedText';
 import { supportsNativeFileInput } from '../../services/modelFileInput';
 import { cloneComposerState, composerStateIsEmpty, emptyComposerState, submitComposerState, type ComposerState } from './composerSubmission';
-
-function readComposerDraft(key:string):ComposerState {
-  const saved=sessionStorage.getItem(`achbit:composer:${key}`);
-  if(!saved)return emptyComposerState();
-  try{return cloneComposerState(JSON.parse(saved) as ComposerState);}
-  catch(error){console.error('Cannot read the saved composer draft.',error);return emptyComposerState();}
-}
-function saveComposerDraft(key:string,state:ComposerState):void {
-  try{sessionStorage.setItem(`achbit:composer:${key}`,JSON.stringify(state));}
-  catch(error){console.error('Cannot preserve the composer draft across a window reload.',error);}
-}
+import { readComposerDraft, saveComposerDraft } from './composerDraftStorage';
 
 function readSelection(input: HTMLTextAreaElement | null, length: number, previous?: ComposerState) {
   return {
@@ -746,29 +739,28 @@ export function useAgentComposer(
     }
   };
 
-  const appendBrowserReview = (annotation: BrowserAnnotation, previewId: string, screenshot?: string) => {
+  const appendReview = (item: PastedTextDraft) => {
     if (!sessionId) throw new Error(t(language, 'agent.annotation.openFirst'));
     // An annotation belongs to the normal message draft, including during a pending decision.
-    const key = sessionId;
-    const current = activeComposerStateKeyRef.current === key
-      ? currentComposerStateRef.current : composerStatesRef.current.get(key) ?? readComposerDraft(key);
-    const next = cloneComposerState(current);
-    const previous = next.pastedTexts.find(item => item.browserReview?.annotation.id === annotation.id);
-    next.pastedTexts = next.pastedTexts.filter(item => item !== previous);
-    if (previous?.browserReview?.screenshot)
-      next.filesystemPaths = next.filesystemPaths.filter(item => item.path !== previous.browserReview!.screenshot);
-    if ((next.filesystemReferences?.length ?? 0) + next.filesystemPaths.length + next.pastedTexts.length + next.pastedImages.length + (screenshot ? 2 : 1) > 8)
+    const current = activeComposerStateKeyRef.current === sessionId
+      ? currentComposerStateRef.current : composerStatesRef.current.get(sessionId) ?? readComposerDraft(sessionId);
+    const next = addAnnotation(current, item);
+    if ((next.filesystemReferences?.length ?? 0) + next.filesystemPaths.length + next.pastedTexts.length + next.pastedImages.length > 8)
       throw new Error(t(language, 'agent.attachment.error.maxFiles'));
-    next.pastedTexts.push({ inputId: nextPanelId('annotation'), text: formatBrowserAnnotation(annotation, previewId, language === 'zh-CN', screenshot),
-      expanded: false, browserReview: { annotation, previewId, screenshot } });
-    if (screenshot) next.filesystemPaths.push({ path: screenshot, kind: 'file' });
-    setComposerStateForKey(key, next);
+    setComposerStateForKey(sessionId, { ...next, focused: !!item.textReview && sessionId === activeComposerStateKeyRef.current });
   };
-  const removeBrowserReview = (inputId: string) => {
-    const paste = pastedTexts.find(item => item.inputId === inputId);
-    setPastedTexts(current => current.filter(item => item.inputId !== inputId));
-    if (paste?.browserReview?.screenshot)
-      setPendingFilesystemPaths(current => current.filter(item => item.path !== paste.browserReview!.screenshot));
+  const appendBrowserReview = (annotation: BrowserAnnotation, previewId: string, screenshot?: string) =>
+    appendReview({ inputId: nextPanelId('annotation'), text: formatBrowserAnnotation(annotation, previewId, language === 'zh-CN', screenshot),
+      expanded: false, browserReview: { annotation, previewId, screenshot } });
+  const appendTextReview = (note: TextReview) =>
+    appendReview({ inputId: nextPanelId('annotation'), text: formatTextReview(note, language === 'zh-CN'), expanded: false, textReview: note });
+  const removeReview = (inputId: string) => {
+    const current = currentComposerStateRef.current;
+    const next = removeAnnotation(current, inputId);
+    if (current !== next) {
+      const focused = !next.pastedTexts.some(paste => paste.browserReview || paste.textReview);
+      setComposerStateForKey(activeComposerStateKeyRef.current, { ...next, focused });
+    }
   };
   const pasteText = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     pendingComposerRestoreRef.current = null;
@@ -931,7 +923,8 @@ export function useAgentComposer(
     selectModel,
     modelSelectionConfirmed,
     appendBrowserReview,
-    removeBrowserReview,
+    appendTextReview,
+    removeReview,
     draft,
     pastedTexts,
     setPastedTexts,
@@ -990,12 +983,6 @@ export function useAgentComposer(
 }
 
 export type AgentComposer = ReturnType<typeof useAgentComposer>;
-
-function nextPanelId(kind: string): string {
-  const random = globalThis.crypto?.randomUUID?.()
-    ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  return `${kind}:${random}`;
-}
 
 function mediaTypeForPath(absolutePath: string): string {
   return absolutePath.toLocaleLowerCase().endsWith('.pdf')

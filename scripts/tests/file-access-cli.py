@@ -19,6 +19,30 @@ require = fixture.require
 WINDOWS = os.name == 'nt'
 
 
+def path_spelling(path):
+    # Windows may return a verbatim drive or UNC path. Preserve the reported path elsewhere.
+    if not WINDOWS:
+        return path
+    path = os.path.normcase(path)
+    if path.startswith('\\\\?\\unc\\'):
+        return '\\\\' + path[8:]
+    return path.removeprefix('\\\\?\\')
+
+
+def resolved_path(value):
+    return path_spelling(str(Path(value).resolve(strict=True)))
+
+
+def check_workspace_request(requests, workspace_id, candidate):
+    # Resolving the reported root would hide a symlink or a noncanonical path in the Plan.
+    root = resolved_path(candidate)
+    expected = [{'workspaceId': workspace_id, 'rootPath': root}]
+    reported = [{**item, 'rootPath': path_spelling(item['rootPath'])} for item in requests]
+    require(reported == expected, f'Permission request lost its actual path: {requests!r}, expected {expected!r}')
+    if WINDOWS:
+        require(resolved_path(requests[0]['rootPath']) == root, 'Windows workspace root resolves to another directory')
+
+
 def powershell_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
@@ -58,6 +82,9 @@ class Provider(fixture.MockProviderHandler):
                 state.reference_requests.append(body)
                 self.reference_turn(len(state.reference_requests), names, results)
                 return
+            if self.wait_for_shells(body, results):
+                return
+            ordinal -= getattr(state, 'workspace_waits', 0)
             if ordinal == 1:
                 self._send_tool_calls([('read-external', names['read'], {'path': str(state.external)})])
             elif ordinal == 2:
@@ -227,7 +254,7 @@ def check_queued_reference_targets(daemon, state, root, workspace):
         preview = grant['pendingApproval']['preview']
         require(preview.get('operation', {}).get('toolName') == 'fs.write'
                 and preview.get('reviewPolicy', {}).get('reviewGrant') == 'thisCallOnly'
-                and [Path(path).resolve() for path in preview.get('fileAccess', {}).get('write', [])] == [target.resolve()]
+                and [resolved_path(path) for path in preview.get('fileAccess', {}).get('write', [])] == [resolved_path(target)]
                 and target.read_text() == 'original-reference', 'Only the exact, still unchanged outside file may be approved')
         fixture.cli(daemon, session, '/reply 1')
         completed = fixture.wait_completed(daemon, state, session, 'reference-targets-complete')
@@ -317,7 +344,7 @@ def check_project_workspace_and_permission(daemon, server, root, workspace):
         fixture.wait_until(lambda: fixture.projection(daemon, sid).get('pendingPlan'), 20, 'Missing workspace did not produce a user decision')
         waiting = fixture.projection(daemon, sid)
         plan = waiting['pendingPlan']
-        require(plan['workspaceRequests'] == [{'workspaceId': requested_id, 'rootPath': str(candidate.resolve())}], 'Permission request lost its actual path')
+        check_workspace_request(plan['workspaceRequests'], requested_id, candidate)
         require(requested_id not in ids(sid) and requested_id not in ids(peer), 'Unconfirmed request expanded bindings')
         require(target.read_text() == 'unchanged', 'Permission request changed the target before approval')
         if decision == 'cancel':

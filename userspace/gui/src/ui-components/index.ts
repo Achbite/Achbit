@@ -24,7 +24,7 @@ export const UI_COMPONENTS = Object.freeze({
   CloseButton: { family: 'action', component: CloseButton, base: 'IconButton', purpose: 'Owner-controlled close action.' },
   PanelHeader: { family: 'layout', component: PanelHeader, purpose: 'Panel title and trailing controls.' },
   DisclosureSummary: { family: 'disclosure', component: DisclosureSummary, purpose: 'Native content disclosure with a shared chevron; details owns expansion.' },
-  ModalDialog: { family: 'dialog', component: ModalDialog, purpose: 'Native modal layer, focus return and dismissal.' },
+  ModalDialog: { family: 'dialog', component: ModalDialog, purpose: 'Native modal layer, optional initial focus, focus return and dismissal.' },
   ToggleSwitch: { family: 'input', component: ToggleSwitch, purpose: 'Native checkbox with switch semantics.' },
   NativeSelect: { family: 'input', component: NativeSelect, purpose: 'Native picker and pointer-focus completion.' },
   ResizeHandle: { family: 'layout', component: ResizeHandle, purpose: 'Shared pointer and keyboard pane resizing.' },

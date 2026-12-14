@@ -126,6 +126,16 @@ impl ConversationCatalog {
             }
         }
         connection
+            .execute_batch(include_str!(
+                "../../../contracts/agent-runtime/history-catalog.sql"
+            ))
+            .map_err(|error| format!("初始化历史检索权限失败：{error}"))?;
+        connection
+            .execute_batch(include_str!(
+                "../../../contracts/agent-runtime/session-branches.sql"
+            ))
+            .map_err(|error| format!("Initialize conversation branches: {error}"))?;
+        connection
             .execute_batch(SESSION_WORKDIR_SCHEMA)
             .map_err(|error| format!("创建会话工作目录目录表失败：{error}"))?;
         connection
@@ -140,6 +150,12 @@ impl ConversationCatalog {
         connection
             .execute_batch(crate::collaboration::vendor_routes::SCHEMA)
             .map_err(|e| e.to_string())?;
+        connection
+            .execute_batch(crate::task_notes::SCHEMA)
+            .map_err(|e| e.to_string())?;
+        connection
+            .execute_batch(crate::storage_management::SCHEMA)
+            .map_err(|e| e.to_string())?;
         crate::collaboration::scope_domain::bootstrap(&connection)?;
         Self::read_all(&connection)
     }
@@ -150,6 +166,17 @@ impl ConversationCatalog {
         workspaces: Vec<ConversationWorkspaceRecord>,
         project: Option<ConversationProjectRecord>,
         session: Option<ConversationSessionRecord>,
+    ) -> Result<(), String> {
+        self.write_rows_with_branch(path, workspaces, project, session, None)
+    }
+
+    pub(crate) fn write_rows_with_branch(
+        &mut self,
+        path: &FsPath,
+        workspaces: Vec<ConversationWorkspaceRecord>,
+        project: Option<ConversationProjectRecord>,
+        session: Option<ConversationSessionRecord>,
+        branch: Option<&crate::conversation_api::branch::PreparedBranch>,
     ) -> Result<(), String> {
         if let Some(session) = &session {
             if session.workspace_bindings.iter().any(|binding| {
@@ -237,6 +264,9 @@ impl ConversationCatalog {
                  workspace_bindings_json=excluded.workspace_bindings_json, profile_id=excluded.profile_id, updated_at=excluded.updated_at",
                 params![session.id, session.title, session.project_id, bindings, session.profile_id, session.created_at, session.updated_at],
             ).map_err(|error| format!("Write session catalog: {error}"))?;
+            if let Some(origin) = branch {
+                origin.record_lineage(&transaction, &session.id)?;
+            }
             if let Some(source) = session.title_source {
                 transaction
                     .execute(
@@ -298,10 +328,13 @@ impl ConversationCatalog {
         path: &FsPath,
         id: &str,
         now: &str,
+        allow_history_sharing: bool,
     ) -> Result<(), String> {
         let mut connection = catalog_connection(path)?;
+        // Scope preservation reads precede writes. Reserve the catalog before
+        // those reads so concurrent title/statistics writes can wait safely.
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
         let mut detached = Vec::new();
         for session in self
@@ -321,6 +354,15 @@ impl ConversationCatalog {
                 )
                 .map_err(|e| e.to_string())?;
             detached.push((session.id.clone(), bindings));
+        }
+        if !allow_history_sharing {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO history_disabled_sessions(session_id)
+                 SELECT session_id FROM session_catalog WHERE project_id=?1",
+                    [id],
+                )
+                .map_err(|error| error.to_string())?;
         }
         crate::collaboration::scope_domain::remove_directory_project(&transaction, id)?;
         transaction
@@ -996,7 +1038,7 @@ mod tests {
             .unwrap_err();
         assert!(why.contains("project:separate") && why.contains("session:other"));
         reopened
-            .remove_project(&path, "project:separate", "now")
+            .remove_project(&path, "project:separate", "now", false)
             .unwrap();
         other.workspace_bindings.clear();
         reopened

@@ -411,7 +411,7 @@ mod tests {
         }
 
         fn profile_path(&self) -> PathBuf {
-            self.0.join("config/user/local/settings/llm-profiles.json")
+            crate::HostPaths::at(&self.0).llm_profiles_path
         }
     }
 

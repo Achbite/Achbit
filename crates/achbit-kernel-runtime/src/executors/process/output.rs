@@ -1,0 +1,241 @@
+//! Preserve full byte streams while bounding the preview returned to the model.
+use super::*;
+
+pub(super) struct ShellOutputArchive {
+    directory: PathBuf,
+    retained: bool,
+}
+
+impl ShellOutputArchive {
+    pub(super) fn create(context: &KernelToolExecutionContext) -> KernelResult<Self> {
+        let directory = context.output_directory.clone().ok_or_else(|| {
+            KernelError::Other("bash output archive directory is missing".to_string())
+        })?;
+        if let Some(parent) = directory.parent() {
+            fs::create_dir_all(parent).map_err(output_archive_error)?;
+        }
+        fs::create_dir(&directory).map_err(output_archive_error)?;
+        Ok(Self {
+            directory,
+            retained: false,
+        })
+    }
+
+    pub(super) fn open(&self, stream: &str) -> KernelResult<fs::File> {
+        fs::File::create(self.directory.join(format!("{stream}.log"))).map_err(output_archive_error)
+    }
+
+    pub(super) fn finish(
+        mut self,
+        output: &mut Value,
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> KernelResult<()> {
+        {
+            let mut paths = serde_json::Map::new();
+            for (stream, preview) in [("stdout", stdout), ("stderr", stderr)] {
+                let path = self.directory.join(format!("{stream}.log"));
+                match fs::metadata(&path) {
+                    Ok(metadata) => {
+                        let mut file = serde_json::json!({"path": path, "bytes": metadata.len()});
+                        // Lossy display text cannot establish original byte counts or encoding.
+                        if preview.contains(&0) || std::str::from_utf8(preview).is_err() {
+                            file["textReadError"] = serde_json::json!(
+                                "The archive contains non-text or invalid UTF-8 bytes."
+                            );
+                        }
+                        paths.insert(stream.to_string(), file);
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound && stream == "stderr" => {}
+                    Err(error) => return Err(output_archive_error(error)),
+                }
+            }
+            if output["truncated"] == true {
+                output["previewBytes"] =
+                    serde_json::json!({"stdout": stdout.len(), "stderr": stderr.len()});
+            }
+            output["fullOutput"] = Value::Object(paths);
+            self.retained = true;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ShellOutputArchive {
+    fn drop(&mut self) {
+        if !self.retained {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+}
+
+fn output_archive_error(error: std::io::Error) -> KernelError {
+    KernelError::Other(format!("bash output archive: {error}"))
+}
+
+pub(in crate::executors) struct CapturedOutput {
+    pub(in crate::executors) bytes: Vec<u8>,
+    pub(in crate::executors) truncated: bool,
+}
+
+pub(super) fn spawn_output_reader(
+    mut reader: impl Read + Send + 'static,
+    mut archive: fs::File,
+    max_bytes: usize,
+    stop: Arc<AtomicBool>,
+    progress: KernelProgressSink,
+    stream: &'static str,
+    _pty: bool,
+) -> thread::JoinHandle<std::io::Result<CapturedOutput>> {
+    thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut truncated = false;
+        let mut offset = 0_u64;
+        let mut chunk = [0_u8; 8 * 1024];
+        loop {
+            // WouldBlock can end capture only when cleanup happened before this read.
+            let stopping = stop.load(AtomicOrdering::Acquire);
+            let read = match reader.read(&mut chunk) {
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stopping {
+                        break;
+                    }
+                    thread::park_timeout(PROCESS_POLL_INTERVAL);
+                    continue;
+                }
+                #[cfg(windows)]
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => break,
+                #[cfg(unix)]
+                Err(error) if _pty && error.raw_os_error() == Some(libc::EIO) => break,
+                Err(error) => return Err(error),
+            };
+            if read == 0 {
+                break;
+            }
+            archive.write_all(&chunk[..read])?;
+            progress.emit(KernelToolProgress::Output {
+                stream: stream.into(),
+                offset,
+                bytes: chunk[..read].to_vec(),
+            });
+            offset += read as u64;
+            truncated |= append_tail(&mut captured, &chunk[..read], max_bytes);
+        }
+        Ok(CapturedOutput {
+            bytes: captured,
+            truncated,
+        })
+    })
+}
+
+fn append_tail(target: &mut Vec<u8>, bytes: &[u8], max_bytes: usize) -> bool {
+    if bytes.len() >= max_bytes {
+        let truncated = !target.is_empty() || bytes.len() > max_bytes;
+        target.clear();
+        target.extend_from_slice(&bytes[bytes.len() - max_bytes..]);
+        return truncated;
+    }
+    let overflow = target
+        .len()
+        .saturating_add(bytes.len())
+        .saturating_sub(max_bytes);
+    if overflow > 0 {
+        target.drain(..overflow);
+    }
+    target.extend_from_slice(bytes);
+    overflow > 0
+}
+
+pub(in crate::executors) fn bound_combined_output(
+    stdout: &mut CapturedOutput,
+    stderr: &mut CapturedOutput,
+    max_bytes: usize,
+) {
+    if stdout.bytes.len().saturating_add(stderr.bytes.len()) <= max_bytes {
+        return;
+    }
+    let half = max_bytes / 2;
+    let mut stdout_keep = stdout.bytes.len().min(half);
+    let mut stderr_keep = stderr.bytes.len().min(half);
+    let mut remaining = max_bytes.saturating_sub(stdout_keep + stderr_keep);
+    let stdout_extra = stdout
+        .bytes
+        .len()
+        .saturating_sub(stdout_keep)
+        .min(remaining);
+    stdout_keep += stdout_extra;
+    remaining -= stdout_extra;
+    stderr_keep += stderr
+        .bytes
+        .len()
+        .saturating_sub(stderr_keep)
+        .min(remaining);
+    stdout.truncated |= retain_tail(&mut stdout.bytes, stdout_keep);
+    stderr.truncated |= retain_tail(&mut stderr.bytes, stderr_keep);
+}
+
+fn retain_tail(bytes: &mut Vec<u8>, keep: usize) -> bool {
+    if bytes.len() <= keep {
+        return false;
+    }
+    let remove = bytes.len() - keep;
+    bytes.drain(..remove);
+    true
+}
+
+fn line_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|byte| **byte == b'\n').count()
+        + usize::from(!bytes.is_empty() && bytes.last() != Some(&b'\n'))
+}
+
+pub(super) fn retain_tail_lines(bytes: &mut Vec<u8>, keep: usize) -> bool {
+    let count = line_count(bytes);
+    if count <= keep {
+        return false;
+    }
+    if keep == 0 {
+        bytes.clear();
+        return true;
+    }
+    let start = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'\n')
+        .nth(count - keep - 1)
+        .map(|(index, _)| index + 1)
+        .expect("line boundary");
+    bytes.drain(..start);
+    true
+}
+
+pub(super) fn trim_utf8_prefix(bytes: &mut Vec<u8>) {
+    let count = bytes
+        .iter()
+        .take_while(|byte| **byte & 0xc0 == 0x80)
+        .count();
+    bytes.drain(..count);
+}
+
+pub(super) fn bound_output_lines(stdout: &mut CapturedOutput, stderr: &mut CapturedOutput) {
+    let stdout_lines = line_count(&stdout.bytes);
+    let stderr_lines = line_count(&stderr.bytes);
+    let stderr_keep = stderr_lines.min(BASH_OUTPUT_LIMIT_LINES / 2);
+    let stdout_keep = stdout_lines.min(BASH_OUTPUT_LIMIT_LINES - stderr_keep);
+    stdout.truncated |= retain_tail_lines(&mut stdout.bytes, stdout_keep);
+    stderr.truncated |= retain_tail_lines(&mut stderr.bytes, BASH_OUTPUT_LIMIT_LINES - stdout_keep);
+    trim_utf8_prefix(&mut stdout.bytes);
+    trim_utf8_prefix(&mut stderr.bytes);
+}
+
+pub(super) fn join_output_reader(
+    reader: thread::JoinHandle<std::io::Result<CapturedOutput>>,
+    stream: &str,
+) -> KernelResult<CapturedOutput> {
+    reader
+        .join()
+        .map_err(|_| KernelError::Other(format!("bash {stream} reader panicked")))?
+        .map_err(|error| KernelError::Other(format!("read bash {stream}: {error}")))
+}

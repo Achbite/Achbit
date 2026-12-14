@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { CollaborationTask } from '@achbit/protocol';
 import { readMemberHistory, type MemberHistoryTarget } from '../../services/collaboration';
 import { ConversationRequestError } from '../../services/localAgentApi';
 import { useLocalAgentStore, type LocalAgentState } from '../../state/localAgentStore';
-import { appendMemberHistoryPage, createMemberHistoryCache, initialMemberHistory, memberHistoryKey, updateMemberHistory, type MemberHistoryView } from './memberHistoryView';
+import { appendMemberHistoryPage, changedEarlierTask, replaceEarlierTask, createMemberHistoryCache, initialMemberHistory, memberHistoryKey, updateMemberHistory, type MemberHistoryView } from './memberHistoryView';
 
 const cache = createMemberHistoryCache();
 const observations = useLocalAgentStore.getState().childOutputs;
@@ -42,7 +43,7 @@ function lostScope(error: unknown) {
 }
 
 export function useMemberHistoryView({ projectId, scopeSessionId, memberId }: MemberHistoryTarget, active: boolean, owner: Owner,
-  focusTaskId: string | undefined, resetDetails: () => void) {
+  focusTaskId: string | undefined, resetDetails: () => void, summaries?: readonly CollaborationTask[]) {
   const [view, setView] = useState<MemberHistoryView | null>(null);
   const [checkedFocus, setCheckedFocus] = useState<string | null>();
   const [error, setError] = useState('');
@@ -111,6 +112,35 @@ export function useMemberHistoryView({ projectId, scopeSessionId, memberId }: Me
     return () => { older.current?.abort(); older.current = null; };
   }, [active, focusTaskId]);
 
+  // Read one changed task at a time. Repeated snapshots for the same attempt
+  // share the pending read. Its response may already be newer than the summary.
+  const checked = useRef(new WeakMap<CollaborationTask, string>());
+  const change = useMemo(() => changedEarlierTask(view, summaries, checked.current), [view, summaries]);
+  const previous = change?.task;
+  const revision = change?.revision;
+  const [refreshError, setRefreshError] = useState('');
+  const [refreshRetry, setRefreshRetry] = useState(0);
+  useEffect(() => {
+    setRefreshError('');
+    if (!active || !previous || !revision || previous.id === focusTaskId) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    void readMemberHistory({ projectId, scopeSessionId, memberId }, signal, { focusTaskId: previous.id })
+      .then(receipt => {
+        if (!owns(signal)) return;
+        const replacement = receipt.focusedTask ?? receipt.tasks.find(task => task.id === previous.id);
+        if (!replacement) throw new Error('collaboration_member_history_mismatch');
+        checked.current.set(replacement, revision);
+        setView(current => current && replaceEarlierTask(current, previous, receipt));
+      })
+      .catch(cause => {
+        if (!owns(signal)) return;
+        if (lostScope(cause)) reject(cause);
+        else setRefreshError(String(cause));
+      });
+    return () => controller.abort();
+  }, [active, projectId, scopeSessionId, memberId, previous, revision, focusTaskId, refreshRetry, owns, reject]);
+
   async function loadEarlier() {
     const before = view?.nextBefore;
     if (!before || !active || older.current) return 0;
@@ -135,5 +165,6 @@ export function useMemberHistoryView({ projectId, scopeSessionId, memberId }: Me
     }
   }
   return { view, error, retry: () => { setError(''); setRetry(n => n + 1); },
+    refreshError, retryRefresh: () => setRefreshRetry(n => n + 1),
     checkedFocus: checkedFocus === (focusTaskId ?? null), olderError, readingEarlier, loadEarlier };
 }

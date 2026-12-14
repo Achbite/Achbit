@@ -30,7 +30,7 @@ use viewport::Viewport;
 /// WithWebview on macOS. PlatformWebview is a bundle of raw pointers without Drop.
 /// Balance every callback, including observations of the main Debug webview.
 #[cfg(target_os = "macos")]
-fn macos_webview(
+pub(crate) fn macos_webview(
     platform: tauri::webview::PlatformWebview,
 ) -> objc2::rc::Retained<objc2_web_kit::WKWebView> {
     use objc2::{rc::Retained, runtime::AnyObject};
@@ -1017,24 +1017,16 @@ async fn execute_request(
             let options = json!({"labels": input["labels"], "annotation": input["annotation"], "reviewId": input["reviewId"]});
             return eval(view, format!("{}({options})", include_str!("review.js"))).await;
         }
-        "reviewRead" => {
-            return eval(view, "JSON.parse(JSON.stringify({active:Boolean(window.__achbitReview?.active),exitReason:window.__achbitReview?.exitReason??null,pending:window.__achbitReview?.pending??null}))".into()).await;
-        }
-        "reviewAcknowledge" => {
-            let id =
-                serde_json::to_string(string(&input, "id")?).map_err(|error| error.to_string())?;
+        "reviewRead" | "reviewAcknowledge" | "reviewEnd" => {
+            let annotation_id = if action == "reviewAcknowledge" {
+                Some(string(&input, "id")?)
+            } else {
+                None
+            };
+            let options = json!({"action":action,"reviewId":input["reviewId"],"id":annotation_id});
             return eval(
                 view,
-                format!("(()=>{{window.__achbitReview?.acknowledge({id});return {{ok:true}}}})()"),
-            )
-            .await;
-        }
-        "reviewEnd" => {
-            let review_id =
-                serde_json::to_string(&input["reviewId"]).map_err(|error| error.to_string())?;
-            return eval(
-                view,
-                format!("(()=>{{const state=window.__achbitReview;if(state?.reviewId==={review_id})state.dispose();return {{active:Boolean(window.__achbitReview?.active)}}}})()"),
+                format!("{}({options})", include_str!("review_command.js")),
             )
             .await;
         }

@@ -8,23 +8,39 @@
     * { box-sizing:border-box; }
     .box { position:fixed; border:1.5px solid #588870; background:#608a7408; pointer-events:none; border-radius:3px; }
     .label { position:absolute; left:-8px; top:-10px; background:#fff; color:#547861; border:1px solid #9fb9a9; border-radius:12px; padding:1px 6px; font:11px/1.4 system-ui; }
-    .editor { position:fixed; pointer-events:auto; width:min(300px,calc(100vw - 16px)); max-height:calc(100vh - 16px); overflow:auto; padding:12px; border:1px solid #dce2e6; border-radius:10px; background:#fff; color:#29313a; box-shadow:0 8px 28px #28352b1c; font:12px/1.5 system-ui; scrollbar-width:thin; scrollbar-color:#89929b55 transparent; }
-    .heading { font-weight:600; margin-bottom:9px; }
-    button { padding:6px 10px; border:1px solid #e1e5e9; border-radius:7px; font:inherit; background:#fff; color:#29313a; cursor:pointer; }
-    button[type=submit] { font-weight:600; border-color:#c4cbd2; }
-    button:hover { border-color:#aeb8c3; box-shadow:0 1px 5px #26313d12; }
-    button:active { box-shadow:inset 0 1px 4px #26313d22; }
-    button:focus-visible, textarea:focus-visible { outline:2px solid #8b96a2; outline-offset:2px; }
-    textarea { width:100%; height:85px; resize:vertical; padding:7px; font:inherit; color:#29313a; background:#fff; border:1px solid #dce2e6; border-radius:7px; }
-    .actions { margin-top:8px; display:flex; justify-content:flex-end; gap:7px; }
+    .editor {
+      position:fixed; pointer-events:auto; display:flex; align-items:flex-end; gap:3px;
+      width:min(296px,calc(100vw - 16px)); padding:6px 6px 6px 14px; border-radius:22px;
+      border:1px solid #dce0e5; background:#fff; color:#25282d;
+      box-shadow:0 2px 5px #18212c0a,0 5px 18px #18212c10; font:14px/20px system-ui;
+    }
+    .editor:focus-within { border-color:#b7c1ca; }
+    textarea {
+      flex:1; min-width:0; height:30px; max-height:min(130px,max(30px,100vh - 30px));
+      padding:5px 0; margin:0; resize:none; font:inherit; color:inherit; background:transparent;
+      border:0; outline:none; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+    }
+    textarea::placeholder { color:#717984; opacity:1; }
+    button { display:grid; place-items:center; width:30px; height:30px; padding:0; border:0; border-radius:50%; color:#656d77; background:transparent; cursor:pointer; }
+    button:focus-visible { outline:2px solid #70839b; outline-offset:1px; }
+    button:hover { background:#f0f2f4; }
+    button[type=submit] { color:white; background:#26292e; }
+    button[type=submit]:hover { background:#41454c; }
+    button[type=submit]:disabled { background:#c8cdd3; cursor:default; }
+    svg { width:18px; height:18px; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; fill:none; }
+    .editor:not([hidden]) + .hint { display:none; }
     .hint { position:fixed; bottom:0; left:0; right:0; padding:5px 10px; background:#f8faf9e8; color:#7c8c83; font:10px/1.4 system-ui; }
     [hidden] { display:none !important; }
   </style>
   <div class="box" hidden><span class="label">1</span></div>
   <form class="editor" role="dialog" aria-label="${labels.annotation}" hidden>
-    <div class="heading">${labels.annotation}</div>
-    <textarea required aria-label="${labels.comment}" placeholder="${labels.placeholder}"></textarea>
-    <div class="actions"><button type="button" data-cancel>${labels.cancel}</button><button type="submit">${labels.save}</button></div>
+    <textarea rows="1" required aria-label="${labels.comment}" placeholder="${labels.placeholder}"></textarea>
+    <button type="button" data-cancel aria-label="${labels.cancel}" title="${labels.cancel}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+    </button>
+    <button type="submit" aria-label="${labels.save}" title="${labels.save}" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+    </button>
   </form><div class="hint"></div>`;
   // A root overlay is inert behind showModal(), regardless of z-index. Attach to
   // the hit-tested top modal and lift the shield out of its clip/transform.
@@ -35,7 +51,8 @@
     host.popover = 'manual'; host.showPopover();
   }
   const box = root.querySelector('.box'), editor = root.querySelector('.editor'), input = root.querySelector('textarea');
-  const hint = root.querySelector('.hint');
+  const hint = root.querySelector('.hint'), save = root.querySelector('button[type=submit]');
+  let composing = false;
   const events = new AbortController();
   let selected = null, origin = null, pending = null, dragging = false, editingId = null, pointerId = null;
   modal?.addEventListener('close', () => dispose(), { once: true, signal: events.signal });
@@ -52,7 +69,11 @@
     if (pointerId !== null && shield.hasPointerCapture(pointerId)) shield.releasePointerCapture(pointerId);
     pointerId = null;
   }
-  function cancel() { endGesture(); editor.hidden = true; selected = null; box.hidden = true; input.value = ''; editingId = null; }
+  function cancel() {
+    endGesture();
+    editor.hidden = true; box.hidden = true; hint.hidden = false;
+    selected = null; editingId = null; input.value = ''; composing = false;
+  }
   function acknowledge(id) {
     if (pending?.id !== id) return;
     pending = null; state.pending = null; cancel();
@@ -105,8 +126,29 @@
   }
   function openEditor() {
     if (!selected || selected.rect.width < 2 || selected.rect.height < 2) return;
-    editor.hidden = false; positionEditor(); input.focus();
+    editor.hidden = false;
+    fitEditor();
+    input.focus({ preventScroll: true });
   }
+  function fitEditor() {
+    save.disabled = !input.value.trim();
+    // Measure wrapped lines at the actual pane width. CSS caps tall drafts.
+    input.style.height = '30px';
+    input.style.height = input.scrollHeight + 'px';
+    positionEditor();
+  }
+  function inComposition(event) {
+    return composing || event.isComposing || event.keyCode === 229;
+  }
+  input.addEventListener('input', fitEditor);
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => { composing = false; });
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || inComposition(event) || !(event.metaKey || event.ctrlKey)) return;
+    event.preventDefault();
+    if (!save.disabled && !event.repeat) editor.requestSubmit();
+  });
+  editor.addEventListener('keydown', event => event.stopPropagation());
   const shield = document.createElement('div');
   shield.style.cssText = 'position:fixed;inset:0;pointer-events:auto;cursor:crosshair;touch-action:none;user-select:none';
   root.prepend(shield);
@@ -145,25 +187,43 @@
   shield.addEventListener('lostpointercapture', event => { if (event.pointerId === pointerId && origin) cancel(); });
   shield.addEventListener('wheel', event => event.preventDefault(), { passive: false });
   root.querySelector('[data-cancel]').addEventListener('click', cancel);
+  function newAnnotationId() {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    // This script runs in the inspected page. HTTP development servers can
+    // still supply random bytes even when secure-context APIs are absent.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  }
   editor.addEventListener('submit', event => {
-    event.preventDefault(); if (!selected || !input.value.trim()) return;
-    pending = { id: editingId ?? crypto.randomUUID(), ...selected, url: location.href, title: document.title,
+    event.preventDefault();
+    if (pending || editor.hidden || !selected || composing || !input.value.trim()) return;
+    pending = { id: editingId ?? newAnnotationId(), ...selected, url: location.href, title: document.title,
       viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY }, comment: input.value.trim() };
-    state.pending = pending; editor.hidden = true;
+    state.pending = pending; editor.hidden = true; hint.hidden = true;
   });
   document.addEventListener('keydown', event => {
+    if (inComposition(event)) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dispose('escape'); }
     else if (!event.composedPath().includes(host)) { event.preventDefault(); event.stopPropagation(); }
   }, { capture: true, signal: events.signal });
   window.addEventListener('resize', () => {
+    if (pending) return;
     endGesture();
     if (selected?.selector) {
       selected = elementTarget(document.querySelector(selected.selector));
-      if (selected) { paint(selected.rect); positionEditor(); return; }
+      if (selected && selected.rect.width >= 2 && selected.rect.height >= 2) {
+        paint(selected.rect);
+        if (!editor.hidden) fitEditor();
+        return;
+      }
     }
     // Toolbar/layout changes can resize a native child view immediately after
     // entering annotation mode. Re-select geometry, never end the interaction.
     selected = null; box.hidden = true; editor.hidden = true;
+    composing = false;
     updateHint();
   }, { signal: events.signal });
   window.addEventListener('blur', () => { if (origin) cancel(); }, { signal: events.signal });

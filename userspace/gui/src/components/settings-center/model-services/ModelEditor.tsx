@@ -15,7 +15,6 @@ import { ModelSettingsHelp } from './ModelSettingsHelp';
 
 const editableFields = ['name', 'model', 'contextWindowTokens', 'maxOutputTokens', 'temperature'] as const;
 const defaultContextWindow = 512_000;
-const contextPresets = [{ value: defaultContextWindow, label: '512K' }, { value: 1_000_000, label: '1M' }];
 
 export function newModelDraft(connectionId: string, adapter: ProviderAdapterDescriptor, modelInput = ''): LlmProviderProfile {
   const model = modelInput.trim();
@@ -75,7 +74,7 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
   const persist = async (next: LlmProviderProfile, keys: readonly (keyof LlmProviderProfile)[]) => {
     const result = requireServiceData(await patchLlmProfiles({ profile: next }));
     const saved = result.profiles.find(item => item.id === profile.id);
-    if (!saved) throw new Error('Saved model is missing from the response.');
+    if (!saved) throw new Error('Saved model is missing from the response');
     const previous = baseline.current;
     baseline.current = saved; setConfirmed(saved);
     setDraft(current => {
@@ -113,7 +112,6 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
   };
   const contextId = useId();
   const contextLabel = text('上下文窗口', 'Context window');
-  const presetWindow = adapter.models.find(item => item.model === selected.model)?.contextWindowTokens;
   const efforts = modelReasoningEfforts(selected, adapter.id);
   const thinkingModes = modelThinkingModes(selected, adapter.id);
   const unsupportedEffort = selected.reasoningEffort !== undefined && !efforts.includes(selected.reasoningEffort);
@@ -165,12 +163,11 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
           <div className="model-context-row">
             <div>
               <label htmlFor={contextId}>{contextLabel}</label>
-              <SettingsDescription id={`${contextId}-hint`}>{text('实际可用上限取决于服务商和账号。', 'Your provider and account determine the actual limit.')}</SettingsDescription>
+              <SettingsDescription id={`${contextId}-hint`}>{text('实际可用上限取决于服务商和账号', 'Your provider and account determine the actual limit')}</SettingsDescription>
             </div>
-            <div className="model-context-value">
+            <div>
               <ConfirmedNumberInput key={presetRevision} id={contextId} aria-describedby={`${contextId}-hint`} name="contextWindowTokens"
                 min={2} required value={confirmed.contextWindowTokens} language={language} label={contextLabel} disabled={busy}
-                presets={presetWindow !== undefined && presetWindow < defaultContextWindow ? undefined : contextPresets}
                 onCommit={contextWindowTokens => choose({ contextWindowTokens })} onDraftChange={value => set('contextWindowTokens', value)} />
             </div>
           </div>
@@ -187,12 +184,12 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
         <details className="model-advanced"><DisclosureSummary>{text('更多参数', 'More options')}</DisclosureSummary><div className="model-form-grid">
           <label>Thinking<NativeSelect value={selected.thinking ?? ''} onChange={event => void choose({ thinking: (event.target.value || undefined) as LlmProviderProfile['thinking'] })}><option value="">{t(language, 'settings.llm.serviceDefault')}</option>{unsupportedThinking && <option value={selected.thinking} disabled>{text('关闭（当前模型不支持）', 'Disabled (unavailable for this model)')}</option>}{thinkingModes.map(value => <option key={value} value={value}>{value === 'enabled' ? text('启用', 'Enabled') : text('关闭', 'Disabled')}</option>)}</NativeSelect></label>
           <label>{t(language, 'settings.llm.reasoningEffort')}<NativeSelect value={selected.reasoningEffort ?? ''} disabled={selected.thinking === 'disabled' || efforts.length === 0 && !unsupportedEffort} onChange={event => void choose({ reasoningEffort: (event.target.value || undefined) as LlmProviderProfile['reasoningEffort'] })}><option value="">{t(language, 'settings.llm.serviceDefault')}</option>{unsupportedEffort && <option value={selected.reasoningEffort} disabled>{t(language, `settings.llm.effort.${selected.reasoningEffort}`)}</option>}{efforts.map(value => <option key={value} value={value}>{t(language, `settings.llm.effort.${value}`)}</option>)}</NativeSelect></label>
-          {(unsupportedThinking || unsupportedEffort) && <p className="model-wide" role="alert">{text('已保存的思考参数不适用于此模型，请重新选择。', 'Saved thinking settings are unavailable for this model. Choose supported values.')}</p>}
+          {(unsupportedThinking || unsupportedEffort) && <p className="model-wide" role="alert">{text('已保存的思考参数不适用于此模型，请重新选择', 'Choose supported values to replace the unavailable thinking settings for this model')}</p>}
           <label>Temperature{numeric('temperature', 'Temperature', { min: 0, max: 2, step: 0.1 })}</label>
           {adapter.id === 'custom' && <label>{text('协议行为', 'Protocol behavior')}<NativeSelect value={selected.providerFlavor} onChange={event => void choose({ providerFlavor: event.target.value as LlmProviderProfile['providerFlavor'] })}>{['openai','deepseek','zhipu','moonshot'].map(value => <option key={value}>{value}</option>)}</NativeSelect></label>}
         </div></details>
         <div className="model-actions"><label className="model-check"><ToggleSwitch checked={selected.enabled} onChange={event => void choose({ enabled: event.target.checked })} />{text('启用', 'Enabled')}</label>
-          <Button variant="secondary" disabled={!!onRemove} onClick={() => void perform(async () => { const result = requireServiceData(await probeLlmProfile({ profileId: profile.id })); if (!result.ok) throw new Error(result.error); setFeedback(`${text('连接可用', 'Connected')} · ${result.latencyMs} ms`); })}>{text('探测', 'Test')}</Button><ModelSettingsHelp>{text('发送一次测试请求，计入用量。', 'Send one test request. It counts towards usage.')}</ModelSettingsHelp>
+          <Button variant="secondary" disabled={!!onRemove} onClick={() => void perform(async () => { const result = requireServiceData(await probeLlmProfile({ profileId: profile.id })); if (!result.ok) throw new Error(result.error); setFeedback(`${text('连接可用', 'Connected')} · ${result.latencyMs} ms`); })}>{text('探测', 'Test')}</Button><ModelSettingsHelp>{text('发送一次测试请求，计入用量', 'Send one test request that counts towards usage')}</ModelSettingsHelp>
           {!onRemove && profile.id !== defaultId && <Button variant="secondary" disabled={!confirmed.enabled} onClick={() => void perform(async () => { requireServiceData(await patchLlmProfiles({ defaultProfileId: profile.id })); await onSaved(); })}>{text('设为新对话默认', 'Set as new chat default')}</Button>}
           {onRemove ? <Button variant="ghost" onClick={onRemove}>{text('取消','Cancel')}</Button>
             : <ConfirmRemoval language={language} label={text('移除','Remove')} name={profile.name} disabled={busy}

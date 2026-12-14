@@ -1,5 +1,7 @@
 import { ReleaseNotesButton } from '../../shared/ReleaseHighlights';
-import { Button } from '../../../ui-components';
+import { Button, DisclosureSummary, UiIcon } from '../../../ui-components';
+import { useAutoDismiss } from '../../shared/useAutoDismiss';
+import './runtimeSettings.css';
 import CommandRuleSettings from './CommandRuleSettings';
 import { requestInterfaceReload } from '../../../services/interfaceReload';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -16,6 +18,8 @@ import {
 import GuiAppearanceSettings from '../GuiAppearanceSettings';
 import CompletionSoundSettings from '../CompletionSoundSettings';
 import { canQuitAchbit, hasDesktopNotifications } from '../../../services/runtimeAdapter';
+import { supportsDesktopPet } from '../../../services/hostTarget';
+import { PET_SETTING, PET_SIZE_SETTING } from '../../../ui-plugins/composer-pet/catalog';
 import QuitAchbitAction from '../QuitAchbitAction';
 import SettingsField from '../SettingsField';
 import WorkspaceSandboxSettings from './WorkspaceSandboxSettings';
@@ -23,12 +27,13 @@ import CommandDenylistSettings from './CommandDenylistSettings';
 import { windowsShellOptions } from './windowsShellOptions';
 
 interface RuntimeProps {
+  active?: boolean;
   apiStatus: string;
   serverVersion?: string;
   category?: 'general' | 'appearance' | 'about';
 }
 
-const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', 'gui.composerPet'] as const;
+const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', PET_SETTING, PET_SIZE_SETTING] as const;
 const GENERAL_GROUPS = [
   { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.defaultFileOpen', 'gui.showRuntimeFiles'] },
   { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },
@@ -64,7 +69,11 @@ function definitionsFor(
   return keys.flatMap((key) => {
     const original = byKey.get(key);
     if (!original) return [];
-    return [localizeSettingDefinition(original, language)];
+    const definition = localizeSettingDefinition(original, language);
+    if (key === PET_SETTING && supportsDesktopPet()) {
+      return [{ ...definition, label: t(language, 'pet.desktop.label'), description: t(language, 'pet.desktop.hint') }];
+    }
+    return [definition];
   });
 }
 
@@ -74,8 +83,7 @@ export function settingsSearchDefinitions(language: ReturnType<typeof normalizeU
     general: GENERAL_GROUPS.flatMap(group => group.keys),
     gui: APPEARANCE_KEYS,
     agent: [...AGENT_RESPONSE_KEYS, ...CONTEXT_MANAGEMENT_KEYS, ...AGENT_INSTRUCTION_KEYS, ...AGENT_WORKFLOW_KEYS],
-    environment: os === 'windows' ? AGENT_SHELL_KEYS : [],
-    permissions: AGENT_PERMISSION_KEYS,
+    permissions: os === 'windows' ? [...AGENT_SHELL_KEYS, ...AGENT_PERMISSION_KEYS] : AGENT_PERMISSION_KEYS,
     llm: AGENT_WEB_KEYS,
   };
   return [
@@ -85,16 +93,33 @@ export function settingsSearchDefinitions(language: ReturnType<typeof normalizeU
   ];
 }
 
+const ignoreUpdates = () => () => {};
+
 export const GuiSettingsSection: React.FC<RuntimeProps> = ({
   apiStatus,
   serverVersion,
   category = 'appearance',
+  active = true,
 }) => {
-  const update = useSyncExternalStore(subscribeProductUpdates, productUpdateSnapshot, productUpdateSnapshot);
-  const confirmation = useSyncExternalStore(subscribeProductUpdates, productUpdateConfirmation, productUpdateConfirmation);
+  const about = category === 'about' && active;
+  const update = useSyncExternalStore(about ? subscribeProductUpdates : ignoreUpdates, productUpdateSnapshot, productUpdateSnapshot);
+  const confirmation = useSyncExternalStore(about ? subscribeProductUpdates : ignoreUpdates, productUpdateConfirmation, productUpdateConfirmation);
   const updatePhase = confirmation ? 'confirming' : update.phase;
   const [updateError, setUpdateError] = useState<string | null>(null);
+  // The native command only queues a check. A new status snapshot carries the result.
+  const [requested, setRequested] = useState<typeof update | null>(null);
+  const [receipt, setReceipt] = useState<typeof update | null>(null);
   useEffect(() => setUpdateError(null), [update]);
+  useEffect(() => {
+    if (!about) {
+      setRequested(null);
+      setReceipt(null);
+    } else if (requested && requested !== update && updatePhase !== 'checking') {
+      setRequested(null);
+      if (updatePhase === 'current' && !update.error) setReceipt(update);
+    }
+  }, [about, requested, update, updatePhase]);
+  useAutoDismiss(receipt, () => setReceipt(null), 3000);
   const effectiveSettings = useSettingsStore((state) => state.effectiveSettings);
   const loading = useSettingsStore((state) => state.loading);
   const errorMessage = useSettingsStore((state) => state.errorMessage);
@@ -113,10 +138,11 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
   const onChange = (key: string, value: UserSettingValue) => {
     return patchUserSetting(key, value);
   };
-  const updateBusy = ['checking', 'downloading', 'confirming', 'preparing', 'installing'].includes(updatePhase);
+  const manualChecking = !!requested && (requested === update || updatePhase === 'checking');
+  const updateBusy = manualChecking || ['checking', 'downloading', 'confirming', 'preparing', 'installing'].includes(updatePhase);
   const updateAction = updatePhase === 'waiting' ? 'installNow'
     : ['preparing', 'installing'].includes(updatePhase) ? 'installing'
-      : updateBusy ? updatePhase : 'check';
+      : updateBusy && !manualChecking ? updatePhase : 'check';
   const reloadAction = <Button variant="secondary" onClick={() => requestInterfaceReload()}>
     {language === 'zh-CN' ? '重新加载界面' : 'Reload interface'}
   </Button>;
@@ -163,21 +189,32 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
           <div className="settings-card__body">
             <div className="settings-actions">
               {update.phase !== 'disabled' && <Button variant={update.phase === 'waiting' ? 'primary' : 'secondary'}
-                disabled={updateBusy}
+                disabled={updateBusy && !manualChecking}
+                aria-disabled={manualChecking || undefined}
                 onClick={() => {
+                  if (updateBusy) return;
+                  if (updatePhase !== 'waiting') setRequested(update);
+                  setReceipt(null);
                   setUpdateError(null);
                   void requestProductUpdate().catch(reason => {
-                    if (productUpdateSnapshot() === update) setUpdateError(String(reason));
+                    if (productUpdateSnapshot() === update) {
+                      setRequested(null);
+                      setUpdateError(String(reason));
+                    }
                   });
                 }}>
                 {t(language, `productUpdate.${updateAction}`, { version: update.version ?? '' })}
               </Button>}
+              <ReleaseNotesButton language={language} version={update.currentVersion || undefined} />
               {reloadAction}
               <QuitAchbitAction language={language} />
             </div>
-            <ReleaseNotesButton language={language} version={update.currentVersion || undefined} />
-            {update.phase === 'current' && <p role="status">{t(language, 'productUpdate.current')}</p>}
-            {(updateError || update.error) && <div className="settings-error" role="alert">{updateError || update.error}</div>}
+            <div className="settings-update-status" role="status" aria-atomic="true">
+              {manualChecking && t(language, 'productUpdate.checking')}
+              {receipt === update && updatePhase === 'current' && !updateError && !update.error &&
+                <span><UiIcon name="check" size={15} />{t(language, 'productUpdate.current')}</span>}
+            </div>
+            {!manualChecking && (updateError || update.error) && <div className="settings-error" role="alert">{updateError || update.error}</div>}
           </div>
         </div>
       )}
@@ -187,10 +224,11 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
 };
 
 interface AgentSettingsSectionProps {
-  category?: 'agent' | 'environment' | 'permissions' | 'services';
+  category?: 'agent' | 'permissions' | 'services';
+  initialEnvironmentOpen?: boolean;
 }
 
-export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ category = 'agent' }) => {
+export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ category = 'agent', initialEnvironmentOpen }) => {
   const effectiveSettings = useSettingsStore((state) => state.effectiveSettings);
   const loading = useSettingsStore((state) => state.loading);
   const errorMessage = useSettingsStore((state) => state.errorMessage);
@@ -209,6 +247,11 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
       : shell?.dialect === 'bash' ? (environment?.os === 'windows' ? 'Git Bash' : 'Bash') : shell?.dialect;
   const commands = Array.isArray(environment?.developerCommands) ? environment.developerCommands.filter((item): item is string => typeof item === 'string') : [];
   const chinese = language === 'zh-CN';
+  const sandbox = environment?.workspaceSandbox as { available?: boolean } | undefined;
+  const unavailable = sandbox?.available === false || environment?.shellAvailable === false;
+  const system = environment?.os === 'macos' ? 'macOS' : environment?.os === 'windows' ? 'Windows' : environment?.os;
+  const platform = [system, environment?.arch, shellName].filter(Boolean).join(' · ');
+  const environmentLabel = unavailable ? (chinese ? '工作区 Shell 尚不可用' : 'Workspace Shell unavailable') : platform || '—';
   const response = useMemo(
     () => definitionsFor(AGENT_RESPONSE_KEYS, available, language),
     [available, language],
@@ -262,24 +305,24 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
       {category === 'agent' && renderCard(null, response)}
       {category === 'agent' && renderCard(t(language, 'settings.group.context'), [...contextManagement, ...instructions])}
       {category === 'agent' && renderCard(t(language, 'agent.permission.workflow'), workflow)}
-      {category === 'environment' && environment?.os === 'windows' && renderCard(null, shellSettings)}
-      {category === 'environment' && <WorkspaceSandboxSettings chinese={chinese} />}
-      {category === 'environment' && <div className="settings-card">
-        <h3 className="settings-card__title">{chinese ? '本机环境' : 'Local environment'}</h3>
-        <div className="settings-card__body">
-          <div className="settings-field settings-field--compact">
-            <div className="settings-field__main">
-              <div className="settings-field__label">{chinese ? '开发工具' : 'Developer tools'}</div>
-            </div>
-            <Button variant="secondary" disabled={loading} onClick={() => void patchUserSetting('agent.environmentRevision', Number(effectiveSettings['agent.environmentRevision'] ?? 0) + 1)}>{chinese ? '刷新环境' : 'Refresh environment'}</Button>
-          </div>
-          {environment && <div className="settings-environment-facts">
-            <p>{String(environment.os)} · {String(environment.arch)} · {shellName ?? '—'}</p>
-            <p className="settings-system-path">{shell?.executable || (chinese ? '未找到所选 Shell' : 'Selected shell not found')}</p>
-            <p>{chinese ? '可用开发命令' : 'Developer commands'}: {commands.join(' · ') || '—'}</p>
-          </div>}
-        </div>
-      </div>}
+      {category === 'permissions' && <details className="settings-environment" id="setting-page-environment"
+        open={initialEnvironmentOpen || unavailable || undefined}>
+        <DisclosureSummary>
+          <strong>{t(language, 'settings.nav.environment')}</strong>
+          <span>{environmentLabel}</span>
+        </DisclosureSummary>
+        {environment?.os === 'windows' && renderCard(null, shellSettings)}
+        <dl className="settings-environment__facts">
+          {unavailable && platform && <><dt>{chinese ? '本机环境' : 'Local environment'}</dt><dd>{platform}</dd></>}
+          <WorkspaceSandboxSettings chinese={chinese} executable={shell?.executable} />
+          <dt>{chinese ? '开发命令' : 'Developer commands'}</dt>
+          <dd>{commands.join(' · ') || '—'}</dd>
+        </dl>
+        <Button variant="secondary" disabled={loading}
+          onClick={() => void patchUserSetting('agent.environmentRevision', Number(effectiveSettings['agent.environmentRevision'] ?? 0) + 1)}>
+          {chinese ? '刷新环境' : 'Refresh environment'}
+        </Button>
+      </details>}
 
       {category === 'permissions' && renderCard(null, permissions, <>
         <CommandDenylistSettings language={language} />

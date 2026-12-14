@@ -1,0 +1,250 @@
+.local-agent__composer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 7px 7px 14px;
+}
+
+.local-agent__composer-actions,
+.local-agent__composer-primary-actions,
+.local-agent__composer-tools {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.local-agent__composer-actions {
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.local-agent__composer-primary-actions {
+  flex-shrink: 0;
+}
+
+.local-agent__composer-tools {
+  position: relative;
+  justify-content: flex-start;
+  gap: 5px;
+}
+
+.local-agent__attach {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  min-height: 30px !important;
+  justify-content: center;
+  align-items: center;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--ac-muted) !important;
+}
+
+.local-agent__attach:hover {
+  background: var(--ac-surface-hover) !important;
+  color: var(--ac-foreground) !important;
+}
+
+.local-agent__attach svg {
+  width: 17px;
+  height: 17px;
+}
+
+.local-agent__attachment-control {
+  position: relative;
+}
+
+.local-agent__attachment-menu {
+  position: absolute;
+  z-index: 8;
+  bottom: 36px;
+  left: 0;
+  display: grid;
+  width: 236px;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+}
+
+.local-agent .local-agent__attachment-menu > button {
+  display: grid;
+  width: 100%;
+  min-height: 47px;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.local-agent .local-agent__attachment-menu > button:hover {
+  background: var(--ac-surface-hover);
+}
+
+.local-agent__attachment-menu > button > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ac-muted);
+}
+
+.local-agent__attachment-menu > button > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.local-agent__attachment-menu b {
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-semibold);
+}
+
+.local-agent__attachment-menu small {
+  overflow: hidden;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  font-weight: var(--ac-weight-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent__permission-control {
+  position: relative;
+}
+
+.local-agent__permission-summary {
+  max-width: 230px;
+  min-height: 28px !important;
+  overflow: hidden;
+  padding: 0 7px !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-agent__permission-summary:hover {
+  background: var(--ac-surface-hover) !important;
+  color: var(--ac-muted);
+}
+
+.local-agent__permission-menu { position: fixed; z-index: var(--ac-window-layer-permission-menu); width: min(380px, calc(100vw - 24px)); box-sizing: border-box; padding: 9px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--ac-border); border-radius: 14px; background: var(--ac-surface-raised); color: var(--ac-foreground); box-shadow: var(--ac-shadow-panel); }
+.local-agent__permission-menu button:not(.ac-button) { cursor: pointer; color: inherit; font: inherit; border: 0; background: transparent; border-radius: 7px; }
+.local-agent__permission-menu button:not(.ac-button):is(:hover, :focus-visible) { background: var(--ac-surface-hover); }
+.local-agent__permission-heading { display: flex; align-items: center; gap: 8px; padding: 7px 8px 12px; font-size: var(--ac-font-caption); }
+.local-agent__permission-heading button:last-child { margin-left: auto; }
+.local-agent__permission-row, .local-agent__permission-invariant, .local-agent__permission-group { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 12px 10px; font-size: var(--ac-font-caption); text-align: left; line-height: 1.5; }
+.local-agent__permission-row > span:last-child { display: flex; align-items: center; gap: 8px; text-align: right; }
+.local-agent__permission-row svg { flex: none; width: 13px; }
+.local-agent__permission-row select { width: auto; min-width: 0; max-width: 62%; }
+.local-agent__permission-invariant, .local-agent__permission-group { color: var(--ac-muted); }
+.local-agent__permission-group { padding-top: 16px; }
+.local-agent__permission-invariant strong, .local-agent__permission-group strong { font-size: inherit; font-weight: var(--ac-weight-medium); }
+.local-agent__permission-option { display: flex; align-items: flex-start; gap: 11px; width: 100%; padding: 13px 12px; text-align: left; }
+.local-agent__permission-menu .local-agent__permission-option[aria-checked=true] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
+.local-agent__permission-option small { display: block; margin-top: 5px; color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: 1.6; }
+.local-agent__permission-radio { width: 16px; height: 16px; flex: none; margin-top: 2px; border: 1px solid var(--ac-border-strong); border-radius: 50%; box-sizing: border-box; }
+.local-agent__permission-option[aria-checked=true] .local-agent__permission-radio { border: 5px solid var(--ac-muted); }
+.local-agent__permission-grants { display: grid; gap: 12px; margin: 4px 10px; font-size: var(--ac-font-caption); }
+.local-agent__permission-grants > div { display: flex; align-items: flex-start; gap: 12px; }
+.local-agent__permission-grants span { min-width: 0; flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; }
+.local-agent__permission-grants button { flex: none; }
+.local-agent__permission-grants b, .local-agent__permission-grants > div > span > span { display: block; margin-bottom: 4px; }
+
+.local-agent--workbench .local-agent__transcript {
+  width: min(780px, calc(100% - 48px));
+  padding-top: 32px;
+}
+
+.local-agent--workbench .local-agent__composer-shell {
+  /* The shell's 20px padding aligns the input with the transcript at every width. */
+  width: min(820px, calc(100% - 8px));
+  margin-inline: auto;
+}
+
+/* Lift only the ordinary conversation input, not either Reader layout. */
+.local-agent--workbench:not(.local-agent--reading) .local-agent__composer-shell { padding-bottom: 12px; }
+.local-agent--workbench.local-agent--empty:not(.local-agent--reading) .local-agent__composer-shell { top: calc(50% - 12px); }
+
+.local-agent--workbench .local-agent__composer {
+  width: 100%;
+  border-radius: 18px;
+}
+
+.local-agent__jump-latest {
+  position: absolute;
+  z-index: 4;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  width: 34px;
+  height: 34px;
+  min-height: 34px !important;
+  place-items: center;
+  padding: 0 !important;
+  margin: 0;
+  border: 1px solid var(--ac-border-strong) !important;
+  border-radius: 999px !important;
+  background: var(--ac-surface-raised) !important;
+  color: var(--ac-muted) !important;
+  box-shadow: var(--ac-shadow-small);
+}
+
+/* The same viewport action joins the available editor accessories without adding an editor row. */
+.conversation-change-dock > .local-agent__jump-latest { position: static; transform: none; flex: none; order: -1; }
+
+.local-agent__jump-latest:hover {
+  background: var(--ac-surface-hover) !important;
+  color: var(--ac-foreground) !important;
+}
+
+.local-agent__jump-latest svg {
+  width: 17px;
+  height: 17px;
+}
+
+@media (max-width: 780px) {
+  .local-agent__permission-summary {
+    display: none;
+  }
+}
+
+.local-agent__send {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  min-height: 34px !important;
+  flex: 0 0 34px;
+  place-items: center;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: var(--ac-foreground-strong) !important;
+  color: var(--ac-surface) !important;
+}
+
+.local-agent__send svg {
+  width: 18px;
+  height: 18px;
+}
+
+.local-agent__send--stop svg {
+  width: 17px;
+  height: 17px;
+}

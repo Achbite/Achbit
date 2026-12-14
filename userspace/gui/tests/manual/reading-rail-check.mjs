@@ -12,14 +12,22 @@ export async function checkReadingRail({navigate,cmd,evaluate,until,click,frame,
   await expect(true);
   await until(visible('.achbit-gui-output-card'));
   await click(nav+' button:nth-of-type(8)');
-  const body=await evaluate("document.querySelector('.local-agent__body').scrollTop");
+  const scrollTop=()=>evaluate("document.querySelector('.local-agent__body').scrollTop");
+  const body=await scrollTop();
   assert.ok(body>0,'the test starts from a detached reading position');
-  await show('task'); await expect(false);
-  assert.equal(await evaluate("document.querySelector('.local-agent__body').scrollTop"),body);
+  for (const kind of ['task','output']) {
+    await show(kind);
+    await until(visible('.achbit-gui-'+kind+'-item'));
+    await frame();
+    assert.equal(await evaluate(visible(nav)),true,kind+' must leave message navigation available');
+    assert.equal(await scrollTop(),body,kind+' must preserve the reading position');
+  }
   assert.equal(await evaluate(visible('[data-ui-action="navigation.sidebar.settings"]')),true);
-  await show('output'); await until(visible('.achbit-gui-output-item')); await expect(false);
+  await click(nav+' button:first-of-type');
+  await until("document.querySelector('.local-agent__body').scrollTop < "+body);
   await resize(1000); await expect(true);
-  await resize(1440); await expect(false);
+  await resize(1121); await expect(true);
+  await resize(1440); await expect(true);
   await show('empty'); await expect(true);
   await click(reader); await until(visible('.local-agent__reader')); await expect(false);
   await click(reader); await expect(true);
@@ -32,6 +40,6 @@ export async function checkReadingRail({navigate,cmd,evaluate,until,click,frame,
   await click('[data-ui-action="navigation.sidebar.settings"]'); await expect(false);
   await click('[data-ui-action="navigation.toolbar.back"]'); await expect(true);
   await frame();
-  await record('message-navigation-reading-occupancy',{ordinary:'visible',wideTaskOrOutput:'hidden',stackedCard:'visible',
+  await record('message-navigation-reading-occupancy',{ordinary:'visible',wideTaskOrOutput:'visible',stackedCard:'visible',
     collaboration:'hidden',splitReader:'hidden',afterClose:'visible'},true);
 }

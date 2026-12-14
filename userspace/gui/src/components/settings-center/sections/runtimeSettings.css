@@ -1,0 +1,107 @@
+.settings-environment {
+  margin-bottom: 20px;
+  padding-inline: 18px;
+  font-size: var(--ac-font-body);
+  line-height: var(--ac-line-body);
+}
+
+.settings-environment > summary {
+  min-height: var(--ac-settings-row-height, 52px);
+  gap: 12px;
+  padding-block: 12px;
+  border-radius: 6px;
+}
+
+.settings-environment > summary strong {
+  flex: 1;
+  font-weight: var(--ac-weight-medium);
+}
+
+.settings-environment > summary span,
+.settings-environment__facts dt {
+  color: var(--ac-muted);
+}
+
+.settings-environment > .settings-group {
+  margin: 0 -18px;
+}
+
+.settings-environment > .settings-group > .settings-card {
+  margin-bottom: 6px;
+}
+
+.settings-environment__facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 32px;
+  margin: 4px 0 14px;
+  overflow-wrap: anywhere;
+  font-size: var(--ac-font-caption);
+}
+
+.settings-environment__facts dd {
+  margin: 0;
+  text-align: end;
+}
+
+.settings-environment__facts dd > div {
+  margin-top: 6px;
+}
+
+.settings-environment__facts dd > .settings-field__description {
+  text-align: inherit;
+}
+
+.settings-runtime-card .settings-actions > button[aria-disabled="true"] {
+  color: var(--ac-muted);
+  cursor: progress;
+}
+
+.settings-runtime-card .settings-update-status {
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+}
+
+.settings-update-status > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.settings-update-status svg {
+  color: var(--ac-success);
+  stroke-width: 2.2;
+}
+
+.settings-runtime-card .settings-card__body:has(.settings-update-status) {
+  row-gap: 0;
+}
+
+.settings-runtime-card .settings-update-status:not(:empty),
+.settings-runtime-card .settings-card__body > .settings-error {
+  padding-block-start: 10px;
+}
+
+.settings-runtime-card .settings-error {
+  color: var(--ac-danger);
+}
+
+@container (max-width: 560px) {
+  .settings-environment > summary span { max-width: 53%; text-align: end; }
+  .settings-environment__facts { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .settings-environment__facts dd { text-align: start; }
+}
+
+@container (max-width: 360px) {
+  .settings-environment > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .settings-environment > summary span { grid-row: 2; max-width: none; text-align: start; }
+  .settings-environment > summary svg { grid-column: 2; grid-row: 1 / 3; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-update-status > span { animation: settings-update-feedback 3s ease both; }
+}
+@keyframes settings-update-feedback {
+  0%, 100% { opacity: 0; }
+  5%, 91% { opacity: 1; }
+}

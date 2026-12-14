@@ -203,3 +203,27 @@ test('reopening a file selects its existing tab and preserves unrelated tabs and
   assert.equal(selected.expanded, true);
   assert.equal(state.activeId, unrelated.id);
 });
+
+test('only the current opening reports errors, while late successes may open in the background', async t => {
+  const { settleReaderOpen } = await setup(t);
+  let active = 0;
+  let context = 1;
+  const outcomes = [];
+  const open = (request, lifetime = context, sequence = ++active) => settleReaderOpen(request,
+    () => context === lifetime, () => active === sequence,
+    (target, activate) => outcomes.push([target, activate]), reason => outcomes.push(reason.message));
+  const first = Promise.withResolvers(), other = Promise.withResolvers();
+  const lateError = open(first.promise), lateSuccess = open(other.promise);
+  await open(Promise.resolve('newest'));
+  first.reject(new Error('obsolete browser error'));
+  other.resolve('another file');
+  await Promise.all([lateError, lateSuccess]);
+  const closing = Promise.withResolvers();
+  const old = open(closing.promise);
+  context++;
+  closing.reject(new Error('closed tab'));
+  await old;
+  await open(Promise.resolve('closed success'), 1);
+  await open(Promise.reject(new Error('visible error')));
+  assert.deepEqual(outcomes, [['newest', true], ['another file', false], 'visible error']);
+});

@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { ConnectionSummary, UsageBucket, UsageReport, UsageSeries } from '@achbit/protocol';
 import { Button } from '../../../ui-components';
+import { useUsageNavigation } from './useUsageNavigation';
 import { useModelLanguage } from './modelServiceSettings';
 import { formatUsageTokens } from './usageFormatting';
 import { reportedTokens, usageTrendRows, UsageTrendLegend, UsageTrendLines } from './UsageTrends';
@@ -23,14 +24,16 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
   const { buckets, totals, query } = report;
   const daily = query.granularity === 'day';
   const rows = useMemo(() => usageTrendRows(report, new Map(connections?.map(c => [c.id, c.name])), asOf), [report, connections, asOf]);
-  const max = useMemo(() => rows.reduce((highest, row) => Math.max(highest, ...row.values.map(v => v ?? 0)), 1), [rows]);
+  const max = useMemo(() => Math.max(1, ...buckets.map(bucket => reportedTokens(bucket) ?? 0)), [buckets]);
   const [hidden, setHidden] = useState(new Set<string>());
   const visible = useMemo(() => rows.filter(row => !hidden.has(row.key)), [rows, hidden]);
   const [hovered, setHovered] = useState<number | null>(null);
   const [focused, setFocused] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const area = useRef<HTMLDivElement>(null), plot = useRef<HTMLDivElement>(null);
-  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const point = useUsageNavigation(report, i => {
+    setFocused(i); setHovered(null); setPinned(null);
+  });
   const press = useRef<{id: number; x: number; y: number; axis?: 'x' | 'y'} | null>(null);
   const detailId = useId();
   const active = hovered ?? focused ?? pinned;
@@ -62,7 +65,7 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
   }
   function move(e: PointerEvent) {
     if (e.pointerType !== 'touch') {
-      setFocused(null); setPinned(null); setHovered(locate(e)); return;
+      setPinned(null); setHovered(locate(e)); return;
     }
     const start = press.current;
     if (start?.id !== e.pointerId) return;
@@ -84,17 +87,10 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
     if (daily && (e.pointerType === 'mouse' || pinned === i)) { reset(); onSelectDay(buckets[i]); }
     else if (e.pointerType !== 'mouse') { setHovered(null); setFocused(null); setPinned(i); }
   }
-  function navigate(e: KeyboardEvent<HTMLButtonElement>, i: number) {
-    if (e.key === 'Escape') { e.preventDefault(); reset(); e.currentTarget.blur(); return; }
-    const next = { ArrowLeft: Math.max(0, i - 1), ArrowRight: Math.min(buckets.length - 1, i + 1), Home: 0, End: buckets.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault(); buttons.current[next]?.focus({preventScroll:true});
-    setFocused(next); setHovered(null); setPinned(null);
-  }
   return <div className="focus-plot" ref={area}>
     <div className="model-chart-region focus-graph" onPointerMove={move} onPointerLeave={() => setHovered(null)}
       onPointerDown={begin} onPointerUp={end} onPointerCancel={() => { press.current = null; setHovered(null); }}>
-      <div className="model-chart" role="group" aria-label={text('Token 用量趋势，方向键切换时间点', 'Token usage trend. Use the arrow keys to change the time point.')}>
+      <div className="model-chart" role="group" aria-label={text('Token 用量趋势，方向键切换时间点', 'Token usage trend, use the arrow keys to change the time point')}>
         <div className="model-chart-grid" aria-hidden="true"><span>{formatUsageTokens(max)}</span><span>0</span></div>
         <div className="model-bars model-bars--trend" ref={plot}>
           {index !== null && <div className="usage-time-guide" aria-hidden="true" style={{left: `${(index + .5) * 100 / buckets.length}%`}} />}
@@ -112,12 +108,11 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
               return `${row.name}: ${value === null ? missing : exact(value) + coverage}`;
             }).join(' · ');
             return <button key={b.start} type="button" className="focus-day" data-has-mark={mark != null || undefined}
-              ref={el => { buttons.current[i] = el; }} style={{ left: `${(i + .5) * 100 / buckets.length}%`, top: `${mark == null ? 100 : 100 - 100 * mark / max}%` }}
+              {...point(i)} style={{ left: `${(i + .5) * 100 / buckets.length}%`, top: `${mark == null ? 100 : 100 - 100 * mark / max}%` }}
               aria-controls={detailId} aria-description={description}
               aria-label={`${b.label}: ${status || (count === null ? missing : exact(count) + ' tokens')}`}
-              onFocus={e => { if (e.currentTarget.matches(':focus-visible')) { setFocused(i); setHovered(null); setPinned(null); } }}
-              onBlur={() => setFocused(null)} onKeyDown={e => navigate(e, i)}
-              onClick={e => { if (e.detail === 0 && daily) onSelectDay(b); }} />;
+              onBlur={() => setFocused(null)}
+              onClick={e => { if (e.detail === 0 && daily) onSelectDay(buckets[hovered ?? i]); }} />;
           })}
         </div>
       </div>

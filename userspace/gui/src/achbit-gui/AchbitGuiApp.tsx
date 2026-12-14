@@ -1,4 +1,5 @@
 import { useUiPlugins } from '../ui-plugins/UiPlugins';
+import { DesktopPetProvider } from '../ui-plugins/composer-pet/DesktopPetProvider';
 import { installTextSelectionBoundary } from '../components/shared/textSelection';
 import '../components/shared/focus.css';
 import { ConversationDisplayProvider } from '../components/local-agent/ConversationDisplayProvider';
@@ -363,12 +364,14 @@ const AchbitGuiApp: React.FC = () => {
 
   return (<>
     <HostStartupDiagnostic status={apiStatus === 'connected' ? null : hostStartup} workspaceError={workspaceInitializationError} runtimeError={runtimeInitializationError} language={language} busy={kernelStartBusy} onRetry={() => void retryKernelStart()} />
-    <ConversationDisplayProvider><Suspense fallback={<BootFallback language={language} />}>
-      <AchbitWorkbenchLayout
-        apiStatus={apiStatus}
-        serverVersion={serverVersion}
-      />
-    </Suspense></ConversationDisplayProvider>
+    <DesktopPetProvider language={language}>
+      <ConversationDisplayProvider><Suspense fallback={<BootFallback language={language} />}>
+        <AchbitWorkbenchLayout
+          apiStatus={apiStatus}
+          serverVersion={serverVersion}
+        />
+      </Suspense></ConversationDisplayProvider>
+    </DesktopPetProvider>
   </>);
 };
 

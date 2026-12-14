@@ -76,7 +76,10 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
   await click(part('tweaks'));await until(`document.querySelector('${part('reset-tweaks')}')`);await click(part('reset-tweaks'));const reset=await settle(s=>s.heading==='生成回复'&&s.labels&&s.summary==='Plus · 3 轮对话'&&s.color!=='rgb(236, 52, 16)');
   await record('design-export-and-independent-reader',{png,secondary,reset},true);
   await navigate('preview-layout',{inline:'scenes'});await until(`document.querySelector('${part('tweaks')}')`);
-  await evaluate('window.previewLayout.configure(310,18,1.25)');await frame();await click(part('tweaks'));
+  await evaluate('window.previewLayout.configure(310,18,1.25)');await frame();
+  // Initial fitting can still move the dock after zoom changes.
+  await stableHit(part('tweaks'));await click(part('tweaks'));
+  await until(`document.querySelector('${part('reset-tweaks')}')`);
   const narrow=await evaluate(`(()=>{const card=document.querySelector('${card}'),b=card.getBoundingClientRect(),p=card.querySelector('.preview-design__panel').getBoundingClientRect(),f=card.querySelector('iframe').getBoundingClientRect(),nav=card.querySelector('.preview-design__nav').getBoundingClientRect(),t=card.querySelector('.preview-design__tweak').getBoundingClientRect();return {fits:p.left>=b.left-1&&p.right<=b.right+1,clear:f.bottom<=nav.top+1&&nav.right<=t.left+1,scrollable:p.height>0,oneRead:window.previewLayout.reads('scenes')===1}})()`);
   assert(Object.values(narrow).every(Boolean),JSON.stringify(narrow));await record('design-narrow-panel',narrow,true);
   await click('#outside');assert(!await evaluate(`document.querySelector('${card} .preview-design__panel')!==null`));

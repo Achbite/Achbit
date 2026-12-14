@@ -106,10 +106,37 @@ pub fn terminate_owned_process_tree_until(
     process: &mut OwnedHostProcess,
     deadline: Instant,
 ) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    if let Err(error) = signal_owned_process_group(process, libc::SIGKILL) {
+        return confirm_darwin_exit_after_signal_error(process, deadline, error);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     signal_owned_process_group(process, libc::SIGKILL)?;
     #[cfg(windows)]
     process.job.terminate_until(deadline)?;
+    wait_for_owned_tree_exit_until(process, deadline)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn confirm_darwin_exit_after_signal_error(
+    process: &mut OwnedHostProcess,
+    deadline: Instant,
+    error: std::io::Error,
+) -> std::io::Result<()> {
+    // Closing stdin and the owner's lifetime socket can race the child exiting.
+    // Darwin can return EPERM before that exit is waitable. Never signal a
+    // potentially recycled group again. Require the same two exit observations
+    // within the original deadline or return the original OS error.
+    if error.raw_os_error() != Some(libc::EPERM) {
+        return Err(error);
+    }
+    wait_for_owned_tree_exit_until(process, deadline).map_err(|_| error)
+}
+
+fn wait_for_owned_tree_exit_until(
+    process: &mut OwnedHostProcess,
+    deadline: Instant,
+) -> std::io::Result<()> {
     loop {
         let child_exited = process.child.try_wait()?.is_some();
         #[cfg(unix)]
@@ -150,6 +177,40 @@ fn signal_owned_process_group(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn darwin_signal_denial_requires_confirmed_child_and_group_exit() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "read -r release"])
+            .stdin(std::process::Stdio::piped());
+        let mut process = spawn_owned_host_process(&mut command).unwrap();
+        let os_error = std::io::Error::from_raw_os_error;
+        let failure = confirm_darwin_exit_after_signal_error(
+            &mut process,
+            Instant::now(),
+            os_error(libc::EPERM),
+        )
+        .unwrap_err();
+        assert_eq!(failure.raw_os_error(), Some(libc::EPERM));
+        assert!(process.child.try_wait().unwrap().is_none());
+        drop(process.child.stdin.take());
+        confirm_darwin_exit_after_signal_error(
+            &mut process,
+            Instant::now() + Duration::from_secs(3),
+            os_error(libc::EPERM),
+        )
+        .unwrap();
+        assert!(process.child.try_wait().unwrap().is_some());
+        assert!(!owned_process_group_exists(process.process_group_id));
+        let other = confirm_darwin_exit_after_signal_error(
+            &mut process,
+            Instant::now(),
+            os_error(libc::EINVAL),
+        )
+        .unwrap_err();
+        assert_eq!(other.raw_os_error(), Some(libc::EINVAL));
+    }
 
     #[test]
     fn stopping_an_exited_owned_child_reaps_its_process_group() {

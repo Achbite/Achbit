@@ -5,6 +5,8 @@ mod document;
 mod fonts;
 #[path = "../../shared/i18n.rs"]
 mod i18n;
+#[path = "../../shared/storage.rs"]
+mod storage;
 #[path = "../../shared/terminal_approval.rs"]
 mod terminal_approval;
 #[path = "../../shared/terminal_editor.rs"]

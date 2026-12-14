@@ -5,8 +5,7 @@ use super::{
 };
 use std::{sync::Mutex, time::Duration};
 use tauri::{
-    Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 #[derive(Default)]
@@ -184,13 +183,7 @@ pub(super) async fn act(window: WebviewWindow, expected: Option<String>) -> Resu
                 if session != requested || session.is_empty() {
                     return Err("completion_session_changed".into());
                 }
-                let main = handle.get_window("main").ok_or("main_window_unavailable")?;
-                handle
-                    .emit_to("main", "achbit:completion-open", session)
-                    .map_err(|e| e.to_string())?;
-                main.unminimize().map_err(|e| e.to_string())?;
-                main.show().map_err(|e| e.to_string())?;
-                main.set_focus().map_err(|e| e.to_string())?;
+                crate::reveal_session(&handle, &session)?;
             }
             finish(&handle, id)
         })();

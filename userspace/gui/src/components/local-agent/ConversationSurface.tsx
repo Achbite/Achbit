@@ -1,40 +1,91 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import { IconButton, UiIcon } from '../../ui-components';
+import { usePreviewMove, type PreviewPoint } from '../shared/usePreviewMove';
 
 interface ConversationSurfaceProps {
-  memberView: string | null;
+  floatingFor: string | null;
   title: string;
   language: UiLanguage;
   input: RefObject<HTMLTextAreaElement | null>;
-  leaveMember(): void;
+  nativePage: boolean;
+  hasDraft: boolean;
+  attachmentCount: number;
+  needsReply: boolean;
+  modelRequest?: number;
+  leaveMember?(): void;
   children: ReactNode;
 }
 
-/** Keep the conversation and its editor mounted while the member Reader owns the workspace. */
-export function ConversationSurface({ memberView, title, language, input, leaveMember, children }: ConversationSurfaceProps) {
+// The anchor is relative to the work area so moving the sidebar or resizing the window keeps it in reach.
+function useChatAnchor() {
+  const launcher = useRef<HTMLButtonElement>(null);
+  const [anchor, setAnchor] = useState<CSSProperties>();
+  function center() {
+    const el = launcher.current;
+    return el && { left: el.offsetLeft + el.offsetWidth / 2, top: el.offsetTop + el.offsetHeight / 2 };
+  }
+  function move({ left, top }: PreviewPoint) {
+    const bounds = launcher.current?.offsetParent;
+    if (!bounds?.clientWidth || !bounds.clientHeight) return;
+    const percent = (value: number, extent: number) => Math.max(0, Math.min(100, value * 100 / extent)) + '%';
+    setAnchor({ '--chat-x': percent(left, bounds.clientWidth), '--chat-y': percent(top, bounds.clientHeight) } as CSSProperties);
+  }
+  const drag = usePreviewMove(center, move);
+  function nudge(key: string) {
+    const point = center();
+    if (!point) return false;
+    switch (key) {
+      case 'Home': setAnchor(undefined); return true;
+      case 'ArrowLeft': point.left -= 16; break;
+      case 'ArrowRight': point.left += 16; break;
+      case 'ArrowUp': point.top -= 16; break;
+      case 'ArrowDown': point.top += 16; break;
+      default: return false;
+    }
+    move(point);
+    return true;
+  }
+  return { launcher, anchor, drag, nudge };
+}
+
+/** Keep a single transcript and editor mounted across split, full Reader and minimized views. */
+export function ConversationSurface({ floatingFor, title, language, input, nativePage, hasDraft, attachmentCount,
+  needsReply, modelRequest, leaveMember, children }: ConversationSurfaceProps) {
   const [openedFor, setOpenedFor] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const launcher = useRef<HTMLButtonElement>(null);
   const minimize = useRef<HTMLButtonElement>(null);
-  const restoreLauncher = useRef(false);
+  const { launcher, anchor, drag, nudge } = useChatAnchor();
+  const focusNext = useRef<'launcher' | 'input' | null>(null);
   const panelId = useId();
-  const floating = memberView !== null;
-  const open = floating && openedFor === memberView;
+  const floating = floatingFor !== null;
+  const open = floating && openedFor === floatingFor;
+
+  // Keep work in progress visible on entry. A manual minimize lasts until a new action needs attention.
+  const previous = useRef({ view: null as string | null, attachmentCount, needsReply, modelRequest });
+  useLayoutEffect(() => {
+    const last = previous.current;
+    previous.current = { view: floatingFor, attachmentCount, needsReply, modelRequest };
+    if (last.view !== floatingFor) {
+      setOpenedFor(needsReply || hasDraft || attachmentCount ? floatingFor : null);
+    } else if (floatingFor && (attachmentCount > last.attachmentCount || (needsReply && !last.needsReply)
+      || (modelRequest && last.modelRequest !== modelRequest))) {
+      setOpenedFor(floatingFor);
+    }
+  }, [floatingFor, attachmentCount, needsReply, hasDraft, modelRequest]);
 
   useLayoutEffect(() => {
-    if (openedFor !== memberView) setOpenedFor(null);
-    if (open) {
+    if (open && focusNext.current === 'input') {
       const target = input.current && !input.current.disabled ? input.current : minimize.current;
       target?.focus({ preventScroll: true });
-    } else if (restoreLauncher.current) {
+    } else if (!open && focusNext.current === 'launcher') {
       launcher.current?.focus({ preventScroll: true });
-      restoreLauncher.current = false;
     }
-  }, [input, memberView, open, openedFor]);
+    focusNext.current = null;
+  }, [input, launcher, open]);
 
   function minimizeChat() {
-    restoreLauncher.current = true;
+    focusNext.current = 'launcher';
     setOpenedFor(null);
   }
 
@@ -54,17 +105,25 @@ export function ConversationSurface({ memberView, title, language, input, leaveM
   return <>
     <div className={`local-agent__chat-surface${floating ? ' local-agent__chat-surface--floating' : ''}`}
       id={panelId} ref={panel} role={floating ? 'dialog' : undefined}
+      style={floating ? anchor : undefined} data-native-overlay={open || undefined}
       aria-label={floating ? t(language, 'agent.conversation.main') : undefined} inert={floating && !open}>
       {floating && <header className="local-agent__chat-heading">
-        <UiIcon name="session" /><strong>{title}</strong>
+        <UiIcon name="message" /><strong>{title}</strong>
         <IconButton icon="minus" size="compact" ref={minimize} aria-label={t(language, 'agent.conversation.minimize')} onClick={minimizeChat} />
       </header>}
       {children}
     </div>
-    {floating && !open && <IconButton ref={launcher} icon="session" className="local-agent__chat-launcher"
+    {floating && !open && <IconButton ref={launcher} icon="message" className="local-agent__chat-launcher"
       aria-label={t(language, 'agent.conversation.open')} aria-haspopup="dialog" aria-controls={panelId} aria-expanded={false}
-      onClick={() => setOpenedFor(memberView)} onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented && !event.repeat && !event.nativeEvent.isComposing) {
+      style={anchor} data-native-page={nativePage || undefined} {...drag.handlers}
+      onClick={event => {
+        if (event.detail && drag.moved.current) return;
+        focusNext.current = 'input';
+        setOpenedFor(floatingFor);
+      }} onKeyDown={event => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (nudge(event.key)) event.preventDefault();
+        if (event.key === 'Escape' && leaveMember && !event.repeat) {
           event.preventDefault();
           leaveMember();
         }

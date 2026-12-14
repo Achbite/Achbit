@@ -161,6 +161,19 @@ pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> std::io::Result<Pat
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
                     return Err(error);
                 };
+                // Windows reports PATH_NOT_FOUND for a child of a regular file.
+                // Only a missing directory chain can be a future write target.
+                #[cfg(windows)]
+                match parent.metadata() {
+                    Ok(meta) if !meta.is_dir() => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::NotADirectory,
+                            error,
+                        ));
+                    }
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
                 tail.push(name.to_os_string());
                 existing = parent;
             }
@@ -275,6 +288,16 @@ pub(crate) fn macos_system_read_paths() -> Vec<PathBuf> {
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn macos_path_spellings(path: &Path) -> Vec<PathBuf> {
+    // SBPL always consumes POSIX paths, including when testing on Windows.
+    fn spelling(root: &str, suffix: &Path) -> PathBuf {
+        let mut path = std::ffi::OsString::from(root);
+        if !suffix.as_os_str().is_empty() {
+            path.push("/");
+            path.push(suffix);
+        }
+        PathBuf::from(path)
+    }
+
     let mut paths = vec![path.to_path_buf()];
     for (canonical, alias) in [
         ("/private/etc", "/etc"),
@@ -282,9 +305,9 @@ pub(crate) fn macos_path_spellings(path: &Path) -> Vec<PathBuf> {
         ("/private/tmp", "/tmp"),
     ] {
         if let Ok(suffix) = path.strip_prefix(canonical) {
-            paths.push(Path::new(alias).join(suffix));
+            paths.push(spelling(alias, suffix));
         } else if let Ok(suffix) = path.strip_prefix(alias) {
-            paths.push(Path::new(canonical).join(suffix));
+            paths.push(spelling(canonical, suffix));
         }
     }
     paths

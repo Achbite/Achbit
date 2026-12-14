@@ -9,8 +9,8 @@ This directory contains the current local Agent Runtime machine contracts. It ha
 | Fact owner | Database creation contract | Current `user_version` | Responsibilities |
 | --- | --- | ---: | --- |
 | Host Catalog | `catalog.sql` | 2 | Projects, Host-private workspaces, project directory-index templates, Session classification, original file/directory locations, and Session-owned text resources and work directories |
-| Session | `session.sql` | 7 | Creation snapshots, journal, command replay, conversation directory index, cross-run Plan/Todo, Provider turn terminal state, control rejection, request receipts, usage, and run-runtime release receipts |
-| Kernel | `tool-record.sql` | 1 | Immutable ToolRecords for the lifetime of a Session |
+| Session | `session.sql` | 0 on creation | Creation snapshots, journal, command replay, conversation directory index, cross-run Plan/Todo, Provider turn terminal state, control rejection, request receipts, usage, and run-runtime release receipts |
+| Kernel | `tool-record.sql`, `unconfirmed-runtime-resources.sql` | 1 | Immutable ToolRecords during a Session and minimal ownership evidence for unresolved cleanup |
 
 `schema.json` defines the current wire schema between UI, CLI, TUI, Host, Session, and Kernel. SQL constrains each store's persistence boundary; it does not replace the wire schema or authorize inferring facts across owners.
 
@@ -73,15 +73,19 @@ Native attempts read their exact Session and run journal. External attempts reta
 ## Opening rules
 
 - If the file does not exist or the database is empty, execute its current creation contract.
-- If `user_version` exactly matches the current version, validate required tables and open it.
-- Reject every other version. Do not migrate, infer, poll, read an old root, or delete user data automatically.
-- Each owner interprets its own `user_version`; one store's version says nothing about another's.
+- Catalog and ToolRecord require their respective `user_version` and validate the required schema.
+- Session checks the fields it reads from sessions, workspace bindings, events and commands. It preserves the stored `user_version`, including historical values. Event admission checks the event kind.
+- Reject a store that fails its checks. Keep user data in place and surface the original error.
 
 ## Deletion and history boundaries
 
-Deleting a root Session includes its owned descendants and any dedicated review Session identified by the collaboration records. A running task, an unconfirmed process release, or an independent reference to a private directory blocks deletion for the whole family. The error identifies the task, service, or referencing project or Session. Stop the work or remove the reference before retrying.
+Deleting a root Session includes its owned descendants and any dedicated review Session identified by the collaboration records. A task still owned by this Host, an unconfirmed external member release, or an independent reference to a private directory blocks deletion for the whole family. The error identifies the task, service, or referencing project or Session. Stop the work or remove the reference before retrying.
 
-After these checks the Host records the family and the identities of its private directories in the Catalog extension `session-family-cleanup.sql`. While that record exists the Host reserves the directories and rejects new writes for the family. A cleanup error leaves the root available for retry. Host startup resumes the same cleanup and removes the record when the archive, owned directories, and Catalog entries have been released. A directory whose identity has changed requires resolution before cleanup can finish.
+An interrupted archive with no current owner remains deletable. Before discarding it, Kernel checks each managed start receipt against the latest Session status for the same session, run, job, call and attempt. A missing first process update does not prove that a started job exited. On Linux and macOS a live guardian watches Host Shell execution from inside its own process group. Its private launch receipt preserves the command's wait status across group teardown. This covers same-group descendants and grants no authority to signal an archived PID.
+
+After authorization and immediately before Shell execution, Kernel records the same minimal attempt identity and reason. The matching ToolRecord replaces it atomically. This covers a crash before either Session progress or the managed start receipt, without treating approval as execution. If cleanup cannot be confirmed, deletion atomically retains the session, run, call, attempt and known job identifiers and a reason in `unconfirmed_runtime_resources`. Missing older attempt or job identifiers use empty strings. The record contains no command, conversation text, tool output or PID. Failure to preserve it aborts the archive deletion. These records cannot authorize execution or stand in for a release. Pending workspace Shell cleanup, including missing evidence that cannot rule out workspace Shell use, protects the shared npm, pip and yarn caches across restarts. Known Host-only commands and container resources do not independently protect those package caches. Restart and elapsed time do not resolve missing evidence.
+
+Before archive deletion, the Host records the family and the identities of its private directories in the Catalog extension `session-family-cleanup.sql`. While that record exists the Host reserves the directories and rejects new writes for the family. A cleanup error leaves the root available for retry. Host startup resumes the same cleanup and removes the record when the archive, owned directories, and Catalog entries have been released. A directory whose identity has changed requires resolution before cleanup can finish.
 
 Deleting a Session is an aggregate operation: remove its Catalog entry, Session archive, private directory-index relationships, owned text resources and work directory, and ToolRecords together. References to these resources become invalid. Original external files and directories remain. Ordinary tool calls cannot arbitrarily modify or delete ToolRecords; only Host-coordinated Session aggregate purging may delete them.
 

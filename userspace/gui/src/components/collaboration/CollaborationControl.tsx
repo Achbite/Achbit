@@ -3,7 +3,7 @@ import { TeamSettingsButton } from './TeamSettingsButton';
 import { HumanBlockers } from './HumanBlockers';
 import { NativeDecisionNotices } from './NativeMemberDecision';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import React, { useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { Button, RadioSegment, SegmentedControl, UiIcon } from '../../ui-components';
 import { useLocalAgentStore } from '../../state/localAgentStore';

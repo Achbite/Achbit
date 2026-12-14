@@ -6,6 +6,32 @@ The six most recently visited Sessions retain their desktop reading views in mem
 
 While preparing a cold conversation, the desktop shows loading until it has the selected projection and model information. Image attachments already occupy their ordered slots. Visible thumbnails and file details load separately. Child outputs with information still outstanding show a loading status in the output panel. Actual read failures retain their source error.
 
+## Search, branch and annotate
+
+Use the magnifying glass next to **New chat** to find your own earlier requests. Select a result to open the source. The desktop search is a user action. The model sees a narrower scope described in [Session query](session-query.md). Review the history button beside an answer to inspect sources the Agent actually opened.
+
+Use **Branch to new chat** beside a completed answer to keep the visible conversation through that reply. Later turns, running jobs, prior compaction summaries and permission decisions stay with the source. The new chat has its own work directory. Project files still refer to the same project. Retained input copies and published files are independent of deleting the parent. The branch cannot automatically discover later answers through its ancestors or sibling branches. In CLI and TUI, use `/branch` after the last completed reply or supply the message ID.
+
+Select text within one message or a file preview, right-click, then choose **Annotate selection**. Type in the bubble beside the highlighted passage and add the comment to your draft. For a browser annotation, the bubble appears beside the selected element or region. Open the annotation count in the composer to edit or remove individual comments in the order you added them. Sending attaches the passage, source identifier and comment as a read-only input for the Agent. A preview annotation does not edit the file.
+
+## Opening links and finding files
+
+An HTTP or HTTPS link opens in your browser, including web addresses that end in a filename. On desktop, a local folder link opens that folder in the system file manager. Expanding a tree row still navigates the built-in tree.
+
+Click a readable file to preview it in Achbit. You can keep an existing VS Code preference for supported files. To find a local original, right-click a file link or an output and choose **Show in folder**. macOS and Windows select the file. Linux opens its containing directory.
+
+Clicking a recognized archive, installer or unsupported binary takes you to its original location. Achbit does not run or unpack the file. For an unfamiliar file type, a local desktop click can check up to the first 8 KiB under the original file permission. The sample can miss a binary signature farther into a file. Use **Show in folder** if the file cannot be previewed. A remote session cannot reveal a remote path on your computer. A saved copy without an available original stays in the archive viewer.
+
+Hover over a table or focus it with the keyboard to copy its cells, save a picture or open a larger view. A wide table scrolls horizontally within the message.
+
+## Data and storage
+
+Open **Settings → Data & storage** to count conversations and inspect disk use. Shared space, rebuildable data and expected release can overlap. A release estimate excludes shared database space that may remain allocated after deletion. Review the source and child agents before permanent removal. Unrecognized directories need inspection. Archiving hides a chat from the ordinary list and leaves its history settings in place. When removing a project, its chats remain in the ordinary list with history sharing off unless you explicitly allow it.
+
+**Automatically summarize recent tasks** starts off. Enabling requires confirming a model and connection. The initial recommendation counts distinct main tasks from the last 30 days. Changes in usage do not switch the confirmed connection. The worker can send limited excerpts from tasks with tool activity, failure or edited requests in the last 30 days. This incurs additional model usage. It checks for active work before sending. A running model call, tool, managed process or runtime setup and cleanup defers the next summary. Waiting for a reply, approval, scheduled wake-up or retry timer allows summaries of other eligible chats to continue. A chat with an unfinished run or incomplete history index remains ineligible until it is ready.
+
+**Summarized tasks** shows the newest 100 summaries first. A plus sign means more are available. Choose **Load earlier** to append another page or **Refresh** to return to the latest page. Opening a source takes you to the original message. Removing a summary keeps its source chat and prevents automatic regeneration of that summary. Changing lookup permissions resets the list on the next request. Ordinary chat, compaction within an active conversation and on-demand retrieval are separate.
+
 ## Markdown text, footnotes and images
 
 Conversation messages and Markdown files use the same emphasis rules: for example, `**标签：**正文` emphasizes the label and colon, not the following text. Each rendered document owns its footnotes, including links back to repeated citations. A question option keeps its paragraphs and image descriptions readable as text; selecting it still submits the option ID.

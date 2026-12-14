@@ -11,7 +11,7 @@ from contextlib import closing
 spec = importlib.util.spec_from_file_location('support', Path(__file__).with_name('support.py'))
 h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
 check = h.require
-LABEL = 'Skill references (choose by summary; open an entry as needed):'
+LABEL = 'Skill references:'
 SECRET = 'BODY_ONLY_FIXTURE_TOKEN'
 
 
@@ -29,12 +29,21 @@ class Provider(h.MockProviderHandler):
             messages = body['messages']; texts = [h.message_text(m.get('content')) for m in messages]
             self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.send_header('connection','close'); self.end_headers()
             s.requests_count += 1
+            check(not any('choose by summary; open an entry as needed' in t for t in texts), 'unopened Skill usage guidance')
             check(SECRET not in '\n'.join(texts), 'a body entered context without a read')
             system = [m for m in messages if m['role'] in ('system','developer')]
             check(not any(LABEL in h.message_text(m['content']) for m in system), 'dynamic references in system')
-            if s.prefix is None: s.prefix = (system, body['tools'])
-            check((system, body['tools']) == s.prefix, 'system or callable declarations changed across pure discoveries')
-            if 'Write a concise Markdown handoff' in texts[-1]:
+            summarizing = 'Write a concise Markdown handoff' in texts[-1]
+            if s.prefix is None:
+                layout = [m for m in system if 'Answer simple questions directly.' in h.message_text(m['content'])]
+                check(len(layout) == 1 and 'consider a fenced mermaid block' in h.message_text(layout[0]['content']),
+                      'one conversation formatting component expected on the user turn')
+                # Pure discoveries keep the entire prefix. The internal summary omits exactly the reply slice.
+                s.prefix = system, body['tools']
+                s.summary_prefix = [m for m in system if m != layout[0]], body['tools']
+            check((system, body['tools']) == (s.summary_prefix if summarizing else s.prefix),
+                  'system or callable declarations changed across pure discoveries')
+            if summarizing:
                 s.summaries += 1; self._send_text(f'Background {s.summaries}: inspected one source file.'); return
             markers = [(i, json.loads(t.split('\n')[1])) for i,t in enumerate(texts) if t.startswith(LABEL+'\n')]
             check(bool(markers), f'no discovery on {s.stage}: {texts[-3:]}')
@@ -57,6 +66,9 @@ class Provider(h.MockProviderHandler):
             check(len(active)==1 and active[0]['shortDescription']==wanted, f'{s.stage}: wrong latest reference: {markers}')
             check('FALLBACK_VARIANT' not in '\n'.join(texts), 'project convention lost to product fallback')
             if s.stage=='start':check('SERVER_CONVENTION' not in '\n'.join(texts),'sibling pre-scanned')
+            sibling = 'DESKTOP_CONVENTION' if s.stage == 'two' else 'SERVER_CONVENTION'
+            check(not any(r['shortDescription'] == sibling for _,rs in markers for r in rs),
+                  'inactive sibling advertised after the next read')
             s.route[s.stage]=active[0];self._send_text(f'{s.stage}: {wanted}; no Skill body needed.')
         except Exception as error:
             s.record_failure(error);self.close_connection=True

@@ -1,9 +1,6 @@
 //! Platform implementations of the existing workspace Shell policy.
 pub(crate) mod diagnostics;
-#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
-use achbit_kernel_abi::KernelError;
-#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
-use achbit_kernel_abi::KernelResult;
+use achbit_kernel_abi::{KernelError, KernelResult};
 use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 use std::path::Path;
@@ -46,6 +43,16 @@ pub struct SandboxProcessRequest<'a> {
 pub trait SandboxBackend: Send + Sync {
     fn id(&self) -> &str;
     fn probe(&self) -> SandboxStatus;
+    /// Check the already admitted request, without executing it or changing its
+    /// grants. Backends with per-launch enforcement must check the real process
+    /// in execute even if their environment probe succeeded.
+    fn check_support(
+        &self,
+        _request: &SandboxProcessRequest<'_>,
+        _environment_revision: u64,
+    ) -> Result<(), String> {
+        self.probe().require(self.id())
+    }
     fn execute(
         &self,
         request: SandboxProcessRequest<'_>,
@@ -66,6 +73,37 @@ impl std::fmt::Debug for SandboxBackendRegistry {
 }
 
 impl SandboxBackendRegistry {
+    pub(crate) fn execute(
+        &self,
+        request: SandboxProcessRequest<'_>,
+        environment_revision: u64,
+    ) -> KernelResult<crate::executors::KernelToolExecutionResult> {
+        use diagnostics::{Phase, Trace};
+        let files = &request.context.file_access;
+        let selected = files
+            .sandbox_backend
+            .as_deref()
+            .unwrap_or("platform-default");
+        let backend = self.resolve(selected).map_err(|error| {
+            if cfg!(any(windows, target_os = "macos")) {
+                Trace::selected(selected, files.network_access).error(error)
+            } else {
+                error
+            }
+        })?;
+        if let Err(reason) = backend.check_support(&request, environment_revision) {
+            let mut trace = Trace::selected(backend.id(), files.network_access);
+            trace.at(Phase::Resolve, "healthCheck");
+            return Err(trace.error(unavailable(
+                request.invocation.input.tool_id().as_str(),
+                format!(
+                    "Workspace command not launched: selected environment check failed: {reason}"
+                ),
+            )));
+        }
+        backend.execute(request)
+    }
+
     pub fn new(backends: Vec<Box<dyn SandboxBackend>>) -> Result<Self, String> {
         let mut ids = std::collections::BTreeSet::new();
         for backend in &backends {
@@ -116,6 +154,30 @@ impl SandboxBackend for NativeSandboxBackend {
     fn probe(&self) -> SandboxStatus {
         probe()
     }
+    fn check_support(
+        &self,
+        request: &SandboxProcessRequest<'_>,
+        _environment_revision: u64,
+    ) -> Result<(), String> {
+        if !cfg!(windows) && request.context.file_access.git_tag_grant.is_some() {
+            return Err("This sandbox cannot enforce a Windows one-call Git tag grant.".into());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let shell = request.shell.ok_or("Prepared shell is missing")?;
+            let path = request
+                .execution_path
+                .ok_or("Prepared execution PATH is missing")?;
+            if shell.tool != request.invocation.input.tool_id().as_str() {
+                return Err("Shell does not match the prepared execution environment".into());
+            }
+            probe_for_revision(_environment_revision, shell, path).require(self.id())?;
+        }
+        // LPAC verifies the actual suspended token and grants on each call.
+        // Bubblewrap sets up namespaces for the actual command. Preserve their
+        // native errors rather than substituting a cached environment warning.
+        Ok(())
+    }
     fn execute(
         &self,
         request: SandboxProcessRequest<'_>,
@@ -126,6 +188,12 @@ impl SandboxBackend for NativeSandboxBackend {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod macos;
+/// Fixed across the workspace launcher, both guardians and Debug Git. Each
+/// consumer still owns its own policy. Never resolve the launcher on PATH.
+#[cfg(unix)]
+pub const MACOS_SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 #[cfg(windows)]
 pub mod windows;
 #[cfg(any(windows, test))]
@@ -140,6 +208,19 @@ pub struct SandboxStatus {
 }
 
 impl SandboxStatus {
+    fn require(self, selected: &str) -> Result<(), String> {
+        if self.backend != selected {
+            return Err(format!(
+                "Check reported backend {} instead of {selected}",
+                self.backend
+            ));
+        }
+        if !self.available {
+            return Err(self.reason.unwrap_or_else(|| "unconfirmed".into()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn observed(backend: &str, result: Result<(), String>) -> Self {
         Self {
             backend: backend.into(),
@@ -150,6 +231,8 @@ impl SandboxStatus {
 }
 
 struct ShellProbe {
+    #[cfg(target_os = "macos")]
+    programs: [macos::Executable; 2],
     revision: u64,
     shell: crate::shell_environment::ShellProgram,
     execution_path: String,
@@ -159,7 +242,7 @@ struct ShellProbe {
 static PROBED: std::sync::Mutex<Option<ShellProbe>> = std::sync::Mutex::new(None);
 
 /// The support check starts a real sandboxed process. Settings reads and new runs
-/// reuse its result until the environment revision changes or setup runs again.
+/// reuse its result until the environment, Darwin executables or setup changes.
 pub fn probe_for_revision(
     revision: u64,
     shell: &crate::shell_environment::ShellProgram,
@@ -168,8 +251,21 @@ pub fn probe_for_revision(
     let mut probed = PROBED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    #[cfg(target_os = "macos")]
+    let programs = match macos::probe_programs(&shell.executable) {
+        Ok(programs) => programs,
+        Err(reason) => {
+            *probed = None;
+            return SandboxStatus::observed(native_backend_id(), Err(reason));
+        }
+    };
     if let Some(cached) = probed.as_ref() {
-        if cached.revision == revision
+        #[cfg(target_os = "macos")]
+        let current = cached.programs == programs;
+        #[cfg(not(target_os = "macos"))]
+        let current = true;
+        if current
+            && cached.revision == revision
             && cached.shell == *shell
             && cached.execution_path == execution_path
         {
@@ -184,7 +280,19 @@ pub fn probe_for_revision(
     );
     #[cfg(not(any(windows, target_os = "macos")))]
     let status = probe();
+    #[cfg(target_os = "macos")]
+    if macos::probe_programs(&shell.executable).as_ref() != Ok(&programs) {
+        *probed = None;
+        return SandboxStatus::observed(
+            native_backend_id(),
+            Err(status.reason.unwrap_or_else(|| {
+                "The selected shell or sandbox launcher changed during the isolation check.".into()
+            })),
+        );
+    }
     *probed = Some(ShellProbe {
+        #[cfg(target_os = "macos")]
+        programs,
         revision,
         shell: shell.clone(),
         execution_path: execution_path.into(),
@@ -229,7 +337,6 @@ pub fn probe() -> SandboxStatus {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn unavailable(tool: &str, message: impl Into<String>) -> KernelError {
     KernelError::Structured {
         code: if tool == "powershell" {
