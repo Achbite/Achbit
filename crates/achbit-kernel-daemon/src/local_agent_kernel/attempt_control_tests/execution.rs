@@ -13,14 +13,14 @@ fn model_approval_requires_explicit_current_delegation_and_a_review_fact() {
     }
     let (kernel, mut request, _) = kernel_with_request(
         Arc::new(Workspace),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"printf review","requestHostPermission":"Use the selected environment"}),
     );
     let mut effect = kernel.prepare_tool(&request).unwrap();
     kernel.journal.append(&json!({"type":"tool.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
-        "payload":{"providerCallId":"provider:review","attemptId":request.attempt_id,"toolName":"bash","input":request.input}})).unwrap();
+        "payload":{"providerCallId":"provider:review","attemptId":request.attempt_id,"toolName":SHELL_TOOL,"input":request.input}})).unwrap();
     kernel.journal.append(&json!({"type":"approval.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
-        "payload":{"approvalId":"approval:review","preview":effect.preview("bash")}})).unwrap();
+        "payload":{"approvalId":"approval:review","preview":effect.preview(SHELL_TOOL)}})).unwrap();
     kernel.journal.append(&json!({"type":"approval.resolved","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
         "payload":{"approvalId":"approval:review","commandId":"decision:review","decision":"allow","source":"agent","authorityId":"authority:review","authorizationScope":"runHostShell"}})).unwrap();
     request.non_workspace_authority = Some(NonWorkspaceAuthority {
@@ -476,7 +476,7 @@ fn invalid_bound_tool_input_returns_a_rejection_before_resolution_or_tool_record
     }
     let (kernel, request, catalog) = kernel_with_request(
         Arc::new(UnexpectedResolver),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"pwd", "executionMode":"read"}),
     );
     let reply = kernel.execute(request.clone()).unwrap();

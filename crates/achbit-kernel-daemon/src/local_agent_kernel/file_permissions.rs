@@ -562,7 +562,7 @@ impl PreparedEffect {
 mod tests {
     use super::*;
     use crate::local_agent_kernel::attempt_control_tests::{
-        enable_manual_plan, kernel_with_request,
+        enable_manual_plan, kernel_with_request, SHELL_TOOL,
     };
 
     struct Resources(PathBuf);
@@ -867,7 +867,7 @@ mod tests {
     #[test]
     fn resource_addresses_do_not_grant_external_reads_or_writes() {
         let resources = resources();
-        for tool in ["fs.read", "fs.write", "bash"] {
+        for tool in ["fs.read", "fs.write", SHELL_TOOL] {
             let input = match tool {
                 "fs.read" => json!({"workspaceId":"resource:outside", "path":"target.txt"}),
                 "fs.write" => {
@@ -905,7 +905,7 @@ mod tests {
         let target = outside.join("target.txt");
         let (kernel, mut request, catalog) = kernel_with_request(
             resources.clone(),
-            "bash",
+            SHELL_TOOL,
             json!({"workspaceId":"workspace:test", "command":"cat reference",
                 "requestFileAccess":{"read":[outside]}}),
         );
@@ -1016,15 +1016,15 @@ mod tests {
                 json!({"workspaceId":"workspace:test","path":target,"content":"not authorized"}),
             ),
             (
-                "bash",
+                SHELL_TOOL,
                 json!({"workspaceId":"workspace:test","command":"host check","requestHostPermission":"Need Host"}),
             ),
             (
-                "bash",
+                SHELL_TOOL,
                 json!({"workspaceId":"workspace:test","command":"network check","requestNetworkPermission":"Need network"}),
             ),
             (
-                "bash",
+                SHELL_TOOL,
                 json!({"workspaceId":"workspace:test","command":"mixed file access","requestFileAccess":{"read":[outside],"write":[outside]}}),
             ),
         ] {

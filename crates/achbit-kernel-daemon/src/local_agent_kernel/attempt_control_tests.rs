@@ -1,6 +1,21 @@
 use super::admission::{authority_covers, plan_operation_covers};
 use super::*;
 
+pub(super) const SHELL_TOOL: &str = if cfg!(windows) { "powershell" } else { "bash" };
+
+fn fixture_shell() -> achbit_kernel_runtime::shell_environment::ShellProgram {
+    let (executable, dialect) = if cfg!(windows) {
+        ("pwsh.exe", "powershell7")
+    } else {
+        ("bash", "bash")
+    };
+    achbit_kernel_runtime::shell_environment::ShellProgram {
+        tool: SHELL_TOOL.into(),
+        executable: executable.into(),
+        dialect: dialect.into(),
+    }
+}
+
 pub(super) fn kernel_with_request(
     resolver: Arc<dyn WorkspaceResolverPort>,
     tool_name: &str,
@@ -104,7 +119,7 @@ pub(super) fn kernel_with_workspaces(
                 "runRuntimeSnapshotRef":"runtime:test", "extensionGenerationRef":"extension:test",
                 "kernelCatalogSnapshotRef":catalog["kernelCatalogSnapshotRef"],
                 "provider":{"providerRuntimeRef":"provider:test", "profileId":"profile:test", "contextWindowTokens":4096, "maxOutputTokens":512, "apiSurface":"chatCompletions", "hostedWebSearch":"none"},
-                "webSearch":{"owner":"unavailable"}, "environment":{"os":"fixture","arch":"fixture","locale":null,"responseLanguage":null,"userShell":null,"executionTarget":{"kind":"native"},"shell":{"tool":"bash","executable":"bash","dialect":"bash"},"executionPath":"fixture-bin","shellAvailable":true,"workspaceShellSupported":true,"developerCommands":[]}, "instructions":[], "tools":tools,
+                "webSearch":{"owner":"unavailable"}, "environment":{"os":"fixture","arch":"fixture","locale":null,"responseLanguage":null,"userShell":null,"executionTarget":{"kind":"native"},"shell":fixture_shell(),"executionPath":"fixture-bin","shellAvailable":true,"workspaceShellSupported":true,"developerCommands":[]}, "instructions":[], "tools":tools,
                 "toolPromptContributions":[], "providerToolAliases":aliases,
                 "selectedPlugins":{"catalogRevision":"plugins:test","plugins":[]}
             }}

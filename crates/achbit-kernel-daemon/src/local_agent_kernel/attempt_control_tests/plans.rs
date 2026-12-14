@@ -83,7 +83,7 @@ fn workdir_plan_admission_preserves_shell_and_parent_scope() {
     }
     let (kernel, request, _) = kernel_with_workspaces(
         Arc::new(Workspaces),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"printf approved", "requestHostPermission":"Inspect the host environment"}),
         crate::local_agent_product_tools::test_product_tools(),
         KernelExecutorConfig::default(),
@@ -101,7 +101,7 @@ fn workdir_plan_admission_preserves_shell_and_parent_scope() {
     };
     let temp = json!([
         {"workspaceId":"workspace:test","operation":"fs.write","target":"draft.txt"},
-        {"workspaceId":"workspace:test","operation":"bash","command":"printf approved",
+        {"workspaceId":"workspace:test","operation":SHELL_TOOL,"command":"printf approved",
             "writablePaths":[{"path":"drafts","kind":"directory"}]}]);
     assert_eq!(
         admission(temp.clone()).unwrap(),
@@ -227,7 +227,7 @@ fn file_requests_cannot_replace_bound_project_write_authority() {
     assert!(!projects.0.join("second/result.txt").exists());
     let (kernel, request, _) = kernel_with_request(
         projects.clone(),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"printf unauthorized > result.txt",
             "requestFileAccess":{"write":[projects.0.join("first")]}}),
     );
@@ -281,7 +281,7 @@ fn shell_uses_existing_workspace_authority_without_asking_for_write_access() {
     ] {
         let (kernel, request, _) = kernel_with_request(
             Arc::new(Workspace(access)),
-            "bash",
+            SHELL_TOOL,
             json!({"workspaceId":"workspace:test", "command":"pwd"}),
         );
         let effect = kernel.prepare_tool(&request).unwrap();
@@ -682,14 +682,14 @@ fn delegated_plan_manifest_can_narrow_but_not_extend_confirmed_paths() {
         &files,
         &json!({"workspaceId":"workspace:test","operation":"fs.write","target":"src-other","targetKind":"directoryTree"})
     ));
-    let shell = json!({"workspaceId":"workspace:test","operation":"bash","writablePaths":[{"path":"build","kind":"directory"}]});
+    let shell = json!({"workspaceId":"workspace:test","operation":SHELL_TOOL,"writablePaths":[{"path":"build","kind":"directory"}]});
     assert!(plan_operation_covers(
         &shell,
-        &json!({"workspaceId":"workspace:test","operation":"bash","writablePaths":[{"path":"build/report.txt","kind":"file"}]})
+        &json!({"workspaceId":"workspace:test","operation":SHELL_TOOL,"writablePaths":[{"path":"build/report.txt","kind":"file"}]})
     ));
     assert!(!plan_operation_covers(
         &shell,
-        &json!({"workspaceId":"workspace:test","operation":"bash","writablePaths":[{"path":"src/main.rs","kind":"file"}]})
+        &json!({"workspaceId":"workspace:test","operation":SHELL_TOOL,"writablePaths":[{"path":"src/main.rs","kind":"file"}]})
     ));
     assert!(!plan_operation_covers(&files, &shell));
 }
@@ -707,7 +707,7 @@ fn file_edit_permission_does_not_grant_shell_project_writes() {
     }
     let (kernel, request, _) = kernel_with_request(
         Arc::new(Project),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"printf x > source.cpp"}),
     );
     kernel.journal.append(&json!({"type":"session.permissions.updated","sessionId":request.session_id,
@@ -740,12 +740,12 @@ fn confirmed_shell_plan_bounds_workspace_execution_without_host_approval() {
     }
     let (kernel, mut request, _) = kernel_with_request(
         Arc::new(Workspace),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"printf result > build/result.txt"}),
     );
     let authority = json!({"authorityId":"authority:plan", "planId":"plan:shell", "revision":1,
         "decisionId":"decision:plan", "sessionId":request.session_id, "runId":request.run_id,
-        "workspaceId":"workspace:test", "coveredOperations":[{"workspaceId":"workspace:test", "operation":"bash", "writablePaths":[{"path":"build", "kind":"directory"}]}]});
+        "workspaceId":"workspace:test", "coveredOperations":[{"workspaceId":"workspace:test", "operation":SHELL_TOOL, "writablePaths":[{"path":"build", "kind":"directory"}]}]});
     kernel.journal.append(&json!({"type":"plan.published", "sessionId":request.session_id,"runId":request.run_id,"callId":"call:plan",
         "payload":{"providerCallId":"provider:plan", "planId":"plan:shell", "revision":1, "title":"Build", "summary":"Write build output", "steps":[{"stepId":"step:build", "title":"Build", "details":"Generate output", "verification":["Read the result"]}], "mutationManifest":authority["coveredOperations"]}})).unwrap();
     kernel.journal.append(&json!({"type":"plan.confirmed", "sessionId":request.session_id, "runId":request.run_id,"callId":"call:plan",
@@ -845,7 +845,7 @@ fn host_shell_grant_is_explicit_and_bound_to_run_workspace_and_environment() {
     }
     let (kernel, mut request, _) = kernel_with_request(
         Arc::new(Workspace),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"pwd", "requestHostPermission":"Read an explicitly requested Host resource"}),
     );
     let mut effect = kernel.prepare_tool(&request).unwrap();
@@ -858,11 +858,11 @@ fn host_shell_grant_is_explicit_and_bound_to_run_workspace_and_environment() {
         .unwrap(),
     });
     effect.permissions = effect.generation.permissions.clone();
-    let preview = effect.preview("bash");
+    let preview = effect.preview(SHELL_TOOL);
     assert_eq!(preview["authorizationScope"], "runHostShell");
     let commit = |call: &str, scope: bool| {
         kernel.journal.append(&json!({"type":"tool.requested","sessionId":"session:reject","runId":"run:reject","callId":call,
-            "payload":{"providerCallId":format!("provider:{call}"),"attemptId":format!("attempt:{call}"),"toolName":"bash","input":request.input}})).unwrap();
+            "payload":{"providerCallId":format!("provider:{call}"),"attemptId":format!("attempt:{call}"),"toolName":SHELL_TOOL,"input":request.input}})).unwrap();
         kernel.journal.append(&json!({"type":"approval.requested","sessionId":"session:reject","runId":"run:reject","callId":call,
             "payload":{"approvalId":call,"preview":preview}})).unwrap();
         let mut payload =
@@ -897,11 +897,11 @@ fn host_shell_grant_is_explicit_and_bound_to_run_workspace_and_environment() {
     ));
     other = effect.clone();
     let mut config = other.generation.executor_config.clone();
-    config.shell_program = Some(achbit_kernel_runtime::shell_environment::ShellProgram {
-        tool: "bash".into(),
-        executable: PathBuf::from("/different/bash"),
-        dialect: "bash".into(),
-    });
+    let mut shell = fixture_shell();
+    shell.executable = std::env::temp_dir()
+        .join("different")
+        .join(shell.executable);
+    config.shell_program = Some(shell);
     other.generation = Arc::new(KernelGeneration {
         catalog: effect.generation.catalog.clone(),
         executor_config: config,
@@ -982,11 +982,11 @@ fn plan_scope_allows_execution_details_but_preserves_targets_and_boundaries() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "bash")
+        .find(|tool| tool["name"] == SHELL_TOOL)
         .unwrap();
     let binding = generation
         .catalog
-        .binding(tool["toolBindingRef"].as_str().unwrap(), "bash")
+        .binding(tool["toolBindingRef"].as_str().unwrap(), SHELL_TOOL)
         .unwrap();
     let input = binding
         .canonicalize(json!({"command":"make shell", "terminal":{"stdin":"./build.sh\nexit\n"}}))
@@ -999,10 +999,10 @@ fn plan_scope_allows_execution_details_but_preserves_targets_and_boundaries() {
         scope: PreparedEffectScope::Process,
         input,
         workspace_id: Some("workspace:scope".into()),
-        operation: "bash".into(),
+        operation: SHELL_TOOL.into(),
         logical_targets: vec![".".into()],
         private_resolved_targets: vec![],
-        canonical_invocation: json!({"toolId":"bash", "arguments":{"command":"make shell", "executionScope":"host", "workspaceMode":"write", "terminal":{"stdin":"./build.sh\nexit\n"}}}),
+        canonical_invocation: json!({"toolId":SHELL_TOOL, "arguments":{"command":"make shell", "executionScope":"host", "workspaceMode":"write", "terminal":{"stdin":"./build.sh\nexit\n"}}}),
         workspace_root: None,
         workspace_access: Some(WorkspaceAccess::Project),
         workspace_policy: None,
@@ -1016,9 +1016,9 @@ fn plan_scope_allows_execution_details_but_preserves_targets_and_boundaries() {
         network_request: None,
         network_authority: None,
     };
-    let authority = json!({"coveredOperations":[{"workspaceId":"workspace:scope", "operation":"bash", "command":"make build", "writablePaths":[{"path":"build", "kind":"directory"}]}]});
+    let authority = json!({"coveredOperations":[{"workspaceId":"workspace:scope", "operation":SHELL_TOOL, "command":"make build", "writablePaths":[{"path":"build", "kind":"directory"}]}]});
     assert!(authority_covers(&authority, &effect));
-    let empty_paths = json!({"coveredOperations":[{"workspaceId":"workspace:scope", "operation":"bash", "writablePaths":[]}]});
+    let empty_paths = json!({"coveredOperations":[{"workspaceId":"workspace:scope", "operation":SHELL_TOOL, "writablePaths":[]}]});
     assert!(authority_covers(&empty_paths, &effect));
     let read_only = &empty_paths["coveredOperations"][0];
     let write_output = &authority["coveredOperations"][0];
@@ -1130,7 +1130,7 @@ fn workspace_shell_cancel_receipt_preserves_output_and_cleanup_failures() {
         };
         let (kernel, request, _) = kernel_with_executor(
             Arc::new(Workspace),
-            "bash",
+            SHELL_TOOL,
             json!({"workspaceId":"workspace:test", "command":"printf started; sleep 30"}),
             crate::local_agent_product_tools::test_product_tools(),
             config,
@@ -1202,7 +1202,7 @@ fn confirmed_cancellation_is_limited_to_foreground_workspace_shells() {
     }
     let (kernel, request, _) = kernel_with_request(
         Arc::new(Workspace),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"pwd"}),
     );
     let mut prepared = kernel.prepare_tool(&request).unwrap();
@@ -1221,7 +1221,7 @@ fn confirmed_cancellation_is_limited_to_foreground_workspace_shells() {
         is_confirmed_workspace_shell_cancellation(&prepared, &result),
         cfg!(target_os = "linux")
     );
-    result.error.as_mut().unwrap().code = "bash_timed_out".into();
+    result.error.as_mut().unwrap().code = format!("{SHELL_TOOL}_timed_out");
     assert!(!is_confirmed_workspace_shell_cancellation(
         &prepared, &result
     ));
@@ -1236,15 +1236,20 @@ fn confirmed_cancellation_is_limited_to_foreground_workspace_shells() {
         &prepared, &result
     ));
     prepared.source_binding = None;
-    if let PreparedToolInput::Builtin(KernelCanonicalInvocation::ProcessShell {
-        execution_scope,
-        ..
-    }) = &mut prepared.input
-    {
-        *execution_scope = KernelExecutionScope::Host;
-    } else {
-        panic!("expected builtin Shell");
-    }
+    let scope = match &mut prepared.input {
+        #[cfg(windows)]
+        PreparedToolInput::Builtin(KernelCanonicalInvocation::ProcessPowerShell {
+            execution_scope,
+            ..
+        }) => execution_scope,
+        #[cfg(not(windows))]
+        PreparedToolInput::Builtin(KernelCanonicalInvocation::ProcessShell {
+            execution_scope,
+            ..
+        }) => execution_scope,
+        _ => panic!("expected builtin {SHELL_TOOL}"),
+    };
+    *scope = KernelExecutionScope::Host;
     assert!(!is_confirmed_workspace_shell_cancellation(
         &prepared, &result
     ));

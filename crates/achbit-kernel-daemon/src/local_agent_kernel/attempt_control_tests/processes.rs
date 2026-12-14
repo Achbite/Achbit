@@ -165,7 +165,7 @@ fn command_rules_precede_shell_permissions_without_spawning() {
     }
     let (kernel, request, _) = kernel_with_request(
         Arc::new(Workspace),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"rm -rf /"}),
     );
     let mut effect = kernel.prepare_tool(&request).unwrap();
@@ -217,7 +217,7 @@ fn shell_approval_binds_actual_request_and_revocation_precedes_reuse() {
     }
     let (kernel, mut request, _) = kernel_with_request(
         Arc::new(Workspace),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"printf approved","requestHostPermission":"Use the selected environment"}),
     );
     let effect = kernel.prepare_tool(&request).unwrap();
@@ -234,9 +234,9 @@ fn shell_approval_binds_actual_request_and_revocation_precedes_reuse() {
     );
     request.non_workspace_authority = None;
     kernel.journal.append(&json!({"type":"tool.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
-        "payload":{"providerCallId":"provider:grant","attemptId":request.attempt_id,"toolName":"bash","input":request.input}})).unwrap();
+        "payload":{"providerCallId":"provider:grant","attemptId":request.attempt_id,"toolName":SHELL_TOOL,"input":request.input}})).unwrap();
     kernel.journal.append(&json!({"type":"approval.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
-        "payload":{"approvalId":"approval:grant","preview":effect.preview("bash")}})).unwrap();
+        "payload":{"approvalId":"approval:grant","preview":effect.preview(SHELL_TOOL)}})).unwrap();
     kernel.journal.append(&json!({"type":"approval.resolved","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
         "payload":{"approvalId":"approval:grant","commandId":"command:grant","decision":"allow","source":"user","authorityId":"authority:grant","authorizationScope":"runCommand"}})).unwrap();
     request.non_workspace_authority = Some(NonWorkspaceAuthority {
@@ -283,7 +283,7 @@ fn shell_approval_binds_actual_request_and_revocation_precedes_reuse() {
         Admission::ApprovalRequired
     ));
     kernel.journal.append(&json!({"type":"approval.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
-        "payload":{"approvalId":"approval:renewed","preview":effect.preview("bash")}})).unwrap();
+        "payload":{"approvalId":"approval:renewed","preview":effect.preview(SHELL_TOOL)}})).unwrap();
     kernel.journal.append(&json!({"type":"approval.resolved","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
         "payload":{"approvalId":"approval:renewed","commandId":"command:renewed","decision":"allow","source":"user","authorityId":"authority:renewed","authorizationScope":"runCommand"}})).unwrap();
     request
@@ -329,11 +329,15 @@ fn host_network_approval_uses_one_binding_for_user_model_and_managed_calls() {
             })
         }
     }
-    for (tool, source) in [("bash", "user"), ("bash", "agent"), ("process", "agent")] {
+    for (tool, source) in [
+        (SHELL_TOOL, "user"),
+        (SHELL_TOOL, "agent"),
+        ("process", "agent"),
+    ] {
         let args = json!({"command":"printf authorized", "requestHostPermission":"Run the requested check",
             "requestNetworkPermission":"Network is already available to Host"});
         let mut input = if tool == "process" {
-            json!({"action":"start","tool":"bash","input":args})
+            json!({"action":"start","tool":SHELL_TOOL,"input":args})
         } else {
             args
         };
@@ -438,7 +442,7 @@ fn network_grants_reuse_the_environment_and_expire_at_the_requested_boundary() {
     for (scope, across_tasks) in [("runNetwork", false), ("sessionNetwork", true)] {
         let (kernel, mut request, _) = kernel_with_request(
             Arc::new(Project),
-            "bash",
+            SHELL_TOOL,
             json!({"workspaceId":"workspace:test","command":"curl https://example.test","requestNetworkPermission":"Fetch test dependencies"}),
         );
         let effect = kernel.prepare_tool(&request).unwrap();
@@ -447,9 +451,9 @@ fn network_grants_reuse_the_environment_and_expire_at_the_requested_boundary() {
             Admission::ApprovalRequired
         ));
         assert_eq!(effect.process_workspace_mode.as_deref(), Some("read"));
-        let preview = effect.preview("bash");
+        let preview = effect.preview(SHELL_TOOL);
         kernel.journal.append(&json!({"type":"tool.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
-            "payload":{"providerCallId":"provider:network","attemptId":request.attempt_id,"toolName":"bash","input":request.input}})).unwrap();
+            "payload":{"providerCallId":"provider:network","attemptId":request.attempt_id,"toolName":SHELL_TOOL,"input":request.input}})).unwrap();
         kernel.journal.append(&json!({"type":"approval.requested","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
             "payload":{"approvalId":"approval:network","preview":preview}})).unwrap();
         kernel.journal.append(&json!({"type":"approval.resolved","sessionId":request.session_id,"runId":request.run_id,"callId":request.call_id,
@@ -494,7 +498,7 @@ fn input_snapshot_read_shell_is_allowed_and_mutation_is_a_call_rejection() {
     }
     let (kernel, mut request, _) = kernel_with_request(
         Arc::new(Snapshot),
-        "bash",
+        SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"pwd; ls -l Cargo.toml"}),
     );
     let effect = kernel.prepare_tool(&request).unwrap();
