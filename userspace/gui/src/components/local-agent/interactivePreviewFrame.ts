@@ -20,6 +20,12 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   if (inline) {
     addEventListener('focus', () => send({ kind: 'focus', focused: true }));
     addEventListener('blur', () => send({ kind: 'focus', focused: false }));
+    // Entering a sandboxed frame directly can leave :hover on the previous host element.
+    for (const name of ['pointerover', 'pointerout'] as const) {
+      addEventListener(name, event => {
+        if (!event.relatedTarget && event.pointerType !== 'touch') send({ kind: 'hover', hovered: name === 'pointerover' });
+      }, true);
+    }
   }
   let scheduled = 0, previous = '';
   let lastHeight: { width: number; viewport: number; content: number } | undefined, useRoomHeight = false;

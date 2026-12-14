@@ -71,6 +71,18 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const [panel, setPanel] = useState<PreviewPanel>(null);
   const selectedSession = useLocalAgentStore(state => state.sessionId);
   const [frameFocused, setFrameFocused] = useState(false);
+  const [frameHovered, setFrameHovered] = useState(false);
+  useEffect(() => {
+    if (!frameHovered) return;
+    // A move back to the host may be delivered without a pointerout in the frame.
+    const leave = () => setFrameHovered(false);
+    window.addEventListener('pointermove', leave, true);
+    window.addEventListener('blur', leave);
+    return () => {
+      window.removeEventListener('pointermove', leave, true);
+      window.removeEventListener('blur', leave);
+    };
+  }, [frameHovered]);
   const trigger = useRef<HTMLButtonElement>(null), tools = useRef<HTMLDivElement>(null);
   const toolsId = useId(), interaction = useInteractionFocus();
   useDismissibleLayer({ open: toolsOpen, roots: [trigger, tools], trigger, onDismiss: () => setToolsOpen(false) });
@@ -87,7 +99,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const title = artifact.label.split(/[\\/]/u).at(-1) || (chinese ? '交互预览' : 'Interactive preview');
   useEffect(() => {
     const controller = new AbortController();
-    setContent(null); setError(null); setReady(false); setFrameFocused(false); setPanel(null);
+    setContent(null); setError(null); setReady(false); setFrameFocused(false); setFrameHovered(false); setPanel(null);
     void host.readArtifact(sessionId, artifact.artifactId, controller.signal).then(readDocumentText).then(text => {
       if (!controller.signal.aborted) setContent(text);
     }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
@@ -112,6 +124,8 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         setReady(true); setPreviouslyLoaded(true); retain();
       } else if (data.kind === 'focus' && inline) {
         setFrameFocused(data.focused === true && frame.current.ownerDocument.activeElement === frame.current);
+      } else if (data.kind === 'hover' && inline) {
+        setFrameHovered(data.hovered === true);
       } else if (data.kind === 'interaction') {
         retain(); setReloaded(false); setToolsOpen(false); setPanel(null);
       } else if (data.kind === 'error' && typeof data.message === 'string') setError(data.message);
@@ -153,7 +167,8 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         onClick={() => { finishTool(); requestReader(sessionId, { kind: 'browser', url: appUrl }); }}>{t(language, 'preview.design.app', { host: new URL(appUrl).host })}</Button>}
   </>;
   return <section ref={slot} {...identity.part('frame')} aria-label={title} tabIndex={inline ? 0 : undefined}
-    data-frame-focused={inline && frameFocused || undefined} data-preview-ready={ready} data-preview-revision={revision}
+    data-frame-focused={inline && frameFocused || undefined} data-frame-hovered={inline && frameHovered || undefined}
+    data-preview-ready={ready} data-preview-revision={revision}
     className={`interactive-preview interactive-preview${inline ? '--inline' : '--reader'}`} data-preview-artifact={artifact.artifactId}
     style={!page && !showSource && widths.preferred > 0 ? { '--preview-ideal-width': `${widths.preferred + (labelled ? 2 : 0)}px` } as React.CSSProperties : undefined}
     data-viewport-page={inline && page || undefined} data-show-source={showSource || undefined} data-preview-design={!!design || undefined}>
