@@ -1,7 +1,7 @@
 //! Session-private roots are admitted before first use. The existing deletion
 //! manifest then pins that SAME identity through retries and across restarts.
 use crate::conversation_catalog::catalog_connection;
-use crate::session_deletion::private_root::{access, Action};
+use crate::session_deletion::private_root::{access, create_private_dir, Action};
 use rusqlite::{params, Connection, Statement};
 use std::collections::BTreeMap;
 use std::fs;
@@ -197,14 +197,8 @@ pub(crate) fn prepare_root(
 }
 
 fn materialize(db: &Connection, catalog: &Path, session: &str, path: &Path) -> Result<(), String> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
     let store = path.parent().ok_or("storage_root_invalid")?;
-    match builder.create(store) {
+    match create_private_dir(store) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.to_string()),
@@ -215,7 +209,7 @@ fn materialize(db: &Connection, catalog: &Path, session: &str, path: &Path) -> R
     {
         return Err("storage_root_invalid".into());
     }
-    builder.create(path).map_err(|error| error.to_string())?;
+    create_private_dir(path).map_err(|error| error.to_string())?;
     let actual = key(path, catalog)?.ok_or("storage_root_missing")?;
     let count = db
         .execute(

@@ -44,10 +44,11 @@ impl AgentShellTempDir {
             ))
         })?;
         let path = root.join(format!("achbit-agent-shell-{process_scope_id}"));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        builder.mode(0o700);
-        builder.create(&path).map_err(|error| {
+        let created = fs::DirBuilder::new().mode(0o700).create(&path);
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&path);
+        created.map_err(|error| {
             KernelError::Other(format!(
                 "create bash temporary directory {}: {error}",
                 path.display()

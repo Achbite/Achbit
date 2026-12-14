@@ -1,7 +1,13 @@
 //! Delete only vendor routes frozen by the Host, before removing their private homes.
 use crate::conversation_catalog::catalog_connection;
+#[cfg(any(unix, test))]
 use crate::external_agent::history::CodexDelete;
-use rusqlite::{params, Connection};
+use rusqlite::params;
+#[cfg(any(unix, test))]
+use rusqlite::Connection;
+// Without a deletion transport, pending routes must fail and stay owned.
+#[cfg(not(any(unix, test)))]
+use std::convert::Infallible as CodexDelete;
 use std::path::Path;
 
 #[derive(Clone)]
@@ -9,6 +15,7 @@ struct Route {
     member: String,
     storage: String,
     thread: String,
+    #[cfg(any(unix, all(windows, test, feature = "debug-control")))]
     program: String,
     #[cfg(unix)]
     profile: Option<std::path::PathBuf>,
@@ -57,6 +64,7 @@ async fn drain<F: std::future::Future<Output = Result<CodexDelete, String>>>(
                     member: r.get(0)?,
                     storage: r.get(1)?,
                     thread: r.get(2)?,
+                    #[cfg(any(unix, all(windows, test, feature = "debug-control")))]
                     program: r.get(3)?,
                     #[cfg(unix)]
                     profile: r.get::<_, Option<String>>(4)?.map(Into::into),
@@ -75,17 +83,23 @@ async fn drain<F: std::future::Future<Output = Result<CodexDelete, String>>>(
         if !pending {
             continue;
         }
-        let receipt = release(&route).await.map_err(|e| {
-            format!(
-                "成员 {} 的 codex 会话 {} 删除待重试：{e}",
-                route.member, route.thread
-            )
-        })?;
-        commit(&db, scope, &route, receipt).map_err(|e| e.to_string())?;
+        match release(&route).await {
+            #[cfg(any(unix, test))]
+            Ok(receipt) => commit(&db, scope, &route, receipt).map_err(|e| e.to_string())?,
+            #[cfg(not(any(unix, test)))]
+            Ok(never) => match never {},
+            Err(e) => {
+                return Err(format!(
+                    "成员 {} 的 codex 会话 {} 删除待重试：{e}",
+                    route.member, route.thread
+                ))
+            }
+        }
     }
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 fn commit(
     db: &Connection,
     scope: &str,

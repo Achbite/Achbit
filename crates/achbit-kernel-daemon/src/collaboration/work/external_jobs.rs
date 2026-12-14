@@ -10,6 +10,7 @@ pub(crate) struct ExternalJob {
     pub(crate) attempt_id: String,
     pub(crate) registration_id: String,
     pub(crate) storage_key: String,
+    #[cfg(unix)]
     pub(crate) account_profile: String,
     pub(crate) kind: String,
     pub(crate) provider_profile: Option<String>,
@@ -238,6 +239,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             attempt_id: id(&attempt_data, "id")?.into(),
             registration_id: base.into(),
             storage_key: crate::external_agent::registration_storage_key(reg).map_err(Failure)?,
+            #[cfg(unix)]
             account_profile: opt(reg, "accountProfile").unwrap_or("managed").into(),
             kind: req(reg, "kind")?.into(),
             provider_profile: opt(reg, "providerProfile").map(str::to_owned),

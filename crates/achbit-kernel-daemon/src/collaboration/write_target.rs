@@ -2,7 +2,9 @@
 use super::{fail, Failure, R};
 #[cfg(unix)]
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
-use serde_json::{json, Value};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{ffi::OsStr, fs::File, io::Write};

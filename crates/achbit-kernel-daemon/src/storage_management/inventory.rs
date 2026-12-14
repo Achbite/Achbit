@@ -24,6 +24,7 @@ pub(super) struct Inventory {
     pub(super) owners: HashMap<String, (u64, u64)>,
     #[serde(skip)]
     recorded: HashMap<PathBuf, String>,
+    #[cfg(unix)]
     #[serde(skip)]
     seen: HashSet<(u64, u64)>,
 }

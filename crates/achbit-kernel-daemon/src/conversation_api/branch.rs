@@ -4,7 +4,7 @@ use super::attachments::{reference_storage_segment, valid_reference_logical_path
 use super::sessions::create_registered_session;
 use super::*;
 use crate::local_agent_store::branch::{BranchSource, Delivery};
-use crate::session_deletion::private_root::{access, Action};
+use crate::session_deletion::private_root::{access, create_private_dir, Action};
 use rusqlite::{params, Transaction};
 
 #[derive(Deserialize)]
@@ -244,13 +244,7 @@ impl PreparedBranch {
                 false,
             )?;
         }
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(root) {
+        match create_private_dir(root) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
             Err(e) => return Err(io(e)),
@@ -261,7 +255,7 @@ impl PreparedBranch {
             return Err("Invalid branch attachment store.".into());
         }
         let bucket = session_attachment_root(root, destination);
-        builder.create(&bucket).map_err(io)?;
+        create_private_dir(&bucket).map_err(io)?;
         let identity = access(&runtime, &bucket, Action::Identify)
             .map_err(io)?
             .ok_or("Missing branch attachment directory")?;
