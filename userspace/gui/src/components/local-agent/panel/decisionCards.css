@@ -1,0 +1,167 @@
+/* Main conversation only. The editor retains its width and its own input owner. */
+.local-agent__interaction-panel:is(.local-agent__decision-card, .local-agent__question-card) {
+  container: decision-card / inline-size;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(340px, 35dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 11px 15px 12px;
+  margin-bottom: 8px;
+  font-size: var(--ac-font-label);
+  line-height: 1.5;
+}
+
+/* Reserve space for actual file changes and jump controls only. */
+.local-agent__composer-shell:has(.local-agent__decision-card, .local-agent__question-card) > .conversation-change-dock:empty {
+  display: none;
+}
+
+.local-agent__decision-card { display: block; }
+.local-agent__decision-card .local-agent__decision {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 7px;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+}
+.local-agent__decision-card .local-agent__decision-heading { grid-area: 1 / 1; }
+.local-agent__decision-card .local-agent__decision-mark,
+.local-agent__decision-card .local-agent__decision-mark svg { width: 16px; height: 16px; flex-basis: 16px; }
+.local-agent__decision-card .local-agent__decision-heading > span + span,
+.local-agent__decision-card .local-agent__approval-review-reason > strong,
+.local-agent__decision-card .local-agent__decision-controls > span { display: none; }
+.local-agent__decision-card .local-agent__decision-title {
+  grid-column: 2 / -1;
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-semibold);
+}
+.local-agent__decision-card .local-agent__decision-command {
+  min-width: 0;
+  max-height: min(126px, 14dvh);
+  padding: 0;
+  background: transparent;
+  color: var(--ac-muted);
+}
+.local-agent__decision-card .local-agent__decision > .local-agent__decision-command,
+.local-agent__decision-card .local-agent__approval-review-reason { grid-column: 1 / -1; }
+.local-agent__decision-card .local-agent__approval-review-reason,
+.local-agent__decision-card .local-agent__approval-review-reason p {
+  margin: 0;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+  overflow-wrap: anywhere;
+}
+.local-agent__decision-card .local-agent__decision > .local-agent__decision-scope { grid-column: 1 / 3; }
+.local-agent__decision-card .local-agent__decision > .local-agent__decision-scope[open] { grid-column-end: -1; }
+.local-agent__decision-card .local-agent__decision-scope dl {
+  max-height: clamp(48px, 35dvh - 166px, 138px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 640px) {
+  .local-agent__interaction-panel:is(.local-agent__decision-card, .local-agent__question-card) { padding-block: 7px; }
+  .local-agent__decision-card .local-agent__decision { row-gap: 3px; }
+  .local-agent__decision-card .local-agent__decision-scope dl { gap: 4px; }
+}
+.local-agent__decision-card .local-agent__decision-scope pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.local-agent__decision-card .local-agent__decision-scope > summary { min-height: 28px; }
+.local-agent__decision-card .local-agent__decision-controls {
+  display: flex;
+  grid-column: 3;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px 10px;
+  padding: 0;
+  min-width: 0;
+}
+.local-agent__decision-card .local-agent__decision-controls:has(details),
+.local-agent__decision-card .local-agent__decision-controls:has(.local-agent__decision-session) { grid-column: 1 / -1; }
+.local-agent__decision-card .local-agent__decision-controls > details { margin-right: auto; }
+.local-agent__decision-card .local-agent__decision-controls > details[open] { width: 100%; }
+.local-agent__decision-card .local-agent__decision-actions {
+  position: sticky;
+  bottom: 0;
+  gap: 5px;
+  width: auto;
+  margin-left: auto;
+  background: var(--ac-surface-raised);
+}
+.local-agent .local-agent__decision-card .local-agent__decision-actions button {
+  min-height: 29px;
+  padding: 4px 10px;
+  font-size: var(--ac-font-label);
+}
+.local-agent .local-agent__decision-card .local-agent__decision-actions .local-agent__decision-allow { min-width: 78px; }
+.local-agent__decision-card .local-agent__decision-actions kbd { line-height: 17px; padding: 0 4px; font-size: var(--ac-font-caption); }
+
+.local-agent__interaction-panel.local-agent__question-card {
+  grid-template-rows: auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: start;
+}
+.local-agent__question-card .local-agent__interaction-panel-heading { grid-area: 1 / 2; min-height: 0; padding: 0; }
+.local-agent__question-card .local-agent__interaction-caption { display: none; }
+.local-agent__question-card .local-agent__interaction-document-scroll { grid-area: 1 / 1; min-width: 0; overflow: visible; }
+.local-agent__question-card .local-agent__interaction-prompt { padding: 0; font-size: var(--ac-font-label); font-weight: var(--ac-weight-medium); }
+.local-agent__question-card .local-agent__interaction-prompt .conversation-markdown > :last-child { margin-bottom: 0; }
+.local-agent__question-choices, .local-agent__question-card .local-agent__question-form {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.local-agent__question-card .local-agent__question-form textarea { flex: 1 1 140px; min-width: 0; field-sizing: content; max-height: 14dvh; }
+.local-agent .local-agent__question-card .local-agent__question-form > button:not([type='submit']) {
+  background: var(--ac-surface-subtle);
+  color: var(--ac-foreground);
+}
+.local-agent__question-choices .local-agent__question-options { display: contents; }
+.local-agent .local-agent__question-choices button {
+  display: inline-flex;
+  width: auto;
+  min-height: 29px;
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: var(--ac-font-label);
+  background: var(--ac-surface-subtle);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.local-agent .local-agent__question-choices button:hover { background: var(--ac-surface-hover); }
+.local-agent__question-choices .local-agent__question-option-marker { display: none; }
+.local-agent__question-choices .local-agent__question-option-copy strong { font-size: inherit; font-weight: var(--ac-weight-medium); }
+
+/* Keep the disclosure beside the actions. Only its content grows upward. */
+@container decision-card (min-width: 381px) {
+  .local-agent__decision-card .local-agent__decision:not(:has(.local-agent__decision-controls details, .local-agent__decision-session)) {
+    position: relative;
+    & > .local-agent__decision-scope[open] > summary { position: absolute; inset: auto auto 0 0; }
+    & > .local-agent__decision-scope[open] dl { margin-top: 0; }
+  }
+}
+@container decision-card (min-width: 520px) {
+  .local-agent__decision-card .local-agent__decision:has(.local-agent__approval-review-reason) {
+    grid-template-columns: 16px auto minmax(0, 1fr) auto;
+  }
+  .local-agent__decision-card .local-agent__decision:has(.local-agent__approval-review-reason) > .local-agent__decision-command {
+    grid-column: 1 / 3;
+    max-width: 56cqi;
+  }
+  .local-agent__decision-card .local-agent__decision-command + .local-agent__approval-review-reason { grid-column: 3 / -1; }
+  .local-agent__decision-card .local-agent__decision-command + .local-agent__approval-review-reason p::before { content: '· '; }
+  .local-agent__decision-card .local-agent__decision > .local-agent__decision-controls { grid-column: -2; }
+  .local-agent__decision-card .local-agent__decision-controls:has(details, .local-agent__decision-session) { grid-column: 1 / -1; }
+}
+
+@container decision-card (max-width: 380px) {
+  .local-agent__decision-card .local-agent__decision { grid-template-columns: 16px minmax(0, 1fr); }
+  .local-agent__decision-card .local-agent__decision-controls { grid-column: 1 / -1; }
+  .local-agent__decision-card .local-agent__decision-actions kbd { display: none; }
+}

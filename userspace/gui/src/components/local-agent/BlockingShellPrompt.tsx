@@ -18,7 +18,7 @@ export function BlockingShellPrompt({ sessionId, shells, language }: { sessionId
     return () => {
       // Don't steal focus on completion, Session switches, or while the user is reading history.
       if (!node?.contains(document.activeElement)) return;
-      const input = node.closest('.local-agent__composer-content')?.querySelector<HTMLTextAreaElement>('textarea');
+      const input = node.closest('.local-agent__composer-content')?.querySelector<HTMLTextAreaElement>('.local-agent__composer textarea');
       queueMicrotask(() => { if (input?.isConnected && document.activeElement === document.body) input.focus({ preventScroll: true }); });
     };
   }, []);

@@ -87,7 +87,7 @@ test('artifact delivery waits for final text display and keeps historical or int
   assert.deepEqual(projection.artifacts, resources, 'observations remain archived without becoming deliverables');
 });
 
-test('pending approvals replace ordinary input while preserving its draft for return', async (t) => {
+test('pending approvals sit above the ordinary input and preserve its separate draft', async (t) => {
   const previousSelf = globalThis.self;
   globalThis.self = {};
   t.after(() => { if (previousSelf === undefined) delete globalThis.self; else globalThis.self = previousSelf; });
@@ -104,7 +104,11 @@ test('pending approvals replace ordinary input while preserving its draft for re
   };
   const html = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer, uiActionError: null }));
   assert.match(html, /Write the requested file/);
-  assert.doesNotMatch(html, /<textarea|aria-label="发送"/);
+  assert.match(html, /Write the requested file[\s\S]*<textarea[^>]*>Second request<\/textarea>/);
+  assert.equal((html.match(/<textarea\b/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /composer.controls.show-message/);
+  assert.doesNotMatch(html, /aria-label="发送"/);
+  assert.match(html, /data-ui-action="composer.controls.submit"[^>]*aria-label="提交中"[^>]*disabled/);
   assert.match(html, /aria-label="拒绝" aria-keyshortcuts="Escape"/);
   assert.match(html, /aria-label="允许" aria-keyshortcuts="Enter"/);
   const resumed = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer: { ...composer, pendingApproval: null }, uiActionError: null }));
@@ -148,7 +152,7 @@ test('pending approvals replace ordinary input while preserving its draft for re
   assert.match(html, /Keep the public API unchanged/);
 });
 
-test('questions and Plan revisions share the main input and render a single primary action', async (t) => {
+test('questions use a dedicated answer and Plan revisions retain one primary action', async (t) => {
   const previousSelf = globalThis.self;
   globalThis.self = {};
   t.after(() => { if (previousSelf === undefined) delete globalThis.self; else globalThis.self = previousSelf; });
@@ -158,22 +162,27 @@ test('questions and Plan revisions share the main input and render a single prim
   const base = { recoveredContent: { filesystemReferences: [], guidanceReferences: [], restoredInputIds: [] },
     profiles: [], selectedProfileId: null, draft: '保留构建配置', pastedTexts: [], pastedImages: [], failedDrafts: [],
     pendingFilesystemPaths: [], pluginSelections: [], filteredPlugins: [], commandSuggestions: [], textareaRef: { current: null },
-    canSend: true, showStopAction: false, textDecision: true };
+    canSend: true, showStopAction: false, textDecision: true, readInteractionDraft: () => '问题的回答' };
   for (const decision of [
-    { pendingInteraction: { interactionId: 'question:one', prompt: '需要保留什么？', allowFreeform: true, options: [] } },
+    { textDecision: false, pendingInteraction: { interactionId: 'question:one', prompt: '需要保留什么？', allowFreeform: true, options: [] } },
     { pendingPlan: { planId: 'plan:one', revision: 1, title: '清理工作区', summary: '清理已确认文件，保留构建配置。' } },
   ]) {
     const html = renderToStaticMarkup(createElement(ConversationComposer, {
       language: 'zh-CN', composer: { ...base, ...decision }, uiActionError: null,
     }));
-    assert.equal((html.match(/<textarea\b/g) ?? []).length, 1);
+    assert.equal((html.match(/<textarea\b/g) ?? []).length, decision.pendingPlan ? 1 : 2);
+    if (decision.pendingInteraction) {
+      assert.match(html, /问题的回答<\/textarea>[\s\S]*保留构建配置<\/textarea>/);
+      assert.equal((html.match(/<button[^>]+type="submit"/g) ?? []).length, 1);
+      assert.match(html, /aria-label="发送"/);
+    }
     const primaryLabel = decision.pendingPlan ? '提交修改意见' : '回答';
     assert.equal(html.split(`aria-label="${primaryLabel}"`).length - 1, 1);
     assert.match(html, /aria-label="关闭(?:方案确认|问题)"/);
     assert.match(html, /保留构建配置<\/textarea>/);
     assert.doesNotMatch(html, /aria-label="停止当前运行"/);
-    const secondaryLabel = decision.pendingPlan ? '取消并停止' : '跳过';
-    assert.equal(html.split(`<span>${secondaryLabel}</span>`).length - 1, 1);
+    const secondary = decision.pendingPlan ? '<span>取消并停止</span>' : 'title="跳过"';
+    assert.equal(html.split(secondary).length - 1, 1);
   }
   const running = renderToStaticMarkup(createElement(ConversationComposer, {
     language: 'zh-CN', composer: { ...base, textDecision: false, draft: '', canSend: false, showStopAction: true }, uiActionError: null,

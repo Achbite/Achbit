@@ -57,10 +57,10 @@ export function observeComposerTextareaWidth(textarea: HTMLTextAreaElement | nul
 }
 
 /** Allow ordinary text to fade behind the editor; decisions and queued actions still reserve space. */
-export function observeConversationComposerBoundary(shell: HTMLElement, viewport: HTMLElement | null, showingShellWait = false, childInline = false): () => void {
+export function observeConversationComposerBoundary(shell: HTMLElement, viewport: HTMLElement | null, hasAccessory = false, childInline = false): () => void {
   // UiRegion commits the composer into a detached portal host before attaching it.
   // The conversation owner supplies its viewport; ancestor lookup here is too early.
-  const surface = shell.querySelector<HTMLElement>(childInline ? '[data-agent-review="inline"]' : showingShellWait ? '.local-agent__shell-wait' : '.local-agent__composer');
+  const surface = shell.querySelector<HTMLElement>(childInline ? '[data-agent-review="inline"]' : hasAccessory ? '.local-agent__composer-content' : '.local-agent__composer');
   // A standalone composer or an entirely replaced region need not own a transcript.
   if (!viewport || !surface) return () => {};
   const property = '--conversation-composer-overlap';
@@ -72,7 +72,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
       // Size restored drafts in the attached portal before revealing the reading target.
       // Waiting for textarea ResizeObserver would expose a different viewport for one frame.
       connected = true;
-      const input = surface.querySelector?.<HTMLTextAreaElement>(':scope > textarea');
+      const input = surface.querySelector?.<HTMLTextAreaElement>(hasAccessory ? '.local-agent__composer > textarea' : ':scope > textarea');
       if (input) resizeComposerTextarea(input);
     }
     let overlap = 0;
@@ -80,7 +80,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
     if (ready) {
       const bottom = viewport.getBoundingClientRect().bottom;
       const box = surface.getBoundingClientRect();
-      const readingBehindEditor = !childInline && !showingShellWait && surface.matches('.local-agent__composer--message')
+      const readingBehindEditor = !childInline && !hasAccessory && surface.matches('.local-agent__composer--message')
         && !shell.matches('.local-agent__composer-shell--decision');
       overlap = Math.max(0, (readingBehindEditor ? box.bottom - Math.min(10, box.height / 5) : box.top) - bottom);
       clearance = readingBehindEditor ? box.height : 0;

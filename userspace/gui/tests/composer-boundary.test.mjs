@@ -138,11 +138,12 @@ test('a deferred UI region binds the explicit conversation viewport before its s
   assert.equal(fixture.properties.size, 0);
 });
 
-test('a blocking Shell reserves its card instead of extending history beneath it', async t => {
+test('the Shell, approval or question stack reserves its top edge instead of extending history beneath it', async t => {
   const { observeConversationComposerBoundary } = await loadGuiModule(t, '/src/components/local-agent/conversationComposerBoundary.ts');
   const fixture = boundaryFixture(t);
-  const card = { getBoundingClientRect: () => ({ top: 508 }) };
-  const shell = { ...fixture.shell, querySelector: selector => selector === '.local-agent__shell-wait' ? card : fixture.shell.querySelector(selector) };
+  let top = 508;
+  const card = { getBoundingClientRect: () => ({ top }) };
+  const shell = { ...fixture.shell, querySelector: selector => selector === '.local-agent__composer-content' ? card : fixture.shell.querySelector(selector) };
   const stop = observeConversationComposerBoundary(shell, fixture.viewport, true);
   t.after(stop);
   assert.equal(fixture.value(), '8px');
@@ -150,6 +151,9 @@ test('a blocking Shell reserves its card instead of extending history beneath it
   fixture.geometry.surfaceTop += 120;
   fixture.observers[0].callback();
   assert.equal(fixture.value(), '8px', 'opening output must not move history over the waiting command');
+  top = 503;
+  fixture.observers[0].callback();
+  assert.equal(fixture.value(), '3px', 'a replacement decision reuses the same mounted stack');
 });
 
 test('the first connected resize measures the composer', async t => {

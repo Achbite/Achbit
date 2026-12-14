@@ -7,15 +7,22 @@ export async function checkApprovalMessages({ navigate, evaluate, click, key, ty
   const q = s => `document.querySelector(${JSON.stringify(s)})`, f='window.echoFixture';
   const set = (phase, kind) => evaluate(`${f}.setApproval(${JSON.stringify(phase)},${JSON.stringify(kind) ?? 'undefined'})`);
   const value = () => evaluate(`${q(input)}.value`);
+  const card = '.local-agent__decision-card .local-agent__decision', answer = '.local-agent__question-card textarea';
+  const stacked = async () => {
+    await until(`${q(card)} && ${q(input)}`);
+    assert.equal(await evaluate(`!!${q(message)}`), false);
+    assert.ok(await evaluate(`${q(card)}.getBoundingClientRect().bottom <= ${q(input)}.getBoundingClientRect().top && !${q(input)}.disabled`));
+  };
   const write = async () => { await click(message); await until(`document.activeElement === ${q(input)} && ${q(message)}.getAttribute('aria-pressed')==='true'`); await frame(); };
   await navigate('send-echo', {scene:'approval-message'});
   await set('human'); await until(q('[data-ui-action="composer.decision.allow"]'));
-  // An idle, newly offered human permission remains first; mere switching cannot reply.
-  assert.equal(await evaluate(`!!${q(input)}`),false); assert.ok(await evaluate(`!!${q(message)}`),'Permission review needs a message entry');
-  await write(); await type(input,'保留这条普通草稿');
+  // Focusing the card never replaces or submits the ordinary draft.
+  await stacked();
+  await type(input,'保留这条普通草稿');
   const selection = () => evaluate(`[${q(input)}.selectionStart,${q(input)}.selectionEnd,${q(input)}.selectionDirection]`);
-  await evaluate(`${q(input)}.setSelectionRange(2,5,'backward')`); await click(permission);
-  await until(q('[data-ui-action="composer.decision.deny"]')); await write();
+  await evaluate(`${q(input)}.setSelectionRange(2,5,'backward')`); await evaluate(`${q(card)}.focus()`);
+  await until(q('[data-ui-action="composer.decision.deny"]'));
+  await evaluate(`${q(input)}.focus()`); await frame();
   assert.equal(await value(),'保留这条普通草稿');
   const restored = await selection();
   for (const eventType of ['keyDown', 'keyUp']) {
@@ -39,12 +46,19 @@ export async function checkApprovalMessages({ navigate, evaluate, click, key, ty
     await evaluate(`${f}.commit();${f}.reply()`); await until(`document.querySelectorAll('[data-ui-action="composer.queued-input.open"]').length === ${sent}`);
     assert.equal(await evaluate(`${f}.permission()`),'approval:fixture-read');
   };
-  await queue('继续审查；这不是允许或拒绝。',true); await click(permission);
+  await queue('继续审查；这不是允许或拒绝。',true); await stacked();
   await record('approval-message-human-queue',{attempts:await evaluate(`${f}.attempts()`),permission:await evaluate(`${f}.permission()`)},true);
   for(const kind of ['question','plan']) {
-    await set('human',kind); await until(q(decision)); await click(decision); await type(input,'只给这个决定的草稿');
-    await write(); assert.equal(await value(),''); await queue(`/plan 留在队列 ${kind}`);
-    await click(decision); await until(`${q(input)}?.value === '只给这个决定的草稿'`);
+    await set('human',kind); await until(q(decision)); await click(decision);
+    const editor = kind === 'question' ? answer : input;
+    await until(q(editor)); await type(editor,'只给这个决定的草稿');
+    if(kind==='plan') await write();
+    else {
+      assert.ok(await evaluate(`${q(editor)} !== ${q(input)} && ${q(editor)}.getBoundingClientRect().bottom < ${q(input)}.getBoundingClientRect().top`));
+      await click(permission); await stacked();
+    }
+    assert.equal(await value(),''); await queue(`/plan 留在队列 ${kind}`);
+    await click(decision); await until(`${q(editor)}?.value === '只给这个决定的草稿'`);
     await click(permission); assert.ok(await evaluate(`!!${q('[data-ui-action="composer.decision.deny"]')}`));
     await record(`approval-message-separate-${kind}`,{pending:await evaluate(`${f}.permission()`),commands:sent},true);
   }
@@ -52,10 +66,10 @@ export async function checkApprovalMessages({ navigate, evaluate, click, key, ty
   await queue('自动审查也不阻止留言',true);
   await type(input,'交接草稿'); await evaluate(`void (window.originalApprovalEditor=${q(input)})`);
   await cmd('Input.imeSetComposition',{text:'bu',selectionStart:2,selectionEnd:2});
-  await set('human'); await until(`${q(message)}?.getAttribute('aria-pressed')==='true'`);
+  await set('human'); await stacked();
   assert.ok(await evaluate(`document.activeElement===originalApprovalEditor && originalApprovalEditor===${q(input)}`));
   await cmd('Input.insertText',{text:'补'}); await frame(); assert.equal(await value(),'交接草稿补');
   assert.equal(await evaluate(`${f}.attempts().length`),sent);
-  await click(permission); await until(q('[data-ui-action="composer.decision.allow"]'));
+  await stacked(); await until(q('[data-ui-action="composer.decision.allow"]'));
   await record('approval-message-automatic-handoff-ime',{commands:sent,keptEditor:true,actualPermission:await evaluate(`${f}.permission()`)},true);
 }

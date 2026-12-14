@@ -136,7 +136,7 @@
   .achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot,
   .project-status[data-status='running']::before { animation: run-halo 2.45s ease-out infinite; }
   [data-member-tool]:has([data-status='running']) > svg, .local-agent__retry-status svg { animation: run-pulse 1.8s ease-in-out infinite; }
-  .local-agent__shell-wait,
+  .local-agent__decision-card, .local-agent__question-card, .local-agent__shell-wait,
   .local-agent__shell-wait-output:not([hidden]), .local-agent__provider-stage, .local-agent__auto-review,
   .local-agent__send > [data-ui-icon]:not([data-ui-icon='spinner']) { animation: run-show 190ms var(--ac-ease-out); }
   .conversation-markdown .local-agent__arrival { animation: run-arrival 145ms ease-out; }

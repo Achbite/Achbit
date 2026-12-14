@@ -22,7 +22,8 @@ export function composerDecisionView(composer: Pick<SessionProjection, 'pendingA
   const showApproval = Boolean(approval && !showMessage && (!concurrentDecisionKey || selectedTextDecision !== concurrentDecisionKey));
   const foregroundInteractionId = !showMessage && !showApproval && !composer.pendingPlan
     ? composer.pendingInteraction?.interactionId ?? null : null;
-  return { concurrentDecisionKey, messageViewKey, showMessage, showApproval, foregroundInteractionId };
+  const stacked = !composer.pendingPlan && Boolean(approval || composer.pendingInteraction);
+  return { stacked, concurrentDecisionKey, messageViewKey, showMessage, showApproval, foregroundInteractionId };
 }
 
 /** A run-level wait may belong to another call. Only this approval's handoff changes its owner. */
