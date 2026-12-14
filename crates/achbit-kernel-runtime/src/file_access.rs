@@ -161,6 +161,19 @@ pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> std::io::Result<Pat
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
                     return Err(error);
                 };
+                // Windows reports PATH_NOT_FOUND for a child of a regular file.
+                // Only a missing directory chain can be a future write target.
+                #[cfg(windows)]
+                match parent.metadata() {
+                    Ok(meta) if !meta.is_dir() => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::NotADirectory,
+                            error,
+                        ));
+                    }
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
                 tail.push(name.to_os_string());
                 existing = parent;
             }
