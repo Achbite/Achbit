@@ -155,7 +155,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   return <section ref={slot} {...identity.part('frame')} aria-label={title} tabIndex={inline ? 0 : undefined}
     data-frame-focused={inline && frameFocused || undefined} data-preview-ready={ready} data-preview-revision={revision}
     className={`interactive-preview interactive-preview${inline ? '--inline' : '--reader'}`} data-preview-artifact={artifact.artifactId}
-    style={!page && !showSource && widths.preferred > 0 ? { '--preview-ideal-width': `${widths.preferred + (inline ? 2 : 0)}px` } as React.CSSProperties : undefined}
+    style={!page && !showSource && widths.preferred > 0 ? { '--preview-ideal-width': `${widths.preferred + (labelled ? 2 : 0)}px` } as React.CSSProperties : undefined}
     data-viewport-page={inline && page || undefined} data-show-source={showSource || undefined} data-preview-design={!!design || undefined}>
     {inline ? <div className="interactive-preview__controls" role="group" aria-label={title}>
       {design && <strong className="interactive-preview__name" title={title}>{title}</strong>}

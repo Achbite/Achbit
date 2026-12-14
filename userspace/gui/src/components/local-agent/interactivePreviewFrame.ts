@@ -79,7 +79,7 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     const height = Math.max(box, extent > innerHeight + 1 ? extent : 0);
     let minimumWidth = 0;
     if (!viewport) {
-      // The inline card has a border. Compare CSS pixels before any zoom/scale.
+      // A design preview can have a border. Compare CSS pixels before any zoom/scale.
       const atSlot = slotWidth > 0 && Math.abs(innerWidth - slotWidth) <= 2;
       if (awaitSlot && !atSlot) preferredWidth = 0;
       else if (!followSlot) {
