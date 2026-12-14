@@ -537,6 +537,42 @@ class MockProviderHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(encoded)
         self.close_connection = True
 
+    def wait_for_shells(self, body: dict[str, Any], results: dict[str, Any]) -> bool:
+        state = self.provider_state
+        # An ordinary Shell call returns an active receipt at the foreground
+        # deadline. Like the real model, wait for its own terminal job before
+        # interpreting output or submitting the next phase's commands.
+        terminal = getattr(state, 'workspace_terminal', {})
+        for payload in json_payloads(body):
+            job = payload.get('process')
+            if isinstance(job, dict) and job.get('status') in ('completed', 'failed', 'cancelled'):
+                terminal[job['jobId']] = job
+        for call, value in results.items():
+            if call.startswith('wait-shell-') and isinstance(value, dict) and value.get('status') in ('completed', 'failed', 'cancelled'):
+                terminal[value['jobId']] = value
+        state.workspace_terminal = terminal
+        pending = []
+        waits = getattr(state, 'workspace_waits', 0)
+        for call, result in list(results.items()):
+            if call.startswith('wait-shell-') or not isinstance(result, dict) or result.get('status') != 'active':
+                continue
+            job_id = result['jobId']
+            job = terminal.get(job_id)
+            if job is None:
+                pending.append(job_id)
+            else:
+                result = job.get('result', job)
+                results[call] = result if job['status'] == 'completed' else {**job, 'result': result}
+        if pending:
+            require(waits < 16, f'Workspace jobs never became terminal: {pending}')
+            name = next(tool['function']['name'] for tool in body['tools']
+                        if 'wait' in tool['function']['parameters'].get('properties', {}).get('action', {}).get('enum', []))
+            state.workspace_waits = waits + 1
+            self._send_tool_calls([(f'wait-shell-{waits}-{i}', name, {'action': 'wait', 'jobId': job})
+                                   for i, job in enumerate(pending)])
+            return True
+        return False
+
     def _send_tool_calls(
         self,
         calls: list[tuple[str, str, dict[str, Any]]],

@@ -19,6 +19,16 @@ require = fixture.require
 WINDOWS = os.name == 'nt'
 
 
+def resolved_path(value):
+    # The Windows kernel returns verbatim paths. Compare canonical names, not file IDs.
+    path = str(Path(value).resolve(strict=True))
+    if WINDOWS and path.startswith('\\\\?\\UNC\\'):
+        path = '\\\\' + path[8:]
+    elif WINDOWS and path.startswith('\\\\?\\'):
+        path = path[4:]
+    return Path(path)
+
+
 def powershell_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
@@ -58,6 +68,9 @@ class Provider(fixture.MockProviderHandler):
                 state.reference_requests.append(body)
                 self.reference_turn(len(state.reference_requests), names, results)
                 return
+            if self.wait_for_shells(body, results):
+                return
+            ordinal -= getattr(state, 'workspace_waits', 0)
             if ordinal == 1:
                 self._send_tool_calls([('read-external', names['read'], {'path': str(state.external)})])
             elif ordinal == 2:
@@ -227,7 +240,7 @@ def check_queued_reference_targets(daemon, state, root, workspace):
         preview = grant['pendingApproval']['preview']
         require(preview.get('operation', {}).get('toolName') == 'fs.write'
                 and preview.get('reviewPolicy', {}).get('reviewGrant') == 'thisCallOnly'
-                and [Path(path).resolve() for path in preview.get('fileAccess', {}).get('write', [])] == [target.resolve()]
+                and [resolved_path(path) for path in preview.get('fileAccess', {}).get('write', [])] == [resolved_path(target)]
                 and target.read_text() == 'original-reference', 'Only the exact, still unchanged outside file may be approved')
         fixture.cli(daemon, session, '/reply 1')
         completed = fixture.wait_completed(daemon, state, session, 'reference-targets-complete')
@@ -317,7 +330,9 @@ def check_project_workspace_and_permission(daemon, server, root, workspace):
         fixture.wait_until(lambda: fixture.projection(daemon, sid).get('pendingPlan'), 20, 'Missing workspace did not produce a user decision')
         waiting = fixture.projection(daemon, sid)
         plan = waiting['pendingPlan']
-        require(plan['workspaceRequests'] == [{'workspaceId': requested_id, 'rootPath': str(candidate.resolve())}], 'Permission request lost its actual path')
+        requests = [{**item, 'rootPath': resolved_path(item['rootPath'])} for item in plan['workspaceRequests']]
+        require(requests == [{'workspaceId': requested_id, 'rootPath': resolved_path(candidate)}],
+                'Permission request lost its actual path')
         require(requested_id not in ids(sid) and requested_id not in ids(peer), 'Unconfirmed request expanded bindings')
         require(target.read_text() == 'unchanged', 'Permission request changed the target before approval')
         if decision == 'cancel':
