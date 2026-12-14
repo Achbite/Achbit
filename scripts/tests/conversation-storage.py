@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -88,9 +89,48 @@ def is_descendant(path: Path, root: Path) -> bool:
     return any(parent.samefile(root) for parent in path.resolve().parents)
 
 
-def check_session_navigation(daemon, provider, session_id: str, other_id: str, root: Path) -> None:
-    # The registered CLI profile runs in the Linux development container.
+def windows_console_cli(argv: list[str]) -> int:
+    # Run only in a private, hidden console. Keep stdout/stderr piped so the CLI
+    # uses its plain renderer, just like the PTY input on Unix.
+    import ctypes
+    import msvcrt
+    import struct
+
+    commands = sys.stdin.read().replace("\n", "\r")
+    # INPUT_RECORD with a KEY_EVENT_RECORD (key down, repeat once, UnicodeChar).
+    events = b"".join(struct.pack("<H2xiHHHHI", 1, 1, 1, 13 if c == "\r" else 0, 0, ord(c), 0)
+                      for c in commands)
+    console = os.open("CONIN$", os.O_RDWR | os.O_BINARY)
+    try:
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(console))
+        count = ctypes.c_ulong()
+        if not ctypes.windll.kernel32.WriteConsoleInputW(handle, events, len(commands), ctypes.byref(count)):
+            raise ctypes.WinError()
+        require(count.value == len(commands), "Incomplete console input")
+        return subprocess.run(argv, stdin=console, timeout=20).returncode
+    finally:
+        os.close(console)
+
+
+def interactive_cli(argv, environment, commands):
+    if os.name == "nt":
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        return subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", __file__, "--console", *argv],
+                              input=commands, capture_output=True, text=True, env=environment, timeout=25,
+                              creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
     import pty
+    master, slave = pty.openpty()
+    try:
+        os.write(master, commands.encode())
+        return subprocess.run(argv, stdin=slave, capture_output=True, text=True, env=environment, timeout=20)
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+def check_session_navigation(daemon, provider, session_id: str, other_id: str, root: Path) -> None:
     base = ["--api", daemon.base_url, "--no-auto-start-kernel"]
     environment = fixture.shell_environment(daemon)
     before = request(daemon, "/api/conversation/catalog")
@@ -102,27 +142,12 @@ def check_session_navigation(daemon, provider, session_id: str, other_id: str, r
     ordered = sorted(before["sessions"], key=lambda item: item["id"])
     ordered.sort(key=lambda item: item["updatedAt"], reverse=True)
     ordinal = next(index + 1 for index, item in enumerate(ordered) if item["id"] == other_id)
-    master, slave = pty.openpty()
-    process = None
-    try:
-        process = subprocess.Popen([str(fixture.CLI_BINARY), *base, "resume", session_id],
-                                   stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env=environment, text=True)
-        os.close(slave)
-        slave = -1
-        commands = f"/sessions\n/resume {ordinal}\n/show\n/resume session:missing-navigation\n/show\n/new\n/show\n/quit\n"
-        os.write(master, commands.encode())
-        stdout, stderr = process.communicate(timeout=20)
-        require(process.returncode == 0, f"CLI navigation failed: {stdout}\n{stderr}")
-        require(other_id in stdout and "session:missing-navigation" in stderr,
-                f"CLI did not open the selected Session or preserve the missing-session error: {stdout}\n{stderr}")
-    finally:
-        if slave >= 0:
-            os.close(slave)
-        os.close(master)
-        if process is not None and process.poll() is None:
-            process.kill()
-            process.communicate()
+    commands = f"/sessions\n/resume {ordinal}\n/show\n/resume session:missing-navigation\n/show\n/new\n/show\n/quit\n"
+    result = interactive_cli([str(fixture.CLI_BINARY), *base, "resume", session_id], environment, commands)
+    stdout, stderr = result.stdout, result.stderr
+    require(result.returncode == 0, f"CLI navigation failed: {stdout}\n{stderr}")
+    require(other_id in stdout and "session:missing-navigation" in stderr,
+            f"CLI did not open the selected Session or preserve the missing-session error: {stdout}\n{stderr}")
     after = request(daemon, "/api/conversation/catalog")
     new_ids = {item["id"] for item in after["sessions"]} - {item["id"] for item in before["sessions"]}
     require(len(new_ids) == 1, "CLI /new did not create exactly one Session")
@@ -292,4 +317,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if os.name == "nt" and sys.argv[1:2] == ["--console"]:
+        sys.exit(windows_console_cli(sys.argv[2:]))
     main()
