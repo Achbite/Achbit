@@ -147,7 +147,7 @@ export function MemberConversationRow({row,projection,language}:{
 
 export function MemberNativeTools({item,projection,language}:{item:Extract<ReadingRow,{kind:'sessionTool'}>['item'];projection:SessionProjection;language:UiLanguage}) {
   return <ConversationSessionScope.Provider value={projection.sessionId}>
-    <ToolActivityGroup activities={item.values} hostedKeys={item.hostedKeys} batchConflicts={item.batchConflicts} artifacts={projection.artifacts}
+    <ToolActivityGroup run={projection.run} activities={item.values} hostedKeys={item.hostedKeys} batchConflicts={item.batchConflicts} artifacts={projection.artifacts}
       pendingApproval={projection.pendingApproval} language={language} onExpand={()=>{}}
       onOpenWorkspaceResource={(workspaceId,path)=>requestWorkspacePreview(projection.sessionId,workspaceId,path)}/>
   </ConversationSessionScope.Provider>;
@@ -158,7 +158,7 @@ export function MemberDraft({projection,language}:{projection:SessionProjection;
     if(item.type==='planPreview') return <PlanPreviewCard key={item.key} preview={item.value} language={language}/>;
     if(item.type==='text') return <ReadingMessage key={item.block.streamId} author="assistant"
       text={item.block.displayContent ?? item.block.content}/>;
-    return <ToolActivityGroup key={item.turnId+':'+item.blocks[0]?.providerCallId} hostedDraft={item} activities={[]} language={language} onExpand={()=>{}}
+    return <ToolActivityGroup run={projection.run} key={item.turnId+':'+item.blocks[0]?.providerCallId} hostedDraft={item} activities={[]} language={language} onExpand={()=>{}}
       onOpenWorkspaceResource={(workspaceId,path)=>requestWorkspacePreview(projection.sessionId,workspaceId,path)}/>;
   })}</>;
 }

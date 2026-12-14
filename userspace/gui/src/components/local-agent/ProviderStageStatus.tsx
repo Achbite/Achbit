@@ -35,7 +35,9 @@ const ProviderStageStatus: React.FC<Props> = ({ run, activity, toolPending, lang
     : t(language, 'agent.activity.noContent');
   const status = (
     <span className={`local-agent__provider-stage local-agent__provider-stage--${run.status}`}>
-      <span className={run.status === 'running' ? 'local-agent__run-spinner' : 'local-agent__stage-dot'} aria-hidden="true" />
+      {run.status === 'running'
+        ? <span className="local-agent__stage-signal" data-phase={phase} aria-hidden="true"><i/><i/><i/><i/></span>
+        : <span className="local-agent__stage-dot" aria-hidden="true" />}
       <span className="local-agent__stage-main">
         <span role="status" aria-live="polite">{t(language, `agent.activity.${phase}`)}</span>
         {streaming && <span className="local-agent__stage-time" title={activityDetail}>

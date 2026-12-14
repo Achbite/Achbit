@@ -1,13 +1,13 @@
 import { sandboxProgramReport } from '@achbit/protocol';
 import { deferredShell } from '../../services/desktopHistory';
 import { useHistoryDetail } from './useHistoryDetail';
-import { ShellLiveOutput, useShellStop } from './ShellCommandProgress';
+import { ShellLiveOutput, ToolElapsed, useShellStop } from './ShellCommandProgress';
 import { DisclosureSummary } from '../../ui-components';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { batchConflictRole, hostedEntryKey, type BatchConflictSummary, type HostedBlock, type HostedDraftGroup } from './conversationItems';
 import { historyShellCommand, isPendingShell, isRunningShell, shellCommandPreview, shellStatusKey, type BlockingShell } from './shellProgress';
 import './shellProgress.css';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { ActivityProjection, ArtifactProjection, ProviderHostedActivityProjection, SessionProjection } from '@achbit/protocol';
 import { localizedError, t, type UiLanguage } from '../../i18n';
@@ -34,6 +34,7 @@ function shellWriteScopeLabel(language: UiLanguage, writeScope: string): string 
 }
 
 interface ToolActivityGroupProps {
+  run?: SessionProjection['run'];
   artifacts?: readonly ArtifactProjection[];
   foregroundShells?: readonly BlockingShell[];
   pendingApproval?: SessionProjection['pendingApproval'];
@@ -48,13 +49,25 @@ interface ToolActivityGroupProps {
 }
 
 export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
-  artifacts = [], foregroundShells = [],
+  artifacts = [], foregroundShells = [], run,
   activities, batchConflicts, hostedDraft, hostedKeys, pendingApproval, reviewingApproval = false,
   language,
   onExpand,
   onOpenWorkspaceResource,
 }) => {
-  const [expanded, setExpanded] = useConversationRowState('tool-group:expanded', false);
+  const tools = activities.filter(activity => !activity.agent);
+  const blocks = hostedDraft?.blocks ?? [];
+  const liveRunId = run && ['running', 'waiting'].includes(run.status) ? run.runId : undefined;
+  const live = tools.filter(a => liveRunId && a.runId === liveRunId && a.kind !== 'approval' && !a.notExecuted);
+  const foreground = (a: ActivityProjection) => foregroundShells.some(f => f.activityId === a.activityId && f.runId === a.runId);
+  const running = live.filter(a => a.status === 'active' && !foreground(a));
+  const active = running.length;
+  const pending = live.filter(a => a.status === 'requested' || a.status === 'waiting');
+  const approvals = pending.filter(a => pendingApproval?.callId === a.callId && pendingApproval?.runId === a.runId).length;
+  const queued = pending.length - approvals;
+  const [selection, setExpanded] = useConversationRowState<boolean | null>('tool-group:expanded', null);
+  const expanded = selection ?? (active + pending.length > 1 || approvals > 0
+    || live.some(foreground) || running.some(a => !isRunningShell(a)));
   const first = activities[0];
   const firstDraft = hostedDraft?.blocks[0];
   const groupId = first ? (hostedKeys?.get(first.activityId) ?? first.activityId)
@@ -66,11 +79,9 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
   const changeExpanded = (next: React.SetStateAction<boolean>) => {
     if (typeof next === 'boolean' && next === expanded) return;
     onExpand(summaryRef.current ?? undefined);
-    setExpanded(next);
+    setExpanded(typeof next === 'function' ? next(expanded) : next);
   };
-  const tools = activities.filter(activity => !activity.agent);
-  const runningShell = !expanded && tools.some(a => isRunningShell(a) && !foregroundShells.some(f => f.activityId === a.activityId && f.runId === a.runId));
-  const blocks = hostedDraft?.blocks ?? [];
+  const runningShell = !expanded && running.some(isRunningShell);
   const hasTools = tools.length > 0 || blocks.length > 0;
   const conflictLabels = (batchConflicts ?? []).map(({ sources, peers }) =>
     t(language, 'agent.tool.batchConflict.summary', { sources, peers }));
@@ -88,7 +99,7 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
       summaryAction={identity.action('toggle','click')} onChange={(next, node) => { onExpand(node); setExpanded(next); }} /></article>
   </UiRegion>;
   return (
-    <UiRegion slot="activity.row" data={regionData(activities)} actions={{ setExpanded: changeExpanded }}><article {...identity.part('root')} className={`local-agent__tool-group${expanded ? ' local-agent__tool-group--expanded' : ''}`}>
+    <UiRegion slot="activity.row" data={regionData(activities)} actions={{ setExpanded: changeExpanded }}><article {...identity.part('root')} data-live={Boolean(active) || undefined} className={`local-agent__tool-group${expanded ? ' local-agent__tool-group--expanded' : ''}`}>
       <div className="local-agent__tool-group-heading">{hasTools && <UiRegion slot="activity.summary" data={regionData(tools)} actions={{ setExpanded: changeExpanded }}><button
         {...identity.action('toggle', 'click')} ref={summaryRef}
         type="button"
@@ -107,9 +118,13 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
         </span>
         <strong>{summary}</strong>
         <span className="local-agent__tool-group-tail">
-          {runningShell && <span className="local-agent__shell-running" role="img" aria-label={t(language, 'agent.tool.shell.running')} title={t(language, 'agent.tool.shell.running')}>
+          {active > 0 && <span>{t(language, 'agent.activity.activeTools', { count: active })}</span>}
+          {queued > 0 && <span>{t(language, 'agent.activity.queuedTools', { count: queued })}</span>}
+          {approvals > 0 && <span className="local-agent__tool-approval-count">{reviewingApproval
+            ? t(language, 'agent.permission.reviewing') : t(language, 'agent.activity.approvals', { count: approvals })}</span>}
+          {runningShell ? <span className="local-agent__shell-running" role="img" aria-label={t(language, 'agent.tool.shell.running')} title={t(language, 'agent.tool.shell.running')}>
             <span className="local-agent__run-spinner" aria-hidden="true" />
-          </span>}
+          </span> : !expanded && active > 0 && <span className="local-agent__run-spinner" aria-hidden="true" />}
           <span className="local-agent__tool-group-chevron" aria-hidden="true"><AchbitShellIcon name="chevronRight" /></span>
         </span>
       </button></UiRegion>}</div>
@@ -121,6 +136,8 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
               pending={pendingApproval?.callId === activity.callId} reviewing={reviewingApproval} onExpand={onExpand} />
               : <ToolActivityEntry
               activity={activity}
+              live={Boolean(liveRunId && activity.runId === liveRunId)}
+              foreground={foreground(activity)}
               waitingForApproval={Boolean(pendingApproval && !reviewingApproval && pendingApproval.runId === activity.runId && pendingApproval.callId === activity.callId)}
               artifacts={artifacts}
               key={activity.activityId}
@@ -205,6 +222,8 @@ const ProviderHostedEntry: React.FC<ProviderHostedEntryProps> = ({ entryKey, hos
 
 interface ToolActivityEntryProps {
   activity: ActivityProjection;
+  live: boolean;
+  foreground: boolean;
   waitingForApproval: boolean;
   artifacts: readonly ArtifactProjection[];
   language: UiLanguage;
@@ -213,7 +232,7 @@ interface ToolActivityEntryProps {
 }
 
 const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
-  activity, waitingForApproval,
+  activity, waitingForApproval, live, foreground,
   artifacts,
   language,
   onExpand,
@@ -327,11 +346,13 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
         data-conversation-disclosure={`tool:${activity.activityId}`}
         onClick={toggleExpanded}
       >
-        <span className="local-agent__tool-entry-icon"><AchbitShellIcon name={command || process ? 'terminal' : isFileMutationOperation(tool?.operation) ? 'compose' : tool?.operation?.startsWith('fs.') ? 'artifact' : 'tool'} /></span>
+        <span className="local-agent__tool-entry-icon" {...(live && !foreground && isRunningShell(activity)
+          ? { role: 'img', 'aria-label': t(language, 'agent.tool.shell.running') } : {})}><AchbitShellIcon name={command || process ? 'terminal' : isFileMutationOperation(tool?.operation) ? 'compose' : tool?.operation?.startsWith('fs.') ? 'artifact' : 'tool'} /></span>
         <strong>{!command && isPendingShell(activity) && !tool?.shellIntents?.length
           ? '$ ' + shellCommandPreview(activity) : toolActivitySummary(activity, language)}</strong>
         {command ? shellState && <span data-shell-status={shellState} className={needsApproval ? 'local-agent__shell-approval' : undefined}>
           {t(language, shellState)}
+          {live && foreground && activity.status === 'active' && !stopping && <ToolElapsed startedAt={activity.startedAt} output={output} language={language} />}
         </span> : <>
           {activity.status !== 'completed' && !activity.notExecuted && <span>{stopping && canStop ? t(language, 'agent.tool.shell.stopping')
             : activity.status === 'cancelled' && process ? t(language, 'agent.tool.shell.stopped')
@@ -339,7 +360,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
           {process?.delivery && <span data-process-delivery={process.delivery}>{t(language, `agent.tool.delivery.${process.delivery}`)}
             {process.delivery === 'pending' && waitingForApproval && <> · {t(language, 'agent.tool.delivery.approval')}</>}
           </span>}
-          {activity.status === 'active' && activity.startedAt && <ToolElapsed startedAt={activity.startedAt} language={language} />}
+          {live && activity.status === 'active' && activity.startedAt && <ToolElapsed startedAt={activity.startedAt} language={language} />}
         </>}
         <span className="local-agent__tool-entry-chevron" aria-hidden="true">
           <AchbitShellIcon name="chevronRight" />
@@ -457,8 +478,8 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               )}
             </div>
           )}
-          {command && activity.status === 'active' && activity.startedAt && <div className="local-agent__shell-result-meta">
-            <ToolElapsed startedAt={activity.startedAt} language={language} />
+          {live && !foreground && command && activity.status === 'active' && activity.startedAt && <div className="local-agent__shell-result-meta">
+            <ToolElapsed startedAt={activity.startedAt} output={output} language={language} />
           </div>}
           {process?.result && <div className="local-agent__shell-result-meta">
             <span>{t(language, 'agent.tool.shell.exit', {code: process.result.exitCode ?? t(language, 'agent.tool.shell.noExitCode')})}</span>
@@ -472,17 +493,6 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
     </div>
   );
 };
-
-function ToolElapsed({ startedAt, language }: { startedAt: string; language: UiLanguage }) {
-  const elapsed = () => Math.max(0, Math.floor((Date.now() - Number(startedAt)) / 1000));
-  const [seconds, setSeconds] = useState(elapsed);
-  useEffect(() => {
-    setSeconds(elapsed());
-    const timer = window.setInterval(() => setSeconds(elapsed()), 1000);
-    return () => window.clearInterval(timer);
-  }, [startedAt]);
-  return <span>{language === 'zh-CN' ? `${seconds} 秒` : `${seconds}s`}</span>;
-}
 
 export function toolGroupSummary(
   activities: ActivityProjection[],
@@ -520,7 +530,13 @@ export function toolActivitySummary(activity: ActivityProjection, language: UiLa
   if (activity.status === 'requested' || activity.status === 'waiting') {
     return t(language, `agent.tool.summary.${activity.status}One`, { operation });
   }
+  if (target && activity.status === 'active') {
+    if (operation === 'fs.search') return t(language, 'agent.tool.activity.searching', { path: target });
+    if (operation === 'fs.edit') return t(language, 'agent.tool.activity.editing', { path: target });
+    if (operation === 'fs.read') return t(language, 'agent.tool.activity.reading', { path: target });
+  }
   if (activity.status === 'completed') {
+    if (operation === 'fs.search' && target) return t(language, 'agent.tool.activity.searched', { path: target });
     if (operation === 'fs.delete' && target) {
       return t(language, 'agent.tool.activity.deletedPath', { path: target });
     }

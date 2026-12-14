@@ -151,10 +151,12 @@ test('a running Shell stays folded until explicit disclosure, retaining live out
   const [{ToolActivityGroup}, {ConversationVirtualRow}, {ConversationSessionScope}] = await loadGuiModules(t,[
     '/src/components/local-agent/ToolActivityDetails.tsx','/src/components/local-agent/ConversationVirtualRow.tsx','/src/components/local-agent/ConversationSessionScope.tsx']);
   const layout = {state:new Map()};
-  const render = a => renderToStaticMarkup(createElement(ConversationSessionScope.Provider,{value:sessionId},
-    createElement(ConversationVirtualRow,{rowKey:'shell',eager:true,virtualizer:{layout:()=>layout},children:()=>createElement(ToolActivityGroup,{activities:[a],language:'zh-CN',onExpand(){},onOpenWorkspaceResource(){}})})));
+  const render = (a, run = base.run) => renderToStaticMarkup(createElement(ConversationSessionScope.Provider,{value:sessionId},
+    createElement(ConversationVirtualRow,{rowKey:'shell',eager:true,virtualizer:{layout:()=>layout},children:()=>createElement(ToolActivityGroup,{run,activities:[a],language:'zh-CN',onExpand(){},onOpenWorkspaceResource(){}})})));
   assert.ok(Number.isFinite(Number(activity.startedAt)));
   t.mock.method(Date, 'now', () => Number(activity.startedAt) + 120000);
+  assert.doesNotMatch(render(activity, { ...base.run, status: 'completed' }), /local-agent__run-spinner|data-live="true"/);
+  assert.doesNotMatch(render(activity, { ...base.run, runId: 'another-run' }), /local-agent__run-spinner|data-live="true"/);
   const quiet = render(activity);
   assert.match(quiet,/aria-expanded="false"/);
   assert.match(quiet,/aria-label="Shell 正在运行"[\s\S]*?local-agent__tool-group-chevron/, 'one running marker precedes the existing chevron');

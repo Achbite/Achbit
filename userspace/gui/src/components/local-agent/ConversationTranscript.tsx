@@ -314,7 +314,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     </article>;
     if (item?.type === 'toolGroup' || draft?.type === 'providerHostedGroup') {
       const group = item?.type === 'toolGroup' ? item : undefined;
-      return <ToolActivityGroup activities={group?.values ?? []} foregroundShells={foregroundShells} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
+      return <ToolActivityGroup run={runView?.run}
+        activities={group?.values ?? []} foregroundShells={foregroundShells} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
         hostedDraft={draft?.type === 'providerHostedGroup' ? draft : undefined} artifacts={content?.artifacts}
         pendingApproval={runView?.pendingApproval} reviewingApproval={isAutomaticApproval(runView?.pendingApproval ?? null, projection?.run)}
         language={language} onExpand={node => node ? viewport.anchorDisclosure(node) : setLatestFollowMode(false)}
@@ -323,18 +324,19 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     return item ? renderItem(item) : renderDraft(draft!);
   };
   const currentActivity = assistantDraft?.runId === runView?.run?.runId ? assistantDraft?.activity : undefined;
+  const toolPending = !!content?.activities.some(activity => activity.runId === runView?.run?.runId
+    && activity.kind === 'tool' && !activity.notExecuted && ['requested', 'active', 'waiting'].includes(activity.status));
   const providerStatus = <>
       {automaticReview}
       {runView && providerRetryAttempt(runView, currentActivity) !== null
         ? <ProviderRetryStatus projection={runView} language={language} activity={currentActivity} />
         : runView?.run && runView.run.status !== 'completed'
-          && !(foregroundShells.length && !currentActivity && runView.run.status === 'running') && (
+          && !((toolPending || foregroundShells.length) && !currentActivity && runView.run.status === 'running') && (
         <ProviderStageStatus run={runView.run} language={language}
           reasoning={showReasoning && assistantDraft ? { sessionId: runView.sessionId, requestId: assistantDraft.turnId } : undefined}
           key={`${runView.run.runId}:${assistantDraft?.turnId ?? 'idle'}`}
           activity={assistantDraft?.runId === runView.run.runId ? assistantDraft.activity : undefined}
-          toolPending={!!content?.activities.some((activity) => activity.runId === runView.run?.runId
-            && activity.kind === 'tool' && ['requested', 'active', 'waiting'].includes(activity.status))} />
+          toolPending={toolPending} />
       )}
 </>;
   const items = useMemo(() => {

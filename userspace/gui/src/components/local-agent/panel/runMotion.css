@@ -1,0 +1,153 @@
+/* Running work and tool controls use neutral ink, independently of the chosen accent. */
+:root, [data-theme='light'] {
+  --tool-ink: #676767;
+  --tool-secondary: #717171;
+  --tool-focus: #171717;
+  --tool-focus-secondary: #363636;
+  --tool-hover: rgb(0 0 0 / 3.5%);
+  --run-ink: #505050;
+  --run-label: #383838;
+  --run-sheen: #848484;
+}
+[data-theme='dark'] {
+  --tool-ink: #b8b8b8;
+  --tool-secondary: #ababab;
+  --tool-focus: #f7f7f7;
+  --tool-focus-secondary: #e1e1e1;
+  --tool-hover: rgb(255 255 255 / 5%);
+  --run-ink: #dedede;
+  --run-label: #bcbcbc;
+  --run-sheen: #e7e7e7;
+}
+
+:is(.local-agent, .member-tool-group) :is(.local-agent__tool-group-summary, .local-agent__tool-entry-heading,
+  .local-agent__tool-stop, .local-agent__tool-entry-details summary, .local-agent__shell-wait-actions button[aria-expanded],
+  .conversation-process-toggle, .member-tool-group summary) {
+  --ac-foreground: var(--tool-ink);
+  --ac-foreground-strong: var(--tool-ink);
+  --ac-muted: var(--tool-secondary);
+  --ac-faint: var(--tool-secondary);
+  --ac-accent: var(--tool-ink);
+  --ac-surface-hover: var(--tool-hover);
+  color: var(--tool-ink);
+  &:is(:hover, :focus-visible, :active) {
+    --tool-ink: var(--tool-focus);
+    --tool-secondary: var(--tool-focus-secondary);
+    --run-ink: var(--tool-focus-secondary);
+    background-color: var(--tool-hover);
+  }
+  &:focus-visible { outline: 1.5px solid var(--tool-secondary); outline-offset: 2px; box-shadow: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    transition: color 140ms ease-out, background-color 140ms ease-out;
+    & :is(strong, span, small) { transition: color 140ms ease-out; }
+    & :is(.local-agent__tool-entry-chevron, .local-agent__tool-group-chevron) {
+      transition: color 140ms ease-out, transform var(--ac-motion-reveal) var(--ac-ease-out);
+    }
+  }
+}
+
+.local-agent .local-agent__tool-group-summary { flex-wrap: wrap; }
+.local-agent__tool-group-summary .local-agent__tool-group-tail {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--tool-secondary);
+  font-weight: var(--ac-weight-medium);
+  font-size: var(--ac-font-caption);
+}
+.local-agent__tool-group-tail .local-agent__tool-approval-count { color: var(--ac-warning); }
+.local-agent__tool-elapsed { font-variant-numeric: tabular-nums; color: var(--tool-secondary); font-weight: var(--ac-weight-regular); }
+.local-agent__tool-entry-heading [data-shell-status] .local-agent__tool-elapsed::before { content: ' · '; }
+.local-agent__shell-wait .local-agent__interaction-caption { flex-wrap: wrap; row-gap: 2px; }
+.local-agent__shell-wait .local-agent__tool-elapsed { font-size: var(--ac-font-caption); }
+.local-agent__provider-stage .local-agent__stage-main > [role='status'] { font-size: var(--ac-font-label); }
+.local-agent__provider-stage--running [role='status'] { color: var(--run-label); }
+.local-agent__stage-signal {
+  color: var(--run-ink);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 1lh;
+  width: 17px;
+  gap: 2px;
+}
+.local-agent__stage-signal i { width: 2.3px; height: 12px; border-radius: 2px; transform: scaleY(.6); background: currentColor; }
+.local-agent__stage-signal i:nth-child(2) { height: 16px; animation-delay: -.97s; }
+.local-agent__stage-signal i:nth-child(3) { height: 14px; animation-delay: -.82s; }
+.local-agent__stage-signal i:nth-child(4) { height: 10px; animation-delay: -.67s; }
+.local-agent__stage-signal[data-phase='waitingResponse'] i { height: 6px; }
+.local-agent__tool-entry-icon { display: grid; place-items: center; width: 14px; height: 14px; }
+.local-agent__tool-group[data-live] .local-agent__tool-entry--active .local-agent__tool-entry-icon {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  margin-inline: 2px;
+}
+.local-agent__tool-group[data-live] .local-agent__tool-entry--active .local-agent__tool-entry-icon > svg { width: 14px; height: 14px; }
+.local-agent__tool-group[data-live] .local-agent__tool-entry--active .local-agent__tool-entry-icon::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  pointer-events: none;
+}
+/* Only the tail rotates. The glyph stays readable even on very short calls. */
+:root :is(.local-agent__run-status-spinner, .local-agent__run-spinner, .local-agent__auto-review-spinner,
+  .local-agent__shell-wait-actions [data-ui-icon='spinner']),
+.local-agent__tool-entry--active .local-agent__tool-entry-icon::before {
+  color: var(--run-ink);
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1.8px solid transparent;
+  border-top-color: currentColor;
+  border-right-color: var(--tool-secondary);
+  transform-origin: center;
+  animation: none;
+  @supports (mask-image: radial-gradient(black, transparent)) {
+    border: 0;
+    background-image: conic-gradient(transparent 0 91deg, color-mix(in srgb, currentColor 9%, transparent) 143deg,
+      color-mix(in srgb, currentColor 34%, transparent) 210deg, color-mix(in srgb, currentColor 74%, transparent) 274deg, currentColor 311deg 360deg);
+    mask-image: radial-gradient(closest-side, transparent calc(100% - 2.34px), black calc(100% - 1.64px), black calc(100% - .52px), transparent 100%);
+    & > * { visibility: hidden; }
+  }
+  @media (prefers-reduced-motion: no-preference) { animation: run-tail 1.15s linear infinite; }
+}
+
+:root .achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot,
+:root .project-status[data-status='running']::before,
+:root .project-row .project-state[data-status='running']::before { background: var(--run-ink); }
+:root .member-tool-group [data-status='running'], .local-agent__retry-status svg { color: var(--run-ink); }
+@keyframes run-wave {
+  0%, 78%, 100% { transform: scaleY(.32); opacity: .68; }
+  35% { transform: scaleY(1); opacity: 1; }
+}
+@keyframes run-sheen { from { background-position: 105% center; } 41%, to { background-position: -6% center; } }
+@keyframes run-tail { to { transform: rotate(1turn); } }
+@keyframes run-pulse { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }
+@keyframes run-halo {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run-ink) 20%, transparent); }
+  80%, to { box-shadow: 0 0 0 5px transparent; }
+}
+@keyframes run-show { from { opacity: .4; transform: translateY(3px); } }
+@media (prefers-reduced-motion: no-preference) {
+  .local-agent__stage-signal i { animation: run-wave 1.16s ease-in-out infinite; }
+  :root .local-agent__run-label .local-agent__run-status-spinner { animation-duration: 1.45s; color: var(--tool-secondary); }
+  .achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot,
+  .project-status[data-status='running']::before { animation: run-halo 2.45s ease-out infinite; }
+  [data-member-tool]:has([data-status='running']) > svg, .local-agent__retry-status svg { animation: run-pulse 1.8s ease-in-out infinite; }
+  .local-agent__shell-wait,
+  .local-agent__shell-wait-output:not([hidden]), .local-agent__provider-stage, .local-agent__auto-review,
+  .local-agent__send > [data-ui-icon]:not([data-ui-icon='spinner']) { animation: run-show 190ms var(--ac-ease-out); }
+  @supports (background-clip: text) {
+    @media (forced-colors: none) {
+      .local-agent__provider-stage--running .local-agent__stage-main > [role='status'],
+      .local-agent__auto-review-spinner + strong, .local-agent__shell-wait .local-agent__interaction-caption strong {
+        background-image: linear-gradient(102deg, var(--run-label) 41%, var(--run-sheen) 47.8%, white 50%, var(--run-sheen) 52.2%, var(--run-label) 59%);
+        background-size: 260% 100%;
+        background-clip: text;
+        color: transparent;
+        animation: run-sheen 3.2s linear infinite;
+      }
+    }
+  }
+}

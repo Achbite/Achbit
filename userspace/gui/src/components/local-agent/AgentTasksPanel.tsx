@@ -185,7 +185,7 @@ export function AgentConversationHistory({ projection, language, expanded, tasks
   const renderRow = ({ key, item, draft }: ConversationRow) => {
       if (item?.type === 'toolGroup' || draft?.type === 'providerHostedGroup') {
         const group = item?.type === 'toolGroup' ? item : undefined;
-        return <ToolActivityGroup key={key} activities={group?.values ?? []} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
+        return <ToolActivityGroup run={projection.run} key={key} activities={group?.values ?? []} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
           hostedDraft={draft?.type === 'providerHostedGroup' ? draft : undefined} artifacts={projection.artifacts} language={language} onExpand={() => {}}
           pendingApproval={projection.pendingApproval} reviewingApproval={isAutomaticApproval(projection.pendingApproval, projection.run)} onOpenWorkspaceResource={openResource} />;
       }
