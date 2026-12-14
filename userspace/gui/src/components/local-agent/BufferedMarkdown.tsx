@@ -85,12 +85,25 @@ function ScopedMarkdownLink({ href, children, node: _node, ...attributes }: Reac
   return <a {...attributes} href={target} onClick={open ?? undefined} onAuxClick={open ?? undefined}>{children}</a>;
 }
 
+// Only a growing literal paragraph receives a short fade. Rich inline nodes
+// retain their original links, ranges and Markdown ownership.
+function StreamingParagraph({ children, node: _node, ...attributes }: React.ComponentPropsWithoutRef<'p'> & { node?: Element }) {
+  const text = typeof children === 'string' ? children : '';
+  const previous = useRef(text);
+  const prefix = previous.current;
+  useLayoutEffect(() => { previous.current = text; }, [text]);
+  return <p {...attributes}>{prefix && text.length > prefix.length && text.startsWith(prefix)
+    ? <>{prefix}<span key={prefix.length} className="local-agent__arrival">{text.slice(prefix.length)}</span></>
+    : children}</p>;
+}
+const STREAMING_COMPONENTS = { ...COMPONENTS, p: StreamingParagraph };
+
 const RenderedBlock = memo(function RenderedBlock({ block, provisional }: { block: MarkdownBlock; provisional: boolean }) {
   const scope = useContext(FootnoteScope);
   const tree = useMemo(() => readableResourceLinks(scopeFootnotes(block.tree, scope)), [block.tree, scope]);
   return <MarkdownBlockScope.Provider value={{ key: block.key, start: block.tree.children[0]?.position?.start.offset,
     streaming: block.streaming, copyPending: provisional && block.streaming }}>
-    {toJsxRuntime(tree, { Fragment, jsx, jsxs, components: COMPONENTS, passNode: true })}
+    {toJsxRuntime(tree, { Fragment, jsx, jsxs, components: block.streaming ? STREAMING_COMPONENTS : COMPONENTS, passNode: true })}
   </MarkdownBlockScope.Provider>;
 });
 

@@ -129,6 +129,7 @@
   80%, to { box-shadow: 0 0 0 5px transparent; }
 }
 @keyframes run-show { from { opacity: .4; transform: translateY(3px); } }
+@keyframes run-arrival { from { opacity: .42; } }
 @media (prefers-reduced-motion: no-preference) {
   .local-agent__stage-signal i { animation: run-wave 1.16s ease-in-out infinite; }
   :root .local-agent__run-label .local-agent__run-status-spinner { animation-duration: 1.45s; color: var(--tool-secondary); }
@@ -138,6 +139,7 @@
   .local-agent__shell-wait,
   .local-agent__shell-wait-output:not([hidden]), .local-agent__provider-stage, .local-agent__auto-review,
   .local-agent__send > [data-ui-icon]:not([data-ui-icon='spinner']) { animation: run-show 190ms var(--ac-ease-out); }
+  .conversation-markdown .local-agent__arrival { animation: run-arrival 145ms ease-out; }
   @supports (background-clip: text) {
     @media (forced-colors: none) {
       .local-agent__provider-stage--running .local-agent__stage-main > [role='status'],

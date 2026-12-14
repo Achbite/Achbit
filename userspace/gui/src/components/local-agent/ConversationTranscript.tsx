@@ -415,6 +415,14 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     const current = runView?.run?.runId === round.runId;
     const displaySettled = displaySettledRunIds.has(round.runId);
     const terminal = current && ['failed', 'cancelled', 'indeterminate'].includes(runView!.run!.status);
+    // Fold finished work when the final answer starts. Keep settlement, actions
+    // and the display acknowledgement tied to the actual end of the run.
+    const answering = current && !displaySettled && !runView?.pendingApproval
+      && !foregroundShells.length && !toolPending && (
+        (runView?.run?.status === 'running' && round.rows.some(row =>
+          row.draft?.type === 'text' && row.draft.block.kind === 'finalMessage' && Boolean(row.draft.block.content)))
+        || (runView?.run?.status === 'completed' && round.rows.some(row =>
+          row.item?.type === 'message' && row.item.value.role === 'assistant')));
     const timing = timingsByRun.get(round.runId);
     const rows: React.ComponentProps<typeof ConversationRoundView>['rows'] = round.rows.map((row) => ({
       key: row.key, mountKey: rowMountKey(row), transient: !!row.local, sequence: row.item?.sequence,
@@ -425,12 +433,12 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       content: () => <RichContentScope.Provider value={row.item?.type === 'message' || row.item?.type === 'narrative' || row.draft?.type === 'text'
         ? { sessionId: sessionKey, rowKey: row.key, contentKey: 'body' } : null}>{renderRow(row)}</RichContentScope.Provider>,
     }));
-    if (current && !displaySettled) rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: true, required: false, live: true, content: () => providerStatus });
+    if (current && !displaySettled) rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: !answering, required: false, live: true, content: () => providerStatus });
     const changeActivities = displaySettled || terminal
       ? roundChangeActivities(content, round.runId)
       : [];
     return <ConversationRoundView sessionId={sessionKey} language={language} key={round.runId ? JSON.stringify(['run', round.key]) : rowMountKey(round.rows[0]!)} roundKey={round.key} virtualizer={virtualizer} eagerRows={eager}
-      displaySettled={displaySettled} timing={timing} onToggleProcess={viewport.anchorDisclosure} rows={rows}
+      displaySettled={displaySettled || answering} timing={timing} onToggleProcess={viewport.anchorDisclosure} rows={rows}
       eagerFooter={(current && !viewport.openingAnchor && round === rounds.at(-1)) || eager.has(`${round.key}:file-changes`)}>
       {changeActivities.some(activity => activity.tool?.fileChanges?.length) ? <FileChanges activities={changeActivities} /> : null}
     </ConversationRoundView>;
@@ -517,7 +525,6 @@ function ConversationRoundView({ sessionId, language, roundKey, virtualizer, eag
     virtualizer.layout(`${roundKey}:disclosure`).state.set('process', value);
     updateDisclosure(value);
   };
-  // Wait for the existing display acknowledgement; never collapse while final text is still arriving.
   if (disclosure.displaySettled !== displaySettled) setDisclosure({ displaySettled, open: false });
   const expanded = !displaySettled || disclosure.open;
   const firstProcess = rows.find(row => row.process)?.key;
