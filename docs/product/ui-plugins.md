@@ -112,7 +112,7 @@ In Settings → Appearance, choose a pet under Desktop pet (Composer pet in the 
 
 In the desktop app, a built-in pet floats in its own transparent window until you turn it off or quit Achbit. Drag it by the body and release to park it. The pet remembers its relative position within the display work area. Tap its head for a heart, its body for a wave or its feet for a hop. Double-click to play ball or press and hold for a scratch. Typing makes a built-in octopus alternate its arms on a small keyboard.
 
-The badge counts running, waiting and finishing chats across the workbench. Click it to see each chat’s status, title and project. Chats awaiting a reply or approval come first. Choose a chat to bring Achbit forward and open it. Titles stay out of the floating window. The badge disappears when the last run ends.
+The badge counts running, waiting and finishing chats across the workbench. Click it to see short chat titles grouped by status. Chats awaiting a reply or approval come first. Within a group, matching titles show the project name when available, then a short ID if needed. Choose a title to bring Achbit forward and open the chat. Titles stay out of the floating window. The badge disappears when the last run ends.
 
 Plugin pets and the browser version stay on the composer rim. Click the narrow strip just above the composer to call the pet to the column marked by the pixel arrow. The strip preserves draft focus and selection and remembers the relative horizontal position separately. Install a skin folder under Settings → Plugins and enable it there. Multiple skins can be enabled together. Appearance remembers the selected manifest ID. Disabling or removing that plugin hides the pet and enabling the same ID restores it.
 

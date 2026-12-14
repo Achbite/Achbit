@@ -29,6 +29,7 @@ struct Choice {
 struct ActiveSession {
     id: String,
     label: String,
+    heading: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -442,6 +443,14 @@ pub(crate) async fn achbit_pet_menu(
     let build = || -> tauri::Result<()> {
         if sessions_only {
             for session in &appearance.sessions {
+                if let Some(heading) = &session.heading {
+                    menu.append(&MenuItem::new(
+                        &window,
+                        heading.replace('&', "&&"),
+                        false,
+                        None::<&str>,
+                    )?)?;
+                }
                 menu.append(&MenuItem::with_id(
                     &window,
                     format!("{MENU}session/{}", session.id),
@@ -539,6 +548,7 @@ mod tests {
             sessions: vec![ActiveSession {
                 id: "session:one".into(),
                 label: "private".into(),
+                heading: Some("Waiting for approval".into()),
             }],
         };
         assert_eq!(
