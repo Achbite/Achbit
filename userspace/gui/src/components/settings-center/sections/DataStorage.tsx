@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button, DisclosureSummary, ModalDialog, UiIcon } from '../../../ui-components';
 import { clearPackageCache, storageCounts, storageOverview, storageSessions, type ChatCounts, type StorageFilter, type StorageOverview } from '../../../services/storageManagement';
 import { HistorySettings } from './HistorySettings';
@@ -123,15 +123,20 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     }).catch(reason => { if (!controller.signal.aborted) setCountError(failure(reason, zh)); });
     return () => controller.abort();
   }, [active, ready, zh, revision]);
+  // Only entry and the refresh action start a walk. Count updates, locale
+  // changes and closing a dialog must not start another one.
+  const scanOnEntry = useEffectEvent(() => { void scan(); });
   useEffect(() => {
-    if (!active || !ready) setBusy(false);
-    return () => scanRequest.current?.abort();
+    if (!active || !ready) { setBusy(false); return; }
+    scanOnEntry();
+    return () => {
+      scanRequest.current?.abort();
+      scanRequest.current = null;
+    };
   }, [active, ready]);
 
-  // Only explicit scans walk the filesystem. Closing a preview or archiving a chat
-  // must not kick off another scan.
   async function scan() {
-    if (!ready || busy || clearing) return;
+    if (!active || !ready || scanRequest.current || clearing) return;
     const controller = new AbortController();
     scanRequest.current = controller;
     setBusy(true); setError('');
@@ -147,7 +152,10 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     } catch (reason) {
       if (!controller.signal.aborted) setError(failure(reason, zh));
     } finally {
-      if (!controller.signal.aborted) setBusy(false);
+      if (scanRequest.current === controller) {
+        scanRequest.current = null;
+        setBusy(false);
+      }
     }
   }
   async function clear() {
@@ -167,7 +175,7 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     <div className="storage-row">
       <div><strong>{label}</strong><p className="settings-field__description">{description}</p></div>
       <Button variant="secondary" {...identity.action('manage.' + key, 'click')} aria-label={(review ? (zh ? '查看' : 'Review ') : (zh ? '管理' : 'Manage ')) + label}
-        disabled={!ready || busy} onClick={() => setFilter(key)}>{review ? (zh ? '查看' : 'Review') : (zh ? '管理' : 'Manage')}</Button>
+        disabled={!ready || clearing} onClick={() => setFilter(key)}>{review ? (zh ? '查看' : 'Review') : (zh ? '管理' : 'Manage')}</Button>
     </div>;
   const inactive = estimate && !stale ? (zh
     ? '至少 30 天未更新 · ' + estimate.total + ' 个对话 · 私有文件 ' + bytes(estimate.privateBytes)
@@ -229,6 +237,9 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
     </section>
     {active && ready && <HistorySettings chinese={zh} />}
     {active && ready && filter && <SessionManager identity={identity} initial={filter} chinese={zh} scan={!summary ? { start: scan, busy, error } : undefined} onChange={removed => {
+      scanRequest.current?.abort();
+      scanRequest.current = null;
+      setBusy(false);
       setRevision(n => n + 1);
       if (removed) setStale(true);
     }} onClose={() => setFilter(null)} />}

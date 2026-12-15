@@ -20,6 +20,51 @@ export async function checkCompletionWindow({ navigateEntry, evaluate, cmd, clic
 }
 
 // Cross the production settings navigation and measure the active pane, not the window width.
+async function checkStorageEntry({ evaluate, click, key, until, frame, type, record }, mode, nav, search) {
+  await evaluate(`(() => {
+    const read = window.fetch;
+    const gate = new Promise(resolve => { window.finishScan = resolve; });
+    window.scanCount = 0;
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input), location.href);
+      if (url.pathname === '/api/conversation/storage/overview' && !url.searchParams.has('light')) {
+        if (++window.scanCount === 1) {
+          await gate;
+          throw new Error('fixture_scan_unavailable');
+        }
+      }
+      return read(input, init);
+    };
+  })()`);
+  const openList = async () => {
+    const manage = '.storage-page .settings-group [data-ui-action$="manage.all"]';
+    await until(`document.querySelector('${manage}:enabled')`);
+    await click(manage);
+    await until("document.querySelector('.storage-sheet--manager .storage-summary-total')");
+    await key('Escape');
+    await until("!document.querySelector('.storage-sheet--manager')");
+  };
+  await click(nav);
+  await until('window.scanCount > 0');
+  await openList();
+  await type(search, 'gui.diffLayout');
+  await until("document.querySelectorAll('.settings-search-result').length===1");
+  await key('Escape');
+  await until("document.querySelector('#setting-page-storage:not([hidden])')");
+  await frame();
+  const scans = await evaluate('window.scanCount');
+  await record('storage-list-during-scan-'+mode, { scans }, scans === 1);
+  await evaluate('window.finishScan()');
+  await until("document.querySelector('.storage-scan [role=alert]')");
+  await openList();
+  await click('.settings-nav-group > button[data-page="files"]');
+  await until("document.querySelector('#setting-page-files:not([hidden])')");
+  await click(nav);
+  await until("document.querySelector('.storage-usage') && document.querySelector('.storage-heading h3').innerText.includes('4 KB')");
+  const reentry = await evaluate('window.scanCount');
+  await record('storage-reentry-after-failure-'+mode, { reentry }, reentry === 2);
+}
+
 export async function checkSettingsPages(controls) {
   const { navigate, evaluate, cmd, click, until, frame, record } = controls;
   const pages = ['general', 'gui', 'files', 'storage', 'agent', 'members', 'llm', 'permissions', 'plugins', 'about'];
@@ -47,7 +92,8 @@ export async function checkSettingsPages(controls) {
     for (const page of pages) {
       const nav = `.settings-nav-group > button[data-page="${page}"]`;
       await evaluate(`document.querySelector('${nav}').scrollIntoView({block:'nearest',inline:'nearest'})`);
-      await click(nav);
+      if (page === 'storage') await checkStorageEntry(controls, mode, nav, search);
+      else await click(nav);
       await until(`document.querySelector('#setting-page-${page}:not([hidden]) h2')`);
       if (page === 'files') await until(`document.querySelector('${layout}').value==='split'`);
       if (page === 'permissions') {

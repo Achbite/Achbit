@@ -143,7 +143,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const body = (key: SettingsKey) => {
     switch (key) {
       case 'storage':
-        return <DataStorage chinese={language === 'zh-CN'} active={!searching && activeKey === 'storage'} />;
+        return <DataStorage chinese={language === 'zh-CN'} active={activeKey === 'storage'} />;
       case 'general':
       case 'files':
       case 'about':
