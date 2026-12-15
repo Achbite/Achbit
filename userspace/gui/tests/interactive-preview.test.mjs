@@ -38,21 +38,30 @@ test('the shipped frame bridge measures flow but does not mistake a viewport she
   t.after(() => { if (original) globalThis.DOMParser = original; else delete globalThis.DOMParser; });
   interactivePreviewDocument('<main>Fixture</main>');
   const messages = [];
+  let onScroll, probes = 0;
   const root = {
-    style: { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {}, removeProperty() {} },
+    style: { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() { probes++; }, removeProperty() {} },
     clientWidth: 700, getBoundingClientRect: () => ({ width: 200 }),
     get scrollHeight() { return Math.max(extent, 420); },
   };
   const page = { readyState: 'complete', documentElement: root, addEventListener() {}, body: {
     getBoundingClientRect: () => ({ height }), get scrollHeight() { return Math.max(height, extent); } } };
   const context = { document: page, parent: { postMessage(value) { messages.push(value); } }, innerWidth: 700, innerHeight: 420,
-    getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY }), addEventListener() {},
+    scrollX: 0, scrollY: 0, addEventListener(name, fn) { if (name === 'scroll') onScroll = fn; },
+    getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY }),
     requestAnimationFrame(fn) { scheduled = fn; return 1; }, ResizeObserver: class { constructor(f) { measured = f; } observe() {} } };
   context.MutationObserver = class { observe() {} }; context.window = context;
   vm.runInNewContext(script, context); scheduled();
   assert.equal(messages.at(-1).preferredWidth, 200, 'the Reader receives the intrinsic width for centering flow content');
   assert.equal(messages.at(-1).height, 84, 'short content does not inherit the document viewport floor');
   extent = 980; measured(); scheduled(); assert.equal(messages.at(-1).height, 980);
+  const beforeScroll = probes;
+  context.scrollY = 510; extent = 1060; measured(); scheduled();
+  assert.deepEqual([messages.at(-1).height, messages.at(-1).preferredWidth, messages.at(-1).minimumWidth], [1060, 200, 200]);
+  assert.equal(probes, beforeScroll, 'height changes must not temporarily reshape a scrolled page');
+  scheduled = undefined;
+  context.scrollY = 0; onScroll(); scheduled();
+  assert.ok(probes > beforeScroll, 'returning to the origin reconciles the deferred width');
   height = 420; extent = 420; overflowY = 'hidden'; measured(); scheduled();
   assert.equal(messages.at(-1).viewport, true, 'body-sized app with an internal scroller delegates geometry to the host pane');
   const count = messages.length; context.innerHeight = height = 800; measured(); scheduled();
@@ -82,7 +91,7 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
     setProperty(_, v, p) { declaration = v; priority = p; }, removeProperty() { declaration = ''; } },
     get clientWidth() { return env.innerWidth; }, get scrollHeight() { return env.innerHeight; },
     getBoundingClientRect: () => ({ width: declaration === 'max-content' ? ideal : declaration === 'min-content' ? min : env.innerWidth }) };
-  const env = { innerWidth: 840, innerHeight: 360, parent: { postMessage(v) { messages.push(v); } },
+  const env = { innerWidth: 840, innerHeight: 360, scrollX: 0, scrollY: 0, parent: { postMessage(v) { messages.push(v); } },
     document: { readyState: 'complete', documentElement: root, addEventListener() {}, body: { scrollHeight: 96, getBoundingClientRect: () => ({ height: 96 }) } },
     addEventListener(name, listener) { if (name === 'message') parentListeners.push(listener); },
     getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY: 'visible' }),

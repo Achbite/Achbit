@@ -13,6 +13,7 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
     <script>const b=document.createElement('button');b.id='try';b.textContent='${version} · 0';document.querySelector('#app').append(b);let n=0;b.onclick=()=>b.textContent='${version} · '+(++n)</script>`;
   const artifact = (id: string): ArtifactProjection => ({ artifactId: id, runId, sessionId, label: 'multi-window.html',
     recordId: 'record:'+id, callId:'call:'+id, createdAt, logicalPath, workspaceId, contentMode: 'fixed', contentType: 'text/html', uri:'artifact://'+id });
+  const scrolling = mode === 'scroll' || mode === 'inline-sample';
   const old = artifact('artifact:review-v1'), latest = artifact('artifact:review-v2'), broken = artifact('artifact:missing-bytes');
   const design = { ...artifact('artifact:design'), label: '一句话的旅程' };
   const installer = mode === 'mac-installer', zip = mode.endsWith('-zip'), binary = installer || mode === 'binary' || zip;
@@ -33,7 +34,27 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
     if (id === broken.artifactId) throw Error('test_archive_unavailable');
     if (id === design.artifactId && mode === 'design') return new Blob([designDocument], {type:'text/html'});
     if (id !== old.artifactId && id !== latest.artifactId) throw Error('unexpected_archive');
-    if (mode === 'sample' && id === old.artifactId) {
+    if (mode === 'scroll' && id === old.artifactId) {
+      // A responsive canvas player updates its controls every frame even at a fixed size.
+      return new Blob([`<!doctype html><style>
+        html,body{margin:0;min-height:100%}body{overflow-x:hidden}main{max-width:754px;margin:auto}
+        canvas{display:block;width:100%;height:auto;background:#283642}footer{height:360px}
+        output{display:inline-block;width:8em}
+      </style><main><canvas width="1440" height="1440"></canvas><footer>
+        <output></output><input type="range"><button>Pause</button></footer></main><script>
+        let n=0,playing=true;
+        document.querySelector('button').onclick=()=>{playing=!playing};
+        function tick(){
+          if(playing){
+            document.querySelector('output').textContent=String(++n);
+            document.querySelector('input').style.setProperty('--progress', n % 100 + '%');
+          }
+          requestAnimationFrame(tick);
+        }
+        tick();
+      </script>`], {type:'text/html'});
+    }
+    if ((mode === 'sample' || mode === 'inline-sample') && id === old.artifactId) {
       const response = await fetch('/previously-delivered.html', {signal});
       if (!response.ok) throw Error('missing_test_sample');
       return response.blob();
@@ -95,8 +116,8 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
     finishRefresh() { release?.(); },
   } });
   const common = {createdAt, filesystemReferences:[], pluginSelections:[], feedback:null};
-  const content = boundary ? `[新到的归档](ARTIFACT://${binaryId}) · [不在本会话](artifact://artifact:Neighbour)` : binary ? `[安装包](${buildOutput.uri}) · [无扩展提示](workspace://fixture/${opaque}) · [已删除原件](${missing.uri})` : mode === 'design' ? ['先在正文试一试：切换场景，再调整这一轮对话的外观。', '', '```achbit-preview', design.uri, '```', '', '调整只在这个预览里生效。'].join('\n') : `[体验多窗口实时预览（离线动态样例）](${old.uri}) · [更新后的版本](${latest.uri}) · [缺失归档](${broken.uri})\n\n[只读打开工作区文件](workspace://fixture/${logicalPath})`;
-  return { ...base, revision:2, artifacts:boundary ? [{...buildOutput,sessionId:'session:neighbour',logicalPath:'foreign.zip'}] : binary ? [buildOutput,missing] : mode === 'design' ? [design] : [old,latest,broken], deliverables:[{ ...(binary ? buildOutput : mode === 'design' ? design : latest), deliveryId:'delivery:review', presentationRunId:runId, updatedAt:createdAt, presentedAt:createdAt, sequence:2 }],
+  const content = scrolling ? ['上文。\n\n'.repeat(18), '```achbit-preview', old.uri, '```', '', '预览下方的附件。'].join('\n') : boundary ? `[新到的归档](ARTIFACT://${binaryId}) · [不在本会话](artifact://artifact:Neighbour)` : binary ? `[安装包](${buildOutput.uri}) · [无扩展提示](workspace://fixture/${opaque}) · [已删除原件](${missing.uri})` : mode === 'design' ? ['先在正文试一试：切换场景，再调整这一轮对话的外观。', '', '```achbit-preview', design.uri, '```', '', '调整只在这个预览里生效。'].join('\n') : `[体验多窗口实时预览（离线动态样例）](${old.uri}) · [更新后的版本](${latest.uri}) · [缺失归档](${broken.uri})\n\n[只读打开工作区文件](workspace://fixture/${logicalPath})`;
+  return { ...base, revision:2, artifacts:boundary ? [{...buildOutput,sessionId:'session:neighbour',logicalPath:'foreign.zip'}] : binary ? [buildOutput,missing] : mode === 'design' ? [design] : [old,latest,broken], deliverables:[{ ...(binary ? buildOutput : mode === 'design' ? design : scrolling ? old : latest), deliveryId:'delivery:review', presentationRunId:runId, updatedAt:createdAt, presentedAt:createdAt, sequence:2 }],
     messages:[{ ...common, sequence:1, role:'user', messageId:'request', content:'请给我交互预览。' },
       { ...common, sequence:2, role:'assistant', messageId:'answer', providerRequestId:'provider:review', runId, content }],
     timeline:[{kind:'message',sequence:1,timelineId:'timeline:req',messageId:'request'},

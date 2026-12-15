@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { checkScrollbars } from './scrollbar-check.mjs';
 import { checkWorkbenchScrollbarOwners } from './scrollbar-separator-check.mjs';
 import { checkNavigationRail, checkSidebarMode } from './navigation-rail-check.mjs';
+import { checkTextReview } from './text-review-check.mjs';
 import { checkReadingRail } from './reading-rail-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
@@ -183,6 +184,7 @@ try {
     await checkMemberRichScale(controls);
   } else if (process.argv.includes('--reading-rail')) {
     await checkReadingRail(controls);
+    await checkTextReview(controls);
   } else if (process.argv.includes('--approval-message')) {
     await checkApprovalMessages({...controls,type});
   } else if (process.argv.includes('--external-account')) {

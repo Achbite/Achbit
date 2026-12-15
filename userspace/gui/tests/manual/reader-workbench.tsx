@@ -64,6 +64,7 @@ const documents = new Map([
   ['notes/long-code.md', openingFence + longCode + '\n```'],
   ['notes/many-lines.md', openingFence + manyCodeLines + '\n```'],
   ['notes/progressive.md', progressiveSource],
+  ['notes/review.md', '## 两点说明\n\n- 内置预览的 `vw` 单位取的是预览窗宽度。\n- 内置预览的快捷键与听感有待验证。'],
   ['notes/paths.md', 'A path /fixture/2026#2.md and a path /fixture/draft?again.md or `/fixture/literal%23.md`.'],
   ['2026#2.md', '# Physical number sign'],
   ['draft?again.md', '# Physical question mark'],

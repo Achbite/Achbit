@@ -1,7 +1,7 @@
 // Assertions are specific to the interactive preview's two documented placements.
 import assert from 'node:assert/strict';
 import { checkPreviewDesign } from './preview-design-check.mjs';
-import { checkPreviewBoundaries } from './preview-boundary-check.mjs';
+import { checkPlayingPreview, checkPreviewBoundaries } from './preview-boundary-check.mjs';
 
 const surface = '.interactive-preview__surface';
 const controls = '.interactive-preview__controls';
@@ -142,4 +142,5 @@ export async function checkPreviewLayout(driver) {
   }
   await checkPreviewBoundaries(driver);
   await checkPreviewDesign(driver);
+  await checkPlayingPreview(driver);
 }

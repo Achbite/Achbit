@@ -16,7 +16,9 @@ artifact://<the returned artifact ID>
 Continue the explanation here.
 ````
 
-The preview block contains the reference; the artifact holds the HTML. An ordinary `artifact://` link in a conversation stays a link until clicked. For a fixed `text/html` artifact, that click and its output-row action open the exact archived version in the same isolated interactive Reader as the inline preview. Different versions stay separate even if their workspace path is identical; missing archive bytes are reported, not replaced with the current file. Other file-backed deliverables retain their ordinary file viewer. Opening an HTML path from the file tree, an attachment, or a workspace file link is still a read-only document preview. An ordinary HTML code fence displays source.
+The preview block refers to the archived HTML. An ordinary `artifact://` link stays a link until clicked. Opening a fixed `text/html` delivery from the conversation or output list uses the same isolated interactive Reader as the inline preview. Versions at the same workspace path stay distinct. If archived bytes are missing, the Reader reports the error. Other file-backed deliveries use their ordinary viewer.
+
+An HTML path opened from the file tree, an attachment or a workspace file link uses a read-only document preview. An ordinary HTML code fence displays source.
 
 ## Optional scenes and quick adjustments
 
@@ -47,4 +49,14 @@ Self-contained HTML with embedded CSS, JavaScript and assets can run directly in
 
 `artifact.prepare` archives an existing file and `artifact.present` registers its delivery. A renderer that already returns an artifact ID supplies the archive step itself. Prepare changed content as a new version and present that version; earlier inline-preview references retain their original bytes.
 
-Conversation previews are horizontally centered in the available pane. In the sidebar Reader, components are centered on both axes and viewport-filling apps use the full preview area. A component keeps its natural size when it fits. Wider content can use spare pane space; when constrained it reflows first, and a fixed-width component scales down only when its minimum width cannot fit. If fitting the iframe changes the document’s own preferred width, the preview follows the available conversation or Reader width rather than repeatedly shrinking and expanding. Resizing that outer pane lets it measure again without reloading the document. Tall flow content scrolls rather than shrinking all its text; a height derived from the iframe viewport uses the available preview room rather than repeatedly feeding that height back into itself. Viewport-filling apps reflow at the available pane width without reloading. On a plain component, hover over the preview, tap it or focus its card with Tab to reveal More preview actions (source, save image and reload) and View this version in the sidebar. The controls stay visible while the pointer or focus is in the preview, including its toolbar. A declared design shows its title, actions entry and available scene/adjustment controls without first focusing the preview. Each placement owns temporary interaction state; the four most recently used preview rows stay mounted while scrolling in the current conversation. Returning to a cached conversation resumes its mounted previews. Reopening a released view starts the archived version again. Preview interactions are local to the view, separate from model calls and Session history.
+When the native browser is available, **Open in browser** opens the workspace page. **Annotate**, when available, starts a visual review there. For an archived page, Achbit first compares the workspace file with the delivered bytes. If the file has changed, open the latest version from the file tree or choose **Download** to save the displayed version.
+
+## Reading and scrolling
+
+A component keeps its natural size when it fits. Conversation previews are centered horizontally. The sidebar Reader centers components on both axes. Wider content reflows first. Fixed-width components scale down only when their minimum width cannot fit. Viewport-filling apps use the available pane and reflow on resize without a reload.
+
+Scroll inside a tall inline preview to reach controls below the fold, even during playback. At the top or bottom, continued scrolling can move the conversation. While the document is scrolled, Achbit defers measuring its preferred width until you return to the origin. Playback updates can still change the content height.
+
+Hover over the preview, tap it or focus its card with Tab to reveal **More preview actions** (source, save image and reload) and **View this version in the sidebar**. The controls stay visible while the pointer or focus is in the preview or its toolbar. A declared design shows its title, actions and available scene or adjustment controls immediately.
+
+Each placement has its own temporary interaction state. The four most recently used preview rows stay mounted while scrolling in the current conversation. Returning to a cached conversation resumes its mounted previews. Reopening a released view starts the archived version again. Preview interactions are local to the view, separate from model calls and Session history.

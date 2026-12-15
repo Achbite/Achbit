@@ -32,13 +32,7 @@ export function followReviewAnchor(panel: HTMLElement, anchor: ReviewAnchor) {
   const align = () => positionEditor(panel, anchor);
   const observer = new ResizeObserver(align);
   observer.observe(panel);
-  const name = 'achbit-review-passage';
-  if ('range' in anchor) {
-    observer.observe(anchor.surface);
-    if (typeof Highlight !== 'undefined' && CSS.highlights) {
-      CSS.highlights.set(name, new Highlight(anchor.range));
-    }
-  }
+  if ('range' in anchor) observer.observe(anchor.surface);
   const scroll = (event: Event) => {
     if (event.target instanceof Node && !panel.contains(event.target)) align();
   };
@@ -49,6 +43,5 @@ export function followReviewAnchor(panel: HTMLElement, anchor: ReviewAnchor) {
     observer.disconnect();
     window.removeEventListener('resize', align);
     window.removeEventListener('scroll', scroll, true);
-    if ('range' in anchor) CSS.highlights?.delete(name);
   };
 }

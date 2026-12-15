@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, ContextMenu, IconButton, UiIcon } from '../../ui-components';
+import { clearReadingSelection, readingTextFragments } from '../shared/textSelection';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { useConversationHost } from './ConversationHost';
 import { nextPanelId } from './panelId';
@@ -35,12 +36,50 @@ function selectedPassage(event: MouseEvent, chinese: boolean) {
   return { note, anchor };
 }
 
+// One owner from the context menu through the editor. Never clear a newer
+// selection made while a draft was still open, including after a failed submit.
+function highlightPassage(anchor: ReviewAnchor) {
+  if ('row' in anchor) return;
+  const { range, surface } = anchor;
+  const doc = surface.ownerDocument;
+  const releaseSelection = () => {
+    const selection = doc.getSelection();
+    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
+    const current = selection.getRangeAt(0);
+    if (range.compareBoundaryPoints(Range.START_TO_START, current) === 0
+      && range.compareBoundaryPoints(Range.END_TO_END, current) === 0) {
+      selection.removeAllRanges();
+      clearReadingSelection(doc);
+    }
+  };
+  if (typeof Highlight === 'undefined' || !CSS.highlights) return releaseSelection;
+
+  const name = 'achbit-review-passage';
+  const text = range.toString();
+  const mark = new Highlight(...readingTextFragments(range));
+  CSS.highlights.set(name, mark);
+  releaseSelection();
+  const clear = () => {
+    watch.disconnect();
+    if (CSS.highlights.get(name) === mark) CSS.highlights.delete(name);
+  };
+  // A live Range can move onto different text on a retry or resource reload.
+  // Keep the captured excerpt for the draft, but do not paint a new passage.
+  const watch = new MutationObserver(() => {
+    if (range.collapsed || !surface.contains(range.commonAncestorContainer) || range.toString() !== text) clear();
+  });
+  watch.observe(surface, { subtree: true, characterData: true, childList: true });
+  return clear;
+}
+
 export function useSelectionReview(session: string | null, chinese: boolean, add: (note: TextReview) => void,
   report: (error: string) => void) {
   const host = useConversationHost();
   const [current, setCurrent] = useState<Target | null>(null);
   const target = current?.session === session ? current : null;
   useEffect(() => { setCurrent(null); }, [session]);
+  const anchor = target?.anchor;
+  useLayoutEffect(() => anchor && highlightPassage(anchor), [anchor]);
   // A retiring menu's focus listener must not dismiss its successor.
   const close = () => setCurrent(active => active === target ? null : active);
   function capture(event: MouseEvent) {
@@ -58,7 +97,8 @@ export function useSelectionReview(session: string | null, chinese: boolean, add
   const label = chinese ? '添加批注' : 'Annotate selection';
   const layer = target && (target.editing
     ? <ReviewEditor key={target.note.id} target={target} chinese={chinese} close={close} add={add} />
-    : <ContextMenu x={target.x} y={target.y} label={chinese ? '所选文字' : 'Selected text'} className="selection-review-menu" onClose={close}>
+    : <ContextMenu x={target.x} y={target.y} label={chinese ? '所选文字' : 'Selected text'} className="selection-review-menu"
+        avoid={'range' in target.anchor ? target.anchor.initial : undefined} onClose={close}>
         <Button role="menuitem" onClick={() => setCurrent({ ...target, editing: true })}><UiIcon name="compose"/>{label}</Button>
         <Button role="menuitem" onClick={() => { void host.copyText(target.note.excerpt).catch(e => report(String(e))); close(); }}>
           <UiIcon name="copy"/>{chinese ? '复制' : 'Copy'}</Button>

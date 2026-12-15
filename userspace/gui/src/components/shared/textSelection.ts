@@ -49,15 +49,39 @@ const READING_SURFACES = '.conversation-markdown, .conversation-markdown-inline,
 const EDITABLE = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
 const CONTROLS = 'button, select, summary, [role="button"]';
 
+const highlightName = 'achbit-reading-selection';
+
+export function clearReadingSelection(document: Document) {
+  document.documentElement.removeAttribute('data-reading-selection');
+  CSS.highlights?.delete(highlightName);
+}
+
+export function readingTextFragments(selected: Range): Range[] {
+  const document = selected.startContainer.ownerDocument!;
+  const fragments: Range[] = [];
+  const addText = (node: Node) => {
+    if (!node.textContent?.trim() || node.parentElement?.closest(`${CONTROLS}, ${EDITABLE}`)
+      || !selected.intersectsNode(node)) return;
+    const fragment = document.createRange();
+    fragment.setStart(node, node === selected.startContainer ? selected.startOffset : 0);
+    fragment.setEnd(node, node === selected.endContainer ? selected.endOffset : node.textContent.length);
+    if (!fragment.collapsed) fragments.push(fragment);
+  };
+  const root = selected.commonAncestorContainer;
+  if (root.nodeType === Node.TEXT_NODE) addText(root);
+  else {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) addText(node);
+  }
+  return fragments;
+}
+
 /** WebKit can extend a native Range across user-select:none chrome. Keep a
  * reading selection in the surface where it started; editors own their selection. */
 export function installTextSelectionBoundary(document: Document): () => void {
   let surface: Element | null = null;
-  const highlightName = 'achbit-reading-selection';
-  const clearPaint = () => {
-    document.documentElement.removeAttribute('data-reading-selection');
-    CSS.highlights?.delete(highlightName);
-  };
+  const clearPaint = () => clearReadingSelection(document);
   const begin = (event: MouseEvent) => {
     if (event.button !== 0 || !(event.target instanceof Element)) return;
     if (event.target.closest(EDITABLE)) { surface = null; clearPaint(); return; }
@@ -102,22 +126,7 @@ export function installTextSelectionBoundary(document: Document): () => void {
     // Keep the real Selection for copy/navigation. Paint only its text fragments,
     // so WebKit cannot fill block margins and the empty ends of wrapped lines.
     const selected = selection.getRangeAt(0);
-    const fragments: Range[] = [];
-    const addText = (node: Node) => {
-      if (!node.textContent?.trim() || node.parentElement?.closest(`${CONTROLS}, ${EDITABLE}`)
-        || !selected.intersectsNode(node)) return;
-      const fragment = document.createRange();
-      fragment.setStart(node, node === selected.startContainer ? selected.startOffset : 0);
-      fragment.setEnd(node, node === selected.endContainer ? selected.endOffset : node.textContent.length);
-      if (!fragment.collapsed) fragments.push(fragment);
-    };
-    const root = selected.commonAncestorContainer;
-    if (root.nodeType === Node.TEXT_NODE) addText(root);
-    else {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) addText(node);
-    }
+    const fragments = readingTextFragments(selected);
     if (fragments.length) {
       CSS.highlights.set(highlightName, new Highlight(...fragments));
       document.documentElement.setAttribute('data-reading-selection', '');
