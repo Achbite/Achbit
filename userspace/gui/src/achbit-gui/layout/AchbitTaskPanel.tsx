@@ -32,9 +32,8 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
   const childDeliveries = useAgentDeliveries(active ? projection : null);
   const sessionId = useLocalAgentStore(s => s.sessionId);
-  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(() => collaborationProjectId ? { projectId: collaborationProjectId } : null);
+  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(null);
   const [setupAction, setSetupAction] = useState<ProjectSetupAction>();
-  const [focusOnOpen, setFocusOnOpen] = useState(false);
   const inspected = expanded?.attempt?.attemptId;
   useEffect(() => { onInspect?.(inspected); return () => onInspect?.(undefined); }, [inspected, onInspect]);
   // Preserve the Session's delivery versions, ordering and originating file identities.
@@ -49,14 +48,14 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
   }
   if (expanded) return <ProjectRail language={language}>
     {sessionId ? <ProjectWorkspace project={expanded} parentSessionId={sessionId} language={language} active={active}
-      initialSetup={setupAction} focusOnOpen={!!setupAction || focusOnOpen} onClose={closeProject} onNavigate={setExpanded} />
+      initialSetup={setupAction} onClose={closeProject} onNavigate={setExpanded} />
       : <DraftProjectWorkspace projectId={expanded.projectId} language={language} onSetup={setSetupAction} onClose={closeProject} />}
   </ProjectRail>;
   return <aside className="achbit-gui-context-panel">
     {showContextRail && <UiRegion slot="task.panel" data={{ kind: 'tasks', todoList: todoList ?? null, run: todoRun ?? null }}>
       <ConversationTasks language={language} items={todoList?.items ?? []} ended={Boolean(todoRun?.outcome)} />
     </UiRegion>}
-    <ProjectWorkSummary active={active} language={language} onOpen={projectId => { setFocusOnOpen(true); setExpanded({ projectId }); }} />
+    {collaborationProjectId && <ProjectWorkSummary active={active} language={language} onOpen={projectId => setExpanded({ projectId })} />}
     {showContextRail && <><UiRegion slot="artifact.panel" data={{ kind: 'artifacts', artifacts, expanded: showAllArtifacts }} actions={{ setExpanded: setShowAllArtifacts }}>
       <ConversationOutputs key={sessionId} artifacts={artifacts} language={language}
         loading={waitingForChildren} expanded={showAllArtifacts} onExpandedChange={setShowAllArtifacts} />

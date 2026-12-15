@@ -82,7 +82,7 @@ test('selecting the collaboration radio from minimal restores full through the S
 });
 
 for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'project' : 'independent'} drafts reveal team setup before a message and resume a single scoped session after a lost receipt`, async t => {
-  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }, {CollaborationControl}] =
+  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }, {CollaborationControl, ProjectWorkSummary}] =
     await loadGuiModules(t, ['/src/state/localAgentStore.ts', views, '/src/achbit-gui/layout/AchbitTaskPanel.tsx',
       '/src/components/local-agent/ConversationDisplayProvider.tsx','/src/components/collaboration/CollaborationControl.tsx']);
   const service = new SessionService(new InMemoryCommandJournal(), { async create() {
@@ -116,11 +116,13 @@ for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'projec
     if (url.pathname.endsWith('/projection')) return ok(await service.snapshot(created.sessionId));
     assert.fail(url.pathname);
   });
-  function renderRail() {
+  function renderRail(open = false) {
     Object.assign(store.getInitialState(), store.getState());
     function Rail() {
       const { collaborationProjectId } = useCollaborationMode();
-      return createElement(TaskPanel, { active: true, language: 'en-US', collaborationProjectId, projection: store.getState().projection });
+      const rail = TaskPanel({ active: true, language: 'en-US', collaborationProjectId, projection: store.getState().projection });
+      if (open && rail.type === 'aside') findReactElement(rail, node => node.type === ProjectWorkSummary).props.onOpen(collaborationProjectId);
+      return rail;
     }
     return renderToStaticMarkup(createElement(ConversationDisplayProvider, null, createElement(Rail)));
   }
@@ -129,10 +131,12 @@ for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'projec
   assert.match(mode,/value="planner"/);
   assert.equal(store.getState().sessionId,null);assert.deepEqual(creates,[]);
   await store.getState().setCollaborationRole('planner');
-  assert.match(renderRail(), /data-project-manage/);
-  assert.match(renderRail(), /Add member/i);
-  assert.match(renderRail(), /Apply template/i);
-  assert.doesNotMatch(renderRail(), /achbit-gui-task-list-card/);
+  assert.match(renderRail(), /id="project-work-open"/);
+  assert.doesNotMatch(renderRail(), /project-rail-expanded|data-project-manage/);
+  assert.match(renderRail(true), /data-project-manage/);
+  assert.match(renderRail(true), /Add member/i);
+  assert.match(renderRail(true), /Apply template/i);
+  assert.doesNotMatch(renderRail(true), /achbit-gui-task-list-card/);
   await store.getState().setCollaborationRole('standard');
   assert.match(renderRail(), /achbit-gui-task-list-card/);
   assert.deepEqual(creates, []);
@@ -148,7 +152,9 @@ for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'projec
   assert.deepEqual(commands.map(cmd => cmd.type), ['session.collaboration.set']);
   assert.equal(store.getState().projection.collaborationRole, 'planner');
   assert.equal(store.getState().projection.run, null);
-  assert.match(renderRail(), /project-rail-expanded/);
+  assert.match(renderRail(), /id="project-work-open"/);
+  assert.doesNotMatch(renderRail(), /project-rail-expanded/);
+  assert.match(renderRail(true), /project-rail-expanded/);
   await store.getState().sendMessage('First team message');
   assert.equal(creates.length, 2);
   assert.deepEqual(commands.map(cmd => [cmd.type, cmd.sessionId]),
