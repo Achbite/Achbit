@@ -10,6 +10,8 @@ mod debug_windows;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::save_path;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, feature = "debug-control"))]
@@ -106,26 +108,24 @@ pub async fn achbit_pick_path(
     window: tauri::Window,
     options: PathOptions,
 ) -> Result<Option<Vec<PathSelection>>, String> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    let parent = window.clone();
-    window
-        .run_on_main_thread(move || {
-            #[cfg(windows)]
-            let result = windows::pick(&parent, &options);
-            #[cfg(target_os = "macos")]
-            let result = macos::pick(&parent, &options);
-            #[cfg(target_os = "linux")]
-            let result = linux::pick(&parent, &options);
-            let _ = sender.send(result);
-        })
-        .map_err(|error| error.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        receiver
-            .recv()
-            .map_err(|error| error.to_string())??
-            .map(describe_paths)
-            .transpose()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    #[cfg(target_os = "macos")]
+    let paths = macos::pick(window, options).await?;
+    #[cfg(not(target_os = "macos"))]
+    let paths = {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let parent = window.clone();
+        window
+            .run_on_main_thread(move || {
+                #[cfg(windows)]
+                let result = windows::pick(&parent, &options);
+                #[cfg(target_os = "linux")]
+                let result = linux::pick(&parent, &options);
+                let _ = sender.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        receiver.await.map_err(|error| error.to_string())??
+    };
+    tauri::async_runtime::spawn_blocking(move || paths.map(describe_paths).transpose())
+        .await
+        .map_err(|error| error.to_string())?
 }

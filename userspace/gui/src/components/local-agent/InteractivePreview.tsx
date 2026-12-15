@@ -6,6 +6,9 @@ import { PreviewDesignDock, type PreviewPanel } from './PreviewDesignDock';
 import { useAutoDismiss } from '../shared/useAutoDismiss';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { focusOpenedPanel, returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
+import { DocumentDownload } from './DocumentDownload';
+import { ReaderFileLocation } from './ReaderFileLocation';
+import { ReaderHtmlActions, useDocumentSource, type DocumentSourceView, type ReaderBrowserActions } from './ReaderHtmlActions';
 import { ContentImageSave } from './ContentImageSave';
 import { previewImage } from './previewImage';
 import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -45,8 +48,8 @@ function PreviewAction({ labelled, icon, ...props }: IconButtonProps & { labelle
 }
 
 /** Both placements read the same immutable artifact; each view owns its temporary interaction state. */
-export function ArtifactInteractivePreview({ sessionId, artifact, inline = false }: {
-  sessionId: string; artifact: ArtifactProjection; inline?: boolean;
+export function ArtifactInteractivePreview({ sessionId, artifact, inline = false, browser, sourceView }: {
+  sessionId: string; artifact: ArtifactProjection; inline?: boolean; browser?: ReaderBrowserActions; sourceView?: DocumentSourceView;
 }) {
   const language = useUiLanguage(), chinese = language === 'zh-CN';
   const host = useConversationHost();
@@ -55,11 +58,12 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const identity = useUiOwner('conversation.preview', undefined, target);
   const frame = useRef<HTMLIFrameElement>(null);
   const retain = useRetainConversationPreview();
-  const [content, setContent] = useState<string | null>(null);
+  const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
+  const content = source?.text ?? null;
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
-  const [showSource, setShowSource] = useState(false);
+  const [showSource, toggleSource] = useDocumentSource(sourceView);
   const [height, setHeight] = useConversationRowState<number | null>(`preview:${artifact.artifactId}:flowHeight`, null);
   const [page, setPage] = useConversationRowState(`preview:${artifact.artifactId}:viewportPage`, false);
   const [widths, setWidths] = useConversationRowState(`preview:${artifact.artifactId}:widths`, { preferred: 0, minimum: 0 });
@@ -99,9 +103,10 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const title = artifact.label.split(/[\\/]/u).at(-1) || (chinese ? '交互预览' : 'Interactive preview');
   useEffect(() => {
     const controller = new AbortController();
-    setContent(null); setError(null); setReady(false); setFrameFocused(false); setFrameHovered(false); setPanel(null);
-    void host.readArtifact(sessionId, artifact.artifactId, controller.signal).then(readDocumentText).then(text => {
-      if (!controller.signal.aborted) setContent(text);
+    setSource(null); setError(null); setReady(false); setFrameFocused(false); setFrameHovered(false); setPanel(null);
+    void host.readArtifact(sessionId, artifact.artifactId, controller.signal).then(async blob => {
+      const text = await readDocumentText(blob);
+      if (!controller.signal.aborted) setSource({ blob, text });
     }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
     return () => controller.abort();
   }, [host, sessionId, artifact.artifactId, revision]);
@@ -154,11 +159,20 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const readerAction = <PreviewAction labelled={labelled} {...identity.action('open-reader', 'click')} icon="expand" size="compact" aria-label={openLabel}
     onClick={() => { setToolsOpen(false); requestReader(sessionId, artifactReaderTarget(artifact, 'delivery')); }} />;
   const appUrl = design?.applicationUrl;
+  const { workspaceId, logicalPath } = artifact;
+  const reference = workspaceId && logicalPath ? { workspaceId, logicalPath } : null;
+  const resolve = async () => reference ? (await host.resources.resolveResourceReference(sessionId, reference)).path
+    : logicalPath || artifact.uri || artifact.artifactId;
   const actions = <>
+      {!inline && browser && <>
+        <ReaderFileLocation active={browser.active} chinese={chinese} resolve={resolve} copy={host.copyText} />
+        {reference && source && <ReaderHtmlActions {...browser} language={language} resolve={resolve}
+          archive={{ sessionId, reference, blob: source.blob }} />}
+      </>}
       <PreviewAction labelled={labelled} {...identity.action('toggle-source', 'click')} icon="code" size={inline ? 'compact' : 'standard'}
         aria-label={sourceLabel} aria-pressed={showSource} disabled={content === null}
-        onClick={() => { setShowSource(value => !value); setFrameHovered(false); setPanel(null); retain(); finishTool(); }} />
-      <ContentImageSave withLabel={labelled} {...identity.action('save', 'click')} disabled={!ready || showSource}
+        onClick={() => { toggleSource(); setFrameHovered(false); setPanel(null); retain(); finishTool(); }} />
+      <ContentImageSave icon={inline ? 'download' : 'image'} withLabel={labelled} {...identity.action('save', 'click')} disabled={!ready || showSource}
         createImage={signal => previewImage(frame.current?.contentWindow ?? null, title, signal)} />
       <PreviewAction labelled={labelled} {...identity.action('reload', 'click')} icon="refresh" size={inline ? 'compact' : 'standard'} aria-label={reloadLabel}
         onClick={() => { setRevision(value => value + 1); setReloaded(false); retain(); finishTool(); }} />
@@ -178,7 +192,13 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
       <IconButton {...identity.action('more', 'click')} ref={trigger} icon="more" size="compact" aria-label={moreLabel}
         aria-expanded={toolsOpen} aria-controls={toolsId} onClick={() => setToolsOpen(open => !open)} />
       {!design && readerAction}
-    </div> : <header className="interactive-preview__toolbar"><strong>{title}</strong>{actions}</header>}
+    </div> : <header className="interactive-preview__toolbar document-preview__toolbar document-preview__file-toolbar"
+      aria-label={chinese ? '文档操作' : 'Document actions'}>
+      <span className="document-preview__format" title={title}>HTML</span>
+      <div className="document-preview__actions">{actions}
+        {source && <DocumentDownload blob={source.blob} filename={logicalPath || title} chinese={chinese} />}
+      </div>
+    </header>}
     <div className="interactive-preview__body">
       {error && <p className="interactive-preview__status" role="alert">{error}</p>}
       {!error && !ready && <p className="interactive-preview__status" role="status">{chinese ? '正在加载预览…' : 'Loading preview…'}</p>}

@@ -97,8 +97,64 @@ struct SurfaceState {
     bounds: Option<[f64; 4]>,
     #[serde(skip)]
     available_bounds: Option<[f64; 4]>,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    chat: Option<[f64; 5]>,
     #[serde(skip)]
     viewport_revision: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn parse_chat_frame(value: &Value) -> Result<[f64; 5], String> {
+    let frame: [f64; 5] =
+        serde_json::from_value(value.clone()).map_err(|_| "Invalid browser chat bounds")?;
+    let [_, _, width, height, radius] = frame;
+    if !frame.iter().all(|n| n.is_finite() && *n >= 0.0)
+        || width < 1.0
+        || height < 1.0
+        || radius > width.min(height) / 2.0
+    {
+        return Err("Invalid browser chat bounds".into());
+    }
+    Ok(frame)
+}
+
+#[cfg(target_os = "macos")]
+fn update_chat_mask(
+    view: &tauri::Webview,
+    surface: &mut SurfaceState,
+    chat: Option<[f64; 5]>,
+) -> Result<(), String> {
+    if chat == surface.chat {
+        return Ok(());
+    }
+    unsafe extern "C" {
+        fn AchbitBrowserChatFrame(
+            view: *const std::ffi::c_void,
+            left: f64,
+            top: f64,
+            width: f64,
+            height: f64,
+            radius: f64,
+        );
+    }
+    view.with_webview(move |platform| {
+        let page = macos_webview(platform);
+        let [left, top, width, height, radius] = chat.unwrap_or_default();
+        unsafe {
+            AchbitBrowserChatFrame(
+                objc2::rc::Retained::as_ptr(&page).cast(),
+                left,
+                top,
+                width,
+                height,
+                radius,
+            );
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    surface.chat = chat;
+    Ok(())
 }
 
 impl Page {
@@ -1043,7 +1099,9 @@ async fn execute_request(
             current.surface.generation += 1;
             current.surface.sequence = 0;
             current.surface.reason = "mounting".into();
-            return serde_json::to_value(current).map_err(|error| error.to_string());
+            let mut binding = serde_json::to_value(current).map_err(|error| error.to_string())?;
+            binding["surface"]["supportsChatOverlay"] = json!(cfg!(target_os = "macos"));
+            return Ok(binding);
         }
         "activationResult" => {
             if tool_request {
@@ -1154,15 +1212,27 @@ async fn execute_request(
                     return Err("Browser bounds are empty.".into());
                 }
                 let available = [x, y, width, height];
-                current.surface.bounds = Some(apply_viewport(
-                    &view,
-                    current.viewport,
-                    current.zoom,
-                    available,
-                )?);
-                current.surface.available_bounds = Some(available);
-                view.show().map_err(|error| error.to_string())?;
+                #[cfg(target_os = "macos")]
+                let chat = input.get("chat").map(parse_chat_frame).transpose()?;
+                // Moving chat changes only compositing. Setting the frame or zoom
+                // again would also invalidate the live document's layout.
+                if !current.visible || current.surface.available_bounds != Some(available) {
+                    current.surface.bounds = Some(apply_viewport(
+                        &view,
+                        current.viewport,
+                        current.zoom,
+                        available,
+                    )?);
+                    current.surface.available_bounds = Some(available);
+                }
+                #[cfg(target_os = "macos")]
+                update_chat_mask(&view, &mut current.surface, chat)?;
+                if !current.visible {
+                    view.show().map_err(|error| error.to_string())?;
+                }
             } else {
+                #[cfg(target_os = "macos")]
+                update_chat_mask(&view, &mut current.surface, None)?;
                 view.hide().map_err(|error| error.to_string())?;
             }
             current.visible = visible;
@@ -1798,6 +1868,23 @@ async fn capture(_view: tauri::Webview) -> Result<Capture, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chat_frame_requires_a_nonempty_rounded_rect() {
+        assert_eq!(
+            parse_chat_frame(&json!([342, 410, 40, 40, 20])).unwrap(),
+            [342.0, 410.0, 40.0, 40.0, 20.0]
+        );
+        for bad in [
+            json!([]),
+            json!([0, 0, 0, 40, 0]),
+            json!([-1, 0, 40, 40, 0]),
+            json!([0, 0, 40, 36, 20]),
+        ] {
+            assert!(parse_chat_frame(&bad).is_err());
+        }
+    }
 
     #[test]
     fn png_dimensions_come_from_the_header_and_reject_empty_frames() {

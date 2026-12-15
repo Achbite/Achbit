@@ -1,5 +1,5 @@
 import { BrowserChrome } from './BrowserChrome';
-import { measureBrowserSurface } from './nativeBrowserLayout';
+import { browserOverlaySelector, measureBrowserSurface } from './nativeBrowserLayout';
 import { NativeBrowserControl } from './NativeBrowserControl';
 import { t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
@@ -37,7 +37,7 @@ export function NativeBrowserPreview({
   const callbacks = useRef({ onClosed, onReady, onReview, sessionId, previewId, active });
   callbacks.current = { onClosed, onReady, onReview, sessionId, previewId, active };
   const surface = useRef<HTMLDivElement>(null);
-  const owner = useRef<{ binding: NativeHostBinding; page: NativePage; sequence: number; layoutKey?: string; pending?: Promise<NativePage> } | null>(
+  const owner = useRef<{ binding: NativeHostBinding; page: NativePage; sequence: number; supportsChatOverlay: boolean; layoutKey?: string; pending?: Promise<NativePage> } | null>(
     null,
   );
   const language = useUiLanguage();
@@ -67,7 +67,7 @@ export function NativeBrowserPreview({
   const updateLayout = useCallback(async () => {
     const current = owner.current;
     if (!surface.current || !current) return null;
-    const layout = measureBrowserSurface(surface.current, active);
+    const layout = measureBrowserSurface(surface.current, active, current.supportsChatOverlay);
     const key = JSON.stringify([layout, current.page.surface.activationId]);
     if (current.layoutKey === key && current.pending) return current.pending;
     current.layoutKey = key;
@@ -86,7 +86,7 @@ export function NativeBrowserPreview({
       const binding = await nativeHostBinding();
       if (!binding) throw new Error('Native browser requires the desktop GUI Host.');
       binding.sessionId = sessionId;
-      const page = await nativeBrowserCommand<NativePage>(
+      const page = await nativeBrowserCommand<NativePage & { surface: { supportsChatOverlay?: boolean } }>(
         binding,
         { action: 'bindSurface', previewId },
       );
@@ -94,7 +94,7 @@ export function NativeBrowserPreview({
         await nativeBrowserCommand(binding, { action: 'layout', previewId, visible: false, reason: 'unmounted', surfaceGeneration: page.surface.generation, sequence: 1 });
         return;
       }
-      owner.current = { binding, page, sequence: 0 };
+      owner.current = { binding, page, sequence: 0, supportsChatOverlay: page.surface.supportsChatOverlay === true };
       setPage(page);
       callbacks.current.onReady(page, binding);
     };
@@ -137,25 +137,46 @@ export function NativeBrowserPreview({
   }, [sessionId]);
   useEffect(() => {
     if (!page || !surface.current) return;
+    if (!active) {
+      void updateLayout().catch(reason => setError(String(reason)));
+      return;
+    }
     let ended = false;
     let scheduled = 0;
     const layout = () => {
-      cancelAnimationFrame(scheduled);
+      if (scheduled) return;
       scheduled = requestAnimationFrame(() => {
+        scheduled = 0;
         if (ended || !surface.current || !owner.current) return;
         void updateLayout().catch((reason: unknown) => {
           if (!ended) setError(String(reason));
         });
       });
     };
+    const onScroll = ({ target }: Event) => {
+      if (!(target instanceof Element) || target.contains(surface.current) || target.querySelector(browserOverlaySelector)) layout();
+    };
     const resize = new ResizeObserver(layout);
     resize.observe(surface.current);
-    const mutations = new MutationObserver(layout);
+    const mutations = new MutationObserver(records => {
+      // Ignore transcript streaming and other unrelated changes inside the workbench.
+      for (const record of records) {
+        const target = record.target;
+        if (!(target instanceof Element) || target.contains(surface.current)
+          || record.attributeName === 'data-native-overlay' || target.closest(browserOverlaySelector)
+          || (record.type === 'attributes' && (record.attributeName === 'open' || record.attributeName === 'aria-modal' || target.querySelector(browserOverlaySelector)))
+          || [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element &&
+            (node.matches(browserOverlaySelector) || node.querySelector(browserOverlaySelector)))) {
+          layout();
+          break;
+        }
+      }
+    });
     mutations.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['open', 'aria-modal', 'class', 'hidden', 'style'],
+      attributeFilter: ['open', 'aria-modal', 'class', 'hidden', 'style', 'data-native-overlay'],
     });
     const activate = (event: Event) => {
       const next = (event as CustomEvent<NativePage>).detail;
@@ -165,7 +186,7 @@ export function NativeBrowserPreview({
     };
     window.addEventListener('achbit:browser-layout', activate);
     window.addEventListener('resize', layout);
-    window.addEventListener('scroll', layout, true);
+    window.addEventListener('scroll', onScroll, true);
     layout();
     return () => {
       ended = true;
@@ -174,9 +195,9 @@ export function NativeBrowserPreview({
       mutations.disconnect();
       window.removeEventListener('achbit:browser-layout', activate);
       window.removeEventListener('resize', layout);
-      window.removeEventListener('scroll', layout, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
-  }, [page?.previewId, page?.status, updateLayout]);
+  }, [page?.previewId, page?.status, active, updateLayout]);
   const act = async (action: Record<string, unknown>) => {
     setBusy(true);
     setError(null);
@@ -262,7 +283,7 @@ export function NativeBrowserPreview({
     };
   }, [reviewing, active, sessionId, previewId, page?.previewId, page?.status, language, reviewOptions, updateLayout]);
   return (
-    <section className="native-browser-preview">
+    <section className="native-browser-preview" data-chat-overlay={owner.current?.supportsChatOverlay}>
       <BrowserChrome page={page} active={active} busy={busy} language={language} reviewing={reviewing}
         onAction={act} onError={setError} onReview={onReview ? startReview : undefined}
         onExitReview={() => exitReview.current ? exitReview.current() : setReviewing(false)}

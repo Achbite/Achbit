@@ -30,8 +30,8 @@ async function waitForCompleteContent(control: HTMLElement, signal: AbortSignal)
 }
 
 /** One local save operation per control; cancellation is a normal Host completion. */
-export function ContentImageSave({ createImage, disabled, withLabel = false, ...props }: {
-  createImage(signal: AbortSignal): Promise<ContentImage>; disabled?: boolean; withLabel?: boolean;
+export function ContentImageSave({ createImage, disabled, withLabel = false, icon = "download", ...props }: {
+  createImage(signal: AbortSignal): Promise<ContentImage>; disabled?: boolean; withLabel?: boolean; icon?: "download" | "image";
 } & Omit<ComponentProps<typeof IconButton>, 'icon' | 'aria-label' | 'onClick'>) {
   const language = useUiLanguage();
   const host = useConversationHost();
@@ -57,8 +57,8 @@ export function ContentImageSave({ createImage, disabled, withLabel = false, ...
   const label = t(language, busy ? 'content.image.saving' : 'content.image.save');
   const action = { ...props, disabled: disabled || busy, 'aria-busy': busy, 'aria-label': label, onClick: () => { void save(); } };
   return <span ref={control} className="content-image-action" data-image-export-exclude="">
-    {withLabel ? <Button {...action} size="compact"><UiIcon name="download" size={14} />{label}</Button>
-      : <IconButton {...action} icon="download" size="compact" />}
+    {withLabel ? <Button {...action} size="compact"><UiIcon name={icon} size={14} />{label}</Button>
+      : <IconButton {...action} icon={icon} size="compact" />}
     {error && <small className="content-image-error" role="alert">{t(language, 'content.image.saveError', { error })}</small>}
   </span>;
 }

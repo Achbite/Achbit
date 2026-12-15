@@ -105,7 +105,7 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
   return <>
     <div className={`local-agent__chat-surface${floating ? ' local-agent__chat-surface--floating' : ''}`}
       id={panelId} ref={panel} role={floating ? 'dialog' : undefined}
-      style={floating ? anchor : undefined} data-native-overlay={open || undefined}
+      style={floating ? anchor : undefined} data-native-overlay={open ? 'chat' : undefined}
       aria-label={floating ? t(language, 'agent.conversation.main') : undefined} inert={floating && !open}>
       {floating && <header className="local-agent__chat-heading">
         <UiIcon name="message" /><strong>{title}</strong>
@@ -115,7 +115,7 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
     </div>
     {floating && !open && <IconButton ref={launcher} icon="message" className="local-agent__chat-launcher"
       aria-label={t(language, 'agent.conversation.open')} aria-haspopup="dialog" aria-controls={panelId} aria-expanded={false}
-      style={anchor} data-native-page={nativePage || undefined} {...drag.handlers}
+      style={anchor} data-native-page={nativePage || undefined} data-native-overlay={nativePage ? 'chat' : undefined} {...drag.handlers}
       onClick={event => {
         if (event.detail && drag.moved.current) return;
         focusNext.current = 'input';

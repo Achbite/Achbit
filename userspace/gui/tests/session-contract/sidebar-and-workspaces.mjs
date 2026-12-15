@@ -154,6 +154,22 @@ test('native path selection preserves OS paths, cancellation and dialog errors',
   assert.equal(await pickNativePaths({ kind: 'directory', title: 'Choose folder' }), null);
   failure = new Error('dialog could not open');
   await assert.rejects(pickNativePaths({ kind: 'file', title: 'Choose file' }), (error) => error === failure);
+  failure = null;
+  window.navigator = { platform: 'MacIntel' };
+  for (const kind of ['file', 'directory', 'path']) {
+    const options = { kind, title: 'Choose item', defaultPath: '/Users/developer', filters };
+    assert.equal(await pickNativePaths(options), null);
+    const { command, args } = calls.at(-1);
+    assert.equal(command, 'achbit_pick_path');
+    assert.equal(args.options.kind, kind);
+    assert.equal(args.options.defaultPath, options.defaultPath);
+    assert.deepEqual(args.options.filters, filters);
+    selected = [{ path: '/Users/developer/资料', kind: kind === 'file' ? 'file' : 'directory' }];
+    assert.deepEqual(await pickNativePaths(options), selected);
+    selected = null;
+  }
+  failure = new Error('native_dialog_already_open');
+  await assert.rejects(pickNativePaths({ kind: 'file', title: 'Choose file' }), error => error === failure);
   globalThis.window = {};
   assert.equal(hasNativePathPicker(), false);
   const callCount = calls.length;

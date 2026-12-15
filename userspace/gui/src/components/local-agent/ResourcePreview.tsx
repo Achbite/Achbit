@@ -31,9 +31,10 @@ import {
 } from '../../services/localAgentApi';
 import { documentFormat, imageMediaType, isUnpreviewableBinary, readDocumentText, selectedFilePreview, type DocumentFormat } from './documentResources';
 import { documentImageLoader, ReaderImageScope } from './documentImages';
-import { READER_OPEN_EVENT, readViewState, saveViewState, readReaderViewState, reconcileReaderPages, removeReaderTab, selectReaderTarget, settleReaderOpen, identifyReaderFiles, isReaderFile, type ReaderFileTarget, type ReaderViewState, type ReaderTab, type ResolvedReaderTarget, type ReaderTarget, readerTargetKey as targetKey } from './readerState';
+import { READER_OPEN_EVENT, readViewState, saveViewState, readReaderViewState, reconcileReaderPages, removeReaderTab, selectReaderTarget, isPageReview, settleReaderOpen, identifyReaderFiles, isReaderFile, type ReaderFileTarget, type ReaderViewState, type ReaderTab, type ResolvedReaderTarget, type ReaderTarget, readerTargetKey as targetKey } from './readerState';
 import { NativeBrowserPreview } from './NativeBrowserPreview';
 import { browserAddressError } from './BrowserChrome';
+import { ReaderHtmlActions, type DocumentSourceView } from './ReaderHtmlActions';
 import { ReaderFileLocation } from './ReaderFileLocation';
 import { UnsupportedFilePreview } from './UnsupportedFilePreview';
 import { useUiLanguage } from '../../useUiLanguage';
@@ -99,7 +100,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   const language = useUiLanguage();
   const [state, setState] = useState<ReaderViewState>(() => readReaderViewState(sessionId));
   useInterfaceReloadView('reader', { ...state, draftKey, tabs: state.tabs.map(tab => tab.page ? { ...tab, target: { kind: 'browser', previewId: tab.page.previewId } } : tab) });
-  const [treeVisible, setTreeVisible] = useState(() => readViewState('file-tree', true));
+  const [fileTreeVisible, setFileTreeVisible] = useState(() => readViewState('file-tree', true));
   const [width, setWidth] = useState(() => readViewState<number>('panel-width', PANE_GEOMETRY.preview.initial));
   const [error, setError] = useState<string | null>(null);
   const [reviewEdit, setReviewEdit] = useState<(BrowserReviewEdit & { sessionId: string | null }) | null>(null);
@@ -223,7 +224,13 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     else if (sessionId) saveViewState(sessionId + ':selection', null);
     setState(old => ({ ...old, sessionId, activeId: target ? old.activeId : null, visible, expanded }));
   }, [request, sessionId, selectTarget]);
-  const selectedTarget = live.tabs.find(tab => tab.id === live.activeId)?.target ?? null;
+  const selectedTab = live.tabs.find(tab => tab.id === live.activeId);
+  const selectedTarget = selectedTab?.target ?? null;
+  const reviewing = isPageReview(selectedTab);
+  const treeVisible = reviewing ? !!selectedTab?.reviewTreeVisible : fileTreeVisible;
+  const toggleTabView = (id: string, field: 'showSource' | 'reviewTreeVisible') => {
+    setState(old => ({ ...old, tabs: old.tabs.map(tab => tab.id === id ? { ...tab, [field]: !tab[field] } : tab) }));
+  };
   const inspectingMember = live.visible && selectedTarget?.kind === 'agent' &&
     (selectedTarget.agentSessionId || selectedTarget.project?.memberId);
   const [splitMember,setSplitMember] = useState<string>();
@@ -376,7 +383,12 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     expanded, pane,
     width,
     treeVisible,
-    toggleTree() { setTreeVisible(value => { saveViewState('file-tree', !value); return !value; }); },
+    toggleTree() {
+      if (reviewing && selectedTab) return toggleTabView(selectedTab.id, 'reviewTreeVisible');
+      saveViewState('file-tree', !fileTreeVisible);
+      setFileTreeVisible(!fileTreeVisible);
+    },
+    toggleSource(id: string) { toggleTabView(id, 'showSource'); },
     error,
     openTarget,
     openWorkspaceResource,
@@ -419,6 +431,9 @@ export function ResourcePreview({
   const sourceSessionId = (target?: ReaderTarget) =>
     target && target.kind !== 'browser' ? target.sourceSessionId ?? preview.sessionId : preview.sessionId;
   const activeSessionId = sourceSessionId(activeTarget);
+  const sourceView = (tab: ReaderTab): DocumentSourceView => ({
+    visible: !!tab.showSource, toggle: () => preview.toggleSource(tab.id),
+  });
   const showTree = preview.visible && preview.treeVisible;
   const treePane = usePanePresence<HTMLDivElement>(showTree ? 'tree' : null, activeSessionId);
   const openFileTarget = (sessionId: string | null, target: ReaderTarget) => preview.openTarget(
@@ -475,9 +490,13 @@ export function ResourcePreview({
                   }}
                   aria-selected={tab.id === preview.activeId}
                   onClick={() => preview.selectTab(tab.id)}
-                  title={tabName(tab, language)}
+                  onPointerEnter={({ currentTarget }) => {
+                    const label = currentTarget.querySelector('span');
+                    if (label && label.scrollWidth > label.clientWidth) currentTarget.title = tabName(tab, language);
+                    else currentTarget.removeAttribute('title');
+                  }}
                 >
-                  <AchbitShellIcon name={tab.target.kind === 'agent' ? 'subagents' : 'artifact'} />
+                  <AchbitShellIcon name={tab.target.kind === 'agent' ? 'subagents' : tab.target.kind === 'browser' ? 'browser' : 'artifact'} />
                   <span>{tab.target.kind === 'diff' ? readerFilename(tab.target.file.path) : tabName(tab, language)}</span>
                   {tab.target.kind === 'diff' && <small className="reader-tab__kind">· diff</small>}
                 </button>
@@ -549,10 +568,13 @@ export function ResourcePreview({
               ) : tab.target.kind === 'diff' && preview.sessionId ? (
                 <FileChangePreview sessionId={sourceSessionId(tab.target)!} file={tab.target.file} />
               ) : tab.target.kind === 'artifact' && tab.target.interactive && preview.sessionId ? (
-                <ArtifactInteractivePreview sessionId={sourceSessionId(tab.target)!} artifact={tab.target.artifact} />
+                <ArtifactInteractivePreview sourceView={sourceView(tab)} sessionId={sourceSessionId(tab.target)!} artifact={tab.target.artifact}
+                  browser={{ active: preview.visible && preview.activeId === tab.id, canReview: !!onReview,
+                    openBrowser: (filePath, startReview) => preview.openTarget({ kind: 'browser', filePath }, startReview) }} />
               ) : (
                 (preview.sessionId || tab.target.kind === 'file') && (
                   <ReaderDocument
+                    sourceView={sourceView(tab)}
                     active={preview.visible && preview.activeId === tab.id}
                     key={tab.target.kind === 'workspace' ? `${tab.id}:${tab.target.line ?? ''}:${tab.target.column ?? ''}` : tab.id}
                     sessionId={sourceSessionId(tab.target)}
@@ -718,6 +740,7 @@ function ReaderStart({
 }
 
 function ReaderDocument({
+  sourceView,
   active,
   sessionId,
   target,
@@ -727,6 +750,7 @@ function ReaderDocument({
 }: {
   active: boolean;
   sessionId: string | null;
+  sourceView: DocumentSourceView;
   target: Exclude<ReaderTarget, { kind: 'browser' | 'diff' | 'agent' }>;
   language: UiLanguage;
   openBrowser(filePath: string, startReview: boolean): void;
@@ -739,8 +763,6 @@ function ReaderDocument({
     [startByte, setStartByte] = useState<number>();
   const [locationError, setLocationError] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const stillActive = useRef(active);
-  useLayoutEffect(() => { stillActive.current = active; return () => { stillActive.current = false; }; }, [active]);
   const path = target.kind === 'resource' ? (target.resource.logicalPath || target.name) : target.kind === 'workspace' ? target.logicalPath : target.kind === 'file' ? target.path : target.artifact.label,
     key = sessionId + ':' + targetKey(target) + (target.kind === 'workspace' && target.line ? `:${target.line}:${target.column ?? 1}` : '');
   const sourceLine = target.kind === 'workspace' ? target.line : undefined;
@@ -843,10 +865,6 @@ function ReaderDocument({
     if (!sessionId) throw new Error('conversation_session_required');
     return (await host.resources.resolveResourceReference(sessionId, reference!)).path;
   };
-  const openHtml = async (startReview: boolean) => {
-    try { const filePath = await resolve(); if (stillActive.current) openBrowser(filePath, startReview); }
-    catch (reason) { if (stillActive.current) setLocationError(String(reason)); }
-  };
   const actions = <>
         {(state.status === 'source' || state.status === 'text') && <button
           className="reader-wrap-button" type="button" aria-pressed={wrap}
@@ -854,15 +872,8 @@ function ReaderDocument({
           title={chinese ? '按面板宽度折行，保留原文与行号' : 'Wrap to panel width without changing the source'}
         >{chinese ? '自动换行' : 'Word wrap'}</button>}
         <ReaderFileLocation key={key} active={active} chinese={chinese} resolve={resolve} copy={host.copyText} />
-        {sessionId && target.kind !== 'artifact' && hasNativeBrowser() && /\.html?$/i.test(path) && (
-          <>
-            {canReview && <button type="button" className="settings-button" title={chinese ? '在内置浏览器中标注' : 'Annotate in the built-in browser'}
-              onClick={() => void openHtml(true)}>{t(language, 'reader.annotation.annotation')}</button>}
-            <button type="button" className="settings-button" onClick={() => void openHtml(false)}>
-              {chinese ? '在浏览器中打开' : 'Open in browser'}
-            </button>
-          </>
-        )}
+        {sessionId && target.kind !== 'artifact' && /\.html?$/i.test(path) &&
+          <ReaderHtmlActions active={active} canReview={canReview} openBrowser={openBrowser} language={language} resolve={resolve} />}
         <IconButton icon="refresh"
           className="reader-icon-button"
           onClick={() => {
@@ -907,6 +918,7 @@ function ReaderDocument({
         ) : state.status === 'document' ? (
           <InterfaceLoadBoundary><Suspense fallback={<p>{t(language, 'agent.resource.reading')}</p>}>
             <ReaderImageScope.Provider value={loadImage}><ConversationBodyLinkScope.Provider value={sessionId ? bodyLinks.open : openDraftLink}><DocumentPreview
+              sourceView={sourceView}
               readingKey={key}
               active={active}
               location={target.kind === 'workspace' ? target : undefined}

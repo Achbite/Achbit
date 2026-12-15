@@ -82,7 +82,13 @@ test('browser chrome consumes actual history capabilities and distinguishes stop
 test('browser presentation keeps a full address for editing and localizes only owned input errors', async t => {
   const [{ browserAddressLabel, browserAddressError, nextBrowserZoom }] = await loadGuiModules(t, ['/src/components/local-agent/BrowserChrome.tsx']);
   assert.equal(browserAddressLabel({ kind: 'page', url: 'file:///work/a%20b.html' }), 'a b.html');
+  assert.equal(browserAddressLabel({ kind: 'page', url: 'file:///work/index.html?scene=tools#t=30' }), 'index.html?scene=tools#t=30');
+  assert.equal(browserAddressLabel({ kind: 'page', url: 'http://127.0.0.1:41879/?scene=tools#log' }), '127.0.0.1:41879/?scene=tools#log');
   assert.equal(browserAddressLabel({ kind: 'page', url: 'https://example.com/route' }), 'https://example.com/route');
+  assert.equal(browserAddressLabel({ kind: 'page', url: 'https://example.com/a?q=demo#b' }), 'https://example.com/a?q=demo#b');
+  const query = '?query=' + 'a'.repeat(150);
+  assert.equal(browserAddressLabel({ kind: 'page', url: 'https://example.com:8443/search'+query }), 'https://example.com:8443/search?…');
+  assert.equal(browserAddressLabel({ kind: 'page', url: 'file:///tmp/track.html'+query }), 'track.html'+query);
   assert.match(browserAddressError(Error('browser_address_invalid'), 'en-US'), /valid page address/);
   assert.match(browserAddressError(Error('browser_address_invalid'), 'zh-CN'), /有效/);
   assert.equal(browserAddressError(Error('original navigation failure'), 'zh-CN'), 'original navigation failure');

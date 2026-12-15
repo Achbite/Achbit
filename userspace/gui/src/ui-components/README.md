@@ -2,6 +2,8 @@
 
 `index.ts` is the built-in component catalog and import entrypoint. `UI_COMPONENTS` pairs each name with its actual implementation, purpose and optional composition base. Named exports resolve those same functions; registration adds no React wrapper, global instance store or lifecycle. Existing modal, select, switch, resize and icon implementations are reused rather than copied.
 
+Use `SearchField` for sidebar searches. The default subtle field and the outlined variant share the icon, input and focus behavior. Provide a localized accessible label and keep query handling in the feature.
+
 ## Reuse before adding
 
 1. Look up `UI_COMPONENTS` before writing a control. Import components from `ui-components`, not their implementation files. Icon names, props and `UI_ICON_ROLES` are exported here too; the existing `AchbitShellIcon` name is an identity-preserving alias of the same `UiIcon`.

@@ -22,7 +22,7 @@ export function UnsupportedFilePreview({ language, sessionId, archive, resolve }
     try {
       if (download) {
         const blob = await host.readArtifact(sessionId, archive.artifactId, controller.signal);
-        if (!controller.signal.aborted) downloadBlob(blob, resourceFilename(archive.logicalPath || archive.label));
+        if (!controller.signal.aborted) await (host.saveDocument ?? downloadBlob)(blob, resourceFilename(archive.logicalPath || archive.label));
       } else {
         const path = await resolve();
         if (!controller.signal.aborted) await (reveal || host.copyText)(path);

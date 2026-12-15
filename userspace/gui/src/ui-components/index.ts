@@ -1,5 +1,6 @@
 import { ContextMenu } from './ContextMenu';
 import { Button } from './Button';
+import { SearchField } from './SearchField';
 import { RadioSegment, SegmentedControl } from './SegmentedControl';
 import { IconButton } from './IconButton';
 import { CloseButton } from './CloseButton';
@@ -26,13 +27,14 @@ export const UI_COMPONENTS = Object.freeze({
   DisclosureSummary: { family: 'disclosure', component: DisclosureSummary, purpose: 'Native content disclosure with a shared chevron; details owns expansion.' },
   ModalDialog: { family: 'dialog', component: ModalDialog, purpose: 'Native modal layer, optional initial focus, focus return and dismissal.' },
   ToggleSwitch: { family: 'input', component: ToggleSwitch, purpose: 'Native checkbox with switch semantics.' },
+  SearchField: { family: 'input', component: SearchField, purpose: 'Search or filter with an icon and a named input.' },
   NativeSelect: { family: 'input', component: NativeSelect, purpose: 'Native picker and pointer-focus completion.' },
   ResizeHandle: { family: 'layout', component: ResizeHandle, purpose: 'Shared pointer and keyboard pane resizing.' },
   UiIcon: { family: 'icon', component: UiIcon, purpose: 'Registered application glyphs.' },
 } as const);
 
 export type UiComponentName = keyof typeof UI_COMPONENTS;
-export { ContextMenu, Button, SegmentedControl, RadioSegment, IconButton, CloseButton, PanelHeader, DisclosureSummary, ModalDialog, ToggleSwitch, NativeSelect, ResizeHandle, UiIcon };
+export { ContextMenu, Button, SegmentedControl, RadioSegment, IconButton, CloseButton, PanelHeader, DisclosureSummary, ModalDialog, ToggleSwitch, SearchField, NativeSelect, ResizeHandle, UiIcon };
 export type { ButtonProps, ButtonVariant, ControlSize } from './Button';
 export type { IconButtonProps } from './IconButton';
 export type { CloseButtonProps } from './CloseButton';
