@@ -175,7 +175,7 @@
 .project-member-body > .ac-button { justify-self: start; }
 .project-status { display: inline-flex; align-items: center; gap: 5px; color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .project-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ac-faint); flex: none; }
-.project-status[data-status='running']::before { background: var(--ac-accent); }
+.project-status[data-status='running']::before { background: var(--run-ink); }
 .project-status:is([data-status='waiting'],[data-status='review.pending'],[data-status='cancelling'],[data-status='indeterminate'])::before { background: var(--ac-warning); }
 .project-status:is([data-status='failed'],[data-status='denied'])::before { background: var(--ac-danger); }
 .project-status:is([data-status='succeeded'],[data-status='completed'])::before { background: var(--ac-success, var(--ac-accent)); }
@@ -277,6 +277,7 @@
 .member-message-flow .project-attempt-controls:not([open]) { font-size: var(--ac-font-caption); color: var(--ac-muted); }
 
 .member-tool-group { min-width: 0; }
+.member-tool-group [data-status='running'] { color: var(--run-ink); }
 .member-tool-group > summary { width: fit-content; max-width: 100%; gap: 7px; font-size: var(--ac-font-caption); color: var(--ac-foreground); }
 .member-tool-group > summary > svg { flex: none; color: var(--ac-muted); }
 .member-tool-group__summary { min-width: 0; overflow-wrap: anywhere; }

@@ -1,25 +1,3 @@
-/* Running work and tool controls use neutral ink, independently of the chosen accent. */
-:root, [data-theme='light'] {
-  --tool-ink: #676767;
-  --tool-secondary: #717171;
-  --tool-focus: #171717;
-  --tool-focus-secondary: #363636;
-  --tool-hover: rgb(0 0 0 / 3.5%);
-  --run-ink: #505050;
-  --run-label: #383838;
-  --run-sheen: #848484;
-}
-[data-theme='dark'] {
-  --tool-ink: #b8b8b8;
-  --tool-secondary: #ababab;
-  --tool-focus: #f7f7f7;
-  --tool-focus-secondary: #e1e1e1;
-  --tool-hover: rgb(255 255 255 / 5%);
-  --run-ink: #dedede;
-  --run-label: #bcbcbc;
-  --run-sheen: #e7e7e7;
-}
-
 :is(.local-agent, .member-tool-group) :is(.local-agent__tool-group-summary, .local-agent__tool-entry-heading,
   .local-agent__tool-stop, .local-agent__tool-entry-details summary, .local-agent__shell-wait-actions button[aria-expanded],
   .conversation-process-toggle, .member-tool-group summary) {
@@ -113,10 +91,7 @@
   @media (prefers-reduced-motion: no-preference) { animation: run-tail 1.15s linear infinite; }
 }
 
-:root .achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot,
-:root .project-status[data-status='running']::before,
-:root .project-row .project-state[data-status='running']::before { background: var(--run-ink); }
-:root .member-tool-group [data-status='running'], .local-agent__retry-status svg { color: var(--run-ink); }
+.local-agent__retry-status svg { color: var(--run-ink); }
 @keyframes run-wave {
   0%, 78%, 100% { transform: scaleY(.32); opacity: .68; }
   35% { transform: scaleY(1); opacity: 1; }

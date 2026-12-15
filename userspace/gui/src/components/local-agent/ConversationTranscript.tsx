@@ -43,7 +43,7 @@ import { UiEventStack } from './UiEventStack';
 import { InteractionCard } from './InteractionCard';
 import { UnappliedInputs, type UnappliedRecovery } from './UnappliedInputs';
 import { messageDisplayText } from './interactionPresentation';
-import { isAutomaticApproval } from './composerDecisions';
+import { isAutomaticApproval, selectPendingApproval } from './composerDecisions';
 import { PreviewArtifactsScope } from './InteractivePreview';
 import { RichContentScope } from './RichContentIdentity';
 import { InteractionReplyQuote } from './InteractionReplyQuote';
@@ -314,10 +314,16 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     </article>;
     if (item?.type === 'toolGroup' || draft?.type === 'providerHostedGroup') {
       const group = item?.type === 'toolGroup' ? item : undefined;
+      // The matching live decision has its own card. Show its record here only after handoff.
+      const approval = selectPendingApproval(runView);
+      const activities = group?.values ?? [];
+      const visible = approval ? activities.filter(a => a.runId !== approval.runId || a.callId !== approval.callId
+        || (a.kind !== 'approval' && a.kind !== 'tool') || !['waiting','requested','active'].includes(a.status)) : activities;
+      if (!visible.length && !draft) return null;
       return <ToolActivityGroup run={runView?.run}
-        activities={group?.values ?? []} foregroundShells={foregroundShells} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
+        activities={visible} foregroundShells={foregroundShells} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
         hostedDraft={draft?.type === 'providerHostedGroup' ? draft : undefined} artifacts={content?.artifacts}
-        pendingApproval={runView?.pendingApproval} reviewingApproval={isAutomaticApproval(runView?.pendingApproval ?? null, projection?.run)}
+        pendingApprovals={runView?.pendingApprovals} pendingApproval={runView?.pendingApproval} reviewingApproval={isAutomaticApproval(runView?.pendingApproval ?? null, projection?.run)}
         language={language} onExpand={node => node ? viewport.anchorDisclosure(node) : setLatestFollowMode(false)}
         onOpenWorkspaceResource={openWorkspaceResource} />;
     }
@@ -331,6 +337,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       {runView && providerRetryAttempt(runView, currentActivity) !== null
         ? <ProviderRetryStatus projection={runView} language={language} activity={currentActivity} />
         : runView?.run && runView.run.status !== 'completed'
+          && !(automaticReview && (currentActivity?.purpose === 'approvalReview' || !currentActivity))
+          && !(runView.pendingApproval && runView.run.status === 'waiting' && runView.run.waitingReason === 'approval')
           && !((toolPending || foregroundShells.length) && !currentActivity && runView.run.status === 'running') && (
         <ProviderStageStatus run={runView.run} language={language}
           reasoning={showReasoning && assistantDraft ? { sessionId: runView.sessionId, requestId: assistantDraft.turnId } : undefined}

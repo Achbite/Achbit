@@ -92,6 +92,7 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
     if run.status == "running" {
         let mut active = 0;
         let mut queued = 0;
+        let mut awaiting_approval = 0;
         let mut latest = None;
         for activity in projection.activities.iter().rev() {
             if activity.run_id != run.run_id
@@ -105,13 +106,27 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
                     active += 1;
                     latest.get_or_insert(activity);
                 }
-                "requested" => queued += 1,
+                "requested" | "waiting" => {
+                    if projection.current_approvals().any(|approval| {
+                        activity.call_id.as_deref() == Some(approval.call_id.as_str())
+                    }) {
+                        awaiting_approval += 1;
+                    } else if activity.status == "requested" {
+                        queued += 1;
+                    }
+                }
                 _ => {}
             }
         }
         if active > 1 {
             label.push_str(" · ");
             label.push_str(&language.format("tui.activeTools", &[active.to_string()]));
+        }
+        if awaiting_approval > 0 {
+            label.push_str(" · ");
+            label.push_str(
+                &language.format("tui.awaitingApproval", &[awaiting_approval.to_string()]),
+            );
         }
         if queued > 0 {
             label.push_str(" · ");

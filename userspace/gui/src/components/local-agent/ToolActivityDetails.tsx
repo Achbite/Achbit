@@ -2,7 +2,7 @@ import { sandboxProgramReport } from '@achbit/protocol';
 import { deferredShell } from '../../services/desktopHistory';
 import { useHistoryDetail } from './useHistoryDetail';
 import { ShellLiveOutput, ToolElapsed, useShellStop } from './ShellCommandProgress';
-import { DisclosureSummary } from '../../ui-components';
+import { ShellHistoryPanel } from './ShellHistoryPanel';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { batchConflictRole, hostedEntryKey, type BatchConflictSummary, type HostedBlock, type HostedDraftGroup } from './conversationItems';
 import { historyShellCommand, isPendingShell, isRunningShell, shellCommandPreview, shellStatusKey, type BlockingShell } from './shellProgress';
@@ -13,6 +13,7 @@ import type { ActivityProjection, ArtifactProjection, ProviderHostedActivityProj
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { UiPluginSlotView, useDisplayTheme } from '../../ui-plugins/UiPlugins';
+import { isAutomaticApproval } from './composerDecisions';
 import { ApprovalActivity } from './ApprovalActivity';
 import { AgentActivityDisclosure } from './agentNavigation';
 import { FileChanges } from './FileChanges';
@@ -37,6 +38,7 @@ interface ToolActivityGroupProps {
   run?: SessionProjection['run'];
   artifacts?: readonly ArtifactProjection[];
   foregroundShells?: readonly BlockingShell[];
+  pendingApprovals?: SessionProjection['pendingApprovals'];
   pendingApproval?: SessionProjection['pendingApproval'];
   reviewingApproval?: boolean;
   activities: ActivityProjection[];
@@ -50,7 +52,7 @@ interface ToolActivityGroupProps {
 
 export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
   artifacts = [], foregroundShells = [], run,
-  activities, batchConflicts, hostedDraft, hostedKeys, pendingApproval, reviewingApproval = false,
+  activities, batchConflicts, hostedDraft, hostedKeys, pendingApprovals, pendingApproval, reviewingApproval = false,
   language,
   onExpand,
   onOpenWorkspaceResource,
@@ -63,11 +65,15 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
   const running = live.filter(a => a.status === 'active' && !foreground(a));
   const active = running.length;
   const pending = live.filter(a => a.status === 'requested' || a.status === 'waiting');
-  const approvals = pending.filter(a => pendingApproval?.callId === a.callId && pendingApproval?.runId === a.runId).length;
+  const decisions = pendingApprovals ?? (pendingApproval ? [pendingApproval] : []);
+  const approvalFor = (activity: ActivityProjection) => decisions.find(item =>
+    item.runId === activity.runId && item.callId === activity.callId);
+  const reviewing = (activity: ActivityProjection) => pendingApprovals
+    ? isAutomaticApproval(approvalFor(activity) ?? null, run) : reviewingApproval;
+  const approvals = pending.filter(approvalFor).length;
   const queued = pending.length - approvals;
-  const [selection, setExpanded] = useConversationRowState<boolean | null>('tool-group:expanded', null);
-  const expanded = selection ?? (active + pending.length > 1 || approvals > 0
-    || live.some(foreground) || running.some(a => !isRunningShell(a)));
+  // The decision panel owns live review and authorization. Never open history on status changes.
+  const [expanded, setExpanded] = useConversationRowState('tool-group:expanded', false);
   const first = activities[0];
   const firstDraft = hostedDraft?.blocks[0];
   const groupId = first ? (hostedKeys?.get(first.activityId) ?? first.activityId)
@@ -119,9 +125,8 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
         <strong>{summary}</strong>
         <span className="local-agent__tool-group-tail">
           {active > 0 && <span>{t(language, 'agent.activity.activeTools', { count: active })}</span>}
+          {approvals > 0 && <span className="local-agent__tool-approval-count">{t(language, 'agent.activity.approvals', { count: approvals })}</span>}
           {queued > 0 && <span>{t(language, 'agent.activity.queuedTools', { count: queued })}</span>}
-          {approvals > 0 && <span className="local-agent__tool-approval-count">{reviewingApproval
-            ? t(language, 'agent.permission.reviewing') : t(language, 'agent.activity.approvals', { count: approvals })}</span>}
           {runningShell ? <span className="local-agent__shell-running" role="img" aria-label={t(language, 'agent.tool.shell.running')} title={t(language, 'agent.tool.shell.running')}>
             <span className="local-agent__run-spinner" aria-hidden="true" />
           </span> : !expanded && active > 0 && <span className="local-agent__run-spinner" aria-hidden="true" />}
@@ -133,12 +138,12 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
           {[...tools.map((activity) => (
             activity.providerHosted ? hostedEntry(hostedKeys?.get(activity.activityId) ?? activity.activityId, activity.providerHosted, activity.status)
               : activity.kind === 'approval' ? <ApprovalActivity key={activity.activityId} activity={activity} language={language}
-              pending={pendingApproval?.callId === activity.callId} reviewing={reviewingApproval} onExpand={onExpand} />
+              pending={!!approvalFor(activity)} reviewing={reviewing(activity)} onExpand={onExpand} />
               : <ToolActivityEntry
               activity={activity}
               live={Boolean(liveRunId && activity.runId === liveRunId)}
               foreground={foreground(activity)}
-              waitingForApproval={Boolean(pendingApproval && !reviewingApproval && pendingApproval.runId === activity.runId && pendingApproval.callId === activity.callId)}
+              waitingForApproval={!!approvalFor(activity) && !reviewing(activity)}
               artifacts={artifacts}
               key={activity.activityId}
               language={language}
@@ -251,23 +256,23 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const host = shell?.host ?? process?.host;
   const deferred = deferredShell(activity);
   const detail = useHistoryDetail(expanded ? deferred?.output : undefined);
-  const result = shell?.result ?? deferred?.summary;
+  const shellSummary = shell?.result ?? deferred?.summary;
   const { canStop, stopping, stop, error: stopError } = useShellStop(sessionId, activity);
   const command = historyShellCommand(activity);
-  const shellResult = result ?? process?.result;
-  const unfinished = (shellResult && (shellResult.timedOut || shellResult.exitCode !== 0))
+  const commandResult = shellSummary ?? process?.result;
+  const unfinished = (commandResult && (commandResult.timedOut || commandResult.exitCode !== 0))
     || (host && (host.commandOutcome !== 'exited' || host.exitCode !== 0 || host.tempCleanup === 'failed'));
   const needsApproval = waitingForApproval && ['requested', 'waiting'].includes(activity.status);
   const shellState = needsApproval ? 'agent.activity.waiting.approval'
     : stopping && canStop ? 'agent.tool.shell.stopping'
       : shellStatusKey(activity.status === 'completed' && unfinished ? 'failed' : activity.status);
   const programReport = sandboxProgramReport(sandbox, { toolName: tool?.operation, status: activity.status, errorCode: tool?.error?.code },
-    result?.exitCode ?? process?.result?.exitCode);
+    commandResult?.exitCode);
   // Historical foreground cleanup failures can have a bounded receipt but no ordinary shell result.
-  const receiptOnly = !result && !process ? shell?.host : undefined;
-  const streams = shell?.result ?? detail.value ?? receiptOnly;
-  const output = activity.liveOutput ?? process?.output;
-  const resources = tool?.resources.filter((resource) => !(resource.kind === 'workspacePath'
+  const receiptOnly = !shellSummary && !process ? shell?.host : undefined;
+  const savedOutput = shell?.result ?? detail.value ?? receiptOnly;
+  const liveOutput = activity.liveOutput ?? process?.output;
+  const resources = tool?.resources.filter((resource) => !(command && resource.label === '.' && (!resource.logicalPath || resource.logicalPath === '.')) && !(resource.kind === 'workspacePath'
     && tool.fileChanges?.some((change) => change.workspaceId === resource.workspaceId && change.path === resource.logicalPath))) ?? [];
   const file = activity.status === 'completed' && isFileMutationOperation(tool?.operation) && files.length === 1 ? files[0] : undefined;
   const readFile = activity.status === 'completed' && tool?.operation === 'fs.read'
@@ -298,87 +303,49 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
     {!command && process && <div><dt>{t(language, 'agent.tool.shell.command')}</dt><dd><code>{process.command}</code></dd></div>}
     {shell && (
       <>
-        <div>
+        {shell.cwd && shell.cwd !== '.' && <div>
           <dt>{t(language, 'agent.tool.shell.cwd')}</dt>
           <dd><code>{shell.cwd}</code></dd>
-        </div>
-        {result && (
+        </div>}
+        {shellSummary && (
           <>
             <div>
               <dt>{t(language, 'agent.tool.shell.environment')}</dt>
               <dd>{t(language, 'agent.tool.shell.environmentValue', {
-                shell: result.environment.shell,
+                shell: shellSummary.environment.shell,
               })}</dd>
             </div>
             <div>
               <dt>{t(language, 'agent.tool.shell.writeScope')}</dt>
-              <dd>{shellWriteScopeLabel(language, result.environment.writeScope)}</dd>
+              <dd>{shellWriteScopeLabel(language, shellSummary.environment.writeScope)}</dd>
             </div>
           </>
         )}
       </>
     )}
   </dl>;
-  return (
-    <div className={`local-agent__tool-entry local-agent__tool-entry--${activity.status}${command ? ' local-agent__tool-entry--shell' : ''}`}>
-      <UiRegion slot="activity.summary">{filePath && sessionId ? <div className="local-agent__tool-file-heading">
-        <button {...identity.action('open-file', 'click')} type="button" className="local-agent__tool-entry-heading local-agent__tool-file-link" title={filePath} onClick={() => {
-          if (readFile) {
-            requestReader(sessionId, { kind: 'workspace', workspaceId: readFile.workspaceId!, logicalPath: filePath });
-            return;
-          }
-          const latest = file!.changes.at(-1)!.change;
-          requestReader(sessionId, latest.after.exists
-            ? { kind: 'workspace', workspaceId: latest.workspaceId, logicalPath: filePath }
-            : { kind: 'diff', file: file! });
-        }}>
-          <span className="local-agent__tool-entry-icon"><AchbitShellIcon name={readFile ? 'artifact' : 'compose'} /></span>
-          <strong>{t(language, readFile ? 'agent.tool.activity.readPath' : tool?.operation === 'fs.delete' ? 'agent.tool.activity.deletedPath' : 'agent.tool.activity.editedPath', { path: '' })}<span>{resourceFilename(filePath)}</span></strong>
-        </button>
-        <button {...identity.action('toggle', 'click')} type="button" className="local-agent__tool-entry-heading" data-conversation-disclosure={`tool:${activity.activityId}`} aria-label={toolActivitySummary(activity, language)} aria-expanded={expanded} onClick={toggleExpanded}>
-          <span className="local-agent__tool-entry-chevron" aria-hidden="true"><AchbitShellIcon name="chevronRight" /></span>
-        </button>
-      </div> : <div className="local-agent__tool-entry-actions"><button
-        {...identity.action('toggle', 'click')}
-        type="button"
-        className="local-agent__tool-entry-heading"
-        aria-expanded={expanded}
-        data-conversation-disclosure={`tool:${activity.activityId}`}
-        onClick={toggleExpanded}
-      >
-        <span className="local-agent__tool-entry-icon" {...(live && !foreground && isRunningShell(activity)
-          ? { role: 'img', 'aria-label': t(language, 'agent.tool.shell.running') } : {})}><AchbitShellIcon name={command || process ? 'terminal' : isFileMutationOperation(tool?.operation) ? 'compose' : tool?.operation?.startsWith('fs.') ? 'artifact' : 'tool'} /></span>
-        <strong>{!command && isPendingShell(activity) && !tool?.shellIntents?.length
-          ? '$ ' + shellCommandPreview(activity) : toolActivitySummary(activity, language)}</strong>
-        {command ? shellState && <span data-shell-status={shellState} className={needsApproval ? 'local-agent__shell-approval' : undefined}>
-          {t(language, shellState)}
-          {live && foreground && activity.status === 'active' && !stopping && <ToolElapsed startedAt={activity.startedAt} output={output} language={language} />}
-        </span> : <>
-          {activity.status !== 'completed' && !activity.notExecuted && <span>{stopping && canStop ? t(language, 'agent.tool.shell.stopping')
-            : activity.status === 'cancelled' && process ? t(language, 'agent.tool.shell.stopped')
-              : batchRejectionStatus(activity, language) ?? toolActivityStatus(activity.status, language)}</span>}
-          {process?.delivery && <span data-process-delivery={process.delivery}>{t(language, `agent.tool.delivery.${process.delivery}`)}
-            {process.delivery === 'pending' && waitingForApproval && <> · {t(language, 'agent.tool.delivery.approval')}</>}
-          </span>}
-          {live && activity.status === 'active' && activity.startedAt && <ToolElapsed startedAt={activity.startedAt} language={language} />}
-        </>}
-        <span className="local-agent__tool-entry-chevron" aria-hidden="true">
-          <AchbitShellIcon name="chevronRight" />
-        </span>
-      </button>
-      {canStop && <button {...identity.action('stop', 'click')} type="button" className="local-agent__tool-stop"
-        aria-label={t(language, stopping ? 'agent.tool.shell.stopping' : 'agent.tool.shell.stop')}
-        disabled={stopping} onClick={() => void stop()}>
-        <AchbitShellIcon name={stopping ? 'spinner' : 'stop'} className={stopping ? 'local-agent__run-status-spinner' : undefined} />
-        {!stopping && <span className="local-agent__tool-stop-hint" aria-hidden="true">{t(language, 'agent.tool.shell.stop')}</span>}
-      </button>}
-      </div>}</UiRegion>
-      {stopError && <small className="local-agent__tool-error" role="alert">{stopError}</small>}
-      {expanded && (
-        <UiPluginSlotView slot="tool.result" input={{ kind: 'tool.result', activity, toolId: tool?.operation ?? activity.label, locale: language, theme }}>
-        <div className={`local-agent__tool-entry-details${filePath ? ' local-agent__tool-entry-details--file' : ''}`}>
-          {tool?.error && <p className="local-agent__tool-error" role="status"><code>{tool.error.code}</code>: <span title={tool.error.message}>{localizedError(language, tool.error.message, tool.error.code)}</span></p>}
-          {tool?.projectionError && <p className="local-agent__tool-error" role="status"><code>{tool.projectionError.code}</code>: <span title={tool.projectionError.message}>{localizedError(language, tool.projectionError.message, tool.projectionError.code)}</span></p>}
+  const visibleOutput = savedOutput ?? liveOutput;
+  const stopped = activity.status === 'cancelled' || host?.commandOutcome === 'cancelled';
+  const timedOut = commandResult?.timedOut || host?.commandOutcome === 'timedOut';
+  const exit = commandResult?.exitCode ?? host?.exitCode;
+  const nonZero = exit != null && exit !== 0;
+  const success = activity.status === 'completed' && !unfinished && !tool?.error && !activity.notExecuted && !activity.interruption && !activity.inputRejection;
+  const problem = Boolean(tool?.error || tool?.projectionError || activity.inputRejection || activity.interruption
+    || activity.status === 'failed' || (unfinished && !stopped) || host?.tempCleanup === 'failed');
+  const outcome = activity.notExecuted ? notExecutedStatus(activity, language)
+    : t(language, stopped ? 'agent.tool.shell.stopped' : timedOut ? 'agent.tool.shell.timedOut'
+      : success ? 'agent.tool.shell.success'
+      : activity.status === 'rejected' || activity.status === 'denied' ? 'agent.tool.status.' + activity.status
+      : nonZero || activity.status === 'failed' ? 'agent.tool.status.failed' : shellState ?? 'agent.tool.shell.incomplete');
+  const failure = tool?.error ?? tool?.projectionError ?? activity.inputRejection ?? activity.interruption;
+  const errorSummary = !problem ? undefined
+    : failure?.message.includes('guardian exited before Shell launch was confirmed') ? t(language, 'agent.tool.shell.unconfirmed')
+    : host?.tempCleanup === 'failed' ? t(language, 'agent.tool.shell.scratch.failed')
+    : nonZero && !stopped && !timedOut ? t(language, 'agent.tool.shell.exit', { code: exit })
+    : failure && failure.message !== visibleOutput?.stderr?.trim() ? localizedError(language, failure.message, failure.code) : undefined;
+  const information = expanded && <>
+          {tool?.error && <p className="local-agent__tool-error" role="status"><code>{tool.error.code}</code>: <span title={tool.error.message}>{command ? tool.error.message : localizedError(language, tool.error.message, tool.error.code)}</span></p>}
+          {tool?.projectionError && <p className="local-agent__tool-error" role="status"><code>{tool.projectionError.code}</code>: <span title={tool.projectionError.message}>{command ? tool.projectionError.message : localizedError(language, tool.projectionError.message, tool.projectionError.code)}</span></p>}
           {Boolean(tool?.shellIntents?.length) && <div className="local-agent__tool-resources">
             {tool!.shellIntents!.map((intent, index) => <div key={index}>
               <small>{t(language, intent.kind === 'search' ? 'agent.tool.shell.searchTarget' : 'agent.tool.shell.readTarget')}</small>{' '}
@@ -387,7 +354,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
             </div>)}
           </div>}
           {host && <div className="local-agent__shell-result-meta">
-            {!result && !process?.result && <span>{t(language, 'agent.tool.shell.exit', { code: host.exitCode ?? t(language, 'agent.tool.shell.noExitCode') })}</span>}
+            {!commandResult && <span>{t(language, 'agent.tool.shell.exit', { code: host.exitCode ?? t(language, 'agent.tool.shell.noExitCode') })}</span>}
             {receiptOnly?.durationMs !== undefined && <span>{t(language, 'agent.tool.shell.duration', { duration: receiptOnly.durationMs })}</span>}
             {host.commandOutcome === 'timedOut' && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
             {host.commandOutcome === 'cancelled' && <span>{t(language, 'agent.tool.shell.stopped')}</span>}
@@ -396,10 +363,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
           </div>}
           <FileChanges activities={activities} inlineDiff />
           {readFile && sessionId && <FileReadPreview sessionId={sessionId} workspaceId={readFile.workspaceId!} path={readFile.logicalPath!} language={language} />}
-          {!filePath && (command ? <details className="local-agent__shell-diagnostics">
-            <DisclosureSummary>{t(language, 'agent.tool.shell.executionDetails')}</DisclosureSummary>
-            {metadata}
-          </details> : metadata)}
+          {!filePath && metadata}
           {activity.interruption && <p role="status">{activity.interruption.message}</p>}
           {activity.notExecuted && <p role="status">{notExecutedStatus(activity, language)}</p>}
           {activity.inputRejection && (
@@ -446,47 +410,88 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
               })}
             </div>
           )}
-          {(result || receiptOnly?.stdout || receiptOnly?.stderr) && (
-            <div className="local-agent__shell-result">
-              {result && <div className="local-agent__shell-result-meta">
-                <span>{t(language, 'agent.tool.shell.exit', {
-                  code: result.exitCode ?? t(language, 'agent.tool.shell.noExitCode'),
-                })}</span>
-                <span>{t(language, 'agent.tool.shell.duration', {
-                  duration: result.durationMs,
-                })}</span>
-                {result.timedOut && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
-                {result.truncated && <span>{t(language, 'agent.tool.shell.truncated')}</span>}
-              </div>}
-              {streams?.stdout && (
-                <section>
-                  <span>{t(language, 'agent.tool.shell.stdout')}</span>
-                  <pre>{streams.stdout}</pre>
-                </section>
-              )}
-              {streams?.stderr && (
-                <section>
-                  <span>{t(language, 'agent.tool.shell.stderr')}</span>
-                  <pre>{streams.stderr}</pre>
-                </section>
-              )}
-              {deferred && !streams && (detail.error
-                ? <div role="alert">{detail.error} <button type="button" onClick={deferred.output.retry}>{t(language, 'achbitGui.statusAction.retry')}</button></div>
-                : <small role="status">{t(language, 'agent.tool.detail.loading')}</small>)}
-              {result && streams && !streams.stdout && !streams.stderr && (
-                <small>{t(language, 'agent.tool.shell.noOutput')}</small>
-              )}
-            </div>
-          )}
-          {live && !foreground && command && activity.status === 'active' && activity.startedAt && <div className="local-agent__shell-result-meta">
-            <ToolElapsed startedAt={activity.startedAt} output={output} language={language} />
-          </div>}
+  </>;
+  return (
+    <div className={`local-agent__tool-entry local-agent__tool-entry--${activity.status}${command ? ' local-agent__tool-entry--shell' : ''}`}>
+      <UiRegion slot="activity.summary">{filePath && sessionId ? <div className="local-agent__tool-file-heading">
+        <button {...identity.action('open-file', 'click')} type="button" className="local-agent__tool-entry-heading local-agent__tool-file-link" title={filePath} onClick={() => {
+          if (readFile) {
+            requestReader(sessionId, { kind: 'workspace', workspaceId: readFile.workspaceId!, logicalPath: filePath });
+            return;
+          }
+          const latest = file!.changes.at(-1)!.change;
+          requestReader(sessionId, latest.after.exists
+            ? { kind: 'workspace', workspaceId: latest.workspaceId, logicalPath: filePath }
+            : { kind: 'diff', file: file! });
+        }}>
+          <span className="local-agent__tool-entry-icon"><AchbitShellIcon name={readFile ? 'artifact' : 'compose'} /></span>
+          <strong>{t(language, readFile ? 'agent.tool.activity.readPath' : tool?.operation === 'fs.delete' ? 'agent.tool.activity.deletedPath' : 'agent.tool.activity.editedPath', { path: '' })}<span>{resourceFilename(filePath)}</span></strong>
+        </button>
+        <button {...identity.action('toggle', 'click')} type="button" className="local-agent__tool-entry-heading" data-conversation-disclosure={`tool:${activity.activityId}`} aria-label={toolActivitySummary(activity, language)} aria-expanded={expanded} onClick={toggleExpanded}>
+          <span className="local-agent__tool-entry-chevron" aria-hidden="true"><AchbitShellIcon name="chevronRight" /></span>
+        </button>
+      </div> : <div className="local-agent__tool-entry-actions"><button
+        {...identity.action('toggle', 'click')}
+        type="button"
+        className="local-agent__tool-entry-heading"
+        aria-expanded={expanded}
+        data-conversation-disclosure={`tool:${activity.activityId}`}
+        onClick={toggleExpanded}
+      >
+        <span className="local-agent__tool-entry-icon" {...(live && !foreground && isRunningShell(activity)
+          ? { role: 'img', 'aria-label': t(language, 'agent.tool.shell.running') } : {})}><AchbitShellIcon name={command || process ? 'terminal' : isFileMutationOperation(tool?.operation) ? 'compose' : tool?.operation?.startsWith('fs.') ? 'artifact' : 'tool'} /></span>
+        {command && success && <span>{t(language, 'agent.tool.shell.ran')}</span>}
+        <strong>{command && expanded ? command.split(/\r?\n/, 1)[0] : !command && isPendingShell(activity) && !tool?.shellIntents?.length
+          ? '$ ' + shellCommandPreview(activity) : toolActivitySummary(activity, language)}</strong>
+        {command ? !expanded && (shellState || !success) && <span data-shell-status={shellState ?? 'agent.tool.shell.incomplete'} className={needsApproval ? 'local-agent__shell-approval' : undefined}>
+          {shellState ? t(language, shellState) : outcome}
+          {live && foreground && activity.status === 'active' && !stopping && <ToolElapsed startedAt={activity.startedAt} output={liveOutput} language={language} />}
+        </span> : <>
+          {activity.status !== 'completed' && !activity.notExecuted && <span>{stopping && canStop ? t(language, 'agent.tool.shell.stopping')
+            : activity.status === 'cancelled' && process ? t(language, 'agent.tool.shell.stopped')
+              : batchRejectionStatus(activity, language) ?? toolActivityStatus(activity.status, language)}</span>}
+          {process?.delivery && <span data-process-delivery={process.delivery}>{t(language, `agent.tool.delivery.${process.delivery}`)}
+            {process.delivery === 'pending' && waitingForApproval && <> · {t(language, 'agent.tool.delivery.approval')}</>}
+          </span>}
+          {live && activity.status === 'active' && activity.startedAt && <ToolElapsed startedAt={activity.startedAt} language={language} />}
+        </>}
+        <span className="local-agent__tool-entry-chevron" aria-hidden="true">
+          <AchbitShellIcon name="chevronRight" />
+        </span>
+      </button>
+      {canStop && <button {...identity.action('stop', 'click')} type="button" className="local-agent__tool-stop"
+        aria-label={t(language, stopping ? 'agent.tool.shell.stopping' : 'agent.tool.shell.stop')}
+        disabled={stopping} onClick={() => void stop()}>
+        <AchbitShellIcon name={stopping ? 'spinner' : 'stop'} className={stopping ? 'local-agent__run-status-spinner' : undefined} />
+        {!stopping && <span className="local-agent__tool-stop-hint" aria-hidden="true">{t(language, 'agent.tool.shell.stop')}</span>}
+      </button>}
+      </div>}</UiRegion>
+      {stopError && <small className="local-agent__tool-error" role="alert">{stopError}</small>}
+      {expanded && (
+        <UiPluginSlotView slot="tool.result" input={{ kind: 'tool.result', activity, toolId: tool?.operation ?? activity.label, locale: language, theme }}>
+        <div className={`local-agent__tool-entry-details${filePath ? ' local-agent__tool-entry-details--file' : ''}`}>
+          {command ? <ShellHistoryPanel command={command} language={language} status={outcome} live={live && activity.status === 'active'}
+            success={success} problem={problem} error={errorSummary} stdout={visibleOutput?.stdout} stderr={visibleOutput?.stderr}
+            truncated={shellSummary?.truncated || receiptOnly?.truncated || (!savedOutput && liveOutput?.truncated)}
+            elapsed={live && activity.status === 'active' && activity.startedAt
+              ? <ToolElapsed startedAt={activity.startedAt} output={liveOutput} language={language} /> : undefined}
+            pending={deferred && !savedOutput && (detail.error
+              ? <div role="alert">{detail.error} <button type="button" onClick={deferred.output.retry}>{t(language, 'achbitGui.statusAction.retry')}</button></div>
+              : <small role="status">{t(language, 'agent.tool.detail.loading')}</small>)}>
+            {information}
+            {commandResult && <div className="local-agent__shell-result-meta">
+              {commandResult.exitCode != null && <span>{t(language, 'agent.tool.shell.exit', { code: commandResult.exitCode })}</span>}
+              <span>{t(language, 'agent.tool.shell.duration', { duration: commandResult.durationMs })}</span>
+            </div>}
+          </ShellHistoryPanel> : <>
+          {information}
           {process?.result && <div className="local-agent__shell-result-meta">
             <span>{t(language, 'agent.tool.shell.exit', {code: process.result.exitCode ?? t(language, 'agent.tool.shell.noExitCode')})}</span>
             <span>{t(language, 'agent.tool.shell.duration', {duration: process.result.durationMs})}</span>
             {process.result.timedOut && <span>{t(language, 'agent.tool.shell.timedOut')}</span>}
           </div>}
-          {!result && !receiptOnly?.stdout && !receiptOnly?.stderr && (output || isPendingShell(activity)) && <ShellLiveOutput output={output} language={language} />}
+          {(liveOutput || isPendingShell(activity)) && <ShellLiveOutput output={liveOutput} language={language} />}
+          </>}
         </div>
         </UiPluginSlotView>
       )}

@@ -875,7 +875,7 @@ export function useAgentComposer(
       if (el) recordComposerElementState(el, true);
       const incomingKey = next === messageViewKey && next !== null ? conversationKey
         : pendingPlan ? `${conversationKey}:plan:${pendingPlan.planId}:${pendingPlan.revision}`
-        : pendingInteraction ? `${conversationKey}:interaction:${pendingInteraction.interactionId}` : conversationKey;
+        : conversationKey;
       if (next !== null) {
         const saved = { ...(composerStatesRef.current.get(incomingKey) ?? readComposerDraft(incomingKey)), focused: true };
         composerStatesRef.current.set(incomingKey, saved);

@@ -1,0 +1,100 @@
+.local-agent .local-agent__tool-entry--shell .local-agent__tool-entry-heading {
+  color: var(--ac-faint);
+}
+.local-agent .local-agent__tool-entry--shell .local-agent__tool-entry-heading :is(strong,span):not(.local-agent__shell-approval) {
+  color: inherit;
+  font-weight: var(--ac-weight-normal,400);
+  transition: color 120ms ease-out;
+}
+.local-agent .local-agent__tool-entry--shell .local-agent__tool-entry-heading:is(:hover,:focus-visible) {
+  background: transparent;
+  color: var(--ac-foreground);
+}
+.local-agent__tool-entry--shell > .local-agent__tool-entry-details:has(.ac-shell-panel),
+.local-agent__tool-entry-details:has(> .ac-shell-panel) {
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  margin: 4px 0 8px;
+}
+.local-agent .ac-shell-panel {
+  --shell-ink: color-mix(in srgb, var(--ac-foreground) 72%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 5px 9px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ac-foreground) 5.5%, var(--ac-surface-raised, Canvas));
+  border: 1px solid color-mix(in srgb, var(--ac-foreground) 13%, transparent);
+  color: var(--shell-ink);
+  line-height: 1.5;
+  font-size: 13px;
+}
+.ac-shell-panel > header, .ac-shell-panel > footer, .ac-shell-actions, .ac-shell-outcome {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ac-shell-panel > header { min-height: 21px; justify-content: space-between; }
+.ac-shell-panel > footer { color: var(--ac-faint); min-height: 18px; flex-wrap: wrap; column-gap: 9px; }
+.ac-shell-panel .ac-shell-outcome { margin-inline-start: auto; }
+.ac-shell-panel .ac-shell-outcome[data-problem], .ac-shell-panel .ac-shell-error { color: var(--ac-danger); }
+.ac-shell-panel .ac-shell-error { overflow-wrap: anywhere; max-height: 6em; overflow: auto; }
+.ac-shell-actions { gap: 2px; opacity: 0; transition: opacity 120ms ease-out; }
+.ac-shell-panel:is(:hover,:focus-within) .ac-shell-actions { opacity: 1; }
+@media (hover: none) { .ac-shell-panel .ac-shell-actions { opacity: 1; } }
+.local-agent .ac-shell-panel .ac-shell-actions button {
+  min-height: 22px; width: 22px; height: 22px;
+  padding: 2px; border-radius: 5px; color: var(--ac-faint);
+}
+.local-agent .ac-shell-panel .ac-shell-actions button svg { width: 14px; height: 14px; }
+.local-agent .ac-shell-panel .ac-shell-expand {
+  display: inline-flex; align-items: center; gap: 2px;
+  min-height: 19px; padding: 0; border: 0;
+  background: transparent; font: inherit; font-size: 12px; color: inherit;
+}
+.ac-shell-panel .ac-shell-expand[aria-expanded=true] svg { transform: rotate(90deg); }
+.local-agent .ac-shell-panel button:is(:hover,:focus-visible) { color: var(--ac-foreground); }
+.local-agent .ac-shell-panel pre {
+  display: block;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  min-width: 0;
+  margin: 0; padding: 0;
+  color: inherit; background: transparent; border: none; border-radius: 0;
+  font: 13px/1.5 var(--ac-font-mono);
+  user-select: text; -webkit-user-select: text;
+  text-align: start;
+  tab-size: 4;
+}
+.local-agent .ac-shell-panel .ac-shell-command {
+  max-height: 3em;
+  overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  scrollbar-width: thin; scrollbar-color: var(--ac-border-strong) transparent;
+}
+.ac-shell-command span { color: var(--ac-faint); user-select: none; -webkit-user-select: none; }
+.ac-shell-panel .ac-shell-log {
+  min-width: 0; max-height: min(10.5em,25vh); overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--ac-border-strong) transparent;
+  mask-image: linear-gradient(to bottom, var(--fade-start,black), black 14px, black calc(100% - 14px), var(--fade-end,black));
+}
+.ac-shell-log[data-above] { --fade-start: transparent; }
+.ac-shell-log[data-below] { --fade-end: transparent; }
+.local-agent .ac-shell-panel .ac-shell-log pre { width: max-content; max-width: none; overflow: visible; }
+.ac-shell-panel .local-agent__shell-diagnostics:not([hidden]) {
+  max-height: min(220px,28vh); overflow: auto; overflow-wrap: anywhere;
+  display: grid; gap: 6px; font-size: 12px; padding: 4px 0;
+}
+.ac-shell-panel .local-agent__shell-diagnostics > * { margin: 0; }
+.ac-shell-panel .local-agent__shell-diagnostics .local-agent__tool-error { display:block; white-space: pre-wrap; }
+@media (prefers-reduced-motion:reduce) {
+  .ac-shell-actions, .local-agent .local-agent__tool-entry--shell .local-agent__tool-entry-heading :is(strong,span) { transition: none; }
+}
+
+.local-agent .ac-shell-panel .ac-shell-actions button:focus-visible, .local-agent .ac-shell-panel .ac-shell-expand:focus-visible,
+.ac-shell-panel :is(.ac-shell-log,.ac-shell-command):focus-visible { outline: 1px solid var(--tool-secondary); outline-offset: 1px; }

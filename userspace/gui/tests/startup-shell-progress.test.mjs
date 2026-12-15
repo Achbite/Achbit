@@ -283,7 +283,7 @@ test('plugin discovery failure does not invalidate a successfully loaded catalog
 test('the draft welcome stays visible during catalog loading; opening history retains its loading state', async t => {
   const oldSelf = globalThis.self, oldStorage = globalThis.sessionStorage;
   globalThis.self = {};
-  globalThis.sessionStorage = { getItem: () => null };
+  globalThis.sessionStorage = { getItem: () => null, removeItem() {} };
   t.after(() => {
     if (oldSelf === undefined) delete globalThis.self; else globalThis.self = oldSelf;
     if (oldStorage === undefined) delete globalThis.sessionStorage; else globalThis.sessionStorage = oldStorage;

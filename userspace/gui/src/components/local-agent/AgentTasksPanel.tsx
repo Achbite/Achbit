@@ -187,7 +187,7 @@ export function AgentConversationHistory({ projection, language, expanded, tasks
         const group = item?.type === 'toolGroup' ? item : undefined;
         return <ToolActivityGroup run={projection.run} key={key} activities={group?.values ?? []} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
           hostedDraft={draft?.type === 'providerHostedGroup' ? draft : undefined} artifacts={projection.artifacts} language={language} onExpand={() => {}}
-          pendingApproval={projection.pendingApproval} reviewingApproval={isAutomaticApproval(projection.pendingApproval, projection.run)} onOpenWorkspaceResource={openResource} />;
+          pendingApprovals={projection.pendingApprovals} pendingApproval={projection.pendingApproval} reviewingApproval={isAutomaticApproval(projection.pendingApproval, projection.run)} onOpenWorkspaceResource={openResource} />;
       }
       if (!item) return draft?.type === 'text'
         ? <ReaderMessage key={key} author="assistant"><MarkdownContent streaming>{draft.block.displayContent ?? draft.block.content}</MarkdownContent></ReaderMessage>

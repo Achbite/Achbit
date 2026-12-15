@@ -224,12 +224,6 @@
   color: var(--ac-danger);
 }
 
-.local-agent__tool-entry--shell .local-agent__tool-entry-heading[aria-expanded='true'] strong {
-  overflow: visible;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
 .local-agent__tool-entry-heading [data-shell-status] { white-space: nowrap; }
 .local-agent__tool-entry-heading .local-agent__shell-approval { color: var(--ac-warning); }
 .local-agent__shell-diagnostics > summary { cursor: pointer; color: var(--ac-muted); }

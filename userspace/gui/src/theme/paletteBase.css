@@ -46,3 +46,25 @@
 }
 
 svg[data-ui-icon] { display: inline-block; vertical-align: middle; flex-shrink: 0; }
+
+/* Running work and tool controls use neutral ink, independently of the chosen accent. */
+:root, [data-theme='light'] {
+  --tool-ink: #676767;
+  --tool-secondary: #717171;
+  --tool-focus: #171717;
+  --tool-focus-secondary: #363636;
+  --tool-hover: rgb(0 0 0 / 3.5%);
+  --run-ink: #505050;
+  --run-label: #383838;
+  --run-sheen: #848484;
+}
+[data-theme='dark'] {
+  --tool-ink: #b8b8b8;
+  --tool-secondary: #ababab;
+  --tool-focus: #f7f7f7;
+  --tool-focus-secondary: #e1e1e1;
+  --tool-hover: rgb(255 255 255 / 5%);
+  --run-ink: #dedede;
+  --run-label: #bcbcbc;
+  --run-sheen: #e7e7e7;
+}

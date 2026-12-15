@@ -148,7 +148,7 @@ export function MemberConversationRow({row,projection,language}:{
 export function MemberNativeTools({item,projection,language}:{item:Extract<ReadingRow,{kind:'sessionTool'}>['item'];projection:SessionProjection;language:UiLanguage}) {
   return <ConversationSessionScope.Provider value={projection.sessionId}>
     <ToolActivityGroup run={projection.run} activities={item.values} hostedKeys={item.hostedKeys} batchConflicts={item.batchConflicts} artifacts={projection.artifacts}
-      pendingApproval={projection.pendingApproval} language={language} onExpand={()=>{}}
+      pendingApprovals={projection.pendingApprovals} pendingApproval={projection.pendingApproval} language={language} onExpand={()=>{}}
       onOpenWorkspaceResource={(workspaceId,path)=>requestWorkspacePreview(projection.sessionId,workspaceId,path)}/>
   </ConversationSessionScope.Provider>;
 }

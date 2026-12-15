@@ -219,7 +219,7 @@ export function ConversationComposer({
   const [annotationsOpen, showAnnotations] = useState(false);
   const attachmentRail = useRef<HTMLDivElement>(null);
   const previousAttachments = useRef(new Set<string>());
-  const inputMode = pendingApproval ? 'approval' : pendingPlan ? 'plan' : pendingInteraction ? 'interaction' : 'message';
+  const inputMode = pendingApproval ? 'approval' : pendingPlan ? 'plan' : 'message';
   const compactInput = inputMode !== 'message';
   // Decisions and message edits stay complete; attachments do not expand a reading draft.
   const canCollapseInput = (readerExpanded || Boolean(inspection)) && !childInline && !stacked && !compactInput && !composer.editingMessage;
@@ -576,7 +576,7 @@ export function ConversationComposer({
           wrap={readerInputCollapsed ? 'off' : 'soft'}
           placeholder={t(language, pendingPlan ? 'agent.composer.placeholder.plan'
             : stacked && !showApproval ? 'agent.decision.queueDuringQuestion' : stacked || showMessage ? 'agent.decision.queueMessage' : 'agent.composer.placeholder.task')}
-          disabled={Boolean(!pendingPlan && pendingInteraction && !pendingInteraction.allowFreeform || composer.editingMessage && submitting)}
+          disabled={Boolean(composer.editingMessage && submitting)}
           onChange={(event) => {
             // Typing after a send re-engages the surface even when focus was retained.
             editedDraft.current = event.target.value;
@@ -693,25 +693,15 @@ export function ConversationComposer({
               onSelect={selectModel}
             />}
             <div className="local-agent__composer-primary-actions">
-              {(pendingPlan || pendingInteraction?.allowFreeform) && <button
+              {pendingPlan && <button
                 {...identity.action('skip', 'click')}
                 type="button"
                 className="local-agent__interaction-secondary"
                 disabled={submitting}
-                aria-keyshortcuts={pendingPlan ? 'Escape' : undefined}
-                onClick={async () => {
-                  if (pendingPlan) {
-                    await composer.submitPlanDecision({ kind: 'cancel' });
-                  } else {
-                    try {
-                      await composer.respondInteraction(t(language, 'agent.interaction.skip'), pendingInteraction?.interactionId);
-                    } catch {
-                      // The store retains the command error and the current answer.
-                    }
-                  }
-                }}
+                aria-keyshortcuts="Escape"
+                onClick={() => composer.submitPlanDecision({ kind: 'cancel' })}
               >
-                <span>{t(language, pendingPlan ? 'agent.plan.ignoreAndStop' : 'agent.interaction.skip')}</span>
+                <span>{t(language, 'agent.plan.ignoreAndStop')}</span>
               </button>}
               {showStopAction && <button
                 {...identity.action('stop', 'click')}
@@ -728,8 +718,7 @@ export function ConversationComposer({
                 aria-label={submitting
                     ? t(language, 'agent.composer.sending')
                     : pendingPlan ? (language === 'zh-CN' ? '提交修改意见' : 'Request changes')
-                      : pendingInteraction ? (language === 'zh-CN' ? '回答' : 'Answer')
-                        : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
+                      : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
                 title={t(language, 'agent.composer.sendEnter')}
                 disabled={!canSend}
                 onClick={event => void submitDraft(event?.nativeEvent)}
@@ -742,7 +731,7 @@ export function ConversationComposer({
         </>}
       </div>
       </div>}
-      {!childInline && !pendingPlan && !pendingInteraction && !pendingApproval && (
+      {!childInline && !pendingPlan && !pendingApproval && (
         <div className="local-agent__composer-hint">
           <TotalCacheUsage projection={projection} language={language} />
         </div>

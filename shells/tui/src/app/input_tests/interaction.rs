@@ -509,6 +509,22 @@ fn working_line_tracks_only_current_tools_and_provider_stage() {
         "{status}"
     );
     assert!(!status.contains("正在推理"));
+    let mut pending = Vec::new();
+    for id in ["one", "two"] {
+        let mut call = tool(id, "run:test", "requested");
+        call.call_id = Some(id.into());
+        projection.activities.push(call);
+        pending.push(serde_json::from_value(json!({
+            "runId": "run:test", "callId": id, "approvalId": id, "sequence": 1, "createdAt": "1",
+            "preview": {"summary": id, "effects": [], "logicalTargets": []}
+        })).unwrap());
+    }
+    projection.pending_approvals = Some(pending);
+    app.projection = Some(projection.clone());
+    let parallel = working_indicator(&app, 1).unwrap();
+    assert!(parallel.contains("2 项待授权"), "{parallel}");
+    assert!(parallel.contains("1 项待执行"), "{parallel}");
+    projection.pending_approvals = None;
     projection.activities.truncate(1);
     app.projection = Some(projection.clone());
     assert!(working_indicator(&app, 1)
