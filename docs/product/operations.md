@@ -132,7 +132,7 @@ achbit-cli start-host
 achbit-cli stop-host
 ```
 
-GUI, CLI and TUI share the Host. After a local desktop window connects, closing the window or quitting the GUI leaves that Host running. Reopening the app reconnects to it. To stop both the desktop and its local shared Host, choose **Settings → About Achbit → Quit Achbit**. The confirmation explains that other clients will disconnect. Active work or unsaved settings are shown before shutdown. If the local Host stops responding or normal shutdown fails, the dialog offers **Force Quit**. Confirming interrupts work on that Host and closes the desktop. Interrupted runs may still need cleanup after the next launch. The action does not shut down a remote SSH Host. `achbit-cli stop-host` also explicitly stops the selected Host.
+GUI, CLI and TUI share the Host. After a local desktop window connects, closing the window or quitting the GUI leaves that Host running. Reopening the app reconnects to it. To stop both the desktop and its local shared Host, choose **Settings → About → Quit Achbit**. The confirmation explains that other clients will disconnect. Active work or unsaved settings are shown before shutdown. If the local Host stops responding or normal shutdown fails, the dialog offers **Force Quit**. Confirming interrupts work on that Host and closes the desktop. Interrupted runs may still need cleanup after the next launch. The action does not shut down a remote SSH Host. `achbit-cli stop-host` also explicitly stops the selected Host.
 
 A Host used only by ordinary CLI/TUI clients still exits after the last client disconnects and no work remains. Running tasks, in-flight cleanup and tasks waiting for decisions remain work. A recorded cleanup failure by itself does not keep an automatic Host alive or count as a successful release. An explicitly persistent `start-host` still requires explicit shutdown. Reading history does not resume execution or recover lost runtime bindings.
 
@@ -150,7 +150,9 @@ To read another conversation from an Agent task, include its exact `session:…`
 
 For diagnostics of the current task, explicitly select **Session Diagnostics** in the composer plugin picker, or start the task with `achbit-cli ask --plugin plugin://session-diagnostics@builtin "Inspect this conversation's context"`. Its `session.diagnostics` operation uses the current session. The model cannot discover this plugin by itself. After the user selects it, later plugin-enabled runs in the same conversation inherit the selection while it remains enabled. Other conversations do not inherit it. CLI, GUI and Debug user-facing inspection use the Session query API directly.
 
-Continue in the same conversation with an ordinary message. For example, after a review, “apply the proposed fix” asks the agent to edit within that scope. Other constraints still apply. If a formal Plan or tool approval is pending, use its decision controls; ordinary messages do not resolve it. You can still send a follow-up while a tool permission is under review. If the permission panel is open, switch to the message composer to queue the follow-up in this conversation. Return to the permission panel to allow or deny the original request. Sending a message does neither, and does not interrupt an ongoing model review.
+Continue in the same conversation with an ordinary message. For example, after a review, “apply the proposed fix” asks the agent to edit within that scope. Other constraints still apply.
+
+In the GUI, tool approvals and questions appear above the message composer. Use the prompt’s controls to approve, deny or answer. You can queue a separate follow-up in the composer while a request is pending. The follow-up leaves the decision open and any model review running. A formal Plan has its own review dialog.
 
 Use `/plan <work>` when you want a plan before execution. Confirm the proposal, request changes, or cancel. Confirmation continues the same run without changing other tool permissions. The next run uses the saved Plan preference.
 
@@ -164,7 +166,7 @@ Summary/tools views include input rejections and permission-review decisions. Us
 
 In the composer, choose **Files and folders** to attach several folders in one selection. Select files separately if you want both kinds in the same message. Each folder counts as one of the eight attachments; its contents are not uploaded.
 
-File and folder attachments have separate open and remove controls. Click a folder to open that directory in the system file manager. Click an image to enlarge it over the current conversation; Escape closes it without opening a Reader tab or editor. Other files, including HTML and PDF, follow **Settings → General → Open files with** (Reader or VS Code). In Reader, ordinary HTML is read-only and PDFs support paging. Previewing a draft attachment does not send it or create a Session.
+File and folder attachments have separate open and remove controls. Click a folder to open that directory in the system file manager. Click an image to enlarge it over the current conversation; Escape closes it without opening a Reader tab or editor. Other files, including HTML and PDF, follow **Settings → Files & preview → Open files with** (Achbit Reader or Visual Studio Code). In Reader, ordinary HTML is read-only and PDFs support paging. Previewing a draft attachment does not send it or create a Session.
 
 A submitted directory becomes a workspace binding when consumed; a file attachment allows direct reading of that file. Other files and directory listings require their own access. A replacement directory or symlink gains no access through the original file reference. Neither attachment grants writes. Local references point to original files; pasted text and archived artifacts are snapshots. Supplemental input reaches the current task after the applicable request/tool boundary.
 
@@ -175,6 +177,8 @@ The Reader tree supports right-click/Shift+F10 to preview, copy name/relative/ab
 Resource subscriptions are shared per Session; one unavailable file does not fail unrelated resources. Reload re-establishes a failed watch/read. Collapsing Reader retains tabs; closing a browser tab closes that page. Image thumbnails use the image content, not empty viewport background; HTML thumbnails have bounded dimensions without resizing the operating page.
 
 ## Reading and appearance
+
+Use the search field in **Settings** to find a control by name. Select a result to jump to it. **Esc** dismisses an open dialog or clears a search first. At the top level, press **Esc** or use the close button at the upper right to return to the workbench.
 
 Settings → Appearance controls fonts, sizes and colors. Preset changes apply immediately; custom font text needs confirmation. TUI `/font` lists choices and `/font follow` rereads the shared preference. `achbit-tui --in-place` uses the current terminal rather than opening a dedicated window.
 
@@ -188,7 +192,11 @@ In the standalone TUI, **F4** opens the reply mascot picker without touching you
 
 CLI chat/TUI use `/sessions`, `/resume <number|full-id>` and `/new`. Numbers refer to the last list in that process. TUI `/reply` answers a decision, `/decision` shows details, `/tool <activity-id>` opens full output and `/error` shows the original error.
 
+During a run, the GUI and TUI show the current model request stage and the number of parallel tool calls when available. Open a [Shell result](conversation-reading.md#folded-shell-results) in the GUI to inspect output as it arrives.
+
 The execution disclosure opens intermediate text/tools and shows measured response-to-settlement duration when available, in both normal and Debug builds. Missing historical timing is not estimated. HTML/Markdown document readers are read-only; ordinary HTML document preview does not run scripts. Self-contained HTML demos are normally delivered directly in the conversation through an explicit `achbit-preview` fence, with source, image export, reload and sidebar actions. An authored design can also expose scene navigation and local quick adjustments. See [interactive previews](interactive-previews.md) for the reference format. Complete applications and live sites use the native browser.
+
+For a [comparison of all files edited in the turn](conversation-reading.md#reviewing-file-changes), choose **View changes** below the answer.
 
 File-tool arrows open the preview in one step. Edits show changed lines with nearby context; large changes use a bounded preview. Read tools preview the current file, labeled as such. Click the filename in the tool heading or preview header to open it in the right-hand Reader; deleted files open their recorded comparison. Expanding or collapsing keeps the clicked heading in place, and scrolling past a preview's top or bottom continues through the conversation.
 

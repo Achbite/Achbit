@@ -12,7 +12,7 @@ Achbit provides a GUI, CLI, and TUI. All three share model settings, conversatio
 
 The application supports macOS 12 and later. Native desktop capture and interaction require macOS 15.2 or later. On macOS 12–15.1, Achbit reports the requirement before enabling desktop control; chat, file tools, and browser tools remain available.
 
-Open `Achbit-<version>-macos-arm64.pkg` to install for the current user. The app is installed at `~/Applications/Achbit.app`; `achbit`, `achbit-cli`, and `achbit-tui` are installed in `~/.local/bin`. If `achbit` is already on your PATH, no registration is necessary. Otherwise, run `~/.local/bin/achbit path install --shell zsh` once and open a new terminal. The current user owns the application directory, so automatic updates do not require administrator privileges.
+Open `Achbit-<version>-macos-arm64.pkg` to install for the current user. When upgrading, save your work and quit the desktop app before continuing in Installer. The app is installed at `~/Applications/Achbit.app`; `achbit`, `achbit-cli`, and `achbit-tui` are installed in `~/.local/bin`. If `achbit` is already on your PATH, no registration is necessary. Otherwise, run `~/.local/bin/achbit path install --shell zsh` once and open a new terminal. The current user owns the application directory, so automatic updates do not require administrator privileges.
 
 For the portable archive, use `./Achbit-CLI.command path install --shell zsh` from its extracted directory and keep the package there. See [terminal command registration](#terminal-command-registration) below for status and removal.
 
@@ -50,10 +50,14 @@ For automatic updates, download the `.AppImage` for your architecture, place it 
 
 Once the terminal commands below are available, run `achbit-cli connections` to list saved profiles. Start a CLI conversation with `achbit-cli --model <profile-id> chat -C .` from the project folder, using the ID from that list. In the TUI, use `/model` to choose a profile and `/sessions` to resume a conversation.
 
+Select **View changes** below a reply to [review edits](product/conversation-reading.md#reviewing-file-changes). Set **Diff layout** and **Open files with** in **Settings → Files & preview**.
+
+On macOS with a local Host, enable a built-in [desktop pet](product/ui-plugins.md#composer-pets) in **Settings → Appearance**. Hover over the pet and select **Message** to start a separate chat with the default model.
+
 ### Collaborate in a conversation (experimental)
 
-1. In a main conversation, select **Team** to open **Project collaboration**.
-2. Open **…** beside **Session members**. Expand **Organization and dependencies**, choose **Add member**, enter a name and a deliverable, choose a runner, and save. In a new conversation, you can also use **Apply template**.
+1. Select **Team** in the sidebar. The main chat stays open. Select **Open project collaboration** on the **Project collaboration** card.
+2. Open **…** beside **Session members**. Under **Organization and dependencies**, expand **Manage team**, choose **Add member**, enter a name and a deliverable, choose a runner, and save. In a new conversation, you can also use **Apply template**.
 3. Send the goal in the main conversation. Open **Conversation bus** to follow handoffs, or select a member to inspect their tasks, tool calls, and results.
 
 Achbit is available as a built-in runner. For Codex CLI, DeepSeek Harness, or Pi, first configure it under **Settings → Agent management → Add external Agent**. To let the coordinator assemble the team, enable full member configuration for this conversation in **Collaboration settings**.
@@ -91,11 +95,11 @@ Valid files are not rewritten, and repeated launches do not repeat backups. Malf
 
 ### Updates and configuration changes
 
-Local GUI builds from 0.6.63 support complete application updates. **Settings → General → Automatic updates** is enabled by default: the GUI checks after startup and every 30 minutes. Disabling it stops automatic checks and installation; a download already in progress may finish. Manual checks remain available under **Settings → About Achbit**. SSH and connect-only windows do not install updates; close them before updating the local installation.
+Local GUI builds from 0.6.63 support complete application updates. **Settings → General → Automatic updates** is enabled by default: the GUI checks after startup and every 30 minutes. Disabling it stops automatic checks and installation; a download already in progress may finish. Manual checks remain available under **Settings → About**. SSH and connect-only windows do not install updates; close them before updating the local installation.
 
-A sidebar exclamation mark means the last update operation failed, not that a new version is available. If a check times out or the TLS connection closes during the handshake, Achbit retries the release feed up to twice before showing the warning. Hover over the warning or open **Settings → About Achbit** to see the error; click the warning to check again.
+A sidebar exclamation mark means the last update operation failed, not that a new version is available. If a check times out or the TLS connection closes during the handshake, Achbit retries the release feed up to twice before showing the warning. Hover over the warning or open **Settings → About** to see the error; click the warning to check again.
 
-Updates are downloaded from GitHub Releases and verified against their update signature. Automatic installation waits for all tasks, approvals, and background work to finish, other clients using the same installation to close, settings to be saved, and 15 seconds without input in the Achbit window. Activity in other applications does not reset this timer. Once an update is ready, click the sidebar update arrow or **Install update and restart** in About Achbit to attempt installation immediately. This skips the input grace period. If tasks, approvals, unsaved settings or IME composition remain, a confirmation explains what will stop or be discarded. Canceling leaves tasks running. Confirming permits the Host to cancel tasks and clean up their resources; unfinished tasks do not resume automatically after the update. Manual updates can stop a persistent Host. In-flight requests still finish before preparation, and other clients using the same installation must release it before replacement. While confirmation is open, the update entrypoints show that they are waiting for your decision. The update arrow's tooltip shows the actual reason for waiting. Unsent drafts and the current view are restored after restart. The updater does not launch the GUI while it is closed.
+Updates are downloaded from GitHub Releases and verified against their update signature. Automatic installation waits for all tasks, approvals, and background work to finish, other clients using the same installation to close, settings to be saved, and 15 seconds without input in the Achbit window. Activity in other applications does not reset this timer. Once an update is ready, click the sidebar update arrow or **Install update and restart** in About to attempt installation immediately. This skips the input grace period. If tasks, approvals, unsaved settings or IME composition remain, a confirmation explains what will stop or be discarded. Canceling leaves tasks running. Confirming permits the Host to cancel tasks and clean up their resources; unfinished tasks do not resume automatically after the update. Manual updates can stop a persistent Host. In-flight requests still finish before preparation, and other clients using the same installation must release it before replacement. While confirmation is open, the update entrypoints show that they are waiting for your decision. The update arrow's tooltip shows the actual reason for waiting. Achbit restores workbench drafts and the current view after restart. On macOS an unsent desktop pet draft or a message awaiting confirmation postpones automatic installation, even when collapsed. Manual installation warns before clearing the editor. Save unsent text separately before confirming. The updater does not launch the GUI while it is closed.
 
 Clients at 0.6.62 or earlier need one manual installation of a version containing the updater. New macOS packages install under `~/Applications`. Previous `/Applications` copies and old launchers are not removed automatically. Start the new copy and put `~/.local/bin` first in your terminal PATH. Both locations use the same user data; do not open both copies together.
 
@@ -123,7 +127,7 @@ Achbit 提供图形界面（GUI）、命令行（CLI）和终端界面（TUI）�
 
 Achbit 支持 macOS 12 及以上版本。原生桌面截屏与交互需要 macOS 15.2 及以上版本。在 macOS 12 至 15.1 上，启用桌面控制时会提示系统版本要求，聊天、文件工具和浏览器工具仍可使用。
 
-Apple Silicon 用户可以打开 `Achbit-<version>-macos-arm64.pkg`，为当前用户安装。程序位于 `~/Applications/Achbit.app`，`achbit`、`achbit-cli` 和 `achbit-tui` 位于 `~/.local/bin`。如果终端已经能找到 `achbit`，即可直接使用。否则运行一次 `~/.local/bin/achbit path install --shell zsh`，再打开一个新终端。当前用户拥有应用目录，自动更新无需管理员权限。
+Apple Silicon 用户可以打开 `Achbit-<version>-macos-arm64.pkg`，为当前用户安装。升级时，请先保存工作并退出桌面应用，再继续安装。程序位于 `~/Applications/Achbit.app`，`achbit`、`achbit-cli` 和 `achbit-tui` 位于 `~/.local/bin`。如果终端已经能找到 `achbit`，即可直接使用。否则运行一次 `~/.local/bin/achbit path install --shell zsh`，再打开一个新终端。当前用户拥有应用目录，自动更新无需管理员权限。
 
 使用便携包时，解压后打开 `Achbit.app`、`Achbit-CLI.command` 或 `Achbit-TUI.command`。需要注册命令时，在解压目录运行 `./Achbit-CLI.command path install --shell zsh`，然后保留该目录。移动整包时保持启动器与应用的相对位置。用户文件单独保存。查询或移除命令见[注册终端命令](#注册终端命令)。
 
@@ -159,10 +163,14 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 注册好下文的终端命令后，运行 `achbit-cli connections` 查看已保存的模型配置。从项目目录执行 `achbit-cli --model <profile-id> chat -C .` 即可开始 CLI 会话，请将 `<profile-id>` 换成列表中的配置 ID。在 TUI 中，`/model` 用于选择模型，`/sessions` 用于继续已有会话。
 
+点回答下方的 **查看变更**，逐个[核对文件修改](product/conversation-reading.md#reviewing-file-changes)。在 **设置 → 文件与预览** 调整 **差异布局** 和 **文件默认打开方式**。
+
+在 macOS 上连接本地 Host 时，可在 **设置 → 外观** 启用内置[桌宠](product/ui-plugins.md#composer-pets)。鼠标移到桌宠上，点 **发消息** 即可用默认模型另开一段对话。
+
 ### 在对话中使用协作（实验性）
 
-1. 在主对话点 **协作**，打开右侧的 **项目协作**。
-2. 点 **会话成员** 旁的 **…**，展开 **组织与依赖**，点 **添加成员**。填写名称和预期交付物，选择执行器并保存。新对话也可以直接 **采用模板**。
+1. 在左侧栏选择 **协作**，主对话会保持打开。在「项目协作」卡片上点 **查看项目协作**。
+2. 点 **会话成员** 旁的 **…**，在「组织与依赖」下展开 **管理成员**，点 **添加成员**。填写名称和预期交付物，选择执行器并保存。新对话也可以直接 **采用模板**。
 3. 在主对话发送目标。打开 **会话总线** 看任务交接，点成员名字看任务、工具调用和结果。
 
 可直接使用内置 Achbit。要使用 Codex CLI、DeepSeek Harness 或 Pi，先到 **设置 → Agent 管理 → 添加外部 Agent** 配置执行器。若想让中心 Agent 自行组队，可在当前对话的 **协作设置** 中开启完全配置成员。
@@ -200,11 +208,11 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 ### 更新与配置变更
 
-从 0.6.63 起，本地 GUI 支持完整应用更新。**设置 → 通用 → 自动更新** 默认开启，GUI 在启动后检查一次，之后每 30 分钟检查一次。关闭该选项会停止自动检查和安装，已开始的下载仍可能完成。可以从 **设置 → 关于 Achbit** 手动检查。SSH 和仅连接模式窗口无法安装更新，更新本地安装前请先关闭这些窗口。
+从 0.6.63 起，本地 GUI 支持完整应用更新。**设置 → 通用 → 自动更新** 默认开启，GUI 在启动后检查一次，之后每 30 分钟检查一次。关闭该选项会停止自动检查和安装，已开始的下载仍可能完成。可以从 **设置 → 关于** 手动检查。SSH 和仅连接模式窗口无法安装更新，更新本地安装前请先关闭这些窗口。
 
-侧栏出现感叹号表示上次更新操作失败。检查超时或 TLS 握手时连接中断时，Achbit 最多再试两次，然后显示警告。将指针移到警告上或打开 **设置 → 关于 Achbit** 可查看原始错误，点击警告可重新检查。
+侧栏出现感叹号表示上次更新操作失败。检查超时或 TLS 握手时连接中断时，Achbit 最多再试两次，然后显示警告。将指针移到警告上或打开 **设置 → 关于** 可查看原始错误，点击警告可重新检查。
 
-更新从 GitHub Releases 下载并校验更新签名。自动安装会等待任务、审批和后台工作结束，使用同一安装目录的其他客户端关闭，设置保存完毕，且 Achbit 窗口连续 15 秒没有输入。在其他应用中操作不会重置计时。更新就绪后，可点击侧栏更新箭头或 **关于 Achbit → 安装更新并重启**，跳过这 15 秒等待。如果仍有任务、审批、未保存的设置或输入法正在组字，确认框会说明哪些工作将停止、哪些内容会丢失。取消后任务继续运行。确认后 Host 可以取消任务并回收资源，未完成的任务在更新后不会自动恢复。手动更新可以停止常驻 Host，但会先等在途请求结束，并等其他客户端释放同一安装。确认框打开期间，各个更新入口都会显示正在等待决定，箭头提示会显示具体等待原因。重启后恢复未发送的草稿和先前视图。GUI 已关闭时，更新器不会自行启动它。
+更新从 GitHub Releases 下载并校验更新签名。自动安装会等待任务、审批和后台工作结束，使用同一安装目录的其他客户端关闭，设置保存完毕，且 Achbit 窗口连续 15 秒没有输入。在其他应用中操作不会重置计时。更新就绪后，可点击侧栏更新箭头或 **关于 → 安装更新并重启**，跳过这 15 秒等待。如果仍有任务、审批、未保存的设置或输入法正在组字，确认框会说明哪些工作将停止、哪些内容会丢失。取消后任务继续运行。确认后 Host 可以取消任务并回收资源，未完成的任务在更新后不会自动恢复。手动更新可以停止常驻 Host，但会先等在途请求结束，并等其他客户端释放同一安装。确认框打开期间，各个更新入口都会显示正在等待决定，箭头提示会显示具体等待原因。重启后会恢复工作台草稿和先前视图。macOS 桌宠有草稿或消息等待发送确认时，自动安装会暂缓，收起浮窗后也会保留。手动安装会提示浮窗内容将被清除，请在确认前另存草稿。GUI 已关闭时，更新器不会自行启动它。
 
 0.6.62 及更早版本需要先手动安装一次带更新器的新版本。新的 macOS 安装包安装在 `~/Applications`，此前位于 `/Applications` 的旧副本和旧启动器会保留。请启动新副本，并将 `~/.local/bin` 放在终端 PATH 前面。两个安装位置共用用户数据，请每次只打开其中一个。
 

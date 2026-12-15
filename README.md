@@ -44,6 +44,8 @@ Packages include the runtime. See the [installation guide](docs/distribution.md)
 
 For the progress question, [Session](userspace/session-core) sends the model your request and the available tools. When the model asks to read `index.html`, the [Kernel](crates/achbit-kernel-runtime) checks permissions, reads the file, and records the result. Session returns the code to the model so it can explain [`count / tasks.length`](examples/launch-checklist/index.html#L43) or continue with a preview. You can inspect actions that need approval or cancel the run.
 
+Once a task finishes, use `/focus <topic>` to summarize earlier work around your next question. The original messages remain available. [Context limits and summaries](docs/product/model-services.md#context-management)
+
 | Loop mode | When to use it | Available tools |
 | --- | --- | --- |
 | **Minimal** | Read code, edit a formula, run tests | Read, the platform Shell, Edit, Write |
@@ -89,9 +91,9 @@ If your shell cannot find `achbit` after installing the macOS PKG, run `~/.local
 
 ## Collaboration
 
-For **a second opinion**, ask the main agent to delegate a check to a subagent. For ongoing work, open **Team** (experimental). Projects can reuse team templates. Each main conversation has its own members, assignments, and conversation bus.
+For **a second opinion**, ask the main agent to delegate a check to a subagent. For ongoing work, choose **Team** (experimental) in the sidebar. The main chat stays open. Projects can reuse team templates. Each main conversation has its own members, assignments, and conversation bus.
 
-1. In **Team**, open **…** beside **Session members**. Under **Organization and dependencies**, expand **Manage team**. Choose **Add member** and create a tester using the built-in Achbit runner.
+1. On the **Project collaboration** card, select **Open project collaboration**. Open **…** beside **Session members**. Under **Organization and dependencies**, expand **Manage team**. Choose **Add member** and create a tester using the built-in Achbit runner.
 2. In **Collaboration management**, choose **Assign task**. Try “Read index.html independently. Give me steps to reproduce the filter behavior and the expected result.”
 3. Follow the handoff in **Conversation bus**. Open the tester’s conversation and expand the execution details to see what they read and delivered. Return to the main conversation to review the work.
 
@@ -108,6 +110,7 @@ To use [Codex CLI, DeepSeek Harness, or Pi](docs/product/external-agent-setup.md
 
 - **Test what survives a reload.** Pick a model with image input. Use the [example prompt](examples/launch-checklist/prompt.en.txt) to open the original `index.html` in the built-in browser, try the filter, reload, and capture the saved selections. [Computer Use](docs/product/computer-use.md) · [Chrome](plugins/chrome-devtools/README.md)
 - **Resume earlier work.** Search past requests, branch from an answer, or annotate a passage or part of a page in place. [Reading and annotations](docs/product/conversation-reading.md) · [Cross-session retrieval](docs/product/session-query.md)
+- **Review edits.** Choose **View changes** below a reply to compare files and jump between edits. Choose **Inline** or **Side by side** in **Settings → Files & preview → Diff layout**. [File changes](docs/product/conversation-reading.md#reviewing-file-changes)
 - **Manage local data.** Scan disk usage and manage archives and memory in **Settings → Data & storage**. Project files and conversation records stay on your machine. Prompts, selected context, and images go to your chosen model service. Connected tools may contact external services. [Execution environments and permissions](docs/product/execution-environments.md)
 
 [Product guides](docs/product/README.md) · [More examples](examples/README.md) · [Contributing](CONTRIBUTING.md)
