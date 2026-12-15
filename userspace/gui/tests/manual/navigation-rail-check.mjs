@@ -146,6 +146,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await at(points[3]); await until(q('.settings-nav-item')); assert.equal(await evaluate(q(settings)+`.contains(${q('.settings-nav')})`),true);
   const close='.achbit-local-agent-settings__close', nav='.settings-navigation-slot';
   assert.equal(await background(nav + ' .settings-nav'), windowFill);
+  assert.equal(await evaluate(q(close)+".getAttribute('aria-keyshortcuts')"), 'Escape');
+  assert.equal(await evaluate(q(close+" kbd[aria-hidden=true]")+".innerText"), 'Esc');
   const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&!${q(toggle)}&&${q(nav)}.getBoundingClientRect().height>0&&${q(back)}&&${q(forward)}&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
   assert.ok(await fullSettings());
   await at(points[3]); assert.equal(await evaluate(`!!${q(settings)}`),true); await click(close); await until('!'+q(settings)); assert.equal(await opened(),false);
@@ -158,8 +160,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await click(back); await until(`window.echoFixture.selected()==='session:echo' && !${q(forward)}.disabled`);
   await click(forward); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
   await click(back); await until(`${q(input)}.value==='保留这段导航草稿'`);
-  await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-group > button:nth-child(3)'));
-  await click('.settings-nav-group > button:nth-child(3)'); const editor = '#setting-page-agent textarea'; await until(q(editor));
+  await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-group > button[data-page="agent"]'));
+  await click('.settings-nav-group > button[data-page="agent"]'); const editor = '#setting-page-agent textarea'; await until(q(editor));
   await type(editor, '仅在本页保留的测试编辑'); await click(close); await until(q('dialog[open]'));
   await key('Escape'); await until('!'+q('dialog[open]')); assert.equal(await evaluate(q(editor)+'.value'),'仅在本页保留的测试编辑');
   assert.equal(await evaluate('window.echoFixture.selected()'),'session:echo');

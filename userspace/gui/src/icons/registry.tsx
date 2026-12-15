@@ -56,6 +56,7 @@ export const UI_ICON_GLYPHS = {
   warning: <><circle cx="12" cy="12" r="9" /><path d="M12 7v6M12 17h.01" /></>,
   dot: <><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" /></>,
   spinner: <><path d="M21 12a9 9 0 1 1-9-9" /></>,
+  fileDiff: <><rect x="4" y="3" width="16" height="18" rx="2.5" /><path d="M9 9h6m-3-3v6m-3 4h6" /></>,
   file: <><path d="M14 3H6v18h12V7l-4-4ZM14 3v5h4" /></>,
   folderOpen: <><path d="M3 19V5h6l2 2h10v3M3 19l3-9h16l-3 9H3Z" /></>,
   newFile: <><path d="M10 21H5V3h9l4 4v4M14 3v5h4M17 14v8m-4-4h8" /></>,

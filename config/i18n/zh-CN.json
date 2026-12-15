@@ -343,6 +343,8 @@
     "settings.title": "Achbit 设置",
     "settings.search.label": "搜索",
     "settings.search.placeholder": "搜索设置",
+    "settings.nav.files": "文件与预览",
+    "settings.search.terms.files": "默认打开 文件 预览 阅读器 目录",
     "settings.nav.gui": "外观",
     "settings.nav.agent": "Agent 行为",
     "settings.nav.llm": "模型与服务",
@@ -1318,17 +1320,22 @@
     "reader.start.openPages": "已打开的页面",
     "reader.start.chooseFile": "选择预览文件",
     "reader.start.fileHint": "点击会话中的文件链接以开始阅读。",
-    "changes.binaryPrefix": "二进制 · ",
-    "changes.create": "新增",
-    "changes.modify": "修改",
-    "changes.delete": "删除",
     "changes.collapse": "收起更多文件",
+    "changes.review": "查看变更",
+    "changes.selectFile": "切换本轮变更文件",
+    "changes.subtotal": "已统计 {count} 项",
+    "changes.edited": "已编辑 {count} 个文件",
     "changes.round": "本轮修改",
     "changes.binaryDescription": "二进制文件不提供文本行数和逐行对比。",
-    "changes.count": "{count} 次修改",
     "changes.files": "已修改 {count} 个文件",
     "changes.more": "再显示 {count} 个文件",
     "changes.diffTitle": "{path} 修改 Diff",
+    "changes.previous": "上一处更改",
+    "changes.next": "下一处更改",
+    "changes.unchanged": "展开 $ 行未更改的代码",
+    "changes.before": "修改前",
+    "changes.after": "修改后",
+    "changes.regions": "{count} 处更改",
     "changes.lineCounts": "新增 {added} 行，删除 {removed} 行",
     "changes.binaryCount": "另含 {count} 个二进制文件",
     "changes.unavailable": "{count} 个文件的行数暂不可用",
@@ -1354,7 +1361,7 @@
     "settings.commandDenylist.invalid": "命令黑名单配置无效：应为数组，且每项只包含一条命令。",
     "settings.search.results": "搜索结果",
     "settings.search.count": "找到 {count} 项",
-    "settings.search.terms.general": "语言 文件 默认打开 阅读 导航密度 上下文栏 用量浮窗 货币 推理详情",
+    "settings.search.terms.general": "语言 导航密度 上下文栏 用量浮窗 货币 推理详情 更新 提醒",
     "settings.search.terms.gui": "主题 强调色 字体 字号 配色 外观",
     "settings.search.terms.collaboration": "团队 协作 完全配置 自定义成员 故障复核 消息审查 值班来源",
     "settings.search.terms.members": "Agent 管理 注册 执行器 默认 模型 凭据 Pi DeepSeek Harness Codex CLI",
@@ -2692,6 +2699,14 @@
       "options": {
         "reader": "Achbit Reader",
         "vscode": "Visual Studio Code"
+      }
+    },
+    "gui.diffLayout": {
+      "label": "差异布局",
+      "description": "选择用行内或并排方式查看文件变更（Diff）。",
+      "options": {
+        "inline": "行内",
+        "split": "并排"
       }
     },
     "gui.showRuntimeFiles": {

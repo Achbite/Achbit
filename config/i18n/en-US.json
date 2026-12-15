@@ -343,6 +343,8 @@
     "settings.title": "Achbit Settings",
     "settings.search.label": "Search",
     "settings.search.placeholder": "Search settings",
+    "settings.nav.files": "Files & preview",
+    "settings.search.terms.files": "open files preview reader folders",
     "settings.nav.gui": "Appearance",
     "settings.nav.agent": "Agent behavior",
     "settings.nav.llm": "Models & services",
@@ -1318,17 +1320,22 @@
     "reader.start.openPages": "Open pages",
     "reader.start.chooseFile": "Choose a preview file",
     "reader.start.fileHint": "Open a file from the conversation to start reading.",
-    "changes.binaryPrefix": "Binary · ",
-    "changes.create": "Created",
-    "changes.modify": "Modified",
-    "changes.delete": "Deleted",
     "changes.collapse": "Show fewer files",
+    "changes.review": "View changes",
+    "changes.selectFile": "File in this turn",
+    "changes.subtotal": "{count} counted",
+    "changes.edited": "{count} files edited",
     "changes.round": "Changes in this turn",
     "changes.binaryDescription": "Binary files do not have text line counts or a line-by-line comparison.",
-    "changes.count": "{count} changes",
     "changes.files": "{count} files changed",
     "changes.more": "Show {count} more files",
     "changes.diffTitle": "Changes to {path}",
+    "changes.previous": "Previous change",
+    "changes.next": "Next change",
+    "changes.unchanged": "Show $ unchanged lines",
+    "changes.before": "Before",
+    "changes.after": "After",
+    "changes.regions": "Changes ({count})",
     "changes.lineCounts": "{added} lines added, {removed} removed",
     "changes.binaryCount": "Plus {count} binary files",
     "changes.unavailable": "Line counts unavailable for {count} files",
@@ -1354,7 +1361,7 @@
     "settings.commandDenylist.invalid": "Invalid command denylist: expected an array with one command per entry.",
     "settings.search.results": "Search results",
     "settings.search.count": "{count} results",
-    "settings.search.terms.general": "language files default open reading Reader VS Code navigation density context rail usage widget currency reasoning details",
+    "settings.search.terms.general": "language navigation density context rail usage widget currency reasoning updates reminders",
     "settings.search.terms.gui": "theme accent font size palette colors appearance",
     "settings.search.terms.collaboration": "team collaboration full configuration custom members failure reviewer message review duty sources",
     "settings.search.terms.members": "Agent management register runner defaults model credentials Pi DeepSeek Harness Codex CLI",
@@ -2692,6 +2699,14 @@
       "options": {
         "reader": "Achbit Reader",
         "vscode": "Visual Studio Code"
+      }
+    },
+    "gui.diffLayout": {
+      "label": "Diff layout",
+      "description": "Show file changes inline or side by side.",
+      "options": {
+        "inline": "Inline",
+        "split": "Side by side"
       }
     },
     "gui.showRuntimeFiles": {

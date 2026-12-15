@@ -280,3 +280,25 @@ test('conflicting display slots are explicit and unload when the selection chang
   await runtime.replace([file('b')]);
   assert.equal(runtime.getSnapshot()[0].status, 'active');
 });
+
+test('Back restores the last selected change in a single round tab', async t => {
+  const { visitLocation } = await loadGuiModule(t, '/src/achbit-gui/layout/navigationHistory.ts');
+  const { selectReaderTarget } = await loadGuiModule(t, '/src/components/local-agent/readerState.ts');
+  const sessionId = 'session:changes';
+  const round = ['A.ts', 'B.ts'].map((path, index) => ({ path, key: path, changes: [{ recordId: 'record:1', index }] }));
+  let current = { sessionId, tabs: [], activeId: null, visible: false, expanded: false };
+  let history = { entries: [], cursor: -1 };
+  function open(target) {
+    current = selectReaderTarget(current, sessionId, target);
+    const active = current.tabs.find(tab => tab.id === current.activeId);
+    history = visitLocation(history, { sessionId, draftProjectId: null, settingsOpen: false,
+      reader: { sessionId, target: active.target, visible: true, expanded: false } });
+  }
+  for (const file of round) open({ kind: 'diff', file, round });
+  assert.equal(current.tabs.length, 1);
+  open({ kind: 'file', path: '/other.txt' });
+  const back = history.entries[history.cursor - 1].reader.target;
+  assert.equal(back.file.key, 'B.ts');
+  open(back);
+  assert.equal(current.tabs.length, 2);
+});

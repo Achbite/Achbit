@@ -446,8 +446,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       }}>
       <UiRegion slot="workbench.layout" regions={{
         titlebar: <><AchbitTitlebar sessionHeaderRef={setSessionHeader} language={language} settings={settingsOpen ?
-        <Button ref={settingsClose} className="achbit-local-agent-settings__close" onClick={() => void leaveSettings()}>
-          {t(language, 'achbitGui.settings.close')}
+        <Button ref={settingsClose} className="achbit-local-agent-settings__close" aria-keyshortcuts="Escape" onClick={() => void leaveSettings()}>
+          {t(language, 'achbitGui.settings.close')}<kbd aria-hidden="true">Esc</kbd>
         </Button> : undefined} /></>,
         navigation: <><div className="achbit-gui-navigation-box__titlebar achbit-gui-navigation-chrome" data-tauri-drag-region="deep">
           <div className="achbit-gui-navigation-controls" ref={setToolbarHost} />

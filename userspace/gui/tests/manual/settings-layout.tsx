@@ -109,6 +109,18 @@ window.fetch = async (input, init) => {
   if (path === '/api/conversation/storage/overview' && url.searchParams.has('light')) {
     return Response.json({ ok: true, data: { sessions: 7, branches: 1, archived: 2, pending: 0 } });
   }
+  if (path === '/api/conversation/storage/overview') {
+    return Response.json({ ok: true, data: {
+      main: 6, branches: 1, agents: 2, runs: 24, archived: 2, pending: 0, messages: 30, indexing: 0,
+      usage: { calls: 4, reported: 4, input: 800, output: 60 },
+      storage: { totalBytes: 4096, logicalBytes: 4096, sharedBytes: 128, rebuildableBytes: 128, reclaimableBytes: 0,
+        providerArchiveBytes: 0, fileChangeBytes: 0, cachePreview: null, pendingCache: 0,
+        categories: { sessions: 3968, cache: 128 }, folders: [], issueCount: 0, issues: [] },
+    } });
+  }
+  if (path === '/api/conversation/storage/sessions') {
+    return Response.json({ ok: true, data: { items: [], next: null, total: 0, privateBytes: 0 } });
+  }
   if (path === '/api/conversation/history') return Response.json({ ok: true, data: { enabled: true, disabledSessionIds: [], indexedMessages: 9, indexing: false } });
   if (path === '/api/conversation/task-notes') return Response.json({ ok: true, data: { enabled: false, notes: [], choices: [] } });
   if (path === '/api/conversation/collaboration' && JSON.parse(String(init?.body)).action === 'template.list') {

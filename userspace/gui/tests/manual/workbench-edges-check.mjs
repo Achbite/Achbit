@@ -83,4 +83,45 @@ export async function checkWorkbenchEdges({ navigate, evaluate, until, frame, cm
   await metrics(530,760); await click(read); await until(q('.local-agent--reading')); await expandInput(); await frame();
   const r=await box(pane); const samples=await colors([[r.x+r.width/2,r.top+1],[r.x+r.width/2,3]]);
   await record('workbench-flush-stacked',{right:r.right,bottom:r.bottom,samples},r.right===530&&r.bottom===760&&samples[0]===samples[1]&&await hit(chip)&&await hit(actor));
+  for (const width of [1280, 390]) {
+    await metrics(width,820);
+    await navigate('reader-workbench',{changeOverlay:'wide', mixedChanges:'1', language:'zh-CN'});
+    await until(`${q(chip)}?.textContent.includes('4')`);
+    await click(chip);
+    await until(`${q(list)}?.querySelector('.conversation-diff-counts') && ${q(chip)}.innerText.includes('二进制')`);
+    await click(list+' .conversation-change-more');
+    await until(`document.querySelectorAll('${list} .conversation-change-file > .conversation-diff-counts').length===2`);
+    const rows=await evaluate(`[...${q(list)}.querySelectorAll('.conversation-change-file')].map(b=>{
+      const stat=b.lastElementChild, text=b.firstElementChild;
+      return {label:stat.innerText, right:stat.getBoundingClientRect().right, end:stat.lastElementChild?.getBoundingClientRect().right ?? stat.getBoundingClientRect().right,
+        overlap:text.getBoundingClientRect().right>stat.getBoundingClientRect().left, overflow:b.scrollWidth>b.clientWidth};
+    })`);
+    await record('file-change-alignment-'+width, rows, rows.length===4 && rows.filter(row=>row.label==='二进制文件').length===2
+      && rows.every(row=>!row.overlap && !row.overflow && Math.abs(row.end-rows[0].right)<1));
+  }
+
+  // Opening a new preview keeps the file tree and the empty page on the conversation canvas.
+  await metrics(1710,986);
+  await navigate('reader-workbench',{changeOverlay:'split',surfaceReview:'1',language:'zh-CN'});
+  await until(q('.reader-tab--active'));
+  await click('.reader-tabs > .reader-icon-button');
+  await until(q('.reader-start'));
+  const treePane='.reader-tree-panel:not([hidden])', fill='[data-ui-action="reader.controls.toggle-expanded"]';
+  if (!await evaluate('!!'+q(treePane))) await click('[data-ui-action="reader.controls.toggle-tree"]');
+  await until(q(treePane));
+  for (const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`); await frame();
+    const chat=await box(view);
+    const [paper]=await colors([[chat.left+16,chat.top+4]]);
+    for (const state of ['split','expanded']) {
+      if (state==='expanded') {
+        await click(fill); await until(q('.local-agent--expanded'));
+      }
+      await until(`${q(treePane)}?.getBoundingClientRect().width>50 && !${q(pane)}.getAnimations({subtree:true}).some(a=>a.playState==='running')`);
+      const doc=await box('.reader-panes'),tree=await box(treePane);
+      const samples=await colors([doc,tree].flatMap(b=>[4,b.height*0.25].map(d=>[b.left+22,b.top+d])));
+      await record('reader-start-'+state+'-'+theme,{paper,samples},samples.every(color=>color===paper));
+    }
+    await click(fill); await until('!'+q('.local-agent--expanded'));
+  }
 }

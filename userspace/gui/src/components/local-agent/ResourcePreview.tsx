@@ -566,7 +566,7 @@ export function ResourcePreview({
                 <AgentConversationPage key={tab.target.parentSessionId} target={tab.target} language={language}
                   active={preview.visible && preview.activeId === tab.id} onReturnToConversation={() => void preview.closeTab(tab.id)} />
               ) : tab.target.kind === 'diff' && preview.sessionId ? (
-                <FileChangePreview sessionId={sourceSessionId(tab.target)!} file={tab.target.file} />
+                <FileChangePreview sessionId={sourceSessionId(tab.target)!} file={tab.target.file} round={tab.target.round} />
               ) : tab.target.kind === 'artifact' && tab.target.interactive && preview.sessionId ? (
                 <ArtifactInteractivePreview sourceView={sourceView(tab)} sessionId={sourceSessionId(tab.target)!} artifact={tab.target.artifact}
                   browser={{ active: preview.visible && preview.activeId === tab.id, canReview: !!onReview,

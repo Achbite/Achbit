@@ -103,12 +103,12 @@ test('runtime file visibility is a searchable shared GUI preference and failed s
   const original = initial.effectiveSettings;
   t.after(() => { initial.effectiveSettings = original; });
   initial.effectiveSettings = useSettingsStore.getState().effectiveSettings;
-  const html = renderToStaticMarkup(createElement(GuiSettingsSection, { category: 'general', apiStatus: 'ready' }));
+  const html = renderToStaticMarkup(createElement(GuiSettingsSection, { category: 'files', apiStatus: 'ready' }));
   assert.match(html, /aria-label="Show runtime files"[^>]*checked=""/);
   assert.match(html, /aria-label="Open files with"/, 'the destination page retains its complete settings');
   for (const [language, label] of [['zh-CN', '显示运行环境文件'], ['en-US', 'Show runtime files']]) {
     const search = settingsSearchDefinitions(language, 'macos').find(item => item.id === key);
-    assert.equal(search.category, 'general');
+    assert.equal(search.category, 'files');
     assert.equal(search.title, label);
     assert.equal(matchesSettingsQuery('runtime', search.title, search.keywords), true);
     const fileOpen = settingsSearchDefinitions(language, 'macos').find(item => item.id === 'gui.defaultFileOpen');
@@ -122,6 +122,36 @@ test('runtime file visibility is a searchable shared GUI preference and failed s
   assert.equal(await reloaded.getState().patchUserSetting(key, false), null);
   assert.equal(reloaded.getState().effectiveSettings[key], true);
   assert.match(reloaded.getState().errorMessage, /settings write failed/);
+});
+
+test('file preview preferences retain diff layout across reloads and failed saves', async t => {
+  const key = 'gui.diffLayout';
+  let persisted = {}, fail = false;
+  installGuiFetch(t, (url, init) => {
+    assert.equal(url.pathname, '/api/user-settings');
+    if (init.method === 'PATCH') {
+      if (fail) return Response.json({ ok: false, message: 'settings write failed' });
+      const { patches } = JSON.parse(init.body);
+      assert.deepEqual(patches, { [key]: 'split' });
+      persisted = patches;
+      return Response.json({ ok: true, data: { settings: persisted, changedKeys: [key], activation: 'immediate' } });
+    }
+    return Response.json({ ok: true, data: { settings: persisted, runtimeSettings: persisted, storePath: '/test/settings.json' } });
+  });
+  const load = async () => {
+    const { useSettingsStore } = await loadGuiModule(t, '/src/state/settingsStore.ts');
+    await useSettingsStore.getState().loadUserSettings();
+    return useSettingsStore;
+  };
+  const first = await load();
+  assert.equal(first.getState().effectiveSettings[key], 'inline');
+  assert.equal(await first.getState().patchUserSetting(key, 'split'), 'immediate');
+  const second = await load();
+  assert.equal(second.getState().effectiveSettings[key], 'split');
+  fail = true;
+  assert.equal(await second.getState().patchUserSetting(key, 'inline'), null);
+  assert.equal(second.getState().effectiveSettings[key], 'split');
+  assert.match(second.getState().errorMessage, /settings write failed/);
 });
 
 test('native path selection preserves OS paths, cancellation and dialog errors', async (t) => {

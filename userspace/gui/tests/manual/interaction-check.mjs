@@ -20,6 +20,7 @@ import { checkReaderLocationAndSize } from './reader-location-adaptive-check.mjs
 import { checkReviewStabilization } from './review-stabilization-check.mjs';
 import { checkPaneMotion } from './pane-motion-check.mjs';
 import { checkReaderTreeReplay } from './reader-tree-check.mjs';
+import { checkChangeReview, checkDiffLayout } from './diff-layout-check.mjs';
 import { checkReaderFileMenu, checkReaderSplit } from './reader-split-check.mjs';
 import { checkComposerOverlays } from './composer-overlay-check.mjs';
 import { checkViewportFollow } from './viewport-follow-check.mjs';
@@ -220,7 +221,15 @@ try {
     await checkAnsweredMemberReading(controls);
   } else if (process.argv.includes('--sidebar-mode')) {
     await checkSidebarMode(controls);
+  } else if (process.argv.includes('--change-review')) {
+    await checkChangeReview(controls);
+  } else if (process.argv.includes('--settings-pages')) {
+    await checkSettingsPages({ ...controls, type });
+  } else if (process.argv.includes('--diff-layout')) {
+    await checkDiffLayout(controls);
   } else if (process.argv.includes('--navigation-checks')) {
+    await checkDiffLayout(controls);
+    await checkChangeReview(controls);
     await checkNavigationRail({ ...controls, type });
     await checkReaderSplit(controls);
     await checkPaneMotion(controls);

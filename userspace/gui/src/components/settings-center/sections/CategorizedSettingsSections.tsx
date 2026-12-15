@@ -30,15 +30,18 @@ interface RuntimeProps {
   active?: boolean;
   apiStatus: string;
   serverVersion?: string;
-  category?: 'general' | 'appearance' | 'about';
+  category?: 'general' | 'files' | 'appearance' | 'about';
 }
 
 const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', PET_SETTING, PET_SIZE_SETTING] as const;
-const GENERAL_GROUPS = [
-  { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.defaultFileOpen', 'gui.showRuntimeFiles'] },
-  { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },
-  { name: 'usage', keys: ['gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'] },
-];
+const PREFERENCES = {
+  general: [
+    { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning'] },
+    { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },
+    { name: 'usage', keys: ['gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'] },
+  ],
+  files: [{ name: 'files', keys: ['gui.defaultFileOpen', 'gui.showRuntimeFiles', 'gui.diffLayout'] }],
+};
 const CONTEXT_MANAGEMENT_KEYS = ['agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens'] as const;
 const AGENT_INSTRUCTION_KEYS = ['agent.systemPrompt'] as const;
 const AGENT_RESPONSE_KEYS = ['agent.responseLanguage'] as const;
@@ -80,7 +83,8 @@ function definitionsFor(
 export function settingsSearchDefinitions(language: ReturnType<typeof normalizeUiLanguage>, os: unknown) {
   const available = [...guiDefinitions(), ...agentSettingDefinitions()];
   const groups = {
-    general: GENERAL_GROUPS.flatMap(group => group.keys),
+    general: PREFERENCES.general.flatMap(group => group.keys),
+    files: PREFERENCES.files.flatMap(group => group.keys),
     gui: APPEARANCE_KEYS,
     agent: [...AGENT_RESPONSE_KEYS, ...CONTEXT_MANAGEMENT_KEYS, ...AGENT_INSTRUCTION_KEYS, ...AGENT_WORKFLOW_KEYS],
     permissions: os === 'windows' ? [...AGENT_SHELL_KEYS, ...AGENT_PERMISSION_KEYS] : AGENT_PERMISSION_KEYS,
@@ -131,7 +135,7 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
     [language],
   );
   const preferences = useMemo(
-    () => category === 'general' ? GENERAL_GROUPS.map(group => ({ name: group.name,
+    () => category === 'general' || category === 'files' ? PREFERENCES[category].map(group => ({ name: group.name,
       fields: definitionsFor(group.keys, guiDefinitions(), language) })).filter(group => group.fields.length > 0) : [],
     [category, language],
   );
@@ -149,11 +153,11 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
 
   return (
     <div>
-      <h2 className="settings-title">{category === 'general' ? (language === 'zh-CN' ? '通用' : 'General') : category === 'about' ? (language === 'zh-CN' ? '关于 Achbit' : 'About Achbit') : t(language, 'settings.gui.title')}</h2>
+      <h2 className="settings-title">{category === 'files' ? t(language, 'settings.nav.files') : category === 'general' ? (language === 'zh-CN' ? '通用' : 'General') : category === 'about' ? (language === 'zh-CN' ? '关于 Achbit' : 'About Achbit') : t(language, 'settings.gui.title')}</h2>
       {category === 'appearance' && <GuiAppearanceSettings definitions={appearance} language={language} />}
       {preferences.map(group => (
         <section key={group.name} className="settings-group">
-          <h3 className="settings-card__title">{t(language, `settings.group.${group.name}`)}</h3>
+          {category === 'general' && <h3 className="settings-card__title">{t(language, `settings.group.${group.name}`)}</h3>}
           <div className="settings-card settings-card__body">
             {group.fields.map((definition) => (
               <SettingsField

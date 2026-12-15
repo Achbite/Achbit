@@ -1,7 +1,7 @@
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { takeRestoredInterfaceView, useInterfaceReloadView, registerInterfaceReloadView } from '../../services/interfaceReload';
 import { createPortal } from 'react-dom';
-import { UI_ICON_ROLES } from '../../ui-components';
+import { SearchField, UI_ICON_ROLES } from '../../ui-components';
 import { SettingsSearchContext, SettingsSearchTargets, matchesSettingsQuery, type SettingsSearchEntry } from './settingsSearch';
 import { settingsSearchDefinitions } from './sections/CategorizedSettingsSections';
 import { useSettingsEscape } from './useSettingsEscape';
@@ -24,7 +24,7 @@ import AchbitShellIcon, { type AchbitShellIconName } from '../shared/AchbitShell
 import './settingsCenter.css';
 import { createInteractionFocus, InteractionFocusContext, useInteractionFocus } from '../shared/interactionFocus';
 
-type SettingsKey = 'storage' | 'members' | 'general' | 'about' | 'gui' | 'agent' | 'permissions' | 'llm' | 'plugins';
+type SettingsKey = 'storage' | 'members' | 'general' | 'files' | 'about' | 'gui' | 'agent' | 'permissions' | 'llm' | 'plugins';
 
 interface SettingsCenterProps {
   apiStatus: string;
@@ -79,12 +79,13 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const items: Array<{ key: SettingsKey; icon: AchbitShellIconName; label: string }> = [
     { key: 'general', icon: UI_ICON_ROLES.settings.general, label: language === 'zh-CN' ? '通用' : 'General' },
     { key: 'gui', icon: UI_ICON_ROLES.settings.appearance, label: t(language, 'settings.nav.gui') },
+    { key: 'files', icon: 'file', label: t(language, 'settings.nav.files') },
+    { key: 'storage', icon: 'folder', label: t(language, 'settings.nav.storage') },
     { key: 'agent', icon: UI_ICON_ROLES.settings.agent, label: t(language, 'settings.nav.agent') },
     { key: 'members', icon: 'subagents', label: t(language, 'collaboration.registry') },
-    { key: 'permissions', icon: UI_ICON_ROLES.settings.permissions, label: t(language, 'settings.nav.permissions') },
     { key: 'llm', icon: UI_ICON_ROLES.settings.models, label: t(language, 'settings.nav.llm') },
+    { key: 'permissions', icon: UI_ICON_ROLES.settings.permissions, label: t(language, 'settings.nav.permissions') },
     { key: 'plugins', icon: UI_ICON_ROLES.settings.plugins, label: t(language, 'settings.nav.plugins') },
-    { key: 'storage', icon: 'folder', label: t(language, 'settings.nav.storage') },
     { key: 'about', icon: UI_ICON_ROLES.settings.about, label: language === 'zh-CN' ? '关于' : 'About' },
   ];
 
@@ -144,6 +145,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       case 'storage':
         return <DataStorage chinese={language === 'zh-CN'} active={!searching && activeKey === 'storage'} />;
       case 'general':
+      case 'files':
       case 'about':
       case 'gui':
         return (
@@ -182,26 +184,25 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       navigate(item.key);
     } }}><nav className="settings-nav" aria-label={t(language, 'settings.title')}>
         <div className="settings-nav__title">{t(language, 'settings.title')}</div>
-        <label className="settings-search" aria-label={t(language, 'settings.search.placeholder')}>
-          <span>{t(language, 'settings.search.label')}</span>
-          <input
-            ref={searchInput}
-            value={searchQuery}
-            onKeyDown={event => {
-              if (!searching || !matches.length || event.nativeEvent.isComposing || event.keyCode === 229
-                || event.repeat || !['ArrowDown', 'Enter'].includes(event.key)) return;
-              event.preventDefault();
-              if (event.key === 'ArrowDown') firstResult.current?.focus();
-              else navigate(matches[0].category as SettingsKey, matches[0].id);
-            }}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder={t(language, 'settings.search.placeholder')}
-          />
-        </label>
+        <SearchField className="settings-search" variant="outline"
+          aria-label={t(language, 'settings.search.placeholder')}
+          ref={searchInput}
+          value={searchQuery}
+          onKeyDown={event => {
+            if (!searching || !matches.length || event.nativeEvent.isComposing || event.keyCode === 229
+              || event.repeat || !['ArrowDown', 'Enter'].includes(event.key)) return;
+            event.preventDefault();
+            if (event.key === 'ArrowDown') firstResult.current?.focus();
+            else navigate(matches[0].category as SettingsKey, matches[0].id);
+          }}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          placeholder={t(language, 'settings.search.label')}
+        />
         <div className="settings-nav-group">
           {items.map((item) => (
             <button
               key={item.key}
+              data-page={item.key}
               className={`settings-nav-item ${
                 !searching && activeKey === item.key ? 'settings-nav-item--active' : ''
               }`}

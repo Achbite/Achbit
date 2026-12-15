@@ -159,6 +159,7 @@ export function selectReaderTarget(state: ReaderViewState, sessionId: string | n
   let nextTabs: ReaderTab[];
   if (existing) {
     const update = target.kind === 'workspace' || target.kind === 'agent'
+      || target.kind === 'diff' && !!target.round
       || target.kind === 'resource' && existing.target.kind === 'file';
     const selected = target.kind === 'workspace' && target.line === undefined && !target.fragment && existing.target.kind === 'workspace' && existing.target.line !== undefined
       ? { ...target, line: existing.target.line, column: existing.target.column } : target;
@@ -192,6 +193,10 @@ export function readerTargetKey(target: ReaderTarget): string {
 
 function readerResourceKey(target: ReaderTarget): string {
   if (target.kind === 'agent') return 'agents';
+  // Changing files in a round keeps a single tab. An individual file still has its own tab.
+  if (target.kind === 'diff' && target.round) {
+    return 'diff-round:' + JSON.stringify(target.round.map(file => file.changes.map(({ recordId, index }) => [recordId, index])));
+  }
   if (target.kind === 'diff') return 'diff:' + JSON.stringify(target.file.changes.map(entry => [entry.recordId, entry.index]));
   if (target.kind === 'resource') return 'resource:' + resourceKey(target.resource);
   if (target.kind === 'file') return 'file:' + target.path;

@@ -28,8 +28,9 @@ function fixture(t, store, language) {
   t.after(() => Object.assign(initial, original));
   return initial;
 }
-const generalKeys = ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning', 'gui.defaultFileOpen', 'gui.showRuntimeFiles',
+const generalKeys = ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning',
   'gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground', 'gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'];
+const fileKeys = ['gui.defaultFileOpen', 'gui.showRuntimeFiles', 'gui.diffLayout'];
 const agentKeys = ['agent.responseLanguage', 'agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens', 'agent.systemPrompt',
   'agent.minimalMode', 'agent.permissions.workspaceMutation', 'agent.permissions.engineeringDecisions'];
 const accessKeys = ['agent.permissions.shell', 'agent.permissions.shellAccess', 'agent.permissions.networkRead', 'agent.permissions.external'];
@@ -60,12 +61,20 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   const center = capture(SettingsCenter, { apiStatus: 'connected' });
   const navigation = findReactElement(center.tree, node => node.props.data?.kind === 'settingsNavigation').props.data;
   assert.equal(navigation.activePage, 'general');
-  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'storage', 'about']);
+  assert.deepEqual(navigation.pages.map(page => page.id), ['general', 'gui', 'files', 'storage', 'agent', 'members', 'llm', 'permissions', 'plugins', 'about']);
   assert.deepEqual(navigation.pages.map(page => page.label), language === 'zh-CN'
-    ? ['通用', '外观', 'Agent 行为', 'Agent 管理', '工具权限', '模型与服务', '插件', '数据与存储', '关于']
-    : ['General', 'Appearance', 'Agent behavior', 'Agent management', 'Tool permissions', 'Models & services', 'Plugins', 'Data & storage', 'About']);
+    ? ['通用', '外观', '文件与预览', '数据与存储', 'Agent 行为', 'Agent 管理', '模型与服务', '工具权限', '插件', '关于']
+    : ['General', 'Appearance', 'Files & preview', 'Data & storage', 'Agent behavior', 'Agent management', 'Models & services', 'Tool permissions', 'Plugins', 'About']);
   assert.match(center.html, /id="setting-page-general"/);
+  assert.match(center.html, /class="ac-search-field settings-search"[^>]*><svg/);
+  assert.match(center.html, language === 'zh-CN' ? /placeholder="搜索"/ : /placeholder="Search"/);
   const general = capture(GuiSettingsSection, { category: 'general', apiStatus: 'connected' });
+  const files = capture(GuiSettingsSection, { category: 'files', apiStatus: 'connected' });
+  assert.deepEqual(fieldKeys(files.tree), fileKeys);
+  assert.equal(DEFAULT_USER_SETTINGS['gui.diffLayout'], 'inline');
+  assert.equal(center.html.match(/class="settings-nav-group"/g)?.length, 1);
+  assert.doesNotMatch(center.html, /settings-nav-group__label|<hr\b/);
+  assert.match(files.html, language === 'zh-CN' ? /行内.*并排/ : /Inline.*Side by side/);
   const agent = capture(AgentSettingsSection, { category: 'agent' });
   assert.deepEqual(fieldKeys(general.tree), generalKeys);
   const power = findReactElement(general.tree, node => node.props.definition?.key === 'workbench.preventIdleSleep');
@@ -82,7 +91,7 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   assert.equal(findReactElement(legacy.tree, node => node.props.data?.kind === 'settingsNavigation').props.data.activePage, 'permissions');
   assert.match(legacy.html, /<details[^>]*id="setting-page-environment"[^>]*open=""/);
   assert.deepEqual(fieldKeys(agent.tree), agentKeys);
-  for (const page of [general, agent]) {
+  for (const page of [general, files, agent]) {
     assert.doesNotMatch(page.html, />(重置|Reset|保存|Save)<\/button>/,
       'shared settings apply without a second confirmation or reset action');
   }
@@ -94,6 +103,7 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   assert.doesNotMatch(appearance.html, />(重置|Reset|重置此配色|Reset this palette|恢复默认配色|Restore default colors)<\/button>/);
   const entries = settingsSearchDefinitions(language, 'macos');
   assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length);
+  assert.deepEqual(entries.filter(entry => entry.category === 'files').map(entry => entry.id), fileKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'general').map(entry => entry.id), generalKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'agent').map(entry => entry.id), agentKeys);
   assert.deepEqual(entries.filter(entry => entry.category === 'permissions').map(entry => entry.id), accessKeys);

@@ -120,13 +120,32 @@ host.resources = { ...host.resources,
     await new Promise<void>(done => signal.addEventListener('abort', () => { watching.delete(key); directoryListeners.delete(update); done(); }, { once: true }));
   },
 };
-const changePath = 'many-changes.txt';
+const diffExample = new URLSearchParams(location.search).get('diffExample');
+const changePath = diffExample ? 'index.html' : 'many-changes.txt';
+let changeReads = 0;
 const openDiff = () => requestReader(sessionId, { kind: 'diff', file: { key: changePath, path: changePath, changes: [{
   recordId: 'record:many-changes', index: 0, change: { workspaceId: 'fixture', path: changePath, kind: 'modify',
     before: { exists: true }, after: { exists: true } },
 }] } });
 host.readChange = async (_session, recordId, index) => {
   if (recordId !== 'record:many-changes' || index !== 0) throw new Error('Unknown test record');
+  changeReads++;
+  if (diffExample) {
+    const css = (before: boolean) => [
+      '<style>', ...Array(210).fill('/* neutral */'),
+      '.card {', '  position: absolute;', '  display: flex;',
+      '  backdrop-filter: blur(' + (before ? '10' : '12') + 'px);',
+      '  max-width: ' + (before ? '640' : '760') + 'px;', '}',
+      ...Array(25).fill('/* unchanged */'),
+      '.title {', '  font-size: ' + (before ? '18px' : '20px') + ';', '}',
+      ...(before ? [] : ['.meta {', '  color: #a8d4f0;', '  font-family: system-ui;', '}']),
+      ...Array(90).fill('/* unchanged */'),
+      '.footer {', '  margin: ' + (before ? '12px' : '16px') + ';', '}',
+      '/* ' + 'long-value-'.repeat(40) + '*/', '</style>',
+    ].join('\n');
+    return {workspaceId:'fixture',path:changePath,before:diffExample==='add'?'':css(true),
+      after:diffExample==='remove'?'':css(diffExample==='equal')};
+  }
   const side = (prefix: string) => Array.from({ length: 6000 }, (_, i) => {
     const line = i + 1;
     const tag = line === 1 || line % 50 === 0 ? (prefix === 'OLD' ? 'OLD 🧪' : 'NEW 🦊') : 'unchanged 🧭';
@@ -196,7 +215,11 @@ if (surfaceReview && overlayCase) {
       activities: full.activities.map(a => !a.tool?.fileChanges ? a : { ...a, tool: { ...a.tool, fileChanges: a.tool.fileChanges.slice(0, count) } }) } }));
   } });
 }
-Object.assign(window, { readerWorkbench: { open: (name: string) => requestReader(sessionId, file(name)), openDiff, progressiveSource, imageReads, saves, designImages, copies, longCode, manyCodeLines, opened, folders, external, watching,
+Object.assign(window, { readerWorkbench: {
+  setDiffLayout: (layout: 'inline' | 'split') => useSettingsStore.setState(s => ({
+    effectiveSettings: { ...s.effectiveSettings, 'gui.diffLayout': layout },
+  })),
+  open: (name: string) => requestReader(sessionId, file(name)), openDiff, changeReads: () => changeReads, progressiveSource, imageReads, saves, designImages, copies, longCode, manyCodeLines, opened, folders, external, watching,
   changeDirectory() { treeGeneration++; directoryListeners.forEach(update => update()); },
   directoryMemory: () => ({ reads: treeResources.length, removed: treeResources.filter(item => item.generation < treeGeneration).length,
     retained: treeResources.filter(item => item.generation < treeGeneration && item.ref.deref()).map(item => item.generation) }),
