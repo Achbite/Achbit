@@ -172,6 +172,9 @@ impl Inventory {
         for path in files {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             match name.as_ref() {
+                // The retained kernel is an installation file, not profile data.
+                #[cfg(target_os = "macos")]
+                "shell-owner.image" => continue,
                 "attachments" => self.bucket(&path, "attachments"),
                 "session-workdirs" => self.bucket(&path, "workdirs"),
                 "tool-record.outputs" | "external-agent-sessions" => self.bucket(&path, "outputs"),

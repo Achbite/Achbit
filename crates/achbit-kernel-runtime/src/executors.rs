@@ -11,6 +11,8 @@ pub(crate) use process::invoke_workspace_shell as execute_workspace_shell;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use process::probe_workspace_shell;
 #[cfg(target_os = "macos")]
+pub use process::retain_workspace_shell_owner;
+#[cfg(target_os = "macos")]
 pub use process::workspace_atomic_writer_command;
 #[cfg(unix)]
 pub use process::{new_process_scope_id, workspace_agent_command};

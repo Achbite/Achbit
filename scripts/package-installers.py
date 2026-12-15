@@ -46,6 +46,9 @@ def macos(stage, output, version):
   <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
   <choices-outline><line choice="achbit"/></choices-outline>
   <choice id="achbit" visible="false" title="Achbit"><pkg-ref id="com.achbite.achbit"/></choice>
+  <pkg-ref id="com.achbite.achbit">
+    <must-close><app id="com.achbite.achbit.gui"/></must-close>
+  </pkg-ref>
   <pkg-ref id="com.achbite.achbit" version="''' + version + '''">Achbit.pkg</pkg-ref>
 </installer-gui-script>
 ''')

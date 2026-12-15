@@ -1,7 +1,13 @@
 //! A fresh guardian owns the command and remains its group leader on a pipe or PTY.
 //! On unexpected Host exit only this live guardian can stop its own Host Shell group.
 //! macOS workspace commands also retain the existing sandbox scope cleanup.
+#[cfg(any(target_os = "macos", test))]
+mod external_image;
 mod host_group;
+#[cfg(target_os = "macos")]
+mod macos_image;
+#[cfg(target_os = "macos")]
+pub use macos_image::retain_workspace_shell_owner;
 mod receipt;
 #[cfg(target_os = "macos")]
 use super::terminate_process_scope;
@@ -24,7 +30,13 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const ENTRY: &str = "--workspace-shell-guardian";
-static HOST: OnceLock<PathBuf> = OnceLock::new();
+static HOST: OnceLock<ShellOwner> = OnceLock::new();
+
+struct ShellOwner {
+    binary: PathBuf,
+    #[cfg(target_os = "macos")]
+    identity: (u64, u64),
+}
 
 /// Called before the Host creates its async runtime or launches a shell.
 pub fn initialize_workspace_shell_owner() -> io::Result<()> {
@@ -45,8 +57,14 @@ pub fn initialize_workspace_shell_owner() -> io::Result<()> {
         }
         std::process::exit(status.code().unwrap_or(125));
     }
-    HOST.set(binary)
-        .map_err(|_| io::Error::other("workspace Shell owner already registered"))
+    #[cfg(target_os = "macos")]
+    let metadata = binary.metadata()?;
+    HOST.set(ShellOwner {
+        binary,
+        #[cfg(target_os = "macos")]
+        identity: (metadata.dev(), metadata.ino()),
+    })
+    .map_err(|_| io::Error::other("workspace Shell owner already registered"))
 }
 
 fn invalid() -> io::Error {
@@ -85,6 +103,12 @@ pub(super) fn wrap(
     if cfg!(target_os = "linux") && (!host_shell || std::process::id() == 1) {
         return Ok((command, None));
     };
+    #[cfg(target_os = "linux")]
+    let program = host.binary.clone();
+    #[cfg(target_os = "macos")]
+    let program = host
+        .guardian_binary()
+        .map_err(|e| KernelError::Other(format!("Shell owner image: {e}")))?;
     let scope = owner_root.scope.as_str();
     let root = owned_root(temporary, scope)
         .and_then(fs::symlink_metadata)
@@ -119,7 +143,7 @@ pub(super) fn wrap(
     args.extend(command.arguments);
     Ok((
         PreparedShellCommand {
-            program: host.clone(),
+            program,
             arguments: args,
         },
         Some(receipt),
