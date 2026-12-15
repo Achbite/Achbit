@@ -18,6 +18,8 @@ const MENU: &str = "desktop-pet/";
 
 #[cfg(target_os = "macos")]
 mod panel;
+#[cfg(target_os = "macos")]
+pub(crate) mod quick;
 
 #[derive(Clone, Deserialize)]
 struct Choice {
@@ -192,6 +194,8 @@ fn configure(
         *host.0.lock().unwrap() = Pet::default();
         return destroy(app);
     };
+    #[cfg(target_os = "macos")]
+    quick::locale(appearance.language.starts_with("zh"));
     let frame = Frame::new(appearance.size)?;
     let exists = app.get_webview_window(LABEL).is_some();
     if !exists || host.0.lock().unwrap().appearance.is_none() {

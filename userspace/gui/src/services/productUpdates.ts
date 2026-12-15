@@ -8,7 +8,7 @@ export interface ProductUpdateStatus {
 }
 let state: ProductUpdateStatus = { phase: 'disabled', currentVersion: '', version: null,
   downloaded: 0, total: null, reason: null, error: null };
-export interface ProductUpdateConfirmation { busy: boolean; unsaved: string[] }
+export interface ProductUpdateConfirmation { busy: boolean; unsaved: string[]; petDraft?: boolean }
 let confirmation: ProductUpdateConfirmation | null = null;
 let confirmReply: ((accepted: boolean) => void) | undefined;
 export const productUpdateConfirmation = () => confirmation;
@@ -108,7 +108,7 @@ export function installProductUpdateMonitor(): () => void {
     statusVersion++;
     publish({ ...state, phase: 'error', error: String(error) });
   };
-  const prepare = (event: { payload: { nonce: number; manual: boolean; busy: boolean } }) => {
+  const prepare = (event: { payload: { nonce: number; manual: boolean; busy: boolean; petDraft?: boolean } }) => {
     void (async () => {
       if (disposed || confirmation !== null) {
         await invoke('achbit_update_prepare_response', { nonce: event.payload.nonce, storage: null });
@@ -122,13 +122,14 @@ export function installProductUpdateMonitor(): () => void {
       let ready = !disposed;
       let confirmed = false;
       if (event.payload.manual) {
-        if (event.payload.busy || guards.length || composing) {
+        if (event.payload.busy || guards.length || composing || event.payload.petDraft) {
           thaw();
-          ready = await confirmUpdate({ busy: event.payload.busy, unsaved: guards.map(guard => guard.label) });
+          ready = await confirmUpdate({ busy: event.payload.busy, unsaved: guards.map(guard => guard.label),
+            ...(event.payload.petDraft ? { petDraft: true } : {}) });
           confirmed = ready;
         }
       } else {
-        ready = ready && !composing && !settings.loading && automatic && Date.now() - lastInput >= 15_000
+        ready = ready && !event.payload.petDraft && !composing && !settings.loading && automatic && Date.now() - lastInput >= 15_000
           && !guards.length && agent.runtimeReady && !agent.loading
           && !agent.submitting && !agent.catalogBusy && !agent.modelSettingsBusy;
       }

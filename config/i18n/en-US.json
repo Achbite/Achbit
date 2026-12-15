@@ -2538,6 +2538,7 @@
     "productUpdate.confirmTitle": "Install update and restart",
     "productUpdate.confirmBusy": "Conversations or background tasks are still running or awaiting input. Updating will stop these tasks and their background processes, preserve saved history and unsent drafts, and restart Achbit. Unfinished tasks will not resume automatically. Continue?",
     "productUpdate.confirmRestart": "Updating will stop any running tasks, preserve your drafts, and restart Achbit. Continue?",
+    "productUpdate.confirmPetDraft": "The desktop pet has a draft or a message awaiting confirmation. Restarting clears the editor. A submitted message may already have arrived.",
     "productUpdate.confirmUnsaved": "These settings have unsaved changes that will be discarded:",
     "productUpdate.cancel": "Not now",
     "productUpdate.confirm": "Update and restart",

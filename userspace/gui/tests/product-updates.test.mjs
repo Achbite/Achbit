@@ -603,3 +603,16 @@ test('General settings exposes an operable automatic update switch', async t => 
   control.props.onChange({ target: { checked: false } }); await flush();
   assert.deepEqual(patches, [{ key: 'gui.autoUpdate', value: false }]);
 });
+
+test('a native pet draft requires a separate update decision and stays intact on cancel', async t => {
+  const b = browser(t);
+  const [updates] = await loadGuiModules(t, ['/src/services/productUpdates.ts']);
+  b.cleanups.push(updates.installProductUpdateMonitor());
+  await flush();
+  b.handlers.get('achbit:update-prepare')({ payload: { nonce: 93, manual: true, busy: false, petDraft: true } });
+  assert.equal(updates.productUpdateConfirmation()?.petDraft, true);
+  assert.equal(b.root.inert, false);
+  updates.respondProductUpdate(false);
+  await flush();
+  assert.deepEqual(b.calls.at(-1), { command: 'achbit_update_prepare_response', args: { nonce: 93, storage: null } });
+});

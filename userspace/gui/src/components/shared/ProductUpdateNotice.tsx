@@ -55,6 +55,7 @@ export function ProductUpdateNotice() {
       <div {...identity.part('confirmation')} className="achbit-gui-text-dialog">
         <header><h2>{t(language, 'productUpdate.confirmTitle')}</h2></header>
         <p className="achbit-gui-text-dialog__message">{t(language, confirmation.busy ? 'productUpdate.confirmBusy' : 'productUpdate.confirmRestart')}</p>
+        {confirmation.petDraft && <p className="achbit-gui-text-dialog__message">{t(language, 'productUpdate.confirmPetDraft')}</p>}
         {confirmation.unsaved.length > 0 && <div className="achbit-gui-text-dialog__message">
           <p>{t(language, 'productUpdate.confirmUnsaved')}</p>
           <ul>{[...new Set(confirmation.unsaved)].map(label => <li key={label}>{label}</li>)}</ul>

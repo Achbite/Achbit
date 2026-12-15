@@ -1,7 +1,10 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
         let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        for source in ["../../shared/native_browser/chat_overlay.m"] {
+        for source in [
+            "src/desktop_pet/quick.m",
+            "../../shared/native_browser/chat_overlay.m",
+        ] {
             let output = dir
                 .join(std::path::Path::new(source).file_name().unwrap())
                 .with_extension("o");

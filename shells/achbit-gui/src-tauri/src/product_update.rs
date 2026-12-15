@@ -424,6 +424,15 @@ async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
         };
         let nonce = state.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         let manual = state.install_requested.swap(false, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        let (pet_hold, pet_draft) = crate::desktop_pet::quick::hold_for_update(app, manual).await?;
+        #[cfg(not(target_os = "macos"))]
+        let pet_draft = false;
+        if pet_draft && !manual {
+            state.publish(app, "waiting", Some("interface"), None);
+            let _ = tokio::time::timeout(Duration::from_secs(10), state.wake.notified()).await;
+            continue;
+        }
         let (send, receive) = oneshot::channel();
         *state
             .preparation
@@ -431,7 +440,7 @@ async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
             .map_err(|_| "Update preparation lock poisoned")? = Some((nonce, send));
         app.emit(
             "achbit:update-prepare",
-            json!({ "nonce": nonce, "manual": manual, "busy": if manual && !confirmed {
+            json!({ "nonce": nonce, "manual": manual, "petDraft": pet_draft, "busy": if manual && !confirmed {
                 let host = local_host(app)?.ok_or("Local update Host is unavailable")?;
                 tauri::async_runtime::spawn_blocking(move || host.request("status", None, false, false))
                     .await.map_err(|error| error.to_string())??["active"].as_bool().ok_or("Invalid Host update activity")?
@@ -480,6 +489,8 @@ async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
             confirmed = false;
             state.publish(app, "waiting", Some("interface"), None);
         }
+        #[cfg(target_os = "macos")]
+        drop(pet_hold);
         let _ = app.emit("achbit:update-resume", ());
         let _ = tokio::time::timeout(Duration::from_secs(10), state.wake.notified()).await;
     }

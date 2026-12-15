@@ -8,15 +8,16 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize};
 use std::cell::RefCell;
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 thread_local! {
     static PANEL: RefCell<Option<Retained<NSPanel>>> = const { RefCell::new(None) };
 }
 
 pub(super) fn attach(window: &WebviewWindow) -> Result<(), String> {
+    let app = window.app_handle().clone();
     window
-        .with_webview(|platform| {
+        .with_webview(move |platform| {
             let view = crate::native_browser::macos_webview(platform);
             let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
                 NSPanel::alloc(view.mtm()),
@@ -43,6 +44,7 @@ pub(super) fn attach(window: &WebviewWindow) -> Result<(), String> {
             view.setFrame(content.bounds());
             view.setAutoresizingMask(Resize::ViewWidthSizable | Resize::ViewHeightSizable);
             content.addSubview(&view);
+            super::quick::install(&app, Retained::as_ptr(&panel).cast());
             PANEL.replace(Some(panel));
         })
         .map_err(|e| e.to_string())
@@ -103,6 +105,7 @@ pub(super) fn popup(
 }
 
 pub(super) fn detach() {
+    super::quick::remove();
     if let Some(panel) = PANEL.take() {
         panel.orderOut(None);
         panel.setContentView(None);
