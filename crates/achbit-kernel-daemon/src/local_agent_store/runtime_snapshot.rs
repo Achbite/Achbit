@@ -664,6 +664,8 @@ pub(super) fn validate_provider_runtime_snapshot(
             "model",
             "inputTokenCalibrationKey",
             "continuationKey",
+            "contextTargetTokens",
+            "minimumOutputTokens",
         ],
     )?;
     if provider.get("model").is_some() {
@@ -686,6 +688,24 @@ pub(super) fn validate_provider_runtime_snapshot(
     validate_runtime_identity("profileId", profile_id)?;
     let context_window_tokens = required_u64(provider, "contextWindowTokens")?;
     let max_output_tokens = required_u64(provider, "maxOutputTokens")?;
+    if provider.get("minimumOutputTokens").is_some() {
+        let minimum = required_u64(provider, "minimumOutputTokens")?;
+        if minimum == 0 || minimum > max_output_tokens {
+            return Err(LocalAgentStoreError::new(
+                "session_event_invalid",
+                "minimumOutputTokens 必须为正数且不超过输出上限。",
+            ));
+        }
+    }
+    if provider.get("contextTargetTokens").is_some() {
+        let target = required_u64(provider, "contextTargetTokens")?;
+        if target <= max_output_tokens || target >= context_window_tokens {
+            return Err(LocalAgentStoreError::new(
+                "session_event_invalid",
+                "contextTargetTokens 必须大于输出上限且小于模型窗口。",
+            ));
+        }
+    }
     let api_surface = required_string(provider, "apiSurface")?;
     let hosted_web_search = required_string(provider, "hostedWebSearch")?;
     let file_input_media_types = crate::llm_profiles::resolve_file_input_media_types(

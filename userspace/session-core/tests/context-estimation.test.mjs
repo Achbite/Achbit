@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { automaticCompactionCutoff, estimateContextInput, pressureCompactionCutoff } from '../dist/local-agent/compaction.js';
 import { emptySessionState } from '../dist/local-agent/reducer.js';
+import { conversationBudget, requestOutputLimit } from '../dist/local-agent/contextBudget.js';
+import { decodeProviderRuntime } from '../dist/local-agent/ports/runtimeDecoders.js';
+import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
 import { runtimeSnapshot } from './local-agent-fixtures.mjs';
 
 // Pure component fixtures: no Provider, transport, live Session or summary call.
@@ -114,4 +117,91 @@ test('pressure compaction uses the calibrated input plus output reserve even wit
     assert.equal(estimateContextInput(f.snapshot, f.receipt, f.runtime), inputTokens);
     assert.equal(pressureCompactionCutoff(f.snapshot, f.runId, f.receipt, f.runtime), cutoff);
   }
+});
+
+test('a large model output ceiling does not compact a quarter-full window after tool results', () => {
+  const f = estimationFixture({ priorUnits: 390_358, units: 390_358 + 73_828, inputTokens: 109_031 });
+  for (const provider of [f.runtime.provider, f.previous.provider]) {
+    Object.assign(provider, { contextWindowTokens: 512_000, maxOutputTokens: 384_000 });
+  }
+  Object.assign(f.usage, { contextWindowTokens: 512_000, outputTokens: 801, cacheReadInputTokens: 108_800, cacheMissInputTokens: 231 });
+  assert.equal(estimateContextInput(f.snapshot, f.receipt, f.runtime), 129_652);
+  assert.equal(automatic(f), null);
+  assert.equal(pressureCompactionCutoff(f.snapshot, f.runId, f.receipt, f.runtime), null);
+});
+
+test('fixed summary limits fit the remaining window and never allow an oversized input', () => {
+  const budget = conversationBudget({ contextWindowTokens: 2_000, maxOutputTokens: 200 });
+  assert.equal(requestOutputLimit(budget, 200, 1_950), 0, 'ordinary requests keep their full reserve');
+  assert.equal(requestOutputLimit(budget, 200, 1_950, true), 50);
+  assert.equal(requestOutputLimit(budget, 200, 2_000, true), 0);
+  assert.equal(requestOutputLimit(budget, 200, 2_001, true), 0);
+  const f = estimationFixture({ priorUnits: 3_440, units: 4_056, inputTokens: 1_850 });
+  Object.assign(f.runtime.provider, { contextWindowTokens: 2_000, maxOutputTokens: 200 });
+  f.usage.contextWindowTokens = 2_000;
+  assert.ok(estimateContextInput(f.snapshot, f.receipt, f.runtime) > 2_000);
+  const handoff = { ...f.receipt, purpose: 'contextCompaction', responseConstraint: 'answerOnly', partitions: [
+    { kind: 'journalMessages', requestShapeUnits: 344 },
+    { kind: 'sessionControls', requestShapeUnits: 3_712 },
+  ] };
+  assert.equal(estimateContextInput(f.snapshot, handoff, f.runtime), 1_423);
+  handoff.partitions[0].requestShapeUnits = 6_003;
+  const oversized = estimateContextInput(f.snapshot, handoff, f.runtime);
+  assert.ok(oversized > budget.capacity);
+  assert.equal(requestOutputLimit(budget, 200, oversized, true), 0);
+});
+
+test('pressure and explicit ratios use the soft target while request limits respect capacity', async t => {
+  const registry = new SessionConfigurationRegistry();
+  const ports = await registry.create(registry.resolve(undefined,
+    { compaction: { id: 'summary', parameters: { pressureRatio: 0.8 } } }, true));
+  t.after(() => ports.dispose());
+  for (const [inputTokens, cutoff] of [[460_799, null], [460_800, 4]]) {
+    const f = estimationFixture({ priorUnits: 1, units: 1, inputTokens });
+    for (const provider of [f.runtime.provider, f.previous.provider]) {
+      Object.assign(provider, { contextWindowTokens: 1_000_000, contextTargetTokens: 512_000, maxOutputTokens: 384_000 });
+    }
+    f.usage.contextWindowTokens = 1_000_000;
+    f.runtime.contextManagement.enabled = false;
+    assert.equal(automatic(f), null);
+    assert.equal(pressureCompactionCutoff(f.snapshot, f.runId, f.receipt, f.runtime), cutoff);
+    assert.equal(ports.compaction.pressureCutoff(f.snapshot, f.runId, f.receipt, f.runtime), 4);
+    const provider = decodeProviderRuntime(f.runtime.provider);
+    assert.equal(provider.contextTargetTokens, 512_000);
+    for (const contextTargetTokens of [0, 384_000, 1_000_000, 512_000.1]) {
+      assert.throws(() => decodeProviderRuntime({ ...provider, contextTargetTokens }), /provider_runtime_snapshot_invalid/);
+    }
+    const budget = conversationBudget(provider);
+    assert.equal(requestOutputLimit(budget, 384_000, 512_001), 51_199);
+    assert.equal(requestOutputLimit(budget, 384_000, 563_200), 0);
+    assert.equal(requestOutputLimit(budget, 384_000, 999_999, true), 0);
+    const restricted = conversationBudget(provider, 512_000);
+    assert.equal(requestOutputLimit(restricted, 384_000, 512_001), 0);
+    assert.equal(requestOutputLimit(restricted, 384_000, 475_000, true), 11_400);
+  }
+});
+
+test('pressure and request admission respect the output floor of the captured route', () => {
+  const f = estimationFixture({ priorUnits: 1, units: 1, inputTokens: 14_176 });
+  for (const provider of [f.runtime.provider, f.previous.provider]) {
+    Object.assign(provider, { contextWindowTokens: 16_000, maxOutputTokens: 4_096, minimumOutputTokens: 1_025 });
+  }
+  f.usage.contextWindowTokens = 16_000;
+  const provider = decodeProviderRuntime(f.runtime.provider);
+  assert.equal(provider.minimumOutputTokens, 1_025);
+  for (const minimumOutputTokens of [0, 1.2, 4097, null]) {
+    assert.throws(() => decodeProviderRuntime({ ...provider, minimumOutputTokens }), /provider_runtime_snapshot_invalid/);
+  }
+  const manual = conversationBudget(provider);
+  assert.equal(pressureCompactionCutoff(f.snapshot, f.runId, f.receipt, f.runtime), 4);
+  assert.equal(requestOutputLimit(manual, 4096, 14_175), 1025);
+  for (const tokens of [14_176, 14_400, 14_500]) {
+    assert.equal(requestOutputLimit(manual, 4096, tokens), 0);
+    assert.equal(requestOutputLimit(manual, 4096, tokens, true), 0);
+  }
+  const fixed = conversationBudget({ contextWindowTokens: 512_000, maxOutputTokens: 128_000, minimumOutputTokens: 128_000 });
+  assert.equal(requestOutputLimit(fixed, 128_000, 300_000), 128_000);
+  assert.equal(requestOutputLimit(fixed, 128_000, 440_000), 0);
+  assert.equal(requestOutputLimit(fixed, 128_000, 440_000, true), 0);
+  assert.equal(requestOutputLimit(fixed, 128_000, 384_000, true), 128_000);
 });

@@ -90,13 +90,11 @@ pub(crate) struct AnthropicControls {
     pub(crate) effort: Option<String>,
 }
 
-pub(crate) fn anthropic_controls(
+const MANUAL_THINKING_MIN: u32 = 1024;
+
+fn anthropic_adaptive_policy(
     profile: &ResolvedLlmProfile,
-    max_tokens: u32,
-) -> Result<AnthropicControls, ProviderTransportError> {
-    let enabled = profile.thinking.as_deref() == Some("enabled");
-    let disabled = profile.thinking.as_deref() == Some("disabled");
-    let vendor = profile.provider_flavor.as_deref() == Some("deepseek");
+) -> (bool, Option<&'static ThinkingPolicy>) {
     let adaptive_vendor = matches!(
         profile.connection.adapter_id.as_str(),
         "minimax"
@@ -111,6 +109,32 @@ pub(crate) fn anthropic_controls(
         .anthropic_adaptive
         .iter()
         .find(|rule| profile.model.starts_with(&rule.prefix));
+    (adaptive_vendor, adaptive)
+}
+
+pub(crate) fn minimum_output_tokens(profile: &ResolvedLlmProfile, ceiling: u32) -> Option<u32> {
+    if profile.kind == "responses" && ResponsesPolicy::resolve(profile).codex {
+        return Some(ceiling);
+    }
+    if profile.kind != "anthropic"
+        || profile.thinking.as_deref() != Some("enabled")
+        || profile.provider_flavor.as_deref() == Some("deepseek")
+    {
+        return None;
+    }
+    let (adaptive_vendor, adaptive) = anthropic_adaptive_policy(profile);
+    (!adaptive_vendor && adaptive.is_none()).then_some(MANUAL_THINKING_MIN + 1)
+}
+
+pub(crate) fn anthropic_controls(
+    profile: &ResolvedLlmProfile,
+    max_tokens: u32,
+) -> Result<AnthropicControls, ProviderTransportError> {
+    let enabled = profile.thinking.as_deref() == Some("enabled");
+    let disabled = profile.thinking.as_deref() == Some("disabled");
+    let vendor = profile.provider_flavor.as_deref() == Some("deepseek");
+    let (adaptive_vendor, adaptive) = anthropic_adaptive_policy(profile);
+    let rules = thinking_policies();
     let manual = rules
         .anthropic_manual
         .iter()
@@ -144,14 +168,14 @@ pub(crate) fn anthropic_controls(
     } else if adaptive_vendor || adaptive.is_some() {
         Some(json!({"type":"adaptive"}))
     } else {
-        if max_tokens <= 1024 {
+        if max_tokens <= MANUAL_THINKING_MIN {
             return Err(ProviderTransportError::message(
                 "provider_thinking_budget_invalid",
                 "手动 thinking 至少需要 1024 tokens，且预算必须小于 max_tokens。",
             ));
         }
         Some(
-            json!({"type":"enabled","budget_tokens":(max_tokens / 2).max(1024).min(max_tokens - 1)}),
+            json!({"type":"enabled","budget_tokens":(max_tokens / 2).max(MANUAL_THINKING_MIN).min(max_tokens - 1)}),
         )
     };
     Ok(AnthropicControls {

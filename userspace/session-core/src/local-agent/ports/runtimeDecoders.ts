@@ -82,7 +82,7 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
       'maxOutputTokens',
       'apiSurface',
       'hostedWebSearch',
-    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey', 'model'])
+    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey', 'model', 'contextTargetTokens', 'minimumOutputTokens'])
     || value.model !== undefined && !isNonEmptyText(value.model)
     || !isNonEmptyText(value.providerRuntimeRef)
     || value.inputTokenCalibrationKey !== undefined && (typeof value.inputTokenCalibrationKey !== 'string'
@@ -94,6 +94,10 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
     || !isPositiveSafeInteger(value.contextWindowTokens)
     || !isPositiveSafeInteger(value.maxOutputTokens)
     || value.maxOutputTokens >= value.contextWindowTokens
+    || value.minimumOutputTokens !== undefined && (!isPositiveSafeInteger(value.minimumOutputTokens)
+      || value.minimumOutputTokens > value.maxOutputTokens)
+    || value.contextTargetTokens !== undefined && (!isPositiveSafeInteger(value.contextTargetTokens)
+      || value.contextTargetTokens >= value.contextWindowTokens || value.maxOutputTokens >= value.contextTargetTokens)
     || !['chatCompletions', 'responses', 'anthropicMessages', 'ollamaChat']
       .includes(String(value.apiSurface))
     || value.hostedWebSearch !== 'none' && value.hostedWebSearch !== 'web_search'
@@ -114,6 +118,8 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
     profileId: value.profileId,
     fileInputMediaTypes: [...((value.fileInputMediaTypes ?? []) as string[])],
     contextWindowTokens: value.contextWindowTokens,
+    ...(value.minimumOutputTokens !== undefined ? { minimumOutputTokens: value.minimumOutputTokens } : {}),
+    ...(value.contextTargetTokens !== undefined ? { contextTargetTokens: value.contextTargetTokens } : {}),
     maxOutputTokens: value.maxOutputTokens,
     apiSurface: value.apiSurface as ProviderRuntimeSnapshot['apiSurface'],
     hostedWebSearch: value.hostedWebSearch as ProviderRuntimeSnapshot['hostedWebSearch'],

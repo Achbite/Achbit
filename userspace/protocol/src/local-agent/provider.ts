@@ -55,7 +55,13 @@ export interface ProviderRuntimeSnapshot {
   reasoningEffort?: LlmReasoningEffort;
   reasoningEffortOverride?: LlmReasoningEffort;
   thinking?: LlmThinkingMode;
+  /** Capacity used by Provider usage receipts, including completed answers. */
   contextWindowTokens: number;
+  /** Local management target when the route has a larger known capacity. */
+  contextTargetTokens?: number;
+  /** Smallest usable request limit. Equals the ceiling on routes that cannot reduce it. */
+  minimumOutputTokens?: number;
+  /** Frozen output ceiling for this runtime. */
   maxOutputTokens: number;
   apiSurface: 'chatCompletions' | 'responses' | 'anthropicMessages' | 'ollamaChat';
   hostedWebSearch: 'none' | 'web_search';
@@ -83,6 +89,7 @@ export interface ProviderRequest {
   purpose: 'agent' | 'contextCompaction' | 'approvalReview';
   responseConstraint: ProviderResponseConstraint;
   responseFormat?: { name: string; schema: JsonObject };
+  /** Per-request limit. Agent and compaction may request less than the frozen ceiling. */
   maxOutputTokens: number;
   workspaceBindings: readonly WorkspaceBindingDisplay[];
   messages: readonly ModelMessage[];

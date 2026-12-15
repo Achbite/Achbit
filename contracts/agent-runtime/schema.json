@@ -646,6 +646,8 @@
         "profileId": {"$ref": "#/$defs/Id"},
         "fileInputMediaTypes": {"type": "array", "uniqueItems": true, "items": {"const": "application/pdf"}},
         "contextWindowTokens": {"type": "integer", "minimum": 1},
+        "contextTargetTokens": {"type": "integer", "minimum": 1},
+        "minimumOutputTokens": {"type": "integer", "minimum": 1},
         "maxOutputTokens": {"type": "integer", "minimum": 1},
         "apiSurface": {"enum": ["chatCompletions", "responses", "anthropicMessages", "ollamaChat"]},
         "hostedWebSearch": {"enum": ["none", "web_search"]},

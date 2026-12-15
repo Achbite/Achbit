@@ -566,7 +566,7 @@ pub(crate) fn available_agent_models(gui: &GuiState) -> Result<Vec<Value>, Strin
             "parameters": {
                 "adapterId":resolved.connection.adapter_id,
                 "kind":resolved.kind, "providerFlavor":resolved.provider_flavor,
-                "contextWindowTokens":snapshot.context_window_tokens, "maxOutputTokens":snapshot.max_output_tokens,
+                "contextWindowTokens":snapshot.context_target_tokens.unwrap_or(snapshot.context_window_tokens), "maxOutputTokens":snapshot.max_output_tokens,
                 "imageInput":resolved.image_input, "fileInputMediaTypes":resolved.file_input_media_types,
                 "temperature":resolved.temperature, "hostedWebSearch":resolved.hosted_web_search
             },

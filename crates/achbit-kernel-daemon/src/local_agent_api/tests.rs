@@ -82,6 +82,22 @@ fn subagent_settings_defaults_are_validated_and_copied() {
 }
 
 #[test]
+fn only_conversation_and_compaction_may_narrow_the_frozen_output_ceiling() {
+    use super::provider::output_budget_allowed;
+
+    for purpose in ["agent", "contextCompaction", "approvalReview"] {
+        assert!(output_budget_allowed(purpose, 384_000, 384_000));
+        assert!(!output_budget_allowed(purpose, 0, 384_000));
+        assert!(!output_budget_allowed(purpose, 384_001, 384_000));
+        assert_eq!(
+            output_budget_allowed(purpose, 64_000, 384_000),
+            purpose != "approvalReview"
+        );
+    }
+    assert!(!output_budget_allowed("unknown", 64_000, 384_000));
+}
+
+#[test]
 fn provider_workspace_names_follow_catalog_character_limit() {
     let display_name = crate::conversation_catalog::workspace_display_name(&format!(
         "/workspace/{}",
@@ -172,6 +188,8 @@ fn provider_runtime(
         profile_id: "profile:test".to_string(),
         model: "test-model".to_string(),
         context_window_tokens: 4_096,
+        context_target_tokens: None,
+        minimum_output_tokens: None,
         max_output_tokens: 512,
         api_surface,
         hosted_web_search,

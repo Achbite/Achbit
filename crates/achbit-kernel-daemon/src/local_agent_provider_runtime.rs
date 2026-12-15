@@ -23,6 +23,10 @@ pub(crate) struct ProviderRuntimeSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) thinking: Option<String>,
     pub(crate) context_window_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) context_target_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) minimum_output_tokens: Option<u32>,
     pub(crate) max_output_tokens: u32,
     pub(crate) api_surface: &'static str,
     pub(crate) hosted_web_search: &'static str,
@@ -215,8 +219,8 @@ fn capture_binding(
         profile.reasoning_effort = model["reasoningEffort"].as_str().map(str::to_owned);
         apply_instance_parameters(&mut profile, &model["parameters"])?;
     }
-    let profile = with_reasoning_override(profile, reasoning_effort_override)?;
-    let context_window_tokens = profile
+    let mut profile = with_reasoning_override(profile, reasoning_effort_override)?;
+    let configured_window = profile
         .context_window_tokens
         .filter(|value| *value > 0)
         .ok_or_else(|| "LLM Profile 缺少正数 contextWindowTokens。".to_string())?;
@@ -224,10 +228,18 @@ fn capture_binding(
         .max_output_tokens
         .filter(|value| *value > 0)
         .ok_or_else(|| "LLM Profile 缺少正数 maxOutputTokens。".to_string())?;
-    if u64::from(max_output_tokens) >= context_window_tokens {
+    if u64::from(max_output_tokens) >= configured_window {
         return Err("LLM Profile 的 maxOutputTokens 必须小于 contextWindowTokens。".to_string());
     }
 
+    let minimum_output_tokens =
+        crate::llm_protocol::minimum_output_tokens(&profile, max_output_tokens);
+    if minimum_output_tokens.is_some_and(|minimum| minimum > max_output_tokens) {
+        return Err("手动 thinking 的 maxOutputTokens 必须大于 1024。".into());
+    }
+    let context_window_tokens = resolved_context_window(&profile, configured_window);
+    // Usage from the transport and the durable runtime must describe the same window.
+    profile.context_window_tokens = Some(context_window_tokens);
     let snapshot = ProviderRuntimeSnapshot {
         provider_runtime_ref: crate::utils::new_runtime_ref("provider-runtime")?,
         input_token_calibration_key: Some(input_token_calibration_key(&profile)),
@@ -238,6 +250,9 @@ fn capture_binding(
         reasoning_effort_override: reasoning_effort_override.map(str::to_string),
         thinking: profile.thinking.clone(),
         context_window_tokens,
+        context_target_tokens: (configured_window < context_window_tokens)
+            .then_some(configured_window),
+        minimum_output_tokens,
         max_output_tokens,
         file_input_media_types: profile.file_input_media_types.clone(),
         api_surface: match profile.kind.as_str() {
@@ -263,6 +278,18 @@ fn capture_binding(
         profile,
         codex_turn_state: Default::default(),
     })
+}
+
+fn resolved_context_window(profile: &ResolvedLlmProfile, configured: u64) -> u64 {
+    crate::model_connections::direct_context_capacity(
+        &profile.connection.adapter_id,
+        profile
+            .base_url
+            .as_deref()
+            .unwrap_or(&profile.connection.base_url),
+        &profile.model,
+    )
+    .map_or(configured, |capacity| capacity.max(configured))
 }
 
 // Native objects belong to a resolved service/account/model, not merely an API surface.
@@ -479,6 +506,25 @@ mod tests {
     }
 
     #[test]
+    fn only_direct_catalog_routes_get_headroom_above_the_management_target() {
+        let mut profile = configured_profile();
+        profile.model = "deepseek-flash".into();
+        profile.connection.adapter_id = "deepseek".into();
+        profile.connection.base_url = "https://api.deepseek.com/".into();
+        assert_eq!(resolved_context_window(&profile, 512_000), 1_000_000);
+        profile.model = "deepseek-v4-pro".into();
+        assert_eq!(resolved_context_window(&profile, 512_000), 1_000_000);
+        profile.base_url = Some("https://example.test/v1".into());
+        assert_eq!(resolved_context_window(&profile, 512_000), 512_000);
+        profile.base_url = None;
+        profile.model = "other".into();
+        assert_eq!(resolved_context_window(&profile, 512_000), 512_000);
+        profile.connection.adapter_id = "custom".into();
+        profile.model = "deepseek-flash".into();
+        assert_eq!(resolved_context_window(&profile, 512_000), 512_000);
+    }
+
+    #[test]
     fn input_token_calibration_key_is_stable_and_excludes_credentials_and_output_settings() {
         let profile = configured_profile();
         let expected = input_token_calibration_key(&profile);
@@ -554,6 +600,8 @@ mod tests {
                 reasoning_effort_override: None,
                 thinking: profile.thinking.clone(),
                 context_window_tokens: 4096,
+                context_target_tokens: None,
+                minimum_output_tokens: None,
                 max_output_tokens: 2048,
                 api_surface: "responses",
                 hosted_web_search: "web_search",

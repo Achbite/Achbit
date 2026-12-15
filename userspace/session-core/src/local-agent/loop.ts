@@ -213,10 +213,10 @@ export async function runAgentLoop(
           ...workspaceContext,
           providerRequestId: deps.nextId('provider-request'),
         }, signal);
-        const request = prepareTurnBudget(snapshot, runId, runtime, preparedProviderRequest.receipt, capabilities, deps.nextId);
-        if (request) {
+        const budget = prepareTurnBudget(snapshot, runId, runtime, preparedProviderRequest.receipt, capabilities, deps.nextId);
+        if ('compaction' in budget) {
           throwIfAborted(signal);
-          await commit(request);
+          await commit(budget.compaction);
           continue;
         }
         throwIfAborted(signal);
@@ -234,7 +234,7 @@ export async function runAgentLoop(
         if (directoriesChanged) continue;
         let turn;
         try {
-          turn = await consumeProvider(preparedProviderRequest.request, preparedProviderRequest.toolCodec,
+          turn = await consumeProvider({ ...preparedProviderRequest.request, maxOutputTokens: budget.maxOutputTokens }, preparedProviderRequest.toolCodec,
             runId, audience==='internal' ? {...deps, updateAssistantDraft:()=>{}, updateReasoning:()=>{}, recordVisibleResponse:undefined} : deps,
             signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
             usesProjectInbox(runtime));

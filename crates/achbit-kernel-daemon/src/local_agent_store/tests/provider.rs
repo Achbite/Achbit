@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn local_context_target_survives_replay_without_replacing_model_capacity() {
+    let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
+    journal
+        .create_session("session:window", "Window", &json!([]), None, None)
+        .unwrap();
+    let mut runtime = runtime_snapshot();
+    let provider = &mut runtime["provider"];
+    provider["contextWindowTokens"] = json!(1_000_000);
+    provider["maxOutputTokens"] = json!(384_000);
+    validate_provider_runtime_snapshot(provider).unwrap();
+    for invalid in [
+        Value::Null,
+        json!(384_000),
+        json!(512_000.5),
+        json!(1_000_000),
+    ] {
+        provider["contextTargetTokens"] = invalid;
+        assert!(validate_provider_runtime_snapshot(provider).is_err());
+    }
+    provider["contextTargetTokens"] = json!(512_000);
+    for invalid in [Value::Null, json!(0), json!(384_001), json!(1.25)] {
+        provider["minimumOutputTokens"] = invalid;
+        assert!(validate_provider_runtime_snapshot(provider).is_err());
+    }
+    provider["minimumOutputTokens"] = json!(1025);
+    journal.append(&json!({"type":"run.started", "sessionId":"session:window", "runId":"run:window",
+        "payload":{"inputMessageId":"message:window", "workspaceBindings":[], "runtimeSnapshot":runtime}})).unwrap();
+    let events = journal.read_events("session:window", 0).unwrap();
+    let saved = &events.last().unwrap()["payload"]["runtimeSnapshot"]["provider"];
+    assert_eq!(saved["contextTargetTokens"], 512_000);
+    assert_eq!(saved["minimumOutputTokens"], 1025);
+    let frozen = journal
+        .run_provider_runtime("session:window", "run:window", "agent")
+        .unwrap();
+    assert_eq!(frozen.context_window_tokens, 1_000_000);
+    assert_eq!(frozen.max_output_tokens, 384_000);
+}
+
+#[test]
 fn input_token_calibration_key_is_validated_and_preserved_in_the_run_journal() {
     let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
     journal
