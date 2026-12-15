@@ -301,8 +301,8 @@ textarea {
   min-height: 32px;
   padding: 0 3px;
 }
-.achbit-gui-sidebar-brand .achbit-gui-brand { justify-self: start; max-width: 100%; font-size: calc(25px * var(--ac-ui-font-scale, 1)); }
-.achbit-gui-sidebar-brand .achbit-gui-brand__mark { color: var(--ac-foreground-strong); background: transparent; border-radius: 0; }
+.achbit-gui-sidebar-brand .achbit-gui-brand { justify-self: start; max-width: 100%; gap: 6px; font-size: calc(20px * var(--ac-ui-font-scale, 1)); color: var(--sidebar-ink); }
+.achbit-gui-sidebar-brand .achbit-gui-brand__mark { color: inherit; background: transparent; border-radius: 0; }
 .achbit-gui-sidebar-brand .achbit-gui-brand__mark,
 .achbit-gui-sidebar-brand .achbit-gui-brand__mark svg {
   width: var(--brand-mark-size);

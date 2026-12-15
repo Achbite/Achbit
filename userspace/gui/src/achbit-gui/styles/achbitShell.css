@@ -1,4 +1,8 @@
 .achbit-gui-left-rail {
+  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 80%, var(--ac-sidebar));
+  --sidebar-secondary: color-mix(in srgb, var(--ac-foreground) 61%, var(--ac-sidebar));
+  --sidebar-inset: 7px;
+  --sidebar-indent: 24px;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -40,7 +44,7 @@
   width: fit-content; min-width: var(--settings-diameter); height: var(--settings-diameter); min-height: var(--settings-diameter);
   margin: 0; margin-inline-start: calc((32px - var(--settings-diameter)) / 2); padding: 0;
   border: 0; border-radius: 999px; background: transparent;
-  color: var(--ac-foreground); font-size: calc(var(--ac-font-label) * var(--settings-scale)); font-weight: var(--ac-weight-medium);
+  color: var(--sidebar-ink); font-size: calc(var(--ac-font-label) * var(--settings-scale)); font-weight: var(--ac-weight-medium);
 }
 .achbit-gui-sidebar-settings > svg { justify-self: center; width: calc(17px * var(--settings-scale)); height: calc(17px * var(--settings-scale)); }
 .achbit-gui-sidebar-settings > span:not([hidden]) { padding-inline-end: 14px; }
@@ -78,13 +82,12 @@
 .achbit-gui-sidebar-action--primary:active:not(:disabled) { background: var(--ac-surface-active); }
 .achbit-gui-sidebar-action--primary {
   min-height: 32px;
-  margin-bottom: 6px;
-  padding-inline: 7px;
-  gap: 8px;
+  padding-inline: var(--sidebar-inset);
+  gap: 6px;
   border: 0;
   border-radius: 11px;
   justify-content: flex-start;
-  color: var(--ac-foreground-strong);
+  color: var(--sidebar-ink);
   font-weight: var(--ac-weight-medium);
 }
 .achbit-gui-sidebar-action--primary > svg { width: 18px; height: 18px; }
@@ -107,7 +110,7 @@
   /* Rows truncate their labels, so this directory never scrolls sideways. */
   overflow-x: hidden;
   overflow-y: auto;
-  gap: 3px;
+  gap: 4px;
 }
 
 /* Only the scrolling list fades, and only while there are more rows below. */
@@ -271,27 +274,25 @@
 }
 .achbit-local-agent-settings__close { -webkit-app-region: no-drag; app-region: no-drag; }
 
-.achbit-gui-sidebar-actions,
 .achbit-gui-session-list,
 .achbit-gui-project-archive-list,
 .achbit-gui-project-archive-group,
 .achbit-gui-project-archive-group__sessions {
   display: grid;
-  gap: 3px;
 }
 
-.achbit-gui-sidebar-actions { flex: none; }
+.achbit-gui-sidebar-actions { display: grid; flex: none; gap: 3px; }
 .achbit-gui-sidebar-section__heading {
   display: flex;
   min-height: 27px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 13px;
-  padding: 0 5px;
+  margin-top: 15px;
+  padding: 0 var(--sidebar-inset);
   border-radius: 8px;
 }
-.achbit-gui-sidebar-group-toggle.ac-button { flex: 1; justify-content: flex-start; padding-inline: 0 3px; color: var(--ac-faint); font-size: var(--ac-font-label); font-weight: var(--ac-weight-medium); }
+.achbit-gui-sidebar-group-toggle.ac-button { flex: 1; justify-content: flex-start; padding-inline: 0 3px; color: var(--sidebar-secondary); font-size: var(--ac-font-body); font-weight: var(--ac-weight-medium); }
 
 .achbit-gui-sidebar-section__heading--project {
   margin-top: 4px;
@@ -322,7 +323,7 @@
 }
 
 .achbit-gui-project-archive-list {
-  gap: 5px;
+  gap: 8px;
 }
 
 .achbit-gui-project-archive-group {
@@ -376,7 +377,7 @@
   min-height: var(--ac-navigation-row);
   align-items: center;
   gap: 4px;
-  padding: 0 3px 0 6px;
+  padding: 0 3px 0 var(--sidebar-inset);
   border-radius: var(--ac-radius-control);
 }
 
@@ -384,8 +385,9 @@
   background: var(--ac-surface-hover);
 }
 
-.achbit-gui-project-archive-group--current > .achbit-gui-project-archive-group__title {
-  color: var(--ac-foreground-strong);
+.achbit-gui-project-archive-group--current .achbit-gui-project-archive-group__select,
+.achbit-gui-project-archive-group__select:is(:hover, :focus-visible) {
+  color: var(--ac-foreground);
 }
 
 .achbit-gui-project-archive-group__select {
@@ -394,15 +396,14 @@
   min-height: var(--ac-navigation-row);
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--ac-foreground);
+  color: var(--sidebar-ink);
   cursor: pointer;
   font-size: var(--ac-font-body);
-  font-weight: var(--ac-weight-semibold);
-  font-synthesis-weight: auto;
+  font-weight: var(--ac-weight-regular);
   text-align: left;
 }
 
@@ -453,8 +454,7 @@
 }
 
 .achbit-gui-project-archive-group__sessions {
-  margin-inline-start: 15px;
-  padding-left: 6px;
+  margin-inline-start: var(--sidebar-indent);
 }
 
 /* The data projection already limits the rows. Never clip the last one at larger type or density. */
@@ -462,14 +462,14 @@
 
 .achbit-gui-project-sessions-toggle {
   display: block;
-  min-height: 28px;
-  padding: 0 8px;
+  min-height: var(--ac-navigation-row);
+  padding: 0 var(--sidebar-inset);
   border: 0;
   border-radius: var(--ac-radius-control);
   background: transparent;
-  color: var(--ac-faint);
+  color: var(--sidebar-secondary);
   font: inherit;
-  font-size: var(--ac-font-caption);
+  font-size: var(--ac-font-label);
   text-align: left;
   cursor: pointer;
 }
@@ -507,18 +507,14 @@
   align-items: center;
   justify-content: flex-start;
   gap: 7px;
-  padding: 0 3px 0 8px;
+  padding: 0 3px 0 var(--sidebar-inset);
   border: 0;
   border-radius: var(--ac-radius-control);
   background: transparent;
-  color: var(--ac-muted);
+  color: var(--sidebar-ink);
   cursor: pointer;
   font-size: var(--ac-font-body);
   text-align: left;
-}
-
-.achbit-gui-session-list .achbit-gui-session-row > button:first-child {
-  padding-left: 9px;
 }
 
 .achbit-gui-session-row > button:first-child:hover,
@@ -570,6 +566,15 @@
   }
 }
 
+/* Conversation and its task/output rail share one continuous canvas. */
+.achbit-gui-shell {
+  --conversation-paper: var(--ac-surface);
+}
+
+:root[data-product='achbit-gui']:not([data-theme$='dark']) .achbit-gui-shell:has(.local-agent--workbench:not(.local-agent--empty)) {
+  --conversation-paper: var(--ac-surface-raised);
+}
+
 .achbit-gui-session-main {
   position: relative;
   min-width: 0;
@@ -577,25 +582,12 @@
   overflow: hidden;
   margin-bottom: 0;
   border-radius: var(--ac-radius-inner) 0 0 0;
-  background: var(--ac-surface);
+  background: var(--conversation-paper);
 }
 
 .achbit-gui-session-header {
   min-width: 0;
   height: 100%;
-}
-
-.achbit-gui-context-panel {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  overflow: auto;
-  padding: 12px 16px 0;
-  border-radius: 0;
-  border-left: 0;
-  background: var(--ac-surface);
 }
 
 .achbit-gui-agent-summary, .achbit-gui-agent-member { display:flex; align-items:center; gap:8px; width:100%; border:0; border-radius:4px; background:transparent; color:var(--ac-muted); padding:6px 0; font:inherit; font-size:var(--ac-font-caption); text-align:left; cursor:pointer; }
@@ -917,13 +909,15 @@
   display: flex;
   min-width: 0;
   align-items: center;
-  height: 34px;
+  min-height: 34px;
+  flex: 0 1 max-content;
 }
 
-/* Keep the full pointer target while the gauge follows the model label. */
+/* Explicit width includes the whole hit target in WebKit's intrinsic measurement. */
 .achbit-session-model .achbit-session-model__context {
   display: grid;
-  flex: 0 0 30px;
+  flex: none;
+  width: 30px;
   height: 30px;
   place-items: center;
   padding: 0;
@@ -964,7 +958,7 @@
   --achbit-context-output: var(--ac-context-output);
   position: absolute;
   right: 0;
-  bottom: 38px;
+  bottom: calc(100% + 4px);
   z-index: 16;
   display: grid;
   width: min(410px, calc(100vw - 36px));
@@ -1364,8 +1358,11 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 29px;
-  max-width: min(230px, 28vw);
+  min-height: 29px;
+  height: auto;
+  width: max-content;
+  flex: 0 1 auto;
+  line-height: 1.4;
   padding: 0 6px;
   min-width: 0;
   border: 0;
@@ -1378,10 +1375,12 @@
 
 .achbit-session-model__selector > span:first-child {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
+
+.achbit-session-model__selector > svg { flex: none; }
 
 .achbit-session-model__selector-effort {
   flex-shrink: 0;
@@ -1400,8 +1399,8 @@
 
 .achbit-session-model__menu {
   --ac-model-border: color-mix(in srgb, var(--ac-border) 55%, transparent);
-  position: absolute; z-index: 30; right: 0; bottom: 38px;
-  width: min(316px, calc(100vw - 40px)); padding: 13px 12px 11px;
+  position: absolute; z-index: 30; right: 0; bottom: calc(100% + 4px);
+  width: min(316px, calc(100vw - 80px)); padding: 13px 12px 11px;
   border: 1px solid var(--ac-model-border); border-radius: 16px;
   background: var(--ac-surface-raised); box-shadow: var(--ac-shadow-panel);
 }
@@ -1422,9 +1421,10 @@
 .achbit-session-model__heading { display: grid; grid-template-columns: var(--ac-control-size) minmax(0, 1fr) var(--ac-control-size); align-items: start; gap: 5px; }
 .achbit-session-model__heading > .ac-icon-button { margin-top: 4px; }
 .achbit-session-model__menu .achbit-session-model__current { display: grid; justify-items: center; gap: 4px; padding: 6px 2px 8px; text-align: center; min-width: 0; }
+.achbit-session-model__current strong, .achbit-session-model__menu-title, .achbit-session-model__model-list button > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .achbit-session-model__current strong { font-size: calc(19px * var(--ac-ui-font-scale, 1)); font-weight: 600; letter-spacing: -.5px; }
 .achbit-session-model__current span { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; max-width: 100%; color: var(--ac-muted); }
-.achbit-session-model__current span > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.achbit-session-model__current span > b { min-width: 0; white-space: normal; overflow-wrap: anywhere; font-weight: 400; }
 .achbit-session-model__current span > svg { flex-shrink: 0; }
 .achbit-session-model__efforts { display: flex; margin-top: 11px; }
 .achbit-session-model__efforts > .ac-button { flex: 1 0 auto; }

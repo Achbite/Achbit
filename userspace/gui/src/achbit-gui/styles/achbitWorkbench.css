@@ -3,6 +3,8 @@
   --ac-rail-width: 46px;
   --ac-drawer-width: min(var(--ac-navigation-width), calc(100vw - 54px));
   --ac-sidebar-width: var(--ac-navigation-width);
+  --ac-conversation-shadow: 0 0 14px color-mix(in srgb, var(--ac-shadow-color) 5%, transparent),
+    0 2px 5px color-mix(in srgb, var(--ac-shadow-color) 4%, transparent);
   --ac-pane-line: color-mix(in srgb, var(--ac-border) 42%, transparent);
   --ac-navigation-leading: calc(var(--ac-navigation-inset) + 3 * var(--ac-control-size) + 2 * var(--ac-navigation-control-gap) + var(--ac-navigation-title-gap));
   --ac-title-inset: max(8px, calc(var(--ac-navigation-leading) - var(--ac-sidebar-width)));
@@ -121,7 +123,20 @@
 .achbit-gui-shell:has(.local-agent--reading) { grid-template-columns: minmax(0, 1fr); }
 .achbit-gui-main-surfaces { display: contents; }
 .achbit-gui-session-main { grid-column: 1; grid-row: 1; }
-.achbit-gui-context-panel { grid-column: 2; grid-row: 1; }
+.achbit-gui-context-panel {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow: auto;
+  padding: 12px 16px 0;
+  border-radius: 0;
+  border-left: 0;
+  background: var(--conversation-paper);
+}
 .achbit-gui-context-panel > .achbit-gui-task-list-card { flex: none; }
 .achbit-gui-shell--no-context .achbit-gui-session-main,
 .achbit-gui-shell:has(.local-agent--reading) .achbit-gui-session-main { border-radius: var(--ac-radius-inner) 0 0 0; }
@@ -162,8 +177,10 @@
   /* Leave the Reader its original full allocation. Otherwise preserve both fact groups above the transcript. */
   .achbit-gui-shell:has(.achbit-gui-context-panel):not(:has(.local-agent--reading)) { grid-template-rows: auto minmax(0,1fr); }
   .achbit-gui-shell:has(.achbit-gui-context-panel):not(:has(.local-agent--reading)) .achbit-gui-session-main { grid-row: 2; border-radius: 0; }
-  .achbit-gui-context-panel { display: grid; grid-area: 1 / 1; grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start; gap: 5px; max-height: min(24vh,164px); padding: 5px; overflow: auto; border-radius: var(--ac-radius-inner) 0 0 0; }
+  .achbit-gui-context-panel { display: grid; grid-area: 1 / 1; grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start; gap: 10px; max-height: min(24vh,164px); padding: 9px 10px; overflow: auto; border-radius: var(--ac-radius-inner) 0 0 0; }
   .achbit-gui-context-panel > .achbit-gui-task-list-card { gap: 3px; padding: 5px 7px; overflow: auto; max-height: min(22vh,148px); }
+  .achbit-gui-context-panel .achbit-gui-task-list-card__title { margin-bottom: 2px; }
+  .achbit-gui-context-panel .achbit-gui-task-list-card__empty { min-height: 24px; }
   .achbit-gui-context-panel > .local-agent__resource-error { grid-column: 1 / -1; }
   .achbit-gui-context-rail { display: none; }
 }
@@ -207,6 +224,11 @@
 /* Keep tabs aligned with their document pane. When the strip has too little
    room for both a file tab and its actions, use the two halves of the header. */
 .achbit-gui-titlebar .reader-header-tabs { container: reader-strip / inline-size; }
+/* Seat the tabs closer to the page. Keep the two-row layout for narrow panes. */
+@container reader-strip (min-width: 236px) {
+  .achbit-gui-titlebar .reader-tabs__list,
+  .achbit-gui-titlebar .reader-tabs > .reader-icon-button { margin-block-start: 10px; }
+}
 @container reader-strip (max-width: 235px) {
   .achbit-gui-titlebar .reader-tabs {
     display: grid;
@@ -258,7 +280,7 @@
   .achbit-local-agent-settings .settings-center { flex-direction: column; }
   .settings-navigation-slot { flex: none; }
   .achbit-local-agent-settings .settings-nav { width: 100%; padding: 8px; border: 0; }
-  .achbit-local-agent-settings .settings-nav__title, .achbit-local-agent-settings .settings-search > span { display: none; }
+  .achbit-local-agent-settings .settings-nav__title { display: none; }
   .achbit-local-agent-settings .settings-search { margin-bottom: 5px; }
   .achbit-local-agent-settings .settings-nav-group { display: flex; gap: 3px; margin: 0; overflow-x: auto; }
   .achbit-local-agent-settings .settings-nav-item { flex: none; width: auto; margin: 0; }

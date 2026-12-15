@@ -9,7 +9,8 @@
   padding: 14px 16px;
   border: 1px solid var(--ac-pane-line, var(--ac-border));
   border-radius: var(--ac-radius-inner);
-  background: var(--ac-surface);
+  background: var(--conversation-paper, var(--ac-surface));
+  box-shadow: var(--ac-conversation-shadow);
 }
 .achbit-gui-task-list-card__title {
   align-items: baseline;
@@ -28,7 +29,7 @@
 .achbit-gui-task-list { display: grid; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .achbit-gui-task-item { display: grid; grid-template-columns: 8px minmax(0, 1fr); align-items: start; gap: 9px; padding: 9px 0; }
 .achbit-gui-task-item__dot { width: 7px; height: 7px; margin-top: .46em; border-radius: 50%; background: var(--ac-faint); }
-.achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot { background: var(--ac-accent); }
+.achbit-gui-task-item[data-status='inProgress'] .achbit-gui-task-item__dot { background: var(--run-ink); }
 .achbit-gui-task-item[data-status='blocked'] .achbit-gui-task-item__dot { background: var(--ac-warning); }
 .achbit-gui-task-item[data-status='completed'] .achbit-gui-task-item__dot { background: var(--ac-success); }
 /* Both flex items are measured in this row. Reserve the complete localized status before wrapping the title.

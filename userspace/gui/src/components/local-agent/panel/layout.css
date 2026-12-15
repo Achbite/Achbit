@@ -1,5 +1,4 @@
 .local-agent {
-  --conversation-paper: var(--ac-surface);
   position: relative;
   display: grid;
   min-width: 0;
@@ -9,13 +8,8 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 58px minmax(0, 1fr) auto;
   overflow: hidden;
-  background: var(--conversation-paper);
+  background: var(--conversation-paper, var(--ac-surface));
   color: var(--ac-foreground);
-}
-
-/* Only the conversation changes paper. Reader, sidebars and controls keep their own surfaces. */
-:root[data-product='achbit-gui']:not([data-theme$='dark']) .local-agent--workbench:not(.local-agent--empty) {
-  --conversation-paper: var(--ac-surface-raised);
 }
 
 .local-agent__header {

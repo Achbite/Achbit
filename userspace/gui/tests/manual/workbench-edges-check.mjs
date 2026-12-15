@@ -32,9 +32,10 @@ export async function checkWorkbenchEdges({ navigate, evaluate, until, frame, cm
     await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`); await frame();
     const r=await box(pane),tab=await box('.reader-tab--active [role=tab]'),tree=await box('.reader-tree-panel'),doc=await box('.reader-panes');
     const docX=Math.max(r.left+24,Math.min(doc.right-24,tab.x+tab.width/2)),treeX=tree.x+tree.width/2;
-    const topRow=await colors([docX,treeX].flatMap(x=>[0,1,3,5].map(d=>[x,r.y+d])));
-    const documentTop=topRow.slice(0,4),treeTop=topRow.slice(4);
-    await record('reader-no-header-strokes-'+theme,{documentTop,treeTop},new Set(documentTop).size===1 && new Set(treeTop).size===1 && documentTop[0]!==treeTop[0]);
+    const chat=await box(view);
+    const topRow=await colors([chat.left+16,docX,treeX].flatMap(x=>[0,1,3,5].map(d=>[x,r.y+d])));
+    const conversationTop=topRow.slice(0,4),documentTop=topRow.slice(4,8),treeTop=topRow.slice(8);
+    await record('reader-no-header-strokes-'+theme,{conversationTop,documentTop,treeTop},new Set(topRow).size===1);
   }
   await evaluate(`document.documentElement.dataset.theme='light'`); await frame();
   const before=await box(pane); await click(gear); await until(q('.settings-search input'));

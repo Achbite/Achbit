@@ -95,8 +95,16 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   })`);
   assert.deepEqual(frames.map(card => card.title), ['任务', '产出']);
   await record('workbench-context-cards', frames, await background('.achbit-gui-context-panel') === mainFill &&
+    await background('.achbit-gui-session-main .local-agent') === mainFill &&
     frames.every(card => card.fill === mainFill && card.widths.every(width => width === '1px') &&
       card.radii.every(radius => parseFloat(radius) > 0)));
+  const surfaces = await evaluate(`(() => {
+    const style = getComputedStyle(document.querySelector('.local-agent__composer--message'), '::before');
+    return [style, ...Array.from(document.querySelectorAll(${JSON.stringify(cards)}), element => getComputedStyle(element))]
+      .map(s => [s.boxShadow, s.borderTopColor]);
+  })()`);
+  assert.notEqual(surfaces[0][0], 'none');
+  for (const card of surfaces.slice(1)) assert.deepEqual(card, surfaces[0]);
   const heading = '.achbit-gui-titlebar .local-agent__heading';
   const modes = '.achbit-gui-sidebar-brand .project-collaboration-control [role="radiogroup"]';
   assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
