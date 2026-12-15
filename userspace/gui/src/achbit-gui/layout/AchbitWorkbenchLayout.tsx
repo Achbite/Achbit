@@ -659,17 +659,20 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <CloseButton aria-label={t(language, 'agent.session.cancel')} disabled={catalogBusy}
                 onClick={() => setDeleteSessionCandidate(null)} />
             </PanelHeader>
-            <p className="achbit-gui-text-dialog__message">
-              {t(language, 'achbitGui.session.deleteConfirm', {
-                title: deleteSessionCandidate.title || t(language, 'agent.session.newTitle'),
-              })}
-            </p>
-            <SessionDeleteImpact key={deleteSessionCandidate.id} session={deleteSessionCandidate} language={language}/>
-            {deleteSessionError && (
-              <p className="achbit-gui-text-dialog__error" role="alert">
-                {deleteSessionError}
+            <div className="achbit-gui-delete-body">
+              <p className="achbit-gui-text-dialog__message">
+                {t(language, 'achbitGui.session.deleteConfirm', {
+                  title: deleteSessionCandidate.title || t(language, 'agent.session.newTitle'),
+                })}
               </p>
-            )}
+              <p className="achbit-gui-text-dialog__message">{t(language, 'agent.message.branchRetained')}</p>
+              <SessionDeleteImpact key={deleteSessionCandidate.id} session={deleteSessionCandidate} language={language}/>
+              {deleteSessionError && (
+                <p className="achbit-gui-text-dialog__error" role="alert">
+                  {deleteSessionError}
+                </p>
+              )}
+            </div>
             <footer>
               <Button disabled={catalogBusy} onClick={() => setDeleteSessionCandidate(null)}>
                 {t(language, 'agent.session.cancel')}

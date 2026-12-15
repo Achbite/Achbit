@@ -48,10 +48,13 @@ export function SessionDeleteImpact({session,language}:{session:ConversationSess
     const run=statuses[s.id]?.run;
     return run && ['running','waiting','releasing','releaseFailed'].includes(run.status)?[{...s,run}]:[];
   });
+  const related = members.length > 0 || attempts.length > 0;
+  if (!related && !runs.length) return null;
+  const counts = { members: members.length, attempts: attempts.length };
+  const summary = members.length && attempts.length ? 'achbitGui.session.deleteImpact'
+    : members.length ? 'achbitGui.session.deleteMembers' : 'achbitGui.session.deleteAttempts';
   return <section className="achbit-gui-delete-impact">
-    <p>{t(language,'agent.message.branchRetained')}</p>
-    {view && <p role="status">{t(language,'achbitGui.session.deleteImpact',{members:members.length,attempts:attempts.length})}</p>}
-    {(members.length>0 || attempts.length>0) && <details><DisclosureSummary>{t(language,'achbitGui.session.deleteRelated')}</DisclosureSummary>
+    {related && <details><DisclosureSummary>{t(language, summary, counts)}</DisclosureSummary>
       {members.length>0 && <p>{members.map(m=>m.name).join(language==='zh-CN'?'、':', ')}</p>}
       {attempts.length>0 && <ul>{attempts.map(({title,memberId,attempt})=><li key={attempt.id}>{members.find(m=>m.id===memberId)?.name ?? memberId}
         {' · '}{title}{' · '}{t(language,'collaboration.'+attempt.status)}</li>)}</ul>}
