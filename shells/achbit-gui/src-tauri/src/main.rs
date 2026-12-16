@@ -353,14 +353,16 @@ fn main() {
     let pet_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         desktop_pet::achbit_pet_ready,
         desktop_pet::achbit_pet_drag,
+        #[cfg(windows)]
+        desktop_pet::achbit_pet_hover,
         desktop_pet::achbit_pet_menu
     ];
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         desktop_pet::achbit_desktop_pet,
         desktop_pet::achbit_pet_typing,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         desktop_pet::quick::achbit_pet_quick_claim,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         desktop_pet::quick::achbit_pet_quick_reply,
         native_path_dialog::achbit_pick_path,
         open_file::achbit_open_file,

@@ -112,9 +112,9 @@ In Settings → Appearance, choose a pet under Desktop pet (Composer pet in the 
 
 In the desktop app, a built-in pet floats in its own transparent window until you turn it off or quit Achbit. Drag it by the body and release to park it. The pet remembers its relative position within the display work area. Tap its head for a heart, its body for a wave or its feet for a hop. Double-click to play ball or press and hold for a scratch. Typing makes a built-in octopus alternate its arms on a small keyboard.
 
-On **macOS**, hover over a built-in floating pet and choose **Message** to start a separate chat. This requires a ready local Host and an enabled default model. Your current conversation and draft stay in place.
+On **macOS or Windows**, hover over a built-in floating pet and choose **Message** to start a separate chat. This requires a ready local Host and an enabled default model. Your current conversation and draft stay in place.
 
-- Press **Return** to send. Use **Shift+Return** or **Option+Return** for a new line.
+- Press **Enter** (Return on macOS) to send. Use **Shift+Enter** for a new line. **Alt+Enter** on Windows and **Option+Return** on macOS also insert a new line.
 - Press **Esc** or click away to collapse the editor. Choose **Resume** to continue the unsent draft. A failed submission also keeps it.
 - After acceptance, **View chat** opens the new conversation. The reply may still be in progress. After 15 seconds a message still awaiting confirmation stays pending. You can collapse the editor while it waits. A delayed acceptance opens the same chat through **View chat**. If the workbench never claimed the message, the draft becomes editable again.
 

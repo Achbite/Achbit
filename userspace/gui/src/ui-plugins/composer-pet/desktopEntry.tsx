@@ -115,5 +115,13 @@ const updates = new Channel<Update>(update => {
   } else if ('typing' in update) controls?.typing(update.typing);
   else controls?.setSleeping(update.sleeping);
 });
-const instance = new URLSearchParams(location.search).get('instance');
+const options = new URLSearchParams(location.search);
+const instance = options.get('instance');
+if (options.get('hover') === 'native') {
+  const notify = (inside: boolean) => {
+    void invoke('achbit_pet_hover', { instance, inside }).catch(error => console.error('Pet hover', error));
+  };
+  document.documentElement.addEventListener('pointerenter', event => { if (!event.buttons) notify(true); });
+  document.documentElement.addEventListener('pointerleave', () => notify(false));
+}
 void invoke('achbit_pet_ready', { instance, updates, position: readPosition() }).catch(error => console.error('Pet startup', error));

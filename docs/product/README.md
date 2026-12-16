@@ -16,7 +16,7 @@ Use this manual to find out how to use the running copy of Achbit, which limits 
 | Reopen a saved conversation or find the result of a particular tool call | [Read a conversation in the GUI](conversation-reading.md) · [Query Session records](session-query.md) |
 | Review a turn’s file edits, open an HTML version or read Shell output | [File changes](conversation-reading.md#reviewing-file-changes) · [HTML previews](interactive-previews.md#content-and-versions) · [Shell results](conversation-reading.md#folded-shell-results) |
 | Set up a team or check an assignment | [Project collaboration](model-services.md#project-collaboration) |
-| Start a chat from the macOS desktop pet | [Composer pets](ui-plugins.md#composer-pets) |
+| Start a chat from the desktop pet on macOS or Windows | [Composer pets](ui-plugins.md#composer-pets) |
 | Create a document, deliver an existing file or show an interactive component | [Document delivery](document-delivery.md) · [Interactive previews](interactive-previews.md) |
 | Design or review a page, component or preview within a project's own conventions | [Frontend Design Skill](../plugins/achbit-frontend-design/SKILL.md) |
 | Choose a data access strategy, diagnose latency or plan recovery | [Backend Design Skill](../plugins/achbit-backend-design/SKILL.md) |

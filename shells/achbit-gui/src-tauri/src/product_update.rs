@@ -424,9 +424,9 @@ async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
         };
         let nonce = state.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         let manual = state.install_requested.swap(false, Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let (pet_hold, pet_draft) = crate::desktop_pet::quick::hold_for_update(app, manual).await?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let pet_draft = false;
         if pet_draft && !manual {
             state.publish(app, "waiting", Some("interface"), None);
@@ -489,7 +489,7 @@ async fn check(app: &AppHandle, manual_check: bool) -> Result<(), String> {
             confirmed = false;
             state.publish(app, "waiting", Some("interface"), None);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         drop(pet_hold);
         let _ = app.emit("achbit:update-resume", ());
         let _ = tokio::time::timeout(Duration::from_secs(10), state.wake.notified()).await;
