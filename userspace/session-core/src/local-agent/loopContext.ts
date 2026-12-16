@@ -3,7 +3,7 @@ import type { RunRuntimeSnapshot, ContextCompositionReceipt, NewSessionEvent } f
 import type { SessionCapabilities } from './plugins.js';
 import { modelContextEvents } from './modelContext.js';
 import { LoopFailure } from './loopFailure.js';
-import { estimateContextInput } from './contextBudget.js';
+import { conversationBudget, estimateContextInput, requestOutputLimit } from './contextBudget.js';
 import { scheduledContextCompaction, automaticCompactionCutoff } from './compaction.js';
 import type { ContextCompactionRequestEvent } from './compaction.js';
 import { runInputMessageEvent } from './contextComposer.js';
@@ -12,32 +12,38 @@ import { runRuntimeSnapshot, runWorkspaceContext, throwIfAborted, providerTurnSe
 import { stageForRequest } from './sessionCapabilities.js';
 import { consumeTextProvider } from './loopProvider.js';
 
-export function prepareTurnBudget(
-  snapshot: LoopSnapshot, runId: string, runtime: RunRuntimeSnapshot, receipt: ContextCompositionReceipt,
-  capabilities: SessionCapabilities, nextId: (kind: string) => string,
-): Extract<NewSessionEvent, { type: 'context.compaction.requested' }> | null {
-  const compaction = capabilities.compaction;
-  snapshot = { ...snapshot, events: modelContextEvents(snapshot.events) };
+function effectiveBudget(runtime: RunRuntimeSnapshot, capabilities: SessionCapabilities) {
   const budget = Math.min(capabilities.context.windowTokens(runtime), runtime.provider.contextWindowTokens);
   if (!Number.isSafeInteger(budget) || budget <= runtime.provider.maxOutputTokens) {
     throw new LoopFailure('context_budget_invalid', '上下文预算必须为正整数，并为模型输出保留空间。');
   }
+  return conversationBudget(runtime.provider, budget);
+}
+
+export function prepareTurnBudget(
+  snapshot: LoopSnapshot, runId: string, runtime: RunRuntimeSnapshot, receipt: ContextCompositionReceipt,
+  capabilities: SessionCapabilities, nextId: (kind: string) => string,
+): { compaction: Extract<NewSessionEvent, { type: 'context.compaction.requested' }> } | { maxOutputTokens: number } {
+  const compaction = capabilities.compaction;
+  snapshot = { ...snapshot, events: modelContextEvents(snapshot.events) };
+  const budget = effectiveBudget(runtime, capabilities);
   // Handoff has no replayable history to compact, but its new user input and
   // reader schema still consume the same Provider input/output budget.
   if (compaction && snapshot.state.contextHandoff?.status !== 'reading') {
     const boundary = boundaryCompactionEvent(snapshot, runId, runtime, receipt, capabilities, 'nextRun', nextId);
-    if (boundary) return boundary;
-    const cutoff = compaction.pressureCutoff(snapshot, runId, receipt, runtime, budget);
-    if (cutoff !== null) return { type: 'context.compaction.requested', sessionId: snapshot.state.sessionId, runId,
-      payload: { compactionId: nextId('compaction'), providerRequestId: nextId('provider-request'), trigger: 'pressure', coveredThroughSequence: cutoff } };
+    if (boundary) return { compaction: boundary };
+    const cutoff = compaction.pressureCutoff(snapshot, runId, receipt, runtime, budget.capacity);
+    if (cutoff !== null) return { compaction: { type: 'context.compaction.requested', sessionId: snapshot.state.sessionId, runId,
+      payload: { compactionId: nextId('compaction'), providerRequestId: nextId('provider-request'), trigger: 'pressure', coveredThroughSequence: cutoff } } };
   }
   const estimateInput = compaction?.estimateInput ?? estimateContextInput;
-  if (estimateInput(snapshot, receipt, runtime) + runtime.provider.maxOutputTokens >= budget) {
+  const maxOutputTokens = requestOutputLimit(budget, runtime.provider.maxOutputTokens, estimateInput(snapshot, receipt, runtime));
+  if (maxOutputTokens <= 0) {
     throw new LoopFailure('context_input_budget_exceeded', compaction
       ? '当前输入与工具定义加上输出预留已达到上下文预算；没有可继续压缩的历史。原始输入与资源保持完整。'
       : '当前输入与工具定义加上输出预留已达到上下文预算；当前组合未启用压缩。原始输入与资源保持完整。');
   }
-  return null;
+  return { maxOutputTokens };
 }
 
 export function boundaryCompactionEvent(
@@ -77,7 +83,14 @@ export async function performContextCompaction(
     const cutoff = requestEvent.payload.coveredThroughSequence;
     const runtime = runRuntimeSnapshot(snapshot, runId);
     if (!lease.implementation.compaction) throw new LoopFailure('compaction_unavailable', 'This session has no context compaction component.');
+    const budget = effectiveBudget(runtime, lease.implementation);
+    const { estimateInput } = lease.implementation.compaction;
+    const outputLimit = (receipt: ContextCompositionReceipt, ceiling: number) =>
+      requestOutputLimit(budget, ceiling, estimateInput(snapshot, receipt, runtime), true);
     const prepared = await lease.implementation.compaction.prepare({
+      // Cache alignment must not consume the space needed to finish the handoff.
+      canReplayPrefix: receipt => outputLimit(receipt, runtime.provider.maxOutputTokens)
+        >= Math.min(budget.reserveTokens, runtime.provider.maxOutputTokens),
       toolStage: stageForRequest(lease.implementation, runtime, snapshot.state),
       instructionProjectors: deps.composition.instructionProjectors,
       toolGuidance: deps.composition.toolGuidance,
@@ -91,13 +104,17 @@ export async function performContextCompaction(
       requestEvent,
     }, signal);
     throwIfAborted(signal);
+    const maxOutputTokens = outputLimit(prepared.receipt, prepared.request.maxOutputTokens);
+    if (maxOutputTokens <= 0) {
+      throw new LoopFailure('context_input_budget_exceeded', '历史摘要请求已超出可用窗口，原始历史保持完整。');
+    }
     await commit({
       type: 'context.composed',
       sessionId: snapshot.state.sessionId,
       runId,
       payload: prepared.receipt,
     });
-    const compacted = await consumeTextProvider(prepared.request, deps, signal);
+    const compacted = await consumeTextProvider({ ...prepared.request, maxOutputTokens }, deps, signal);
     const facts: NewSessionEvent[] = [providerTurnSettledEvent(
       snapshot.state.sessionId,
       runId,

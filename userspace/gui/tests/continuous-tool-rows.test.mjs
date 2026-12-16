@@ -265,6 +265,15 @@ test('Shell rows keep one command and state; approval belongs to the pending use
   assert.match(render(pending,'zh-CN',{pendingApproval}), /local-agent__shell-approval/u);
   assert.doesNotMatch(render(pending,'zh-CN',{pendingApproval,reviewingApproval:true}), /local-agent__shell-approval/u);
   assert.doesNotMatch(render(pending,'zh-CN',{pendingApproval:{...pendingApproval,callId:'other'}}), /local-agent__shell-approval/u);
+  const approvals = [pendingApproval, { runId, callId: 'call:second' }].map(a => ({ ...a, preview: {} }));
+  const concurrent = render(pending, 'zh-CN', { run: { runId, status: 'running' },
+    pendingApproval: approvals[0], pendingApprovals: approvals, activities: [
+      ...approvals.map(a => ({ ...pending, activityId: a.callId, callId: a.callId, status: 'requested' })),
+      { ...local, status: 'active' }, { ...local, activityId: 'third', callId: 'call:third', status: 'requested' },
+    ] });
+  assert.match(concurrent, /2 项待授权/);
+  assert.match(concurrent, /1 项待执行/);
+  assert.match(concurrent, /1 项执行中/);
   layout.state.set('tool:tool:windows:expanded',true);
   const expanded = render(nonzero);
   assert.match(expanded,/tree-output/);

@@ -392,6 +392,14 @@ async fn run() {
         model_auth: Arc::new(model_auth::AuthService::default()),
         model_usage,
     };
+    // Only this Host owns the data root. Workers and guardian re-execs never
+    // acquire or replace this link. Drop it before releasing the root lease.
+    #[cfg(target_os = "macos")]
+    let _shell_owner = achbit_kernel_runtime::executors::retain_workspace_shell_owner(
+        &user_directories.data_dir.join("agent-runtime"),
+    )
+    .inspect_err(|error| eprintln!("shell_owner_image_unavailable: {error}"))
+    .ok();
     let history_worker = history::start(&state);
     let reading_host = state.clone();
     let execution = state.execution.clone();

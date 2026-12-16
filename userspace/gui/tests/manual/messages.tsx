@@ -37,6 +37,12 @@ const messages = [
 ].map((message, i) => ({ ...message, messageId: `message:${i}`, sequence: i + 1, createdAt: '2026-09-16T08:35:00Z',
   filesystemReferences: i === 0 ? [{ referenceId: 'reference:notes', workspaceId: 'workspace:preview', logicalPath: 'notes.txt',
     displayName: 'notes.txt', kind: 'file', mediaType: 'text/plain', byteLength: 120 }] : [], pluginSelections: [], feedback: null })) as SessionProjection['messages'];
+if (previewParams.has('code-spacing')) {
+  messages[3]!.content = [
+    '1. **状态** `enabled`', '   ```ts', '   const enabled = false;', '   ```', '   `false` 表示已停用。',
+    '', '普通段落 `enabled`', '', '```ts', 'showStatus();', '```',
+  ].join('\n');
+}
 if (previewParams.has('markdown-notes')) {
   messages[1]!.content = '甲轮引用[^注]。\n\n[^注]: 注释只属于第一条消息。';
   messages[3]!.content = '### 公共视觉规范\n\n- **字体与对比度：**页面标题。\n- **阴影与层级：**普通分组。\n- **按钮与容器：**布局根据**实际窗格宽度**换行。\n\n' + '长文附录。'.repeat(5000) + '\n\n乙轮首次[^注]、再次[^注]。\n\n[^注]: 注释只属于第二条消息。';

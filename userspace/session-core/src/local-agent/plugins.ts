@@ -87,6 +87,8 @@ export interface SessionCapabilities {
 export type InstructionSurface = {
   readonly runtime: RunRuntimeSnapshot;
   readonly userReply: boolean;
+  /** Retain an already presented conversation header without opening the user-reply stage. */
+  readonly replayConversationFormat?: boolean;
   readonly tools: readonly PreparedToolDescriptor[];
 };
 export type InstructionProjector = (text: string, surface: InstructionSurface) => string | undefined;

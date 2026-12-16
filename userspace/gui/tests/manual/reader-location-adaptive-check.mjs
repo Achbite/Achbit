@@ -18,7 +18,16 @@ export async function checkReaderLocationAndSize({ navigate, evaluate, until, cl
   await evaluate(q(summary)+'.focus()'); await key('Enter'); await until(q(copy)); await key('Tab'); assert.ok(await evaluate(`document.activeElement===${q(copy)}`));
   await key('Escape'); await until(`!${q(location)}.open && document.activeElement===${q(summary)}`);
   await record('location-outside-and-keyboard',{copied:'/fixture/Agent.md',blank:blank.blank,focusReturned:true,firstClickOperatedTree:true},true);
+  await click(tree); await until(`${q(tree)}.getAttribute('aria-pressed')==='true'`);
   await evaluate(`window.readerWorkbench.openDocument('responsive.html')`); await until(q(frameSelector));
+  const treeOpen = () => evaluate(`${q(tree)}.getAttribute('aria-pressed')==='true'`);
+  assert.equal(await treeOpen(), false, 'rendered HTML gets the space even if the prior text file used the tree');
+  const source = visiblePane+' .document-preview__toolbar button[aria-pressed]';
+  await click(source); await until(`${q(source)}.getAttribute('aria-pressed')==='true'`);
+  assert.equal(await treeOpen(), true, 'viewing source restores file navigation');
+  await click(source); await until(q(frameSelector)); assert.equal(await treeOpen(), false);
+  await click(tree); await frame(); assert.equal(await treeOpen(), true, 'the tree may still be opened during review');
+  await click(tree); await frame(); assert.equal(await treeOpen(), false);
   await until(`${q(frameSelector)}.getBoundingClientRect().width>300`); await evaluate(`void (window.readerFrame=${q(frameSelector)})`);
   const measure=async()=>{
     // Read both documents in the settled layout. The sidebar animates across the narrow breakpoint.

@@ -162,7 +162,7 @@ export type ProjectSetupAction = 'manage' | 'member' | 'template';
 type ProjectWorkspaceProps = {
   project: ProjectWorkTarget; parentSessionId: string; language: UiLanguage; active: boolean; onClose?(): void;
   onNavigate?(target: ProjectWorkTarget): void;
-  initialSetup?: ProjectSetupAction; focusOnOpen?: boolean;
+  initialSetup?: ProjectSetupAction;
 };
 function readAttempt(snapshot:CollaborationSnapshot|null, sessionId:string, target:AttemptTarget, returnToRail:boolean) {
   const task=snapshot?.tasks.find(t=>t.id===target.taskId && t.attempts.some(a=>a.id===target.attemptId));
@@ -235,7 +235,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   if (project.memberId || project.attempt) return <ProjectMemberReader key={JSON.stringify([parentSessionId,project.projectId,project.memberId])} {...props} project={project}/>;
   return <ProjectWorkOverview key={JSON.stringify([parentSessionId,project.projectId])} {...props} project={project}/>;
 }
-function ProjectWorkOverview({ project, parentSessionId, language, active, onClose, onNavigate, initialSetup, focusOnOpen = true }: ProjectWorkspaceProps) {
+function ProjectWorkOverview({ project, parentSessionId, language, active, onClose, onNavigate, initialSetup }: ProjectWorkspaceProps) {
   const { projectId } = project;
   const placement = onNavigate ? 'rail' : 'reader';
   const identity = useUiOwner('collaboration.project', undefined, { projectId, placement });
@@ -274,8 +274,8 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
     destination?.focus({preventScroll:true});
   }, [management]);
   useLayoutEffect(() => {
-    if (active && focusOnOpen && !workspace.current?.contains(document.activeElement)) head.current?.focus({ preventScroll: true });
-  }, [active, focusOnOpen]);
+    if (active && !workspace.current?.contains(document.activeElement)) head.current?.focus({ preventScroll: true });
+  }, [active]);
   const readerTrigger=useRef<HTMLElement|null>(null);
   const readMember = (memberId:string) => {
     readerTrigger.current?.focus({preventScroll:true});

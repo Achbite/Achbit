@@ -2,9 +2,11 @@
 //! identity or target project is placed in the child's environment.
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::path::PathBuf;
 
-use achbit_host_connection::member_mcp::{self, schema, DESCRIPTION};
+use achbit_host_connection::member_mcp;
 // The mailbox is scoped by its transport, never by fields selected by the caller.
 #[cfg(any(unix, windows, test))]
 pub(super) fn decode_request(bytes: &[u8]) -> Option<(String, Value)> {
@@ -149,7 +151,10 @@ fn call(_: &Path, _: &Value) -> Result<Value, String> {
     Err("member transport unavailable".into())
 }
 
+#[cfg(unix)]
 pub(super) fn pi_extension(helper: &Path, dir: &Path) -> String {
+    use member_mcp::{schema, DESCRIPTION};
+
     format!(
         r#"import {{ randomUUID, createHash }} from 'node:crypto';
 export default function(pi) {{

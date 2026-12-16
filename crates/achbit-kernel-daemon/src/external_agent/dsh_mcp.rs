@@ -1,11 +1,12 @@
 //! ACP's stdio MCP declaration has no per-tool deadline. Published npm builds
 //! also expose the official scoped MCP client as a Cordis plugin.
-use serde_json::json;
+#[cfg(unix)]
 use std::path::Path;
 
 pub(super) const DEADLINE_SECONDS: u64 = 630;
 pub(super) const RECEIPT: &str = "achbit-mcp-session";
 
+#[cfg(unix)]
 pub(super) fn append_args(
     args: &mut Vec<String>,
     program: &Path,
@@ -27,7 +28,7 @@ pub(super) fn append_args(
     let plugin = scratch.join("achbit-member-mcp.mjs");
     std::fs::write(&plugin, include_bytes!("dsh_member_mcp.mjs")).map_err(|e| e.to_string())?;
     // JSON is a YAML document. Quoted paths and arguments survive spaces unchanged.
-    let doc = json!([{"insert":[{"id":"achbit-member-mcp","name":plugin,"config":{
+    let doc = serde_json::json!([{"insert":[{"id":"achbit-member-mcp","name":plugin,"config":{
         "vendorClient":client,"command":helper,"args":["--collaboration-member","mcp-files",scratch],
         "birthSocket":scratch.join("birth.sock"),"cwd":cwd,"timeoutMs":DEADLINE_SECONDS*1000,"receipt":scratch.join(RECEIPT)
     }}]}]);

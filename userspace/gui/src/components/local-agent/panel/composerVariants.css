@@ -159,24 +159,23 @@
 /* Adapt to the conversation column, including split view inside a wide window. */
 .local-agent__composer-shell { container: composer / inline-size; min-width: 0; box-sizing: border-box; }
 .local-agent__composer, .local-agent__interaction-panel { box-sizing: border-box; width: 100%; }
-.local-agent__composer-footer { flex-wrap: nowrap; gap: 8px; }
+.local-agent__composer-footer { flex-wrap: wrap; gap: 4px 8px; }
 .local-agent__composer-tools { flex: 1 1 auto; }
 .local-agent__permission-control { min-width: 0; }
 .local-agent__permission-summary { display: flex; align-items: center; justify-content: center; width: 28px; padding: 5px !important; }
 .local-agent__permission-summary svg { display: block; width: 17px; height: 17px; flex: none; }
 .local-agent__permission-summary span { display: none; }
-.local-agent__composer-actions { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; }
+.local-agent__composer-actions { flex: 0 1 max-content; flex-wrap: nowrap; min-width: 0; max-width: 100%; }
 @container composer (max-width: 560px) {
   .local-agent__composer-footer { padding-inline: 8px; gap: 6px; }
   .local-agent__composer-tools { flex-shrink: 0; gap: 4px; }
-  .achbit-session-model__selector { max-width: 17em; gap: 5px; }
+  .achbit-session-model__selector { gap: 5px; }
   .local-agent__composer-primary-actions, .local-agent__composer-actions { gap: 5px; }
 }
 @container composer (max-width: 350px) {
-  .achbit-session-model__selector-effort { display: none; }
   .local-agent__composer-footer { flex-wrap: wrap; }
   .local-agent__composer-actions { flex-basis: 100%; }
-  .achbit-session-model__selector { max-width: 40cqi; }
+  .achbit-session-model__selector-effort { flex-shrink: 1; min-width: min-content; white-space: normal; }
 }
 
 .local-agent__total-cache {

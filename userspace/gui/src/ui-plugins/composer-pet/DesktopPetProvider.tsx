@@ -1,3 +1,4 @@
+import { usePetQuickMessage } from './usePetQuickMessage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react';
 import type { UiLanguage } from '../../i18n';
 import { supportsDesktopPet } from '../../services/hostTarget';
@@ -23,6 +24,7 @@ function NativePet({ children, language }: { children: ReactNode; language: UiLa
   const size = useSettingsStore(selectPetSize);
   const selected = useSettingsStore(state => state.effectiveSettings[PET_SETTING]);
   const id = isBuiltinPet(selected) ? selected : null;
+  usePetQuickMessage(!!id);
   const catalog = useLocalAgentStore(state => id ? state.catalog : null);
   const statuses = useSessionStatuses(!!id);
   const { entries } = useUiPlugins();

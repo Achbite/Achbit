@@ -13,7 +13,21 @@ export function browserAddressError(error: unknown, language: UiLanguage): strin
 export function browserAddressLabel(page: Pick<NativePage, 'url' | 'kind'> | null): string {
   if (!page) return '';
   if (page.kind === 'achbit') return 'Achbit';
-  try { const url = new URL(page.url); return url.protocol === 'file:' ? decodeURIComponent(url.pathname).split('/').at(-1) || page.url : page.url; }
+  try {
+    const url = new URL(page.url);
+    if (url.protocol === 'file:') {
+      const name = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+      return name ? name + url.search + url.hash : page.url;
+    }
+    // Keep the scheme for external sites. Focus always reveals the original URL.
+    if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      return url.host + url.pathname + url.search + url.hash;
+    }
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.search.length > 64) {
+      return url.origin + url.pathname + '?…' + url.hash;
+    }
+    return page.url;
+  }
   catch { return page.url; }
 }
 export function nextBrowserZoom(zoom: number, direction: number): number {
@@ -137,13 +151,21 @@ export function BrowserChrome({ page, active, busy, language, control, reviewing
   }}>
     <form className="native-browser-toolbar native-browser-address" aria-label={label('toolbar')}
       onSubmit={event => { event.preventDefault(); void submitAddress(); }}>
-      <IconButton {...identity.action('back', 'click')} icon="chevronLeft" size="compact" aria-label={label('back')} title={label('back')}
-        disabled={!page?.navigation.canGoBack || busy} onClick={() => void onAction({ action: 'back' })} />
-      <IconButton {...identity.action('forward', 'click')} icon="chevronRight" size="compact" aria-label={label('forward')} title={label('forward')}
-        disabled={!page?.navigation.canGoForward || busy} onClick={() => void onAction({ action: 'forward' })} />
-      <IconButton {...identity.action(page?.status === 'loading' ? 'stop' : 'reload', 'click')} icon={page?.status === 'loading' ? 'close' : 'refresh'} size="compact"
-        aria-label={label(page?.status === 'loading' ? 'stop' : 'refresh')} title={label(page?.status === 'loading' ? 'stop' : 'refresh')}
-        disabled={!page || busy} onClick={() => void onAction({ action: page?.status === 'loading' ? 'stop' : 'reload' })} />
+      <div className="native-browser-leading">
+        <div className="native-browser-navigation">
+          <IconButton {...identity.action('back', 'click')} icon="chevronLeft" size="compact" aria-label={label('back')} title={label('back')}
+            disabled={!page?.navigation.canGoBack || busy} onClick={() => void onAction({ action: 'back' })} />
+          <IconButton {...identity.action('forward', 'click')} icon="chevronRight" size="compact" aria-label={label('forward')} title={label('forward')}
+            disabled={!page?.navigation.canGoForward || busy} onClick={() => void onAction({ action: 'forward' })} />
+          <IconButton {...identity.action(page?.status === 'loading' ? 'stop' : 'reload', 'click')} icon={page?.status === 'loading' ? 'close' : 'refresh'} size="compact"
+            aria-label={label(page?.status === 'loading' ? 'stop' : 'refresh')} title={label(page?.status === 'loading' ? 'stop' : 'refresh')}
+            disabled={!page || busy} onClick={() => void onAction({ action: page?.status === 'loading' ? 'stop' : 'reload' })} />
+        </div>
+        {onReview && <Button className="native-browser-review" {...identity.action('review', 'click')} size="compact"
+          title={t(language, 'reader.annotation.annotation')} aria-label={t(language, 'reader.annotation.annotation')} aria-pressed={reviewing} disabled={page?.status !== 'ready' || busy}
+          onClick={() => { setMenu(null); if (reviewing) onExitReview(); else onReview(); }}>
+          <UiIcon name="compose" size={14} /><span>{t(language, 'reader.annotation.annotation')}</span></Button>}
+      </div>
       <div className="native-browser-location">
         <input {...identity.action('address', 'type')} ref={address} type="text" aria-label={label('address')} title={page?.url}
           value={draft ?? browserAddressLabel(page)} readOnly={page?.kind === 'achbit'} placeholder="https://…" autoCapitalize="off" autoCorrect="off" spellCheck={false}
@@ -153,16 +175,12 @@ export function BrowserChrome({ page, active, busy, language, control, reviewing
           onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); setDraft(null); onFocusPage(); } }} />
         {control}
       </div>
-      {onReview && <Button {...identity.action('review', 'click')} size="compact"
-        aria-pressed={reviewing} disabled={page?.status !== 'ready' || busy}
-        onClick={() => { setMenu(null); if (reviewing) onExitReview(); else onReview(); }}>
-        {t(language, 'reader.annotation.annotation')}</Button>}
       <IconButton {...identity.action('tools', 'click')} icon="more" size="compact" aria-label={label('tools')} title={label('tools')}
         ref={toolsButton} aria-haspopup="menu" aria-expanded={!!menu || nativeMenuOpen} aria-controls={menu ? menuId : undefined}
         disabled={!page} onClick={() => menu ? setMenu(null) : openTools()}
         onKeyDown={event => { if (event.key === 'ArrowDown') {event.preventDefault(); openTools();} }} />
     </form>
-    {page?.status === 'loading' && <span className="native-browser-load-status" role="status">{label('loading')}</span>}
+    {page?.status === 'loading' && <span className="native-browser-load-status" role="status" data-loading>{label('loading')}</span>}
     {page?.status === 'stopped' && <span className="native-browser-load-status" role="status">{label('stopped')}</span>}
     {menu && page && active && <ContextMenu {...menu} id={menuId} align="end" anchor={toolsButton}
       label={label('tools')} className="achbit-gui-session-context-menu native-browser-menu" onClose={reason => {

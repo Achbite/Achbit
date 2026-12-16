@@ -203,7 +203,7 @@ export function builtinSessionContributions(): SessionContribution[] {
           settings: runtime => ({ enabled: parameters.enabled as boolean ?? runtime.contextManagement.enabled,
             thresholdTokens: parameters.thresholdTokens as number ?? runtime.contextManagement.thresholdTokens }),
           pressureCutoff: (snapshot, runId, receipt, runtime, budget = runtime.provider.contextWindowTokens) => compaction.pressureCutoff(snapshot, runId, receipt,
-            runtime, Math.floor(budget * Number(parameters.pressureRatio ?? 1))),
+            runtime, budget, Number(parameters.pressureRatio ?? 1)),
         } };
       } },
     { kind: 'controls', id: 'standard', description: 'Use the shared Loop controls; optional progress, waiting and delivery tools can be selected.',

@@ -3,7 +3,7 @@ import { t, type UiLanguage } from '../../i18n';
 import { Button, IconButton, PanelHeader, UiIcon } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import type { BlockingShell } from './shellProgress';
-import { ShellLiveOutput, useShellStop } from './ShellCommandProgress';
+import { ShellLiveOutput, ToolElapsed, useShellStop } from './ShellCommandProgress';
 import './shellProgress.css';
 
 /** A wait may target several jobs. Keep navigation mounted and key the output/actions to the exact execution. */
@@ -18,7 +18,7 @@ export function BlockingShellPrompt({ sessionId, shells, language }: { sessionId
     return () => {
       // Don't steal focus on completion, Session switches, or while the user is reading history.
       if (!node?.contains(document.activeElement)) return;
-      const input = node.closest('.local-agent__composer-content')?.querySelector<HTMLTextAreaElement>('textarea');
+      const input = node.closest('.local-agent__composer-content')?.querySelector<HTMLTextAreaElement>('.local-agent__composer textarea');
       queueMicrotask(() => { if (input?.isConnected && document.activeElement === document.body) input.focus({ preventScroll: true }); });
     };
   }, []);
@@ -27,6 +27,7 @@ export function BlockingShellPrompt({ sessionId, shells, language }: { sessionId
   return <section ref={root} {...identity.part('root')} className="local-agent__interaction-panel local-agent__shell-wait" aria-label={t(language, 'agent.tool.shell.awaitingResult')}>
     <PanelHeader className="local-agent__interaction-panel-heading"><span className="local-agent__interaction-caption">
       <span className="local-agent__run-spinner" aria-hidden="true"/><strong role="status">{t(language, 'agent.tool.shell.awaitingResult')}</strong>
+      <ToolElapsed language={language} startedAt={activity.startedAt} output={activity.liveOutput ?? activity.tool.process.output} />
     </span>{shells.length > 1 ? <div className="local-agent__interaction-navigation" role="group" aria-label={t(language, 'agent.tool.shell.managed')}>
       <IconButton {...identity.action('previous', 'click')} icon="chevronLeft" size="compact" aria-label={t(language, 'agent.tool.shell.previous')} disabled={!index}
         onClick={() => select(shells[index - 1]!.tool.process.jobId)} />

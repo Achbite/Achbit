@@ -21,3 +21,65 @@ test('neither language offers a viewport picker in the HTML document toolbar; so
     assert.ok(html.includes(`aria-label="${source}"`) && html.includes(`aria-label="${download}"`));
   }
 });
+
+// T-082. A workspace page can change after delivery, including same-length edits.
+test('desktop preview actions use the delivered bytes and native download never navigates the WebView', async t => {
+  const [{ matchesDelivery }, { DocumentDownload }, { useConversationHost }, { browserAddressLabel }] =
+    await loadGuiModules(t, ['ReaderHtmlActions', 'DocumentDownload', 'ConversationHost', 'BrowserChrome']
+      .map(name => '/src/components/local-agent/' + name + '.tsx'));
+  const first = new Blob(['<p>版本甲</p>'], { type: 'text/html' });
+  assert.equal(await matchesDelivery(first, first.slice()), true);
+  assert.equal(await matchesDelivery(first, new Blob(['<p>版本乙</p>'])), false);
+  assert.equal(await matchesDelivery(first, new Blob([])), false);
+  const render = () => renderToStaticMarkup(createElement(DocumentDownload,
+    { blob:first, filename:'reviews/index.html', chinese:true }));
+  assert.match(render(), /download="index.html"/);
+  const host = useConversationHost();
+  const previous = host.saveDocument;
+  t.after(() => { host.saveDocument = previous; });
+  host.saveDocument = async () => assert.fail('only a click may save a document');
+  const desktop = render();
+  assert.match(desktop, /<button[^>]*aria-label="下载文档"/);
+  assert.doesNotMatch(desktop, /href=|<a\b|blob:/);
+  assert.equal(browserAddressLabel({ kind:'page', url:'http://127.0.0.1:41879/?scene=tools#log' }), '127.0.0.1:41879/?scene=tools#log');
+});
+
+// T-082. A floating conversation is a local cutout. True modals still own the whole window.
+test('native browser keeps the full viewport behind chat and skips hidden tab geometry', async t => {
+  const [{ measureBrowserSurface }] = await loadGuiModules(t, ['/src/components/local-agent/nativeBrowserLayout.ts']);
+  const elements = [];
+  let reads = 0;
+  const element = (x,y,width,height,chat=false) => ({
+    dataset: chat ? { nativeOverlay:'chat' } : {},
+    getBoundingClientRect() { reads++; return { x,y,width,height,top:y,left:x,right:x+width,bottom:y+height }; },
+  });
+  const globals = {
+    window: { innerWidth:1710, innerHeight:986 },
+    document:{ querySelectorAll: () => elements },
+    getComputedStyle: () => ({ visibility:'visible', display:'flex', opacity:'1', borderTopLeftRadius:'20px' }),
+  };
+  for (const [key,value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis,key,{ configurable:true,value });
+    t.after(() => original ? Object.defineProperty(globalThis,key,original) : delete globalThis[key]);
+  }
+  const surface = element(296,92,1414,894);
+  const full = { x:296, y:92, width:1414, height:894, visible:true, reason:'visible' };
+  assert.deepEqual(measureBrowserSurface(surface,true,true), full);
+  elements.push(element(1658,934,40,40,true));
+  assert.deepEqual(measureBrowserSurface(surface,true,true), { ...full, chat:[1658,934,40,40,20] });
+  elements[0] = element(978,354,720,620,true);
+  assert.deepEqual(measureBrowserSurface(surface,true,true), { ...full, chat:[978,354,720,620,20] });
+  elements.push(element(510,110,180,70));
+  assert.equal(measureBrowserSurface(surface,true,true).reason,'covered');
+  elements.reverse();
+  assert.equal(measureBrowserSurface(surface,true,true).reason,'covered');
+  elements.shift();
+  const adjacent = measureBrowserSurface(surface,true,false);
+  assert.ok(adjacent.visible && (adjacent.x + adjacent.width <= 978 || adjacent.y + adjacent.height <= 354));
+  elements.length=0;
+  assert.deepEqual(measureBrowserSurface(surface,true,true), full);
+  reads = 0;
+  for (let i=0; i<100; i++) assert.equal(measureBrowserSurface(surface,false,true).reason,'inactive');
+  assert.equal(reads,0);
+});

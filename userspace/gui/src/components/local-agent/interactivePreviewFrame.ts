@@ -20,8 +20,15 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   if (inline) {
     addEventListener('focus', () => send({ kind: 'focus', focused: true }));
     addEventListener('blur', () => send({ kind: 'focus', focused: false }));
+    // Entering a sandboxed frame directly can leave :hover on the previous host element.
+    for (const name of ['pointerover', 'pointerout'] as const) {
+      addEventListener(name, event => {
+        if (!event.relatedTarget && event.pointerType !== 'touch') send({ kind: 'hover', hovered: name === 'pointerover' });
+      }, true);
+    }
   }
   let scheduled = 0, previous = '';
+  let minimumWidth = 0, pendingWidth = false;
   let lastHeight: { width: number; viewport: number; content: number } | undefined, useRoomHeight = false;
   let slotWidth = 0, lastViewport = 0, lastNatural = 0, measuredAt = 0, preferredWidth = 0, followSlot = false;
   let responsiveDocument = false, awaitSlot = false, verifyAtSlot: { natural: number; sampled: boolean } | undefined;
@@ -77,9 +84,13 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     const viewport = clipped && (Math.abs(bodyHeight - innerHeight) <= 1 || bodyHeight === 0);
     const extent = Math.max(body.scrollHeight, root.scrollHeight);
     const height = Math.max(box, extent > innerHeight + 1 ? extent : 0);
-    let minimumWidth = 0;
-    if (!viewport) {
-      // The inline card has a border. Compare CSS pixels before any zoom/scale.
+    // A temporary max-content width can shorten a responsive document and
+    // permanently clamp its scroll offset. Keep reporting real height changes
+    // while reading, and negotiate width again once back at the origin.
+    pendingWidth = !viewport && (scrollX !== 0 || scrollY !== 0);
+    if (!viewport && !pendingWidth) {
+      minimumWidth = 0;
+      // A design preview can have a border. Compare CSS pixels before any zoom/scale.
       const atSlot = slotWidth > 0 && Math.abs(innerWidth - slotWidth) <= 2;
       if (awaitSlot && !atSlot) preferredWidth = 0;
       else if (!followSlot) {
@@ -105,7 +116,7 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
         if (!release && (!measuredAt || changed)) { measuredAt = innerWidth; lastNatural = natural; }
         lastViewport = innerWidth;
       }
-    } else { preferredWidth = lastViewport = measuredAt = 0; followSlot = awaitSlot = responsiveDocument = false; verifyAtSlot = undefined; }
+    } else if (viewport) { minimumWidth = preferredWidth = lastViewport = measuredAt = 0; followSlot = awaitSlot = responsiveDocument = false; verifyAtSlot = undefined; }
     // Detect a flow document echoing a fraction or offset of its own fitted
     // height. Keep its horizontal policy independent. Real content changes at
     // unchanged viewport geometry must still be allowed to grow or shrink.
@@ -132,7 +143,17 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     // Width-only replacements may not resize either observed box (for example,
     // changing text in a single-line button). The bridge probes html.style, so
     // observe authored content below it, never the bridge's own measurements.
-    const content = new MutationObserver(schedule);
+    // Playback clocks and scrubbers mutate on every frame. For long pages,
+    // coalesce these hints until quiet. ResizeObserver still reports layout
+    // changes immediately, even during continuous playback.
+    let deferred = 0;
+    const content = new MutationObserver(() => {
+      clearTimeout(deferred);
+      if (lastHeight && lastHeight.content > lastHeight.viewport + 1) deferred = window.setTimeout(schedule, 150);
+      else schedule();
+    });
+    const atOrigin = () => { if (pendingWidth && !scrollX && !scrollY) schedule(); };
+    addEventListener('scroll', atOrigin, { passive: true });
     content.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ['class', 'style', 'width', 'height', 'hidden', 'open'] });
     document.addEventListener('load', schedule, true);
@@ -141,6 +162,7 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     addEventListener('pagehide', event => {
       if (event.persisted) return;
       observer.disconnect(); content.disconnect(); cancelAnimationFrame(scheduled);
+      clearTimeout(deferred); removeEventListener('scroll', atOrigin);
       document.removeEventListener('load', schedule, true); document.fonts?.removeEventListener('loadingdone', schedule);
       removeEventListener('resize', schedule);
     });

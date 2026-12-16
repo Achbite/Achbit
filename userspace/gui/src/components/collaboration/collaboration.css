@@ -98,7 +98,7 @@
 .project-attention details > button { text-align: start; justify-content: flex-start; width: 100%; height: auto; }
 .project-attention summary i, .project-row .project-state::before { content: ''; display: inline-block; margin-inline-end: 5px; width: .5em; height: .5em; border-radius: 50%; background: var(--ac-faint); }
 .project-attention summary i[data-status='waiting'], .project-attention summary i[data-status='pending'], .project-row .project-state[data-status='waiting']::before { background: var(--ac-warning); }
-.project-row .project-state[data-status='running']::before { background: var(--ac-accent); }
+.project-row .project-state[data-status='running']::before { background: var(--run-ink); }
 .project-tree .project-row > .ac-button { justify-content: flex-start; padding-inline: 0; font-weight: var(--ac-weight-semibold); margin: 0; min-height: 22px; }
 .project-contacts { color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .project-contacts > summary, .project-manage > summary, .project-event-fold > summary { cursor: pointer; }

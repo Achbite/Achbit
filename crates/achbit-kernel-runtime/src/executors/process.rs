@@ -27,6 +27,8 @@ mod shell_guardian;
 pub use exit_wait::wait_for_child_or_owner;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use shell_guardian::initialize_workspace_shell_owner;
+#[cfg(target_os = "macos")]
+pub use shell_guardian::retain_workspace_shell_owner;
 mod host_receipt;
 use crate::workspace_sandbox::diagnostics::{Phase, Trace};
 #[cfg(target_os = "macos")]

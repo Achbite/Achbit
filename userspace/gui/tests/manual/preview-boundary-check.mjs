@@ -1,5 +1,61 @@
 import assert from 'node:assert/strict';
 
+// Unlike a wheel over a DOM child, an iframe's wheel never bubbles to the reader.
+export async function checkPlayingPreview({ navigate, evaluate, cmd, until, frame, frameContent, record }) {
+  const selector = '.interactive-preview--inline iframe';
+  const child = expression => frameContent(selector, expression);
+  const read = async () => {
+    const pane = await evaluate(`(() => {
+      const f = document.querySelector('${selector}'), r = f.getBoundingClientRect(), b = f.closest('.local-agent__body');
+      return { x: r.left + r.width / 2, y: (Math.max(r.top, b.getBoundingClientRect().top) + r.bottom) / 2,
+        outer: b.scrollTop, follows: b.dataset.followingTail === 'true' };
+    })()`);
+    return { ...pane, ...await child(`({ yInside: scrollY, limit: document.scrollingElement.scrollHeight - innerHeight,
+      tick: Number(document.querySelector('output').textContent) })`) };
+  };
+  const settle = async () => {
+    await child('new Promise(resolve => { let n = 12; function next(){ if (--n) requestAnimationFrame(next); else resolve(true); } next(); })');
+    return read();
+  };
+  const wheel = async deltaY => {
+    const { x, y } = await read();
+    await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await frame();
+    await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaY, deltaX: 0 });
+    return settle();
+  };
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1394, height: 888, deviceScaleFactor: 1, mobile: false });
+  await navigate('reader-workbench', { artifactOpening: 'scroll' });
+  await until("document.querySelector('.interactive-preview--inline[data-preview-ready=true] iframe')");
+  const start = await settle();
+  assert(start.limit > 200 && start.follows && start.outer > 120, JSON.stringify(start));
+  const distance = Math.round(start.limit * .85);
+  const playing = await wheel(distance), held = await settle();
+  await record('preview-playing-scroll', { start, playing, held }, held.tick > playing.tick && playing.tick > start.tick &&
+    Math.abs(playing.yInside - distance) <= 1 && held.yInside === playing.yInside && held.outer === start.outer && held.follows);
+  await child("document.querySelector('button').click()");
+  const paused = await wheel(-90), stopped = await settle();
+  await child("document.querySelector('button').click()");
+  const resumed = await settle();
+  await record('preview-pause-and-resume', { paused, stopped, resumed }, paused.tick === stopped.tick && resumed.tick > stopped.tick &&
+    Math.abs(held.yInside - paused.yInside - 90) <= 1 && resumed.yInside === paused.yInside && resumed.outer === start.outer);
+  const top = await wheel(-resumed.yInside);
+  const history = await wheel(-120), idle = await settle();
+  await record('preview-scroll-into-history', { top, history, idle }, top.yInside === 0 && top.outer === start.outer &&
+    top.follows && !history.follows && history.outer < start.outer - 50 && history.outer === idle.outer && idle.tick > history.tick);
+  await child('window.scrollTo(0, document.scrollingElement.scrollHeight)');
+  const bottom = await settle(), latest = await wheel(160);
+  await record('preview-scroll-to-tail', { bottom, latest }, bottom.outer === history.outer && bottom.yInside === bottom.limit &&
+    latest.yInside === latest.limit && latest.follows && latest.outer === start.outer);
+  // Start again without any preceding upward input in the child, so a stale
+  // gesture cannot mask a race between native scroll and posted messages.
+  await navigate('reader-workbench', { artifactOpening: 'scroll' });
+  await until("document.querySelector('.interactive-preview--inline[data-preview-ready=true] iframe')");
+  const fresh = await settle(), direct = await wheel(-120), released = await settle();
+  await record('preview-scroll-from-rest', { fresh, direct, released }, fresh.follows && fresh.yInside === 0 &&
+    !direct.follows && direct.outer < fresh.outer - 50 && released.outer === direct.outer && released.tick > direct.tick);
+}
+
 // Exercise real DOM/iframe boundaries, not just the values announced by the bridge.
 export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,frameContent,click,key,record}) {
   const card='[data-preview-artifact]', frameSel=card+' iframe';

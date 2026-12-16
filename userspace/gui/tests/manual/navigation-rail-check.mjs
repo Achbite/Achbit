@@ -95,8 +95,16 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   })`);
   assert.deepEqual(frames.map(card => card.title), ['任务', '产出']);
   await record('workbench-context-cards', frames, await background('.achbit-gui-context-panel') === mainFill &&
+    await background('.achbit-gui-session-main .local-agent') === mainFill &&
     frames.every(card => card.fill === mainFill && card.widths.every(width => width === '1px') &&
       card.radii.every(radius => parseFloat(radius) > 0)));
+  const surfaces = await evaluate(`(() => {
+    const style = getComputedStyle(document.querySelector('.local-agent__composer--message'), '::before');
+    return [style, ...Array.from(document.querySelectorAll(${JSON.stringify(cards)}), element => getComputedStyle(element))]
+      .map(s => [s.boxShadow, s.borderTopColor]);
+  })()`);
+  assert.notEqual(surfaces[0][0], 'none');
+  for (const card of surfaces.slice(1)) assert.deepEqual(card, surfaces[0]);
   const heading = '.achbit-gui-titlebar .local-agent__heading';
   const modes = '.achbit-gui-sidebar-brand .project-collaboration-control [role="radiogroup"]';
   assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
@@ -138,6 +146,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await at(points[3]); await until(q('.settings-nav-item')); assert.equal(await evaluate(q(settings)+`.contains(${q('.settings-nav')})`),true);
   const close='.achbit-local-agent-settings__close', nav='.settings-navigation-slot';
   assert.equal(await background(nav + ' .settings-nav'), windowFill);
+  assert.equal(await evaluate(q(close)+".getAttribute('aria-keyshortcuts')"), 'Escape');
+  assert.equal(await evaluate(q(close+" kbd[aria-hidden=true]")+".innerText"), 'Esc');
   const fullSettings=()=>evaluate(`(()=>{const s=${q(settings)}.getBoundingClientRect(),w=${q('.achbit-gui-workbench')}.getBoundingClientRect(); return s.left===w.left&&s.right===w.right&&s.bottom===w.bottom&&!${q(toggle)}&&${q(nav)}.getBoundingClientRect().height>0&&${q(back)}&&${q(forward)}&&${q(gear)}.getClientRects().length===0&&${q('.achbit-gui-session-navigation')}.inert&&${q('.achbit-gui-shell')}.inert})()`);
   assert.ok(await fullSettings());
   await at(points[3]); assert.equal(await evaluate(`!!${q(settings)}`),true); await click(close); await until('!'+q(settings)); assert.equal(await opened(),false);
@@ -150,8 +160,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await click(back); await until(`window.echoFixture.selected()==='session:echo' && !${q(forward)}.disabled`);
   await click(forward); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
   await click(back); await until(`${q(input)}.value==='保留这段导航草稿'`);
-  await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-group > button:nth-child(3)'));
-  await click('.settings-nav-group > button:nth-child(3)'); const editor = '#setting-page-agent textarea'; await until(q(editor));
+  await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-group > button[data-page="agent"]'));
+  await click('.settings-nav-group > button[data-page="agent"]'); const editor = '#setting-page-agent textarea'; await until(q(editor));
   await type(editor, '仅在本页保留的测试编辑'); await click(close); await until(q('dialog[open]'));
   await key('Escape'); await until('!'+q('dialog[open]')); assert.equal(await evaluate(q(editor)+'.value'),'仅在本页保留的测试编辑');
   assert.equal(await evaluate('window.echoFixture.selected()'),'session:echo');
@@ -282,6 +292,10 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
             for (const role of ['planner','standard']) {
               await click(group + ' input[value=' + role + ']');
               await until(currentSelection(role));
+              if (role === 'planner') {
+                await until("document.querySelector('#project-work-open')");
+                assert.equal(await evaluate("!!document.querySelector('.project-rail-expanded')"), false);
+              }
             }
             const commands = await evaluate("window.echoFixture.attempts().slice(-2).map(c=>[c.sessionId,c.type,c.role])");
             assert.deepEqual(commands,[['session:echo','session.collaboration.set','planner'],['session:echo','session.collaboration.set','standard']]);

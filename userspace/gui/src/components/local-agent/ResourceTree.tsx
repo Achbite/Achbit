@@ -10,7 +10,7 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSettingsStore } from '../../state/settingsStore';
 import type { UiLanguage } from '../../i18n';
 import type { ReaderTarget } from './readerState';
-import AchbitShellIcon from '../shared/AchbitShellIcon';
+import { SearchField, UiIcon as AchbitShellIcon } from '../../ui-components';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
 
@@ -298,7 +298,7 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
         openMenu(displayedItem(id).getItemData().entry, anchor, rect.left, rect.bottom);
       },
     }}>
-    <label className="resource-tree__filter"><AchbitShellIcon name="search" /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder={chinese ? '筛选已加载文件…' : 'Filter loaded files…'} aria-label={chinese ? '筛选文件' : 'Filter files'} /></label>
+    <SearchField className="resource-tree__filter" value={filter} onChange={event => setFilter(event.target.value)} placeholder={chinese ? '筛选已加载文件…' : 'Filter loaded files…'} aria-label={chinese ? '筛选文件' : 'Filter files'} />
     {watchError && <p className="local-agent__resource-error" role="alert">{watchError}</p>}
     <ResourceTreeRows tree={tree} items={displayed} label={chinese ? '文件' : 'Files'}
       activeDepth={selectedItem?.getItemMeta().level ?? 0} menuId={menu ? resourceKey(menu.entry.resource) : undefined} reveal={revealRow}>

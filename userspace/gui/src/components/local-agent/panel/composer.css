@@ -116,10 +116,10 @@
     background-color var(--ac-motion-feedback) ease;
 }
 
-/* A fine rim and downward contact shadow separate the normal editor from the page. */
+/* Keep the composer and the floating task and output cards on the same plane. */
 .local-agent__composer--message:not(.local-agent__composer--collapsed)::before {
-  border: 1px solid color-mix(in srgb, var(--ac-border) 60%, transparent);
-  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--ac-shadow-color) 16%, transparent);
+  border: 1px solid var(--ac-pane-line, var(--ac-border));
+  box-shadow: var(--ac-conversation-shadow, var(--ac-shadow-small));
 }
 
 .local-agent__composer:not(.local-agent__composer--approval):hover::before {

@@ -1,5 +1,13 @@
 # Achbit repository instructions
 
+## Write for the next maintainer
+
+- Keep the main path readable from the user action to its result. Name values for what they measure and when they apply, such as `estimatedInputTokens` and `contextWindowTokens`.
+- Give each decision one owner. Keep related state and cleanup together. Extract a function for a distinct step and a file for a responsibility that can change independently.
+- Follow the surrounding module's conventions and reuse its public interfaces. Prefer clear names and structure. A brief comment can help when a tradeoff or constraint is hard to infer. Show observable success and failure cases in tests.
+
+## Review and delivery
+
 Before preparing an issue, PR, review or closure comment, read [CONTRIBUTING.md](CONTRIBUTING.md) and the [agent reporting guide](docs/contributing/agent-report.md). Use the applicable English template even when a Skill or CLI supplies the body. Redact the final text and attachments locally before handing them to another agent or publishing them.
 
 Triage and review use read-only access. State the evidence, verification gaps and any decision the maintainer needs to make. Only an authorized maintainer or triage agent may carry out a closure. Write public closure reasons in English.

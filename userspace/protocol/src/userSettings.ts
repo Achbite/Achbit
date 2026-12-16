@@ -48,6 +48,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   'gui.completionSound.foreground': false,
   'gui.defaultFileOpen': 'reader',
   'gui.showRuntimeFiles': false,
+  'gui.diffLayout': 'inline',
   'gui.sidebarOrder': '{"projects":[],"sessions":[]}',
   'agent.systemPrompt': '',
   'agent.approvalReview.profileId': '',

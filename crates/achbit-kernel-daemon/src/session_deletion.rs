@@ -4,7 +4,7 @@ use crate::conversation_api::{registered_workdir_root, session_attachment_root};
 use crate::conversation_catalog::catalog_connection;
 use crate::local_agent_store::LocalAgentStoreError;
 use crate::{AppState, GuiState};
-#[cfg(all(windows, feature = "debug-control"))]
+#[cfg(all(windows, test, feature = "debug-control"))]
 pub(crate) use private_root::pin_cleanup_profile;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashSet;

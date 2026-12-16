@@ -43,7 +43,7 @@ import { UiEventStack } from './UiEventStack';
 import { InteractionCard } from './InteractionCard';
 import { UnappliedInputs, type UnappliedRecovery } from './UnappliedInputs';
 import { messageDisplayText } from './interactionPresentation';
-import { isAutomaticApproval } from './composerDecisions';
+import { isAutomaticApproval, selectPendingApproval } from './composerDecisions';
 import { PreviewArtifactsScope } from './InteractivePreview';
 import { RichContentScope } from './RichContentIdentity';
 import { InteractionReplyQuote } from './InteractionReplyQuote';
@@ -314,27 +314,37 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     </article>;
     if (item?.type === 'toolGroup' || draft?.type === 'providerHostedGroup') {
       const group = item?.type === 'toolGroup' ? item : undefined;
-      return <ToolActivityGroup activities={group?.values ?? []} foregroundShells={foregroundShells} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
+      // The matching live decision has its own card. Show its record here only after handoff.
+      const approval = selectPendingApproval(runView);
+      const activities = group?.values ?? [];
+      const visible = approval ? activities.filter(a => a.runId !== approval.runId || a.callId !== approval.callId
+        || (a.kind !== 'approval' && a.kind !== 'tool') || !['waiting','requested','active'].includes(a.status)) : activities;
+      if (!visible.length && !draft) return null;
+      return <ToolActivityGroup run={runView?.run}
+        activities={visible} foregroundShells={foregroundShells} hostedKeys={group?.hostedKeys} batchConflicts={group?.batchConflicts}
         hostedDraft={draft?.type === 'providerHostedGroup' ? draft : undefined} artifacts={content?.artifacts}
-        pendingApproval={runView?.pendingApproval} reviewingApproval={isAutomaticApproval(runView?.pendingApproval ?? null, projection?.run)}
+        pendingApprovals={runView?.pendingApprovals} pendingApproval={runView?.pendingApproval} reviewingApproval={isAutomaticApproval(runView?.pendingApproval ?? null, projection?.run)}
         language={language} onExpand={node => node ? viewport.anchorDisclosure(node) : setLatestFollowMode(false)}
         onOpenWorkspaceResource={openWorkspaceResource} />;
     }
     return item ? renderItem(item) : renderDraft(draft!);
   };
   const currentActivity = assistantDraft?.runId === runView?.run?.runId ? assistantDraft?.activity : undefined;
+  const toolPending = !!content?.activities.some(activity => activity.runId === runView?.run?.runId
+    && activity.kind === 'tool' && !activity.notExecuted && ['requested', 'active', 'waiting'].includes(activity.status));
   const providerStatus = <>
       {automaticReview}
       {runView && providerRetryAttempt(runView, currentActivity) !== null
         ? <ProviderRetryStatus projection={runView} language={language} activity={currentActivity} />
         : runView?.run && runView.run.status !== 'completed'
-          && !(foregroundShells.length && !currentActivity && runView.run.status === 'running') && (
+          && !(automaticReview && (currentActivity?.purpose === 'approvalReview' || !currentActivity))
+          && !(runView.pendingApproval && runView.run.status === 'waiting' && runView.run.waitingReason === 'approval')
+          && !((toolPending || foregroundShells.length) && !currentActivity && runView.run.status === 'running') && (
         <ProviderStageStatus run={runView.run} language={language}
           reasoning={showReasoning && assistantDraft ? { sessionId: runView.sessionId, requestId: assistantDraft.turnId } : undefined}
           key={`${runView.run.runId}:${assistantDraft?.turnId ?? 'idle'}`}
           activity={assistantDraft?.runId === runView.run.runId ? assistantDraft.activity : undefined}
-          toolPending={!!content?.activities.some((activity) => activity.runId === runView.run?.runId
-            && activity.kind === 'tool' && ['requested', 'active', 'waiting'].includes(activity.status))} />
+          toolPending={toolPending} />
       )}
 </>;
   const items = useMemo(() => {
@@ -413,6 +423,14 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     const current = runView?.run?.runId === round.runId;
     const displaySettled = displaySettledRunIds.has(round.runId);
     const terminal = current && ['failed', 'cancelled', 'indeterminate'].includes(runView!.run!.status);
+    // Fold finished work when the final answer starts. Keep settlement, actions
+    // and the display acknowledgement tied to the actual end of the run.
+    const answering = current && !displaySettled && !runView?.pendingApproval
+      && !foregroundShells.length && !toolPending && (
+        (runView?.run?.status === 'running' && round.rows.some(row =>
+          row.draft?.type === 'text' && row.draft.block.kind === 'finalMessage' && Boolean(row.draft.block.content)))
+        || (runView?.run?.status === 'completed' && round.rows.some(row =>
+          row.item?.type === 'message' && row.item.value.role === 'assistant')));
     const timing = timingsByRun.get(round.runId);
     const rows: React.ComponentProps<typeof ConversationRoundView>['rows'] = round.rows.map((row) => ({
       key: row.key, mountKey: rowMountKey(row), transient: !!row.local, sequence: row.item?.sequence,
@@ -423,12 +441,12 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       content: () => <RichContentScope.Provider value={row.item?.type === 'message' || row.item?.type === 'narrative' || row.draft?.type === 'text'
         ? { sessionId: sessionKey, rowKey: row.key, contentKey: 'body' } : null}>{renderRow(row)}</RichContentScope.Provider>,
     }));
-    if (current && !displaySettled) rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: true, required: false, live: true, content: () => providerStatus });
+    if (current && !displaySettled) rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: !answering, required: false, live: true, content: () => providerStatus });
     const changeActivities = displaySettled || terminal
       ? roundChangeActivities(content, round.runId)
       : [];
     return <ConversationRoundView sessionId={sessionKey} language={language} key={round.runId ? JSON.stringify(['run', round.key]) : rowMountKey(round.rows[0]!)} roundKey={round.key} virtualizer={virtualizer} eagerRows={eager}
-      displaySettled={displaySettled} timing={timing} onToggleProcess={viewport.anchorDisclosure} rows={rows}
+      displaySettled={displaySettled || answering} timing={timing} onToggleProcess={viewport.anchorDisclosure} rows={rows}
       eagerFooter={(current && !viewport.openingAnchor && round === rounds.at(-1)) || eager.has(`${round.key}:file-changes`)}>
       {changeActivities.some(activity => activity.tool?.fileChanges?.length) ? <FileChanges activities={changeActivities} /> : null}
     </ConversationRoundView>;
@@ -442,6 +460,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     <div
       ref={active ? transcriptRef : undefined}
       className="local-agent__transcript"
+      data-platform={typeof navigator !== 'undefined' && /^Win/.test(navigator.platform) ? 'windows' : undefined}
       onClick={bodyLinks.open}
       onAuxClick={bodyLinks.open}
       onContextMenu={(event) => {
@@ -514,7 +533,6 @@ function ConversationRoundView({ sessionId, language, roundKey, virtualizer, eag
     virtualizer.layout(`${roundKey}:disclosure`).state.set('process', value);
     updateDisclosure(value);
   };
-  // Wait for the existing display acknowledgement; never collapse while final text is still arriving.
   if (disclosure.displaySettled !== displaySettled) setDisclosure({ displaySettled, open: false });
   const expanded = !displaySettled || disclosure.open;
   const firstProcess = rows.find(row => row.process)?.key;

@@ -44,6 +44,8 @@
 
 以刚才的进度条为例，[Session](userspace/session-core) 把问题和可用工具发给模型。模型请求读取 `index.html`，[Kernel](crates/achbit-kernel-runtime) 检查权限、读取文件并记录结果。Session 把代码交回模型，模型就能根据 [`count / tasks.length`](examples/launch-checklist/index.html#L43) 解释分母，或按你的要求继续生成预览。遇到审批时，你可以查看具体操作，也可以取消运行。
 
+长对话中，等当前任务结束后，用 `/focus <主题>` 围绕下一步要做的事总结已有进展。原始消息仍可查阅。[上下文窗口与摘要](docs/product/model-services.md#context-management)
+
 | Loop 模式 | 适合的任务 | 可用能力 |
 | --- | --- | --- |
 | **极简** | 读代码、改公式、跑测试 | Read、当前平台的 Shell、Edit、Write |
@@ -89,9 +91,9 @@ macOS 安装 PKG 后若找不到 `achbit`，运行 `~/.local/bin/achbit path ins
 
 ## 协作
 
-只需**独立复核一次**时，请主 Agent 派一个子代理读代码即可。需要持续分工时，打开 **协作**（实验性）。项目可以复用团队模板，每个主对话分别管理成员、派单和会话总线。
+只需**独立复核一次**时，请主 Agent 派一个子代理读代码即可。需要持续分工时，在左侧栏选择 **协作**（实验性），主对话会保持打开。项目可以复用团队模板，每个主对话分别管理成员、派单和会话总线。
 
-1. 在 **协作** 的「会话成员」旁点 **…**，展开「组织与依赖」下的 **管理成员**。点 **添加成员**，用内置 Achbit 创建一名测试员。
+1. 在「项目协作」卡片上点 **查看项目协作**。点「会话成员」旁的 **…**，展开「组织与依赖」下的 **管理成员**。点 **添加成员**，用内置 Achbit 创建一名测试员。
 2. 在 **协作管理** 中点 **派单**，请测试员「独立读取 index.html，写出复现筛选行为的步骤和预期结果」。
 3. 在 **会话总线** 跟踪交接。打开测试员的对话，展开执行过程，核对实际读取的文件与交付的步骤，再回到主对话验收。
 
@@ -108,6 +110,7 @@ macOS 安装 PKG 后若找不到 `achbit`，运行 `~/.local/bin/achbit path ins
 
 - **检查刷新后的状态**　选用支持图像输入的模型。按[完整示例](examples/launch-checklist/prompt.en.txt)在内置浏览器中打开原始 `index.html`，筛选、刷新，再截图检查勾选是否保留。[Computer Use](docs/product/computer-use.md) · [Chrome](plugins/chrome-devtools/README.md)
 - **接着以前的工作**　搜索旧对话，从回答分支，或选中文字和页面区域就地批注。[阅读与批注](docs/product/conversation-reading.md) · [跨会话检索](docs/product/session-query.md)
+- **核对文件修改**　在回答下方点 **查看变更**，切换文件、逐处核对修改。在 **设置 → 文件与预览 → 差异布局** 选择 **行内** 或 **并排**。[文件变更](docs/product/conversation-reading.md#reviewing-file-changes)
 - **管理本地数据**　在 **设置 → 数据与存储** 扫描空间、管理归档和记忆。项目文件与对话记录保存在本地。提示词、选取的上下文和图片会发给所选模型服务，已连接的工具也可能访问外部服务。[执行环境与权限](docs/product/execution-environments.md)
 
 [产品指南](docs/product/README.md) · [更多示例](examples/README.md) · [贡献指南](CONTRIBUTING.md)

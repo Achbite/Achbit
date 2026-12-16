@@ -5,8 +5,8 @@ import { useDismissibleLayer, type LayerDismissReason } from '../components/shar
 import { nextEnabledIndex } from '../components/shared/keyboardNavigation';
 
 /** Pointer-anchored menus share viewport coordinates and render outside pane clipping. */
-export function ContextMenu({ x, y, className, id, label, anchor, align = 'start', children, onClose }: {
-  x: number; y: number; className: string; id?: string; label?: string; children: ReactNode;
+export function ContextMenu({ x, y, avoid, className, id, label, anchor, align = 'start', children, onClose }: {
+  x: number; y: number; avoid?: DOMRectReadOnly; className: string; id?: string; label?: string; children: ReactNode;
   align?: 'start' | 'end'; anchor?: RefObject<HTMLElement | null>; onClose(reason: LayerDismissReason): void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
@@ -22,14 +22,20 @@ export function ContextMenu({ x, y, className, id, label, anchor, align = 'start
     const position = () => {
       const bounds = element.getBoundingClientRect();
       element.style.left = `${Math.max(8, Math.min(align === 'end' ? x - bounds.width : x, window.innerWidth - bounds.width - 8))}px`;
-      element.style.top = `${Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8))}px`;
+      const maxTop = window.innerHeight - bounds.height - 8;
+      let top = y;
+      if (avoid) {
+        if (avoid.bottom + 6 <= maxTop) top = avoid.bottom + 6;
+        else if (avoid.top - bounds.height - 6 >= 8) top = avoid.top - bounds.height - 6;
+      }
+      element.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
     };
     position();
     const observer = new ResizeObserver(position);
     observer.observe(element);
     window.addEventListener('resize', position);
     return () => { observer.disconnect(); window.removeEventListener('resize', position); };
-  }, [x, y, align]);
+  }, [x, y, avoid, align]);
   return createPortal(<div ref={menu} id={id} className={className} data-ui-component="ContextMenu" role="menu" aria-label={label} tabIndex={-1} data-native-overlay
     style={{ left: x, top: y }} onKeyDown={event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;

@@ -128,7 +128,11 @@ async fn provider_stream(
     };
     if body.provider_runtime_ref != frozen_provider_runtime.provider_runtime_ref
         || body.profile_id != frozen_provider_runtime.profile_id
-        || body.max_output_tokens != frozen_provider_runtime.max_output_tokens
+        || !output_budget_allowed(
+            &body.purpose,
+            body.max_output_tokens,
+            frozen_provider_runtime.max_output_tokens,
+        )
     {
         return local_provider_error(
             &request_id,
@@ -199,11 +203,22 @@ async fn provider_stream(
             return local_provider_error(&request_id, "provider_runtime_unavailable", &error);
         }
     };
-    if runtime.snapshot().max_output_tokens != body.max_output_tokens {
+    if runtime.snapshot().max_output_tokens != frozen_provider_runtime.max_output_tokens {
         return local_provider_error(
             &request_id,
             "provider_output_budget_mismatch",
-            "Provider 请求的输出预算与 run.started 固定的 runtime 不一致。",
+            "Provider 运行时的输出上限与 run.started 固定的上限不一致。",
+        );
+    }
+    if runtime
+        .snapshot()
+        .minimum_output_tokens
+        .is_some_and(|floor| body.max_output_tokens < floor)
+    {
+        return local_provider_error(
+            &request_id,
+            "provider_output_budget_mismatch",
+            "请求的输出上限低于当前 Provider 路由支持的下限。",
         );
     }
     if runtime.snapshot().file_input_media_types != frozen_provider_runtime.file_input_media_types {
@@ -267,6 +282,8 @@ async fn provider_stream(
         "profileId": body.profile_id,
     });
     let mut profile = runtime.profile();
+    // Only this request's transport copy changes. A later turn can use the full ceiling.
+    profile.max_output_tokens = Some(body.max_output_tokens);
     if let Err(error) = crate::model_auth::authorize(&state, &mut profile).await {
         return local_provider_error(&request_id, "provider_authentication_failed", &error);
     }
@@ -285,6 +302,15 @@ async fn provider_stream(
         archive_identity,
         state.model_usage.clone(),
     )
+}
+
+pub(super) fn output_budget_allowed(purpose: &str, requested: u32, ceiling: u32) -> bool {
+    requested > 0
+        && match purpose {
+            "agent" | "contextCompaction" => requested <= ceiling,
+            "approvalReview" => requested == ceiling,
+            _ => false,
+        }
 }
 
 fn valid_provider_text(value: &str) -> bool {
@@ -340,12 +366,12 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
     match body.purpose.as_str() {
         "agent" => {
             if body.response_constraint != "normal" || body.max_output_tokens == 0 {
-                return Err("普通 Agent 请求必须使用固定的完整输出预算。".to_string());
+                return Err("普通 Agent 请求必须使用 normal 和正数输出预算。".to_string());
             }
         }
         "contextCompaction" => {
             if body.response_constraint != "answerOnly" || body.max_output_tokens == 0 {
-                return Err("上下文压缩必须使用 answerOnly 和固定的完整输出预算。".to_string());
+                return Err("上下文压缩必须使用 answerOnly 和正数输出预算。".to_string());
             }
         }
         "approvalReview" => {

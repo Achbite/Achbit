@@ -13,7 +13,7 @@ function storage(t) {
   const original = keys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
   function memoryStore() {
     const values = new Map();
-    return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+    return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
   }
   for (const key of keys) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: memoryStore() });
   t.after(() => keys.forEach((key, index) => {

@@ -16,6 +16,21 @@ async function setup(t) {
   return loadGuiModule(t, '/src/components/local-agent/readerState.ts');
 }
 
+test('review pages hide the file tree by default while source and text retain file navigation', async t => {
+  const { isPageReview } = await setup(t);
+  const html = { kind: 'workspace', logicalPath: 'index.HTML' };
+  const tab = target => ({ id: 'test', target });
+  for (const target of [{ kind: 'browser', previewId: 'web' }, html,
+    { kind: 'artifact', artifact: { contentMode: 'fixed', contentType: 'text/html; charset=utf-8' } },
+    { kind: 'resource', name: 'preview', resource: {}, mediaType: 'text/html' },
+    { kind: 'file', path: 'demo.htm' }]) assert.equal(isPageReview(tab(target)), true);
+  assert.equal(isPageReview({ ...tab(html), showSource: true }), false);
+  assert.equal(isPageReview(tab({ ...html, line: 20 })), false);
+  assert.equal(isPageReview(tab({ ...html, logicalPath: 'README.md' })), false);
+  assert.equal(isPageReview(tab(diff)), false);
+  assert.equal(isPageReview(), false);
+});
+
 const diff = { kind: 'diff', file: { path: 'example.ts', changes: [{ recordId: 'record:diff', index: 0 }] } };
 
 for (const target of [diff, { kind: 'file', path: '/workspace/example.ts' }]) {

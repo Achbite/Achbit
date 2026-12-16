@@ -15,6 +15,7 @@ import {
   RUN_PROJECTION_STATUSES,
 } from '@achbit/protocol';
 import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
+import { nativeHostBinding } from './nativeBrowser';
 import { isShellResultSummary } from './shellActivityCodec';
 import { archivedMeasurements, deferredShells, HistoryDetail } from './desktopHistory';
 import { decodeProjection } from './local-agent/projection';
@@ -289,13 +290,11 @@ export async function submitLocalAgentCommand(
   signal?: AbortSignal,
 ): Promise<CommandReply> {
   if (command.type === 'message.edit') {
-    const { nativeHostBinding } = await import('./nativeBrowser');
     const hostBinding = await nativeHostBinding();
     if (hostBinding) command = { ...command, hostBinding };
   }
   if (command.type === 'message.submit' || command.type === 'context.focus') {
     if (command.type === 'context.focus' || !command.runId) {
-      const { nativeHostBinding } = await import('./nativeBrowser');
       const hostBinding = await nativeHostBinding();
       if (hostBinding) command = { ...command, hostBinding };
     }

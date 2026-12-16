@@ -8,8 +8,9 @@ import { MarkdownContent } from './BufferedMarkdown';
 import { readDocumentText, type DocumentFormat } from './documentResources';
 import './documentPreview.css';
 import { UiPluginSlotView, useDisplayTheme } from '../../ui-plugins/UiPlugins';
+import { useDocumentSource, type DocumentSourceView } from './ReaderHtmlActions';
 import SourceFileView from './SourceFileView';
-import AchbitShellIcon from '../shared/AchbitShellIcon';
+import { DocumentDownload } from './DocumentDownload';
 import { ImageReview } from './ImageReview';
 import { HtmlDocumentFrame } from './HtmlDocumentFrame';
 
@@ -90,21 +91,21 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
   </div>;
 }
 
-export function DocumentPreview({ blob, format, filename, language, readingKey, location, actions, active = true, pluginPath }: { pluginPath?: string; active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
+export function DocumentPreview({ sourceView, blob, format, filename, language, readingKey, location, actions, active = true, pluginPath }: { sourceView?: DocumentSourceView; pluginPath?: string; active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
   const chinese = language === 'zh-CN';
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
-  const [download, setDownload] = useState('');
-  const [showSource, setShowSource] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
+  const [showSource, toggleSource] = useDocumentSource(sourceView);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    setError(null); setShowSource(false);
-    const url = URL.createObjectURL(blob);
-    setDownload(url);
+    setError(null);
+    const url = format === 'image' ? URL.createObjectURL(blob) : '';
+    setImageUrl(url);
     if (format !== 'pdf' && format !== 'image') void readDocumentText(blob).then((text) => { if (active) setSource({ blob, text }); })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
-    return () => { active = false; URL.revokeObjectURL(url); };
+    return () => { active = false; if (url) URL.revokeObjectURL(url); };
   }, [blob, format]);
   const content = source?.blob === blob ? source.text : null;
   const loading = <p role="status">{chinese ? '正在读取文档…' : 'Loading document…'}</p>;
@@ -113,16 +114,14 @@ export function DocumentPreview({ blob, format, filename, language, readingKey, 
       <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? (chinese ? '图片' : 'Image') : format.toUpperCase()}</span>
       <div className="document-preview__actions">
         {actions}
-        {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={() => setShowSource((value) => !value)}
+        {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={toggleSource}
           aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')} />}
-        <a className="ac-button ac-icon-button" href={download || undefined} download={filename.split(/[\\/]/).at(-1)} aria-label={chinese ? '下载文档' : 'Download'} title={chinese ? '下载文档' : 'Download'}>
-          <AchbitShellIcon name="download" />
-        </a>
+        <DocumentDownload blob={blob} filename={filename} chinese={chinese} />
       </div>
     </div>
     {error ? <p role="alert" className="local-agent__resource-error" title={error}>{localizedError(language, error)}</p>
       : showSource ? (content === null ? loading : <SourceFileView content={content} filename={filename} viewKey={`${readingKey ?? filename}:source`} wrap />)
-        : format === 'image' ? <ImageReview source={download || undefined} alt={filename} imageClassName="document-preview__image"
+        : format === 'image' ? <ImageReview source={imageUrl || undefined} alt={filename} imageClassName="document-preview__image"
               onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
           {format === 'pdf' ? <InterfaceLoadBoundary><Suspense fallback={loading}><PdfDocumentPreview blob={blob} language={language} readingKey={readingKey} /></Suspense></InterfaceLoadBoundary>
             : content === null ? loading

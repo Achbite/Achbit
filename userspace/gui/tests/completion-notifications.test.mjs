@@ -41,6 +41,18 @@ test('overlapping completions stay independent; repeated or late deliveries cann
     [['A', 'run-1'], ['B', 'run-1'], ['B', 'run-2'], ['A', 'run-2']]);
 });
 
+test('completion errors name the affected channel and preserve both native causes', async t => {
+  const { completionDeliveryError } = await loadGuiModule(t, '/src/achbit-gui/layout/completionNotifications.ts');
+  const audio = completionDeliveryError('zh-CN', { sound: 'Unrecognized format', popup: null });
+  assert.match(audio, /提示音.*Unrecognized format/);
+  assert.doesNotMatch(audio, /弹窗|未能发送/);
+  const popup = completionDeliveryError('en-US', { sound: null, popup: 'monitor unavailable' });
+  assert.match(popup, /popup.*monitor unavailable/);
+  assert.doesNotMatch(popup, /sound/);
+  assert.match(completionDeliveryError('en-US', { sound: 'device', popup: 'layout' }), /sound.*device.*popup.*layout/);
+  assert.match(completionDeliveryError('zh-CN', 'legacy_bridge_error'), /legacy_bridge_error/);
+});
+
 test('desktop completion uses the local native bridge even for a remote host and reports native errors', async t => {
   const previousWindow = globalThis.window;
   const calls = [];

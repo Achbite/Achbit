@@ -165,8 +165,8 @@
     "light": {
       "diffEditor.insertedLineBackground": "#e7f3e9",
       "diffEditor.removedLineBackground": "#fbe9e7",
-      "diffEditor.insertedTextBackground": "#00000000",
-      "diffEditor.removedTextBackground": "#00000000",
+      "diffEditor.insertedTextBackground": "#b8e5bf",
+      "diffEditor.removedTextBackground": "#fac5c3",
       "diffEditorGutter.insertedLineBackground": "#e7f3e9",
       "diffEditorGutter.removedLineBackground": "#fbe9e7",
       "diffEditor.unchangedRegionBackground": "#f4f4f5",
@@ -176,8 +176,8 @@
     "dark": {
       "diffEditor.insertedLineBackground": "#1d382a",
       "diffEditor.removedLineBackground": "#402627",
-      "diffEditor.insertedTextBackground": "#00000000",
-      "diffEditor.removedTextBackground": "#00000000",
+      "diffEditor.insertedTextBackground": "#295d3b",
+      "diffEditor.removedTextBackground": "#75373b",
       "diffEditorGutter.insertedLineBackground": "#1d382a",
       "diffEditorGutter.removedLineBackground": "#402627",
       "diffEditor.unchangedRegionBackground": "#252830",

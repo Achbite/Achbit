@@ -9,3 +9,80 @@
   .tok-link, .tok-url { text-decoration: underline; }
   .tok-strikethrough { text-decoration: line-through; }
 }
+
+.reader-diff { container: diff / inline-size; }
+.reader-diff__toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 5px 10px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+.reader-diff__toolbar { justify-content: flex-end; }
+.reader-diff__toolbar select {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--ac-radius-control);
+  background: var(--ac-surface-subtle);
+  color: var(--ac-foreground);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.reader-diff__toolbar > span { margin-inline: 8px; }
+.reader-diff__previous svg { transform: rotate(180deg); }
+@container diff (max-width: 370px) {
+  .reader-diff__toolbar { padding-inline: 5px; --ac-control-padding: 6px; }
+  .reader-diff__toolbar > span { display: none; }
+}
+
+.conversation-diff-editor {
+  --ac-font-code: var(--ac-font-mono, ui-monospace, monospace);
+  --ac-font-code-size: var(--ac-font-label);
+  --ac-line-code: 1.55;
+
+  .cm-mergeView { height: 100%; }
+  .cm-mergeViewEditor + .cm-mergeViewEditor { border-inline-start: 1px solid var(--ac-border); }
+  .cm-mergeView .cm-mergeViewEditor { min-width: 0; }
+  .cm-editor .cm-content { padding-top: 0; }
+  .cm-editor .cm-lineNumbers .cm-gutterElement { min-width: 4ch; padding-inline: 6px; font-variant-numeric: tabular-nums; }
+  .cm-editor .cm-changeGutter { width: 3px; padding: 0; }
+  .cm-editor.cm-merge-b .cm-changedLineGutter { background: var(--ac-success); }
+  .cm-editor.cm-merge-a .cm-changedLineGutter, .cm-editor .cm-deletedLineGutter { background: var(--ac-danger); }
+  .cm-editor .cm-line, .cm-editor div.cm-deletedLine { position: relative; padding-inline: 24px 8px; }
+  .cm-editor .cm-deletedChunk { padding: 0; }
+  .cm-editor.cm-merge-b .cm-changedLine { background: var(--diff-added); }
+  .cm-editor.cm-merge-a .cm-changedLine, .cm-editor .cm-deletedChunk { background: var(--diff-removed); }
+  .cm-editor.cm-merge-b .cm-changedText { background: var(--diff-added-text); }
+  .cm-editor.cm-merge-a .cm-changedText, .cm-editor .cm-deletedChunk .cm-deletedText { background: var(--diff-removed-text); }
+  /* Keep the signs outside selectable text, one per logical line, including wrapped deletions. */
+  .cm-changedLine::before, div.cm-deletedLine::before {
+    position: absolute;
+    inset-inline-start: 7px;
+    content: "+";
+    color: var(--ac-success);
+    font-weight: 600;
+    user-select: none;
+    pointer-events: none;
+  }
+  .cm-merge-a .cm-changedLine::before, div.cm-deletedLine::before { content: "−"; color: var(--ac-danger); }
+  .cm-editor .cm-diff-target.cm-changedLine, .cm-deletedChunk:has(+ .cm-diff-target) {
+    outline: 1px solid var(--ac-accent);
+    outline-offset: -1px;
+  }
+  .cm-editor .cm-collapsedLines {
+    padding: 3px 9px;
+    background: var(--diff-fold);
+    color: var(--diff-fold-label);
+    font: var(--ac-font-caption)/1.55 var(--ac-font-ui);
+    user-select: none;
+  }
+  .cm-editor .cm-collapsedLines::before { content: "↕"; margin-inline-end: 9px; font-family: var(--ac-font-mono); }
+  .cm-editor .cm-collapsedLines::after { content: none; }
+  .cm-editor .cm-collapsedLines:hover { background: var(--ac-surface-hover); color: var(--ac-foreground); }
+}

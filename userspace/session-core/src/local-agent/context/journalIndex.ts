@@ -68,13 +68,20 @@ function processReviewJobs(events: readonly SessionEvent[], review: Extract<Sess
   });
 }
 
+export interface JournalSegments {
+  from?: number;
+  olderSummaryBytes: number;
+  /** Only frozen checkpoints from the preceding conversation request may accompany a new range. */
+  backgroundCheckpoints?: ReadonlySet<string>;
+}
+
 function indexJournal(
   events: readonly SessionEvent[],
   modelViewEvents: readonly SessionEvent[],
   runId: string,
   fixed: ReturnType<typeof journalModelViews>,
   projectReply?: ConfirmedProjectReply,
-  segments?: { from?: number; olderSummaryBytes: number },
+  segments?: JournalSegments,
 ) {
   const approvalsByCallId = new Map(events.flatMap((event) => (
     event.type === 'approval.resolved' ? [[event.callId, event.payload] as const] : []
@@ -163,7 +170,7 @@ interface JournalInput {
   reader?: ReadSurface;
   skills?: SkillSurface;
   projectReply?: ConfirmedProjectReply;
-  segments?: { from?: number; olderSummaryBytes: number };
+  segments?: JournalSegments;
 }
 
 // One replay owns the mutable output buffers and the delivery sets. Handlers

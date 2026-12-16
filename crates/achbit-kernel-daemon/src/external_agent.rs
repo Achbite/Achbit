@@ -44,8 +44,9 @@ pub(crate) use account_cleanup::clear_registration_credentials;
 pub(crate) use session_home::session_home_path;
 
 use crate::collaboration::ExternalJob;
+#[cfg(unix)]
 use achbit_host_connection::process::OwnedHostProcess;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_until,
 };
@@ -53,11 +54,17 @@ use protocol::{Kind, Wire};
 use serde_json::{json, Value};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
+#[cfg(any(unix, test))]
 use std::time::Duration;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::time::Instant;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(any(unix, test))]
+use tokio::io::AsyncWriteExt;
+#[cfg(any(unix, test, all(windows, feature = "debug-control")))]
+use tokio::io::BufReader;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::watch;
 pub(crate) use worker::{account_home_path, start_workers};
 
@@ -211,11 +218,13 @@ async fn limited_frame(
     }
 }
 
+#[cfg(unix)]
 struct Process {
     owned: Option<OwnedHostProcess>,
     #[cfg(target_os = "macos")]
     guardian: guardian::Owner,
 }
+#[cfg(unix)]
 impl Process {
     fn close(&mut self) -> Result<(), String> {
         if let Some(mut child) = self.owned.take() {
@@ -228,6 +237,7 @@ impl Process {
         Ok(())
     }
 }
+#[cfg(unix)]
 impl Drop for Process {
     fn drop(&mut self) {
         if let Err(e) = self.close() {

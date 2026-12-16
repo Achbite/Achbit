@@ -335,6 +335,13 @@ mod tests {
             body["thinking"],
             json!({"type":"enabled","budget_tokens":2048})
         );
+        assert_eq!(
+            crate::llm_protocol::minimum_output_tokens(&manual, 4096),
+            Some(1025)
+        );
+        manual.max_output_tokens = Some(1025);
+        let minimum = anthropic_stream_request_body(&manual, &[], &[]).unwrap();
+        assert_eq!(minimum["thinking"]["budget_tokens"], 1024);
         manual.max_output_tokens = Some(1024);
         assert_eq!(
             anthropic_stream_request_body(&manual, &[], &[])

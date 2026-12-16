@@ -110,7 +110,7 @@ export const conversationFormat = {
     '- When a diagram clarifies a flow, sequence or state change, consider a fenced mermaid block and explain the key relationship.',
     '</presentation>',
   ].join('\n'),
-  project: (text, { runtime, userReply }) => userReply && runtime.mode !== 'minimal'
+  project: (text, { runtime, userReply, replayConversationFormat }) => (userReply || replayConversationFormat) && runtime.mode !== 'minimal'
     && !runtime.projectAssignment && !runtime.dutyReadOnly && !runtime.projectOpinion ? text : undefined,
 } satisfies SessionProductComponent;
 

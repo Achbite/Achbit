@@ -50,6 +50,24 @@ test('nested output retains follow while scrolling internally and releases it at
   body.scrollHeight += 100;
   viewport.preserveReadingPosition(); flush();
   assert.equal(body.scrollTop, 1400, 'only reaching the conversation tail resumes automatic following');
+
+  // A sandbox's native scroll chain does not send a wheel event to the parent.
+  body.getBoundingClientRect = () => ({ top: 0, bottom: 500 });
+  const frameNode = { getBoundingClientRect: () => ({ top: 20, bottom: 410, height: 390 }),
+    closest: () => null, matches: () => false };
+  body.querySelectorAll = selector => selector.includes('iframe') ? [frameNode] : [];
+  body.scrollHeight += 80;
+  viewport.preserveReadingPosition(); flush();
+  assert.equal(body.scrollTop, 1480, 'hover alone does not detach a following reader');
+  body.scrollHeight -= 80; body.scrollTop = 1400;
+  viewport.bodyHandlers.onScroll({ target: body, currentTarget: body }); flush();
+  body.scrollHeight += 80;
+  viewport.preserveReadingPosition(); flush();
+  assert.equal(body.scrollTop, 1480, 'a layout clamp while over the frame is not upward input');
+  body.scrollTop -= 120;
+  viewport.bodyHandlers.onScroll({ target: body, currentTarget: body }); flush();
+  body.scrollHeight += 80; viewport.preserveReadingPosition(); flush();
+  assert.equal(body.scrollTop, 1360, 'scrolling above an iframe stops following before the next layout');
 });
 
 test('no-op upward input at the tail and a disclosure in a fitting transcript keep default follow on later growth', async t => {

@@ -7,18 +7,19 @@
   --preview-room: max(160px, calc(82vh - var(--preview-controls-height) - 12px));
 }
 .interactive-preview--inline > .interactive-preview__body {
-  grid-column: 2; grid-row: 2; min-width: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--ac-border) 60%, transparent);
+  grid-column: 2; grid-row: 2; min-width: 0; overflow: hidden;
   border-radius: var(--ac-radius-sm, 6px); background: var(--ac-surface);
 }
-.interactive-preview--inline:is(:focus-within, [data-frame-focused]) > .interactive-preview__body { border-color: var(--ac-border); }
-/* Keep host actions in flow above the framed document, including when More is open. */
+.interactive-preview--inline[data-preview-design] > .interactive-preview__body { border: 1px solid color-mix(in srgb, var(--ac-border) 60%, transparent); }
+.interactive-preview--inline[data-preview-design]:is(:focus-within, [data-frame-focused]) > .interactive-preview__body { border-color: var(--ac-border); }
+/* Keep actions in flow. Relative positioning lets them paint beyond the prose column on wide previews. */
 .interactive-preview__controls {
-  grid-column: 1 / 3; grid-row: 1; justify-self: end; max-width: 100%;
+  position: relative; grid-column: 1 / 3; grid-row: 1; justify-self: end; max-width: 100%;
   display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px;
   min-height: var(--preview-controls-height);
 }
 .interactive-preview__options:not([hidden]) { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px; }
-.interactive-preview--inline:not([data-preview-design], :focus-within, [data-frame-focused]) > .interactive-preview__controls { visibility: hidden; }
+.interactive-preview--inline:not([data-preview-design], :hover, [data-frame-hovered], :focus-within, [data-frame-focused]) > .interactive-preview__controls { visibility: hidden; }
 .interactive-preview--inline .interactive-preview__status { min-height: 36px; }
 .interactive-preview--reader > .interactive-preview__body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 @container conversation (min-height: 1px) {
@@ -34,8 +35,6 @@
   }
 }
 .interactive-preview--pending { min-height: 160px; padding: 16px; color: var(--ac-muted); }
-.interactive-preview__toolbar { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--ac-border); }
-.interactive-preview__toolbar strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ac-font-label); font-weight: 500; }
 .interactive-preview__surface { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .interactive-preview--inline .interactive-preview__surface[data-preview-layout='flow'] { height: min(var(--preview-flow-height, var(--preview-room)), var(--preview-room)); }
 .interactive-preview--inline .interactive-preview__surface[data-preview-layout='adaptive'] { height: var(--preview-room); }
@@ -45,7 +44,7 @@
 .interactive-preview__status[role="alert"] { color: var(--ac-danger); white-space: pre-wrap; }
 .interactive-preview__source { min-height: 0; max-height: 720px; overflow: auto; }
 .interactive-preview__source .conversation-code { border-radius: 0; }
-.interactive-preview--reader { display: flex; flex-direction: column; flex: 1; height: 100%; border: 0; border-radius: 0; }
+.interactive-preview--reader { display: flex; flex-direction: column; flex: 1; height: 100%; border: 0; border-radius: 0; background: transparent; }
 .interactive-preview--reader .interactive-preview__surface { flex: 1; }
 .interactive-preview--reader .interactive-preview__surface[data-preview-layout='flow'] {
   flex: 0 1 auto; align-self: center; margin-block: auto;

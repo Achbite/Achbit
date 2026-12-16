@@ -14,9 +14,9 @@ export function retainJournalHistory(replay: JournalReplay): void {
     throughSequence, retained, deliveredProcessResults, events, fixed, skills, segments,
     retainedRunInputId, checkpoints, checkpoint, covered,
   } = replay;
-  // Older checkpoints were cumulative. Stop at the first such checkpoint or at
-  // a replacement range, and never re-summarize checkpoint text.
-  if (segments?.from === undefined && checkpoint) {
+  // Follow the same disjoint ranges and byte budget as the conversation. A
+  // compaction may only borrow checkpoints already visible as background.
+  if (checkpoint && (segments?.from === undefined || segments.backgroundCheckpoints?.size)) {
     let next = Number.POSITIVE_INFINITY;
     let allowance = segments?.olderSummaryBytes ?? 16_384;
     for (let i = checkpoints.length - 1; i >= 0; i--) {
@@ -24,6 +24,9 @@ export function retainJournalHistory(replay: JournalReplay): void {
       const { compactionId, contextFormat, segment, summary, coveredThroughSequence } = item.payload;
       if (coveredThroughSequence >= next) continue;
       const contributionId = `context-checkpoint:${compactionId}`;
+      const frozen = fixed.contributions.get(contributionId);
+      if (segments?.from !== undefined && (!segment || !contextFormat || coveredThroughSequence >= segments.from
+        || !segments.backgroundCheckpoints?.has(contributionId) || !frozen)) break;
       const locator = segment
         ? `Original Session events ${segment.fromSequence}–${coveredThroughSequence} (revision ${segment.revision})` +
           [segment.firstMessageId, segment.firstCallId, segment.firstRunId].filter(Boolean).map(id => ` · ${id}`).join('')
@@ -31,7 +34,7 @@ export function retainJournalHistory(replay: JournalReplay): void {
       const content = contextFormat
         ? [item === checkpoint && scopedCheckpoint(events, coveredThroughSequence, skills), locator, `Earlier conversation summary:\n${summary}`].filter(Boolean).join('\n\n')
         : summary;
-      const contribution = fixed.contributions.get(contributionId) ?? {
+      const contribution = frozen ?? {
         contributionId,
         contributionKind: contextFormat ? 'contextProviders' as const : 'journalMessages' as const,
         label: '上下文压缩摘要',

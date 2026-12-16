@@ -106,7 +106,7 @@
   overflow-wrap: anywhere;
 }
 
-.local-agent__composer-shell--decision {
+.local-agent__composer-shell--decision:not(:has(.local-agent__decision-card, .local-agent__question-card)) {
   padding-bottom: 18px;
 }
 

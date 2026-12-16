@@ -2,6 +2,7 @@ import type { ChangedFile } from './fileChangeSummary';
 import { resourceKey, type ResourceReference } from '../../services/conversationResources';
 import type { ArtifactProjection } from '@achbit/protocol';
 import { canonicalFileKey, type SourcePosition } from './resourceLinks';
+import { documentFormat } from './documentResources';
 import type { NativePage } from '../../services/nativeBrowser';
 export type AgentReaderTarget = { kind: 'agent'; parentSessionId: string; agentSessionId?: string; entryId?: string; returnToConversation?: boolean; project?: ProjectWorkTarget };
 export type ProjectAttemptAnchor = 'failure' | 'delivery' | 'supervision' | 'review' | `file:${string}` | `native:${string}`;
@@ -10,7 +11,7 @@ export type ProjectWorkTarget = { projectId: string; memberId?: string; returnTo
 export type ReaderFileTarget = (({ kind: 'workspace'; workspaceId: string; logicalPath: string } & SourcePosition)
   | { kind: 'resource'; resource: ResourceReference; name: string }
   | { kind: 'file'; path: string }) & { canonicalPath?: string; sourceSessionId?: string; mediaType?: string };
-export type ReaderTarget = ReaderFileTarget | ({ kind: 'diff'; file: ChangedFile }
+export type ReaderTarget = ReaderFileTarget | ({ kind: 'diff'; file: ChangedFile; round?: ChangedFile[] }
   | { kind: 'artifact'; artifact: ArtifactProjection; interactive?: boolean }
   | AgentReaderTarget) & { sourceSessionId?: string }
   | { kind: 'browser'; previewId?: string; url?: string; filePath?: string; selfPreview?: boolean };
@@ -28,7 +29,25 @@ export interface ReaderNavigation {
   onChange: (location: ReaderLocation) => void;
   onTabClosed: (sessionId: string | null, tabId: string) => void;
 }
-export type ReaderTab = { id: string; target: ResolvedReaderTarget; page?: NativePage };
+export type ReaderTab = {
+  id: string; target: ResolvedReaderTarget; page?: NativePage;
+  showSource?: boolean; reviewTreeVisible?: boolean;
+};
+
+// A page review gets the full pane by default. Source views, line links and
+// other files keep the user's normal file-navigation preference.
+export function isPageReview(tab?: ReaderTab): boolean {
+  if (!tab || tab.showSource) return false;
+  const target = tab.target;
+  switch (target.kind) {
+    case 'browser': return true;
+    case 'artifact': return !!target.interactive || isArchivedHtml(target.artifact);
+    case 'workspace': return target.line === undefined && documentFormat(target.logicalPath, target.mediaType) === 'html';
+    case 'resource': return documentFormat(target.resource.logicalPath || target.name, target.mediaType) === 'html';
+    case 'file': return documentFormat(target.path, target.mediaType) === 'html';
+    default: return false;
+  }
+}
 export interface ReaderViewState {
   sessionId: string | null;
   tabs: ReaderTab[];
@@ -140,6 +159,7 @@ export function selectReaderTarget(state: ReaderViewState, sessionId: string | n
   let nextTabs: ReaderTab[];
   if (existing) {
     const update = target.kind === 'workspace' || target.kind === 'agent'
+      || target.kind === 'diff' && !!target.round
       || target.kind === 'resource' && existing.target.kind === 'file';
     const selected = target.kind === 'workspace' && target.line === undefined && !target.fragment && existing.target.kind === 'workspace' && existing.target.line !== undefined
       ? { ...target, line: existing.target.line, column: existing.target.column } : target;
@@ -173,6 +193,10 @@ export function readerTargetKey(target: ReaderTarget): string {
 
 function readerResourceKey(target: ReaderTarget): string {
   if (target.kind === 'agent') return 'agents';
+  // Changing files in a round keeps a single tab. An individual file still has its own tab.
+  if (target.kind === 'diff' && target.round) {
+    return 'diff-round:' + JSON.stringify(target.round.map(file => file.changes.map(({ recordId, index }) => [recordId, index])));
+  }
   if (target.kind === 'diff') return 'diff:' + JSON.stringify(target.file.changes.map(entry => [entry.recordId, entry.index]));
   if (target.kind === 'resource') return 'resource:' + resourceKey(target.resource);
   if (target.kind === 'file') return 'file:' + target.path;

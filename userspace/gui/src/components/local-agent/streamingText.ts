@@ -49,8 +49,17 @@ export class StreamingTextBuffer {
 
   advance(now: number): string {
     if (this.complete || now <= this.lastFrame) return this.text;
+    // Publish small deltas together. Do not turn an already received phrase
+    // into a sequence of single-character frames. Never move the deadline.
+    const remaining = this.source.length - this.length;
+    if (remaining <= 120) {
+      if (remaining < 8 && now < Math.min(this.lastFrame + 48, this.deadline)
+        && !/[。！？.!?\n]$/u.test(this.source)) return this.text;
+      this.length = this.source.length;
+      return this.text;
+    }
     const fraction = now >= this.deadline ? 1 : (now - this.lastFrame) / (this.deadline - this.lastFrame);
-    const wanted = this.length + Math.ceil((this.source.length - this.length) * fraction);
+    const wanted = this.length + Math.max(8, Math.ceil(remaining * fraction));
     this.length = readableBoundary(this.source, this.length, wanted);
     // Keep UTF-16 surrogate pairs intact while revealing Unicode text.
     const previous = this.source.charCodeAt(this.length - 1);

@@ -1063,6 +1063,47 @@ class BridgeCleanupTests(unittest.TestCase):
 
 
 class MacosSigningTests(unittest.TestCase):
+    def test_running_gui_survives_app_swap_and_old_copy_is_retired_after_exit(self):
+        with tempfile.TemporaryDirectory(prefix='achbit-live-app-') as directory:
+            root = Path(directory)
+            app = root / 'Example.app'
+            unrelated = root / '.app-retired-abcdefgh' / 'Other.app'
+            unrelated.mkdir(parents=True)
+            executable = Path('Contents/MacOS/Example')
+            (app / executable).parent.mkdir(parents=True)
+            shutil.copy('/bin/sleep', app / executable)
+            write(app, 'Contents/Info.plist', macos_signing.plistlib.dumps({'CFBundleExecutable': 'Example'}))
+            original = (app / executable).stat().st_ino
+            with ExitStack() as stack:
+                if sys.platform == 'darwin':
+                    # The system binary's platform signature is invalid at a temporary path.
+                    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(app / executable)], check=True)
+                    original = (app / executable).stat().st_ino
+                    process = subprocess.Popen([app / executable, '30'])
+                    stack.callback(process.wait)
+                    stack.callback(process.terminate)
+                else:
+                    active = stack.enter_context(patch.object(macos_signing, '_app_in_use', return_value=True, create=True))
+                with macos_signing.staged_app_update(app) as staged:
+                    write(staged, 'Contents/Resources/new', b'replacement')
+                self.assertTrue((app / 'Contents/Resources/new').is_file())
+                self.assertNotEqual((app / executable).stat().st_ino, original)
+                copies = [p for p in root.rglob('MacOS/Example') if p.stat().st_ino == original]
+                self.assertEqual(len(copies), 1, 'the running image must keep its original inode and bundle')
+                if sys.platform == 'darwin':
+                    import ctypes
+                    self.assertIsNone(process.poll())
+                    buf = ctypes.create_string_buffer(4096)
+                    self.assertGreater(ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath(process.pid, buf, len(buf)), 0)
+                    self.assertTrue(copies[0].samefile(os.fsdecode(buf.value)))
+                else:
+                    self.assertTrue(active.called)
+            with macos_signing.staged_app_update(app):
+                pass
+            self.assertFalse(copies[0].exists())
+            self.assertTrue(unrelated.is_dir())
+            self.assertTrue((app / executable).is_file())
+
     def test_command_launcher_reuses_its_terminal_and_preserves_arguments_and_exit(self):
         with tempfile.TemporaryDirectory(prefix='achbit-command-') as directory:
             root = Path(directory) / 'package with spaces'
@@ -1598,6 +1639,8 @@ exec "$ACHBIT_TEST_PYTHON" -c 'import json,os,sys; print(json.dumps({"argv":sys.
                 if command[0] == 'productbuild':
                     import xml.etree.ElementTree as ET
                     distribution = ET.parse(command[command.index('--distribution') + 1]).getroot()
+                    close = distribution.findall("./pkg-ref[@id='com.achbite.achbit']/must-close/app")
+                    self.assertEqual([app.get('id') for app in close], ['com.achbite.achbit.gui'])
                     self.assertEqual(distribution.find('domains').attrib, {
                         'enable_anywhere': 'false', 'enable_currentUserHome': 'true', 'enable_localSystem': 'false'})
                     return subprocess.CompletedProcess(command, 0)

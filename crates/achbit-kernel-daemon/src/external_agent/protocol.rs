@@ -370,6 +370,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         }
     }
     /// A matching not-found is evidence for this ID only, not its recorded children.
+    #[cfg(any(unix, test))]
     pub(super) async fn delete_thread(
         &mut self,
         thread: &str,

@@ -8,13 +8,26 @@ export async function checkMemberRichScale({navigate,evaluate,click,until,cmd,fr
   const counts=()=>evaluate('window.echoFixture.readerBenchmark()');
   const activity='[data-attempt-anchor="delivery"]';
   const time=()=>evaluate('performance.now()');
-  const entry=async()=>{await until(exists(roster));const t=await time();await click(roster);
-    await until(exists(body+' '+activity));return Math.round(await time()-t);};
-  const closePage=async()=>{await click(close);await until(exists(roster));};
+  // The roster can already be mounted behind the closing Reader.
+  const ready = `(() => {
+    const item = document.querySelector(${JSON.stringify(roster)});
+    const rect = item?.getBoundingClientRect();
+    return rect && item.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  })()`;
+  const entry=async()=>{await until(ready);const t=await time();await click(roster);
+    try { await until(exists(body+' '+activity)); }
+    catch(e) {
+      await record('member-entry-failed',{body:await evaluate("document.querySelector('.achbit-gui-context-panel')?.innerText.slice(-320)"),history:await counts()},false);
+      throw e;
+    }
+    return Math.round(await time()-t);};
+  const closePage=async()=>{await click(close);await until(exists(roster));await until(ready);};
   for (const size of [60,1200]) {
     await cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-benchmark':'1',size:String(size),delay:'150'});
     await evaluate('window.echoFixture.readingContent("project")');
+    await until('document.querySelector("#project-work-open")');
+    await click('#project-work-open');
     const cold=await entry();
     await until('window.echoFixture.readerBenchmark().attemptReads>=10');
     const mounted=await evaluate('document.querySelectorAll(".project-member-history [data-attempt-id]").length');

@@ -117,6 +117,20 @@ test('draft and committed provider text occupy the same round and row identity',
   assert.equal(after.at(-1).rows.length, 1, 'commit and residual draft must not duplicate text');
 });
 
+test('small deltas coalesce without simulating keystrokes or delaying a whole phrase', async t => {
+  const { StreamingTextBuffer } = await loadGuiModule(t, '/src/components/local-agent/streamingText.ts');
+  const buffer = new StreamingTextBuffer('已检查');
+  buffer.update('已检查侧', 10);
+  assert.equal(buffer.advance(26), '已检查');
+  buffer.update('已检查侧栏', 28);
+  assert.equal(buffer.advance(58), '已检查侧栏');
+  buffer.update('已检查侧栏。', 65);
+  assert.equal(buffer.advance(80), '已检查侧栏。');
+  buffer.update('已检查侧栏。以下是四项测试结果', 85);
+  assert.equal(buffer.advance(101), '已检查侧栏。以下是四项测试结果');
+  assert.equal(buffer.complete, true);
+});
+
 test('streamed text advances between snapshots and catches up without a character-rate backlog', async (t) => {
   const { StreamingTextBuffer } = await loadGuiModule(t, '/src/components/local-agent/streamingText.ts');
   const buffer = new StreamingTextBuffer();

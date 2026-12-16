@@ -23,6 +23,7 @@ import { workspacePermissionInstruction } from './workspaceInstructions.js';
 import { primaryWorkingDirectory } from './sessionEnvironment.js';
 import { replyInstructions, projectCoordinatorInstruction } from './productInstructions.js';
 import { codingPromptInstructions } from './codingPrompt.js';
+import { conversationBudget } from './contextBudget.js';
 import { visibleWorkspaceHandles } from './context/journalMessages.js';
 import { visualContextMessages } from './visualContext.js';
 import { assertContextContributions, cloneModelMessage, buildContextCompositionReceipt } from './context/receipts.js';
@@ -65,7 +66,8 @@ export async function buildAgentProviderRequest(input: ConversationRequestInput 
 /** Agent and summary requests share one conversation prefix and tool codec. */
 export function buildConversationProviderRequest(input: ConversationRequestInput & (
   | { purpose: 'agent'; responseConstraint: 'normal' }
-  | { purpose: 'contextCompaction'; responseConstraint: 'answerOnly'; summaryInstruction: string; compactionFrom?: number }
+  | { purpose: 'contextCompaction'; responseConstraint: 'answerOnly'; summaryInstruction: string;
+      compactionFrom?: number; replayConversationFormat?: boolean; backgroundCheckpoints?: ReadonlySet<string> }
 )): PreparedProviderRequest {
   const boundary = modelContextStart(input.modelViewEvents ?? input.events)?.payload.contextStart?.historyThroughSequence;
   if (boundary !== undefined) input = { ...input,
@@ -150,8 +152,9 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
     journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply,
     { from: input.purpose === 'contextCompaction' ? input.compactionFrom : undefined,
+      backgroundCheckpoints: input.purpose === 'contextCompaction' ? input.backgroundCheckpoints : undefined,
       // Leave most of the live window for current facts, tools and the next reply.
-      olderSummaryBytes: Math.max(0, Math.floor((input.runtime.provider.contextWindowTokens - input.runtime.provider.maxOutputTokens) / 4)) });
+      olderSummaryBytes: Math.max(0, Math.floor(conversationBudget(input.runtime.provider).pressureAt / 4)) });
   const controlAliases = new Map(controlTools.map(tool => [tool.name, toolCodec.wireByCanonical.get(tool.name)!]));
   const policy = workspacePermissionInstruction(input.runtime, runtimeTools, controlAliases);
   const primaryId = input.workspaceBindings[0]?.workspaceId;
@@ -160,7 +163,8 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   // Older snapshots contain policy text from preparation. Its only live owner is the current stage.
   const activeInstructions = replyInstructions(
     codingPromptInstructions(input.runtime, runtimeTools, toolCodec.wireByCanonical, cwd),
-    { runtime: input.runtime, userReply: input.purpose === 'agent' && !input.toolStage?.intermediate, tools: runtimeTools },
+    { runtime: input.runtime, userReply: input.purpose === 'agent' && !input.toolStage?.intermediate,
+      replayConversationFormat: input.purpose === 'contextCompaction' && input.replayConversationFormat, tools: runtimeTools },
     input.instructionProjectors,
   );
   if (policy) activeInstructions.push(policy);

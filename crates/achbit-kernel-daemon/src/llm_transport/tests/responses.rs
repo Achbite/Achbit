@@ -831,7 +831,15 @@ fn gpt_hosted_search_requests_sources_without_overwriting_reasoning_include() {
 #[test]
 fn codex_subscription_uses_its_own_wire_shape_and_shared_responses_parser() {
     let mut profile = test_profile("responses");
+    assert_eq!(
+        crate::llm_protocol::minimum_output_tokens(&profile, 128_000),
+        None
+    );
     profile.connection.adapter_id = "openai-codex".into();
+    assert_eq!(
+        crate::llm_protocol::minimum_output_tokens(&profile, 128_000),
+        Some(128_000)
+    );
     profile.connection.base_url = "https://chatgpt.com/backend-api/codex".into();
     let input = provider_input(
         json!({"messages":[{"role":"system","content":"Use the project instructions."},{"role":"user","content":"Explain the module."}],"tools":[],"hostedTools":[]}),

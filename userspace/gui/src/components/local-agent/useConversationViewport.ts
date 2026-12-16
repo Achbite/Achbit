@@ -478,6 +478,28 @@ export function useReadingViewport({
       if (event.target !== body || (loading && !surface)) return;
       if (restoreReflow()) return;
       const previous = mouseScrollTop.current;
+      // Scroll chaining from an iframe moves this body without a bubbling
+      // wheel event. The native scroll can precede any sandbox message. Only
+      // count actual movement beyond a layout clamp, never hover or growth.
+      if (previous === null && !gesture.current && pendingViewportRestoreRef.current === null
+        && (followingLatestRef.current || placedFor.current !== null)) {
+        const range = scrollRange(body);
+        const delta = body.scrollTop - Math.min(observedScrollTopRef.current, range);
+        if (delta < -0.5 || (placedFor.current !== null && delta > 0.5)) {
+          // WebKit may deliver a wheel before pointer entry. In that case
+          // require a visible frame and an unchanged, previously reached end.
+          const fromEnd = followingLatestRef.current && Math.abs(observedScrollTopRef.current - range) <= 0.5;
+          const view = body.getBoundingClientRect();
+          for (const frame of body.querySelectorAll('.interactive-preview--inline iframe')) {
+            const rect = frame.getBoundingClientRect();
+            if (rect.bottom <= view.top || rect.top >= view.bottom || !rect.height) continue;
+            if (fromEnd || frame.closest('[data-frame-hovered]') || frame.matches(':hover')) {
+              readerGesture(delta);
+              break;
+            }
+          }
+        }
+      }
       if (previous !== null && body.scrollTop !== previous) {
         mouseScrollTop.current = body.scrollTop;
         if (Math.abs(body.scrollTop - observedScrollTopRef.current) > 0.5) {

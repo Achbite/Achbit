@@ -42,7 +42,7 @@ On macOS, `macos_git_tag_lock_reported` means that a standalone `git update-ref`
 
 ## Native Windows
 
-Settings → Execution environment selects PowerShell 7, Windows PowerShell or Git Bash. Automatic prefers PowerShell 7, then Windows PowerShell 5.1. An explicit choice does not silently fall back. `System32/bash.exe` is WSL, not Git Bash.
+Settings → Tool permissions → Execution environment selects PowerShell 7, Windows PowerShell or Git Bash. Automatic prefers PowerShell 7, then Windows PowerShell 5.1. An explicit choice does not silently fall back. `System32/bash.exe` is WSL, not Git Bash.
 
 In an **offline native Windows workspace** the packaged Kernel puts `libexec/workspace-git/bin` first for that process only. `Get-Command git.exe` identifies the executable; `git --version` distinguishes the `.achbit.1` build. It is the native local-command Git, not Git Bash or a transport/credential package. The workspace still has its isolated `HOME`: the user's Git config, SSH keys and credential store are not imported. Network-authorized workspace calls and explicitly approved Host calls retain their prepared PATH. No failure automatically moves work to another scope. A missing or redirected package component is an installation error, not a reason to run Git elsewhere.
 
@@ -111,7 +111,7 @@ Use the recorded target, shell dialect and original error before changing anythi
 | PowerShell syntax failure | PowerShell 5.1 has no `&&` / `||`; use valid syntax and preserve native `$LASTEXITCODE` |
 | `powershell_unavailable` | Selected executable/path; choose or install a shell only with authorization |
 | Docker connection failure | Socket/access and actual daemon error; changing shells does not start Docker |
-| `*_workspace_sandbox_unavailable` | `workspaceSandbox.reason`; Settings → Execution environment → Check Windows support |
+| `*_workspace_sandbox_unavailable` | `workspaceSandbox.reason`; Settings → Tool permissions → Execution environment → Check Windows support |
 | Linux/WSL sandbox failure | Bubblewrap and namespace support; WSL1 is not supported |
 | Missing GUI output | Read the matching tool result before concluding nothing executed |
 

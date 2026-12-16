@@ -1,11 +1,13 @@
+import type { CodeDiffView } from './codeDiffView';
 import { whenPreviewVisible } from './visibleImageReads';
-import { DisclosureSummary } from '../../ui-components';
+import { useSettingsStore } from '../../state/settingsStore';
+import { Button, DisclosureSummary, IconButton, NativeSelect } from '../../ui-components';
 import { localizedError, t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
 import { requestReader } from './readerState';
 import { resourceFilename } from './resourceLinks';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useConversationHost, useConversationTheme } from './ConversationHost';
 import { useConversationSessionId } from './ConversationSessionScope';
 import { useConversationRowState } from './ConversationVirtualRow';
@@ -92,33 +94,53 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
   }, [visible, sessionId, signature, displayedSignature, readChange, inlineDiff]);
   const counts = current?.files ?? new Map<string, FileChangeStatistics>();
   const binaryCount = [...counts.values()].filter((value) => value.kind === 'binary').length;
-  const total = counts.size === all.length && counts.size > binaryCount ? [...counts.values()].reduce((total, value) => value.kind === 'text' ? ({ added: total.added + value.counts.added, removed: total.removed + value.counts.removed }) : total, { added: 0, removed: 0 }) : null;
+  const partial = counts.size > 0 && counts.size < all.length;
+  const total = counts.size > binaryCount ? [...counts.values()].reduce((total, value) => value.kind === 'text' ? ({ added: total.added + value.counts.added, removed: total.removed + value.counts.removed }) : total, { added: 0, removed: 0 }) : null;
   if (!all.length || !sessionId) return null;
   if (inlineDiff) return <section className="conversation-changes conversation-changes--inline">
     {all.map(file => <InlineFileChange key={file.key} sessionId={sessionId} groupId={activities[0]?.activityId} file={file} />)}
   </section>;
   const entries = displayed.map((file) => {
     const statistic = counts.get(file.key);
+    const name = resourceFilename(file.path);
+    const directory = file.path.slice(0, file.path.length - name.length);
     return <div className="conversation-change-row" key={file.key}>
       <button {...identity.action('open-file', 'click', { fileKey: file.key })} type="button" className="conversation-change-file" title={file.path} onClick={() => requestReader(sessionId, { kind: 'diff', file })}>
-        <span>{resourceFilename(file.path)}</span>{statistic?.kind === 'text' ? <DiffCounts counts={statistic.counts} /> : <small>{statistic?.kind === 'binary' ? t(language, 'changes.binaryPrefix') : ''}{file.changes.length > 1 ? t(language, 'changes.count', { count: file.changes.length }) : ({ create: t(language, 'changes.create'), modify: t(language, 'changes.modify'), delete: t(language, 'changes.delete') }[file.changes[0]!.change.kind])}</small>}
+        {compact ? <span>{name}</span> : <span className="conversation-change-path"><span>{directory}</span><span>{name}</span></span>}
+        {statistic?.kind === 'text' && <DiffCounts counts={statistic.counts} />}
+        {statistic?.kind === 'binary' && <small>{t(language, 'changes.binary')}</small>}
       </button>
     </div>;
   });
-  return <section ref={rootRef} className={`conversation-changes${compact ? ' conversation-changes--compact' : ''}${open ? ' is-expanded' : ''}`}
+  return <section ref={rootRef} className={`conversation-changes${compact ? ' conversation-changes--compact' : ' conversation-changes--round'}${open ? ' is-expanded' : ''}`}
     onPointerEnter={event => { if (transient && event.pointerType !== 'touch') setHovered(true); }}
     onPointerLeave={() => {
       if (!interaction?.keyboard || !rootRef.current?.contains(document.activeElement)) {
         setHovered(false); if (compact && !expanded) setShowAll(false);
       }
     }}>
-    <button {...identity.action('toggle', 'click')} ref={triggerRef} type="button" className="conversation-changes-heading" aria-expanded={open}
-      onClick={() => { setHovered(false); if (compact && expanded) setShowAll(false); setExpanded(value => !value); }}>
-      <AchbitShellIcon name="compose" /><span><strong>{t(language, 'changes.files', { count: all.length })}</strong>{!compact && <small>{t(language, 'changes.round')}</small>}</span>
-      {total && <DiffCounts counts={total} />}
-      {binaryCount > 0 && <small className="conversation-change-binary-count">{t(language, 'changes.binaryCount', { count: binaryCount })}</small>}
-      <AchbitShellIcon name="chevronDown" className="conversation-disclosure-chevron" />
-    </button>
+    <div className="conversation-changes-header">
+      <button {...identity.action('toggle', 'click')} ref={triggerRef} type="button" className="conversation-changes-heading" aria-expanded={open}
+        onClick={() => { setHovered(false); if (compact && expanded) setShowAll(false); setExpanded(value => !value); }}>
+        <AchbitShellIcon name={compact ? 'compose' : 'fileDiff'} />
+        <span>
+          <strong>{t(language, compact ? 'changes.files' : 'changes.edited', { count: all.length })}</strong>
+          {!compact && <span className="conversation-changes-stats">
+            {total && <DiffCounts counts={total} />}
+            {binaryCount > 0 && <small>{t(language, 'changes.binaryCount', { count: binaryCount })}</small>}
+            {partial && <small>{t(language, 'changes.subtotal', { count: counts.size })}</small>}
+            {!counts.size && <small>{t(language, 'changes.round')}</small>}
+          </span>}
+        </span>
+        {compact && !partial && total && <DiffCounts counts={total} />}
+        {compact && binaryCount > 0 && <small className="conversation-change-binary-count">{t(language, 'changes.binaryCount', { count: binaryCount })}</small>}
+        <AchbitShellIcon name="chevronDown" className="conversation-disclosure-chevron" />
+      </button>
+      {!compact && <Button {...identity.action('review', 'click')} className="conversation-review-changes"
+        onClick={() => requestReader(sessionId, { kind: 'diff', file: all[0]!, round: all.length > 1 ? all : undefined })}>
+        {t(language, 'changes.review')}
+      </Button>}
+    </div>
     {(compact || expanded) && <div ref={listRef} className="conversation-change-list" hidden={!open} tabIndex={compact ? -1 : undefined} data-native-overlay={compact && open || undefined}>{entries}
       {open && all.length > 3 && <button {...identity.action('more', 'click')} className="conversation-change-more" type="button" aria-expanded={showAll} onClick={() => { if (compact) setExpanded(true); setShowAll(value => !value); }}><span>{showAll ? t(language, 'changes.collapse') : t(language, 'changes.more', { count: all.length - 3 })}</span><AchbitShellIcon name="chevronDown" className="conversation-disclosure-chevron" /></button>}
       {open && current && current.errors.size > 0 && <details className="conversation-change-error"><DisclosureSummary>{t(language, 'changes.unavailable', { count: current.errors.size })}</DisclosureSummary>{all.filter(file => current.errors.has(file.key)).map(file => <p key={file.key}><strong>{file.path}</strong><br />{localizedError(language, current.errors.get(file.key)!)}</p>)}</details>}
@@ -171,7 +193,7 @@ function InlineFileChange({ sessionId, groupId, file }: { sessionId: string; gro
   </div>;
 }
 
-export function FileChangePreview({ sessionId, file }: { sessionId: string; file: ChangedFile }) {
+export function FileChangePreview({ sessionId, file, round }: { sessionId: string; file: ChangedFile; round?: ChangedFile[] }) {
   const language = useUiLanguage();
   const { readChange } = useConversationHost();
   const theme = useConversationTheme();
@@ -179,27 +201,49 @@ export function FileChangePreview({ sessionId, file }: { sessionId: string; file
   const [status, setStatus] = useState('changes.loading');
   const [error, setError] = useState('');
   const [binary, setBinary] = useState(false);
+  const [diff, setDiff] = useState<CodeDiffView>();
+  const split = useSettingsStore(state => state.effectiveSettings['gui.diffLayout'] === 'split');
+  useLayoutEffect(() => { diff?.setSplit(split); }, [diff, split]);
   const before = file.changes[0]!.change.before;
   const after = file.changes.at(-1)!.change.after;
   useEffect(() => {
     const controller = new AbortController();
     let dispose: (() => void) | undefined;
+    setDiff(undefined);
     setStatus('changes.loading'); setError(''); setBinary(false);
     void Promise.all([readRoundChange(readChange, sessionId, file, controller.signal), import('./codeDiffView'), import('./codeLanguage')])
       .then(async ([change, { createCodeDiffView }, { loadCodeLanguage }]) => {
-        const language = await loadCodeLanguage('', change.path);
+        const syntax = await loadCodeLanguage('', change.path);
         if (controller.signal.aborted || !container.current) return;
-        const view = await createCodeDiffView(container.current, change.before ?? '', change.after ?? '', language, theme === 'vs-dark', controller.signal);
+        const view = await createCodeDiffView(container.current, change.before ?? '', change.after ?? '', syntax, theme === 'vs-dark', controller.signal,
+          language, useSettingsStore.getState().effectiveSettings['gui.diffLayout'] === 'split');
         if (controller.signal.aborted) { view.destroy(); return; }
         dispose = () => view.destroy();
+        setDiff(view);
         setStatus('');
       }).catch((error: unknown) => { if (!controller.signal.aborted) {
         if (isBinaryFileChange(error)) { setBinary(true); setStatus('changes.binary'); }
         else { setError(String(error)); setStatus('changes.failed'); }
       } });
     return () => { controller.abort(); dispose?.(); };
-  }, [readChange, sessionId, file, theme]);
+  }, [readChange, sessionId, file, theme, language]);
   return <section aria-label={t(language, 'changes.diffTitle', { path: file.path })} className="reader-diff">
+      {(round || diff) && <div className="reader-diff__toolbar">
+        {round && <NativeSelect aria-label={t(language, 'changes.selectFile')} title={file.path} value={file.key}
+          onChange={event => {
+            const selected = round.find(item => item.key === event.target.value);
+            if (selected) requestReader(sessionId, { kind: 'diff', file: selected, round });
+          }}>
+          {round.map((item, i) => <option key={item.key} value={item.key}>{i + 1} / {round.length} · {item.path}</option>)}
+        </NativeSelect>}
+        {diff && <>
+          <span>{t(language, 'changes.regions', { count: diff.count })}</span>
+          <IconButton className="reader-diff__previous" icon="chevronDown" size="compact"
+            aria-label={t(language, 'changes.previous')} disabled={!diff.count} onClick={() => diff.move(-1)} />
+          <IconButton icon="chevronDown" size="compact" aria-label={t(language, 'changes.next')}
+            disabled={!diff.count} onClick={() => diff.move(1)} />
+        </>}
+      </div>}
       {status && <small role="status">{t(language, status)}</small>}
       {error && <p role="alert">{error}</p>}
       {binary && <div className="conversation-diff-binary">{t(language, 'changes.binaryDescription')}<small>{before.exists ? t(language, 'changes.beforeSize', { size: before.sizeBytes ?? t(language, 'changes.unknown') }) : t(language, 'changes.beforeAbsent')} · {after.exists ? t(language, 'changes.afterSize', { size: after.sizeBytes ?? t(language, 'changes.unknown') }) : t(language, 'changes.afterAbsent')}</small></div>}

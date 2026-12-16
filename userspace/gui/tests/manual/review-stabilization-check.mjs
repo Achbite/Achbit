@@ -49,6 +49,8 @@ export async function checkReviewStabilization({ navigate, evaluate, until, clic
 
   await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-live':'1','member-pages':'1'});
   await evaluate('echoFixture.readingContent("project")');
+  await until('document.querySelector("#project-work-open")');
+  await click('#project-work-open');
   const member='.project-session-members [data-history-member="helper"]';await until(`document.querySelector('${member}')`);await click(member);
   const attempt='.project-member-history .member-flow-attempt[data-attempt-id="A"]';
   const activity='[data-source-item="paged-199"]';

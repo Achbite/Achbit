@@ -13,6 +13,7 @@ use std::ffi::c_void;
 // before close. Wry continues to own policy, downloads and successful navigation.
 static OWNER_KEY: u8 = 0;
 unsafe extern "C" {
+    fn AchbitInstallBrowserHost(view: *mut AnyObject) -> bool;
     fn objc_setAssociatedObject(
         object: *mut AnyObject,
         key: *const c_void,
@@ -126,6 +127,9 @@ pub(super) fn operate(
         match action {
             "install" => {
                 if objc_getAssociatedObject(view, key).is_null() {
+                    if !AchbitInstallBrowserHost(view) {
+                        return Err("native_browser_parent_missing".into());
+                    }
                     let original: *mut AnyObject = msg_send![view, navigationDelegate];
                     let original = Retained::retain(original)
                         .ok_or("native_browser_navigation_delegate_missing")?;

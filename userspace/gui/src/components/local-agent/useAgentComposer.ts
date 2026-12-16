@@ -83,26 +83,26 @@ export function useAgentComposer(
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [selectedView, setSelectedView] = useState<string | null>(null);
   const offer = { conversationKey, pendingApproval, pendingPlan, pendingInteraction };
-  const { messageViewKey } = composerDecisionView(offer);
+  const { messageViewKey, stacked } = composerDecisionView(offer);
   const previousView = useRef({ conversationKey, messageViewKey, ordinary: false });
   // Keep a mounted, focused ordinary editor (including an active IME) through a new human handoff.
-  const keepEditing = messageViewKey !== null && previousView.current.messageViewKey !== messageViewKey
+  const keepEditing = !stacked && messageViewKey !== null && previousView.current.messageViewKey !== messageViewKey
     && previousView.current.conversationKey === conversationKey && previousView.current.ordinary
     && textareaRef.current !== null && textareaRef.current === document.activeElement;
-  const selectedTextDecision = keepEditing ? messageViewKey : selectedView;
+  const selectedTextDecision = keepEditing ? messageViewKey : stacked && selectedView === messageViewKey ? null : selectedView;
   const { foregroundInteractionId, showMessage, showApproval } = composerDecisionView(offer, selectedTextDecision);
-  const textDecision = !showMessage && Boolean(pendingPlan || pendingInteraction);
+  // The card owns its answer. The mounted editor keeps the ordinary draft, selection and IME.
+  const messageDuringDecision = stacked || showMessage;
+  const textDecision = !messageDuringDecision && Boolean(pendingPlan);
   useLayoutEffect(() => {
     previousView.current = { conversationKey, messageViewKey, ordinary: !showApproval && !textDecision };
     if (keepEditing) setSelectedView(messageViewKey);
   }, [conversationKey, messageViewKey, showApproval, textDecision, keepEditing]);
   const [messageEdit, setMessageEdit] = useState<{ sessionId: string; message: ProjectionMessage; revision: number } | null>(null);
-  const editingMessage = !showMessage && messageEdit?.sessionId === sessionId ? messageEdit : null;
-  const composerStateKey = showMessage ? conversationKey : pendingPlan
+  const editingMessage = !messageDuringDecision && messageEdit?.sessionId === sessionId ? messageEdit : null;
+  const composerStateKey = textDecision && pendingPlan
     ? `${conversationKey}:plan:${pendingPlan.planId}:${pendingPlan.revision}`
-    : pendingInteraction
-      ? `${conversationKey}:interaction:${pendingInteraction.interactionId}`
-      : editingMessage ? `${conversationKey}:edit:${editingMessage.message.messageId}` : conversationKey;
+    : editingMessage ? `${conversationKey}:edit:${editingMessage.message.messageId}` : conversationKey;
   const loading = useLocalAgentStore((state) => state.loading);
   const runtimeReady = useLocalAgentStore((state) => state.runtimeReady);
   const submitting = useLocalAgentStore((state) => state.submitting);
@@ -350,8 +350,8 @@ export function useAgentComposer(
 
   const submitDraft = async (input?: Event) => {
     const submittedText = draft;
-    if (showApproval || activeComposerStateKeyRef.current !== composerStateKey || compositionActiveRef.current || compositionCommitPendingRef.current) return;
-    if (!textDecision && !editingMessage && !pendingApproval) {
+    if ((showApproval && !stacked) || activeComposerStateKeyRef.current !== composerStateKey || compositionActiveRef.current || compositionCommitPendingRef.current) return;
+    if (!textDecision && !editingMessage && !pendingApproval && !pendingInteraction) {
       const command = parseComposerCommand(submittedText);
       if (command && ['simloop', 'fullloop'].includes(command.name) && command.argument) {
         setAttachmentError(t(language, 'agent.commands.modeUsage'));
@@ -420,12 +420,8 @@ export function useAgentComposer(
           await respondPlan({ kind: 'requestRevision', text: submittedText }, submittedComposerState.submissionId);
           return;
         }
-        if (textDecision && pendingInteraction) {
-          await respondInteraction(submittedText, pendingInteraction.interactionId, submittedComposerState.submissionId);
-          return;
-        }
-        // The explicit message tab sends literal input, including /focus or /plan, to the original run.
-        const command = showMessage ? null : parseComposerCommand(submittedText);
+        // Messages queued during a decision are literal, even when they start with /plan or /focus.
+        const command = messageDuringDecision ? null : parseComposerCommand(submittedText);
         const planTask = command?.name === 'plan' ? command.argument : undefined;
         const reply = command?.name === 'focus' && command.argument
           ? await focusContext(command.argument, submittedFilesystemPaths, submittedPluginSelections, submittedComposerState.pastedTexts, onSessionCreated, submittedComposerState.pastedImages, submittedComposerState)
@@ -572,7 +568,7 @@ export function useAgentComposer(
     if (id === 'attach' || id === 'plugins') return !catalogBusy;
     return true;
   };
-  const commandSuggestions = !textDecision && !editingMessage && !pendingApproval && !commandDismissed
+  const commandSuggestions = !textDecision && !editingMessage && !pendingApproval && !pendingInteraction && !commandDismissed
     ? suggestComposerCommands(draft).map(command => ({ ...command, enabled: commandEnabled(command.id) })) : [];
   const selectedCommandIndex = commandSuggestions[commandActiveIndex]?.enabled ? commandActiveIndex
     : nextEnabledIndex(commandSuggestions.map(command => command.enabled), -1, 'Home');
@@ -813,17 +809,16 @@ export function useAgentComposer(
   const selectModel = async (profileId: string, effort: import('@achbit/protocol').LlmReasoningEffort | null) => {
     await saveModelChoice(profileId, effort);
   };
-  const draftCommand = !textDecision && !editingMessage && !pendingApproval ? parseComposerCommand(draft) : null;
+  const draftCommand = !textDecision && !editingMessage && !pendingApproval && !pendingInteraction ? parseComposerCommand(draft) : null;
   const guiCommand = draftCommand && !draftCommand.argument && composerCommands.find(command => command.id === draftCommand.name);
-  const retiredSkillNotice = guiCommand || textDecision || editingMessage || pendingApproval ? null
+  const retiredSkillNotice = guiCommand || textDecision || editingMessage || pendingApproval || pendingInteraction ? null
     : retiredDraftSkillNotice(pluginCatalog, pluginSelections, recoveredContent.guidanceReferences, language);
   const canSend = !runtimeReady || (sessionId !== null && !projection) || readingImages > 0 ? false : guiCommand ? commandEnabled(guiCommand.id) : !loading && !submitting && (!editingMessage || canEditMessage) && (textDecision
-    ? Boolean(draft.trim()) && (Boolean(pendingPlan) || !pendingInteraction || pendingInteraction.allowFreeform)
+    ? Boolean(draft.trim())
     : Boolean(draft.trim() || pastedTexts.length || pastedImages.length || pendingFilesystemPaths.length || recoveredContent.filesystemReferences.length || editingMessage?.message.filesystemReferences.length)
       && !retiredSkillNotice && !modelSettingsBusy && !catalogBusy
       && Boolean(canCancel || (modelSelectionConfirmed && profiles.some((profile) => profile.id === selectedProfileId && profile.enabled))));
-  const showStopAction = canCancel && (!pendingPlan || showMessage) && (Boolean(textDecision && pendingInteraction)
-    || (!draft.trim() && !pastedTexts.length && !pastedImages.length && !pendingFilesystemPaths.length && !recoveredContent.filesystemReferences.length));
+  const showStopAction = canCancel && (!pendingPlan || showMessage) && (!draft.trim() && !pastedTexts.length && !pastedImages.length && !pendingFilesystemPaths.length && !recoveredContent.filesystemReferences.length);
   const canRestoreFailedDraft = composerStateIsEmpty(currentComposerStateRef.current);
   const restoreFailedDraft = (index: number) => {
     const saved = failedDrafts[composerStateKey]?.[index];
@@ -874,12 +869,13 @@ export function useAgentComposer(
     textDecision,
     selectedTextDecision,
     setSelectedTextDecision: (next: string | null) => {
+      if (stacked) { setSelectedView(next); return; }
       const currentKey = activeComposerStateKeyRef.current, el = textareaRef.current;
       if (next !== null && next === selectedTextDecision && el) { el.focus({ preventScroll: true }); return; }
       if (el) recordComposerElementState(el, true);
       const incomingKey = next === messageViewKey && next !== null ? conversationKey
         : pendingPlan ? `${conversationKey}:plan:${pendingPlan.planId}:${pendingPlan.revision}`
-        : pendingInteraction ? `${conversationKey}:interaction:${pendingInteraction.interactionId}` : conversationKey;
+        : conversationKey;
       if (next !== null) {
         const saved = { ...(composerStatesRef.current.get(incomingKey) ?? readComposerDraft(incomingKey)), focused: true };
         composerStatesRef.current.set(incomingKey, saved);
@@ -891,7 +887,7 @@ export function useAgentComposer(
     readInteractionDraft,
     updateInteractionDraft,
     focusInteraction: () => {
-      const textarea = textareaRef.current;
+      const textarea = stacked ? document.querySelector<HTMLTextAreaElement>('#conversation-interaction textarea') : textareaRef.current;
       if (textarea && !textarea.disabled) textarea.focus({ preventScroll: true });
       else document.getElementById('conversation-interaction')?.focus({ preventScroll: true });
     },
@@ -916,7 +912,13 @@ export function useAgentComposer(
     selectedProfileId,
     reasoningEffortOverride,
     modelSettingsBusy,
-    respondInteraction,
+    respondInteraction: async (response: string, id?: string, submissionId?: string) => {
+      // Project cards and history keep ownership of their own submissions and drafts.
+      if (!id || pendingInteraction?.interactionId !== id) return respondInteraction(response, id, submissionId);
+      const reply = await respondInteraction(response, id, submissionId ?? nextPanelId('submission'));
+      updateInteractionDraft(id, '');
+      return reply;
+    },
     respondApproval,
     respondPlan,
     cancelRun,

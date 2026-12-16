@@ -353,15 +353,21 @@ fn main() {
     let pet_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         desktop_pet::achbit_pet_ready,
         desktop_pet::achbit_pet_drag,
+        #[cfg(windows)]
+        desktop_pet::achbit_pet_hover,
         desktop_pet::achbit_pet_menu
     ];
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         desktop_pet::achbit_desktop_pet,
         desktop_pet::achbit_pet_typing,
+        #[cfg(any(windows, target_os = "macos"))]
+        desktop_pet::quick::achbit_pet_quick_claim,
+        #[cfg(any(windows, target_os = "macos"))]
+        desktop_pet::quick::achbit_pet_quick_reply,
         native_path_dialog::achbit_pick_path,
         open_file::achbit_open_file,
         file_reader::achbit_read_local_file,
-        achbit_save_image,
+        achbit_save_document,
         achbit_save_plugin_text,
         native_ui::achbit_set_ui_language,
         open_file::achbit_locate_path,
@@ -932,22 +938,23 @@ async fn achbit_open_external_url(url: String) -> Result<(), String> {
     .map_err(|error| error.to_string())?
 }
 
-/// Export the rendered image only to the location selected in the native save panel.
+/// Export documents and rendered images only to the location selected in the native save panel.
 #[tauri::command]
-async fn achbit_save_image(
+async fn achbit_save_document(
     window: tauri::WebviewWindow,
     filename: String,
-    data: Vec<u8>,
+    encoded: String,
 ) -> Result<(), String> {
+    use base64::Engine;
     let filename = Path::new(&filename)
         .file_name()
         .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .ok_or("An image filename is required.")?
+        .filter(|name| !name.trim().is_empty() && !name.contains(['\\', '\0']))
+        .ok_or("A document filename is required.")?
         .to_owned();
-    if data.is_empty() {
-        return Err("The image is empty.".into());
-    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| error.to_string())?;
     save_export(window, filename, data).await
 }
 
@@ -974,15 +981,19 @@ async fn save_export(
     filename: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let selection = native_path_dialog::save_path(window.as_ref().window(), filename).await?;
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(target_os = "macos"))]
         let selection = window
             .dialog()
             .file()
             .set_parent(&window)
             .set_file_name(&filename)
-            .blocking_save_file();
-        if let Some(file) = selection {
-            let path = file.into_path().map_err(|error| error.to_string())?;
+            .blocking_save_file()
+            .map(|file| file.into_path().map_err(|error| error.to_string()))
+            .transpose()?;
+        if let Some(path) = selection {
             std::fs::write(path, data).map_err(|error| error.to_string())?;
         }
         Ok(())

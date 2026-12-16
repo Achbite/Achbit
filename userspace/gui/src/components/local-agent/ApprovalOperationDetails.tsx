@@ -17,7 +17,9 @@ export function ApprovalOperationDetails({ preview, language }: { preview: Effec
         <dt>{t(language, `agent.permission.file.${access}`)}</dt>
         <dd>{preview.fileAccess![access].map(path => <code key={path} title={path}>{path}</code>)}</dd>
       </div>)}
-      {preview.effects.length > 0 && <div><dt>{t(language, 'agent.approval.effects')}</dt><dd>{preview.effects.map(effect => <code key={effect}>{effect}</code>)}</dd></div>}
+      {preview.effects.length > 0 && <div><dt>{t(language, 'agent.approval.effects')}</dt><dd>{preview.effects.map(effect => <code key={effect} title={effect}>
+          {effect === 'workspaceRead' ? t(language, 'agent.permission.workspaceRead') : effect}
+        </code>)}</dd></div>}
       {preview.logicalTargets.length > 0 && <div><dt>{t(language, 'agent.approval.targets')}</dt><dd>{preview.logicalTargets.map(target => <code key={target}>{target}</code>)}</dd></div>}
     </dl>
   </details>;

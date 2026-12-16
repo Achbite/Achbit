@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 mod delivery;
 mod stack;
@@ -25,6 +25,22 @@ pub struct Reminder {
     appearance: Option<String>,
 }
 
+#[cfg(windows)]
+fn is_foreground(app: &tauri::AppHandle) -> Result<bool, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+
+    // WebView2 can own keyboard focus in a child HWND. Check the foreground
+    // top-level window, not Tao's cached focus or a pet/reminder window.
+    let main = app.get_window("main").ok_or("main_window_unavailable")?;
+    let hwnd = main.hwnd().map_err(|error| error.to_string())?;
+    Ok(unsafe {
+        GetForegroundWindow() == hwnd
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+    })
+}
+
+#[cfg(not(windows))]
 fn is_foreground(app: &tauri::AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     let main = app.get_window("main").ok_or("main_window_unavailable")?;
@@ -66,13 +82,38 @@ fn reminder_url(reminder: &Reminder) -> Result<tauri::Url, String> {
     Ok(url)
 }
 
+// Keep bridge errors as strings. Report independent delivery failures together
+// so the workbench can identify the failed channel without parsing OS messages.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum NotificationError {
+    Bridge(String),
+    Delivery {
+        sound: Option<String>,
+        popup: Option<String>,
+    },
+}
+
+fn delivery_result(
+    sound: Result<(), String>,
+    popup: Result<(), String>,
+) -> Result<(), NotificationError> {
+    if sound.is_ok() && popup.is_ok() {
+        return Ok(());
+    }
+    Err(NotificationError::Delivery {
+        sound: sound.err(),
+        popup: popup.err(),
+    })
+}
+
 /// GUI presentation only: the caller observes the canonical completed run.
 #[tauri::command]
 pub async fn achbit_notify_completed(
     app: tauri::AppHandle,
     reminder: Reminder,
-) -> Result<(), String> {
-    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+) -> Result<(), NotificationError> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
         let result = is_foreground(&handle).map(|foreground| {
@@ -85,26 +126,22 @@ pub async fn achbit_notify_completed(
             };
             (play_sound, popup)
         });
-        let _ = sender.try_send(result);
+        let _ = sender.send(result);
     })
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| NotificationError::Bridge(error.to_string()))?;
     let (play_sound, popup) = receiver
-        .recv()
         .await
-        .ok_or("completion_callback_closed")??;
+        .map_err(|_| NotificationError::Bridge("completion_callback_closed".into()))?
+        .map_err(NotificationError::Bridge)?;
     // Popup failures do not suppress an independently requested sound.
     let audio = if play_sound {
         tauri::async_runtime::spawn_blocking(crate::completion_sound::play)
             .await
-            .map_err(|error| error.to_string())?
+            .unwrap_or_else(|error| Err(error.to_string()))
     } else {
         Ok(())
     };
-    match (audio, popup) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(audio), Err(popup)) => Err(format!("{audio}; {popup}")),
-    }
+    delivery_result(audio, popup)
 }
 
 #[tauri::command]
@@ -155,6 +192,22 @@ mod tests {
         assert_eq!(query["dismiss"], reminder.dismiss_label);
         assert_eq!(query["appearance"], reminder.appearance.unwrap());
         assert!(url.fragment().is_none());
+    }
+
+    #[test]
+    fn workbench_receives_only_the_failed_notification_channels() {
+        use serde_json::json;
+        assert!(delivery_result(Ok(()), Ok(())).is_ok());
+        for (sound, popup) in [(true, false), (false, true), (true, true)] {
+            let result = delivery_result(
+                if sound { Err("device".into()) } else { Ok(()) },
+                if popup { Err("monitor".into()) } else { Ok(()) },
+            );
+            assert_eq!(
+                serde_json::to_value(result.unwrap_err()).unwrap(),
+                json!({ "sound": sound.then_some("device"), "popup": popup.then_some("monitor") })
+            );
+        }
     }
 
     #[test]

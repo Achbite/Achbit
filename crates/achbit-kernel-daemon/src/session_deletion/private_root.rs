@@ -1,8 +1,18 @@
-//! Remove only the recorded direct child of a Host-owned storage directory.
+//! Create private directories and remove only recorded children of Host-owned storage.
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
+
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(path)
+}
 
 pub(crate) enum Action<'a> {
     Identify,
@@ -208,7 +218,7 @@ mod platform {
 /// Pin every directory from the Host's runtime through the profile before asking
 /// a vendor to remove anything. The scope must be the *same directory* that
 /// was captured at admission, not a new profile created at the old path.
-#[cfg(all(windows, feature = "debug-control"))]
+#[cfg(all(windows, test, feature = "debug-control"))]
 pub(crate) fn pin_cleanup_profile(
     catalog: &Path,
     scope: &str,

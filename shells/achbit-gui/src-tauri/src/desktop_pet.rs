@@ -18,6 +18,8 @@ const MENU: &str = "desktop-pet/";
 
 #[cfg(target_os = "macos")]
 mod panel;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod quick;
 
 #[derive(Clone, Deserialize)]
 struct Choice {
@@ -29,6 +31,7 @@ struct Choice {
 struct ActiveSession {
     id: String,
     label: String,
+    heading: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -121,6 +124,8 @@ impl PetHost {
 fn create(app: &AppHandle, instance: &str, frame: Frame) -> Result<(), String> {
     let mut url = crate::bundled_app_url("pet.html")?;
     url.query_pairs_mut().append_pair("instance", instance);
+    #[cfg(windows)]
+    url.query_pairs_mut().append_pair("hover", "native");
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url.clone()))
         .title("Achbit Pet")
         .inner_size(frame.width, frame.height)
@@ -148,7 +153,10 @@ fn create(app: &AppHandle, instance: &str, frame: Frame) -> Result<(), String> {
     let window = builder.build().map_err(|e| e.to_string())?;
     // A frameless Win32 window still inherits the application menu and its height.
     #[cfg(windows)]
-    window.remove_menu().map_err(|e| e.to_string())?;
+    {
+        window.remove_menu().map_err(|e| e.to_string())?;
+        quick::install(&window)?;
+    }
     #[cfg(target_os = "macos")]
     panel::attach(&window)?;
     #[cfg(not(target_os = "macos"))]
@@ -159,6 +167,8 @@ fn create(app: &AppHandle, instance: &str, frame: Frame) -> Result<(), String> {
 fn destroy(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     panel::detach();
+    #[cfg(windows)]
+    quick::remove();
     if let Some(window) = app.get_webview_window(LABEL) {
         window.destroy().map_err(|e| e.to_string())?;
     }
@@ -191,6 +201,8 @@ fn configure(
         *host.0.lock().unwrap() = Pet::default();
         return destroy(app);
     };
+    #[cfg(any(windows, target_os = "macos"))]
+    quick::locale(appearance.language.starts_with("zh"));
     let frame = Frame::new(appearance.size)?;
     let exists = app.get_webview_window(LABEL).is_some();
     if !exists || host.0.lock().unwrap().appearance.is_none() {
@@ -380,6 +392,16 @@ fn show(
     Ok(())
 }
 
+// The skin reports a boundary crossing only. The draft and the submission
+// commands never cross the desktop-pet webview's IPC boundary.
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn achbit_pet_hover(host: State<'_, PetHost>, instance: String, inside: bool) {
+    if host.0.lock().unwrap().instance == instance {
+        quick::hover(inside);
+    }
+}
+
 #[tauri::command]
 pub(crate) fn achbit_pet_drag(window: WebviewWindow, grab: [f64; 2]) -> Result<[f64; 2], String> {
     let size = window
@@ -442,6 +464,14 @@ pub(crate) async fn achbit_pet_menu(
     let build = || -> tauri::Result<()> {
         if sessions_only {
             for session in &appearance.sessions {
+                if let Some(heading) = &session.heading {
+                    menu.append(&MenuItem::new(
+                        &window,
+                        heading.replace('&', "&&"),
+                        false,
+                        None::<&str>,
+                    )?)?;
+                }
                 menu.append(&MenuItem::with_id(
                     &window,
                     format!("{MENU}session/{}", session.id),
@@ -539,6 +569,7 @@ mod tests {
             sessions: vec![ActiveSession {
                 id: "session:one".into(),
                 label: "private".into(),
+                heading: Some("Waiting for approval".into()),
             }],
         };
         assert_eq!(

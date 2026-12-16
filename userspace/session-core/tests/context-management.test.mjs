@@ -3,6 +3,9 @@ import test from 'node:test';
 import { DEFAULT_USER_SETTINGS, decodeContextManagementSettings } from '../../protocol/dist/index.js';
 import { SessionActor, SessionService } from '../dist/index.js';
 import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
+import { conversationFormat } from '../dist/local-agent/productInstructions.js';
+import { buildConversationProviderRequest } from '../dist/local-agent/contextComposer.js';
+import { prepareContextCompaction } from '../dist/local-agent/compaction.js';
 import { agentOperationDefinitions, decodeSessionControlCall } from '../dist/local-agent/sessionControls.js';
 import { readConversation } from '../dist/local-agent/conversationRead.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
@@ -87,6 +90,241 @@ test('a new run and journal replay keep sub-500k calibration without issuing a s
   assert.equal(runs[0].payload.runtimeSnapshot.provider.inputTokenCalibrationKey, runs[1].payload.runtimeSnapshot.provider.inputTokenCalibrationKey);
   assert.equal(events.filter(event => event.type === 'context.compaction.requested').length, 0);
   assert.deepEqual(requests.map(request => request.purpose), ['agent', 'agent']);
+});
+
+test('a tool burst can narrow one request without rewriting the model ceiling or discarding the prefix', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:output-headroom', requests = [];
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const preparation = fakeRunPreparation({ contextWindowTokens: 512_000, maxOutputTokens: 384_000,
+    contextManagement: { enabled: true, thresholdTokens: 500_000 }, tools: [readTool] });
+  const actor = actorWith(journal, sessionId, { async *stream(request) {
+    requests.push(request);
+    if (requests.length === 1) {
+      for (let i = 0; i < 4; i++) yield providerEvent(request.requestId, 'tool.call', {
+        callId: 'native:read-' + i, name: 'fs_read', input: { workspace: 'primary', path: 'part-' + i + '.ts' },
+      });
+      yield providerEvent(request.requestId, 'completed', { usage: {
+        inputTokens: 109_031, outputTokens: 801, contextWindowTokens: 512_000,
+        cacheReadInputTokens: 108_800, cacheMissInputTokens: 231,
+      } });
+      return;
+    }
+    yield answer(request, request.purpose === 'contextCompaction' ? 'Summary.' : 'Finished.');
+    yield done(request);
+  } }, emptyKernel({ async execute(request) {
+    return completedExecutionReply(request, { content: 'evidence '.repeat(2_400) });
+  } }), preparation.port, 'output-headroom');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'command:tool-burst', oldText.repeat(4)));
+  await completed(actor);
+  const events = await readEvents(journal, sessionId);
+  assert.equal(events.filter(event => event.type === 'tool.completed').length, 4);
+  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'agent']);
+  assert.equal(events.some(event => event.type === 'context.compaction.requested'), false);
+  const shape = r => events.find(e => e.type === 'context.composed' && e.payload.providerRequestId === r.requestId).payload
+    .partitions.reduce((sum, item) => sum + item.requestShapeUnits, 0);
+  const estimated = Math.ceil(109_031 * shape(requests[1]) / shape(requests[0]));
+  assert.ok(estimated > 128_000 && estimated < 160_000, 'fixture crosses the former pressure boundary');
+  assert.ok(requests[1].maxOutputTokens > 0 && estimated + requests[1].maxOutputTokens < 512_000);
+  assert.equal(events.find(e => e.type === 'run.started').payload.runtimeSnapshot.provider.maxOutputTokens, 384_000);
+  assert.equal(requests[1].messages.filter(m => m.role === 'tool').length, 4);
+  const original = events.find(e => e.type === 'message.committed' && e.payload.role === 'user').payload.content;
+  assert.equal(original.trim(), oldText.repeat(4).trim());
+  assert.ok(requests[1].messages.some(m => m.role === 'user' && m.content === original));
+});
+
+test('crossing a soft target finishes the answer, then compacts history before the next request', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:soft-window', requests = [];
+  await createSession(journal, sessionId);
+  const preparation = fakeRunPreparation({ contextWindowTokens: 1_000_000, maxOutputTokens: 384_000,
+    contextManagement: { enabled: false, thresholdTokens: 500_000 } });
+  const port = { ...preparation.port, async prepare(input) {
+    const prepared = await preparation.port.prepare(input);
+    prepared.runtimeSnapshot.provider.contextTargetTokens = 512_000;
+    return prepared;
+  } };
+  const provider = { async *stream(request) {
+    requests.push(request);
+    if (requests.length === 1) {
+      yield answer(request, 'Complete across the target.');
+      yield providerEvent(request.requestId, 'completed', { usage: {
+        inputTokens: 510_000, outputTokens: 2_001, contextWindowTokens: 1_000_000,
+      } });
+    } else {
+      yield answer(request, request.purpose === 'contextCompaction' ? 'Saved handoff.' : 'All done.');
+      yield done(request);
+    }
+  } };
+  let actor = actorWith(journal, sessionId, provider, emptyKernel(), port, 'soft-window');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'command:over-target', oldText.repeat(18)));
+  const first = await completed(actor);
+  assert.equal(first.contextUsage.inputTokens + first.contextUsage.outputTokens, 512_001);
+  assert.equal(first.contextUsage.contextWindowTokens, 1_000_000);
+  assert.equal(requests.length, 1);
+  const estimated = Math.ceil(first.contextCompositions[0].partitions.reduce((sum, p) => sum + p.requestShapeUnits, 0) / 3);
+  assert.ok(estimated > 512_000);
+  assert.ok(requests[0].maxOutputTokens >= 2_001 && estimated + requests[0].maxOutputTokens <= 563_200);
+  await actor.dispose();
+  actor = actorWith(journal, sessionId, provider, emptyKernel(), port, 'soft-resume');
+  await actor.submit(messageCommand(sessionId, 'command:after-target', 'Continue after the target.'));
+  await completed(actor);
+  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'contextCompaction', 'agent']);
+  assert.ok(requests[1].maxOutputTokens > 0 && requests[1].maxOutputTokens <= 51_200);
+  assert.equal(requests[2].maxOutputTokens, 384_000);
+  assert.ok(requests[2].messages.some(m => m.content.includes('Saved handoff.')));
+  assert.ok(requests[2].messages.some(m => m.content === 'Continue after the target.'));
+  const events = await readEvents(journal, sessionId);
+  assert.deepEqual(events.filter(e => e.type === 'context.compacted').map(e => e.payload.trigger), ['pressure']);
+  assert.ok(events.some(e => e.type === 'message.committed' && e.payload.content === 'Complete across the target.'));
+});
+
+test('a Full Responses handoff retains only an eligible, completed conversation prefix', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:handoff-prefix', requests = [];
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const preparation = fakeRunPreparation({ apiSurface: 'responses', tools: [readTool], contextWindowTokens: 200_000,
+    contextManagement: { enabled: true, thresholdTokens: 10_000 } });
+  const port = { ...preparation.port, async prepare(input) {
+    const prepared = await preparation.port.prepare(input);
+    const runtime = prepared.runtimeSnapshot;
+    runtime.provider.model = 'deepseek-flash';
+    runtime.mode = 'full';
+    runtime.coreToolInterface = 'shared';
+    runtime.instructions.push({ id: conversationFormat.id, text: conversationFormat.text });
+    return prepared;
+  } };
+  const provider = { async *stream(request) {
+    requests.push(request);
+    yield answer(request, request.purpose === 'agent' ? 'Task complete.' : 'Saved checkpoint.');
+    yield done(request);
+  } };
+  const actor = actorWith(journal, sessionId, provider, emptyKernel(), port, 'handoff-prefix');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'command:first', 'First evidence. '.repeat(2500)));
+  await completed(actor);
+  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'contextCompaction']);
+  const [agent, summary] = requests;
+  assert.equal(agent.messages.filter(m => m.content === conversationFormat.text).length, 1);
+  assert.equal(summary.responseConstraint, 'answerOnly');
+  assert.deepEqual(summary.tools, agent.tools);
+  assert.equal(summary.messages.findIndex(m => m.content === conversationFormat.text),
+    agent.messages.findIndex(m => m.content === conversationFormat.text));
+  assert.deepEqual(summary.messages.slice(0, agent.messages.length), agent.messages);
+  assert.match(summary.messages.at(-1).content, /Return only the handoff/);
+  assert.match(summary.messages.at(-1).content, /do not call tools/);
+
+  const events = await readEvents(journal, sessionId);
+  const { runId, payload: { runtimeSnapshot: runtime } } = events.find(e => e.type === 'run.started');
+  const requestEvent = events.find(e => e.type === 'context.compaction.requested');
+  const compose = overrides => prepareContextCompaction({
+    sessionId, runId, events, runtime, requestEvent, workspaceBindings: [workspaceBinding], ...overrides,
+  }).request;
+  assert.deepEqual(compose({}).messages, summary.messages);
+  for (const overrides of [
+    { canReplayPrefix: () => false },
+    { runtime: { ...runtime, provider: { ...runtime.provider, continuationKey: 'different-model' } } },
+    { runtime: { ...runtime, instructions: runtime.instructions.filter(i => i.id !== conversationFormat.id) } },
+    { events: events.filter(e => e.type !== 'provider.turn.settled') },
+    { toolStage: { tools: runtime.tools, webSearch: runtime.webSearch, intermediate: true } },
+    { toolStage: { tools: runtime.tools, webSearch: { owner: 'providerHosted', providerToolType: 'web_search' } } },
+  ]) {
+    const concise = compose(overrides);
+    assert.equal(concise.responseConstraint, 'answerOnly');
+    assert.ok(!concise.messages.some(m => m.content === conversationFormat.text));
+    assert.ok(concise.messages.some(m => m.content.startsWith('First evidence.')));
+  }
+});
+
+test('successive Responses handoffs reuse visible checkpoints as background while preserving disjoint evidence', () => {
+  const sessionId = 'session:handoff-background', events = [], requests = [];
+  const workspaceBindings = [workspaceBinding];
+  const background = request => request.messages.filter(m => m.content.includes('Earlier conversation summary:'));
+  for (let i = 1; i <= 3; i++) {
+    const runId = 'run:' + i, inputMessageId = 'input:' + i, providerRequestId = 'agent:' + i;
+    const runtime = runtimeSnapshot(runId, { apiSurface: 'responses', contextWindowTokens: 200_000 });
+    const record = (type, payload) => {
+      const event = { type, payload, sessionId, runId, sequence: events.length + 1 };
+      events.push(event);
+      return event;
+    };
+    record('message.committed', { role: 'user', messageId: inputMessageId, content: 'New evidence ' + i + '.' });
+    record('run.started', { inputMessageId, runtimeSnapshot: runtime, workspaceBindings });
+    const input = { sessionId, runId, runtime, events, workspaceBindings };
+    const { request: agent, receipt } = buildConversationProviderRequest({
+      ...input, purpose: 'agent', responseConstraint: 'normal', providerRequestId,
+    });
+    record('context.composed', receipt);
+    record('provider.turn.settled', { providerRequestId, purpose: 'agent', outcome: 'completed', orderedCallIds: [] });
+    record('message.committed', { role: 'assistant', messageId: 'answer:' + i, providerRequestId, content: 'Done.' });
+    const payload = { compactionId: 'compact:' + i, providerRequestId: 'summary:' + i,
+      trigger: 'automatic', coveredThroughSequence: events.length };
+    const requestEvent = record('context.compaction.requested', payload);
+    const prepared = prepareContextCompaction({ ...input, requestEvent });
+    const summary = prepared.request;
+    requests.push(summary);
+    record('context.composed', prepared.receipt);
+    record('context.compacted', { ...payload, contextFormat: 'referencesThenSummary',
+      segment: prepared.segment, summary: 'Delta ' + i });
+    assert.equal(agent.purpose, 'agent');
+    assert.equal(summary.responseConstraint, 'answerOnly');
+    assert.equal(background(agent).length, i - 1);
+    assert.deepEqual(background(summary), background(agent));
+    assert.deepEqual(summary.messages.slice(0, agent.messages.length), agent.messages);
+    assert.equal(summary.messages.filter(m => m.content.startsWith('New evidence ')).length, 1);
+    assert.match(summary.messages.at(-1).content, /after the closing delimiter/);
+    if (i > 1) {
+      assert.match(summary.messages.at(-1).content, /background only/);
+      assert.match(summary.messages.at(-1).content, /only new work/);
+      assert.doesNotMatch(summary.messages.at(-1).content, /Preserve the goal, confirmed decisions/);
+      assert.match(summary.messages.at(-1).content, /new value only/);
+    }
+  }
+  const saved = events.filter(e => e.type === 'context.compacted').map(e => e.payload);
+  assert.deepEqual(saved.map(p => p.summary), ['Delta 1', 'Delta 2', 'Delta 3']);
+  for (const [i, checkpoint] of saved.entries()) {
+    const from = checkpoint.segment.fromSequence;
+    if (i) assert.equal(from, saved[i - 1].coveredThroughSequence + 1);
+    const originals = events.filter(e => e.type === 'message.committed' && e.payload.role === 'user'
+      && e.sequence >= from && e.sequence <= checkpoint.coveredThroughSequence);
+    assert.deepEqual(originals.map(e => e.payload.messageId), [checkpoint.segment.firstMessageId]);
+    assert.ok(originals[0].payload.content.startsWith('New evidence ' + (i + 1)));
+  }
+  const { runId, payload: { runtimeSnapshot: runtime } } = events.findLast(e => e.type === 'run.started');
+  const requestEvent = events.findLast(e => e.type === 'context.compaction.requested');
+  const compose = overrides => prepareContextCompaction({
+    sessionId, runId, events, runtime, requestEvent, workspaceBindings: [workspaceBinding], ...overrides,
+  });
+  const replay = compose({});
+  assert.deepEqual(replay.request.messages, requests.at(-1).messages);
+  assert.ok(!replay.receipt.modelView.additions.some(c => c.contributionId.startsWith('context-checkpoint:')));
+  const visible = ids => events.map(e => e.type === 'context.composed' && e.payload.purpose === 'agent' && e.runId === runId
+    ? { ...e, payload: { ...e.payload, messages: e.payload.messages.filter(m =>
+      !m.contributionId.startsWith('context-checkpoint:') || ids.includes(m.contributionId)) } } : e);
+  const partial = compose({ events: visible(['context-checkpoint:compact:2']) });
+  assert.deepEqual(background(partial.request), background(replay.request).slice(-1));
+  const missingView = events.map(e => e.type === 'context.composed' && e.payload.purpose === 'agent' && e.runId === runId
+    ? { ...e, payload: { ...e.payload, modelView: { ...e.payload.modelView,
+      additions: e.payload.modelView.additions.filter(c => c.contributionId !== 'context-checkpoint:compact:2') } } } : e);
+  for (const overrides of [
+    { events: visible([]) },
+    { events: visible(['context-checkpoint:compact:1']) },
+    { events: missingView },
+    { events: events.map(e => e.type === 'context.compacted' && e.payload.compactionId === 'compact:2'
+      ? { ...e, payload: { ...e.payload, segment: undefined, contextFormat: undefined } } : e) },
+    { canReplayPrefix: () => false },
+    { runtime: { ...runtime, provider: { ...runtime.provider, continuationKey: 'new-model' } } },
+    { toolStage: { tools: [], webSearch: runtime.webSearch, intermediate: true } },
+    { requestEvent: { ...requestEvent, payload: { ...requestEvent.payload, trigger: 'userFocus',
+      coveredThroughSequence: events.at(-1).sequence, focus: 'last task' } } },
+  ]) {
+    const fallback = compose(overrides);
+    assert.equal(background(fallback.request).length, 0);
+    assert.doesNotMatch(fallback.request.messages.at(-1).content, /background only/);
+    if (overrides.canReplayPrefix) assert.doesNotMatch(fallback.request.messages.at(-1).content, /after the closing delimiter/);
+    assert.equal(fallback.segment.fromSequence, saved[2].segment.fromSequence);
+    assert.ok(fallback.request.messages.some(m => m.content.startsWith('New evidence 3.')));
+    assert.ok(!fallback.request.messages.some(m => /New evidence [12]\./.test(m.content)));
+  }
 });
 
 test('soft threshold never interrupts a tool trajectory; task-end compaction preserves journal and later cacheable history', async t => {

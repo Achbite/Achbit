@@ -83,10 +83,11 @@ impl Host {
         let mut cmd = super::account::cli_command(super::protocol::Kind::Dsh, program)?;
         // A vendor account query may refer to a legacy file. Never load plugins or
         // project settings from the writable member home that used to contain it.
-        let private_profile = match profile {
-            Profile::Credential(_) => Some(tempfile::tempdir().map_err(|e| e.to_string())?),
-            _ => None,
-        };
+        let credential = profile.credential_path();
+        let private_profile = credential
+            .map(|_| tempfile::tempdir())
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let home = private_profile.as_ref().map_or(home, |dir| dir.path());
         cmd.env_clear()
             .current_dir(home)
@@ -111,7 +112,7 @@ impl Host {
             }
         }
         profile.environment(&mut cmd, home)?;
-        if let Profile::Credential(path) = profile {
+        if let Some(path) = credential {
             let patch = home.join("account.yml");
             let patch_body = serde_json::json!([{"id":"credentials","config":{"path":path}}]);
             std::fs::write(&patch, patch_body.to_string()).map_err(|e| e.to_string())?;
@@ -409,11 +410,20 @@ fn wallets(details: &Value) -> Result<Value, String> {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Profile {
     Managed(PathBuf),
+    #[cfg(unix)]
     Credential(PathBuf),
     Official,
 }
 
 impl Profile {
+    fn credential_path(&self) -> Option<&Path> {
+        match self {
+            #[cfg(unix)]
+            Self::Credential(path) => Some(path),
+            Self::Managed(_) | Self::Official => None,
+        }
+    }
+
     fn environment(&self, cmd: &mut std::process::Command, home: &Path) -> Result<(), String> {
         match self {
             Self::Official => {
@@ -424,7 +434,7 @@ impl Profile {
                     }
                 }
             }
-            Self::Managed(_) | Self::Credential(_) => {
+            _ => {
                 let dsh = session_home::directory(home, ".dsh".as_ref())
                     .map_err(|_| "dsh_account_home_invalid")?;
                 cmd.env("HOME", home)
@@ -562,7 +572,7 @@ pub(super) async fn release(home: &Path) -> Result<(), String> {
         .lock()
         .map_err(|_| "dsh_account_busy")?
         .keys()
-        .filter(|p| matches!(p, Profile::Credential(_)))
+        .filter(|p| p.credential_path().is_some())
         .cloned()
         .collect();
     for profile in credentials {

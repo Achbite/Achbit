@@ -20,16 +20,82 @@ export async function checkCompletionWindow({ navigateEntry, evaluate, cmd, clic
 }
 
 // Cross the production settings navigation and measure the active pane, not the window width.
+async function checkStorageEntry({ evaluate, click, key, until, frame, type, record }, mode, nav, search) {
+  await evaluate(`(() => {
+    const read = window.fetch;
+    const gate = new Promise(resolve => { window.finishScan = resolve; });
+    window.scanCount = 0;
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input), location.href);
+      if (url.pathname === '/api/conversation/storage/overview' && !url.searchParams.has('light')) {
+        if (++window.scanCount === 1) {
+          await gate;
+          throw new Error('fixture_scan_unavailable');
+        }
+      }
+      return read(input, init);
+    };
+  })()`);
+  const openList = async () => {
+    const manage = '.storage-page .settings-group [data-ui-action$="manage.all"]';
+    await until(`document.querySelector('${manage}:enabled')`);
+    await click(manage);
+    await until("document.querySelector('.storage-sheet--manager .storage-summary-total')");
+    await key('Escape');
+    await until("!document.querySelector('.storage-sheet--manager')");
+  };
+  await click(nav);
+  await until('window.scanCount > 0');
+  await openList();
+  await type(search, 'gui.diffLayout');
+  await until("document.querySelectorAll('.settings-search-result').length===1");
+  await key('Escape');
+  await until("document.querySelector('#setting-page-storage:not([hidden])')");
+  await frame();
+  const scans = await evaluate('window.scanCount');
+  await record('storage-list-during-scan-'+mode, { scans }, scans === 1);
+  await evaluate('window.finishScan()');
+  await until("document.querySelector('.storage-scan [role=alert]')");
+  await openList();
+  await click('.settings-nav-group > button[data-page="files"]');
+  await until("document.querySelector('#setting-page-files:not([hidden])')");
+  await click(nav);
+  await until("document.querySelector('.storage-usage') && document.querySelector('.storage-heading h3').innerText.includes('4 KB')");
+  const reentry = await evaluate('window.scanCount');
+  await record('storage-reentry-after-failure-'+mode, { reentry }, reentry === 2);
+}
+
 export async function checkSettingsPages(controls) {
   const { navigate, evaluate, cmd, click, until, frame, record } = controls;
-  const pages = ['general', 'gui', 'agent', 'members', 'permissions', 'llm', 'plugins', 'storage', 'about'];
+  const pages = ['general', 'gui', 'files', 'storage', 'agent', 'members', 'llm', 'permissions', 'plugins', 'about'];
   for (const [mode, viewport, language, font] of [['light',1120,'zh-CN','normal'], ['dark',620,'en-US','large']]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width: viewport, height: 780, deviceScaleFactor: 1, mobile: false });
     await navigate('settings-layout', { fullSettings: '1', theme: mode, lang: language, font });
-    for (const [index, page] of pages.entries()) {
-      const nav = `.settings-nav-group > button:nth-of-type(${index + 1})`;
-      await click(nav);
+    const search = '.settings-search input';
+    await controls.type(search, 'gui.diffLayout');
+    await until("document.querySelectorAll('.settings-search-result').length===1");
+    await controls.key('Escape');
+    await until(`document.querySelector('${search}').value==='' && document.activeElement===document.querySelector('${search}')`);
+    await controls.type(search, language === 'zh-CN' ? '并排' : 'side by side');
+    await until("document.querySelectorAll('.settings-search-result').length===1");
+    const field = await evaluate(`(() => {
+      const el = document.querySelector('.settings-search'), style = getComputedStyle(el), input = el.querySelector('input');
+      return { icon: Boolean(el.querySelector('svg')), label: input.getAttribute('aria-label'), text: el.innerText.trim(),
+        radius: parseFloat(style.borderRadius), height: el.getBoundingClientRect().height, value: input.value };
+    })()`);
+    await record('settings-search-'+mode,field,field.icon && !!field.label && !field.text && field.radius >= field.height/2);
+    await controls.key('Enter');
+    const layout = '#setting-page-files select[aria-label="' + (language === 'zh-CN' ? '差异布局' : 'Diff layout') + '"]';
+    await until(`document.querySelector('${layout}')?.value==='inline' && document.querySelector('[data-page="files"][aria-current]')`);
+    await evaluate(`(() => { const el=document.querySelector('${layout}'); el.value='split'; el.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    await until(`document.querySelector('${layout}')?.value==='split' && !document.querySelector('${layout}').disabled`);
+    for (const page of pages) {
+      const nav = `.settings-nav-group > button[data-page="${page}"]`;
+      await evaluate(`document.querySelector('${nav}').scrollIntoView({block:'nearest',inline:'nearest'})`);
+      if (page === 'storage') await checkStorageEntry(controls, mode, nav, search);
+      else await click(nav);
       await until(`document.querySelector('#setting-page-${page}:not([hidden]) h2')`);
+      if (page === 'files') await until(`document.querySelector('${layout}').value==='split'`);
       if (page === 'permissions') {
         const env = '#setting-page-permissions details#setting-page-environment';
         await until(`document.querySelector('${env} > summary')`);

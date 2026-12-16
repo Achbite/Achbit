@@ -1,4 +1,39 @@
 /* Primitive geometry and states belong here; consumers own placement, not copied chrome. */
+.ac-search-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 8px;
+  background: var(--ac-surface-subtle);
+  border-radius: var(--ac-radius-control, 8px);
+  color: var(--ac-muted);
+  cursor: text;
+}
+.ac-search-field[data-variant='outline'] {
+  min-height: 32px;
+  gap: 8px;
+  padding: 4px 12px;
+  background: transparent;
+  border: 1px solid var(--ac-border);
+  border-radius: 999px;
+}
+.ac-search-field > svg { width: 14px; height: 14px; flex: none; }
+.ac-search-field > input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ac-foreground);
+  font: inherit;
+  outline: none;
+}
+.ac-search-field > input::placeholder { color: var(--ac-muted); }
+.ac-search-field:focus-within { outline: 1px solid var(--ac-muted); outline-offset: -1px; }
+@media (forced-colors: active) {
+  .ac-search-field:focus-within { outline: 2px solid Highlight; }
+}
 .ac-button {
   --ac-button-height: var(--ac-control-size, 30px);
   --ac-button-glyph: var(--ac-control-icon-size, 16px);

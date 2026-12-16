@@ -6,7 +6,7 @@ Display plugins replace named GUI regions or add supported settings panels. They
 
 ## Use a plugin
 
-Settings → Plugins → Add: select a local folder or `achbit-ui.json`. Only load JavaScript intended to run in the application window. The Host copies the artifact into its managed plugin directory and stores that installed path in `workbench.uiPlugins`, independently of tool/Skill activation. The original download is no longer a runtime dependency. See the [installation and update contract](../plugins/README.md#artifacts-and-import).
+In **Settings → Plugins → All**, choose **Add…** and select a local folder or `achbit-ui.json`. Only load JavaScript intended to run in the application window. The Host copies the artifact into its managed plugin directory and stores that installed path in `workbench.uiPlugins`, independently of tool/Skill activation. The original download is no longer a runtime dependency. See the [installation and update contract](../plugins/README.md#artifacts-and-import).
 
 Use **Update…** in plugin details to install a replacement artifact with the same ID and preserve the enabled state. TypeScript must first be compiled to its declared entry. Watches observe the installed copy; changes to the original development/download directory are not applied automatically. Refresh list reconnects the source watch; Reload in plugin details reloads only that module. Disabling removes its effects and restores built-in presentation. Errors stay visible; none of these actions requires restarting the conversation.
 
@@ -108,11 +108,17 @@ export default {
 
 ## Composer pets
 
-In Settings → Appearance, choose a pet under Desktop pet (Composer pet in the browser). The default is Off. Right-click the pet to switch skins, turn it off, put it to sleep or wake it up. The menu and Appearance save the same setting.
+In Settings → Appearance, choose a pet under Desktop pet (Composer pet in the browser). The default is Off. **Pet size** starts at 100% and adjusts in 5% steps from 75% to 200%. Right-click the pet to switch skins, turn it off, put it to sleep or wake it up. The menu and Appearance save the same setting.
 
 In the desktop app, a built-in pet floats in its own transparent window until you turn it off or quit Achbit. Drag it by the body and release to park it. The pet remembers its relative position within the display work area. Tap its head for a heart, its body for a wave or its feet for a hop. Double-click to play ball or press and hold for a scratch. Typing makes a built-in octopus alternate its arms on a small keyboard.
 
-The badge counts running, waiting and finishing chats across the workbench. Click it to see each chat’s status, title and project. Chats awaiting a reply or approval come first. Choose a chat to bring Achbit forward and open it. Titles stay out of the floating window. The badge disappears when the last run ends.
+On **macOS or Windows**, hover over a built-in floating pet and choose **Message** to start a separate chat. This requires a ready local Host and an enabled default model. Your current conversation and draft stay in place.
+
+- Press **Enter** (Return on macOS) to send. Use **Shift+Enter** for a new line. **Alt+Enter** on Windows and **Option+Return** on macOS also insert a new line.
+- Press **Esc** or click away to collapse the editor. Choose **Resume** to continue the unsent draft. A failed submission also keeps it.
+- After acceptance, **View chat** opens the new conversation. The reply may still be in progress. After 15 seconds a message still awaiting confirmation stays pending. You can collapse the editor while it waits. A delayed acceptance opens the same chat through **View chat**. If the workbench never claimed the message, the draft becomes editable again.
+
+The badge counts running, waiting and finishing chats across the workbench. Click it to see short chat titles grouped by status. Chats awaiting a reply or approval come first. Within a group, matching titles show the project name when available, then a short ID if needed. Choose a title to bring Achbit forward and open the chat. Titles stay out of the floating window. The badge disappears when the last run ends.
 
 Plugin pets and the browser version stay on the composer rim. Click the narrow strip just above the composer to call the pet to the column marked by the pixel arrow. The strip preserves draft focus and selection and remembers the relative horizontal position separately. Install a skin folder under Settings → Plugins and enable it there. Multiple skins can be enabled together. Appearance remembers the selected manifest ID. Disabling or removing that plugin hides the pet and enabling the same ID restores it.
 

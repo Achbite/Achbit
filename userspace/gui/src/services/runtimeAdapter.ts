@@ -121,15 +121,16 @@ export interface NativePathSelection {
 
 export async function pickNativePaths(options: NativePathOptions): Promise<NativePathSelection[] | null> {
   if (!hasNativePathPicker()) throw new Error('native_path_picker_unavailable');
-  if (options.kind === 'path') {
+  // On macOS every picker must present the same asynchronous, window-owned sheet.
+  if (options.kind === 'path' || window.navigator?.platform?.startsWith('Mac')) {
     const paths = await tauriInvoke()!<NativePathSelection[] | null>('achbit_pick_path', { options: {
       title: options.title,
       kind: options.kind,
-      selectLabel: options.selectLabel ?? 'Select',
+      selectLabel: options.selectLabel ?? (options.kind === 'path' ? 'Select' : ''),
       cancelLabel: options.cancelLabel ?? 'Cancel',
       defaultPath: options.defaultPath,
       filters: options.filters ?? [],
-      multiple: options.multiple ?? false,
+      multiple: options.kind !== 'directory' && options.multiple === true,
     } });
     return checkedSelection(paths, options.multiple);
   }

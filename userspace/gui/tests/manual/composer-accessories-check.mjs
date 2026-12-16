@@ -43,6 +43,46 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
   const tail=async()=>{await click(elements.jump);await until(`!${q(elements.jump)} && ${q(elements.body)}.hasAttribute('data-following-tail') && Math.abs(${q(elements.body)}.scrollHeight-${q(elements.body)}.clientHeight-${q(elements.body)}.scrollTop)<3`);};
   const vis=s=>`${q(s)}?.getBoundingClientRect().height>0`;
   const input=elements.editor+' > textarea', rail='.achbit-gui-navigation-toggle', full='[data-ui-action="reader.controls.toggle-expanded"]';
+  // A draft used to conceal the default-minimized behavior. Start with an empty editor.
+  await open('split', 'off');
+  await back();
+  const splitHit = await evaluate(`(() => {
+    const body = ${q(elements.body)}, left = body.getBoundingClientRect().left + 20;
+    const arrow = ${q(elements.toggle)}.getBoundingClientRect();
+    return body.contains(document.elementFromPoint(left, arrow.top + arrow.height / 2));
+  })()`);
+  assert.equal(splitHit, false, 'hidden transcript links cannot receive clicks in the disclosure row');
+  await tail();
+  const minimize = '.local-agent__chat-heading button', launcher = '.local-agent__chat-launcher';
+  const chat = '.local-agent__chat-surface--floating:not([inert])';
+  const roundTrip = async () => {
+    await click(full); await until('!' + q('.local-agent--expanded'));
+    await click(full); await until(q('.local-agent--expanded'));
+  };
+  await click(full); await until(q('.local-agent--expanded'));
+  assert.ok(await evaluate('!!' + q(chat)), 'expanding a file preview opens the main chat by default');
+  await wheel(-560); await until('!' + q(elements.body) + '.hasAttribute("data-following-tail")');
+  const floating = await boxes();
+  await record('reader-floating-controls', { bottom: floating.body.bottom, toggle: floating.toggle.top },
+    rowOK(floating) && floating.body.bottom <= floating.toggle.top && await evaluate('getComputedStyle(' + q(elements.body) + ').maskImage !== "none"'));
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  assert.equal(await evaluate(`getComputedStyle(${q(elements.body)}).maskImage`), 'none');
+  await cmd('Emulation.setEmulatedMedia', { features: [] });
+  await click(elements.toggle);
+  await click(minimize); await roundTrip();
+  assert.ok(await evaluate(`!!${q(launcher)} && !${q(chat)}`), 'a minimized chat stays minimized through split view');
+  await click(launcher);
+  assert.ok(await evaluate('document.activeElement === ' + q(input)));
+  await roundTrip();
+  assert.ok(await evaluate('!!' + q(chat)), 'reopening the chat survives a return through split view');
+  assert.equal(await evaluate(q(elements.toggle) + '.getAttribute("aria-expanded")'), 'false');
+  await click(elements.toggle);
+  await click(input); await key('Escape');
+  assert.ok(await evaluate('document.activeElement === ' + q(launcher)));
+  await evaluate('window.setSurfacePlan(true)'); await until(q(chat));
+  await evaluate('window.setSurfacePlan(false)'); await roundTrip();
+  assert.ok(await evaluate('!!' + q(launcher)), 'a new decision reveals the chat without changing the manual preference');
+  await click(launcher);
   for(const [name,w,h,mode,pet,expanded,font] of [
     ['wide-off',1440,850,'wide','off',false,1],['split-compact',1280,800,'split','feiwan',false,1],
     ['split-open',1280,800,'split','ahuang',true,1],['narrow-compact',530,760,'split','off',false,1.3],

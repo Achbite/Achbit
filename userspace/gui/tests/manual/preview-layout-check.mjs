@@ -1,7 +1,7 @@
 // Assertions are specific to the interactive preview's two documented placements.
 import assert from 'node:assert/strict';
 import { checkPreviewDesign } from './preview-design-check.mjs';
-import { checkPreviewBoundaries } from './preview-boundary-check.mjs';
+import { checkPlayingPreview, checkPreviewBoundaries } from './preview-boundary-check.mjs';
 
 const surface = '.interactive-preview__surface';
 const controls = '.interactive-preview__controls';
@@ -42,6 +42,8 @@ export async function checkPreviewLayout(driver) {
     await until(`document.querySelector('${selector}') && document.querySelector('${card(id)}').dataset.previewReady==="true"`);
   };
   await navigate('preview-layout');
+  const moveOutside = () => cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+  await moveOutside();
   for (const id of ids) await waitSized(id);
   await evaluate('window.layoutFrames = [...document.querySelectorAll("iframe")].map(f => f.contentWindow)');
   for (const size of sizes) {
@@ -62,12 +64,33 @@ export async function checkPreviewLayout(driver) {
       && await evaluate('[...document.querySelectorAll("iframe")].every((f,i)=>f.contentWindow===window.layoutFrames[i])');
     await record('preview-inline-' + size.pane, { size, measured }, pass);
   }
-  await configure(sizes[0]); await scroll('small');
+  // A wide frame can put the toolbar outside the prose column. A visible, clickable button
+  // is not enough: compare the painted toolbar area before and after hovering the iframe.
+  await configure(sizes[0]); await scroll('application');
+  const wide = await metrics('application');
+  const { left: x, top: y, width, height } = wide.controls;
+  const toolbarImage = async () => (await cmd('Page.captureScreenshot', { format: 'png', clip: { x, y, width, height, scale: 1 } })).data;
+  const idle = await toolbarImage();
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: wide.frame.left + 32, y: wide.frame.top + 32 });
+  await frame();
+  assert.ok(await toolbarImage() !== idle, 'wide preview actions did not paint on hover');
+  await moveOutside(); await scroll('small');
   const small = (await metrics('small')).frame;
   const point = { x: small.left + small.width / 2, y: small.top + small.height / 2 };
   await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point }); await frame();
-  assert.equal(await evaluate(visible('small')), false, 'hover alone showed the preview toolbar');
-  await click(card('small') + ' iframe'); await count(1); await until(visible('small'));
+  assert.ok(await evaluate(visible('small')), 'hovering the iframe should reveal the toolbar without a click');
+  const trigger = `${card('small')} [data-ui-part="more"]`;
+  const button = await evaluate(`document.querySelector('${trigger}').getBoundingClientRect().toJSON()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: button.x + button.width / 2, y: button.y + button.height / 2 });
+  await frame();
+  const hovered = await metrics('small');
+  assert.ok(hovered.visible && await evaluate(`document.querySelector('${trigger}').matches(':hover')`));
+  assert.deepEqual(hovered.frame, small, 'revealing actions must not move the document');
+  assert.deepEqual(hovered.body, small, 'plain previews must not add a border around the document');
+  assert.equal(await evaluate(`document.querySelector('${card('small')}').contains(document.activeElement)`), false);
+  await count(0);
+  await moveOutside(); await until('!' + visible('small'));
+  await click(card('small') + ' iframe'); await count(1); await moveOutside(); await until(visible('small'));
   await click('#outside'); await until('!' + visible('small'));
   for (let i = 0; i < 4 && !await evaluate(`document.activeElement.matches('${card('small')}')`); i++) await key('Tab');
   assert.ok(await evaluate(visible('small')), 'keyboard focus did not reveal the inline actions');
@@ -119,4 +142,5 @@ export async function checkPreviewLayout(driver) {
   }
   await checkPreviewBoundaries(driver);
   await checkPreviewDesign(driver);
+  await checkPlayingPreview(driver);
 }

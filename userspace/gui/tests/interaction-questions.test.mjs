@@ -74,7 +74,8 @@ test('non-blocking questions stay in history during independent work and return 
   const waiting = { runId: 'run:current', status: 'waiting', waitingReason: 'userInput' };
   assert.equal(render(waiting).pendingInteraction.interactionId, questions[0].interactionId);
   assert.equal(composer.interactionNavigation.count, 5, 'the total is not capped at the example count of three');
-  assert.equal(composer.textDecision, true);
+  assert.equal(composer.textDecision, false, 'the question card keeps the ordinary message owner');
+  assert.equal(composer.foregroundInteractionId, questions[0].interactionId);
   const updated = interactions.map(item => item.interactionId === questions[0].interactionId ? { ...item, status: 'answered' } : item);
   assert.equal(render(waiting, updated).pendingInteraction.interactionId, questions[1].interactionId);
   assert.equal(composer.interactionNavigation.count, 4);
@@ -142,11 +143,12 @@ test('a promoted non-blocking question uses the original question and leaves the
   let composer;
   function Probe() { composer = useAgentComposer('en-US', () => {}); return null; }
   renderToStaticMarkup(createElement(Probe));
-  assert.equal(composer.draft, 'Inspect the current window');
+  assert.equal(composer.draft, 'Keep this unrelated follow-up');
+  assert.equal(composer.readInteractionDraft(question.interactionId), 'Inspect the current window');
   assert.equal(composer.canSend, true);
   const submissionUuid = '00000000-0000-4000-8000-000000000086';
   const nextSubmission = t.mock.method(globalThis.crypto, 'randomUUID', () => submissionUuid);
-  await composer.submitDraft();
+  await composer.respondInteraction(composer.readInteractionDraft(question.interactionId), question.interactionId);
   assert.deepEqual(answers, [['Inspect the current window', 'question:scope', `submission:${submissionUuid}`]]);
   assert.equal(nextSubmission.mock.callCount(), 1, 'the reply carries the identity generated for this draft submission');
   assert.equal(JSON.parse(saved.get(ordinaryKey)).draft, 'Keep this unrelated follow-up');
@@ -186,7 +188,8 @@ test('a reply drafted in history is retained by the existing per-question compos
   projection.run = { ...projection.run, status: 'waiting', waitingReason: 'userInput' };
   render();
   assert.equal(composer.pendingInteraction.interactionId, question.interactionId);
-  assert.equal(composer.draft, 'Show the selector');
+  assert.equal(composer.readInteractionDraft(question.interactionId), 'Show the selector');
+  assert.equal(composer.draft, '', 'promotion leaves the message editor untouched');
 });
 
 test('shared question choices send stable IDs even when labels match and never invent Markdown choices', async t => {
@@ -214,7 +217,7 @@ test('concurrent approval and text decisions expose separate views without mixin
     recoveredContent: { filesystemReferences: [], guidanceReferences: [], restoredInputIds: [] },
     profiles: [], selectedProfileId: null, draft: 'Keep the existing configuration', pastedTexts: [], pastedImages: [], failedDrafts: [],
     pendingFilesystemPaths: [], pluginSelections: [], filteredPlugins: [], commandSuggestions: [], textareaRef: { current: null },
-    textDecision: true, canSend: true, showStopAction: false,
+    textDecision: false, canSend: true, showStopAction: false, readInteractionDraft: () => '',
     pendingApproval: { approvalId: 'approval:build', preview: { summary: 'Build the Debug application', effects: [], logicalTargets: [] } },
   };
   for (const decision of [
@@ -228,7 +231,12 @@ test('concurrent approval and text decisions expose separate views without mixin
     assert.match(html, /aria-pressed="true"[^>]*>[\s\S]*?Tool permission/);
     assert.match(html, /aria-pressed="false"/);
     assert.match(html, /Build the Debug application/);
-    assert.doesNotMatch(html, /Which test scope\?|Full pipeline|Prepare the test workspace|<textarea/);
+    assert.doesNotMatch(html, /Which test scope\?|Full pipeline|Prepare the test workspace/);
+    if (decision.pendingPlan) assert.doesNotMatch(html, /<textarea/);
+    else {
+      assert.match(html, /Build the Debug application[\s\S]*Keep the existing configuration<\/textarea>/);
+      assert.equal(html.match(/<textarea/g)?.length, 1);
+    }
     assert.deepEqual({ draft: composer.draft, ...decision, pendingApproval: composer.pendingApproval }, before);
     const remaining = renderToStaticMarkup(createElement(ConversationComposer, {
       language: 'en-US', composer: { ...composer, pendingApproval: null }, uiActionError: null,
@@ -257,31 +265,39 @@ test('reply text and navigation use the answered question label without rewritin
 
 
 test('question replies keep stop available and skip identifies the displayed question', async t => {
-  const [{ ConversationComposer }] = await loadGuiModules(t, ['/src/components/local-agent/ConversationComposer.tsx']);
+  const [{ ConversationComposer }, { ComposerQuestionPrompt, QuestionAnswers }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ConversationComposer.tsx', '/src/components/local-agent/ComposerDecisionPanels.tsx',
+  ]);
   const answers = [], actions = [];
   const composer = {
     recoveredContent: { filesystemReferences: [], guidanceReferences: [], restoredInputIds: [] },
-    profiles: [], selectedProfileId: null, draft: 'Inspect the current window', pastedTexts: [], pastedImages: [], failedDrafts: [],
+    profiles: [], selectedProfileId: null, draft: '', readInteractionDraft: () => 'Inspect the current window', pastedTexts: [], pastedImages: [], failedDrafts: [],
     pendingFilesystemPaths: [], pluginSelections: [], filteredPlugins: [], commandSuggestions: [], textareaRef: { current: null },
-    textDecision: true, canSend: true, showStopAction: true, submitting: false,
+    textDecision: false, canSend: false, showStopAction: true, submitting: false,
     pendingInteraction: { interactionId: 'question:second', kind: 'question', prompt: 'Which window?', allowFreeform: true },
     respondInteraction: async (...args) => { answers.push(args); },
     cancelRun: async () => { actions.push('stop'); },
-    submitDraft: async () => { actions.push('answer'); },
+    submitDraft: async () => assert.fail('an answer cannot send an ordinary message'),
   };
-  let tree;
-  function Probe() { tree = ConversationComposer({ language: 'en-US', composer, uiActionError: null }); return null; }
+  let tree, prompt, form;
+  function Probe() {
+    tree = ConversationComposer({ language: 'en-US', composer, uiActionError: null });
+    prompt = ComposerQuestionPrompt({ language: 'en-US', composer, drafts: composer });
+    form = QuestionAnswers(findReactElement(prompt, node => node.type === QuestionAnswers).props);
+    return null;
+  }
   renderToStaticMarkup(createElement(Probe));
   const stop = findReactElement(tree, node => node.type === 'button' && node.props.className?.includes('local-agent__send--stop'));
-  const answer = findReactElement(tree, node => node.type === 'button' && node.props['aria-label'] === 'Answer');
-  const skip = findReactElement(tree, node => node.type === 'button' && node.props.className === 'local-agent__interaction-secondary');
+  const answer = findReactElement(form, node => node.props.type === 'submit');
+  const skip = findReactElement(prompt, node => node.props.title === 'Skip');
   assert.equal(answer.props.disabled, false);
-  answer.props.onClick();
-  assert.deepEqual(actions, ['answer'], 'submitting an answer does not cancel the run');
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(answers, [['Inspect the current window', 'question:second']]);
+  assert.deepEqual(actions, [], 'submitting an answer does not cancel the run');
   await skip.props.onClick();
-  assert.equal(answers[0][1], 'question:second', 'skip must not fall back to the Session default question');
+  assert.equal(answers[1][1], 'question:second', 'skip must not fall back to the Session default question');
   stop.props.onClick();
-  assert.deepEqual(actions, ['answer', 'stop']);
+  assert.deepEqual(actions, ['stop']);
 });
 
 test('a foreground plan accepts revision text while a choice-only question remains pending', async t => {

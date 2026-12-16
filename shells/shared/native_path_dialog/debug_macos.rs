@@ -67,7 +67,7 @@ fn command_inner(name: &str, args: &Value) -> Result<Value, String> {
         }
         return Ok(json!({"dialogId":id,"status":"dispatched","completion":"query-native-result"}));
     }
-    // runModal has no sheet parent. Its own native window is the AX search root.
+    // Accessibility exposes an attached sheet under its parent window.
     let parent = panel.sheetParent();
     let parent = parent.as_deref().unwrap_or(&panel);
     unsafe {

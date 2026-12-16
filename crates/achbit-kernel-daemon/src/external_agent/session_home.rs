@@ -61,6 +61,7 @@ pub(super) fn private_home(
 }
 
 /// Resolve an existing member profile without creating directories during a history read.
+#[cfg(any(unix, all(windows, feature = "debug-control")))]
 pub(super) fn existing(
     runtime: &Path,
     session: &str,
@@ -76,6 +77,7 @@ pub(super) fn existing(
     Ok(home)
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn workdir(home: &Path) -> io::Result<PathBuf> {
     directory(home, "work".as_ref())
 }

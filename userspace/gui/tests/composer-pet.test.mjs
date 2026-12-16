@@ -209,18 +209,58 @@ test('pet lists only navigable live chats, prioritizes decisions and keeps dupli
   const first = petActivity(catalog, statuses, 'zh-CN');
   assert.equal(first.baseline, 'waiting');
   assert.deepEqual(first.sessions.map(s => s.id), ['decision', 'session:111111', 'session:222222', 'cleanup']);
-  assert.match(first.sessions[0].label, /等待授权.*Review/);
-  assert.match(first.sessions[1].label, /运行中.*First chat.*A & B.*111111/);
-  assert.match(first.sessions[2].label, /222222/);
-  assert.match(first.sessions[3].label, /正在释放资源/);
+  assert.deepEqual(first.sessions.map(s => s.heading), ['等待授权', '运行中', undefined, '正在释放资源']);
+  assert.deepEqual(first.sessions.map(s => s.label), ['Review', 'First chat · A & B #111111', 'First chat · A & B #222222', 'Closing']);
   assert.ok(sameActivity(first, petActivity(catalog, { ...statuses, decision: { ...statuses.decision, revision: 36 } }, 'zh-CN')));
   const next = petActivity(catalog, { ...statuses, decision: { run: null } }, 'en-US');
   assert.equal(next.baseline, 'working');
   assert.equal(sameActivity(first, next), false);
-  assert.match(next.sessions[0].label, /Running.*First chat/);
+  assert.equal(next.sessions[0].heading, 'Running');
+  assert.equal(next.sessions[0].label, 'First chat · A & B #111111');
   for (const status of ['completed', 'failed', 'cancelled', 'indeterminate', 'releaseFailed']) {
     assert.deepEqual(petActivity(catalog, { decision: { run: { status } } }, 'zh-CN'), { baseline: 'rest', sessions: [] });
   }
+});
+
+test('desktop activity shortens wide titles and adds project context only for ambiguous rows', async t => {
+  const [{ petActivity, sameActivity }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/activity.ts']);
+  const sessions = [
+    { id: 'first', title: 'Editor 查看已归档文档的布局', projectId: 'a' },
+    { id: 'other', title: 'Editor 查看已归档文档的字体', projectId: 'b' },
+  ];
+  const catalog = { projects: [{ id: 'a', title: 'Notes' }, { id: 'b', title: 'Editor' }], sessions };
+  const running = { run: { status: 'running' } };
+  const one = petActivity(catalog, { first: running }, 'zh-CN');
+  assert.deepEqual(one.sessions, [{ id: 'first', heading: '运行中', label: 'Editor 查看已归档文档…' }]);
+  assert.ok(sameActivity(one, petActivity({ ...catalog, projects: [] }, { first: running }, 'zh-CN')));
+  const both = petActivity(catalog, { first: running, other: running }, 'zh-CN');
+  assert.deepEqual(both.sessions.map(row => row.id), ['first', 'other']);
+  assert.match(both.sessions[0].label, /… · Notes$/);
+  assert.match(both.sessions[1].label, /… · Editor$/);
+});
+
+test('pet activity groups interleaved statuses, and a changed heading alone refreshes the menu', async t => {
+  const [{ petActivity, sameActivity }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/activity.ts']);
+  const catalog = { projects: [], sessions: ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, title: id })) };
+  const running = { run: { status: 'running' } }, releasing = { run: { status: 'releasing' } };
+  const approval = { run: { status: 'waiting', waitingReason: 'approval' } };
+  const statuses = { a: running, b: approval, c: releasing, d: running, e: approval };
+  const result = petActivity(catalog, statuses, 'zh-CN');
+  assert.deepEqual(result.sessions.map(row => [row.id, row.heading]), [
+    ['b', '等待授权'], ['e', undefined], ['a', '运行中'], ['d', undefined], ['c', '正在释放资源'],
+  ]);
+  assert.equal(sameActivity(petActivity(catalog, { a: running }, 'zh-CN'), petActivity(catalog, { a: releasing }, 'zh-CN')), false);
+});
+
+test('pet labels keep whole graphemes, fit short titles and sanitize a blank title', async t => {
+  const [{ petActivity }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/activity.ts']);
+  const label = title => petActivity({ projects: [], sessions: [{ id: 's', title }] },
+    { s: { run: { status: 'running' } } }, 'en-US').sessions[0].label;
+  assert.match(label('short\n\0 title'), /short title$/);
+  assert.match(label('\0\n '), /New chat$/);
+  assert.ok(label('a'.repeat(24)).endsWith('a'.repeat(24)));
+  assert.ok(label('b'.repeat(100)).endsWith('b'.repeat(22) + '…'));
+  assert.ok(label('文'.repeat(10) + '👩‍💻' + '文末').endsWith('文'.repeat(10) + '👩‍💻…'));
 });
 
 test('a readiness failure restores the embedded pet without affecting a later window', async t => {

@@ -22,17 +22,17 @@ If you are running Achbit from source instead, follow [Build from a source check
 
 Get an API key from the [DeepSeek Platform](https://platform.deepseek.com/).
 
-1. Open **Settings → Models & services → API connections**.
-2. Open the existing **DeepSeek** connection. If absent, choose **Add connection → API connection** and select **DeepSeek** as the service.
-3. Set the API address to `https://api.deepseek.com`, enter your API key, and save.
-4. Open its model, or choose **Add model**, enter these settings, and click **Save model**:
+1. Open **Settings → Models & services**. If a **DeepSeek** connection already exists, open it and go to step 3.
+2. Choose **+ API connection** and select **DeepSeek** under **Service**. Check that **API address** is `https://api.deepseek.com`, enter the API key, set **First model** to `deepseek-flash` and choose **Create connection**.
+3. Open **DeepSeek Flash**. If the connection lacks this model, choose **Add model**, select `deepseek-flash` and confirm.
+4. Check the preset below. Press Enter to confirm a value such as **Context window**. Use **Save changes** for pending edits.
 
 | Setting | Value |
 | --- | --- |
 | Display name | `DeepSeek Flash` |
 | Model | `deepseek-flash` |
 | API protocol | Responses API |
-| Context window | `1000000` |
+| Context window | `512000` (default working target) |
 | Maximum output | `384000` |
 | More options → Thinking | Enabled |
 | More options → Reasoning effort | `max` |
@@ -41,7 +41,9 @@ Get an API key from the [DeepSeek Platform](https://platform.deepseek.com/).
 
 Use `deepseek-flash` as the API model name. `DeepSeek Flash` is the display label. For changes to the model served under that API name, consult [DeepSeek's updates](https://api-docs.deepseek.com/updates/).
 
-DeepSeek documents a **1M-token context window** and **up to 384K output tokens**. The settings above are Achbit's token budgets. Context includes both input and generated output, and a maximum output budget does not request that many output tokens. The built-in preset enables Thinking and image input and sets reasoning effort to `max`. Existing saved profiles retain their settings. See [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/).
+Achbit’s catalog lists a **1,000,000-token capacity** for direct DeepSeek Flash connections. The usage meter shows that capacity. With the default working target of 512,000 and an output ceiling of 384,000, Achbit normally checks for [context pressure](model-services.md#context-management) at 460,800 input tokens. It adjusts the output allowance to fit each request. A reply can finish past the working target. To use a larger target, set **Context window** to a value your route supports. Proxies use their configured capacity. Existing profiles keep their saved settings.
+
+The preset enables [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/) and image input and sets reasoning effort to `max`.
 
 The model editor's **Web search** option controls the Responses API's built-in tool. Flash [ignores that tool](https://api-docs.deepseek.com/guides/responses_api/), so this preset leaves it off. Achbit's separate `web.search` tool uses the [DeepSeek Search API](https://api-docs.deepseek.com/guides/search/): `POST https://api.deepseek.com/v1/tools/search`. With an official DeepSeek API connection and no explicit search override, it reuses that connection's API key automatically. It returns search results and summaries directly, without an additional model request. Queries support the service's search operators and must contain at most 128 Unicode characters; the tool's result limit remains 1–10. Search calls follow the existing web-access permissions and are billed separately from model tokens; see [pricing](https://api-docs.deepseek.com/quick_start/pricing/).
 

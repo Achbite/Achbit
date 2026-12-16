@@ -11,6 +11,7 @@ export interface ConversationHost {
   resources: typeof resources;
   copyText(text: string): Promise<void>;
   saveImage(image: ContentImage): Promise<void>;
+  saveDocument?(blob: Blob, filename: string): Promise<void>;
   openExternalLink(url: string): Promise<void>;
   readLocalFile?(path: string): Promise<Blob>;
   selectedFilePath(path: string): Promise<string>;
@@ -32,13 +33,27 @@ export function downloadBlob(blob: Blob, filename: string) {
 }
 
 const desktopInvoke = typeof window === 'undefined' ? undefined : window.__TAURI__?.core?.invoke;
+// A native Save As dialog must not navigate the app WebView to a blob URL.
+// Send compact binary data instead of expanding every pixel byte to a JSON number.
+const saveDocument = desktopInvoke && (async (blob: Blob, filename: string) => {
+  const encoded = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result);
+      resolve(result.slice(result.indexOf(',') + 1));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  await desktopInvoke<void>('achbit_save_document', { filename, encoded });
+});
 const defaultHost: ConversationHost = {
   resources,
   copyText: async (text) => navigator.clipboard.writeText(text),
+  saveDocument,
   saveImage: async ({ blob, filename }) => {
-    if (desktopInvoke) return desktopInvoke<void>('achbit_save_image', {
-      filename, data: Array.from(new Uint8Array(await blob.arrayBuffer())),
-    });
+    if (!blob.size) throw new Error('The image is empty.');
+    if (saveDocument) return saveDocument(blob, filename);
     downloadBlob(blob, filename);
   },
   openExternalLink: openExternalUrl,

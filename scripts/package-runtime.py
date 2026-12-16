@@ -17,7 +17,7 @@ import zipfile
 import windows_signing
 
 from version import build_version
-from macos_signing import app_update_lock, require_same_identity, sign_app, signing_identity
+from macos_signing import app_update_lock, require_same_identity, retain_live_app, sign_app, signing_identity
 from computer_use_package import assemble as assemble_computer_use, APP_NAME as COMPUTER_USE_APP
 
 # The GUI Host resolves this name next to Achbit.exe.
@@ -335,6 +335,9 @@ def publish_entries(stage, destination, archive, installer):
                 (previous / name).rename(destination / name)
             raise
     finally:
+        if published:
+            for app in previous.glob('*.app'):
+                retain_live_app(app, destination)
         if published or not any(previous.iterdir()):
             shutil.rmtree(temporary)
         else:

@@ -5,7 +5,7 @@ import { type ReadSurface, managedJobFromRecord } from '../modelToolResult.js';
 import type { SkillSurface } from '../skillDiscovery.js';
 import type { ConfirmedProjectReply } from '../projectMailbox.js';
 import type { ContextMessageContribution } from '../plugins.js';
-import { createJournalReplay } from './journalIndex.js';
+import { createJournalReplay, type JournalSegments } from './journalIndex.js';
 import { retainJournalHistory, finishJournalMessages } from './journalHistory.js';
 import { appendResourceBindings } from '../workspaceBindings.js';
 import { appendConversationMessage } from './journalMessages.js';
@@ -25,7 +25,7 @@ export function messagesFromJournal(
   reader?: ReadSurface,
   skills?: SkillSurface,
   projectReply?: ConfirmedProjectReply,
-  segments?: { from?: number; olderSummaryBytes: number },
+  segments?: JournalSegments,
 ): ContextMessageContribution[] {
   const replay = createJournalReplay({
     events, runId, workspaceBindings, modelViewEvents, includeReviewEvidence, callCodecs,

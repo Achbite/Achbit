@@ -446,8 +446,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       }}>
       <UiRegion slot="workbench.layout" regions={{
         titlebar: <><AchbitTitlebar sessionHeaderRef={setSessionHeader} language={language} settings={settingsOpen ?
-        <Button ref={settingsClose} className="achbit-local-agent-settings__close" onClick={() => void leaveSettings()}>
-          {t(language, 'achbitGui.settings.close')}
+        <Button ref={settingsClose} className="achbit-local-agent-settings__close" aria-keyshortcuts="Escape" onClick={() => void leaveSettings()}>
+          {t(language, 'achbitGui.settings.close')}<kbd aria-hidden="true">Esc</kbd>
         </Button> : undefined} /></>,
         navigation: <><div className="achbit-gui-navigation-box__titlebar achbit-gui-navigation-chrome" data-tauri-drag-region="deep">
           <div className="achbit-gui-navigation-controls" ref={setToolbarHost} />
@@ -659,17 +659,20 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <CloseButton aria-label={t(language, 'agent.session.cancel')} disabled={catalogBusy}
                 onClick={() => setDeleteSessionCandidate(null)} />
             </PanelHeader>
-            <p className="achbit-gui-text-dialog__message">
-              {t(language, 'achbitGui.session.deleteConfirm', {
-                title: deleteSessionCandidate.title || t(language, 'agent.session.newTitle'),
-              })}
-            </p>
-            <SessionDeleteImpact key={deleteSessionCandidate.id} session={deleteSessionCandidate} language={language}/>
-            {deleteSessionError && (
-              <p className="achbit-gui-text-dialog__error" role="alert">
-                {deleteSessionError}
+            <div className="achbit-gui-delete-body">
+              <p className="achbit-gui-text-dialog__message">
+                {t(language, 'achbitGui.session.deleteConfirm', {
+                  title: deleteSessionCandidate.title || t(language, 'agent.session.newTitle'),
+                })}
               </p>
-            )}
+              <p className="achbit-gui-text-dialog__message">{t(language, 'agent.message.branchRetained')}</p>
+              <SessionDeleteImpact key={deleteSessionCandidate.id} session={deleteSessionCandidate} language={language}/>
+              {deleteSessionError && (
+                <p className="achbit-gui-text-dialog__error" role="alert">
+                  {deleteSessionError}
+                </p>
+              )}
+            </div>
             <footer>
               <Button disabled={catalogBusy} onClick={() => setDeleteSessionCandidate(null)}>
                 {t(language, 'agent.session.cancel')}

@@ -4,12 +4,13 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
-import { CloseButton, DisclosureSummary, IconButton, PanelHeader } from '../../ui-components';
+import { Button, CloseButton, DisclosureSummary, IconButton, PanelHeader } from '../../ui-components';
 import type { AgentComposer } from './useAgentComposer';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { planOperationDetail } from './planReview';
 import { ApprovalOperationDetails } from './ApprovalOperationDetails';
 import { ApprovalReviewReason } from './ApprovalReviewReason';
+import { submitReplyOnEnter } from './replyKeyboard';
 import { InteractionOptions } from './InteractionOptions';
 import { isAutomaticApproval, isAutomaticPlanReview } from './composerDecisions';
 import type { LocalAgentState } from '../../state/localAgentStore';
@@ -22,8 +23,10 @@ type DecisionComposer = Pick<AgentComposer, 'pendingPlan' | 'pendingScopeAdditio
 type QuestionComposer = Pick<AgentComposer, 'conversationKey' | 'interactionNavigation' | 'pendingPlan' | 'pendingScopeAddition'
   | 'pendingInteraction' | 'submitting' | 'submitPlanDecision' | 'respondInteraction' | 'projection'>;
 
-export function ComposerQuestionPrompt({ language, composer, forwarded }: {
-  language: UiLanguage; composer: QuestionComposer; forwarded?: { onDefer?: () => void };
+type QuestionDrafts = Pick<AgentComposer, 'readInteractionDraft' | 'updateInteractionDraft'>;
+
+export function ComposerQuestionPrompt({ language, composer, forwarded, drafts }: {
+  language: UiLanguage; composer: QuestionComposer; drafts?: QuestionDrafts; forwarded?: { onDefer?: () => void };
 }) {
   const { pendingPlan, pendingScopeAddition, pendingInteraction, interactionNavigation, submitting, submitPlanDecision, respondInteraction, projection } = composer;
   const identity = useUiOwner('composer.question', undefined, {
@@ -36,7 +39,7 @@ export function ComposerQuestionPrompt({ language, composer, forwarded }: {
   return <>
       {(pendingPlan || pendingInteraction) && (
         <section id={pendingPlan ? undefined : forwarded ? `${identity.instanceId}-interaction` : 'conversation-interaction'} tabIndex={-1}
-          className={`local-agent__interaction-panel${pendingPlan ? ' local-agent__interaction-panel--plan' : ''}`}>
+          className={`local-agent__interaction-panel${pendingPlan ? ' local-agent__interaction-panel--plan' : drafts ? ' local-agent__question-card' : ''}`}>
             <PanelHeader className="local-agent__interaction-panel-heading">
               <span className="local-agent__interaction-caption">
                 <AchbitShellIcon name={pendingPlan ? 'artifact' : 'question'} size={17} />
@@ -45,7 +48,7 @@ export function ComposerQuestionPrompt({ language, composer, forwarded }: {
                   : t(language, confirmation ? 'agent.interaction.confirmation' : 'agent.interaction.question')}
               </span>
               <div className="local-agent__interaction-controls">
-              {!pendingPlan && interactionNavigation && <div className="local-agent__interaction-navigation" role="group"
+              {!pendingPlan && interactionNavigation && (!drafts || interactionNavigation.count > 1) && <div className="local-agent__interaction-navigation" role="group"
                 aria-label={t(language, 'agent.interaction.navigation')}>
                 <IconButton {...identity.action('previous', 'click')} icon="chevronLeft" size="compact" aria-label={t(language, 'agent.interaction.previous')}
                   title={t(language, 'agent.interaction.previous')} disabled={submitting || interactionNavigation.index === 0}
@@ -85,9 +88,55 @@ export function ComposerQuestionPrompt({ language, composer, forwarded }: {
                 : <MarkdownContent decisionProse>{pendingInteraction?.prompt ?? ''}</MarkdownContent>}
             </div>
           </div>
+          {drafts && pendingInteraction && <QuestionAnswers key={pendingInteraction.interactionId}
+            identity={identity} interaction={pendingInteraction} drafts={drafts} language={language}
+            submitting={submitting} respond={respondInteraction} />}
         </section>
       )}
   </>;
+}
+
+export function QuestionAnswers({ identity, interaction, drafts, language, submitting, respond }: {
+  identity: ReturnType<typeof useUiOwner>;
+  interaction: NonNullable<QuestionComposer['pendingInteraction']>; drafts: QuestionDrafts;
+  language: UiLanguage; submitting: boolean; respond: QuestionComposer['respondInteraction'];
+}) {
+  const { interactionId, allowFreeform, options } = interaction;
+  const text = drafts.readInteractionDraft(interactionId);
+  const [writing, setWriting] = useState(() => Boolean(text));
+  const [busy, setBusy] = useState(false);
+  const submittingAnswer = useRef(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const disabled = submitting || busy;
+  const answer = async (response: string) => {
+    if (disabled || submittingAnswer.current || !response.trim()) return;
+    submittingAnswer.current = true;
+    setBusy(true);
+    try {
+      await respond(response, interactionId);
+    } catch { /* Keep the answer intact. The Session reports the error. */ }
+    finally { submittingAnswer.current = false; setBusy(false); }
+  };
+  const canChoose = Boolean(options?.length);
+  return allowFreeform && (writing || !canChoose)
+    ? <form className="local-agent__question-form" onSubmit={event => { event.preventDefault(); return answer(text); }}>
+        <textarea {...identity.action('input', 'type')} ref={input} rows={1} disabled={disabled}
+          aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')}
+          value={text} onChange={event => drafts.updateInteractionDraft(interactionId, event.target.value)}
+          onKeyDown={submitReplyOnEnter} />
+        {canChoose && <Button {...identity.action('back', 'click')} type="button" size="compact" disabled={disabled}
+          onClick={() => setWriting(false)}>{t(language, 'agent.question.back')}</Button>}
+        <Button {...identity.action('submit', 'click')} type="submit" size="compact" disabled={disabled || !text.trim()}>
+          {t(language, 'agent.question.answer')}
+        </Button>
+      </form>
+    : <div className="local-agent__question-choices">
+        <InteractionOptions interactionId={interactionId} surface="composer" options={options} disabled={disabled} onAnswer={answer} />
+        {allowFreeform && <Button {...identity.action('write', 'click')} type="button" size="compact" disabled={disabled}
+          onClick={() => { setWriting(true); requestAnimationFrame(() => input.current?.focus()); }}>
+          {t(language, 'agent.question.writeAnswer')}
+        </Button>}
+      </div>;
 }
 
 export function ComposerDecisionPanels({ language, composer, onSetPermissions, deferApprovalOnEscape = false }: {

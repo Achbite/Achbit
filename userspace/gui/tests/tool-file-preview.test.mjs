@@ -38,6 +38,15 @@ test('file links show basenames while titles and Reader navigation retain exact 
   const activities = paths.map((path, index) => activity(path, index, index === 2 ? 'delete' : 'modify'));
   for (const compact of [false, true]) {
     const list = capture(FileChanges, { activities, compact }).tree;
+    if (!compact) {
+      const review = findReactElement(list, node => node.props.className === 'conversation-review-changes');
+      review.props.onClick();
+      const request = requests.at(-1);
+      assert.equal(request.sessionId, sessionId);
+      assert.equal(request.target.kind, 'diff');
+      assert.deepEqual(request.target.round.map(file => file.path), paths);
+      assert.equal(request.target.file, request.target.round[0]);
+    } else assert.doesNotMatch(capture(FileChanges, { activities, compact }).html, /conversation-review-changes/);
     const heading = findReactElement(list, node => node.props.className === 'conversation-changes-heading');
     const panel = findReactElement(list, node => node.props.className === 'conversation-change-list');
     assert.equal(heading.props['aria-expanded'], !compact);
@@ -46,7 +55,13 @@ test('file links show basenames while titles and Reader navigation retain exact 
     const displayed = compact ? capture(FileChanges, { activities, compact }, true).tree : list;
     paths.forEach((path, index) => {
       const link = findReactElement(displayed, node => node.type === 'button' && node.props.title === path);
-      assert.equal(Children.toArray(link.props.children)[0].props.children, names[index]);
+      const label = Children.toArray(link.props.children)[0].props.children;
+      if (compact) assert.equal(label, names[index]);
+      else {
+        const [directory, name] = Children.toArray(label);
+        assert.equal(name.props.children, names[index]);
+        assert.equal(directory.props.children + name.props.children, path);
+      }
       link.props.onClick();
       const request = requests.at(-1);
       assert.equal(request.sessionId, sessionId);

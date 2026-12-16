@@ -1,5 +1,6 @@
 //! Read committed public items from the CLI that owns the selected attempt.
 //! Only the immutable source binding lives in the Host catalog.
+#[cfg(any(unix, test, all(windows, feature = "debug-control")))]
 use super::{activity::item_id, protocol::Kind};
 use crate::collaboration::tool_parts::{self, ToolPart};
 use serde_json::{json, Value};
@@ -13,6 +14,7 @@ mod windows_cleanup;
 #[cfg(all(windows, test, feature = "debug-control"))]
 pub(crate) use windows_cleanup::delete_codex;
 
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodexDelete {
     DeletedTree,
@@ -36,6 +38,25 @@ pub(super) struct Page {
     dsh_last_output: std::collections::HashMap<i64, i64>,
     dsh_settlements: std::collections::HashMap<i64, (i64, bool)>,
 }
+impl Page {
+    fn show_previews(&mut self) {
+        for row in &mut self.rows {
+            if row["kind"] != "tool" {
+                continue;
+            }
+            if let Some((name, key, text)) =
+                row["itemId"].as_str().and_then(|id| self.previews.get(id))
+            {
+                if row["label"].is_null() {
+                    row["label"] = json!(name);
+                }
+                row[*key] = json!(text);
+            }
+        }
+    }
+}
+
+#[cfg(any(unix, test, all(windows, feature = "debug-control")))]
 fn public_text(content: &Value) -> Option<String> {
     if content.is_string() {
         return tool_parts::text(content);
@@ -48,6 +69,7 @@ fn public_text(content: &Value) -> Option<String> {
         .collect();
     (!parts.is_empty()).then(|| parts.join(""))
 }
+#[cfg(any(unix, test, all(windows, feature = "debug-control")))]
 fn stamp(v: &Value, seconds: bool) -> Value {
     if v.is_string() {
         return v.clone();
@@ -62,6 +84,7 @@ fn stamp(v: &Value, seconds: bool) -> Value {
         })
         .map_or(Value::Null, |d| json!(d.to_rfc3339()))
 }
+#[cfg(any(unix, test, all(windows, feature = "debug-control")))]
 impl Page {
     fn record_preview(&mut self, item: &Value, label: Option<&str>, args: &Value) {
         let (Some(id), Some(label)) = (item_id(item), label) else {
@@ -83,22 +106,6 @@ impl Page {
         if let Some(preview) = value.and_then(tool_parts::short_preview) {
             self.previews
                 .insert(id.into_owned(), (label.to_owned(), key, preview));
-        }
-    }
-
-    fn show_previews(&mut self) {
-        for row in &mut self.rows {
-            if row["kind"] != "tool" {
-                continue;
-            }
-            if let Some((name, key, text)) =
-                row["itemId"].as_str().and_then(|id| self.previews.get(id))
-            {
-                if row["label"].is_null() {
-                    row["label"] = json!(name);
-                }
-                row[*key] = json!(text);
-            }
         }
     }
 
@@ -292,6 +299,7 @@ impl Page {
             }
         }
     }
+    #[cfg(any(unix, test))]
     fn codex(&mut self, thread: &Value, session: &str, turn: &str) -> Result<(), String> {
         if thread["id"] != session {
             return Err("history_session_mismatch".into());

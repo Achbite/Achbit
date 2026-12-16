@@ -20,26 +20,30 @@
 .conversation-markdown :not(pre) > code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); overflow-wrap: anywhere; }
 /* The chat reading style is scoped to the transcript, independent of document previews. */
 .local-agent__transcript .conversation-markdown {
-  font-family: var(--ac-font-ui); font-weight: 400; line-height: 1.85;
-  color: var(--ac-foreground); font-kerning: normal;
+  font-family: var(--ac-font-ui); font-weight: 400; line-height: 1.8;
+  color: var(--ac-foreground-strong); font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
 }
 .local-agent__transcript .conversation-markdown :is(h1, h2, h3, h4, h5, h6) {
-  font-weight: 560; color: var(--ac-foreground); line-height: 1.45;
+  font-weight: var(--ac-weight-semibold); color: inherit; line-height: 1.45;
   margin-block: 1.35em .55em; text-wrap: pretty;
 }
 .local-agent__transcript .conversation-markdown > :first-child { margin-top: 0; }
-.local-agent__transcript .conversation-markdown strong { font-weight: 550; }
-.local-agent__transcript .conversation-markdown > p > strong:only-child { font-weight: 600; font-size: 1.08em; }
+.local-agent__transcript .conversation-markdown strong { font-weight: var(--ac-weight-semibold); }
+.local-agent__transcript .conversation-markdown > p > strong:only-child { font-size: 1.08em; }
 .local-agent__transcript .conversation-markdown :not(pre) > code {
-  font: .91em/1.5 var(--ac-font-code); padding: .06em .24em; border-radius: .3em;
-  background: color-mix(in srgb, var(--ac-foreground) 4.5%, transparent);
-  color: color-mix(in srgb, var(--ac-foreground) 88%, var(--ac-surface));
+  font: .91em/1.5 var(--ac-font-code); padding: 0 .4em; border-radius: .44em;
+  background: color-mix(in srgb, var(--ac-foreground-strong) 9.5%, transparent);
+  color: inherit;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
+.local-agent__transcript .conversation-markdown li::marker { color: color-mix(in srgb, currentColor 73%, transparent); }
 .local-agent__transcript .conversation-markdown :is(ul, ol) { padding-inline-start: 1.36em; }
 .local-agent__transcript .conversation-markdown li + li { margin-top: .82em; }
+/* On Windows inline code can fill almost the entire line box. Tight lists have no paragraph spacing. */
+.local-agent__transcript[data-platform='windows'] .conversation-markdown li > .conversation-code { margin-block: .35em; }
 @media (prefers-contrast: more) {
-  .local-agent__transcript .conversation-markdown :not(pre) > code { color: var(--ac-foreground); }
+  .local-agent__transcript .conversation-markdown :not(pre) > code { outline: 1px solid var(--ac-muted); }
 }
 /* Scroll overlong inline math locally. The grid exports the math baseline; compensated
    ink space keeps ordinary italic subscripts and fraction glyphs out of the scrollbars. */
@@ -127,6 +131,14 @@
   padding-block: .42em; border-bottom-color: color-mix(in srgb, var(--ac-foreground) 15%, transparent);
   color: var(--ac-foreground); font-weight: 600;
 }
+/* Opaque cells also cover scrolled text under the pinned first column. */
+.local-agent__transcript .conversation-table :is(th, td) {
+  background: var(--conversation-paper, var(--ac-surface));
+  color: inherit; line-height: 1.65;
+  border-bottom-color: color-mix(in srgb, currentColor 5%, transparent);
+}
+.local-agent__transcript .conversation-table th { border-bottom-color: color-mix(in srgb, currentColor 12%, transparent); }
+.local-agent__transcript .conversation-table td { padding-block: .65em; }
 .conversation-table [data-column='label'] { min-width: 12em; }
 .conversation-table [data-column='prose'] { min-width: 19em; }
 .conversation-table-scroll tr[data-pin-leading] > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
@@ -166,7 +178,7 @@
 .conversation-process-toggle > .conversation-disclosure-chevron { width: 12px; height: 12px; }
 .conversation-process-toggle[aria-expanded='false'] > .conversation-disclosure-chevron { transform: rotate(-90deg); }
 .conversation-process > summary > .conversation-disclosure-chevron, .conversation-changes-heading > .conversation-disclosure-chevron, .conversation-change-more > .conversation-disclosure-chevron { width: 12px; height: 12px; }
-details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-changes:not(.is-expanded) > button > .conversation-disclosure-chevron, .conversation-change-more[aria-expanded='false'] > .conversation-disclosure-chevron { transform: rotate(-90deg); }
+details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-changes-heading[aria-expanded="false"] > .conversation-disclosure-chevron, .conversation-change-more[aria-expanded='false'] > .conversation-disclosure-chevron { transform: rotate(-90deg); }
 .conversation-reasoning-body { max-height: min(340px, 45vh); overflow: auto; overscroll-behavior-x: contain; padding: 8px 0 8px 24px; margin: 4px 0 12px; color: var(--ac-muted); font-size: var(--ac-font-body); line-height: var(--ac-line-reading); }
 .conversation-reasoning-body pre { font: inherit; margin: 8px 0; }
 .conversation-reasoning-body > small { display: block; }
@@ -179,19 +191,73 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-plan-preview { margin: 8px 0; }
 
 .conversation-changes { position: relative; margin: 16px 0; border: 0; border-radius: 10px; background: transparent; min-width: 0; -webkit-user-select: none; user-select: none; }
-.local-agent .conversation-changes button { color: inherit; cursor: pointer; font: inherit; border: 0; background: transparent; }
+.local-agent .conversation-changes button:where(:not(.ac-button)) { color: inherit; cursor: pointer; font: inherit; border: 0; background: transparent; }
 .local-agent .conversation-changes-heading { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px 6px; border-radius: 8px; }
 .conversation-changes-heading > svg { width: 16px; height: 16px; flex: none; color: var(--ac-muted); }
 .conversation-changes-heading > span:first-of-type { flex: 1; min-width: 0; }
 .conversation-changes-heading strong { font-size: var(--ac-font-reading-size, var(--ac-font-body)); font-weight: 500; }
 .conversation-changes-heading small { display: block; font-size: calc(11px * var(--ac-ui-font-scale, 1)); color: var(--ac-muted); margin-top: 3px; }
-.local-agent .conversation-changes button:hover { background: var(--ac-surface-hover); }
+.local-agent .conversation-changes button:where(:not(.ac-button)):is(:hover, :focus-visible) { background: var(--ac-surface-hover); }
 .conversation-change-list { padding: 4px 0 8px 24px; font-size: var(--ac-font-reading-size, var(--ac-font-body)); }
 .local-agent .conversation-change-file { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 9px 6px; border-radius: 6px; min-width: 0; }
-.conversation-change-file > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conversation-change-file > span:first-child { -webkit-user-select: text; user-select: text; }
+.conversation-change-file > span:first-child {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  -webkit-user-select: text; user-select: text;
+}
 .conversation-change-file > small { flex: none; color: var(--ac-muted); font-size: calc(11px * var(--ac-ui-font-scale, 1)); }
 .local-agent .conversation-changes .conversation-change-more { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; margin: 4px 3px 0; padding: 1px 3px; border-radius: 6px; color: var(--ac-muted); font-size: calc(12px * var(--ac-ui-font-scale, 1)); font-weight: 400; line-height: 1.5; }
+.conversation-changes--round {
+  container: round-changes / inline-size;
+  font-size: var(--ac-font-reading-size, var(--ac-font-body));
+  line-height: var(--ac-line-compact);
+}
+.conversation-changes--round .conversation-changes-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 6px;
+}
+.local-agent .conversation-changes--round .conversation-changes-heading {
+  flex: 1;
+  min-width: 0;
+  gap: 10px;
+  padding: 6px;
+}
+.conversation-changes--round .conversation-changes-heading > svg:first-child {
+  width: 20px;
+  height: 20px;
+}
+.conversation-changes--round .conversation-changes-heading > span:first-of-type { flex: 0 1 auto; }
+.conversation-changes--round .conversation-changes-heading strong { font-weight: var(--ac-weight-semibold); }
+.conversation-changes-stats { display: flex; gap: 3px 8px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
+.conversation-changes-stats small { margin: 0; font-size: var(--ac-font-caption); }
+.conversation-changes--round .conversation-review-changes {
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-medium);
+  white-space: nowrap;
+}
+.conversation-changes--round .conversation-change-list { padding: 6px 0 0; }
+.conversation-changes--round .conversation-change-list .conversation-change-file { padding: 7px 6px; min-height: 36px; }
+.conversation-changes--round .conversation-diff-counts { font-size: var(--ac-font-label); }
+.conversation-change-path { display: flex; align-items: baseline; }
+.conversation-change-path > span { overflow: hidden; text-overflow: ellipsis; }
+.conversation-change-path > span:first-child { color: var(--ac-muted); }
+.conversation-change-path > span:last-child { flex-shrink: 0; max-width: 100%; }
+.local-agent .conversation-changes--round .conversation-change-more {
+  gap: 8px;
+  padding: 4px 6px;
+  margin: 1px 0 0;
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-medium);
+}
+.conversation-changes--round .conversation-change-more[aria-expanded='false'] > svg { transform: none; }
+.conversation-changes--round .conversation-change-more[aria-expanded='true'] > svg { transform: rotate(180deg); }
+@container round-changes (max-width: 380px) {
+  .conversation-changes-header .conversation-changes-heading > svg:first-child { display: none; }
+  .conversation-changes-header { flex-wrap: wrap; }
+  .conversation-changes-header .conversation-changes-heading { min-width: min(100%, 9em); }
+}
 .conversation-changes--compact { width: fit-content; max-width: 100%; border: 0; border-radius: 6px; margin: 8px 0; background: transparent; }
 .conversation-changes--compact .conversation-changes-heading { padding: 5px 8px; gap: 8px; border-radius: 6px; color: var(--ac-muted); font-size: calc(12px * var(--ac-ui-font-scale, 1)); }
 .conversation-changes--compact .conversation-changes-heading > svg { width: 15px; height: 15px; }

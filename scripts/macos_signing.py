@@ -112,6 +112,33 @@ def require_same_identity(app, identity):
                              'Use explicit full macOS packaging to change signing identities.')
 
 
+def _app_in_use(app):
+    """Query the displaced executable inodes, not the newly installed paths."""
+    if sys.platform != 'darwin':
+        return False
+    import ctypes
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    # proc_listpidspath(PROC_ALL_PIDS, ..., PROC_LISTPIDSPATH_EXCLUDE_EVTONLY).
+    # One matching process is sufficient. A failed query cannot authorize deletion.
+    pids = (ctypes.c_int * 64)()
+    for image in (app / 'Contents/MacOS').glob('*'):
+        if image.is_file() and not image.is_symlink():
+            count = libproc.proc_listpidspath(1, 0, os.fsencode(image), 2, pids, ctypes.sizeof(pids))
+            if count != 0:
+                return True
+    return False
+
+
+def retain_live_app(app, directory):
+    # TCC and the system file panel resolve the running process by its original
+    # executable. A backup copy has a different inode and cannot replace it.
+    if app.is_dir() and not app.is_symlink() and _app_in_use(app):
+        retired = Path(tempfile.mkdtemp(prefix='.app-retired-', dir=directory))
+        app.rename(retired / app.name)
+        (retired / '.achbit-retained').write_text(app.name, encoding='utf-8')
+        print(f'Running App retained until a later update: {retired / app.name}')
+
+
 @contextmanager
 def app_update_lock(directory):
     # The directory inode persists across replacements by full builds and partial updates.
@@ -119,6 +146,20 @@ def app_update_lock(directory):
     descriptor = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        for retired in directory.glob('.app-retired-????????'):
+            marker = retired / '.achbit-retained'
+            if retired.is_symlink() or marker.is_symlink() or not marker.is_file():
+                continue
+            name = marker.read_text(encoding='utf-8')
+            app = retired / name
+            if name != app.name or app.suffix != '.app' or app.is_symlink() or not app.is_dir():
+                continue
+            if _app_in_use(app):
+                continue
+            shutil.rmtree(app)
+            marker.unlink()
+            if not any(retired.iterdir()):
+                retired.rmdir()
         yield
     finally:
         os.close(descriptor)
@@ -161,6 +202,8 @@ def staged_app_update(app):
                 raise
             published = True
         finally:
+            if published:
+                retain_live_app(previous if previous.exists() else staged, app.parent)
             if published or not previous.exists():
                 shutil.rmtree(scratch)
 

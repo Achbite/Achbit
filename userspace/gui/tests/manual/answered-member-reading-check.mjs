@@ -29,7 +29,9 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
     await record('answered-question-'+width,{width,before,after,activation:'two cycles at original coordinates and Enter/Space'},true);
   }
   await viewport(1440);await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-live':'1'});
-  await evaluate('window.echoFixture.readingContent("project")');await until(exists('.project-session-members [data-history-member="helper"]'));
+  await evaluate('window.echoFixture.readingContent("project")');
+  await until('document.querySelector("#project-work-open")');
+  await click('#project-work-open');await until(exists('.project-session-members [data-history-member="helper"]'));
   assert.equal(await evaluate('Array.from(document.querySelectorAll(".project-session-members [data-history-member]"),e=>e.dataset.historyMember).join()'),'helper');
   const memberStatus = await evaluate(`(() => {
     const link = document.querySelector('.project-session-members [data-history-member="helper"]');
@@ -88,6 +90,8 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
   await viewport(1440);
   await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-source-turns':'1'});
   await evaluate('window.echoFixture.readingContent("project")');
+  await until('document.querySelector("#project-work-open")');
+  await click('#project-work-open');
   await until(exists('.project-session-members [data-history-member="helper"]'));
   await click('.project-session-members [data-history-member="helper"]');
   await until('document.querySelectorAll('+JSON.stringify(process)+').length===2');
@@ -108,6 +112,8 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
   await until(exists('.project-session-members [data-history-member="helper"]'));
   await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-waiting-round':'1'});
   await evaluate('window.echoFixture.readingContent("project")');
+  await until('document.querySelector("#project-work-open")');
+  await click('#project-work-open');
   await until(exists('.project-session-members [data-history-member="helper"]'));
   await click('.project-session-members [data-history-member="helper"]');
   await until('document.querySelectorAll('+JSON.stringify(process)+').length===2');

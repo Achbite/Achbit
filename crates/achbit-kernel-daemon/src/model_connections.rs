@@ -195,6 +195,26 @@ pub(crate) fn store(
     Ok(())
 }
 
+const DEEPSEEK_MODELS: [(&str, &str, &str); 2] = [
+    ("DeepSeek Flash", "deepseek-flash", "max"),
+    ("DeepSeek V4 Pro", "deepseek-v4-pro", "high"),
+];
+const DEEPSEEK_CONTEXT: u64 = 1_000_000;
+
+/// Only known direct endpoints share the catalog capacity. A proxy can expose
+/// the same model name with an entirely different limit.
+pub(crate) fn direct_context_capacity(adapter: &str, base_url: &str, model: &str) -> Option<u64> {
+    (adapter == "deepseek"
+        && matches!(
+            base_url.trim_end_matches('/'),
+            "https://api.deepseek.com"
+                | "https://api.deepseek.com/v1"
+                | "https://api.deepseek.com/anthropic"
+        )
+        && DEEPSEEK_MODELS.iter().any(|(_, id, _)| *id == model))
+    .then_some(DEEPSEEK_CONTEXT)
+}
+
 pub(crate) fn adapter_descriptors() -> Value {
     let model = |name: &str, id: &str, kind: &str, flavor: &str, context: u64, output: u64| {
         json!({
@@ -238,12 +258,8 @@ pub(crate) fn adapter_descriptors() -> Value {
             .collect::<Vec<_>>()
     };
     let custom_astra = openai_preset(astra.0, astra.1, "medium");
-    let deepseek_models = [
-        ("DeepSeek Flash", "deepseek-flash", "max"),
-        ("DeepSeek V4 Pro", "deepseek-v4-pro", "high"),
-    ]
-    .map(|(name, id, effort)| {
-        let mut preset = model(name, id, "responses", "deepseek", 1_000_000, 384_000);
+    let deepseek_models = DEEPSEEK_MODELS.map(|(name, id, effort)| {
+        let mut preset = model(name, id, "responses", "deepseek", DEEPSEEK_CONTEXT, 384_000);
         preset["thinking"] = json!("enabled");
         preset["reasoningEffort"] = json!(effort);
         preset
