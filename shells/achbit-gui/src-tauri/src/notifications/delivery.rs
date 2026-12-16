@@ -70,6 +70,8 @@ fn create(
         .focused(false)
         .visible(false)
         .on_navigation(crate::trusted_app_navigation);
+    #[cfg(windows)]
+    let builder = builder.shadow(false);
     #[cfg(target_os = "macos")]
     let builder = builder
         .accept_first_mouse(true)
@@ -80,7 +82,14 @@ fn create(
             crate::native_browser::debug::initialization_script(),
         );
     let w = builder.build().map_err(|e| e.to_string())?;
-    if let Err(e) = place(&w, l, i).and_then(|_| w.show().map_err(|e| e.to_string())) {
+    let show = || {
+        // Win32 frameless windows inherit the workbench menu and its height.
+        #[cfg(windows)]
+        w.remove_menu().map_err(|e| e.to_string())?;
+        place(&w, l, i)?;
+        w.show().map_err(|e| e.to_string())
+    };
+    if let Err(e) = show() {
         let _ = w.destroy();
         return Err(e);
     }

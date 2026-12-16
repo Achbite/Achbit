@@ -5,7 +5,7 @@ import { hasDesktopNotifications, notifyTaskCompleted } from '../../services/run
 import { watchConversationEvents } from '../../services/conversationEvents';
 import { useSettingsStore } from '../../state/settingsStore';
 import useAppStatusStore from '../../state/appStatusStore';
-import { CompletionNotifications } from './completionNotifications';
+import { completionDeliveryError, CompletionNotifications } from './completionNotifications';
 import { captureCompletionAppearance } from '../../theme/completionAppearance';
 
 export function useCompletionNotifications(sessions: ConversationSessionSummary[], language: UiLanguage, workbench: RefObject<HTMLElement | null>) {
@@ -32,10 +32,10 @@ export function useCompletionNotifications(sessions: ConversationSessionSummary[
         openLabel: t(current.language, 'achbitGui.notification.open'),
         dismissLabel: t(current.language, 'achbitGui.notification.dismiss'),
       }).catch(reason => {
-        if (!controller.signal.aborted) setError(t(latest.current.language, 'achbitGui.notification.failed', { error: String(reason) }));
+        if (!controller.signal.aborted) setError(completionDeliveryError(latest.current.language, reason));
       });
     }).catch(reason => {
-      if (!controller.signal.aborted) setWatchError(t(latest.current.language, 'achbitGui.notification.failed', { error: String(reason) }));
+      if (!controller.signal.aborted) setWatchError(t(latest.current.language, 'achbitGui.notification.watchFailed', { error: String(reason) }));
     });
     return () => controller.abort();
   }, [hostReady, attempt, workbench]);
