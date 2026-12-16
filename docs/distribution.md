@@ -52,7 +52,7 @@ Once the terminal commands below are available, run `achbit-cli connections` to 
 
 Select **View changes** below a reply to [review edits](product/conversation-reading.md#reviewing-file-changes). Set **Diff layout** and **Open files with** in **Settings → Files & preview**.
 
-On macOS with a local Host, enable a built-in [desktop pet](product/ui-plugins.md#composer-pets) in **Settings → Appearance**. Hover over the pet and select **Message** to start a separate chat with the default model.
+On macOS or Windows with a local Host, enable a built-in [desktop pet](product/ui-plugins.md#composer-pets) in **Settings → Appearance**. Hover over the pet and select **Message** to start a separate chat with the default model.
 
 ### Collaborate in a conversation (experimental)
 
@@ -99,7 +99,7 @@ Local GUI builds from 0.6.63 support complete application updates. **Settings �
 
 A sidebar exclamation mark means the last update operation failed, not that a new version is available. If a check times out or the TLS connection closes during the handshake, Achbit retries the release feed up to twice before showing the warning. Hover over the warning or open **Settings → About** to see the error; click the warning to check again.
 
-Updates are downloaded from GitHub Releases and verified against their update signature. Automatic installation waits for all tasks, approvals, and background work to finish, other clients using the same installation to close, settings to be saved, and 15 seconds without input in the Achbit window. Activity in other applications does not reset this timer. Once an update is ready, click the sidebar update arrow or **Install update and restart** in About to attempt installation immediately. This skips the input grace period. If tasks, approvals, unsaved settings or IME composition remain, a confirmation explains what will stop or be discarded. Canceling leaves tasks running. Confirming permits the Host to cancel tasks and clean up their resources; unfinished tasks do not resume automatically after the update. Manual updates can stop a persistent Host. In-flight requests still finish before preparation, and other clients using the same installation must release it before replacement. While confirmation is open, the update entrypoints show that they are waiting for your decision. The update arrow's tooltip shows the actual reason for waiting. Achbit restores workbench drafts and the current view after restart. On macOS an unsent desktop pet draft or a message awaiting confirmation postpones automatic installation, even when collapsed. Manual installation warns before clearing the editor. Save unsent text separately before confirming. The updater does not launch the GUI while it is closed.
+Updates are downloaded from GitHub Releases and verified against their update signature. Automatic installation waits for all tasks, approvals, and background work to finish, other clients using the same installation to close, settings to be saved, and 15 seconds without input in the Achbit window. Activity in other applications does not reset this timer. Once an update is ready, click the sidebar update arrow or **Install update and restart** in About to attempt installation immediately. This skips the input grace period. If tasks, approvals, unsaved settings or IME composition remain, a confirmation explains what will stop or be discarded. Canceling leaves tasks running. Confirming permits the Host to cancel tasks and clean up their resources; unfinished tasks do not resume automatically after the update. Manual updates can stop a persistent Host. In-flight requests still finish before preparation, and other clients using the same installation must release it before replacement. While confirmation is open, the update entrypoints show that they are waiting for your decision. The update arrow's tooltip shows the actual reason for waiting. Achbit restores workbench drafts and the current view after restart. On macOS and Windows, an unsent desktop pet draft or a message awaiting confirmation postpones automatic installation, even when collapsed. Manual installation warns before clearing the editor. Save unsent text separately before confirming. The updater does not launch the GUI while it is closed.
 
 Clients at 0.6.62 or earlier need one manual installation of a version containing the updater. New macOS packages install under `~/Applications`. Previous `/Applications` copies and old launchers are not removed automatically. Start the new copy and put `~/.local/bin` first in your terminal PATH. Both locations use the same user data; do not open both copies together.
 
@@ -165,7 +165,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 点回答下方的 **查看变更**，逐个[核对文件修改](product/conversation-reading.md#reviewing-file-changes)。在 **设置 → 文件与预览** 调整 **差异布局** 和 **文件默认打开方式**。
 
-在 macOS 上连接本地 Host 时，可在 **设置 → 外观** 启用内置[桌宠](product/ui-plugins.md#composer-pets)。鼠标移到桌宠上，点 **发消息** 即可用默认模型另开一段对话。
+在 macOS 或 Windows 上连接本地 Host 时，可在 **设置 → 外观** 启用内置[桌宠](product/ui-plugins.md#composer-pets)。鼠标移到桌宠上，点 **发消息** 即可用默认模型另开一段对话。
 
 ### 在对话中使用协作（实验性）
 
@@ -212,7 +212,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 侧栏出现感叹号表示上次更新操作失败。检查超时或 TLS 握手时连接中断时，Achbit 最多再试两次，然后显示警告。将指针移到警告上或打开 **设置 → 关于** 可查看原始错误，点击警告可重新检查。
 
-更新从 GitHub Releases 下载并校验更新签名。自动安装会等待任务、审批和后台工作结束，使用同一安装目录的其他客户端关闭，设置保存完毕，且 Achbit 窗口连续 15 秒没有输入。在其他应用中操作不会重置计时。更新就绪后，可点击侧栏更新箭头或 **关于 → 安装更新并重启**，跳过这 15 秒等待。如果仍有任务、审批、未保存的设置或输入法正在组字，确认框会说明哪些工作将停止、哪些内容会丢失。取消后任务继续运行。确认后 Host 可以取消任务并回收资源，未完成的任务在更新后不会自动恢复。手动更新可以停止常驻 Host，但会先等在途请求结束，并等其他客户端释放同一安装。确认框打开期间，各个更新入口都会显示正在等待决定，箭头提示会显示具体等待原因。重启后会恢复工作台草稿和先前视图。macOS 桌宠有草稿或消息等待发送确认时，自动安装会暂缓，收起浮窗后也会保留。手动安装会提示浮窗内容将被清除，请在确认前另存草稿。GUI 已关闭时，更新器不会自行启动它。
+更新从 GitHub Releases 下载并校验更新签名。自动安装会等待任务、审批和后台工作结束，使用同一安装目录的其他客户端关闭，设置保存完毕，且 Achbit 窗口连续 15 秒没有输入。在其他应用中操作不会重置计时。更新就绪后，可点击侧栏更新箭头或 **关于 → 安装更新并重启**，跳过这 15 秒等待。如果仍有任务、审批、未保存的设置或输入法正在组字，确认框会说明哪些工作将停止、哪些内容会丢失。取消后任务继续运行。确认后 Host 可以取消任务并回收资源，未完成的任务在更新后不会自动恢复。手动更新可以停止常驻 Host，但会先等在途请求结束，并等其他客户端释放同一安装。确认框打开期间，各个更新入口都会显示正在等待决定，箭头提示会显示具体等待原因。重启后会恢复工作台草稿和先前视图。在 macOS 和 Windows 上，桌宠有草稿或消息等待发送确认时，自动安装会暂缓，收起浮窗后也会保留。手动安装会提示浮窗内容将被清除，请在确认前另存草稿。GUI 已关闭时，更新器不会自行启动它。
 
 0.6.62 及更早版本需要先手动安装一次带更新器的新版本。新的 macOS 安装包安装在 `~/Applications`，此前位于 `/Applications` 的旧副本和旧启动器会保留。请启动新副本，并将 `~/.local/bin` 放在终端 PATH 前面。两个安装位置共用用户数据，请每次只打开其中一个。
 
