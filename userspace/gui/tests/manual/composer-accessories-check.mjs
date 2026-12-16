@@ -17,12 +17,37 @@ function snapshot(selectors) {
   }));
 }
 const intersects = (a,b) => Boolean(a && b && Math.min(a.right,b.right)>Math.max(a.left,b.left) && Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top));
+async function checkSelectionAcrossButton({cmd, evaluate, frame, record}) {
+  const line = await evaluate(`(() => {
+    const body = document.querySelector('.local-agent__body');
+    const button = document.querySelector('.local-agent__composer-disclosure').getBoundingClientRect();
+    const paragraph = [...body.querySelectorAll('p')].find(p => p.textContent.startsWith('检查记录 20'));
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    const r = range.getBoundingClientRect(), y = button.y + button.height / 2;
+    body.scrollTop += r.y + r.height / 2 - y;
+    return {left: r.left + 2, right: r.right - 2, y, top: body.scrollTop, text: paragraph.textContent};
+  })()`);
+  await frame();
+  const mouse = (type, x, options) => cmd('Input.dispatchMouseEvent', {type, x, y: line.y, ...options});
+  await mouse('mouseMoved', line.left);
+  await mouse('mousePressed', line.left, {button: 'left', clickCount: 1});
+  for (let step = 1; step <= 18; step++) {
+    await mouse('mouseMoved', line.left + (line.right - line.left) * step / 18, {button: 'left', buttons: 1});
+  }
+  await mouse('mouseReleased', line.right, {button: 'left', clickCount: 1});
+  await frame();
+  const result = await evaluate("({text: getSelection().toString(), top: document.querySelector('.local-agent__body').scrollTop})");
+  await record('reader-select-across-disclosure', result, result.text === line.text && result.top === line.top);
+  await evaluate('getSelection().removeAllRanges()');
+}
+
 export async function checkComposerAccessories({ navigate, evaluate, until, cmd, frame, record, click, key, type }, baseline = false) {
   const q = selector=>`document.querySelector(${JSON.stringify(selector)})`;
   const boxes=()=>evaluate(`(${snapshot})(${JSON.stringify(elements)})`);
   const metrics=async(width,height)=>{await cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await frame();};
   const wheel=async deltaY=>{const {body:b}=await boxes(); await cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:b.left+65,y:b.top+28,deltaX:0,deltaY});};
-  const open=async(mode,pet='feiwan')=>{await navigate('reader-workbench',{changeOverlay:mode,surfaceReview:'1',surfacePet:pet});await until(`${q(elements.chip)}?.textContent.includes('53') && ${q(elements.body)}?.scrollTop>0`);await evaluate('document.fonts.ready.then(()=>true)');await frame();};
+  const open=async(mode,pet='feiwan',query={})=>{await navigate('reader-workbench',{changeOverlay:mode,surfaceReview:'1',surfacePet:pet,...query});await until(`${q(elements.chip)}?.textContent.includes('53') && ${q(elements.body)}?.scrollTop>0`);await evaluate('document.fonts.ready.then(()=>true)');await frame();};
   const back=async()=>{await wheel(-560);await until(`${q(elements.jump)}?.getBoundingClientRect().height>0`);await frame();};
   const move=async (x,y)=>{await cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});await frame();};
   await metrics(1440,850); await open('split'); await back();
@@ -43,16 +68,54 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
   const tail=async()=>{await click(elements.jump);await until(`!${q(elements.jump)} && ${q(elements.body)}.hasAttribute('data-following-tail') && Math.abs(${q(elements.body)}.scrollHeight-${q(elements.body)}.clientHeight-${q(elements.body)}.scrollTop)<3`);};
   const vis=s=>`${q(s)}?.getBoundingClientRect().height>0`;
   const input=elements.editor+' > textarea', rail='.achbit-gui-navigation-toggle', full='[data-ui-action="reader.controls.toggle-expanded"]';
-  // A draft used to conceal the default-minimized behavior. Start with an empty editor.
-  await open('split', 'off');
-  await back();
-  const splitHit = await evaluate(`(() => {
-    const body = ${q(elements.body)}, left = body.getBoundingClientRect().left + 20;
-    const arrow = ${q(elements.toggle)}.getBoundingClientRect();
-    return body.contains(document.elementFromPoint(left, arrow.top + arrow.height / 2));
+  const buttonStyle = selector => evaluate(`(() => {
+    const button = ${q(selector)}, style = getComputedStyle(button);
+    return {icon: button.querySelector('svg').dataset.uiIcon, size: button.dataset.size,
+      width: style.width, height: style.height, radius: style.borderRadius,
+      background: style.backgroundColor, shadow: style.boxShadow};
   })()`);
-  assert.equal(splitHit, false, 'hidden transcript links cannot receive clicks in the disclosure row');
+  const link = elements.body + ' a[href="https://example.org/reader"]';
+  const checkDisclosure = async name => {
+    // Place the same line under the button and verify the actual hit target on either side.
+    await until(q(link));
+    await evaluate(`(() => {
+      const line = ${q(link)}.getClientRects()[0], button = ${q(elements.toggle)}.getBoundingClientRect();
+      ${q(elements.body)}.scrollTop += line.top + line.height / 2 - button.top - button.height / 2;
+    })()`);
+    await frame();
+    const s = await boxes();
+    const hit = await evaluate(`(() => {
+      const link = ${q(link)}, body = getComputedStyle(${q(elements.body)});
+      const slot = ${q(elements.toggle)}.parentElement;
+      const floating = slot.closest('.local-agent__chat-surface--floating');
+      const paper = floating ? getComputedStyle(floating) : getComputedStyle(slot.closest('.local-agent'), '::before');
+      const rect = slot.getBoundingClientRect();
+      const x = ${s.toggle.x}, y = ${s.toggle.y}, line = link.getClientRects()[0];
+      const hitsLink = x => link.contains(document.elementFromPoint(x, y));
+      return {left: hitsLink(line.left + 6), right: hitsLink(line.right - 6),
+        covered: document.elementsFromPoint(x, y).includes(link) && !hitsLink(x),
+        localPaper: getComputedStyle(slot).backgroundColor === paper.backgroundColor &&
+          rect.left === ${s.toggle.left} && rect.right === ${s.toggle.right} &&
+          rect.top === ${s.toggle.top} && rect.bottom === ${s.toggle.bottom},
+        mask: body.maskImage !== 'none', clip: body.clipPath};
+    })()`);
+    const style = await buttonStyle(elements.toggle);
+    await record(name, {hit, style}, rowOK(s) && hit.left && hit.right && hit.covered && hit.localPaper &&
+      hit.mask && hit.clip === 'none' && style.icon === 'chevronDown' && style.size === 'compact' &&
+      style.width === '24px' && style.height === '24px' && style.radius === '8px' &&
+      style.background === 'rgba(0, 0, 0, 0)' && style.shadow === 'none');
+  };
+  // A draft used to conceal the default-minimized behavior. Start with an empty editor.
+  await open('split', 'off', {readerLink: '1'});
+  await back();
+  const jump = await buttonStyle(elements.jump);
+  await record('reader-jump-latest', jump, jump.icon === 'chevronDown' && jump.width === '34px' &&
+    jump.height === '34px' && parseFloat(jump.radius) >= 17 && jump.shadow !== 'none' &&
+    jump.background !== 'rgba(0, 0, 0, 0)');
+  await checkDisclosure('reader-split-controls');
+  const expanded = await evaluate(q(elements.toggle) + '.ariaExpanded');
   await tail();
+  assert.equal(await evaluate(q(elements.toggle) + '.ariaExpanded'), expanded, 'jumping to the latest message keeps the input state');
   const minimize = '.local-agent__chat-heading button', launcher = '.local-agent__chat-launcher';
   const chat = '.local-agent__chat-surface--floating:not([inert])';
   const roundTrip = async () => {
@@ -62,9 +125,11 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
   await click(full); await until(q('.local-agent--expanded'));
   assert.ok(await evaluate('!!' + q(chat)), 'expanding a file preview opens the main chat by default');
   await wheel(-560); await until('!' + q(elements.body) + '.hasAttribute("data-following-tail")');
-  const floating = await boxes();
-  await record('reader-floating-controls', { bottom: floating.body.bottom, toggle: floating.toggle.top },
-    rowOK(floating) && floating.body.bottom <= floating.toggle.top && await evaluate('getComputedStyle(' + q(elements.body) + ').maskImage !== "none"'));
+  await checkDisclosure('reader-floating-controls');
+  await evaluate('window.setSurfaceFileCount(0)'); await until('!' + q(elements.chip));
+  await checkDisclosure('reader-floating-disclosure');
+  await checkSelectionAcrossButton({cmd, evaluate, frame, record});
+  await evaluate('window.setSurfaceFileCount(53)'); await until(q(elements.chip));
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
   assert.equal(await evaluate(`getComputedStyle(${q(elements.body)}).maskImage`), 'none');
   await cmd('Emulation.setEmulatedMedia', { features: [] });

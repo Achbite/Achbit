@@ -22,7 +22,9 @@ export function changeOverlaySession(base: SessionProjection, host: Conversation
   const messages: SessionProjection['messages'] = [
     { ...common, sequence: 1, messageId: 'overlay:question', role: 'user', content: '请检查本轮文件修改。' },
     { ...common, sequence: 3, messageId: 'overlay:answer', role: 'assistant', runId, providerRequestId: 'provider:overlay',
-      content: Array.from({ length: 32 }, (_, i) => `检查记录 ${i + 1}：保留当前阅读位置，文件变更明细可以单独查看。`).join('\n\n') },
+      content: Array.from({ length: 32 }, (_, i) => i === 20 && params.has('readerLink')
+        ? '[查看本轮文件变更的完整记录，了解每个文件的修改内容、关联说明、复核结果以及后续需要检查的项目。](https://example.org/reader)'
+        : `检查记录 ${i + 1}：保留当前阅读位置，文件变更明细可以单独查看。`).join('\n\n') },
   ];
   return { ...base, revision: 3, run: { runId, profileId: 'profile:preview', status: settled ? 'completed' : 'running', workspaceBindings: [] },
     messages, activities: [{ kind: 'tool', activityId: 'activity:overlay', sequence: 2, runId, status: 'completed', label: 'fs.edit', tool: { operation: 'fs.edit', resources: [], recordId, fileChanges } }],

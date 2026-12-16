@@ -79,8 +79,14 @@ test('ordinary messages fade to ten pixels above the editor bottom and keep the 
   const f = boundaryFixture(t); f.surface.matches = s => s === '.local-agent__composer--message';
   const stop = observeConversationComposerBoundary(f.shell, f.viewport); t.after(stop);
   assert.equal(f.value(), '130px'); assert.equal(f.properties.get('--reading-clearance'), '100px');
+  assert.equal(f.properties.get('--selection-scroll-inset'), '90px', 'the 40px above the editor stays selectable');
+  f.geometry.surfaceTop = 504; f.observers[0].callback();
+  assert.equal(f.value(), '94px');
+  assert.equal(f.properties.get('--selection-scroll-inset'), '90px', 'a smaller gap does not change the selection boundary');
+  f.geometry.surfaceTop = 540;
   f.shell.matches = () => true; f.observers[0].callback();
   assert.equal(f.value(), '40px'); assert.equal(f.properties.has('--reading-clearance'), false);
+  assert.equal(f.properties.has('--selection-scroll-inset'), false);
 });
 
 test('only in-flow footer rows reserve reading space; hovering, pinning or expanding the list leaves its boundary unchanged', async t => {

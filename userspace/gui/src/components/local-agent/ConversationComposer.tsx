@@ -329,25 +329,27 @@ export function ConversationComposer({
       </details>)}
       <div className="conversation-change-dock" ref={mountAccessories} aria-live="polite">
         {changeBar}
-        {canCollapseInput && <IconButton
-          {...identity.action('toggle-expanded', 'click')}
-          className="local-agent__composer-disclosure"
-          icon="chevronDown"
-          size="compact"
-          aria-label={t(language, readerInputCollapsed ? 'agent.composer.expandInput' : 'agent.composer.collapseInput')}
-          aria-expanded={!readerInputCollapsed}
-          aria-controls={inputId}
-          onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
-          onClick={() => {
-            setAttachmentMenuOpen(false);
-            setPermissionMenuOpen(false);
-            if (inspection) setExpandedInspection(value => value === inspection ? undefined : inspection);
-            else {
-              setReaderInputExpanded(!readerInputExpanded);
-              if (floating) saveViewState(floatingInputKey, !readerInputExpanded);
-            }
-          }}
-        />}
+        {canCollapseInput && <span className="local-agent__disclosure-slot">
+          <IconButton
+            {...identity.action('toggle-expanded', 'click')}
+            className="local-agent__composer-disclosure"
+            icon="chevronDown"
+            size="compact"
+            aria-label={t(language, readerInputCollapsed ? 'agent.composer.expandInput' : 'agent.composer.collapseInput')}
+            aria-expanded={!readerInputCollapsed}
+            aria-controls={inputId}
+            onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
+            onClick={() => {
+              setAttachmentMenuOpen(false);
+              setPermissionMenuOpen(false);
+              if (inspection) setExpandedInspection(value => value === inspection ? undefined : inspection);
+              else {
+                setReaderInputExpanded(!readerInputExpanded);
+                if (floating) saveViewState(floatingInputKey, !readerInputExpanded);
+              }
+            }}
+          />
+        </span>}
       </div>
       {current?.queuedInputs.filter(input => input.status === 'queued').map(input => <QueuedInputPreview
         key={input.commandId} sessionId={current!.sessionId} input={input} language={language} />)}
