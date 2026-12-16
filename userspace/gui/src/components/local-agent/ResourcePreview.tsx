@@ -235,7 +235,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     (selectedTarget.agentSessionId || selectedTarget.project?.memberId);
   const [splitMember,setSplitMember] = useState<string>();
   useLayoutEffect(() => setSplitMember(undefined), [inspectingMember,sessionId]);
-  const expanded = inspectingMember ? splitMember !== inspectingMember : live.expanded;
+  const expanded = live.visible && (inspectingMember ? splitMember !== inspectingMember : live.expanded);
   const pane = usePanePresence<HTMLElement>(live.visible ? expanded ? 'expanded' : 'split' : null, sessionId);
   const wasInspectingMember = useRef(false);
   useLayoutEffect(() => {
@@ -359,7 +359,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     saveViewState('panel-width', next);
   };
   const toggle = () =>
-    setState((old) => ({ ...old, sessionId, visible: !old.visible, expanded: false }));
+    setState((old) => ({ ...old, sessionId, visible: !old.visible }));
   const expand = () => {
     if (inspectingMember) setSplitMember(expanded ? inspectingMember : undefined);
     else setState((old) => ({ ...old, expanded: !old.expanded }));

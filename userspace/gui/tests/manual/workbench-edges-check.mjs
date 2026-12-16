@@ -124,4 +124,29 @@ export async function checkWorkbenchEdges({ navigate, evaluate, until, frame, cm
     }
     await click(fill); await until('!'+q('.local-agent--expanded'));
   }
+
+  // Hiding Files & Preview keeps the layout last chosen on its toolbar, even with no tabs.
+  await navigate('reader-workbench', {changeOverlay:'wide', surfaceReview:'1', surfacePet:'off', language:'zh-CN'});
+  await until(q(read));
+  await click(read);
+  await until(q('.reader-resize'));
+  await click('.reader-tab--active > button:last-child');
+  await until(`${q('.reader-start')} && !${q('.reader-tab')}`);
+  for (const mode of ['expanded', 'split']) {
+    const full = mode === 'expanded';
+    const layout = full ? '.local-agent--expanded' : '.reader-resize';
+    if (!await evaluate(q(layout) + ' != null')) await click(fill);
+    await until(q(layout));
+    await click(read);
+    await until('!' + q('.local-agent--reading'));
+    await click(read);
+    await until(q('.local-agent--reading'));
+    const restored = await evaluate(`({
+      action: ${q(fill)}.ariaLabel,
+      floating: !!${q('.local-agent__chat-surface--floating')},
+      split: !!${q('.reader-resize')}
+    })`);
+    await record('reader-reopen-' + mode, restored, restored.floating === full && restored.split === !full
+      && restored.action === (full ? '返回并排' : '铺满工作区'));
+  }
 }
