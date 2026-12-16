@@ -8,6 +8,7 @@ extern void ac_quick_stroke(void);
 extern bool ac_quick_submit(uint32_t, const char *, size_t);
 extern void ac_quick_open(uint32_t);
 static uint32_t nextRequest;
+static const NSTimeInterval submissionTimeout = 15;
 static BOOL chinese = YES;
 static NSString *T(NSString *zh, NSString *en) { return chinese ? zh : en; }
 static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
@@ -80,6 +81,7 @@ static BOOL preparingUpdate;
 @property BOOL insidePet, insidePanel;
 @property PetSendState state;
 @property NSTimeInterval lastInput;
+@property NSTimeInterval claimDeadline;
 @property(readonly) BOOL pending, responded;
 @property uint32_t request;
 - (void)showTrigger;
@@ -259,10 +261,11 @@ static BOOL preparingUpdate;
     if (preparingUpdate || self.pending || !self.panel.writing || !self.hasText || self.input.hasMarkedText) return;
     self.state=PetOffered;
     self.request=++nextRequest;
+    self.claimDeadline=NSProcessInfo.processInfo.systemUptime+submissionTimeout;
     [self layout];
     NSString *text = self.input.string;
     if (!ac_quick_submit(self.request, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) [self finish:NO];
-    else [self performSelector:@selector(timeout) withObject:nil afterDelay:15];
+    else [self performSelector:@selector(timeout) withObject:nil afterDelay:submissionTimeout];
 }
 - (void)timeout {
     if (self.state==PetOffered) [self finish:NO];
@@ -305,6 +308,11 @@ void ac_quick_detach(void) { [accessory discard]; accessory=nil; }
 // Claim on the main thread before creating a Session. An expired offer cannot start later.
 bool ac_quick_claim(uint32_t request) {
     if (accessory.state!=PetOffered || accessory.request!=request) return false;
+    // A busy main run loop can deliver the claim before the overdue timer.
+    if (NSProcessInfo.processInfo.systemUptime >= accessory.claimDeadline) {
+        [accessory timeout];
+        return false;
+    }
     accessory.state=PetSubmitting;
     return true;
 }
