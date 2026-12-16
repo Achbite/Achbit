@@ -32,6 +32,7 @@ import { QueuedInputPreview } from './QueuedInputPreview';
 import { isComposerInputTarget, observeComposerTextareaWidth, observeConversationComposerBoundary, resizeComposerTextarea } from './conversationComposerBoundary';
 import { composerDecisionView } from './composerDecisions';
 import { observeComposerAccessories } from './composerAccessoryLayout';
+import { readViewState, saveViewState } from './readerState';
 
 interface ConversationComposerProps {
   foregroundShells?: readonly BlockingShell[];
@@ -91,9 +92,12 @@ export function ConversationComposer({
   const decisionContentId = useId();
   const inputId = useId();
   const [readerInputExpanded, setReaderInputExpanded] = useState(false);
+  const floatingInputKey = composer.conversationKey + ':floating-input-expanded';
   const [expandedInspection, setExpandedInspection] = useState<string>();
   useLayoutEffect(() => setExpandedInspection(floating ? inspection : undefined), [inspection, floating]);
-  useLayoutEffect(() => setReaderInputExpanded(floating), [readerExpanded, floating, composer.conversationKey]);
+  useLayoutEffect(() => {
+    setReaderInputExpanded(floating && readViewState(floatingInputKey, true));
+  }, [readerExpanded, floating, floatingInputKey]);
   const lastModelRequest = useRef(composer.modelPanelRequest);
   useLayoutEffect(() => {
     if (lastModelRequest.current !== composer.modelPanelRequest) {
@@ -338,7 +342,10 @@ export function ConversationComposer({
             setAttachmentMenuOpen(false);
             setPermissionMenuOpen(false);
             if (inspection) setExpandedInspection(value => value === inspection ? undefined : inspection);
-            else setReaderInputExpanded(value => !value);
+            else {
+              setReaderInputExpanded(!readerInputExpanded);
+              if (floating) saveViewState(floatingInputKey, !readerInputExpanded);
+            }
           }}
         />}
       </div>

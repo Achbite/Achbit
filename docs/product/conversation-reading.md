@@ -16,6 +16,8 @@ Select text within one message or a file preview, right-click, then choose **Ann
 
 ## Opening links and finding files
 
+When you expand Files & preview to fill the workspace, the main chat opens in a floating window. Use the minus button to minimize it and the chat icon to reopen it. Achbit remembers the chat and input expansion choices separately for each conversation in the current window. A new approval request can bring the chat back without changing your preference.
+
 An HTTP or HTTPS link opens in your browser, including web addresses that end in a filename. On desktop, a local folder link opens that folder in the system file manager. Expanding a tree row still navigates the built-in tree.
 
 Choose **Settings → Files & preview → Open files with** to open supported files in Achbit Reader or Visual Studio Code. To include runtime directories in the conversation file tree, turn on **Show runtime files** on the same page. It starts off. To find a local original, right-click a file link or an output and choose **Show in folder**. macOS and Windows select the file. Linux opens its containing directory.

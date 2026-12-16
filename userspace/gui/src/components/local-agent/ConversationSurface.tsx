@@ -1,7 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import { IconButton, UiIcon } from '../../ui-components';
 import { usePreviewMove, type PreviewPoint } from '../shared/usePreviewMove';
+import { readViewState, saveViewState } from './readerState';
 
 interface ConversationSurfaceProps {
   floatingFor: string | null;
@@ -61,18 +62,19 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
   const floating = floatingFor !== null;
   const open = floating && openedFor === floatingFor;
 
-  // Keep work in progress visible on entry. A manual minimize lasts until a new action needs attention.
+  // Member inspection opens automatically. Keep the member visible on first entry unless the main chat needs attention.
+  const openByDefault = !leaveMember || needsReply || hasDraft || attachmentCount > 0;
   const previous = useRef({ view: null as string | null, attachmentCount, needsReply, modelRequest });
   useLayoutEffect(() => {
     const last = previous.current;
     previous.current = { view: floatingFor, attachmentCount, needsReply, modelRequest };
     if (last.view !== floatingFor) {
-      setOpenedFor(needsReply || hasDraft || attachmentCount ? floatingFor : null);
+      setOpenedFor(floatingFor && readViewState(floatingFor + ':chat-open', openByDefault) ? floatingFor : null);
     } else if (floatingFor && (attachmentCount > last.attachmentCount || (needsReply && !last.needsReply)
       || (modelRequest && last.modelRequest !== modelRequest))) {
       setOpenedFor(floatingFor);
     }
-  }, [floatingFor, attachmentCount, needsReply, hasDraft, modelRequest]);
+  }, [floatingFor, attachmentCount, needsReply, openByDefault, modelRequest]);
 
   useLayoutEffect(() => {
     if (open && focusNext.current === 'input') {
@@ -84,10 +86,13 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
     focusNext.current = null;
   }, [input, launcher, open]);
 
-  function minimizeChat() {
-    focusNext.current = 'launcher';
-    setOpenedFor(null);
-  }
+  // Only explicit actions change the preference. A new approval or attachment can reveal the chat temporarily.
+  const chooseChatVisibility = useCallback((visible: boolean) => {
+    if (!floatingFor) return;
+    focusNext.current = visible ? 'input' : 'launcher';
+    setOpenedFor(visible ? floatingFor : null);
+    saveViewState(floatingFor + ':chat-open', visible);
+  }, [floatingFor]);
 
   useEffect(() => {
     if (!open) return;
@@ -96,11 +101,11 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing
         || !(event.target instanceof Node) || !panel.current?.contains(event.target)) return;
       event.preventDefault();
-      minimizeChat();
+      chooseChatVisibility(false);
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [open]);
+  }, [open, chooseChatVisibility]);
 
   return <>
     <div className={`local-agent__chat-surface${floating ? ' local-agent__chat-surface--floating' : ''}`}
@@ -109,7 +114,7 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
       aria-label={floating ? t(language, 'agent.conversation.main') : undefined} inert={floating && !open}>
       {floating && <header className="local-agent__chat-heading">
         <UiIcon name="message" /><strong>{title}</strong>
-        <IconButton icon="minus" size="compact" ref={minimize} aria-label={t(language, 'agent.conversation.minimize')} onClick={minimizeChat} />
+        <IconButton icon="minus" size="compact" ref={minimize} aria-label={t(language, 'agent.conversation.minimize')} onClick={() => chooseChatVisibility(false)} />
       </header>}
       {children}
     </div>
@@ -118,8 +123,7 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
       style={anchor} data-native-page={nativePage || undefined} data-native-overlay={nativePage ? 'chat' : undefined} {...drag.handlers}
       onClick={event => {
         if (event.detail && drag.moved.current) return;
-        focusNext.current = 'input';
-        setOpenedFor(floatingFor);
+        chooseChatVisibility(true);
       }} onKeyDown={event => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
         if (nudge(event.key)) event.preventDefault();

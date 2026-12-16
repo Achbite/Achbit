@@ -167,12 +167,24 @@
   height: calc(100% + var(--conversation-composer-overlap, 0px));
   --conversation-end-stops: black calc(100% - 72px), rgba(0,0,0,.78) calc(100% - 44px), rgba(0,0,0,.28) calc(100% - 18px), transparent;
   scroll-padding-block-end: calc(var(--reading-clearance, 0px) + 26px);
+}
+
+/* In the floating chat the row is already outside the transcript. In split view it overlaps the bottom. */
+.local-agent.local-agent--reading:not(.local-agent--empty) .local-agent__body {
+  --reader-fade: calc(var(--reader-controls-inset, 0px) + min(32px, 12%));
+  --conversation-end-stops: black calc(100% - var(--reader-fade)), transparent calc(100% - var(--reader-controls-inset, 0px));
+  /* Masked links can still receive clicks. Keep them out of the controls even in forced colors. */
+  clip-path: inset(0 0 var(--reader-controls-inset, 0px));
+  scroll-padding-block-end: var(--reader-fade);
+}
+
+.local-agent:not(.local-agent--empty) .local-agent__body {
   -webkit-mask-image: linear-gradient(to bottom, black 0%, var(--conversation-end-stops));
   mask-image: linear-gradient(to bottom, black 0%, var(--conversation-end-stops));
 }
 
 /* Change only the mask. Inherited custom properties would restyle every history row on scroll. */
-.local-agent.local-agent--workbench:where(:not(.local-agent--empty):not(.local-agent--expanded)) .local-agent__body[data-fade-start] {
+.local-agent--workbench:where(:not(.local-agent--empty)) .local-agent__body[data-fade-start] {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%), var(--conversation-end-stops));
   mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%), var(--conversation-end-stops));
   scroll-padding-block-start: min(40px, 14%);
@@ -180,7 +192,7 @@
 
 /* Both the standalone conversation and the workbench must let the final link scroll clear of the editor. */
 .local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__transcript { padding-bottom: calc(68px + var(--reading-clearance, 0px)); }
-@media (forced-colors: active) { .local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body { -webkit-mask-image: none; mask-image: none; } }
+@media (forced-colors: active) { .local-agent:not(.local-agent--empty) .local-agent__body { -webkit-mask-image: none; mask-image: none; } }
 
 /* This viewport keeps keyboard scrolling and restored focus without a control outline. */
 :root[data-product='achbit-gui'] .local-agent__body:focus {
