@@ -1,9 +1,21 @@
 ---
 name: Code Simplification
-description: Review a codebase or change for redundant paths, repeated work and risky simplifications. Propose or implement behavior-preserving cleanup within the requested scope.
+description: Review code for correctness, test coverage, naming, structure, project style and maintainability. Identify redundant work and propose or implement behavior-preserving cleanup within the requested scope.
 ---
 
 # Code simplification
+
+## Review a change
+
+For an independent review, inspect only the authorized change and its callers. Use the original request and acceptance criteria to choose concrete cases. Keep the review read-only. Leave acceptance and follow-up assignments to the task owner.
+
+- Trace a success and a failure from the public entry point. Check error propagation, retries, cancellation and persistence where they affect behavior.
+- Match each claim to a test or observed result. Look for missing boundary cases and assertions that can pass while the behavior is wrong.
+- Read names in context. Check that variables convey their meaning, scope, identity and units, particularly for similar IDs, counts and states.
+- Find which module owns each decision. Flag duplicated rules, hidden side effects and dependencies that make the next change harder to verify.
+- Compare with the project's nearby code, style guidance and established checks. Distinguish concrete risks from personal style preferences.
+
+Lead with findings ordered by impact. For each, cite a file and line, the triggering condition, the observed or likely effect and a focused remedy. Identify assumptions, unverified paths and test gaps. If no issue is demonstrated, state what you checked and what remains unverified.
 
 ## Follow a real action
 
