@@ -6,6 +6,7 @@ import {
 } from './local-agent-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { loopSnapshot, SessionService, projectSession } from '../dist/index.js';
+import { estimateContextInput } from '../dist/local-agent/contextBudget.js';
 
 
 test('an explicit Provider failure remains failed with its original error', async () => {
@@ -108,6 +109,47 @@ for (const wire of ['ordered', 'aggregate']) test(`hosted search response usage 
     assert.equal(aggregate.reasoningUsage.outputTokens, usage.reasoningOutputTokens);
     assert.equal(aggregate.reportedCallCount, 1);
   }
+});
+
+test('hosted searches retain the last single-request calibration without reporting it as current usage', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:search-calibration';
+  await createSession(journal, sessionId);
+  const contextWindowTokens = 512_000;
+  const preparation = fakeRunPreparation({ apiSurface: 'responses', contextWindowTokens,
+    webSearch: { owner: 'providerHosted', providerToolType: 'web_search' }, hostedWebSearch: 'web_search' });
+  let turn = 0;
+  const actor = actorWith(journal, sessionId, { async *stream(request) {
+    turn++;
+    if (turn > 1) yield providerEvent(request.requestId, 'hosted.web-search.completed', {
+      item: { type: 'web_search_call', id: 'ws_' + turn, status: 'completed' },
+    });
+    yield providerEvent(request.requestId, 'text.delta', { text: 'Answer ' + turn });
+    yield providerEvent(request.requestId, 'completed', {
+      usage: { inputTokens: turn === 1 ? 1800 : 600_000, outputTokens: 20, contextWindowTokens },
+    });
+  } }, emptyKernel(), preparation.port, 'search-calibration');
+  t.after(() => actor.dispose());
+  for (let i = 1; i <= 3; i++) {
+    await actor.submit(messageCommand(sessionId, 'command:' + i, 'Question ' + i));
+    const result = await waitForProjection(actor, p => p.run?.status === 'failed'
+      || p.run?.status === 'completed' && p.messages.at(-1)?.content === 'Answer ' + i);
+    assert.equal(result.run.status, 'completed', JSON.stringify(result.terminalError));
+  }
+  const snapshot = loopSnapshot(sessionId, await readEvents(journal, sessionId));
+  const projection = projectSession(snapshot.state);
+  assert.equal(projection.contextUsage, null);
+  assert.equal(projection.totalTokenUsage.inputTokens, 1_201_800);
+  const [first] = snapshot.state.contextCompositions;
+  const runtime = preparation.snapshots.at(-1);
+  // A request of the original size should still cost one measured input.
+  assert.equal(estimateContextInput(snapshot, first, runtime), 1800);
+  const units = first.partitions.reduce((sum, part) => sum + part.requestShapeUnits, 0);
+  const summary = { ...first, purpose: 'contextCompaction', partitions: [
+    { kind: 'journalMessages', requestShapeUnits: units }, { kind: 'instructions', requestShapeUnits: 90 },
+  ] };
+  assert.equal(estimateContextInput(snapshot, summary, runtime), 1830);
+  const changed = { ...runtime, provider: { ...runtime.provider, contextWindowTokens: 64_000 } };
+  assert.equal(estimateContextInput(snapshot, first, changed), Math.ceil(units / 3));
 });
 
 test('Provider usage validation reports conflicting counts and distinguishes observed hosted steps', async t => {

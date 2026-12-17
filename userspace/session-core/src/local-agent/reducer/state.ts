@@ -41,6 +41,7 @@ export interface SessionState {
   pendingPlan: SessionProjection['pendingPlan'];
   todoList: SessionProjection['todoList'];
   contextUsage: SessionProjection['contextUsage'];
+  inputCalibrationBeforeSearch: SessionProjection['contextUsage'];
   contextCompositions: SessionProjection['contextCompositions'];
   tokenUsage: SessionProjection['tokenUsage'];
   tokenUsageHistory: Record<string, SessionProjection['tokenUsageHistory'][number]>;
@@ -120,6 +121,7 @@ export function emptySessionState(sessionId: string): SessionState {
     pendingPlan: null,
     todoList: null,
     contextUsage: null,
+    inputCalibrationBeforeSearch: null,
     contextCompositions: [],
     tokenUsage: {
       providerCallCount: 0,

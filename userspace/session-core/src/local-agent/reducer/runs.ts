@@ -26,6 +26,7 @@ export function applyRunStarted(
     next.contextHandoff = { ...event.payload.contextStart, runId: event.runId,
       profileId: event.payload.runtimeSnapshot.provider.profileId, status: 'reading' };
     next.contextUsage = null;
+    next.inputCalibrationBeforeSearch = null;
   }
   writableRecord(next, 'activities');
   writableRecord(next, 'tokenUsageHistory');

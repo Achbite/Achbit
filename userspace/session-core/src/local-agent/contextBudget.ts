@@ -50,7 +50,7 @@ export function estimateContextInput(
   receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
 ): number {
   const units = contextShapeUnits(receipt.partitions);
-  const usage = snapshot.state.contextUsage;
+  const usage = snapshot.state.contextUsage ?? snapshot.state.inputCalibrationBeforeSearch;
   const prior = usage && snapshot.state.contextCompositions.find((item) => item.providerRequestId === usage.providerRequestId);
   const checkpointAfterUsage = usage && snapshot.events.some((event) => event.type === 'context.compacted' && event.sequence > usage.sequence);
   const previousProvider = usage && snapshot.state.runRuntimeSnapshots[usage.runId]?.provider;
