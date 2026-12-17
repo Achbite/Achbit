@@ -7,25 +7,28 @@ description: Review code for correctness, test coverage, naming, structure, proj
 
 ## Review a change
 
-For an independent review, inspect only the authorized change and its callers. Use the original request and acceptance criteria to choose concrete cases. Keep the review read-only. Leave acceptance and follow-up assignments to the task owner.
+Use the request and acceptance criteria to choose a real user action. Compare the first useful result and the next action with a known working baseline. For a broad review, map the requested scope and trace affected callers. Keep independent reviews read-only and leave acceptance to the task owner.
 
 - Trace a success and a failure from the public entry point. Check error propagation, retries, cancellation and persistence where they affect behavior.
 - Match each claim to a test or observed result. Look for missing boundary cases and assertions that can pass while the behavior is wrong.
 - Read names in context. Check that variables convey their meaning, scope, identity and units, particularly for similar IDs, counts and states.
-- Find which module owns each decision. Flag duplicated rules, hidden side effects and dependencies that make the next change harder to verify.
+- Trace each decision to its owner, the state it updates and the consumers that rely on it.
 - Compare with the project's nearby code, style guidance and established checks. Distinguish concrete risks from personal style preferences.
+- Prefer clear names and structure. A short comment can explain a constraint or tradeoff a future maintainer could easily miss.
 
-Lead with findings ordered by impact. For each, cite a file and line, the triggering condition, the observed or likely effect and a focused remedy. Identify assumptions, unverified paths and test gaps. If no issue is demonstrated, state what you checked and what remains unverified.
+## Keep related behavior together
+
+Consider a likely change. Which files, classes and components would it touch?
+
+- Group code that changes for the same reason. Choose names for directories, files and types that make the owning responsibility easy to find.
+- Keep a class or component's state and behavior together. Let peers depend on a small public interface so each can evolve independently.
+- When a file grows, look for interleaved decisions with different lifecycles. A useful split lets a maintainer change or test one responsibility in isolation while keeping the main path easy to follow.
 
 ## Check language at the display boundary
 
-- Keep GUI and TUI labels, accessibility text and error summaries in the product's locale catalogs. Reuse existing keys with the same meaning. Check both locales, matching placeholders and fallback behavior.
-- Keep machine-facing diagnostics and default Shell messages in English. Route on stable codes and structured fields. Preserve the original error, command output, user text, saved identifiers and input aliases.
-- Look for inline language branches, concatenated translations and decisions based on display text. Verify a real success and failure in each supported language.
-
-## Follow a real action
-
-Choose a user action, its first useful result and what must still work next. Compare with a named working baseline. Find who produces the result, who stores it, which consumers rely on it and who handles an interruption. Keep review requests read-only. For a broad review map the full scope, then follow the largest changed paths and the callers they affect.
+- Keep interface labels, accessibility text and error summaries in the product's locale catalogs. Reuse keys with the same meaning. Check placeholders and fallback behavior across supported locales.
+- Follow the target application's language conventions for diagnostics and shell output. Route on stable codes and structured fields. Preserve original errors, command output, user text and saved identifiers.
+- Look for inline language branches, concatenated translations and decisions based on display text. Try a success and a failure in each affected language.
 
 ## Decide what can go
 
@@ -41,4 +44,4 @@ On retry, reconcile the recorded result before repeating an operation with effec
 
 ## Make the review actionable
 
-Rank defects by impact. For each proposed cleanup show the relevant call sites, what disappears, the strongest reason to retain it and how to verify the surviving behavior. Flag changes to public contracts, retention, dependencies or test coverage for the owner’s decision. For an approved change, compare the same action before and after, including a failure path. Report measured effects and outstanding checks.
+Rank findings by impact. Cite the file and line, trigger, effect and a focused remedy. Explain what a cleanup would remove, what still relies on it and how to verify the resulting behavior. Flag changes to public contracts, retention, dependencies or test coverage for the owner’s decision. Report assumptions, measured results and verification gaps, including when the review finds no defect.
