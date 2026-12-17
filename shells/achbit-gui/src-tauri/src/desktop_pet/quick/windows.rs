@@ -304,7 +304,9 @@ unsafe extern "system" fn event(
     };
     let ui = &p.ui;
     if hwnd == ui.owner {
-        if msg == WM_WINDOWPOSCHANGED && IsWindowVisible(ui.popup) != 0 {
+        // Pressing the trigger can reorder the owner before BN_CLICKED. Only a
+        // geometry change moves the anchor or invalidates the hover position.
+        if matches!(msg, WM_MOVE | WM_SIZE) && IsWindowVisible(ui.popup) != 0 {
             if p.writing.get() || p.accepted() {
                 p.refresh();
             } else {
@@ -409,25 +411,75 @@ mod tests {
     use std::ptr::null_mut;
     use windows_sys::w;
 
+    unsafe fn test_pet() -> HWND {
+        let owner = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            w!("STATIC"),
+            w!("test"),
+            WS_POPUP,
+            0,
+            0,
+            80,
+            80,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        assert!(!owner.is_null());
+        attach(owner).unwrap();
+        owner
+    }
+
+    #[test]
+    fn trigger_click_keeps_the_editor_visible_across_owner_reordering() {
+        unsafe {
+            let owner = test_pet();
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            let p = panel().unwrap();
+            p.show_trigger();
+            let ui = &p.ui;
+            assert_ne!(IsWindowVisible(ui.trigger), 0);
+            SendMessageW(ui.trigger, WM_LBUTTONDOWN, 1, 0x000a000a);
+            // Activating the button can reorder the owned windows before BN_CLICKED.
+            assert_ne!(
+                SetWindowPos(
+                    owner,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                ),
+                0
+            );
+            assert_ne!(IsWindowVisible(ui.trigger), 0);
+            SendMessageW(ui.trigger, WM_LBUTTONUP, 0, 0x000a000a);
+            assert_ne!(IsWindowVisible(ui.editor), 0);
+            assert_eq!(GetFocus(), ui.editor);
+            assert_eq!(IsWindowVisible(ui.trigger), 0);
+
+            SetWindowTextW(ui.editor, w!("草稿"));
+            SendMessageW(ui.close, BM_CLICK, 0, 0);
+            assert_eq!(IsWindowVisible(ui.popup), 0);
+            p.show_trigger();
+            SendMessageW(ui.trigger, BM_CLICK, 0, 0);
+            assert_ne!(IsWindowVisible(ui.editor), 0);
+            assert_eq!(ui.text(), "草稿");
+            SendMessageW(ui.editor, WM_KEYDOWN, VK_ESCAPE as usize, 0);
+            p.show_trigger();
+            MoveWindow(owner, 20, 20, 80, 80, 1);
+            assert_eq!(IsWindowVisible(ui.popup), 0);
+            remove();
+            DestroyWindow(owner);
+        }
+    }
+
     #[test]
     fn actual_editor_freezes_only_during_update_and_keeps_collapsed_drafts() {
         unsafe {
-            let owner = CreateWindowExW(
-                0,
-                w!("STATIC"),
-                w!("test"),
-                WS_POPUP,
-                0,
-                0,
-                80,
-                80,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-            );
-            assert!(!owner.is_null());
-            attach(owner).unwrap();
+            let owner = test_pet();
             let p = panel().unwrap();
             let edit = p.ui.editor;
             let read_only = || GetWindowLongW(edit, GWL_STYLE) & ES_READONLY != 0;
