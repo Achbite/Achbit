@@ -230,12 +230,50 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
     return lookup;
   }
 
+  // A long poll and the turn-start read can return the same unacknowledged mail.
+  // Track confirmations only for overlapping snapshots, including late responses.
+  const snapshots = new Set<Set<string>>();
+  const accepting = new Map<string, Promise<void>>();
+
+  async function accept(target: JsonObject, mail: Mail & { deliveryId: string }) {
+    const { deliveryId } = mail;
+    while (accepting.has(deliveryId)) {
+      try {
+        return await accepting.get(deliveryId);
+      } catch {
+        // The owner reports its failure. An independent reader can still retry.
+        signal.throwIfAborted();
+      }
+    }
+    const receipt = receive(mail).then(async () => {
+      signal.throwIfAborted();
+      await rpc('message.ack', { ...target, deliveryId }, signal);
+      for (const confirmed of snapshots) confirmed.add(deliveryId);
+    });
+    accepting.set(deliveryId, receipt);
+    try {
+      await receipt;
+    } finally {
+      accepting.delete(deliveryId);
+    }
+  }
+
   async function page(wait: boolean, boundary?: number) {
     const context = await address();
     if (typeof context.projectId !== 'string' || !context.memberId) return;
     const target = { sessionId, runId, projectId: context.projectId };
-    const response = wait ? await rpc('message.wait', { ...target, waitMs: 25000 }, signal)
-      : await rpc('message.recv', target, signal);
+    const confirmed = new Set<string>();
+    snapshots.add(confirmed);
+    try {
+      const response = wait ? await rpc('message.wait', { ...target, waitMs: 25000 }, signal)
+        : await rpc('message.recv', target, signal);
+      return await acceptPage(target, response, confirmed, boundary);
+    } finally {
+      snapshots.delete(confirmed);
+    }
+  }
+
+  async function acceptPage(target: JsonObject, response: JsonObject, confirmed: Set<string>, boundary?: number) {
     if (!Array.isArray(response.deliveries) || typeof response.throughSequence !== 'number') throw new Error('project_inbox_invalid');
     const through = boundary ?? response.throughSequence;
     let last = 0;
@@ -250,7 +288,8 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
       if (ref !== undefined && (!ref || typeof ref !== 'object' || Array.isArray(ref)
         || typeof ref.taskId !== 'string' || typeof ref.attemptId !== 'string')) throw new Error('project_result_reference_invalid');
       signal.throwIfAborted();
-      await receive({ sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
+      if (confirmed.has(item.deliveryId)) continue;
+      await accept(target, { sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
         ...(senderAwaitsProjectReply(item) ? { senderAwaitingReply: true } : {}),
         ...(typeof item.fromName === 'string' && item.fromName ? { sourceMemberName: item.fromName } : {}),
         text: item.text, ...(typeof item.type === 'string' ? { messageType: item.type } : {}),
@@ -259,7 +298,6 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
         ...(typeof item.replyMessageId === 'string' ? { replyMessageId: item.replyMessageId } : {}),
         ...(Array.isArray(item.tags) && item.tags.every((tag: unknown): tag is string => typeof tag === 'string') ? { tags: item.tags } : {}),
         ...(typeof item.replyTo === 'string' ? { replyTo: item.replyTo } : {}) });
-      await rpc('message.ack', { ...target, deliveryId: item.deliveryId }, signal);
     }
     return { through, more: response.deliveries.length >= 100 && last < through };
   }

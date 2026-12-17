@@ -2,9 +2,65 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { agentOperationDefinitions, decodeAgentOperation } from '../dist/local-agent/sessionControls.js';
-import { projectOperation, runProjectOperation } from '../dist/local-agent/projectMailbox.js';
+import { openProjectInbox, projectOperation, runProjectOperation } from '../dist/local-agent/projectMailbox.js';
 import { projectTicket } from '../dist/local-agent/sessionWake.js';
 import { assertRuntimeContract } from './support/runtimeContract.mjs';
+
+for (const timing of ['concurrent', 'delayed']) test(`a ${timing} project notification shares receipts with the turn-start read`, async () => {
+  const stopped = new AbortController();
+  const notification = Promise.withResolvers();
+  const page = { throughSequence: 2, deliveries: [1, 2].map(sequence => ({
+    sequence, deliveryId: 'd' + sequence, messageId: 'm' + sequence, from: 'peer', text: 'Same body',
+  })) };
+  const received = [], acknowledgements = [];
+  let waits = 0;
+  const rpc = async (action, input) => {
+    if (action === 'project.context') return { projectId: 'p', memberId: 'worker' };
+    if (action === 'message.wait') {
+      if (++waits === 1) return notification.promise;
+      stopped.abort();
+      return { throughSequence: 2, deliveries: [] };
+    }
+    if (action === 'message.recv') {
+      if (timing === 'concurrent') notification.resolve(page);
+      return page;
+    }
+    assert.equal(action, 'message.ack');
+    acknowledgements.push(input.deliveryId);
+    return { acknowledged: true };
+  };
+  const inbox = openProjectInbox(rpc, 'session', 'run', false, async mail => {
+    received.push(mail.deliveryId);
+  }, stopped.signal);
+  const listening = inbox.listen();
+  await inbox.drain();
+  notification.resolve(page);
+  await listening;
+  assert.deepEqual(received, ['d1', 'd2']);
+  assert.deepEqual(acknowledgements, ['d1', 'd2']);
+});
+
+test('an overlapping project read retries a failed receipt without acknowledging an unjournaled message', async () => {
+  const attempts = [];
+  let acknowledgements = 0;
+  const rpc = async action => {
+    if (action === 'project.context') return { projectId: 'p', memberId: 'worker' };
+    if (action === 'message.recv') return { throughSequence: 1, deliveries: [
+      { sequence: 1, deliveryId: 'd', messageId: 'm', from: 'peer', text: 'Review' },
+    ] };
+    assert.equal(action, 'message.ack');
+    attempts.push('ack');
+    if (++acknowledgements === 1) throw new Error('receipt unavailable');
+    return { acknowledged: true };
+  };
+  const inbox = openProjectInbox(rpc, 'session', 'run', false, async () => {
+    attempts.push('journal');
+    if (attempts.length === 1) throw new Error('journal unavailable');
+  }, new AbortController().signal);
+  await assert.rejects(inbox.drain(), /journal unavailable/);
+  await Promise.all([assert.rejects(inbox.drain(), /receipt unavailable/), inbox.drain()]);
+  assert.deepEqual(attempts, ['journal', 'journal', 'ack', 'journal', 'ack']);
+});
 
 test('a host-addressed answer needs its original question id in the journal and decoder',()=>{
   const answer={action:'projectSend',type:'answer',to:[],replyTo:'q',text:'Informal'};
