@@ -19,7 +19,7 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 #[cfg(target_os = "macos")]
 extern "C" {
     fn ac_quick_attach(owner: *const c_void);
-    fn ac_quick_locale(zh: bool);
+    fn ac_quick_locale(bytes: *const u8, length: usize);
     fn ac_quick_detach();
     #[link_name = "ac_quick_claim"]
     fn claim(request: u32) -> bool;
@@ -41,9 +41,16 @@ pub(super) fn install(app: &AppHandle, panel: *const c_void) {
 
 #[cfg(target_os = "macos")]
 pub(super) fn locale(zh: bool) {
-    unsafe {
-        ac_quick_locale(zh);
-    }
+    let pack = crate::native_ui::language_pack(if zh { "zh-CN" } else { "en-US" });
+    let labels = pack["messages"]
+        .as_object()
+        .expect("native labels")
+        .iter()
+        .filter(|(key, _)| key.starts_with("native.pet.quick."))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let bytes = serde_json::to_vec(&labels).expect("quick composer labels");
+    // Cocoa copies the bytes and resolves labels on the main thread.
+    unsafe { ac_quick_locale(bytes.as_ptr(), bytes.len()) }
 }
 
 #[cfg(target_os = "macos")]

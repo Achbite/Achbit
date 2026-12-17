@@ -38,8 +38,11 @@ impl Drop for Controls {
     }
 }
 
-fn localized(zh: bool, chinese: &str, english: &str) -> Vec<u16> {
-    (if zh { chinese } else { english })
+fn localized(zh: bool, key: &str) -> Vec<u16> {
+    let pack = crate::native_ui::language_pack(if zh { "zh-CN" } else { "en-US" });
+    pack["messages"][key]
+        .as_str()
+        .expect("quick composer label")
         .encode_utf16()
         .chain([0])
         .collect()
@@ -137,7 +140,7 @@ impl Controls {
         let mut rect = RECT::default();
         GetClientRect(self.editor, &mut rect);
         rect.left += 3;
-        let mut hint = localized(zh, "开始新聊天", "Start a new chat");
+        let mut hint = localized(zh, "native.pet.quick.newChat");
         SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
         SetBkMode(dc, TRANSPARENT as i32);
         DrawTextW(
@@ -211,16 +214,16 @@ impl Controls {
         }
         if !open {
             let label = if submission.phase == Phase::Accepted {
-                localized(zh, "查看对话", "View chat")
+                localized(zh, "native.pet.quick.view")
             } else if !self.text().trim().is_empty() {
-                localized(zh, "继续写", "Resume")
+                localized(zh, "native.pet.quick.resume")
             } else {
-                localized(zh, "发消息", "Message")
+                localized(zh, "native.pet.quick.message")
             };
             SetWindowTextW(self.trigger, label.as_ptr());
         }
-        SetWindowTextW(self.close, localized(zh, "收起", "Close").as_ptr());
-        SetWindowTextW(self.send, localized(zh, "发送", "Send").as_ptr());
+        SetWindowTextW(self.close, localized(zh, "native.pet.quick.close").as_ptr());
+        SetWindowTextW(self.send, localized(zh, "native.pet.quick.send").as_ptr());
         let editable = !preparing && !submission.pending();
         EnableWindow(self.trigger, (!preparing).into());
         if (GetWindowLongW(self.editor, GWL_STYLE) & ES_READONLY != 0) == editable {
@@ -228,16 +231,8 @@ impl Controls {
         }
         self.enable_send(open && editable && !composing);
         let notice = match submission.phase {
-            Phase::Unconfirmed => Some(localized(
-                zh,
-                "正在等待发送确认，可先收起。",
-                "Waiting for confirmation. You can close this.",
-            )),
-            Phase::Rejected => Some(localized(
-                zh,
-                "未能发送，草稿已保留。",
-                "Could not send. Your draft is here.",
-            )),
+            Phase::Unconfirmed => Some(localized(zh, "native.pet.quick.pending")),
+            Phase::Rejected => Some(localized(zh, "native.pet.quick.rejected")),
             _ => None,
         };
         let width = px(if open { 352 } else { 106 }).min(area.right - area.left - px(14));

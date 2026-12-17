@@ -9,8 +9,8 @@ extern bool ac_quick_submit(uint32_t, const char *, size_t);
 extern void ac_quick_open(uint32_t);
 static uint32_t nextRequest;
 static const NSTimeInterval submissionTimeout = 15;
-static BOOL chinese = YES;
-static NSString *T(NSString *zh, NSString *en) { return chinese ? zh : en; }
+static NSDictionary<NSString *, NSString *> *labels;
+static NSString *T(NSString *key) { return labels[key] ?: key; }
 static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 @interface QuickPanel : NSPanel
@@ -36,7 +36,7 @@ static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDispla
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
     if (!self.string.length && !self.hasMarkedText) {
-        [T(@"开始新聊天", @"Start a new chat") drawAtPoint:self.textContainerOrigin
+        [T(@"native.pet.quick.newChat") drawAtPoint:self.textContainerOrigin
           withAttributes:@{NSFontAttributeName:self.font,NSForegroundColorAttributeName:NSColor.placeholderTextColor}];
     }
 }
@@ -184,19 +184,19 @@ static BOOL preparingUpdate;
     QuickPanel *p=self.panel;
     NSRect pet=self.pet.frame, screen=(self.pet.screen ?: NSScreen.mainScreen).visibleFrame;
     BOOL open=p.writing;
-    NSString *label=self.responded?T(@"查看对话",@"View chat"):(self.hasText?T(@"继续写",@"Resume"):T(@"发消息",@"Message"));
+    NSString *label=self.responded?T(@"native.pet.quick.view"):(self.hasText?T(@"native.pet.quick.resume"):T(@"native.pet.quick.message"));
     self.trigger.title=[@" " stringByAppendingString:label];
     self.trigger.image=[NSImage imageWithSystemSymbolName:self.responded?@"arrow.up.right":@"square.and.pencil" accessibilityDescription:nil];
     [self.trigger setAccessibilityLabel:label];
-    [self.input setAccessibilityLabel:T(@"开始新聊天",@"Start a new chat")];
-    [self.close setAccessibilityLabel:T(@"收起输入框",@"Collapse composer")];
-    [self.send setAccessibilityLabel:T(@"发送消息",@"Send message")];
+    [self.input setAccessibilityLabel:T(@"native.pet.quick.newChat")];
+    [self.close setAccessibilityLabel:T(@"native.pet.quick.collapseComposer")];
+    [self.send setAccessibilityLabel:T(@"native.pet.quick.sendMessage")];
     self.trigger.hidden=open; self.close.hidden=!open; self.scroll.hidden=!open;
     BOOL delayed=self.state==PetUnconfirmed, showNotice=delayed||self.state==PetRejected;
     self.send.hidden=!open; self.notice.hidden=!open||!showNotice;
     self.notice.textColor=delayed?NSColor.secondaryLabelColor:NSColor.systemRedColor;
-    self.notice.stringValue=delayed?T(@"正在等待发送确认，可先收起。",@"Waiting for confirmation. You can close this.")
-        :T(@"未能发送，草稿已保留。",@"Could not send. Your draft is here.");
+    self.notice.stringValue=delayed?T(@"native.pet.quick.pending")
+        :T(@"native.pet.quick.rejected");
     CGFloat width=open?MIN(342,screen.size.width-16):MAX(92,ceil(self.trigger.intrinsicContentSize.width)+28);
     CGFloat extra=showNotice?20:0, textHeight=20;
     if (open) {
@@ -303,7 +303,11 @@ static PetQuick *accessory;
 void ac_quick_attach(NSPanel *owner) {
     [accessory discard]; accessory=[[PetQuick alloc] initWithPet:owner];
 }
-void ac_quick_locale(bool zh) { chinese=zh; if (accessory.panel.visible) [accessory layout]; }
+void ac_quick_locale(const uint8_t *bytes, size_t length) {
+    NSData *data = [NSData dataWithBytes:bytes length:length];
+    labels = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (accessory.panel.visible) [accessory layout];
+}
 void ac_quick_detach(void) { [accessory discard]; accessory=nil; }
 // Claim on the main thread before creating a Session. An expired offer cannot start later.
 bool ac_quick_claim(uint32_t request) {

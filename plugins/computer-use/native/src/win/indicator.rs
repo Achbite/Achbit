@@ -34,7 +34,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const REFRESH: u32 = WM_USER + 1;
 const TRANSPARENT_KEY: COLORREF = COLORREF(0x00FF00FF);
 const WHITE: COLORREF = COLORREF(0x00FFFFFF);
-const CONTROL_LABEL: &str = "Achbit 正在调试此窗口";
+
+// This standalone helper runs outside the workbench. Use the Windows UI language.
+fn control_label() -> &'static str {
+    static LABEL: OnceLock<String> = OnceLock::new();
+    LABEL.get_or_init(|| {
+        let language = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+        let key = if language & 0x03ff == 0x04 {
+            "zh"
+        } else {
+            "en"
+        };
+        let labels: Value = serde_json::from_str(include_str!("indicator.json"))
+            .expect("window indicator translations");
+        labels[key]
+            .as_str()
+            .expect("window indicator label")
+            .to_owned()
+    })
+}
 
 fn badge_size(icon_size: f64, scale: f64) -> (f64, f64) {
     (260.0 * scale, icon_size + 12.0 * scale)
@@ -537,7 +555,7 @@ unsafe fn paint(window: HWND) {
             let previous_font = SelectObject(device, font.into());
             SetBkMode(device, TRANSPARENT);
             SetTextColor(device, WHITE);
-            let mut text: Vec<u16> = CONTROL_LABEL.encode_utf16().collect();
+            let mut text: Vec<u16> = control_label().encode_utf16().collect();
             let mut text_bounds = RECT {
                 left: height as i32,
                 top: 0,
