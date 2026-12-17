@@ -191,7 +191,10 @@ impl Renderer {
             output.push('\n');
         }
         if app.model_picker_open() {
-            output.push_str(&format!("{}：\n", app.model_picker_title()));
+            output.push_str(&language.format(
+                "tui.modelPickerHeading",
+                &[app.model_picker_title().to_owned()],
+            ));
             for (id, label, selected) in app.model_picker_entries() {
                 output.push_str(&format!(
                     "{} {label} ({id})\n",

@@ -763,6 +763,7 @@ impl Renderer {
                         };
                         if message.role == "assistant" {
                             lines.extend(crate::markdown::render(
+                                language,
                                 message.display_text(),
                                 width,
                                 Style::default(),
@@ -771,6 +772,7 @@ impl Renderer {
                             lines.extend(Text::raw(message.display_text().to_owned()).lines);
                         }
                         lines.extend(crate::markdown::render(
+                            language,
                             &source_references(language, message.source_references.as_ref()),
                             width,
                             Style::default().fg(Color::DarkGray),
@@ -798,11 +800,13 @@ impl Renderer {
                         value: narrative, ..
                     } => {
                         lines.extend(crate::markdown::render(
+                            language,
                             narrative.display_text(),
                             width,
                             Style::default(),
                         ));
                         lines.extend(crate::markdown::render(
+                            language,
                             &source_references(language, narrative.source_references.as_ref()),
                             width,
                             Style::default().fg(Color::DarkGray),
@@ -858,7 +862,12 @@ impl Renderer {
                 doc.push(Role::Body, multiline_text(std::mem::take(&mut lines)));
                 for block in &draft.blocks {
                     if let Some((_, content)) = block.text() {
-                        lines.extend(crate::markdown::render(content, width, Style::default()));
+                        lines.extend(crate::markdown::render(
+                            language,
+                            content,
+                            width,
+                            Style::default(),
+                        ));
                         lines.push(Line::from(Span::styled(
                             "▋",
                             Style::default().fg(Color::Cyan),
@@ -871,7 +880,7 @@ impl Renderer {
         }
         if let Some(error) = app.projection().and_then(|p| p.terminal_error.as_ref()) {
             lines.push(Line::from(Span::styled(
-                format!("{}: {}", error.code, error.message),
+                language.error_summary(&error.code, &error.message),
                 Style::default().fg(Color::Red),
             )));
             lines.push(Line::from(Span::styled(

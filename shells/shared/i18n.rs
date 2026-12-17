@@ -49,6 +49,30 @@ impl Language {
             .unwrap_or_else(|| panic!("missing embedded translation: {self:?} {key}"))
     }
 
+    pub fn error_summary(self, code: &str, message: &str) -> String {
+        self.format_error(code, message, false)
+    }
+
+    pub fn error_detail(self, code: &str, message: &str) -> String {
+        self.format_error(code, message, true)
+    }
+
+    fn format_error(self, code: &str, message: &str, include_detail: bool) -> String {
+        let Some(summary) = self
+            .messages()
+            .get(&format!("error.{code}"))
+            .and_then(Value::as_str)
+        else {
+            return format!("{code}: {message}");
+        };
+        let label = self.format("tui.errorSummary", &[code.to_owned(), summary.to_owned()]);
+        if include_detail && !message.is_empty() && message != summary {
+            format!("{label} {message}")
+        } else {
+            label
+        }
+    }
+
     /// Substitute the template once; braces inside user text remain untouched.
     pub fn format(self, key: &str, values: &[String]) -> String {
         let mut remaining = self.text(key);
@@ -74,6 +98,55 @@ impl Language {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn localized_errors_preserve_raw_details_when_the_code_is_unknown() {
+        let code = "shell_output_invalid";
+        assert_eq!(
+            Language::EnUs.error_summary(code, "raw"),
+            "shell_output_invalid: Invalid Shell output record."
+        );
+        assert_eq!(
+            Language::ZhCn.error_summary(code, "raw"),
+            "shell_output_invalid：Shell 输出记录损坏。"
+        );
+        assert_eq!(
+            Language::EnUs.error_summary("external", "{0} 原文"),
+            "external: {0} 原文"
+        );
+    }
+
+    #[test]
+    fn error_details_include_the_original_diagnostic_once() {
+        let code = "mcp_server_timeout";
+        for language in [Language::ZhCn, Language::EnUs] {
+            let translated = language.text("error.mcp_server_timeout");
+            let label = language.error_summary(code, translated);
+            assert_eq!(language.error_detail(code, translated), label);
+            assert_eq!(language.error_detail(code, ""), label);
+            assert_eq!(
+                language.error_detail(code, "docs-{0}"),
+                format!("{label} docs-{{0}}")
+            );
+            assert_eq!(
+                language.error_detail("external", "docs-{0}"),
+                "external: docs-{0}"
+            );
+        }
+    }
+
+    #[test]
+    fn tui_and_gui_share_localized_service_errors() {
+        let code = "mcp_server_timeout";
+        assert_eq!(
+            Language::EnUs.error_summary(code, "raw"),
+            "mcp_server_timeout: The MCP server timed out."
+        );
+        assert_eq!(
+            Language::ZhCn.error_summary(code, "raw"),
+            "mcp_server_timeout：MCP 服务响应超时。"
+        );
+    }
 
     #[test]
     fn tui_packs_have_matching_keys_and_placeholders() {

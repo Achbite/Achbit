@@ -222,7 +222,7 @@ impl TuiApp {
                     )
                 });
                 self.status = error
-                    .map(|error| format!("{}：{}", error.code, error.message))
+                    .map(|error| self.host.language.error_detail(&error.code, &error.message))
                     .unwrap_or_else(|| self.host.language.text("tui.commandRejected").to_string());
                 if refresh_plugins {
                     self.clear_plugin_selections();
@@ -240,7 +240,10 @@ impl TuiApp {
             }
             Err(error) => {
                 self.input_failed = true;
-                self.status = format!("{failure_label}：{error}");
+                self.status = self.host.language.format(
+                    "shell.labelValue",
+                    &[failure_label.to_owned(), error.to_string()],
+                );
                 false
             }
         }

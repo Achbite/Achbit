@@ -1,8 +1,13 @@
 //! Character-cell math presentation. Parsing errors retain their original source in Markdown.
+use crate::i18n::Language;
 use pulldown_latex::{Parser, RenderConfig, Storage};
 use ratatui::{style::Style, text::Line};
 
-pub(crate) fn render(source: &str, width: usize) -> Result<Vec<String>, String> {
+pub(crate) fn render(
+    language: Language,
+    source: &str,
+    width: usize,
+) -> Result<Vec<String>, String> {
     let storage = Storage::new();
     // Validate before rendering: an unknown command must not become a successful equation.
     let events = Parser::new(source, &storage)
@@ -18,12 +23,12 @@ pub(crate) fn render(source: &str, width: usize) -> Result<Vec<String>, String> 
     let rendered = tui_math::MathRenderer::new()
         .render_mathml(&mathml)
         .map_err(|error| error.to_string())?;
-    fit(&rendered, width.max(1))
+    fit(language, &rendered, width.max(1))
 }
 
 // Wrap the whole two-dimensional grid at empty columns. Wrapping each text row
 // independently would detach denominators and limits from their numerators/operators.
-fn fit(rendered: &str, width: usize) -> Result<Vec<String>, String> {
+fn fit(language: Language, rendered: &str, width: usize) -> Result<Vec<String>, String> {
     let mut grid: Vec<Vec<String>> = rendered
         .lines()
         .map(|text| {
@@ -55,7 +60,7 @@ fn fit(rendered: &str, width: usize) -> Result<Vec<String>, String> {
             (1..=width)
                 .rev()
                 .find(|&col| grid.iter().all(|row| row[col] == " "))
-                .ok_or_else(|| format!("formula needs a wider view (available: {width} columns)"))?
+                .ok_or_else(|| language.format("tui.formula.width", &[width.to_string()]))?
         };
         if !result.is_empty() {
             result.push(String::new());
@@ -84,7 +89,12 @@ mod tests {
 
     #[test]
     fn narrow_formulas_wrap_as_aligned_blocks() {
-        let lines = render(r"\frac{AB}{xy} + \frac{CD}{zw} = \frac{EF}{uv}", 12).unwrap();
+        let lines = render(
+            Language::EnUs,
+            r"\frac{AB}{xy} + \frac{CD}{zw} = \frac{EF}{uv}",
+            12,
+        )
+        .unwrap();
         assert!(lines
             .iter()
             .all(|line| Line::from(line.as_str()).width() <= 12));
@@ -96,7 +106,16 @@ mod tests {
             assert!(lines[row + 1].contains("──"));
             assert_eq!(lines[row].find(numerator), lines[row + 2].find(denominator));
         }
-        assert!(render(r"\frac{abcdefghijklmnop}{qrstuvwxyzabcdef}", 8).is_err(),
+        assert!(render(Language::EnUs, r"\frac{abcdefghijklmnop}{qrstuvwxyzabcdef}", 8).is_err(),
             "an indivisible fraction must not turn into unrelated wrapped numerator/denominator rows");
+        let fraction = r"\frac{abcdefghijklmnop}{qrstuvwxyzabcdef}";
+        assert_eq!(
+            render(Language::ZhCn, fraction, 8).unwrap_err(),
+            "公式需要更宽的窗口（当前可用 8 列）"
+        );
+        assert_eq!(
+            render(Language::EnUs, fraction, 8).unwrap_err(),
+            "Formula needs a wider view (8 columns available)"
+        );
     }
 }

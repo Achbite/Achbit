@@ -1,11 +1,17 @@
 //! Markdown presentation only. Session content is never rewritten.
+use crate::i18n::Language;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
 };
 
-pub(crate) fn render(input: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+pub(crate) fn render(
+    language: Language,
+    input: &str,
+    width: u16,
+    style: Style,
+) -> Vec<Line<'static>> {
     let mut events = Parser::new_ext(
         input,
         Options::ENABLE_TABLES
@@ -13,7 +19,7 @@ pub(crate) fn render(input: &str, width: u16, style: Style) -> Vec<Line<'static>
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_MATH,
     );
-    let mut writer = Writer::new(style, usize::from(width));
+    let mut writer = Writer::new(language, style, usize::from(width));
     while let Some(event) = events.next() {
         if let Event::Start(Tag::Table(alignments)) = event {
             let rows = read_table(&mut events);
@@ -24,6 +30,7 @@ pub(crate) fn render(input: &str, width: u16, style: Style) -> Vec<Line<'static>
                 .sum();
             writer.blank();
             for line in table_lines(
+                language,
                 rows,
                 &alignments,
                 usize::from(width).saturating_sub(indent),
@@ -42,6 +49,7 @@ pub(crate) fn render(input: &str, width: u16, style: Style) -> Vec<Line<'static>
 }
 
 struct Writer {
+    language: Language,
     lines: Vec<Line<'static>>,
     current: Line<'static>,
     styles: Vec<Style>,
@@ -52,8 +60,9 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(style: Style, width: usize) -> Self {
+    fn new(language: Language, style: Style, width: usize) -> Self {
         Self {
+            language,
             lines: vec![],
             current: Line::default(),
             styles: vec![style],
@@ -121,7 +130,7 @@ impl Writer {
         if display {
             self.blank();
         }
-        match crate::math::render(source, available) {
+        match crate::math::render(self.language, source, available) {
             Ok(lines) => {
                 if !display && lines.len() == 1 {
                     self.text(&lines[0]);
@@ -302,8 +311,13 @@ fn read_table<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Row<'a>> 
     rows
 }
 
-fn render_cell(events: &[Event<'_>], width: usize, style: Style) -> Vec<Line<'static>> {
-    let mut writer = Writer::new(style, width);
+fn render_cell(
+    language: Language,
+    events: &[Event<'_>],
+    width: usize,
+    style: Style,
+) -> Vec<Line<'static>> {
+    let mut writer = Writer::new(language, style, width);
     for event in events {
         writer.event(event.clone());
     }
@@ -331,6 +345,7 @@ fn wrap_cell(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
 }
 
 fn table_lines(
+    language: Language,
     rows: Vec<Row<'_>>,
     alignments: &[Alignment],
     width: usize,
@@ -346,7 +361,7 @@ fn table_lines(
             .first()
             .into_iter()
             .flatten()
-            .map(|cell| Text::from(render_cell(cell, width, style)).to_string())
+            .map(|cell| Text::from(render_cell(language, cell, width, style)).to_string())
             .collect();
         let mut lines = Vec::new();
         if rows.len() == 1 {
@@ -358,7 +373,7 @@ fn table_lines(
                     format!("{}:", headers[index]),
                     Style::default().add_modifier(Modifier::BOLD),
                 )));
-                lines.extend(render_cell(&cell, width, style));
+                lines.extend(render_cell(language, &cell, width, style));
             }
             lines.push(Line::default());
         }
@@ -368,7 +383,7 @@ fn table_lines(
     for row in &rows {
         for (index, cell) in row.iter().enumerate() {
             widths[index] = widths[index].max(
-                render_cell(cell, width, style)
+                render_cell(language, cell, width, style)
                     .iter()
                     .map(Line::width)
                     .max()
@@ -401,7 +416,7 @@ fn table_lines(
         let cells: Vec<_> = row
             .into_iter()
             .zip(&widths)
-            .map(|(cell, &width)| wrap_cell(render_cell(&cell, width, style), width))
+            .map(|(cell, &width)| wrap_cell(render_cell(language, &cell, width, style), width))
             .collect();
         let height = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
         for line_index in 0..height {
@@ -459,7 +474,7 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
 ```latex
 \frac{x}{y}
 ```";
-        let text = Text::from(render(source, 140, Style::default())).to_string();
+        let text = Text::from(render(Language::ZhCn, source, 140, Style::default())).to_string();
         assert!(text.contains("公式 E = mc²；aᵢⱼ⁽ᵏ⁾。"), "{text}");
         assert!(
             text.contains('∭') && text.contains('∯') && text.contains("∂Ω"),
@@ -479,18 +494,29 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
 
     #[test]
     fn formula_errors_keep_the_exact_source_and_table_math_stays_inside_its_cell() {
-        let text = Text::from(render(r"$$\unknown{X}\;Y$$", 80, Style::default())).to_string();
+        let text = Text::from(render(
+            Language::ZhCn,
+            r"$$\unknown{X}\;Y$$",
+            80,
+            Style::default(),
+        ))
+        .to_string();
         assert!(
             text.contains(r"$$\unknown{X}\;Y$$") && text.contains("⚠ LaTeX:"),
             "{text}"
         );
-        let incomplete =
-            Text::from(render(r"正在生成 $\frac{x}", 80, Style::default())).to_string();
+        let incomplete = Text::from(render(
+            Language::ZhCn,
+            r"正在生成 $\frac{x}",
+            80,
+            Style::default(),
+        ))
+        .to_string();
         assert!(
             incomplete.contains(r"$\frac{x}") && !incomplete.contains("⚠"),
             "{incomplete}"
         );
-        let lines = render("| 说明 | 公式 |\n| --- | ---: |\n| 分式 | $\\frac{x}{y}$ |\n| 上下标 | $a_{ij}^{(k)}$ |", 40, Style::default());
+        let lines = render(Language::ZhCn, "| 说明 | 公式 |\n| --- | ---: |\n| 分式 | $\\frac{x}{y}$ |\n| 上下标 | $a_{ij}^{(k)}$ |", 40, Style::default());
         assert!(lines.iter().all(|line| line.width() == lines[0].width()));
         let text = Text::from(lines).to_string();
         assert!(
@@ -501,7 +527,7 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
 
     #[test]
     fn markdown_keeps_block_structure_and_inline_content() {
-        let lines = render("## 能力\n\n第一段\n第二行\n\n- **检查**项目\n- 查看 `src/main.rs`\n\n[来源](https://example.com)\n\n```rust\nfn main() {\n    println!(\"ok\");\n}\n```", 80, Style::default());
+        let lines = render(Language::ZhCn, "## 能力\n\n第一段\n第二行\n\n- **检查**项目\n- 查看 `src/main.rs`\n\n[来源](https://example.com)\n\n```rust\nfn main() {\n    println!(\"ok\");\n}\n```", 80, Style::default());
         let text = Text::from(lines.clone()).to_string();
         assert!(
             text.contains("能力\n\n第一段\n第二行\n\n• 检查项目\n• 查看 src/main.rs"),
@@ -527,7 +553,7 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
     fn table_wraps_chinese_and_preserves_all_cells_in_a_narrow_view() {
         let markdown = "| 名称 | 描述 |\n| --- | --- |\n| Achbit | 中文开发环境 é |\n| Pi | 终端 |";
         for width in [24, 60] {
-            let lines = render(markdown, width, Style::default());
+            let lines = render(Language::ZhCn, markdown, width, Style::default());
             assert!(
                 lines.iter().all(|line| line.width() <= usize::from(width)),
                 "{lines:?}"
@@ -544,10 +570,11 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
             assert!(visible.contains("中文开发环境é"), "{visible}");
             assert!(visible.contains("Pi终端"), "{visible}");
         }
-        let narrow = Text::from(render(markdown, 8, Style::default())).to_string();
+        let narrow = Text::from(render(Language::ZhCn, markdown, 8, Style::default())).to_string();
         assert!(narrow.contains("名称:\nAchbit"));
         assert!(narrow.contains("描述:\n中文开发环境 é"));
         let header_only = Text::from(render(
+            Language::ZhCn,
             "| 名称 | 描述 |\n| --- | --- |",
             8,
             Style::default(),
@@ -559,6 +586,7 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
     #[test]
     fn incomplete_stream_keeps_code_and_nested_list_lines() {
         let text = Text::from(render(
+            Language::ZhCn,
             "1. 第一项\n   - 子项\n2. 第二项\n\n```text\n还在生成\nnext",
             40,
             Style::default(),

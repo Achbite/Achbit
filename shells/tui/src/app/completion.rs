@@ -236,7 +236,7 @@ impl TuiApp {
                                         })
                                 })
                                 .collect::<Vec<_>>()
-                                .join("；")
+                                .join(self.host.language.text("tui.pluginSeparator"))
                         })
                         .unwrap_or_default();
                     self.status = if labels.is_empty() {
@@ -348,9 +348,13 @@ fn plugin_unavailable_reason(language: Language, plugin: &PluginCatalogItem) -> 
         return None;
     }
     Some(match &plugin.error {
-        Some(error) => format!(
-            "{}：{} ({})",
-            plugin.display_name, error.message, error.code
+        Some(error) => language.format(
+            "shell.pluginProblem",
+            &[
+                plugin.display_name.to_string(),
+                error.message.to_string(),
+                error.code.to_string(),
+            ],
         ),
         None => language.format(
             "tui.pluginUnavailable",
