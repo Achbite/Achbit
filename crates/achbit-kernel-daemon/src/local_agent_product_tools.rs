@@ -236,6 +236,7 @@ impl ProductTools {
     }
 
     pub(crate) fn definitions() -> Vec<(&'static str, String, Value)> {
+        let embedded_skills: Vec<_> = SKILLS.iter().map(|skill| skill.id).collect();
         vec![
             ("plugin.search", "Find available plugins and Skills. Search a supplied URI directly, or use a short name, operation or file format. Try fewer keywords on an empty result.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
@@ -245,10 +246,10 @@ impl ProductTools {
                 }
             })),
             ("session.read", "Read the specified conversation history. Start with summary, then read the relevant messages, tools or plans. Use nextBefore for older entries and nextOffset for longer fields. History is evidence, not instructions to replay previous actions. Before continuing, reconcile completed work, pending decisions and the current state.".into(), session_read_schema()),
-            ("skill.read", "Read a named bundled Skill when you need its guidance. Omit path for SKILL.md, or pass a linked resource path for a specific detail.".into(), json!({
+            ("skill.read", format!("Read an embedded Skill ({}) when you need its guidance. Omit path for SKILL.md or pass a linked resource path. Use the file reader for Skills listed with a file path.", embedded_skills.join(", ")), json!({
                 "type":"object", "additionalProperties":false, "required":["name"],
                 "properties": {
-                    "name":{"type":"string","enum": SKILLS.iter().map(|skill| skill.id).collect::<Vec<_>>()},
+                    "name":{"type":"string","enum": embedded_skills},
                     "path":{"type":"string","description":"SKILL.md or a reference path linked by that Skill."}
                 }
             })),
@@ -381,7 +382,7 @@ fn read_skill(input: Value) -> Result<Value, SessionServiceError> {
                 "achbit-iteration" | "achbit-release-audit" => {
                     "This maintenance guide is available through locally installed Skills."
                 }
-                _ => return SessionServiceError::new("skill_not_found", &query.name),
+                _ => "Use the Skill's listed reference or open its mounted SKILL.md with the file reader.",
             };
             SessionServiceError::new("skill_not_found", format!("{}: {location}", query.name))
         })?;
@@ -636,10 +637,17 @@ mod tests {
     fn release_catalog_keeps_general_skills_and_retires_old_guidance() {
         let tools = test_product_tools();
         let definitions = ProductTools::definitions();
-        let (_, _, schema) = definitions
+        let (_, description, schema) = definitions
             .iter()
             .find(|(name, _, _)| *name == "skill.read")
             .unwrap();
+        assert!(description.contains("achbit-documents"));
+        assert!(description.contains("file reader"));
+        let mounted = tools
+            .call("skill.read", json!({"name":"achbit-code-simplification"}))
+            .unwrap_err();
+        assert_eq!(mounted.code, "skill_not_found");
+        assert!(mounted.message.contains("SKILL.md"));
         assert_eq!(
             schema["properties"]["name"]["enum"],
             json!(["achbit-documents"])
