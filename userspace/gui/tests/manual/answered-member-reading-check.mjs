@@ -47,16 +47,22 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
   await click('.project-member-facts button[aria-expanded]');
   await until(exists('.project-member-options .project-member-model'));
   await click('.project-member-facts button[aria-expanded]');
+  const closeProjectEditor = async () => {
+    const titlebarVisibility = 'getComputedStyle(document.querySelector(".achbit-gui-titlebar > .window-controls")).visibility';
+    assert.equal(await evaluate(titlebarVisibility), 'hidden');
+    assert.equal(await evaluate('getComputedStyle(document.querySelector("dialog[open] .window-controls")).visibility'), 'visible');
+    await click('dialog[open] .ac-panel-header button[aria-label="关闭"]');
+    await until('!document.querySelector("dialog[open]")');
+    assert.equal(await evaluate(titlebarVisibility), 'visible');
+  };
   await click('[data-edit-member="helper"]');
   await until(exists('dialog[open] input[data-editor-focus]'));
   assert.ok(await evaluate('!!document.querySelector("dialog[open] .project-retire")'));
-  await click('dialog[open] .ac-panel-header button[aria-label="关闭"]');
-  await until('!document.querySelector("dialog[open]")');
+  await closeProjectEditor();
   await click('[data-dispatch-member="helper"]');
   await until('Array.from(document.querySelectorAll("dialog[open] select")).some(el => el.value === "helper")');
   assert.equal(await evaluate('document.querySelector(\'dialog[open] button[type="submit"]\').textContent.trim()'), '派单');
-  await click('dialog[open] .ac-panel-header button[aria-label="关闭"]');
-  await until('!document.querySelector("dialog[open]")');
+  await closeProjectEditor();
   await click('.project-team-actions > summary');
   await until(exists('.project-tree'));
   assert.equal(await evaluate('document.querySelector(".project-tree").textContent.includes("中心Agent") && !document.querySelector(".project-coordinator").textContent.includes("编辑成员") && !document.querySelector(\'.project-tree [data-history-member="center"]\')'),true);

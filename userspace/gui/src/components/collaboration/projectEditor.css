@@ -16,7 +16,9 @@ dialog.app-modal.project-editor-layer[open] {
   inset: 0 8px auto auto;
   height: var(--ac-titlebar-height);
 }
-body:has(dialog.project-editor-layer[open]) .achbit-gui-titlebar > .window-controls { visibility: hidden; }
+
+/* The dialog portal follows #root. Keep Mermaid's SVG measurements outside this selector's search. */
+#root:has(~ dialog.project-editor-layer[open]) .achbit-gui-titlebar > .window-controls { visibility: hidden; }
 
 .project-dialog.project-editor-panel {
   display: grid;
