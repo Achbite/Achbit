@@ -30,7 +30,7 @@ import { usesProjectInbox, recipeForMode } from './sessionMode.js';
 import { DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import { projectSession, projectTranscriptRun } from './reducer.js';
 import { inputReferenceMessages, appendResourceBindings, directoryBindingEvents } from './workspaceBindings.js';
-import { type ControlWait, pendingWakeups, pendingControlWait, inputAfter } from './sessionWake.js';
+import { type ControlWait, pendingWakeups, pendingControlWait, inputAfter, projectTicket, hasIndependentWake } from './sessionWake.js';
 import { handleHostRebind, viewPluginSelections } from './actor/hostBinding.js';
 import { handlePermissions, handleInteraction, handleApproval, handlePlan } from './actor/decisions.js';
 import {
@@ -212,7 +212,7 @@ export class SessionActor {
     });
   }
 
-  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[]): Promise<CommandReply> {
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[], classicWorker = false): Promise<CommandReply> {
     return this.enqueue(async () => {
       this.assertOperational();
       const stored = await this.#journal.readCommand(command.commandId);
@@ -231,7 +231,7 @@ export class SessionActor {
       if (requiresPlanner && state.collaborationRole !== 'planner') {
         return this.recordRejection(command, 'project_planner_mandate_changed', 'The resumed planning session no longer has its planner mandate.');
       }
-      return handleRunInput(this.commandPort(), command, { projectRunId: runId, dutyReadOnly, projectOpinion, projectWorkspaceBindings });
+      return handleRunInput(this.commandPort(), command, { projectRunId: runId, dutyReadOnly, projectOpinion, projectWorkspaceBindings, classicWorker });
     });
   }
 
@@ -804,7 +804,19 @@ export class SessionActor {
         composition: this.#composition,
         capabilities: this.#capabilities,
         ...(this.#agents ? { agents: this.#agents } : {}),
-        sessionOperation: (runId, operation, signal) => this.#wakeups.sessionOperation(runId, operation, signal),
+        sessionOperation: async (runId, operation, signal) => {
+          if (operation.action === 'wait' && operation.timeoutSeconds === undefined
+              && runtime?.collaborationRole === 'planner' && inbox?.blockingQuestion) {
+            const { state, events } = await this.#journal.loadSnapshot();
+            const hasOtherWake = state.interactions.some(i => i.runId === runId && i.status === 'pending')
+              || hasIndependentWake(state, events, runId);
+            const question = !hasOtherWake && await inbox.blockingQuestion();
+            if (question) throw new LoopFailure('project_reply_needed',
+              'A member cannot continue until you answer. Use projectSend with type answer and replyTo '+question+
+              ', or request the necessary user decision. The Host will deliver the report after the member submits.');
+          }
+          return this.#wakeups.sessionOperation(runId, operation, signal);
+        },
         waitForInput: async (runId, wait, signal) => {
           // Recreate missing child result leases before subscribing to the ordinary
           // inbox. A journal terminal wakes it like any other input, even after reload.
@@ -1046,15 +1058,14 @@ export class SessionActor {
   private async parkLostProjectWait(snapshot: LoopSnapshot, runId: string): Promise<boolean> {
     const { state, events } = snapshot;
     const waiting = pendingControlWait(events, runId);
-    if (!this.#agents?.parkRecovered || waiting?.type !== 'agent.control.completed'
-      || waiting.payload.operation.action !== 'projectWait' || typeof waiting.payload.operation.replyTo !== 'string'
+    const replyTo = waiting && projectTicket(waiting.payload.operation, waiting.payload.result);
+    if (!this.#agents?.parkRecovered || waiting?.type !== 'agent.control.completed' || !replyTo
       || uncompletedProviderComposition(snapshot, runId) || pendingToolRequests(events, runId).length
       || state.pendingApprovals.length || state.pendingPlan || state.pendingPluginActivation
       || state.interactions.some(item => item.runId === runId && item.status === 'pending')
       || Object.values(state.processes).some(job => job.runId === runId && job.status === 'active')
       || state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')
       || pendingWakeups(events, runId).size) return false;
-    const replyTo = waiting.payload.operation.replyTo;
     const receipt = await this.#agents.parkRecovered(runId, replyTo, 'Resume the outstanding evidence request ' + replyTo);
     if (!receipt.parked) return false;
     if (typeof receipt.attemptId !== 'string') throw new Error('invalid_parked_attempt_identity');

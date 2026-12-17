@@ -2,13 +2,67 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { agentOperationDefinitions, decodeAgentOperation } from '../dist/local-agent/sessionControls.js';
-import { projectOperation } from '../dist/local-agent/projectMailbox.js';
+import { projectOperation, runProjectOperation } from '../dist/local-agent/projectMailbox.js';
+import { projectTicket } from '../dist/local-agent/sessionWake.js';
+import { assertRuntimeContract } from './support/runtimeContract.mjs';
+
+test('a host-addressed answer needs its original question id in the journal and decoder',()=>{
+  const answer={action:'projectSend',type:'answer',to:[],replyTo:'q',text:'Informal'};
+  assertRuntimeContract('AgentOperation',decodeAgentOperation(answer));
+  const {replyTo,...withoutReply}=answer;
+  for(const invalid of [withoutReply,{...answer,replyTo:''},{...answer,type:'question'}]){
+    assert.throws(()=>assertRuntimeContract('AgentOperation',invalid));
+    assert.throws(()=>decodeAgentOperation(invalid));
+  }
+});
+
+test('a classic handoff parks on its own committed receipt, never on an unrelated message or ready answer', async () => {
+  const calls=[];
+  const ask={action:'projectSend',type:'question',text:'Which style?',to:['coordinator']};
+  const delivered={status:'received',messageId:'q1',deliveries:[{id:'one'}]};
+  const ctx={projectId:'p',memberId:'writer',activeClassicStage:'execute'};
+  async function run(context,op,receipt,wait) {
+    calls.length=0;
+    return runProjectOperation(async (method,input)=>{
+      calls.push([method,input.requestId,input.replyTo]);
+      return method==='message.await' ? wait(input.replyTo) : receipt;
+    },context,'s','r','call',op,new AbortController().signal);
+  }
+  const pending=replyTo=>({replyTo,ready:false});
+  const result=await run(ctx,ask,delivered,pending);
+  assert.equal(projectTicket(ask,result),'q1');
+  assert.deepEqual(calls,[['message.send','call',undefined],['message.await','call:dependency','q1']]);
+  assert.equal(projectTicket(ask,{...result,messageId:'other'}),undefined);
+  const answered=await run(ctx,ask,delivered,replyTo=>({replyTo,ready:true}));
+  assert.equal(projectTicket(ask,answered),undefined);
+  for(const [context,op,receipt] of [[{...ctx,activeClassicStage:undefined},ask,delivered],[ctx,{...ask,type:'progress'},delivered],
+    [ctx,ask,{...delivered,deliveries:[{},{}]}],[ctx,ask,{...delivered,status:'blocked'}]]) {
+    assert.deepEqual(await run(context,op,receipt,pending),receipt);
+    assert.equal(calls.length,1);
+  }
+  const answer={...ask,type:'answer',replyTo:'q1'};
+  const restored=await run({...ctx,waitingClassicOrder:'plan'},answer,{...delivered,messageId:'a1'},pending);
+  assert.equal(projectTicket(answer,restored),'plan');
+  const op={action:'projectAssign',member:'planner',task:'plan'};
+  const receipt={id:'t',attempts:[{id:'attempt'}],status:'queued',classic:{orderId:'t',stage:'plan',workerIds:['a','b']}};
+  assert.equal(projectTicket(op,await run(ctx,op,receipt,pending)),'t');
+  const lost=await run(ctx,op,receipt,()=>{throw new Error('mailbox unavailable')});
+  assert.equal(lost.taskId,'t');
+  assert.equal(lost.dependencyError,'mailbox unavailable');
+  assert.equal(projectTicket(op,lost),undefined);
+  assert.deepEqual(calls.map(c=>c[0]),['task.create','message.await']);
+});
 
 test('project tools accept member names without choosing queue or request identities and validate the reviewed delivery', async () => {
   const definitions = agentOperationDefinitions({ messaging:true, delegation:true, continuation:false }, { project:true });
   assert.deepEqual(definitions.find(op => op.action === 'projectAssign').inputSchema.required, ['action','member','task']);
   const send = decodeAgentOperation({ action:'projectSend', to:['开发 / 审查'], text:'已生成数据', type:'evidence', tags:['csv'] });
   const assign = decodeAgentOperation({ action:'projectAssign', member:'开发 / 审查', task:'验证数据' });
+  const selection = {action:'projectAssign',member:'planner',task:'Plan',classicWorkerIds:['left','right']};
+  assert.deepEqual(decodeAgentOperation(selection),selection);
+  for (const ids of [[],['left','left'],'worker',[null]]) {
+    assert.throws(()=>decodeAgentOperation({...selection,classicWorkerIds:ids}));
+  }
   const legacy = decodeAgentOperation({ action:'projectAssign', memberId:'member-7', task:'验证数据' });
   const review = decodeAgentOperation({ action:'projectReview', taskId:'t', attemptId:'a', decisionId:'d', decision:'revise', note:'需要原始 CSV' });
   assert.throws(() => decodeAgentOperation({...review,decision:'maybe'}));
@@ -19,6 +73,25 @@ test('project tools accept member names without choosing queue or request identi
       assert.deepEqual(args,{sessionId:'session',runId:'run',projectId:'p',requestId:'tool-call',title:'验证数据',...expected});
       return {id:'t',attempts:[{id:'a'}],status:'queued'};
     });
+  }
+  const direct=decodeAgentOperation({...assign,deliverTo:'开发 B'});
+  assert.throws(()=>decodeAgentOperation({...direct,reviewerId:'critic'}));
+  assert.throws(()=>decodeAgentOperation({...direct,classicWorkerIds:['worker']}));
+  const routed=await run(direct,async(action,args)=>{
+    assert.equal(action,'task.create');
+    assert.equal(args.deliverTo,'开发 B');
+    return {id:'routed',attempts:[{id:'a1'}],status:'queued',deliverTo:'worker-id'};
+  });
+  assert.deepEqual(routed,{taskId:'routed',attemptId:'a1',status:'queued',replyTo:'routed',deliverTo:'worker-id'});
+  const order = {id:'t',attempts:[{id:'a'}],status:'queued'};
+  assert.deepEqual(await run(assign, async () => order), {taskId:'t',attemptId:'a',status:'queued',replyTo:'t'});
+  const classic = {stage:'plan',orderId:'t',workerIds:['left','right'],reviewerId:'reviewer'};
+  const ticket = await run(selection, async () => ({...order,classic}));
+  assert.equal(ticket.replyTo,'t');
+  assert.deepEqual(ticket.classic,classic);
+  assert.match(ticket.automaticHandoff,/projectWait.*do not assign/i);
+  for (const invalid of [null, {}, {...classic,stage:'review'}, {...classic,orderId:'other'}]) {
+    await assert.rejects(run(selection, async () => ({...order,classic:invalid})), /project_dispatch_receipt_invalid/);
   }
   await run(send,async (action,args) => {
     assert.equal(action,'message.send'); assert.deepEqual(args.to,['开发 / 审查']);
@@ -38,6 +111,12 @@ test('project tools accept member names without choosing queue or request identi
   }),{taskId:'t',attemptId:'a',review:decision});
   assert.deepEqual(await run(review,async()=>({id:'t',attempts:[{id:'a',review:decision},{id:'a2',revisionOf:'a'}]})),
     {taskId:'t',attemptId:'a',review:decision,nextAttemptId:'a2',replyTo:'a2'});
+  const revision={id:'t',status:'queued',classic:{stage:'execute',orderId:'plan'},attempts:[{id:'a',review:decision},{id:'a2',revisionOf:'a'}]};
+  assert.deepEqual(await run(review,async()=>revision),
+    {taskId:'t',attemptId:'a',review:decision,nextAttemptId:'a2',replyTo:'t'});
+  const retry = {action:'projectRetry',taskId:'t',attemptId:'a'};
+  assert.equal((await run(retry,async()=>revision)).replyTo,'t');
+  assert.equal((await run(retry,async()=>({...revision,classic:undefined}))).replyTo,'a2');
   await assert.rejects(run(review,async () => ({id:'other',attempts:[{id:'a',review:decision}]})),/receipt_invalid/);
 });
 

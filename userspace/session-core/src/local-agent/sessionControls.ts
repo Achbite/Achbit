@@ -24,7 +24,17 @@ export function activeSessionControls(
   const supportsAgent = runtime.agentToolsEnabled === true && (!selected || selected.includes(SESSION_CONTROL_AGENT))
     && (!stage?.controls || stage.controls.includes(SESSION_CONTROL_AGENT));
   const { hasAgent, canDelegate } = supportsAgent ? agentControlAccess(runtime, events) : { hasAgent: false, canDelegate: false };
-  return sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate, runtime.collaborationRole === 'planner').filter(({ name }) => {
+  const throughCoordinator = runtime.classicWorker === true && usesProjectInbox(runtime)
+    && hasAgent && runtime.agentCapabilities.messaging === true;
+  const definitions = sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate, runtime.collaborationRole === 'planner');
+  if (throughCoordinator) {
+    const agent = definitions.find(definition => definition.name === SESSION_CONTROL_AGENT);
+    if (agent) agent.description = 'Send questions to the coordinator with action=projectSend, type=question, to=[coordinatorId] and text. '
+      + 'A direct question is managed by the Host. Only use projectWait on its messageId if another event interrupts the wait. The coordinator can involve the user. '
+      + 'Deliver work in your final response. Do not send a separate result. ' + agent.description;
+  }
+  return definitions.filter(({ name }) => {
+    if (throughCoordinator && name === SESSION_CONTROL_INTERACTION_REQUEST) return false;
     if (selected && !selected.includes(name) || stage?.controls && !stage.controls.includes(name)) return false;
     if (optional && optionalControlNames.has(name) && !optional.includes(name)) return false;
     if (name === SESSION_CONTROL_AGENT) return hasAgent;

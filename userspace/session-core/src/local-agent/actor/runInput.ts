@@ -89,6 +89,7 @@ interface RunInputOptions {
   projectRunId?: string;
   dutyReadOnly?: boolean;
   projectOpinion?: boolean;
+  classicWorker?: boolean;
   projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[];
 }
 
@@ -262,7 +263,13 @@ export async function handleRunInput(
       kernelCatalogSnapshotRef: prepared.runtimeSnapshot.kernelCatalogSnapshotRef });
     return port.recordRejection(journalCommand, 'session_mode_preparation_mismatch', '运行模式与已保存的会话选择不一致。');
   }
+  const worker = (options.classicWorker && projectRunId || continuedAssignment?.classicWorker) && !dutyReadOnly;
+  const settings = prepared.runtimeSnapshot.subagentSettings;
   const runtimeSnapshot = { ...prepared.runtimeSnapshot, mode: before.state.mode,
+    ...(worker && settings ? { classicWorker: true as const, subagentSettings: {
+      ...settings, enabled: true, maxConcurrent: Math.min(3, settings.maxConcurrent),
+      maxMembersPerSession: Math.min(3, settings.maxMembersPerSession),
+    } } : {}),
     collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,
     ...(projectRunId || continuedAssignment ? { projectAssignment: true as const } : {}),
     ...(dutyReadOnly || continuedAssignment?.dutyReadOnly ? { dutyReadOnly: true as const } : {}),

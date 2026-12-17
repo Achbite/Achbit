@@ -27,15 +27,18 @@ function controlResultForModel(event: WaitingControl, events: readonly SessionEv
       if (completed?.type === 'agent.task.completed') return {
         result: { ...result, ...completed.payload.result }, sourceSequence: Math.max(event.sequence, completed.sequence),
       };
-    } else if (event.payload.operation.action === 'projectWait' && typeof result.replyTo === 'string') {
+    } else if ((event.payload.operation.action === 'projectWait' || result.managedDependency === true) && typeof result.replyTo === 'string') {
+      // A send receipt owns its original message ID even after its dependency resolves.
+      const ready = (messageId: string | undefined) => event.payload.operation.action === 'projectSend'
+        ? {...result, ready:true, replyMessageId:messageId} : {...result, ready:true, messageId};
       if (projectReply?.callId === event.callId) return {
-        result: {...result, ready: true, messageId: projectReply.messageId}, sourceSequence: Math.max(event.sequence, projectReply.sourceSequence),
+        result: ready(projectReply.messageId), sourceSequence: Math.max(event.sequence, projectReply.sourceSequence),
       };
       const ticket = result.replyTo;
       const delivery = events.findLast(item => item.type === 'agent.message.received' && item.runId === event.runId
         && matchesProjectReply(item.payload, ticket));
       if (delivery?.type === 'agent.message.received') return {
-        result: { ...result, ready: true, messageId: delivery.payload.messageId },
+        result: ready(delivery.payload.messageId),
         sourceSequence: Math.max(event.sequence, delivery.sequence),
       };
     } else if (event.payload.operation.action === 'wait') {
@@ -129,6 +132,47 @@ function indexJournal(
       : controlResultForModel(event.type === 'agent.control.completed' && capacityResults.has(event.callId)
         ? settledCapacityCall(event, capacityResults.get(event.callId)!) : event, events, projectReply)] as const];
   }));
+  const checkpoints = events.filter((event): event is Extract<SessionEvent, {type: 'context.compacted'}> =>
+    event.type === 'context.compacted');
+  const checkpoint = checkpoints.at(-1);
+  const covered = segments?.from !== undefined ? segments.from - 1 : checkpoint?.payload.coveredThroughSequence;
+  // An immediately ready wait can race inbox admission. Preserve the call pair and
+  // each journal event, but only expose one copy of the same delivery body.
+  const deliveredByWait = new Set<string>();
+  const inbox = new Map(events.flatMap(event => event.type === 'agent.message.received' && event.payload.deliveryId
+    && event.sequence > (covered ?? 0) ? [[event.payload.deliveryId, event] as const] : []));
+  const results = new Map([...inbox.values()].flatMap(mail => mail.payload.resultRef?.attemptId
+    ? [[mail.payload.resultRef.attemptId, mail] as const] : []));
+  for (const event of modelViewEvents) {
+    if (event.type !== 'agent.control.completed' || event.sequence <= (covered ?? 0)) continue;
+    const view = controlResults.get(event.callId);
+    if (!view) continue;
+    const frozen = fixed.contributions.has(`agent-control:${event.callId}`);
+    const operation = event.payload.operation;
+    if (operation.action === 'projectInspect' && view.result.directDelivery && !frozen) {
+      const mail = results.get(operation.attemptId as string);
+      const attempt = view.result.attempt as JsonObject | undefined;
+      if (mail && mail.runId === event.runId && mail.sequence < event.sequence
+        && mail.payload.resultRef?.taskId === operation.taskId && attempt && attempt.id === operation.attemptId
+        && attempt.result === mail.payload.text) {
+        const {result: _result, ...fields} = attempt;
+        view.result = {...view.result, attempt:{...fields, resultMessageId:mail.payload.messageId}};
+      }
+      continue;
+    }
+    if (operation.action !== 'projectWait' && view.result.managedDependency !== true) continue;
+    const receipt = view.result.delivery as JsonObject | undefined;
+    if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || typeof receipt.deliveryId !== 'string') continue;
+    const mail = inbox.get(receipt.deliveryId);
+    if (!mail || mail.runId !== event.runId || !mail.payload.messageId || mail.payload.messageId !== receipt.messageId
+      || mail.payload.text !== receipt.text) continue;
+    if (frozen) {
+      deliveredByWait.add(mail.eventId);
+    } else {
+      const {text: _text, ...identity} = receipt;
+      view.result = {...view.result, delivery:identity};
+    }
+  }
   const returnedAgentResults = new Set(modelViewEvents.flatMap(event => event.type === 'agent.control.completed'
     && event.payload.operation.action === 'spawn' && event.payload.operation.delivery === 'wait'
     && typeof controlResults.get(event.callId)?.result.taskId === 'string' && typeof controlResults.get(event.callId)?.result.outcome === 'string'
@@ -144,14 +188,10 @@ function indexJournal(
     .map(event => `message:${event.payload.inputMessageId}`));
   const bindingsByRun = new Map(runs.map(event => [event.runId,
     requestResourceBindings(event.payload.workspaceBindings, events, event.sequence)]));
-  const checkpoints = events.filter((event): event is Extract<SessionEvent, {type: 'context.compacted'}> =>
-    event.type === 'context.compacted');
-  const checkpoint = checkpoints.at(-1);
-  const covered = segments?.from !== undefined ? segments.from - 1 : checkpoint?.payload.coveredThroughSequence;
   return {
     approvalsByCallId, completedTurns, nativeReplayTurns, orderedProviderTurns, orderedProviderCallIds,
     activationFacts, providerCallIdByLogicalCallId, interactionCallIds, interactions, agentTasks,
-    capacityResults, controlResults, returnedAgentResults, repliesByMessage, retainedRunInputId, runs,
+    capacityResults, controlResults, deliveredByWait, returnedAgentResults, repliesByMessage, retainedRunInputId, runs,
     runForInput, projectInputs, bindingsByRun, checkpoints, checkpoint, covered,
   };
 }
@@ -199,6 +239,7 @@ export interface JournalReplay extends Omit<JournalInput, 'workspaceBindings' | 
   agentTasks: ReadonlyMap<string, EventOf<'agent.task.created'>['payload']>;
   capacityResults: ReadonlyMap<string, CapacitySettlement>;
   controlResults: ReadonlyMap<string, ReturnType<typeof controlResultForModel>>;
+  deliveredByWait: ReadonlySet<string>;
   returnedAgentResults: ReadonlySet<unknown>;
   repliesByMessage: ReadonlyMap<string, EventOf<'interaction.resolved'>['payload']>;
   retainedRunInputId?: string;

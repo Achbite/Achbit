@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeAgentRecipe, inheritAgentRecipe } from '../../protocol/dist/index.js';
-import { achbitProductComponents, productDocumentation } from '../dist/local-agent/productInstructions.js';
+import { achbitProductComponents, productDocumentation, projectCoordinatorInstruction } from '../dist/local-agent/productInstructions.js';
 import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
 import { requestedPlanToolStage } from '../dist/local-agent/planStage.js';
 import { environmentInstruction } from '../dist/local-agent/sessionEnvironment.js';
 import { codingToolInstruction, codingToolView } from '../dist/local-agent/codingTools.js';
 import { corePromptInstructions, stableCoreInstructions } from '../dist/local-agent/coreInstructions.js';
-import { agentOperationDefinitions, sessionControlToolDefinitions } from '../dist/local-agent/sessionControls.js';
+import { activeSessionControls, agentOperationDefinitions, sessionControlToolDefinitions } from '../dist/local-agent/sessionControls.js';
 import { buildConversationProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { providerToolView } from '../dist/local-agent/providerToolCodec.js';
 import { runtimeSnapshot, workspaceBinding } from './local-agent-fixtures.mjs';
@@ -18,6 +18,19 @@ const names = {
   artifactPresent: 'present_artifact_wire',
 };
 const capabilities = { messaging: true, delegation: true, continuation: true };
+
+test('classic executors ask the coordinator when the project channel is available', () => {
+  const runtime = { ...runtimeSnapshot('run:classic'), agentToolsEnabled: true, agentCapabilities: capabilities,
+    projectAssignment: true, classicWorker: true, subagentSettings: { enabled: true, maxConcurrent: 3, maxMembersPerSession: 3 } };
+  const tools = change => new Map(activeSessionControls({ ...runtime, ...change }, [], undefined, undefined, true, false)
+    .map(definition => [definition.name, definition]));
+  const classic = tools({});
+  assert.match(classic.get('agent').description, /projectSend.*projectWait/u);
+  assert.equal(classic.has('interaction.request'), false);
+  assert.ok(tools({ classicWorker: undefined }).has('interaction.request'));
+  assert.ok(tools({ agentCapabilities: { ...capabilities, messaging: 'parent' } }).has('interaction.request'));
+  assert.ok(tools({ toolSelection: { controls: ['interaction.request'] } }).has('interaction.request'));
+});
 
 test('stable core stays separate from dynamic control syntax', () => {
   assert.deepEqual(stableCoreInstructions.map(slice => slice.id), ['achbit.coding-agent', 'achbit.reply-format']);
@@ -302,10 +315,24 @@ test('the selected product component locates product and plugin guides from the 
   for (const root of ['/bundle/docs/product', 'C:\\app\\docs\\product']) {
     const [guide] = selected({ productDocsPath: root });
     assert.equal(guide.id, 'achbit.product-docs');
+    assert.match(guide.text, /external-agent-setup\.md.*Settings.*executors.*templates/u);
     assert.ok(guide.text.includes(JSON.stringify(root)));
     assert.match(guide.text, /^<docs>[\s\S]*operations\.md[\s\S]*\.\.\/plugins\/README\.md[\s\S]*<\/docs>$/u);
     assert.deepEqual(registry.productEnvironmentInstructions()({ productDocsPath: root }), [guide]);
   }
+});
+
+test('the coordinator can locate installed guides before any workspace exploration', () => {
+  for (const [os, root, separator] of [['macos', '/App/docs', '/'], ['windows', 'C:\\Achbit App\\docs', '\\']]) {
+    const env = {os, productDocsPath:root};
+    const {text} = projectCoordinatorInstruction(env, true);
+    for (const file of ['operations.md', 'external-agent-setup.md', 'team-setup.md']) {
+      assert.ok(text.includes(JSON.stringify(root + separator + file)));
+    }
+    assert.doesNotMatch(text, /achbitCli|hostDataDirectory/u);
+    assert.doesNotMatch(projectCoordinatorInstruction(env, false).text, /operations\.md/u);
+  }
+  assert.doesNotMatch(projectCoordinatorInstruction({}, true).text, /operations\.md/u);
 });
 
 test('product Shell paths require a successful read of the installed operations guide and respect Host access', () => {
@@ -323,6 +350,7 @@ test('product Shell paths require a successful read of the installed operations 
   const [byDefault] = registry.productToolGuidance();
   const readerInput = {...input,tools:[reader]};
   assert.match(byDefault(readerInput)[0].text, /\/product\/docs\/external-agent-setup\.md/u);
+  assert.match(byDefault(readerInput)[0].text, /Settings.*role templates/u);
   assert.deepEqual(registry.productToolGuidance({productComponents:[]}), []);
   assert.deepEqual(byDefault({...readerInput,runtime:{...runtime,instructions:productDocumentation(runtime.environment)}}), []);
   assert.deepEqual(byDefault({...readerInput,tools:[{...reader,origin:'extension'}]}), []);
@@ -336,6 +364,11 @@ test('product Shell paths require a successful read of the installed operations 
     read(guide,{preparedEffect:{origin:'extension'}}),{...read(guide),runId:'older'}]) {
     assert.deepEqual(contribute({...input,events:[event]}), []);
   }
+  const teams = {...input, events:[read('/product/docs/team-setup.md')]};
+  assert.deepEqual(contribute(teams), []);
+  const planner = {...teams, runtime:{...runtime,collaborationRole:'planner'}};
+  assert.match(contribute(planner)[0].text, /achbitCli/);
+  assert.deepEqual(contribute({...planner,events:[read('/fixture/team-setup.md')]}), []);
   const observed = {...input,events:[read(guide)]};
   const [fact] = contribute(observed);
   assert.equal(fact.toolName,'bash');

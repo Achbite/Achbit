@@ -101,9 +101,15 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         return member;
       }
       const address=input.member===undefined?'memberId':'member';
-      assertExactKeys(input,['action',address,'task','requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional],['requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional]);
+      const assignmentFields=['requiredForAcceptance','deliverTo','classicWorkerIds','consult','reviewerId','failureReviewerId','referenceIds',...optional];
+      assertExactKeys(input,['action',address,'task',...assignmentFields],assignmentFields);
+      if(input.deliverTo!==undefined && (input.classicWorkerIds!==undefined || input.reviewerId!==undefined))
+        throw new SessionControlError('project_direct_route_invalid','Choose a direct delivery or an automatic workflow.');
       if (input.requiredForAcceptance !== undefined && typeof input.requiredForAcceptance !== 'boolean')
         throw new SessionControlError('project_acceptance_requirement_invalid','requiredForAcceptance must be boolean.');
+      const workers=input.classicWorkerIds;
+      if (workers !== undefined && (!Array.isArray(workers) || !workers.length || workers.length > 512 || workers.length !== new Set(workers).size))
+        throw new SessionControlError('project_classic_workers_invalid','Select distinct classic team executors.');
       const consult=input.consult;
       if (consult!==undefined && (!Array.isArray(consult) || consult.length>8))
         throw new SessionControlError('project_consult_invalid','Supply up to eight contacts.');
@@ -112,7 +118,10 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         assertExactKeys(item,['member','topic']);
         return {member:requiredText(item.member,'member'), topic:requiredText(item.topic,'topic')};
       }) : undefined;
-      return {action:input.action,task:requiredText(input.task,'task'),...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
+      return {action:input.action,task:requiredText(input.task,'task'),
+        ...(input.deliverTo!==undefined ? {deliverTo:requiredText(input.deliverTo,'deliverTo')} : {}),
+        ...(Array.isArray(workers) ? {classicWorkerIds:workers.map(key=>requiredIdentifier(key,'classicWorkerIds'))} : {}),
+        ...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
         ...(address==='member'?{member:requiredText(input.member,'member')}:{memberId:requiredIdentifier(input.memberId,'memberId')})};
     }
     case 'projectSend': {

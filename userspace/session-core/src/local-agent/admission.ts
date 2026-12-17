@@ -8,7 +8,7 @@ import { admitModelView } from './modelView.js';
 import { deliveredByRequest, deliveryKey } from './processDelivery.js';
 import { capacityTicket, type CapacityCall } from './agentCapacity.js';
 import { approvalNeedsAgentReview } from './approvalReview.js';
-import { controlWait, pendingWakeups } from './sessionWake.js';
+import { controlWait, pendingWakeups, projectTicket } from './sessionWake.js';
 import { requestResourceBindings } from './workspaceBindings.js';
 import { reduceWorkspaceBindings, type WorkspaceState } from './resourceProjection.js';
 import { decodeSessionControlCall } from './sessionControls.js';
@@ -261,8 +261,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
           const composition = events.findLast(item => item.type === 'context.composed' && item.runId === event.runId
             && item.payload.purpose === 'agent');
           if (composition?.type !== 'context.composed' || wait.afterSequence !== composition.payload.modelView?.throughSequence
-            || operation.action !== 'wait' && !(event.type === 'agent.control.completed' && operation.action === 'projectWait'
-              && typeof operation.replyTo === 'string' && operation.replyTo === event.payload.result.replyTo)
+            || operation.action !== 'wait' && !(event.type === 'agent.control.completed' && projectTicket(operation,event.payload.result))
               && !(event.type === 'agent.control.completed' && operation.action === 'spawn'
               && operation.delivery === 'wait' && typeof event.payload.result.taskId === 'string')
             || wait.deadline !== undefined && (event.type !== 'session.control.completed' || typeof operation.timeoutSeconds !== 'number')) {

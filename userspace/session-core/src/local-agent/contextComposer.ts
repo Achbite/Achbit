@@ -202,10 +202,14 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     },
   });
   if (input.runtime.mode !== 'minimal' && input.runtime.collaborationRole==='planner' && !input.runtime.dutyReadOnly
-      && !input.runtime.projectOpinion && controlTools.some(tool=>tool.name==='agent')) instructions.push({
-    contributionId:'instruction:'+projectCoordinatorInstruction.id, contributionKind:'instructions',
-    label:projectCoordinatorInstruction.id, message:{role:'system',content:projectCoordinatorInstruction.text},
-  });
+      && !input.runtime.projectOpinion && controlTools.some(tool => tool.name === 'agent')) {
+    const coordinator = projectCoordinatorInstruction(input.runtime.environment,
+      runtimeTools.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'fs.read'));
+    instructions.push({
+      contributionId: 'instruction:' + coordinator.id, contributionKind: 'instructions',
+      label: coordinator.id, message: { role: 'system', content: coordinator.text },
+    });
+  }
   if (input.toolStage?.instruction) instructions.push({
     contributionId: 'session:tool-stage',
     contributionKind: 'sessionControls',

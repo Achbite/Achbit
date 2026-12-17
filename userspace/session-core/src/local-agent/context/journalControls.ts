@@ -257,6 +257,7 @@ export function appendAgentUpdate(
     pendingRunEvidence.push({ contributionId: `scheduled-input:${event.eventId}`, contributionKind: 'journalMessages', label: 'Scheduled follow-up',
       sourceSequence: event.sequence, message: { role: 'user', content: event.payload.text } });
   } else if (event.type === 'agent.message.received') {
+    if (replay.deliveredByWait.has(event.eventId)) return;
     pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
       sourceSequence: event.sequence,
       message: { role: 'user', content: JSON.stringify(event.payload.sourceMemberId ? {

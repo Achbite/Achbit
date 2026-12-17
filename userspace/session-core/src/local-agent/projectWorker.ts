@@ -2,6 +2,7 @@ import type { WorkspaceBindingDisplay } from '@achbit/protocol';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CONVERSATION_COMMAND_VERSION, isLlmReasoningEffort } from '@achbit/protocol';
 import type { ConversationCommand, FilesystemReference, JsonObject, CommandReply } from '@achbit/protocol';
+import { RemoteRejection } from './ports/transport.js';
 import type { HttpAgentHostPort } from './httpPorts.js';
 import { actionableProjectMessage, senderAwaitsProjectReply } from './projectMailbox.js';
 
@@ -35,7 +36,7 @@ function continuationText(recovery: JsonObject): string {
   ].join('\n');
 }
 
-type Submit = (command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner: boolean, projectOpinion: boolean, workspaceBindings?: readonly WorkspaceBindingDisplay[]) => Promise<CommandReply>;
+type Submit = (command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner: boolean, projectOpinion: boolean, workspaceBindings?: readonly WorkspaceBindingDisplay[], classicWorker?: boolean) => Promise<CommandReply>;
 
 /** One dispatcher per Session service. A lease covers admission only. Independent runs overlap. */
 export async function runProjectWorker(host: HttpAgentHostPort, submit: Submit, cancel: (cmd: ConversationCommand) => Promise<CommandReply>, recover: (sessionId: string, runId: string) => Promise<void>, signal: AbortSignal) {
@@ -75,8 +76,16 @@ export async function runProjectWorker(host: HttpAgentHostPort, submit: Submit, 
       if (typeof projectId !== 'string' || typeof memberId !== 'string' || typeof taskId !== 'string'
         || typeof attemptId !== 'string' || typeof title !== 'string' || typeof runId !== 'string') throw new Error('invalid_native_claim');
       const address = { projectId, memberId, taskId, attemptId };
-      const { sessionId } = await host.json<{ sessionId: string }>('/api/local-agent/collaboration/session',
-        { method: 'POST', signal, body: JSON.stringify(address) });
+      let sessionId: string;
+      try {
+        ({ sessionId } = await host.json<{ sessionId: string }>('/api/local-agent/collaboration/session',
+          { method: 'POST', signal, body: JSON.stringify(address) }));
+      } catch (error) {
+        // A profile refusal precedes submission. A lost reply may hide a committed session.
+        if (!(error instanceof RemoteRejection) || !['llm_profile_unavailable', 'llm_profile_store_invalid'].includes(error.code)) throw error;
+        await host.collaboration('native.fail', { ...address, result: `${error.code}: ${error.message}` }, signal);
+        continue;
+      }
       if (typeof sessionId !== 'string') throw new Error('invalid_project_session');
       await host.collaboration('native.bind', { ...address, sessionId, runId }, signal);
       const recovery = (job as JsonObject).recovery;
@@ -93,7 +102,7 @@ export async function runProjectWorker(host: HttpAgentHostPort, submit: Submit, 
         schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'message.submit', commandId: attemptId, sessionId, text,
         ...(references?.length ? {filesystemReferences:references} : {}),        ...(typeof profileId === 'string' ? { profileId } : {}),
         ...(isLlmReasoningEffort(effort) ? { reasoningEffortOverride: effort } : {}),
-      }, runId, (job as JsonObject).dutyReadOnly === true, checkpoint?.planner === true || (job as JsonObject).requiresPlanner === true, (job as JsonObject).projectOpinion === true, rawBindings as WorkspaceBindingDisplay[] | undefined);
+      }, runId, (job as JsonObject).dutyReadOnly === true, checkpoint?.planner === true || (job as JsonObject).requiresPlanner === true, (job as JsonObject).projectOpinion === true, rawBindings as WorkspaceBindingDisplay[] | undefined, (job as JsonObject).classicWorker === true);
       if (reply.error || reply.status === 'rejected') {
         await host.collaboration('native.fail', { ...address, result: reply.error?.message ?? 'Project task rejected.' }, signal);
       }
