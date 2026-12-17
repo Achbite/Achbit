@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { RefObject } from 'react';
 import { Button, ContextMenu, UiIcon } from '../../ui-components';
 import { useUiLanguage } from '../../useUiLanguage';
@@ -6,13 +7,13 @@ import { useUiLanguage } from '../../useUiLanguage';
 export function FileLocationMenu({ x, y, anchor, copy, locate, close }: {
   x: number; y: number; anchor?: RefObject<HTMLElement | null>; copy(): void; locate?: () => void; close(): void;
 }) {
-  const chinese = useUiLanguage() === 'zh-CN';
+  const language = useUiLanguage();
   const select = (action: () => void) => { close(); action(); };
   return <ContextMenu x={x} y={y} className="local-agent__path-menu" anchor={anchor}
-    label={chinese ? '文件操作' : 'File actions'} onClose={close}>
+    label={t(language, 'conversation.fileLocationMenu.fileActions')} onClose={close}>
     {locate && <Button role="menuitem" onClick={() => select(locate)}><UiIcon name="folderOpen" />
-      {chinese ? '显示所在位置' : 'Show in folder'}</Button>}
+      {t(language, 'conversation.fileLocationMenu.showInFolder')}</Button>}
     <Button role="menuitem" onClick={() => select(copy)}><UiIcon name="copy" />
-      {chinese ? '复制路径' : 'Copy path'}</Button>
+      {t(language, 'conversation.fileLocationMenu.copyPath')}</Button>
   </ContextMenu>;
 }

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
 
 export interface PastedImageInput {
@@ -18,11 +19,12 @@ export function clipboardImages(clipboard: DataTransfer): File[] {
 }
 
 export async function readPastedImage(file: File, inputId: string, chinese: boolean): Promise<PastedImageInput> {
+  const language = chinese ? 'zh-CN' : 'en-US';
   if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) {
-    throw new Error(chinese ? '支持粘贴 PNG、JPEG、GIF 或 WebP 图片。' : 'Paste a PNG, JPEG, GIF or WebP image.');
+    throw new Error(t(language, 'conversation.pastedImage.supportedFormats'));
   }
   if (file.size > MAX_SOURCE_BYTES) {
-    throw new Error(chinese ? '图片源文件超过 32 MiB，请先缩小再粘贴。' : 'The source image exceeds 32 MiB. Resize it before pasting.');
+    throw new Error(t(language, 'conversation.pastedImage.sourceSizeLimit'));
   }
   let prepared: Blob = file;
   if (file.size > MAX_PASTED_IMAGE_BYTES) {
@@ -37,11 +39,11 @@ export async function readPastedImage(file: File, inputId: string, chinese: bool
       }
       prepared = await response.blob();
       if (!['image/png', 'image/jpeg'].includes(prepared.type) || !prepared.size || prepared.size > MAX_PASTED_IMAGE_BYTES) {
-        throw new Error(chinese ? '无效的压缩结果。' : 'Invalid compressed image.');
+        throw new Error(t(language, 'conversation.pastedImage.invalidCompressedImage'));
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(chinese ? `超过 8 MiB 的图片无法压缩：${detail}` : `Could not reduce the image over 8 MiB: ${detail}`);
+      throw new Error(t(language, 'conversation.pastedImage.compressionFailed', { detail }));
     }
   }
   const dataUrl = await new Promise<string>((resolve, reject) => {

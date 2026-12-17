@@ -6,7 +6,7 @@ export function ConfirmRemoval({ label, name, language, disabled, remove }: {
   label: string; name: string; language: UiLanguage; disabled?: boolean; remove(): void | Promise<void>;
 }) {
   const [open,setOpen]=useState(false);
-  const question=language==='zh-CN' ? '确认移除「'+name+'」？' : 'Remove “'+name+'”?';
+  const question = t(language, 'settings.removal.confirm', { name });
   return <>
     <Button variant="danger" disabled={disabled} onClick={()=>setOpen(true)}>{label}</Button>
     {open && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={question} onClose={()=>setOpen(false)}>

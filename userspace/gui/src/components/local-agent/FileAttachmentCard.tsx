@@ -38,21 +38,20 @@ export function FileAttachmentCard({ attachmentId, source, kind, name, language,
     return () => { stop(); controller.abort(); };
   }, [host, key, failure, setFailed]);
   const thumbnail = loaded?.key === key ? loaded.thumbnail : null;
-  const zh = language === 'zh-CN';
-  const type = folder ? (zh ? '文件夹' : 'Folder') : format === 'pdf' ? 'PDF' : format === 'html' ? 'HTML'
-    : /\.([a-z\d]{1,10})$/iu.exec(path)?.[1].toUpperCase() ?? (mediaType === 'text/plain' ? 'TXT' : zh ? '文件' : 'File');
-  const status = failure ? (zh ? '无法预览' : 'Preview unavailable') : thumbnail?.kind === 'large' ? (zh ? '文件较大' : 'Large file')
-    : thumbnail?.kind === 'unsupported' ? (zh ? '无缩略图' : 'No thumbnail') : thumbnail?.kind === 'text' && !thumbnail.text ? (zh ? '无可预览文本' : 'No text to preview') : null;
+  const type = folder ? (t(language, 'conversation.fileAttachmentCard.folder')) : format === 'pdf' ? 'PDF' : format === 'html' ? 'HTML'
+    : /\.([a-z\d]{1,10})$/iu.exec(path)?.[1].toUpperCase() ?? (mediaType === 'text/plain' ? 'TXT' : t(language, 'conversation.fileAttachmentCard.file'));
+  const status = failure ? (t(language, 'conversation.fileAttachmentCard.previewUnavailable')) : thumbnail?.kind === 'large' ? (t(language, 'conversation.fileAttachmentCard.largeFile'))
+    : thumbnail?.kind === 'unsupported' ? (t(language, 'conversation.fileAttachmentCard.noThumbnail')) : thumbnail?.kind === 'text' && !thumbnail.text ? (t(language, 'conversation.fileAttachmentCard.noTextToPreview')) : null;
   const detail = [type, byteLength !== undefined ? formatBytes(byteLength, language) : null].filter(Boolean).join(' · ');
   const title = [path || name, detail, failure ? localizedError(language, failure.reason) : status].filter(Boolean).join('\n');
   return <div className="attachment-card" data-attachment-id={attachmentId} data-kind={kind} data-format={folder ? undefined : format}
     data-preview-state={folder ? undefined : failure ? 'error' : thumbnail?.kind ?? 'loading'}>
     <Button ref={trigger} {...openIdentity} className="attachment-card__open" onClick={onClick} title={title}
-      aria-label={`${zh ? '打开' : 'Open'} ${name} · ${detail}${status ? ' · ' + status : ''}`}>
+      aria-label={`${t(language, 'conversation.fileAttachmentCard.open')} ${name} · ${detail}${status ? ' · ' + status : ''}`}>
       {folder ? <span className="attachment-card__folder"><UiIcon name="folder" size={22} /></span>
         : <span className="attachment-card__page" aria-hidden="true">
           {thumbnail?.kind === 'page' ? <img alt="" src={thumbnail.image} /> : thumbnail?.kind === 'text' && thumbnail.text ? <span className="attachment-card__excerpt">{thumbnail.text}</span>
-            : <span className="attachment-card__placeholder"><UiIcon name="file" size={20} /><small>{status ?? (zh ? '读取预览…' : 'Loading preview…')}</small></span>}
+            : <span className="attachment-card__placeholder"><UiIcon name="file" size={20} /><small>{status ?? (t(language, 'conversation.fileAttachmentCard.loadingPreview'))}</small></span>}
         </span>}
       <span className="attachment-card__caption">{!folder && <UiIcon name="file" size={14} />}<strong dir="auto">{name}</strong>
         {folder && <small>{type}</small>}</span>

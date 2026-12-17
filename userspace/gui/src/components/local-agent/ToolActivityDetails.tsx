@@ -344,7 +344,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
     : nonZero && !stopped && !timedOut ? t(language, 'agent.tool.shell.exit', { code: exit })
     : failure && failure.message !== visibleOutput?.stderr?.trim() ? localizedError(language, failure.message, failure.code) : undefined;
   const information = expanded && <>
-          {tool?.error && <p className="local-agent__tool-error" role="status"><code>{tool.error.code}</code>: <span title={tool.error.message}>{command ? tool.error.message : localizedError(language, tool.error.message, tool.error.code)}</span></p>}
+          {tool?.error && <p className="local-agent__tool-error" role="status"><code>{tool.error.code}</code>: <span title={tool.error.message}>{localizedError(language, tool.error.message, tool.error.code)}</span></p>}
           {tool?.projectionError && <p className="local-agent__tool-error" role="status"><code>{tool.projectionError.code}</code>: <span title={tool.projectionError.message}>{command ? tool.projectionError.message : localizedError(language, tool.projectionError.message, tool.projectionError.code)}</span></p>}
           {Boolean(tool?.shellIntents?.length) && <div className="local-agent__tool-resources">
             {tool!.shellIntents!.map((intent, index) => <div key={index}>
@@ -518,7 +518,7 @@ export function toolGroupSummary(
   if (activities.some(activity => activity.kind === 'approval')) describe('permissions');
   if (activities.some(activity => activity.tool?.computer)) describe('computer');
   if (!descriptions.length) describe('other');
-  return descriptions.join(language === 'zh-CN' ? '、' : ', ');
+  return descriptions.join(t(language, 'agent.tool.shell.separator'));
 }
 
 export function toolActivitySummary(activity: ActivityProjection, language: UiLanguage): string {
@@ -572,7 +572,7 @@ function batchRejectionStatus(activity: ActivityProjection, language: UiLanguage
 
 function notExecutedStatus(activity: ActivityProjection, language: UiLanguage): string {
   if (activity.notExecuted?.reason === 'approvalRequired') return t(language, 'agent.tool.notExecuted.approvalRequired');
-  if (activity.notExecuted?.reason === 'dependencyPending') return language === 'zh-CN' ? '本次未执行：当时前序命令尚未完成' : 'Not executed: predecessor was still running at the time';
+  if (activity.notExecuted?.reason === 'dependencyPending') return t(language, 'agent.tool.shell.dependencyPending');
   return t(language, activity.notExecuted?.reason === 'cancelled'
     ? 'agent.tool.notExecuted.cancelled' : 'agent.tool.notExecuted.dependencyFailed');
 }

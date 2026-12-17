@@ -218,10 +218,10 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
       enabled: service.enabled, key: 'plugins.services', sourceId: service.id, path: service.path,
       managementTarget: registrationTarget('service', service.id, service.path),
       error: service.error ?? undefined, kind: 'service', service,
-      status: service.status === 'starting' ? (chinese ? '启动中' : 'Starting')
-        : service.status === 'running' ? (chinese ? '运行中' : 'Running')
+      status: service.status === 'starting' ? (t(language, 'settings.pluginsSection.starting'))
+        : service.status === 'running' ? (t(language, 'settings.pluginsSection.running'))
         : service.status === 'failed' ? t(language, 'settings.plugins.failed')
-        : service.enabled ? (chinese ? '已停止' : 'Stopped') : t(language, 'settings.plugins.disabled'),
+        : service.enabled ? (t(language, 'settings.pluginsSection.stopped')) : t(language, 'settings.plugins.disabled'),
     });
   }
   const mountIds = new Map<string, Set<string>>();
@@ -360,7 +360,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     <div className="plugin-manager">
       <header className="plugin-manager__heading">
         <div>
-          <h2 className="settings-title">{chinese ? '插件' : 'Plugins'}</h2>
+          <h2 className="settings-title">{t(language, 'settings.pluginsSection.plugins')}</h2>
         </div>
         {tab !== 'discover' && <Button variant="secondary" className="plugin-manager__add"
           ref={addButton}
@@ -368,7 +368,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
           onClick={() => { setUpdating(null); setChoosing(true); }}
         >
           <AchbitShellIcon name="plus" />
-          {chinese ? '添加…' : 'Add…'}
+          {t(language, 'settings.pluginsSection.add')}
         </Button>}
       </header>
       <div className="plugin-manager__toolbar">
@@ -387,8 +387,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
           <label>
             <AchbitShellIcon name="search" />
             <input
-              placeholder={chinese ? '搜索插件' : 'Search plugins'}
-              aria-label={chinese ? '搜索插件' : 'Search plugins'}
+              placeholder={t(language, 'settings.pluginsSection.searchPlugins')}
+              aria-label={t(language, 'settings.pluginsSection.searchPlugins')}
               value={search}
               onChange={(event) => setView({ tab, search: event.target.value })}
             />
@@ -450,7 +450,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                 aria-label={item.error ? t(language, 'settings.plugins.failed') : item.status}
               />
               <ToggleSwitch
-                  aria-label={`${chinese ? '启用' : 'Enable'} ${item.name}`}
+                  aria-label={`${t(language, 'settings.pluginsSection.enable')} ${item.name}`}
                   checked={item.enabled}
                   disabled={busy}
                   onChange={(event) => void save(item, event.target.checked)}
@@ -475,12 +475,12 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                 </dl>
                 {item.service && (
                   <div className="plugin-manager__service">
-                    {item.service.baseUrl && <dl><dt>{chinese ? '服务地址' : 'Service URL'}</dt><dd><code>{item.service.baseUrl}</code></dd></dl>}
+                    {item.service.baseUrl && <dl><dt>{t(language, 'settings.pluginsSection.serviceURL')}</dt><dd><code>{item.service.baseUrl}</code></dd></dl>}
                     <div className="settings-actions">
-                    {item.service.pageUrl && <button className="settings-button" onClick={() => void openExternalUrl(item.service!.pageUrl!).catch(reason => setItemErrors(old => ({ ...old, [item.id]: errorText(reason) })))}>{chinese ? '打开插件页面' : 'Open plugin page'}</button>}
-                    {item.service.baseUrl && <button className="settings-button" onClick={() => void navigator.clipboard.writeText(item.service!.baseUrl!).catch(reason => setItemErrors(old => ({ ...old, [item.id]: errorText(reason) })))}>{chinese ? '复制服务地址' : 'Copy service URL'}</button>}
+                    {item.service.pageUrl && <button className="settings-button" onClick={() => void openExternalUrl(item.service!.pageUrl!).catch(reason => setItemErrors(old => ({ ...old, [item.id]: errorText(reason) })))}>{t(language, 'settings.pluginsSection.openPluginPage')}</button>}
+                    {item.service.baseUrl && <button className="settings-button" onClick={() => void navigator.clipboard.writeText(item.service!.baseUrl!).catch(reason => setItemErrors(old => ({ ...old, [item.id]: errorText(reason) })))}>{t(language, 'settings.pluginsSection.copyServiceURL')}</button>}
                     </div>
-                    <details className="settings-disclosure"><DisclosureSummary>{chinese ? '插件数据位置' : 'Plugin data location'}</DisclosureSummary><code>{item.service.stateDirectory}</code></details>
+                    <details className="settings-disclosure"><DisclosureSummary>{t(language, 'settings.pluginsSection.pluginDataLocation')}</DisclosureSummary><code>{item.service.stateDirectory}</code></details>
                   </div>
                 )}
                 {item.path && (
@@ -515,7 +515,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                   {item.managementTarget && (
                     <button className="settings-button" disabled={busy}
                       onClick={() => { setUpdating(item); setChoosing(true); }}>
-                      {chinese ? '更新…' : 'Update…'}
+                      {t(language, 'settings.pluginsSection.update')}
                     </button>
                   )}
                   {item.kind === 'ui' && (
@@ -546,11 +546,11 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
       {serviceError && <p role="alert" className="settings-error">{serviceError}</p>}
       {!shown.length && !error && (
         <p className="settings-plugin-empty">
-          {chinese ? '暂无匹配的插件。' : 'No matching plugins.'}
+          {t(language, 'settings.pluginsSection.noMatchingPlugins')}
         </p>
       )}
       <details className="settings-disclosure plugin-manager__manual">
-        <DisclosureSummary>{chinese ? '手动指定位置' : 'Enter a location'}</DisclosureSummary>
+        <DisclosureSummary>{t(language, 'settings.pluginsSection.enterALocation')}</DisclosureSummary>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -568,7 +568,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         </form>
       </details>
       <details className="settings-disclosure plugin-manager__manual">
-        <DisclosureSummary>{chinese ? '连接外部工具' : 'Connect external tools'}</DisclosureSummary>
+        <DisclosureSummary>{t(language, 'settings.pluginsSection.connectExternalTools')}</DisclosureSummary>
         {connection ? (
           <>
             <PluginConnectionForm
@@ -592,12 +592,12 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         )}
       </details>
       {candidate && (
-        <ModalDialog className="plugin-import-overlay" busy={busy} onClose={() => { setCandidate(null); setUpdating(null); }} aria-label={updating ? (chinese ? '更新插件' : 'Update plugin') : (chinese ? '安装插件' : 'Install plugin')}>
+        <ModalDialog className="plugin-import-overlay" busy={busy} onClose={() => { setCandidate(null); setUpdating(null); }} aria-label={updating ? (t(language, 'settings.pluginsSection.updatePlugin')) : (t(language, 'settings.pluginsSection.installPlugin'))}>
           <section className="plugin-import">
-            <h3>{updating ? (chinese ? '更新插件' : 'Update plugin') : (chinese ? '安装插件' : 'Install plugin')}</h3>
+            <h3>{updating ? (t(language, 'settings.pluginsSection.updatePlugin')) : (t(language, 'settings.pluginsSection.installPlugin'))}</h3>
             <strong>{uiPluginText(language, candidate, 'name')}</strong>
             <p>{uiPluginText(language, candidate, 'description')}</p>
-            <p>{chinese ? (updating ? '保留当前启用状态、登录和插件数据。' : '安装到当前 Achbit 并启用。') : (updating ? 'Keep the enabled state, sign-in and plugin data.' : 'Install into this Achbit and enable.')}</p>
+            <p>{t(language, updating ? 'settings.pluginsSection.keepData' : 'settings.pluginsSection.installHere')}</p>
             <details className="settings-disclosure">
               <DisclosureSummary>{t(language, 'settings.plugins.location')}</DisclosureSummary>
               <code>{candidate.path}</code>
@@ -618,7 +618,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                 disabled={busy}
                 onClick={() => void add()}
               >
-                {updating ? (chinese ? '更新' : 'Update') : t(language, 'settings.plugins.addEnable')}
+                {updating ? (t(language, 'settings.pluginsSection.updateAction')) : t(language, 'settings.plugins.addEnable')}
               </Button>
             </div>
           </section>
@@ -628,8 +628,8 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         <ProjectFolderDialog
           language={language}
           selectionMode="path"
-          title={chinese ? '选择插件 ZIP、文件夹或清单' : 'Choose plugin ZIP, folder or manifest'}
-          filters={[{ name: chinese ? '插件' : 'Plugins', extensions: ['zip', 'json', 'md'] }]}
+          title={t(language, 'settings.pluginsSection.chooseSource')}
+          filters={[{ name: t(language, 'settings.pluginsSection.plugins'), extensions: ['zip', 'json', 'md'] }]}
           onCancel={() => { setChoosing(false); setUpdating(null); }}
           onSelect={(path) => void inspect(path)}
         />

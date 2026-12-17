@@ -8,7 +8,7 @@ import { openReferencedFile } from './fileOpening';
 import { resourceKey, type ResourceEntry, type ResourceReference } from '../../services/conversationResources';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSettingsStore } from '../../state/settingsStore';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import type { ReaderTarget } from './readerState';
 import { SearchField, UiIcon as AchbitShellIcon } from '../../ui-components';
 import { UiRegion } from '../../ui-plugins/UiRegion';
@@ -74,7 +74,7 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
   };
   const [selected, setSelected] = useState<string>();
   const revealRow = useRef<((id: string) => void) | null>(null);
-  const nodes = useRef(new Map<string, Node>([['root', { name: chinese ? '文件' : 'Files' }]]));
+  const nodes = useRef(new Map<string, Node>([['root', { name: t(language, 'conversation.resourceTree.files') }]]));
   const lifetime = useRef<AbortController | undefined>(undefined);
   const displayedItems = useRef<ItemInstance<Node>[]>([]);
   const focusItem = (index: number) => {
@@ -107,7 +107,7 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
     getItemName: item => item.getItemData().name,
     isItemFolder: item => item.getId() === 'root' || !!item.getItemData().children || item.getItemData().entry?.kind === 'directory',
     onPrimaryAction: item => open(item.getItemData().entry),
-    createLoadingItemData: () => ({ name: chinese ? '正在读取…' : 'Loading…' }),
+    createLoadingItemData: () => ({ name: t(language, 'conversation.resourceTree.loading') }),
     hotkeys: {
       focusNextItem: { hotkey: 'ArrowDown', handler: () => moveFocus(1) },
       focusPreviousItem: { hotkey: 'ArrowUp', handler: () => moveFocus(-1) },
@@ -270,7 +270,7 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
     if (!item) throw new Error('resource_tree_item_unavailable');
     return item;
   };
-  return <aside ref={treeAnchor} className="resource-tree" hidden={!visible} aria-label={chinese ? '文件树' : 'File tree'}>
+  return <aside ref={treeAnchor} className="resource-tree" hidden={!visible} aria-label={t(language, 'conversation.resourceTree.fileTree')}>
     {actionError && <p className="local-agent__resource-error" role="alert">{actionError}</p>}
     {visible && menu && <ResourceTreeMenu {...menu} sessionId={sessionId} language={language}
       onOpen={() => open(menu.entry, true)} onAttach={onAttach} onClose={closeMenu} onError={setActionError} />}
@@ -298,9 +298,9 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
         openMenu(displayedItem(id).getItemData().entry, anchor, rect.left, rect.bottom);
       },
     }}>
-    <SearchField className="resource-tree__filter" value={filter} onChange={event => setFilter(event.target.value)} placeholder={chinese ? '筛选已加载文件…' : 'Filter loaded files…'} aria-label={chinese ? '筛选文件' : 'Filter files'} />
+    <SearchField className="resource-tree__filter" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t(language, 'conversation.resourceTree.filterLoadedFiles')} aria-label={t(language, 'conversation.resourceTree.filterFiles')} />
     {watchError && <p className="local-agent__resource-error" role="alert">{watchError}</p>}
-    <ResourceTreeRows tree={tree} items={displayed} label={chinese ? '文件' : 'Files'}
+    <ResourceTreeRows tree={tree} items={displayed} label={t(language, 'conversation.resourceTree.files')}
       activeDepth={selectedItem?.getItemMeta().level ?? 0} menuId={menu ? resourceKey(menu.entry.resource) : undefined} reveal={revealRow}>
       {(item, top) => {
         const data = item.getItemData();

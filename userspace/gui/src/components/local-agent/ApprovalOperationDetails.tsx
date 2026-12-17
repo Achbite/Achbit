@@ -2,6 +2,30 @@ import type { EffectPreview } from '@achbit/protocol';
 import { DisclosureSummary } from '../../ui-components';
 import { t, type UiLanguage } from '../../i18n';
 
+// Never discard a custom warning or translate command text. Only the exact
+// Kernel summary can be reconstructed safely from the structured operation.
+export function approvalSummary(preview: EffectPreview, language: UiLanguage): string {
+  const op = preview.operation;
+  if (!op) return preview.summary;
+  const { toolName, arguments: args } = op;
+  const service = toolName === 'browser.service' && args.action === 'start';
+  const shell = toolName === 'bash' || toolName === 'powershell';
+  const target = shell ? args.command : preview.logicalTargets.join(', ');
+  if (typeof target !== 'string') return preview.summary;
+  const format = (locale: UiLanguage) => {
+    const action = service
+      ? t(locale, 'agent.approval.runService', {
+          0: JSON.stringify(args.command), 1: JSON.stringify(args.args), 2: JSON.stringify(args.directory),
+        })
+      : t(locale, target ? 'agent.approval.runTarget' : 'agent.approval.runTool', { 0: toolName, 1: target });
+    if (!service && op.executionScope !== 'host') return action;
+    const reason = typeof args.requestHostPermission === 'string' ? '\n' + args.requestHostPermission : '';
+    return t(locale, 'agent.approval.asHost', { 0: action }) + reason;
+  };
+  const other = language === 'zh-CN' ? 'en-US' : 'zh-CN';
+  return preview.summary === format(other) ? format(language) : preview.summary;
+}
+
 export function ApprovalOperationDetails({ preview, language }: { preview: EffectPreview; language: UiLanguage }) {
   const operation = preview.operation;
   const workspace = operation?.workspaceRoot ?? preview.authorizationContext?.workspaceRoot;

@@ -89,7 +89,7 @@ export function ProjectQuestions({source,language,drafts}:{source:SessionProject
   }) ?? [];
   const own=duties.find(d=>d.sessionId===source.sessionId && d.runId===source.run?.runId);
   return <div className="project-questions" aria-label={t(language,'agent.question.title')}>
-    <ProjectQuestionCards sessionId={source.sessionId} questions={questions} names={own?.names ?? [center?.name ?? (language==='zh-CN'?'中心':'Coordinator')]}
+    <ProjectQuestionCards sessionId={source.sessionId} questions={questions} names={own?.names ?? [center?.name ?? (t(language, 'collaboration.projectQuestions.coordinator'))]}
       subject={own?.subject} language={language} drafts={drafts} busy={false} respond={respond}/>
     {snapshot?.pendingVendorInputs?.map(question=><ProjectQuestionCards key={question.interactionId}
       sessionId={question.vendorSessionId} questions={[question]} names={[snapshot.members.find(member=>member.id===question.memberId)?.name ?? question.memberId]}

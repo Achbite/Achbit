@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { CollaborationAttempt, CollaborationSnapshot, CollaborationTask } from '@achbit/protocol';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary, PanelHeader, UiIcon } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import type { ProjectWorkTarget } from '../local-agent/readerState';
@@ -79,7 +79,7 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
         </Button>}
         {attempt.review.ownerId && <p>{tr('review.owner')} · {memberName(attempt.review.ownerId)}</p>}
         {attempt.review.recovery && <div>
-          <p>{language==='zh-CN'?'上一次复核执行未完成。':'The previous review attempt failed.'} {failureSummary(attempt.review.recovery.reason ?? undefined,language)}</p>
+          <p>{t(language, 'collaboration.attemptControls.reviewFailed')} {failureSummary(attempt.review.recovery.reason ?? undefined,language)}</p>
           <Button size="compact" onClick={()=>open({taskId:attempt.review!.recovery!.failedWakeTaskId,attemptId:attempt.review!.recovery!.failedWakeAttemptId,anchor:'failure'})}>
             {tr('supervision.source')}</Button>
         </div>}
@@ -91,7 +91,7 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
           </Button>;
         })}
         {attempt.review.opinionStatus && <div role={attempt.review.opinionStatus==='blocked'?'alert':'status'}>{tr('review.opinion.'+attempt.review.opinionStatus)}
-          {attempt.review.opinionReason && <details><DisclosureSummary>{language==='zh-CN'?'技术详情':'Technical details'}</DisclosureSummary><pre>{attempt.review.opinionReason}</pre></details>}</div>}
+          {attempt.review.opinionReason && <details><DisclosureSummary>{t(language, 'collaboration.attemptControls.technicalDetails')}</DisclosureSummary><pre>{attempt.review.opinionReason}</pre></details>}</div>}
         {attempt.review.status === 'pending' && !attempt.review.classicWaiting ? <details key={attempt.review.decisionId} className="project-manual-review">
           <DisclosureSummary>{tr('review.manual')}</DisclosureSummary>
           <label>{tr('review.note')}<textarea value={reviewNote} onChange={e => setReviewNote(e.target.value)} /></label>
@@ -111,7 +111,7 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
         <dt>{tr('attempt')}</dt><dd>{target.attemptId}</dd>
         {attempt.replyTo && <><dt>{tr('waiting')}</dt><dd>{attempt.replyTo}</dd></>}
         {attempt.sessionId && <><dt>{tr('sessionId')}</dt><dd>{attempt.sessionId}</dd></>}
-        {attempt.runId && <><dt>Run</dt><dd>{attempt.runId}</dd></>}
+        {attempt.runId && <><dt>{t(language, 'collaboration.attempt.runId')}</dt><dd>{attempt.runId}</dd></>}
       </dl></details>
       {notice && <p role="status">{notice}</p>}
     </div>

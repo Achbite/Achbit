@@ -644,7 +644,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             <CloseButton aria-label={t(language, 'agent.session.cancel')} disabled={catalogBusy} onClick={() => setRemoval(null)} /></PanelHeader>
           <p className="achbit-gui-text-dialog__message">{t(language, 'achbitGui.project.deleteConfirm', { title: removal.title })}</p>
           <label><input type="checkbox" checked={allowSharing} disabled={catalogBusy} onChange={e => setAllowSharing(e.target.checked)} />
-            {language === 'zh-CN' ? '允许这些对话与其他普通对话相互检索' : 'Allow these chats and other independent chats to search one another'}</label>
+            {t(language, 'workbench.achbitWorkbenchLayout.allowHistoryLookup')}</label>
           {removalError && <p className="achbit-gui-text-dialog__error" role="alert">{removalError}</p>}
           <footer><Button disabled={catalogBusy} onClick={() => setRemoval(null)}>{t(language, 'agent.session.cancel')}</Button>
             <Button variant="danger" disabled={catalogBusy} onClick={() => {
@@ -702,7 +702,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <CloseButton aria-label={t(language, 'window.close')} disabled={workspaceManager.loading}
                 onClick={() => setWorkspaceManager(null)} />
             </PanelHeader>
-            <h3 className="achbit-gui-workspace-manager__heading">{language === 'zh-CN' ? '源文件夹' : 'Source folders'}</h3>
+            <h3 className="achbit-gui-workspace-manager__heading">{t(language, 'workbench.achbitWorkbenchLayout.sourceFolders')}</h3>
             <div className="achbit-gui-workspace-manager__list" onMouseDown={(event) => event.stopPropagation()}>
               {!workspaceManager.loading && workspaceManager.records.length === 0 && (
                 <div className="achbit-gui-workspace-manager__empty">

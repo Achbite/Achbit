@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button, DisclosureSummary, ModalDialog, UiIcon } from '../../../ui-components';
 import { clearPackageCache, storageCounts, storageOverview, storageSessions, type ChatCounts, type StorageFilter, type StorageOverview } from '../../../services/storageManagement';
@@ -10,36 +11,41 @@ import { readStorageWhenReady } from '../../../services/storageRead';
 import './dataStorage.css';
 
 const conversationCategories = [
-  ['sessions', '对话记录', 'Messages'], ['attachments', '附件和交付文件', 'Attachments and files'],
-  ['index', '历史索引', 'Search index'], ['memory', '近期任务', 'Task notes'],
+  ['sessions', 'settings.dataStorage.messages'], ['attachments', 'settings.dataStorage.attachmentsAndFiles'],
+  ['index', 'settings.dataStorage.searchIndex'], ['memory', 'settings.dataStorage.taskNotes'],
 ] as const;
-const issues: Record<string, [string, string]> = {
-  changed: ['目录身份已变化', 'Directory replaced'], unfinished: ['创建未完成', 'Creation interrupted'],
-  missing: ['已登记的目录缺失', 'Missing directory'], unclaimed: ['未确认归属', 'Unclaimed'],
-  statistics: ['用量未拆分', 'Breakdown unavailable'], unreadable: ['无法读取', 'Unreadable'],
-  link: ['已跳过链接', 'Link skipped'],
+const issues: Record<string, string> = {
+  changed: 'settings.dataStorage.directoryReplaced', unfinished: 'settings.dataStorage.creationInterrupted',
+  missing: 'settings.dataStorage.missingDirectory', unclaimed: 'settings.dataStorage.unclaimed',
+  statistics: 'settings.dataStorage.breakdownUnavailable', unreadable: 'settings.dataStorage.unreadable',
+  link: 'settings.dataStorage.linkSkipped',
 };
 
 function StorageUsage({ summary, chinese: zh }: { summary: StorageOverview; chinese: boolean }) {
+  const language = zh ? 'zh-CN' : 'en-US';
   const data = summary.storage;
   const size = (key: string) => data.categories[key] ?? 0;
   const conversations = conversationCategories.reduce((total, [key]) => total + size(key), 0);
   const groups = [
-    ['sessions', zh ? '对话数据' : 'Chat data', conversations],
-    ['outputs', zh ? '工具输出' : 'Tool outputs', size('outputs')],
-    ['workdirs', zh ? '工作目录' : 'Workspaces', size('workdirs')],
-    ['cache', zh ? '共享缓存' : 'Shared cache', size('cache')],
-    ['other', zh ? '日志及其他' : 'Logs and other', size('other')],
+    ['sessions', t(language, 'settings.dataStorage.chatData'), conversations],
+    ['outputs', t(language, 'settings.dataStorage.toolOutputs'), size('outputs')],
+    ['workdirs', t(language, 'settings.dataStorage.workspaces'), size('workdirs')],
+    ['cache', t(language, 'settings.dataStorage.sharedCache'), size('cache')],
+    ['other', t(language, 'settings.dataStorage.logsAndOther'), size('other')],
   ] as const;
-  const folderNames: Record<string, string> = zh
-    ? { data: '应用数据', cache: '缓存', logs: '日志', temp: '临时文件', config: '配置' }
-    : { data: 'App data', cache: 'Cache', logs: 'Logs', temp: 'Temporary files', config: 'Configuration' };
+  const folderNames: Record<string, string> = {
+    data: t(language, 'settings.storage.folder.data'),
+    cache: t(language, 'settings.storage.folder.cache'),
+    logs: t(language, 'settings.storage.folder.logs'),
+    temp: t(language, 'settings.storage.folder.temp'),
+    config: t(language, 'settings.storage.folder.config'),
+  };
   const stats = [
-    [zh ? '主对话' : 'Chats', summary.main], [zh ? '独立分支' : 'Branches', summary.branches],
-    [zh ? '用户消息' : 'User messages', summary.messages], [zh ? '子代理' : 'Child agents', summary.agents],
-    [zh ? '执行次数' : 'Runs', summary.runs],
+    [t(language, 'settings.dataStorage.chats'), summary.main], [t(language, 'settings.dataStorage.branches'), summary.branches],
+    [t(language, 'settings.dataStorage.userMessages'), summary.messages], [t(language, 'settings.dataStorage.childAgents'), summary.agents],
+    [t(language, 'settings.dataStorage.runs'), summary.runs],
   ] as const;
-  return <section className="storage-usage" aria-label={zh ? '存储用量' : 'Storage usage'}>
+  return <section className="storage-usage" aria-label={t(language, 'settings.dataStorage.storageUsage')}>
     <div className="storage-distribution" aria-hidden="true">
       {groups.map(([key, , value]) => <span key={key} data-kind={key} style={{ flexGrow: value }} />)}
     </div>
@@ -49,52 +55,49 @@ function StorageUsage({ summary, chinese: zh }: { summary: StorageOverview; chin
       </div>)}
     </dl>
     <details>
-      <DisclosureSummary>{zh ? '工具输出明细' : 'Tool output breakdown'}</DisclosureSummary>
+      <DisclosureSummary>{t(language, 'settings.dataStorage.toolOutputBreakdown')}</DisclosureSummary>
       <dl className="storage-breakdown">
-        <div><dt>{zh ? '模型通信原始归档' : 'Raw model traffic'}</dt><dd>{bytes(data.providerArchiveBytes)}</dd></div>
-        <div><dt>{zh ? '文件变更快照' : 'File change snapshots'}</dt><dd>{bytes(data.fileChangeBytes)}</dd></div>
-        <div><dt>{zh ? '其他输出' : 'Other outputs'}</dt><dd>{bytes(Math.max(0, size('outputs') - data.providerArchiveBytes - data.fileChangeBytes))}</dd></div>
+        <div><dt>{t(language, 'settings.dataStorage.rawModelTraffic')}</dt><dd>{bytes(data.providerArchiveBytes)}</dd></div>
+        <div><dt>{t(language, 'settings.dataStorage.fileChangeSnapshots')}</dt><dd>{bytes(data.fileChangeBytes)}</dd></div>
+        <div><dt>{t(language, 'settings.dataStorage.otherOutputs')}</dt><dd>{bytes(Math.max(0, size('outputs') - data.providerArchiveBytes - data.fileChangeBytes))}</dd></div>
       </dl>
-      <p className="settings-field__description">{zh ? '已计入工具输出，随所属对话一起管理。' : 'Included in tool outputs and managed with the associated chats.'}</p>
+      <p className="settings-field__description">{t(language, 'settings.dataStorage.toolOutputOwnership')}</p>
     </details>
     <details>
-      <DisclosureSummary>{zh ? '对话数据明细' : 'Chat data breakdown'}</DisclosureSummary>
-      <dl className="storage-breakdown">{conversationCategories.map(([key, name, en]) => <div key={key}>
-        <dt>{zh ? name : en}</dt><dd>{bytes(size(key))}</dd>
+      <DisclosureSummary>{t(language, 'settings.dataStorage.chatDataBreakdown')}</DisclosureSummary>
+      <dl className="storage-breakdown">{conversationCategories.map(([key, name]) => <div key={key}>
+        <dt>{t(language, name)}</dt><dd>{bytes(size(key))}</dd>
       </div>)}</dl>
     </details>
     <details>
-      <DisclosureSummary>{zh ? '各文件夹用量' : 'Storage by folder'}</DisclosureSummary>
+      <DisclosureSummary>{t(language, 'settings.dataStorage.storageByFolder')}</DisclosureSummary>
       {data.folders.map(folder => <div className="storage-row" key={folder.name}>
         <div><strong>{folderNames[folder.name] ?? folder.name}</strong><p className="settings-field__description">{folder.path}</p></div>
         <span>{bytes(folder.bytes)}</span>
       </div>)}
-      <p className="settings-field__description">{zh
-        ? '文件大小合计 ' + bytes(data.logicalBytes) + '。数据库中的共享页和预留空间可能不会立即释放。'
-        : 'Logical size ' + bytes(data.logicalBytes) + '. Shared and reserved database pages may remain allocated.'}</p>
-      <p className="settings-field__description">{zh
-        ? '共享 ' + bytes(data.sharedBytes) + ' · 可重建 ' + bytes(data.rebuildableBytes) + '。两项可能重叠，已计入总量。'
-        : 'Shared ' + bytes(data.sharedBytes) + ' · Rebuildable ' + bytes(data.rebuildableBytes) + '. These may overlap and are included above.'}</p>
+      <p className="settings-field__description">{t(language, 'settings.storage.logicalSize', { size: bytes(data.logicalBytes) })}</p>
+      <p className="settings-field__description">{t(language, 'settings.storage.shared', { size: bytes(data.sharedBytes), rebuildable: bytes(data.rebuildableBytes) })}</p>
     </details>
     <details>
-      <DisclosureSummary>{zh ? '会话统计与模型用量' : 'Chat activity and model usage'}</DisclosureSummary>
+      <DisclosureSummary>{t(language, 'settings.dataStorage.activityAndUsage')}</DisclosureSummary>
       <dl className="storage-totals">{stats.map(([label, value]) => <div key={label}>
         <dt>{label}</dt><dd>{value.toLocaleString()}</dd>
       </div>)}</dl>
-      {summary.indexing > 0 && <p className="settings-field__description">{zh ? '消息索引正在更新，统计暂不完整。' : 'Message counts are partial while indexing.'}</p>}
-      <p className="settings-field__description">{zh ? '已记录的模型用量' : 'Recorded model usage'} · {summary.usage.reported.toLocaleString()} / {summary.usage.calls.toLocaleString()} {zh ? '次请求' : 'requests'} · {zh ? '输入' : 'Input'} {summary.usage.input?.toLocaleString() ?? '—'} · {zh ? '输出' : 'Output'} {summary.usage.output?.toLocaleString() ?? '—'} tokens</p>
+      {summary.indexing > 0 && <p className="settings-field__description">{t(language, 'settings.dataStorage.partialMessageCount')}</p>}
+      <p className="settings-field__description">{t(language, 'settings.dataStorage.recordedModelUsage')} · {summary.usage.reported.toLocaleString()} / {summary.usage.calls.toLocaleString()} {t(language, 'settings.dataStorage.requests')} · {t(language, 'settings.dataStorage.input')} {summary.usage.input?.toLocaleString() ?? '—'} · {t(language, 'settings.dataStorage.output')} {summary.usage.output?.toLocaleString() ?? '—'} tokens</p>
     </details>
     {data.issueCount > 0 && <details>
-      <DisclosureSummary>{zh ? '需要核查' : 'Needs review'} · {data.issueCount.toLocaleString()}</DisclosureSummary>
-      <p className="settings-field__description">{zh ? '这些项目不会自动删除。最多显示前 32 项。' : 'These items will not be removed automatically. Showing up to 32.'}</p>
+      <DisclosureSummary>{t(language, 'settings.dataStorage.needsReview')} · {data.issueCount.toLocaleString()}</DisclosureSummary>
+      <p className="settings-field__description">{t(language, 'settings.dataStorage.preservedItems')}</p>
       {data.issues.map((issue, index) => <div className="storage-issue" key={index}>
-        <strong>{issues[issue.kind]?.[zh ? 0 : 1] ?? issue.kind}</strong><span>{issue.path}</span>
+        <strong>{Object.hasOwn(issues, issue.kind) ? t(language, issues[issue.kind]) : issue.kind}</strong><span>{issue.path}</span>
       </div>)}
     </details>}
   </section>;
 }
 
 export default function DataStorage({ chinese: zh, active }: { chinese: boolean; active: boolean }) {
+  const language = zh ? 'zh-CN' : 'en-US';
   const identity = useUiOwner('storage');
   const ready = useLocalAgentStore(state => state.runtimeReady);
   const startupError = useLocalAgentStore(state => state.errorSource === 'initialization' ? state.error : null);
@@ -174,65 +177,60 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
   const manage = (key: StorageFilter, label: string, description: string, review = false) =>
     <div className="storage-row">
       <div><strong>{label}</strong><p className="settings-field__description">{description}</p></div>
-      <Button variant="secondary" {...identity.action('manage.' + key, 'click')} aria-label={(review ? (zh ? '查看' : 'Review ') : (zh ? '管理' : 'Manage ')) + label}
-        disabled={!ready || clearing} onClick={() => setFilter(key)}>{review ? (zh ? '查看' : 'Review') : (zh ? '管理' : 'Manage')}</Button>
+      <Button variant="secondary" {...identity.action('manage.' + key, 'click')} aria-label={t(language, review ? 'settings.dataStorage.reviewLabel' : 'settings.dataStorage.manageLabel', { label })}
+        disabled={!ready || clearing} onClick={() => setFilter(key)}>{t(language, review ? 'settings.dataStorage.reviewAction' : 'settings.dataStorage.manageAction')}</Button>
     </div>;
-  const inactive = estimate && !stale ? (zh
-    ? '至少 30 天未更新 · ' + estimate.total + ' 个对话 · 私有文件 ' + bytes(estimate.privateBytes)
-    : 'Idle for 30+ days · ' + estimate.total + ' chats · Private files ' + bytes(estimate.privateBytes))
-    : (zh ? '查看至少 30 天未更新的对话和所属文件。' : 'Review chats idle for 30 days or more and their files.');
+  const inactive = estimate && !stale ? (t(language, 'settings.storage.inactive', { count: estimate.total, size: bytes(estimate.privateBytes) }))
+    : (t(language, 'settings.dataStorage.inactiveChatsHint'));
 
   return <div className="storage-page">
-    <h2 className="settings-title">{zh ? '数据与存储' : 'Data & storage'}</h2>
+    <h2 className="settings-title">{t(language, 'settings.dataStorage.dataStorage')}</h2>
     <section className="storage-scan">
       <div className="storage-heading">
-        <h3>{storage ? (zh ? 'Achbit 占用 ' : 'Achbit uses ') + bytes(storage.totalBytes) : (zh ? '设备存储' : 'Device storage')}</h3>
+        <h3>{storage ? (t(language, 'settings.dataStorage.achbitUses')) + bytes(storage.totalBytes) : (t(language, 'settings.dataStorage.deviceStorage'))}</h3>
         <Button variant={storage ? 'secondary' : 'primary'} {...identity.action('scan', 'click')} disabled={!ready || busy || clearing} onClick={() => void scan()}>
           <UiIcon name={storage ? 'refresh' : 'search'} size={14} />
-          {busy ? (zh ? '扫描中…' : 'Scanning…') : storage ? (zh ? '重新扫描' : 'Scan again') : (zh ? '扫描空间' : 'Scan storage')}
+          {busy ? (t(language, 'settings.dataStorage.scanning')) : storage ? (t(language, 'settings.dataStorage.scanAgain')) : (t(language, 'settings.dataStorage.scanStorage'))}
         </Button>
       </div>
       {busy ? <div className="storage-progress" role="status">
-        <progress aria-label={zh ? '扫描空间' : 'Scanning storage'} />
-        <p className="settings-field__description">{zh ? '正在检查对话、工作目录和缓存…' : 'Checking chats, workspaces and caches…'}</p>
-      </div> : !storage ? <p className="settings-field__description">{zh ? '查看对话、工作目录和缓存的占用，选择要清理的项目。扫描不会删除文件。'
-        : 'Check the space used by chats, workspaces and caches. Scanning leaves all files intact.'}</p>
-        : stale && <p className="settings-field__description" role="status">{zh ? '显示上次扫描的占用。重新扫描可更新数据。' : 'Showing previous usage. Scan again to update it.'}</p>}
+        <progress aria-label={t(language, 'settings.dataStorage.scanningStorage')} />
+        <p className="settings-field__description">{t(language, 'settings.dataStorage.scanningHint')}</p>
+      </div> : !storage ? <p className="settings-field__description">{t(language, 'settings.dataStorage.scanHint')}</p>
+        : stale && <p className="settings-field__description" role="status">{t(language, 'settings.dataStorage.staleScan')}</p>}
       {active && !ready && (startupError ? <p role="alert" className="settings-error">{startupError}</p>
-        : <p role="status">{zh ? '正在启动，稍后自动更新…' : 'Starting up. This page will update automatically…'}</p>)}
+        : <p role="status">{t(language, 'settings.dataStorage.starting')}</p>)}
       {error && <p role="alert" className="settings-error">{error}</p>}
     </section>
     {summary && storage && <>
       <StorageUsage summary={summary} chinese={zh} />
       <section className="settings-group">
-        <h3 className="settings-card__title">{zh ? '清理空间' : 'Free up space'}</h3>
+        <h3 className="settings-card__title">{t(language, 'settings.dataStorage.freeUpSpace')}</h3>
         <div className="settings-card settings-card__body">
           <div className="storage-row">
-            <div><strong>{cleared ? (zh ? '缓存已清理' : 'Cache cleared') : (zh ? '可清理缓存' : 'Removable cache') + ' · ' + bytes(storage.reclaimableBytes)}</strong>
-              <p className="settings-field__description">{zh ? '仅清理可重新下载的依赖包，保留对话和工作文件。' : 'Remove downloaded packages only. Chats and working files are kept.'}</p>
+            <div><strong>{cleared ? (t(language, 'settings.dataStorage.cacheCleared')) : (t(language, 'settings.dataStorage.removableCache')) + ' · ' + bytes(storage.reclaimableBytes)}</strong>
+              <p className="settings-field__description">{t(language, 'settings.dataStorage.packageRemovalScope')}</p>
             </div>
             <Button variant="secondary" {...identity.action('cache.review', 'click')} disabled={!ready || busy || clearing || cleared || !storage.cachePreview}
-              onClick={() => { setPreview(storage); setChecked(false); }}>{zh ? '查看' : 'Review'}</Button>
+              onClick={() => { setPreview(storage); setChecked(false); }}>{t(language, 'settings.dataStorage.reviewAction')}</Button>
           </div>
-          {manage('inactive', zh ? '不活跃的对话' : 'Inactive chats', inactive, true)}
+          {manage('inactive', t(language, 'settings.dataStorage.inactiveChats'), inactive, true)}
         </div>
       </section>
     </>}
     <section className="settings-group">
-      <h3 className="settings-card__title">{zh ? '会话管理' : 'Chat management'}</h3>
+      <h3 className="settings-card__title">{t(language, 'settings.dataStorage.chatManagement')}</h3>
       <div className="settings-card settings-card__body">
         {ready && countError && <div className="storage-row">
           <p className="settings-error" role="alert">{countError}</p>
-          <Button size="compact" onClick={() => setRevision(n => n + 1)}>{zh ? '重试' : 'Retry'}</Button>
+          <Button size="compact" onClick={() => setRevision(n => n + 1)}>{t(language, 'settings.dataStorage.retry')}</Button>
         </div>}
-        {manage('all', zh ? '全部对话' : 'All chats', counts ? (zh
-          ? (counts.sessions - counts.branches) + ' 个主对话 · ' + counts.branches + ' 个独立分支'
-          : (counts.sessions - counts.branches) + ' chats · ' + counts.branches + ' branches')
-          : (zh ? '搜索、归档或删除对话。' : 'Find, archive or delete chats.'))}
-        {manage('archived', (zh ? '已归档的对话' : 'Archived chats') + (counts ? ' · ' + counts.archived : ''),
-          zh ? '恢复或删除已归档的对话。' : 'Restore or delete archived chats.')}
-        {!!counts?.pending && manage('pending', (zh ? '未完成的清理' : 'Pending cleanup') + ' · ' + counts.pending,
-          zh ? '查看中断的清理任务并继续。' : 'Review interrupted cleanup jobs and resume them.', true)}
+        {manage('all', t(language, 'settings.dataStorage.allChats'), counts ? (t(language, 'settings.storage.summary', { chats: counts.sessions - counts.branches, branches: counts.branches }))
+          : (t(language, 'settings.dataStorage.manageChats')))}
+        {manage('archived', (t(language, 'settings.dataStorage.archivedChats')) + (counts ? ' · ' + counts.archived : ''),
+          t(language, 'settings.dataStorage.archivedChatsHint'))}
+        {!!counts?.pending && manage('pending', (t(language, 'settings.dataStorage.pendingCleanup')) + ' · ' + counts.pending,
+          t(language, 'settings.dataStorage.interruptedCleanup'), true)}
       </div>
     </section>
     {active && ready && <HistorySettings chinese={zh} />}
@@ -243,16 +241,15 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
       setRevision(n => n + 1);
       if (removed) setStale(true);
     }} onClose={() => setFilter(null)} />}
-    {active && ready && preview && <ModalDialog className="storage-modal" aria-label={zh ? '清理缓存' : 'Clear cache'} busy={clearing} onClose={() => setPreview(null)}>
+    {active && ready && preview && <ModalDialog className="storage-modal" aria-label={t(language, 'settings.dataStorage.clearCache')} busy={clearing} onClose={() => setPreview(null)}>
       <div className="storage-sheet storage-sheet--small">
-        <h3>{zh ? '清理缓存' : 'Clear cache'}</h3>
+        <h3>{t(language, 'settings.dataStorage.clearCache')}</h3>
         <label className="storage-cache-choice"><input type="checkbox" checked={checked} disabled={clearing}
-          onChange={e => setChecked(e.target.checked)} />{zh ? 'npm、pip 和 Yarn 依赖缓存' : 'npm, pip and Yarn caches'} · {bytes(preview.reclaimableBytes)}</label>
-        <p>{zh ? '下次安装依赖可能需要重新下载。保留运行中的任务、项目文件、对话、工具输出及未确认归属的数据。'
-          : 'Packages may need to be downloaded again. Running tasks, project files, chats, tool outputs and unclaimed data are protected.'}</p>
-        {preview.pendingCache > 0 && <p>{zh ? '继续上次中断的缓存清理' : 'Resume interrupted cache cleanup'} · {preview.pendingCache}</p>}
-        <footer><Button disabled={clearing} onClick={() => setPreview(null)}>{zh ? '取消' : 'Cancel'}</Button>
-          <Button disabled={!checked || clearing} variant="danger" {...identity.action('cache.confirm', 'click')} onClick={() => void clear()}>{clearing ? (zh ? '正在清理…' : 'Clearing…') : (zh ? '清理缓存' : 'Clear cache')}</Button></footer>
+          onChange={e => setChecked(e.target.checked)} />{t(language, 'settings.dataStorage.npmPipAndYarnCaches')} · {bytes(preview.reclaimableBytes)}</label>
+        <p>{t(language, 'settings.dataStorage.downloadWarning')}</p>
+        {preview.pendingCache > 0 && <p>{t(language, 'settings.dataStorage.resumeCleanup')} · {preview.pendingCache}</p>}
+        <footer><Button disabled={clearing} onClick={() => setPreview(null)}>{t(language, 'settings.dataStorage.cancel')}</Button>
+          <Button disabled={!checked || clearing} variant="danger" {...identity.action('cache.confirm', 'click')} onClick={() => void clear()}>{clearing ? (t(language, 'settings.dataStorage.clearing')) : (t(language, 'settings.dataStorage.clearCache'))}</Button></footer>
       </div>
     </ModalDialog>}
   </div>;

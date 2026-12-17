@@ -69,10 +69,10 @@ function AttachmentPreview({ sessionId, reference, references, language, label, 
   if (current?.image?.kind === 'text') return <Button {...identity} size="compact" className={className}
     title={reference.displayName} onClick={onOpen}>{note}</Button>;
   if (error !== undefined) return <details className="local-agent__attachment-unavailable">
-    <DisclosureSummary title={reference.displayName}>{label ?? reference.displayName} · {language === 'zh-CN' ? '预览不可用' : 'Preview unavailable'}</DisclosureSummary>
+    <DisclosureSummary title={reference.displayName}>{label ?? reference.displayName} · {t(language, 'conversation.messageAttachments.previewUnavailable')}</DisclosureSummary>
     <p>{error}</p>
-    <Button size="compact" onClick={() => setFailure(null)}>{language === 'zh-CN' ? '重试预览' : 'Retry preview'}</Button>
-    <Button {...identity} size="compact" onClick={onOpen}>{language === 'zh-CN' ? '打开原引用' : 'Open original reference'}</Button>
+    <Button size="compact" onClick={() => setFailure(null)}>{t(language, 'conversation.messageAttachments.retryPreview')}</Button>
+    <Button {...identity} size="compact" onClick={onOpen}>{t(language, 'conversation.messageAttachments.openOriginalReference')}</Button>
   </details>;
   const url = current?.image.kind === 'image' ? current.image.url : undefined;
   const decodeError = () => { setResult(null); setFailure({ key, reason: t(language, 'content.image.decodeError') }); };
@@ -95,7 +95,7 @@ export function MessageAttachments({ sessionId, references, language, onOpen, on
       const annotation = isAnnotation(reference);
       return annotation || isImageAttachment(reference)
         ? <AttachmentPreview key={reference.referenceId} sessionId={sessionId} reference={reference} references={references}
-            label={annotation ? `${language === 'zh-CN' ? '标注' : 'Annotation'} ${annotations.indexOf(reference) + 1}` : undefined}
+            label={annotation ? `${t(language, 'conversation.messageAttachments.annotation')} ${annotations.indexOf(reference) + 1}` : undefined}
             language={language} identity={identity(reference)} onOpen={open} />
         : <FileAttachmentCard key={reference.referenceId} attachmentId={reference.referenceId} kind={reference.kind} name={reference.displayName}
             source={retainedAttachment(sessionId, reference)} mediaType={reference.mediaType} byteLength={reference.byteLength}

@@ -67,7 +67,7 @@ export default function SessionModelSelector({ language, profiles, connections =
   try { controlStyle = reasoningControlStyle(defaults[REASONING_CONTROL_SETTING]); } catch (cause) { styleError = String(cause); }
   const rootRef = useRef<HTMLDivElement>(null), menuRef = useRef<HTMLDivElement>(null), triggerRef = useRef<HTMLButtonElement>(null);
   useViewportBounds(menuRef, panelState !== 'closed');
-  const menuId = useId(), theme = useDisplayTheme(), chinese = language === 'zh-CN';
+  const menuId = useId(), theme = useDisplayTheme();
   const selected = profiles.find(profile => profile.id === selectedProfileId);
   const effectiveEffort = selected?.thinking === 'disabled' ? null : reasoningEffortOverride ?? selected?.reasoningEffort ?? null;
   const candidate = profiles.find(profile => profile.id === (candidateId ?? selectedProfileId));
@@ -91,10 +91,10 @@ export default function SessionModelSelector({ language, profiles, connections =
       setActionError(cause instanceof Error ? cause.message : String(cause));
     }
   };
-  const title = (selected?.name ?? selectedProfileId ?? (chinese ? '选择模型' : 'Choose model')) + (selectedProfileId && !selected?.enabled ? ` · ${t(language, selected ? 'agent.profile.disabled' : 'agent.profile.missing')}` : '');
+  const title = (selected?.name ?? selectedProfileId ?? (t(language, 'conversation.sessionModelSelector.chooseModel'))) + (selectedProfileId && !selected?.enabled ? ` · ${t(language, selected ? 'agent.profile.disabled' : 'agent.profile.missing')}` : '');
   const effortLabel = selected?.thinking === 'disabled'
-    ? (chinese ? '不适用' : 'Not applicable')
-    : effectiveEffort ? t(language, `settings.llm.effort.${effectiveEffort}`) : connectedModelReasoningEfforts(selected, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (chinese ? '选择强度' : 'Choose level');
+    ? (t(language, 'conversation.sessionModelSelector.notApplicable'))
+    : effectiveEffort ? t(language, `settings.llm.effort.${effectiveEffort}`) : connectedModelReasoningEfforts(selected, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'));
   const dismissMenu = () => {
     const showExit = menuRef.current?.querySelector('.achbit-reasoning-slider:is([data-max-effort], [data-flowing])')
       && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -141,7 +141,7 @@ export default function SessionModelSelector({ language, profiles, connections =
       {panelState !== 'closed' && <div {...identity.part('menu')} id={menuId} ref={menuRef}
         role={open ? 'dialog' : undefined} tabIndex={-1} className="achbit-session-model__menu" data-native-overlay={open || undefined}
         inert={!open} aria-hidden={!open || undefined} style={open ? undefined : { pointerEvents: 'none', zIndex: 0 }}
-        aria-label={chinese ? '模型与推理强度' : 'Model and reasoning'} onKeyDown={event => {
+        aria-label={t(language, 'conversation.sessionModelSelector.modelAndReasoning')} onKeyDown={event => {
           if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation();
             if (choosingModel) setChoosingModel(false); else close();
@@ -160,9 +160,9 @@ export default function SessionModelSelector({ language, profiles, connections =
         }}>
         {choosingModel ? <>
           <button {...identity.action('back', 'click')} type="button" className="achbit-session-model__menu-back" onClick={() => setChoosingModel(false)}>
-            <AchbitShellIcon name="chevronLeft" size={16} />{chinese ? '选择模型' : 'Choose model'}
+            <AchbitShellIcon name="chevronLeft" size={16} />{t(language, 'conversation.sessionModelSelector.chooseModel')}
           </button>
-          <div className="achbit-session-model__model-list" role="menu" aria-label={chinese ? '模型' : 'Models'}>
+          <div className="achbit-session-model__model-list" role="menu" aria-label={t(language, 'conversation.sessionModelSelector.models')}>
           {connections.filter(connection => profiles.some(profile => profile.enabled && profile.connectionId === connection.id)).map(connection => <React.Fragment key={connection.id}>
             <div className="achbit-session-model__menu-title">{connection.name}</div>
             {profiles.filter(profile => profile.enabled && profile.connectionId === connection.id).map(profile => <button
@@ -187,7 +187,7 @@ export default function SessionModelSelector({ language, profiles, connections =
             {subagentHelp.help}
             <button {...identity.action('models', 'click')} type="button" className="achbit-session-model__current" aria-haspopup="menu" onClick={() => setChoosingModel(true)}>
               <strong>{candidate?.thinking === 'disabled' ? t(language, 'agent.profile.thinkingDisabled')
-                : candidateEffort ? t(language, `settings.llm.effort.${candidateEffort}`) : connectedModelReasoningEfforts(candidate, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (chinese ? '选择强度' : 'Choose level')}</strong>
+                : candidateEffort ? t(language, `settings.llm.effort.${candidateEffort}`) : connectedModelReasoningEfforts(candidate, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'))}</strong>
               <span><b>{candidate?.name ?? title}</b><AchbitShellIcon name="chevronRight" size={14} /></span>
             </button>
             <IconButton {...identity.action('settings', 'click')} icon="settings" className="achbit-session-model__settings"

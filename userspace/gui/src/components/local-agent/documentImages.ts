@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { resourceKey, type ResourceReference } from '../../services/conversationResources';
 import type { ConversationHost } from './ConversationHost';
 import type { ReaderTarget } from './readerState';
@@ -26,7 +26,7 @@ async function boundPickedDocument(host: ConversationHost, session: string, path
 export function documentImageLoader(host: ConversationHost, session: string | null, target: DocumentTarget, language: UiLanguage): ConversationHost['loadImage'] {
   let origin: ResourceReference | undefined = target.kind === 'workspace' ? { workspaceId: target.workspaceId, logicalPath: target.logicalPath }
     : target.kind === 'resource' ? target.resource : undefined;
-  const unavailable = () => new Error(language === 'zh-CN' ? '相对图片需要位于文档获准读取的目录中。' : 'A relative image must be inside a directory this document can read.');
+  const unavailable = () => new Error(t(language, 'conversation.documentImages.relativeImageScope'));
   return async (_session, source, signal) => {
     signal.throwIfAborted();
     if (/^(?:https?|workspace|artifact):\/\//iu.test(source)) return host.loadImage(session, source, signal);

@@ -188,7 +188,7 @@ function InlineFileChange({ sessionId, groupId, file }: { sessionId: string; gro
             </div>;
           })}
         </div>
-        {state.preview.truncated && <p className="conversation-inline-notice">{language === 'zh-CN' ? '仅显示部分变更' : 'Showing part of the changes'}</p>}
+        {state.preview.truncated && <p className="conversation-inline-notice">{t(language, 'conversation.fileChanges.showingPartOfTheChanges')}</p>}
       </>}
   </div>;
 }

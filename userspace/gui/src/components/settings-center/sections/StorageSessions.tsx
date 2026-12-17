@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, CloseButton, DisclosureSummary, IconButton, ModalDialog, NativeSelect, PanelHeader } from '../../../ui-components';
 import { canCleanInactive, changeArchive, removeInactiveChats, storageSessions } from '../../../services/storageManagement';
@@ -11,6 +12,7 @@ import { bytes, failure } from './storage/storageFormat';
 export function SessionManager({ identity, chinese: zh, initial, scan, onClose, onChange }: {
   identity: StorageIdentity; chinese: boolean; initial: StorageFilter; scan?: StorageScan; onClose(): void; onChange(removed: boolean): void;
 }) {
+  const language = zh ? 'zh-CN' : 'en-US';
   const [view, setView] = useState<StorageQuery>({ filter: initial, query: '', inactiveDays: 30, sort: 'recent' });
   const [search, setSearch] = useState(false);
   const [after, setAfter] = useState<Page['next']>(null);
@@ -91,7 +93,7 @@ export function SessionManager({ identity, chinese: zh, initial, scan, onClose, 
       setConfirm(null); setBusy(false); setSelected([]); setAfter(null); setReload(value => value + 1); onChange(remove);
     }
   };
-  const title = zh ? '管理对话' : 'Manage chats';
+  const title = t(language, 'settings.storageSessions.manageChats');
   const failed = results.filter(r => r.failed).length;
   return <ModalDialog className="storage-modal" onClose={onClose} busy={busy} aria-label={title}>
     <div className="storage-sheet storage-sheet--manager">
@@ -100,68 +102,68 @@ export function SessionManager({ identity, chinese: zh, initial, scan, onClose, 
         <div className="storage-actions">
           <SessionFilters identity={identity} zh={zh} scan={scan} busy={busy} view={view} update={update} />
           <IconButton icon="search" ref={searchButton} {...identity.action('search', 'click')} disabled={busy}
-            aria-label={zh ? '搜索对话' : 'Search chats'} aria-expanded={search} aria-controls={search ? searchId : undefined}
+            aria-label={t(language, 'settings.storageSessions.searchChats')} aria-expanded={search} aria-controls={search ? searchId : undefined}
             aria-keyshortcuts="Control+F Meta+F" onClick={() => search ? closeSearch() : setSearch(true)} />
-          <CloseButton aria-label={zh ? '关闭' : 'Close'} onClick={onClose} disabled={busy}/>
+          <CloseButton aria-label={t(language, 'settings.storageSessions.close')} onClick={onClose} disabled={busy}/>
         </div>
       </PanelHeader>
       {search && <input className="settings-field__input storage-search" type="search" id={searchId} ref={input}
-        maxLength={120} value={view.query} disabled={busy} aria-label={zh ? '搜索对话标题或项目' : 'Search by chat title or project'}
-        placeholder={zh ? '搜索对话标题或项目' : 'Search by chat title or project'}
+        maxLength={120} value={view.query} disabled={busy} aria-label={t(language, 'settings.storageSessions.searchPlaceholder')}
+        placeholder={t(language, 'settings.storageSessions.searchPlaceholder')}
         onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); closeSearch(); } }}
         onChange={e => update({ query: e.target.value })} />}
       <div className="storage-summary">
-        {inactive ? <NativeSelect className="settings-field__select" disabled={busy} aria-label={zh ? '不活跃时长' : 'Inactivity period'}
+        {inactive ? <NativeSelect className="settings-field__select" disabled={busy} aria-label={t(language, 'settings.storageSessions.inactivityPeriod')}
           value={view.inactiveDays} onChange={e => update({ inactiveDays: Number(e.target.value) })}>
-          {[7, 30, 90, 180, 365].map(n => <option value={n} key={n}>{zh ? '至少 ' + n + ' 天未更新' : 'Idle for ' + n + '+ days'}</option>)}
-        </NativeSelect> : <span>{storageFilterLabels[view.filter][zh ? 0 : 1]}</span>}
-        {view.sort !== 'recent' && <span>{storageSortLabels[view.sort][zh ? 0 : 1]}</span>}
-        {page && <span className="storage-summary-total">{zh ? '共 ' + page.total + ' 个' : page.total + ' chats'}
-          {!light && (zh ? ' · 私有文件 ' : ' · Private files ') + bytes(page.privateBytes)}</span>}
+          {[7, 30, 90, 180, 365].map(n => <option value={n} key={n}>{t(language, 'settings.storage.idle', { days: n })}</option>)}
+        </NativeSelect> : <span>{t(language, storageFilterLabels[view.filter])}</span>}
+        {view.sort !== 'recent' && <span>{t(language, storageSortLabels[view.sort])}</span>}
+        {page && <span className="storage-summary-total">{t(language, 'settings.storage.total', { count: page.total })}
+          {!light && (t(language, 'settings.storageSessions.privateFiles')) + bytes(page.privateBytes)}</span>}
       </div>
       {(error || pageError) && <div className="storage-feedback" role="alert">{[error, pageError].filter(Boolean).join(' · ')}
-        <Button disabled={loading || busy} onClick={() => { setError(''); setReload(n => n + 1); }}>{zh ? '刷新' : 'Refresh'}</Button>
+        <Button disabled={loading || busy} onClick={() => { setError(''); setReload(n => n + 1); }}>{t(language, 'settings.storageSessions.refresh')}</Button>
       </div>}
       {results.length > 0 && <details className="storage-feedback" open={failed > 0}>
-        <DisclosureSummary>{zh ? '已删除 ' + (results.length - failed) + ' 个 · 未完成 ' + failed + ' 个' : (results.length - failed) + ' removed · ' + failed + ' not completed'}</DisclosureSummary>
-        {results.map(result => <p key={result.row.id}>{result.row.title} · {result.failed ? failure(result.error, zh) : zh ? '已删除' : 'Removed'}</p>)}
+        <DisclosureSummary>{t(language, 'settings.storage.result', { removed: results.length - failed, failed })}</DisclosureSummary>
+        {results.map(result => <p key={result.row.id}>{result.row.title} · {result.failed ? failure(result.error, zh) : t(language, 'settings.storageSessions.removed')}</p>)}
       </details>}
       <div className="storage-scroll" ref={list} aria-busy={loading}>
         {page?.items.map(row => <div key={row.id} className="storage-row storage-entry">
           {inactive && <input type="checkbox" disabled={busy || !canCleanInactive(row)} checked={selected.includes(row.id)}
-            aria-label={(zh ? '选择 ' : 'Select ') + row.title} onChange={e => {
+            aria-label={(t(language, 'settings.storageSessions.select')) + row.title} onChange={e => {
               const checked = e.target.checked;
               setSelected(previous => checked ? [...previous, row.id] : previous.filter(id => id !== row.id));
             }} />}
           <div className="storage-description"><strong>{row.title}</strong>
             <p className="settings-field__description">{[
-              row.project, row.branch && (zh ? '分支' : 'Branch'), row.archived && (zh ? '已归档' : 'Archived'),
-              row.active && (zh ? '运行中' : 'Running'), new Date(row.touched).toLocaleDateString(zh ? 'zh-CN' : 'en-US'),
-              row.agents > 0 && (zh ? '子代理 ' : 'Agents ') + row.agents, !light && bytes(row.privateBytes).replace(' ', '\u00a0'),
-              inactive && !canCleanInactive(row) && (zh ? '无法核验，请刷新' : 'Refresh to verify'),
+              row.project, row.branch && (t(language, 'settings.storageSessions.branch')), row.archived && (t(language, 'settings.storageSessions.archived')),
+              row.active && (t(language, 'settings.storageSessions.running')), new Date(row.touched).toLocaleDateString(zh ? 'zh-CN' : 'en-US'),
+              row.agents > 0 && (t(language, 'settings.storageSessions.agents')) + row.agents, !light && bytes(row.privateBytes).replace(' ', '\u00a0'),
+              inactive && !canCleanInactive(row) && (t(language, 'settings.storageSessions.refreshToVerify')),
             ].filter(Boolean).join(' · ')}</p>
           </div>
           <div className="storage-actions">
             {!row.pending && <Button variant="secondary" size="compact" disabled={busy || (row.active && !row.archived)}
               onClick={() => void act([row], false)}>
-              {row.archived ? (zh ? '恢复' : 'Restore') : (zh ? '归档' : 'Archive')}
+              {row.archived ? (t(language, 'settings.storageSessions.restore')) : (t(language, 'settings.storageSessions.archive'))}
             </Button>}
             <Button size="compact" disabled={busy || (inactive && !canCleanInactive(row))} onClick={() => setConfirm([row])}>
-              {row.pending ? (zh ? '继续清理' : 'Resume cleanup') : (zh ? '删除' : 'Delete')}
+              {row.pending ? (t(language, 'settings.storageSessions.resumeCleanup')) : (t(language, 'settings.storageSessions.delete'))}
             </Button>
           </div>
         </div>)}
-        {loading && <p role="status">{zh ? '正在读取…' : 'Loading…'}</p>}
-        {!loading && !error && !pageError && !page?.items.length && <p className="settings-field__description">{zh ? '没有符合条件的对话' : 'No matching chats'}</p>}
+        {loading && <p role="status">{t(language, 'settings.storageSessions.loading')}</p>}
+        {!loading && !error && !pageError && !page?.items.length && <p className="settings-field__description">{t(language, 'settings.storageSessions.noMatchingChats')}</p>}
         {page?.next && <Button disabled={loading || busy} onClick={() => {
           setAfter(page.next);
           setReload(value => value + 1);
-        }}>{zh ? '显示更多' : 'Show more'}</Button>}
+        }}>{t(language, 'settings.storageSessions.showMore')}</Button>}
       </div>
       {inactive && chosen.length > 0 && <footer>
-        <span>{zh ? '已选 ' + chosen.length + ' 个' : chosen.length + ' selected'} · {bytes(chosen.reduce((n, row) => n + row.privateBytes, 0))}</span>
-        <Button disabled={busy} onClick={() => setSelected([])}>{zh ? '取消选择' : 'Deselect'}</Button>
-        <Button variant="secondary" {...identity.action('remove.review', 'click')} disabled={busy} onClick={() => setConfirm(chosen)}>{zh ? '检查并删除' : 'Review and delete'}</Button>
+        <span>{t(language, 'settings.storage.selected', { count: chosen.length })} · {bytes(chosen.reduce((n, row) => n + row.privateBytes, 0))}</span>
+        <Button disabled={busy} onClick={() => setSelected([])}>{t(language, 'settings.storageSessions.deselect')}</Button>
+        <Button variant="secondary" {...identity.action('remove.review', 'click')} disabled={busy} onClick={() => setConfirm(chosen)}>{t(language, 'settings.storageSessions.reviewAndDelete')}</Button>
       </footer>}
     </div>
     {confirm && <ConfirmSessionRemoval identity={identity} light={light} rows={confirm} busy={busy} completed={completed} zh={zh}

@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../../ui-components';
 import { getHostConnectionHeaders, getKernelApiBase } from '../../../services/hostTarget';
@@ -13,7 +14,7 @@ async function request(resource: 'account' | 'login', method = 'GET', signal?: A
 }
 
 export default function GitHubPluginAccount({ chinese }: { chinese: boolean }) {
-  const title = (zh: string, en: string) => chinese ? zh : en;
+  const language = chinese ? 'zh-CN' : 'en-US';
   const [status, setStatus] = useState<AccountStatus | null>(null);
   const [statusError, setStatusError] = useState('');
   const [error, setError] = useState('');
@@ -59,17 +60,17 @@ export default function GitHubPluginAccount({ chinese }: { chinese: boolean }) {
   };
   return <div className="plugin-manager__service">
     {status?.account && <strong>@{status.account}</strong>}
-    <p>{title('登录会切换当前 Host 上的 GitHub CLI 账号。GitHub 授权包含私库写权限，插件只调用读取接口。', 'Signing in switches the active GitHub CLI account on the connected Host. GitHub grants private repository write access to the CLI. The plugin uses read endpoints only.')}</p>
-    {status?.pending && <p role="status">{status.code ? <>{title('在 GitHub 输入一次性代码 ', 'Enter this code on GitHub ')}<strong>{status.code}</strong></> : title('正在等待 GitHub…', 'Waiting for GitHub…')}</p>}
+    <p>{t(language, 'settings.gitHubPluginAccount.switchAccount')}</p>
+    {status?.pending && <p role="status">{status.code ? <>{t(language, 'settings.gitHubPluginAccount.enterThisCodeOnGitHub')}<strong>{status.code}</strong></> : t(language, 'settings.gitHubPluginAccount.waitingForGitHub')}</p>}
     <div className="settings-actions">
-      {!status && statusError && <Button onClick={() => setRefreshKey(value => value + 1)}>{title('重新获取状态', 'Retry connection status')}</Button>}
+      {!status && statusError && <Button onClick={() => setRefreshKey(value => value + 1)}>{t(language, 'settings.gitHubPluginAccount.retryConnectionStatus')}</Button>}
       {status?.pending ? <>
-        {status.code && <Button onClick={() => void openExternalUrl(verifyUrl).catch(e => setError(String(e)))}>{title('打开 GitHub', 'Open GitHub')}</Button>}
-        <Button disabled={busy} onClick={() => void manage('login', 'DELETE')}>{title('取消', 'Cancel')}</Button>
-      </> : <Button variant="secondary" disabled={busy || !status} onClick={() => void manage('login', 'POST')}>{status?.account ? title('重新连接', 'Reconnect') : title('连接 GitHub', 'Connect GitHub')}</Button>}
+        {status.code && <Button onClick={() => void openExternalUrl(verifyUrl).catch(e => setError(String(e)))}>{t(language, 'settings.gitHubPluginAccount.openGitHub')}</Button>}
+        <Button disabled={busy} onClick={() => void manage('login', 'DELETE')}>{t(language, 'settings.gitHubPluginAccount.cancel')}</Button>
+      </> : <Button variant="secondary" disabled={busy || !status} onClick={() => void manage('login', 'POST')}>{status?.account ? t(language, 'settings.gitHubPluginAccount.reconnect') : t(language, 'settings.gitHubPluginAccount.connectGitHub')}</Button>}
       {status?.account && !status.pending && <>
-        <Button onClick={() => void openExternalUrl('https://github.com/settings/applications').catch(e => setError(String(e)))}>{title('管理 GitHub 授权', 'Manage GitHub authorization')}</Button>
-        <Button disabled={busy} onClick={() => void manage('account', 'DELETE')}>{title('断开插件连接', 'Disconnect plugin')}</Button>
+        <Button onClick={() => void openExternalUrl('https://github.com/settings/applications').catch(e => setError(String(e)))}>{t(language, 'settings.gitHubPluginAccount.githubAuthorization')}</Button>
+        <Button disabled={busy} onClick={() => void manage('account', 'DELETE')}>{t(language, 'settings.gitHubPluginAccount.disconnectPlugin')}</Button>
       </>}
     </div>
     {(error || statusError || status?.error) && <p role="alert" className="settings-error">{error || statusError || status?.error}</p>}

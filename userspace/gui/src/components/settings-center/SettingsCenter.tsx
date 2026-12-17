@@ -77,7 +77,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const statusText = (value: string) => ['connected', 'disconnected', 'checking'].includes(value)
     ? t(language, `achbitGui.status.${value}`) : value;
   const items: Array<{ key: SettingsKey; icon: AchbitShellIconName; label: string }> = [
-    { key: 'general', icon: UI_ICON_ROLES.settings.general, label: language === 'zh-CN' ? '通用' : 'General' },
+    { key: 'general', icon: UI_ICON_ROLES.settings.general, label: t(language, 'settings.settingsCenter.general') },
     { key: 'gui', icon: UI_ICON_ROLES.settings.appearance, label: t(language, 'settings.nav.gui') },
     { key: 'files', icon: 'file', label: t(language, 'settings.nav.files') },
     { key: 'storage', icon: 'folder', label: t(language, 'settings.nav.storage') },
@@ -86,7 +86,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     { key: 'llm', icon: UI_ICON_ROLES.settings.models, label: t(language, 'settings.nav.llm') },
     { key: 'permissions', icon: UI_ICON_ROLES.settings.permissions, label: t(language, 'settings.nav.permissions') },
     { key: 'plugins', icon: UI_ICON_ROLES.settings.plugins, label: t(language, 'settings.nav.plugins') },
-    { key: 'about', icon: UI_ICON_ROLES.settings.about, label: language === 'zh-CN' ? '关于' : 'About' },
+    { key: 'about', icon: UI_ICON_ROLES.settings.about, label: t(language, 'settings.settingsCenter.about') },
   ];
 
   const searching = !!searchQuery.trim();
@@ -99,7 +99,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const entries = [
     ...items.map((item) => ({ id: `page-${item.key}`, title: item.label, category: item.key, keywords: t(language, `settings.search.terms.${item.key}`) })),
     { id: 'page-environment', category: 'permissions', title: t(language, 'settings.nav.environment'),
-      keywords: [t(language, 'settings.search.terms.environment'), language === 'zh-CN' ? '开发工具 本机环境' : 'developer tools local environment'].join(' ') },
+      keywords: [t(language, 'settings.search.terms.environment'), t(language, 'settings.settingsCenter.localEnvironment')].join(' ') },
     { id: 'team-settings', title: t(language, 'collaboration.settings'), category: 'members', keywords: t(language, 'settings.search.terms.collaboration') },
     ...definitions,
     ...Object.values(searchEntries).flat(),

@@ -175,7 +175,7 @@ window.fetch = async (input, init) => {
       ...(sourceTurns ? {historySource:{kind:'official',driver:'dsh'}} : {}),
       ...(waitingRound ? {replyTo:'question:mail',startedAt:'2026-01-01T00:00:06Z',completedAt:'2026-01-01T00:00:10Z',
         registration:{id:'codex',kind:'codex'}} : {})};
-    const task={id:'T',title:'检查资料',memberId:member.id,status:attempt.status,attempts:waitingRound?[waitingAttempt,attempt]:[attempt],
+    const task={id:'T',title:'检查资料',memberId:member.id,status:attempt.status,dependsOn:[],attempts:waitingRound?[waitingAttempt,attempt]:[attempt],
       ...(sourceTurns || waitingRound ? {inputOrigin:'user'} : {})};
     const oldAttempt={...attempt,id:'old',status:'succeeded',result:Array.from({length:45},(_,n)=>'历史正文 '+n).join('\n\n')};
     const oldTask={...task,id:'old-task',title:'上一项交付',status:'succeeded',attempts:[oldAttempt]};

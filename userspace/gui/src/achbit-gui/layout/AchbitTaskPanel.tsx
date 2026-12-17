@@ -73,7 +73,7 @@ export function ConversationOutputs({ artifacts, language, expanded, onExpandedC
   onOpen?(workspaceId: string, logicalPath: string): Promise<void>;
 }) {
   return <OutputListCard language={language} expanded={expanded} canExpand={!loading && artifacts.length > 3} onExpandedChange={onExpandedChange}>
-    {loading ? <p role="status" className="achbit-gui-task-list-card__empty">{language === 'zh-CN' ? '正在读取产出…' : 'Loading outputs…'}</p>
+    {loading ? <p role="status" className="achbit-gui-task-list-card__empty">{t(language, 'workbench.achbitTaskPanel.loadingOutputs')}</p>
       : artifacts.length === 0 ? <p className="achbit-gui-task-list-card__empty">{t(language, 'achbitGui.outputs.empty')}</p>
       : <ArtifactLinks location="outputs" artifacts={expanded ? artifacts : artifacts.slice(0, 3)} onOpen={onOpen} />}
   </OutputListCard>;

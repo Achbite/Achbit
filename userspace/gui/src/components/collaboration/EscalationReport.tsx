@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CollaborationSupervision } from '@achbit/protocol';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { collaboration } from '../../services/collaboration';
 import { ReadingMarkdown } from '../local-agent/BufferedMarkdown';
 import { DisclosureSummary } from '../../ui-components';
@@ -31,7 +31,7 @@ export function EscalationReport({projectId,scopeSessionId,supervision,language}
     return ()=>controller.abort();
   },[open,revision,projectId,scopeSessionId,escalationMessageId,escalationDeliveryId,coordinatorId]);
   return <details onToggle={e=>{if(e.target===e.currentTarget)setOpen(e.currentTarget.open);}}>
-    <DisclosureSummary>{language==='zh-CN'?'查看专职复核员的上报':'Read the specialist’s report'}</DisclosureSummary>
+    <DisclosureSummary>{t(language, 'collaboration.escalationReport.readReport')}</DisclosureSummary>
     {open && (error ? <CollaborationErrorNotice language={language} error={error} onRetry={()=>refresh(n=>n+1)}/> :
       text===undefined ? <p role="status">{tr('loading')}</p> : <ReadingMarkdown text={text}/>)}
   </details>;
