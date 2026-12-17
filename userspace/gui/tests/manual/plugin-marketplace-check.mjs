@@ -2,6 +2,10 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   const root = 'https://github.com/example/achbit-market-fixture', commit = 'a'.repeat(40);
   const source = root + '/tree/' + commit, license = root + '/blob/' + commit + '/LICENSE';
   const download = root + '/releases/download/1.0.0/echo.zip';
+  const waitForAction = (selector, label) => until(`(() => {
+    const button = document.querySelector(${JSON.stringify(selector)});
+    return button?.textContent === ${JSON.stringify(label)} && !button.disabled;
+  })()`);
   for (const [lang, width, viewport, all, enabled, installed, discover] of [
     ['zh-CN', 900, 1040, '全部', '已启用', '已安装', '插件市场'], ['en-US', 380, 412, 'All', 'Enabled', 'Installed', 'Marketplace'],
   ]) {
@@ -89,8 +93,8 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     await type(market + ' input[type="search"]', 'Echo');
     const echoRow = market + ' article[aria-label="Echo Tools"]';
     const echoBtn = echoRow + ' button';
-    await until(`document.querySelector(${JSON.stringify(echoBtn)})?.textContent === ${JSON.stringify(installLabel)} && !document.querySelector(${JSON.stringify(echoBtn)}).disabled`);
     const attempt = async () => {
+      await waitForAction(echoBtn, installLabel);
       await evaluate(`(() => {window.marketplaceFixture.holdNext=true;const b=document.querySelector(${JSON.stringify(echoBtn)});b.click();b.click();})()`);
       await until('!!window.marketplaceFixture.finish');
     };
@@ -108,7 +112,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     }
     await evaluate("window.marketplaceFixture.finish('" + (lang === 'en-US' ? 'activation-failed' : 'success') + "')");
     const manage = lang === 'zh-CN' ? '管理' : 'Manage';
-    await until(`document.querySelector(${JSON.stringify(echoBtn)})?.textContent === ${JSON.stringify(manage)}`);
+    await waitForAction(echoBtn, manage);
     const success = await evaluate(`document.querySelector(${JSON.stringify(echoRow + ' [role="status"]')})?.innerText || ''`);
     const error = await evaluate(`document.querySelector(${JSON.stringify(echoRow + ' [role="alert"]')})?.innerText || ''`);
     await click(echoBtn);
@@ -284,7 +288,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await type('.plugin-market input[type=search]', 'Text');
   const searched = await titles();
   await type('.plugin-market input[type=search]', 'palette');
-  await until("document.querySelector('.plugin-market article button')?.textContent==='Manage'");
+  await waitForAction('.plugin-market article button', 'Manage');
   await click('.plugin-market article button');
   await until("document.querySelector('.plugin-manager__summary[aria-expanded=true]')?.textContent.includes('Layout preview plugin')");
   await record('plugin-market-categories-pagination', {first,second,service,servicePage,fallback,fallbackDownload,reset,searched,managed:true},
@@ -293,11 +297,11 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await click('#setting-plugin-marketplace');
   await type('.plugin-market input[type=search]', 'Echo');
   const echoButton = '.plugin-market article[aria-label="Echo Tools"] button';
-  await until(`document.querySelector(${JSON.stringify(echoButton)})?.textContent === 'Install & enable'`);
+  await waitForAction(echoButton, 'Install & enable');
   const requests = await evaluate('window.marketplaceFixture.requests');
   await evaluate('window.marketplaceFixture.installElsewhere()');
   await click(echoButton);
-  await until(`document.querySelector(${JSON.stringify(echoButton)})?.textContent === 'Manage'`);
+  await waitForAction(echoButton, 'Manage');
   const conflict = await evaluate("({error:document.querySelector('.plugin-market article [role=alert]')?.innerText,commands:window.marketplaceFixture.commands.length,requests:window.marketplaceFixture.requests})");
   await record('plugin-market-concurrent-install', conflict, conflict.error?.includes('Plugin already registered') && conflict.commands === 1 && conflict.requests === requests);
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
