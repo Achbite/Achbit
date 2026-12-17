@@ -147,6 +147,8 @@ test('minimal AC is an ordered subset of full ABC from the same prompt producers
   }
   const rich = compose(false, ['achbit.rich-replies']);
   assert.match(rich.get('instruction:achbit.rich-replies'), /Mermaid/u);
+  assert.match(rich.get('instruction:achbit.rich-replies'), /UI iterations.*current screen.*inline interactive preview.*annotat/iu);
+  assert.match(rich.get('instruction:achbit.rich-replies'), /macOS.*built-in browser.*containerized Chromium.*Keychain/u);
   // TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
   assert.match(rich.get('instruction:achbit.rich-replies'), /Standalone components can be previewed interactively[\s\S]*Frontend Design/u);
   assert.match(rich.get('instruction:achbit.rich-replies'), /self-contained HTML[\s\S]*inline preview the default[\s\S]*achbit-preview fence[\s\S]*sidebar browser/u);
@@ -179,6 +181,7 @@ test('delivery and workflow tool descriptions retain their contracts without add
   ].sort());
   const delivery = tools.get('artifact.present');
   assert.match(delivery.description, /outputs table[\s\S]*clickable Markdown links/u);
+  assert.match(delivery.description, /UI iteration/u);
   assert.match(delivery.description, /HTML demo[\s\S]*inline[\s\S]*achbit-preview fence[\s\S]*returned artifact URI/u);
   assert.match(delivery.description, /Writing or archiving a file alone does not deliver/u);
   assert.match(delivery.description, /Re-prepare changed files.*reuse deliveryId/u);
@@ -577,6 +580,9 @@ test('Full conversation formatting is an installed default only for user replies
   assert.match(guide, /requested language and format[\s\S]*simple questions directly[\s\S]*numbered steps[\s\S]*Markdown tables/u);
   assert.match(guide, /code blocks[\s\S]*LaTeX[\s\S]*links[\s\S]*consider a fenced mermaid block/u);
   assert.doesNotMatch(guide, /plugin|MCP|Skill|achbit-preview|artifact\./u);
+  assert.match(guide, /UI iterations.*current screen.*inline interactive preview.*annotat.*brief/iu);
+  assert.match(guide, /macOS.*built-in browser.*containerized Chromium.*Keychain/u);
+  assert.deepEqual(format({runtime:{...runtime,collaborationRole:'planner'}}), [guide]);
   for (const patch of [{ mode:'minimal' }, { projectOpinion:true }, { projectAssignment:true }, { dutyReadOnly:true }]) {
     assert.deepEqual(format({ runtime:{ ...runtime, ...patch } }), []);
   }
