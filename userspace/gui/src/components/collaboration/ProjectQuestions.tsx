@@ -56,7 +56,7 @@ function ProjectQuestion({sessionId,question,names,subject,language,drafts,busy,
     <DisclosureSummary><span>{t(language,'agent.interaction.question')} · {names.join(' › ')}</span>
       {!open && <strong>{memberReadingPreview(question.prompt)}</strong>}</DisclosureSummary>
     {open && <>{subject && <p className="project-question-subject">{subject}</p>}
-      <InteractionCard language={language} interaction={question} disabled={busy} onRespond={respond} draft={drafts.read(key)}
+      <InteractionCard language={language} interaction={question} scrollablePrompt disabled={busy} onRespond={respond} draft={drafts.read(key)}
         onDraftChange={(_,value)=>drafts.write(key,value)} renderError={error=><CollaborationErrorNotice language={language} error={error}/>}/></>}
   </details>;
 }
