@@ -32,6 +32,7 @@ pub(super) fn validate_run_runtime_snapshot(
             "mode",
             "collaborationRole",
             "projectAssignment",
+            "classicWorker",
             "dutyReadOnly",
             "projectOpinion",
             "subagentSettings",
@@ -46,6 +47,16 @@ pub(super) fn validate_run_runtime_snapshot(
         return Err(LocalAgentStoreError::new(
             "project_assignment_invalid",
             "Invalid project assignment.",
+        ));
+    }
+    if value.get("classicWorker").is_some_and(|flag| {
+        flag.as_bool() != Some(true)
+            || value["projectAssignment"] != true
+            || value["dutyReadOnly"] == true
+    }) {
+        return Err(LocalAgentStoreError::new(
+            "classic_worker_invalid",
+            "Classic worker settings require an active execution assignment.",
         ));
     }
     if value

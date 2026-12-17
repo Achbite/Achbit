@@ -243,14 +243,25 @@ pub(super) fn add_member(db: &Connection, p: &str, data: &Value) -> R<Value> {
         params![p, key],
     )?;
     session_delete::guard_member_binding(db, old.as_ref().and_then(|m| opt(m, "sessionId")))?;
+    let reappointed = old.as_ref().is_some_and(|prev| {
+        prev["registrationId"] != data["registrationId"]
+            || (opt(prev, "sessionId").is_some() && prev["sessionId"] != data["sessionId"])
+    });
+    // Names and prompts may change. A new appointment must not receive a previous
+    // appointment's pending mail, even after switching back to the same executor.
+    let mut saved = data.clone();
+    if reappointed {
+        saved["appointmentId"] = json!(random_id(db)?);
+    } else if let Some(token) = old.as_ref().and_then(|prev| prev.get("appointmentId")) {
+        saved["appointmentId"] = token.clone();
+    }
+    let data = &saved;
     db.execute(
         "INSERT INTO collab_members VALUES(?,?,?,?) ON CONFLICT(project,id) DO UPDATE
         SET session=excluded.session,data=excluded.data",
         params![p, key, opt(data, "sessionId"), data.to_string()],
     )?;
     if let Some(prev) = old.as_ref() {
-        let reappointed = prev["registrationId"] != data["registrationId"]
-            || (opt(prev, "sessionId").is_some() && prev["sessionId"] != data["sessionId"]);
         terminal::appointment_changed(db, p, key, reappointed, prev, data)?;
         if reappointed
             || [
@@ -326,8 +337,10 @@ pub(super) fn add_member(db: &Connection, p: &str, data: &Value) -> R<Value> {
         None,
         &json!({"revision":data["revision"]}),
     )?;
-    Ok(data.clone())
+    Ok(saved)
 }
+pub(super) const CENTER_NAME: &str = "中心Agent";
+
 pub(super) fn coordinator(db: &Connection, p: &str, s: &str, run: Option<&str>) -> R<Value> {
     verify_session(db, p, s)?;
     scope_domain::attach(db, p, s)?;
@@ -347,7 +360,7 @@ pub(super) fn coordinator(db: &Connection, p: &str, s: &str, run: Option<&str>) 
     let granted = add_member(
         db,
         p,
-        &json!({"id":key,"plannerMandate":true,"name":"项目统筹","registrationId":"native","sessionId":s,"enabled":true,"canDelegate":true,"canBroadcast":false,"contacts":[],"subscriptions":[],"revision":1}),
+        &json!({"id":key,"plannerMandate":true,"name":CENTER_NAME,"registrationId":"native","sessionId":s,"enabled":true,"canDelegate":true,"canBroadcast":false,"contacts":[],"subscriptions":[],"revision":1}),
     )?;
     if let Some(run) = run {
         db.execute("UPDATE collab_sources SET through=(SELECT sequence-1 FROM journal.session_events WHERE session_id=? AND run_id=? AND event_type='run.started' ORDER BY sequence LIMIT 1) WHERE project=? AND session=?",params![s,run,p,s])?;
@@ -469,6 +482,25 @@ pub(super) fn resolve_member_address(
     }
     Ok(member)
 }
+// Queued work, checkpoints and renewable native claims still need their
+// original executor. An already running external driver instead observes
+// revocation at its next handshake (see external_inbox::offer).
+fn needs_executor(db: &Connection, project: &str, member: &str) -> R<bool> {
+    Ok(db.query_row(
+        concat!(
+            include_str!("attempt_lifetime.sql"),
+            "SELECT EXISTS(
+                SELECT 1 FROM outstanding_attempts a
+                JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+                WHERE a.project=? AND t.member=?
+                AND (a.status!='running' OR a.data->>'$.registration.kind'='native')
+            )"
+        ),
+        params![project, member],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<Value> {
     if a == "rule.preview" {
         let r = read_json(
@@ -511,6 +543,15 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
     let enabled = bool_field(e, "enabled", true)?;
     if a == "member.save" {
         let reg = registration(db, id(e, "registrationId")?)?;
+        if old
+            .as_ref()
+            .is_some_and(|prev| prev["registrationId"] != reg["id"])
+            && needs_executor(db, p, key)?
+        {
+            return fail(
+                "Wait for this member's active assignments to finish before switching executors",
+            );
+        }
         if opt(&reg, "scopeSessionId").is_some_and(|s| Some(s) != opt(v, "scopeSessionId")) {
             return fail("Private executor belongs to another collaboration conversation");
         }
@@ -545,14 +586,16 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         defaults.as_object_mut().unwrap().remove("probe");
         data["registrationRevision"] = defaults["revision"].clone();
         data["registrationDefaults"] = defaults;
+        // Installation identity belongs to the role, even when its executor changes.
+        if let Some(before) = &old {
+            for field in ["templateId", "templateMemberKey", "templateRevision"] {
+                if let Some(value) = before.get(field) {
+                    data[field] = value.clone();
+                }
+            }
+        }
         if let Some(before) = previous {
-            for field in [
-                "templateId",
-                "templateMemberKey",
-                "templateRevision",
-                "templateModel",
-                "templateEffort",
-            ] {
+            for field in ["templateModel", "templateEffort"] {
                 if let Some(value) = before.get(field) {
                     data[field] = value.clone();
                 }
@@ -560,7 +603,12 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         }
         if old.as_ref().is_some_and(|v| v["plannerMandate"] == true) {
             data["plannerMandate"] = json!(true);
-            for field in ["failureReviewerId", "failureReviewerSource"] {
+            for field in [
+                "failureReviewerId",
+                "failureReviewerSource",
+                "classicTeam",
+                "classicPreviousCustomization",
+            ] {
                 if let Some(value) = old.as_ref().and_then(|m| m.get(field)) {
                     data[field] = value.clone();
                 }
@@ -621,6 +669,29 @@ pub(super) fn project_action(db: &Connection, p: &str, a: &str, v: &Value) -> R<
         }
         team::bind_edges(db, p, v, old.as_ref(), &mut data)?;
         let saved = add_member(db, p, &data)?;
+        if let Some(changes) = v.get("reciprocalContacts") {
+            id(v, "scopeSessionId")?;
+            let peers = changes
+                .as_array()
+                .ok_or_else(|| Failure("Invalid contact changes".into()))?;
+            let mut seen = std::collections::HashSet::new();
+            for change in peers {
+                let peer = member_id(change)?;
+                if peer == key || !seen.insert(peer) {
+                    return fail("Choose distinct contacts");
+                }
+                team::require_target(db, p, v, peer)?;
+                let other = member(db, p, peer)?;
+                retirement::admit(&other)?;
+                if other["revision"] != change["revision"] {
+                    return fail("Contact revision changed");
+                }
+                let connected = data["contacts"]
+                    .as_array()
+                    .is_some_and(|list| list.contains(&other["id"]));
+                appointment::set_contact(db, p, other, key, connected)?;
+            }
+        }
         team::remember_edit(db, p, key, v)?;
         return Ok(saved);
     }
@@ -713,6 +784,30 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
         })
         .collect();
     let actor_id = member_id(&me)?;
+    // Only the run owning a dependency can re-arm it after answering a question.
+    // No observation of the team bus or another member's inbox is needed.
+    if let Some(run) = run {
+        let stage: Option<String> = db.query_row(
+            "SELECT t.data->>'$.classic.stage' FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+             WHERE a.project=? AND a.session=? AND a.run=? AND a.status='running' AND t.member=?",
+            params![p,s,run,actor_id], |row|row.get(0)).optional()?.flatten();
+        if let Some(stage) = stage {
+            out["activeClassicStage"] = json!(stage);
+        }
+        if me["plannerMandate"] == true {
+            let ticket: Option<String> = db.query_row(
+                "SELECT w.reply_to FROM collab_waits w JOIN collab_tasks t ON t.project=w.project AND t.id=w.reply_to
+                 WHERE w.project=? AND w.run=? AND w.member=? AND t.data->>'$.classic.coordinatorId'=w.member
+                 ORDER BY w.rowid DESC LIMIT 1", params![p,run,actor_id],|row|row.get(0)).optional()?;
+            if let Some(ticket) = ticket {
+                if let Some(question) = mail::blocking_classic_question(db, &p, actor_id, &ticket)?
+                {
+                    out["blockingClassicQuestion"] = json!(question);
+                }
+                out["waitingClassicOrder"] = json!(ticket);
+            }
+        }
+    }
     let delegated: Vec<_> = visible
         .iter()
         .filter(|m| may_delegate(&me, m))

@@ -1,5 +1,46 @@
 use super::*;
 
+pub(super) type Profiles<'a> = Result<&'a [Value], &'a str>;
+
+/// Resolve against the Host snapshot only. Exact identities win over display and wire aliases.
+fn resolve<'a>(profiles: &'a [Value], value: &str) -> R<&'a Value> {
+    if let Some(profile) = profiles.iter().find(|p| opt(p, "profileId") == Some(value)) {
+        return Ok(profile);
+    }
+    let mut matches = profiles
+        .iter()
+        .filter(|p| [opt(p, "model"), opt(p, "name")].contains(&Some(value)));
+    let first = matches.next().ok_or_else(|| Failure(format!(
+        "llm_profile_unavailable: Unknown or disabled native model {value}. Choose an enabled profile ID from projectMembers."
+    )))?;
+    if matches.next().is_some() {
+        return fail("Model name is ambiguous; use the profile ID");
+    }
+    Ok(first)
+}
+
+pub(super) fn normalize(entity: &mut Value, profiles: Profiles<'_>) -> R<()> {
+    if let Some(name) = opt(entity, "model") {
+        let profiles =
+            profiles.map_err(|err| Failure(format!("llm_profile_store_invalid: {err}")))?;
+        entity["model"] = resolve(profiles, name)?["profileId"].clone();
+    }
+    Ok(())
+}
+
+pub(super) fn normalize_member(
+    db: &Connection,
+    entity: &mut Value,
+    profiles: Profiles<'_>,
+) -> R<()> {
+    if opt(entity, "model").is_some()
+        && registration(db, id(entity, "registrationId")?)?["kind"] == "native"
+    {
+        normalize(entity, profiles)?;
+    }
+    Ok(())
+}
+
 /// Only a fresh human instruction in the active planner run can authorize persistent defaults.
 fn human_instruction(db: &Connection, p: &str, session: &str, run: &str) -> R<(Value, String)> {
     source::require_planner(db, session, run)?;
@@ -152,20 +193,7 @@ pub(super) fn configure(
             model_aliases = inherit.iter().map(|s| s.to_string()).collect();
             m.as_object_mut().unwrap().remove("model");
         } else if reg["kind"] == "native" {
-            let exact = models.iter().any(|e| opt(e, "profileId") == Some(value));
-            let mut found = models.iter().filter(|e| {
-                if exact {
-                    opt(e, "profileId") == Some(value)
-                } else {
-                    [opt(e, "name"), opt(e, "model")].contains(&Some(value))
-                }
-            });
-            let selected = found
-                .next()
-                .ok_or_else(|| Failure("Choose an available native model profile".into()))?;
-            if found.next().is_some() {
-                return fail("Model name is ambiguous; use the profile ID");
-            }
+            let selected = resolve(models, value)?;
             // A unique request spelling is required. A duplicated display name cannot authorize a particular profile.
             for k in ["profileId", "name", "model"] {
                 if let Some(alias) = opt(selected, k) {

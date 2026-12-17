@@ -92,6 +92,7 @@ export interface RunRuntimeSnapshot {
   mode?: SessionMode;
   /** Admitted project assignment with a Host-owned member binding. */
   projectAssignment?: true;
+  classicWorker?: true;
   dutyReadOnly?: true;
   projectOpinion?: true;
   collaborationRole?: CollaborationRole;

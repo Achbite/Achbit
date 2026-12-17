@@ -184,7 +184,7 @@ export type AgentOperation =
       roleDescription?:string; canDelegate?:boolean; canBroadcast?:boolean; contacts?:string[];
       subscriptions?:string[]; sendTypes?:string[]; receiveTypes?:string[] }
       & ({registrationId:string; executor?:never} | {executor:ProjectCustomExecutor | ProjectVendorExecutor; registrationId?:never}))
-  | ({ action: 'projectAssign'; requiredForAcceptance?:boolean; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
+  | ({ action: 'projectAssign'; deliverTo?:string; classicWorkerIds?:string[]; requiredForAcceptance?:boolean; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
   | { action: 'projectSend'; to: string[]; text: string; replyTo?: string; type?: string; tags?: string[]; subscribers?: boolean; broadcast?: boolean }
   | { action: 'projectInspect' | 'projectRetry'; taskId: string; attemptId: string }
   | ({action:'projectSetFailureReviewer'} & ({reviewerId:string}|{templateId:string;roleId:string}))

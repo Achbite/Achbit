@@ -13,7 +13,7 @@ fn job(db: &Connection, p: &str, t: &Value, a: &Value) -> R<Value> {
     } else if independent {
         opinion::prompt(db, p, t, &member)?
     } else {
-        let assignment = work::assignment(t, a)?;
+        let assignment = workflow::assignment(db, p, t, a)?;
         [opt(a, "roleDescription"), Some(assignment.as_str())]
             .into_iter()
             .flatten()
@@ -38,6 +38,9 @@ fn job(db: &Connection, p: &str, t: &Value, a: &Value) -> R<Value> {
     let references = task_materials::references(db, p, t)?;
     if !references.is_empty() {
         j["filesystemReferences"] = json!(references);
+    }
+    if t["classic"]["stage"] == "execute" {
+        j["classicWorker"] = json!(true);
     }
     if independent {
         j["projectOpinion"] = json!(true);
@@ -70,7 +73,11 @@ fn active(db: &Connection, p: &str, v: &Value) -> R<(Value, Value)> {
     }
     Ok((t, a))
 }
-pub(super) fn next(db: &Connection, capacity: i64) -> R<Value> {
+pub(super) fn next(
+    db: &Connection,
+    capacity: i64,
+    profiles: model_config::Profiles<'_>,
+) -> R<Value> {
     source::all_projects(db)?;
     let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
     if source::has_journal(db)? {
@@ -195,6 +202,12 @@ pub(super) fn next(db: &Connection, capacity: i64) -> R<Value> {
             if source::has_journal(db)? && db.query_row("SELECT EXISTS(SELECT 1 FROM journal.session_events e WHERE session_id=?
                 AND event_type='run.started' AND NOT EXISTS(SELECT 1 FROM journal.session_events end
                 WHERE end.session_id=e.session_id AND end.run_id=e.run_id AND end.event_type='run.settled'))",[s],|r|r.get::<_,bool>(0))?{continue;}
+        }
+        // Old templates may contain a vendor alias. Resolve it on the existing attempt
+        // before binding, so session creation and message submission use one identity.
+        if let Err(error) = model_config::normalize(&mut a["registration"], profiles) {
+            work::reject_launch(db, &p, &t, &error.to_string())?;
+            continue;
         }
         if a["proposedSessionId"].is_null() {
             a["proposedSessionId"] = json!(format!("session:{}", random_id(db)?));

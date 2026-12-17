@@ -174,6 +174,9 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
     if attempt["id"] != job.attempt_id {
         return fail("external_agent_cancelled");
     }
+    if task["classic"]["stage"] == "review" {
+        return Ok(Some(Vec::new()));
+    }
     if let Some(delivery) = opt(attempt, "acceptedReplyDeliveryId") {
         if mail::accepted_answer(db, p, &task, id(attempt, "replyTo")?, Some(delivery))?.is_none() {
             work::set_status(

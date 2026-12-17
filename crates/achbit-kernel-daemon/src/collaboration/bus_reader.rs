@@ -18,7 +18,7 @@ pub(super) fn audit_payload(kind: &str, payload: &Value) -> Value {
         "vendor.input.requested" | "vendor.input.answered" => {
             stored.as_object_mut().unwrap().remove("text");
         }
-        "message.sent" if stored["type"] != "task.result" => {
+        "message.sent" | "classic.material" if stored["type"] != "task.result" => {
             stored.as_object_mut().unwrap().remove("text");
         }
         "message.sent" if stored.get("replyMessageId").is_none() => {
@@ -48,7 +48,7 @@ pub(super) fn store_message(
     payload: &Value,
 ) -> R<()> {
     let message = match kind {
-        "message.sent" if payload["type"] != "task.result" => payload,
+        "message.sent" | "classic.material" if payload["type"] != "task.result" => payload,
         "message.review.submitted" => &payload["message"],
         _ => return Ok(()),
     };
@@ -97,7 +97,9 @@ pub(super) fn projection(mut event: Value, kind: &str, raw: &Value) -> Value {
     if kind.starts_with("member.") && opt(raw, "actorId").is_some() {
         event["actorId"] = raw["actorId"].clone();
     }
-    let summary = if message["type"] == "task.result" {
+    let summary = if kind == "classic.material" {
+        None
+    } else if message["type"] == "task.result" {
         opt(message, "outcome")
     } else {
         opt(message, "text")
@@ -125,6 +127,14 @@ pub(super) fn projection(mut event: Value, kind: &str, raw: &Value) -> Value {
         "approvalId",
         "actorId",
         "decisionId",
+        "orderId",
+        "stage",
+        "sourceMemberId",
+        "fromTaskId",
+        "fromAttemptId",
+        "workerId",
+        "decidedBy",
+        "requestedBy",
         "triageTaskId",
         "coordinatorId",
         "escalationMessageId",
@@ -144,6 +154,7 @@ pub(super) fn projection(mut event: Value, kind: &str, raw: &Value) -> Value {
         "occurredAt",
         "revision",
         "dependsOn",
+        "orderIds",
         "targetId",
         "opinionTaskId",
         "wakeTaskId",
@@ -222,6 +233,19 @@ pub(super) fn index(
             put(key, v)?;
         }
     }
+    if let Some(task) = task {
+        let order: Option<String> = db
+            .query_row(
+                "SELECT data->>'$.classic.orderId' FROM collab_tasks WHERE project=? AND id=?",
+                params![p, task],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(order) = order {
+            put("object", &order)?;
+        }
+    }
     for v in [member, task, attempt, opt(e, "senderId")]
         .into_iter()
         .flatten()
@@ -243,6 +267,13 @@ pub(super) fn index(
         "actorId",
         "decisionId",
         "ownerId",
+        "orderId",
+        "sourceMemberId",
+        "fromTaskId",
+        "fromAttemptId",
+        "workerId",
+        "decidedBy",
+        "requestedBy",
         "triageTaskId",
         "coordinatorId",
         "escalationMessageId",
@@ -273,7 +304,7 @@ pub(super) fn index(
             put("object", id)?;
         }
     }
-    for field in ["dependsOn", "affectedAttempts"] {
+    for field in ["dependsOn", "affectedAttempts", "orderIds"] {
         if let Some(ids) = e["payload"][field].as_array() {
             for v in ids.iter().filter_map(Value::as_str) {
                 put("object", v)?;
@@ -508,7 +539,9 @@ pub(super) fn detail(db: &Connection, p: &str, s: &str, v: &Value) -> R<Value> {
             receipt_seq = seq;
         }
     }
-    if e["type"] == "message.sent" && payload["type"] != "task.result" {
+    if (e["type"] == "message.sent" || e["type"] == "classic.material")
+        && payload["type"] != "task.result"
+    {
         hydrate_message(db, p, &mut payload)?;
     }
     if e["type"] == "message.review.submitted" {

@@ -3,6 +3,7 @@ mod history;
 pub(super) use history::attempt_read;
 pub(super) use history::member_history;
 mod actions;
+pub(super) use actions::create_task;
 pub(super) use actions::review;
 pub(super) use actions::task_action;
 mod external_jobs;
@@ -16,6 +17,7 @@ pub(crate) use external_jobs::recover_external;
 pub(crate) use external_jobs::ExternalJob;
 mod settlement;
 pub(super) use settlement::publish_result;
+pub(super) use settlement::reject_launch;
 pub(super) use settlement::settle;
 pub(super) use settlement::settle_bound;
 
@@ -188,6 +190,12 @@ fn create_from(
     }
     let task_id = random_id(db)?;
     let mut data = json!({"id":task_id,"title":title,"memberId":assignee_id,"status":"queued","dependsOn":dependencies});
+    if command.get("deliverTo").is_some() {
+        let actor = from
+            .map(|key| enabled_member(db, project_id, key))
+            .transpose()?;
+        direct::configure(db, project_id, actor.as_ref(), &member, command, &mut data)?;
+    }
     if command.is_object() {
         let requested = bool_field(command, "requiredForAcceptance", true)?;
         let parent_optional = if let Some(actor) = from {
@@ -322,6 +330,9 @@ fn authorized(task_data: &Value, actor: &Value, member: &Value) -> bool {
 
 pub(super) fn assignment(task: &Value, attempt: &Value) -> R<String> {
     let mut prompt = req(task, "title")?.to_owned();
+    if task.get("deliverTo").is_some() {
+        prompt.push_str("\n\nReturn the conclusion in your final response. The Host sends it to the designated teammate automatically. Do not send a second copy or wait for a reply.");
+    }
     if task["inboxWake"] == true {
         prompt.push_str("\n\nThis turn handles the incoming letters. Your standing role is background. Act on work requested in these letters and on outstanding questions in the checkpoint. A receipt, status update or thanks with no request completes this turn on receipt. For those messages, finish quietly. Use facts already supplied when continuing a handoff.");
     }

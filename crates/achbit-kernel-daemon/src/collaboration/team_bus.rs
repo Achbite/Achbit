@@ -1,4 +1,4 @@
-//! Only communication belongs on the conversation bus. Tool output and runtime
+//! Communication and collaboration state belong on the conversation bus. Tool output and runtime
 //! activity stay with the originating Session/attempt.
 use super::*;
 
@@ -22,6 +22,7 @@ fn descriptor(
         "vendor.input.returned" => state("vendor.input", json!("answered"), "returned"),
         "vendor.input.closed" => state("vendor.input", Value::Null, "closed"),
         "message.sent" => message(actor, payload["to"].clone(), req(payload, "type")?),
+        "task.delivery.failed" => state("delivery", json!("pending"), "failed"),
         "message.acknowledged"
         | "message.undeliverable"
         | "message.external.offered"
@@ -102,6 +103,21 @@ fn descriptor(
         "attempt.opinion.returned" => message(id(payload, "senderId")?, json!([actor]), kind),
         "attempt.review.assigned" => message("@host", json!([actor]), kind),
         "member.assignment.required" => message("@host", json!([actor]), kind),
+        "team.classic.updated" => state(
+            "team.classic",
+            Value::Null,
+            if payload["enabled"] == true {
+                "enabled"
+            } else {
+                "disabled"
+            },
+        ),
+        // task.created owns the actual assignment. This edge only names its inputs.
+        "classic.material" => state("classic", Value::Null, "attached"),
+        "classic.assigned" => state("classic", Value::Null, req(payload, "stage")?),
+        "classic.reviewed" => message(actor, json!([id(payload, "ownerId")?]), kind),
+        "classic.reported" => state("classic", json!("review"), "reported"),
+        "classic.escalated" => state("classic", Value::Null, "escalated"),
         "project.accepted" => message(actor, json!(["@user"]), kind),
         "attempt.reviewed" => message(
             opt(payload, "decidedBy").unwrap_or("@host"),
@@ -250,6 +266,11 @@ fn write(
 ) -> R<()> {
     let mut entry = bus_reader::projection(entry, kind, payload);
     bus_reader::attach_cause(db, p, payload, &mut entry)?;
+    if task.is_none() && entry["payload"]["orderId"].is_null() {
+        if let Some(order) = referenced_order(db, p, session, kind, &entry)? {
+            entry["payload"]["orderId"] = json!(order);
+        }
+    }
     db.execute("INSERT INTO collab_session_bus(project,session,seq,audit_seq,type,member,task,attempt,payload,at)
         SELECT ?1,?2,coalesce((SELECT max(seq) FROM collab_session_bus WHERE project=?1 AND session=?2),0)+1,
           ?3,?4,?5,?6,?7,?8,coalesce(CASE WHEN length(?9)>=12 AND ?9 NOT GLOB '*[^0-9]*' THEN strftime('%Y-%m-%dT%H:%M:%fZ',cast(?9 AS REAL)/1000,'unixepoch') ELSE ?9 END,at) FROM collab_events WHERE project=?1 AND seq=?3",
@@ -257,6 +278,49 @@ fn write(
     let sequence = delivery_seq(db, p, audit_seq)?;
     bus_reader::index(db, p, session, sequence, member_id, task, attempt, &entry)?;
     Ok(())
+}
+
+// A delivery receipt points to the message itself. Its inherited replyTo can
+// name a different object (the executor's task on a task.result message).
+fn referenced_order(
+    db: &Connection,
+    p: &str,
+    session: &str,
+    kind: &str,
+    entry: &Value,
+) -> R<Option<String>> {
+    let key = if entry["deliveryId"].is_string() {
+        opt(entry, "messageId")
+    } else {
+        opt(entry, "replyTo")
+    };
+    let Some(key) = key else { return Ok(None) };
+    let order: Option<String> = db
+        .query_row(
+            "SELECT coalesce(t.data->>'$.classic.orderId', b.payload->>'$.payload.orderId')
+         FROM collab_bus_keys k JOIN collab_session_bus b USING(project,session,seq)
+         LEFT JOIN collab_tasks t ON t.project=b.project AND t.id=b.task
+         WHERE k.project=? AND k.session=? AND k.kind='messageId' AND k.value=?
+         AND b.type='message.sent' ORDER BY k.seq LIMIT 1",
+            params![p, session, key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if order.is_some() || !matches!(kind, "member.waiting" | "member.resumed") {
+        return Ok(order);
+    }
+    // The main conversation may be waiting on the order itself.
+    Ok(db
+        .query_row(
+            "SELECT t.data->>'$.classic.orderId' FROM collab_tasks t
+         JOIN collab_bus_keys k ON k.project=t.project AND k.value=t.id
+         WHERE t.project=? AND t.id=? AND k.session=? AND k.kind='object' LIMIT 1",
+            params![p, key, session],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub(super) fn delivery_seq(db: &Connection, p: &str, audit: i64) -> R<i64> {

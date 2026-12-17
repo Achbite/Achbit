@@ -286,6 +286,59 @@ pub(in crate::collaboration) fn member_history(
     Ok(reply)
 }
 
+/// A mailbox acknowledgement only proves receipt. Expose the outcome of a
+/// separate inbox run only if this viewer can also inspect that specific work.
+fn direct_delivery(
+    db: &Connection,
+    p: &str,
+    source: &Value,
+    attempt: &Value,
+    viewer: &Value,
+) -> R<Value> {
+    let mut result = direct::receipt(db, p, source, attempt)?;
+    let Some(Value::String(wake)) = result.as_object_mut().unwrap().remove("wakeTaskId") else {
+        return Ok(result);
+    };
+    let Some(task) = read_json(
+        db,
+        "SELECT data FROM collab_tasks WHERE project=? AND id=? AND member=?",
+        params![p, wake, id(source, "deliverTo")?],
+    )?
+    else {
+        return Ok(result);
+    };
+    if task["inboxWake"] != true
+        || task["userRequest"] != source["userRequest"]
+        || task["ownerSessionId"] != source["ownerSessionId"]
+        || !enabled_member(db, p, id(source, "deliverTo")?)
+            .is_ok_and(|target| authorized(&task, viewer, &target))
+    {
+        return Ok(result);
+    }
+    // Do not attribute a later retry, or another letter's successful run, to this delivery.
+    let info = read_json(
+        db,
+        "SELECT json_object('taskId',a.task,'attemptId',a.id,'status',a.status,
+          'result',substr(a.data->>'$.result',1,1024),'truncated',length(a.data->>'$.result')>1024)
+         FROM collab_attempts a WHERE a.project=?1 AND a.task=?2 AND (
+           (a.status IN ('queued','running','waiting') AND ?3='delivered')
+           OR EXISTS(SELECT 1 FROM collab_events e WHERE e.project=a.project AND e.task=a.task
+             AND e.attempt=a.id AND e.type IN ('message.acknowledged','message.external.accepted')
+             AND e.payload->>'$.deliveryId'=?4))
+         ORDER BY a.rowid DESC LIMIT 1",
+        params![p, wake, opt(&result, "status"), opt(&result, "deliveryId")],
+    )?;
+    if let Some(mut info) = info {
+        if info["truncated"] == 1 {
+            info["truncated"] = json!(true)
+        } else {
+            info.as_object_mut().unwrap().remove("truncated");
+        }
+        result["inbox"] = info;
+    }
+    Ok(result)
+}
+
 pub(in crate::collaboration) fn attempt_read(
     db: &Connection,
     project_id: &str,
@@ -368,6 +421,19 @@ pub(in crate::collaboration) fn attempt_read(
         }
         let responsible = review::responsible(db, project_id, &task_data, selected_attempt, who)?;
         if responsible {
+            if !original_return_only
+                && task_data["deliverTo"].is_string()
+                && who["plannerMandate"] == true
+                && (task_data["requestedBy"] == who["id"]
+                    || task_data["ownerSessionId"].is_string()
+                        && task_data["ownerSessionId"] == who["sessionId"])
+            {
+                receipt["directDelivery"] =
+                    direct_delivery(db, project_id, &task_data, selected_attempt, who)?;
+            }
+            if let Some(report) = workflow::report(db, project_id, &task_data, selected_attempt)? {
+                receipt["reviewReport"] = report;
+            }
             let receipts = mail::review_receipts(db, project_id, &task_data, attempt_id)?;
             if !receipts.is_empty() {
                 receipt["consultationReceipts"] = json!(receipts);

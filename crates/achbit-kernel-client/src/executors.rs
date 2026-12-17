@@ -3,8 +3,6 @@ use super::*;
 use serde::Serialize;
 use serde_json::Map;
 
-const ROUTE: &str = "/api/conversation/collaboration";
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutorEdit {
@@ -33,6 +31,9 @@ impl ExecutorEdit {
                 | "launchMode" | "accountProfile" => value.is_string(),
                 "enabled" | "networkAccess" => value.is_boolean(),
                 "timeoutMs" => value.is_u64(),
+                "officialSubagents" => {
+                    value.is_null() || matches!(value.as_str(), Some("allowed" | "disabled"))
+                }
                 "args" => value
                     .as_array()
                     .is_some_and(|items| items.iter().all(Value::is_string)),
@@ -90,6 +91,8 @@ pub struct ExecutorSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     account_profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    official_subagents: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     probe: Option<ExecutorProbeReceipt>,
@@ -131,20 +134,8 @@ impl ExecutorVerification {
 }
 
 impl HttpKernelClient {
-    async fn executor_request<T: DeserializeOwned>(&self, body: Value) -> KernelClientResult<T> {
-        let response = self.http.post(self.url(ROUTE)).json(&body).send().await?;
-        if let Err(status_error) = response.error_for_status_ref() {
-            // A structured Host denial carries the reason even with an HTTP error.
-            if let Ok(envelope) = response.json::<Value>().await {
-                api_data(envelope)?;
-            }
-            return Err(status_error.into());
-        }
-        decode_api_data(response.json().await?)
-    }
-
     pub async fn executors(&self) -> KernelClientResult<ExecutorInventory> {
-        self.executor_request(json!({"action":"registry.list"}))
+        self.collaboration_request(&json!({"action":"registry.list"}))
             .await
     }
 
@@ -159,7 +150,7 @@ impl HttpKernelClient {
             // The Host owns compare-and-save. Reuse the persisted argument list
             // and other omitted fields privately, even when the CLI omits them in output.
             let mut previous: Map<String, Value> = self
-                .executor_request(json!({"action":"registry.resolve","id":id}))
+                .collaboration_request(&json!({"action":"registry.resolve","id":id}))
                 .await?;
             if previous.get("kind").and_then(Value::as_str) == Some("native") {
                 return Err(KernelClientError::Api(
@@ -171,7 +162,8 @@ impl HttpKernelClient {
             }
             previous
         };
-        self.executor_request(edit.save_request(previous)).await
+        self.collaboration_request(&edit.save_request(previous))
+            .await
     }
 
     pub async fn verify_executor(&self, id: &str) -> KernelClientResult<ExecutorVerification> {
@@ -181,7 +173,7 @@ impl HttpKernelClient {
             ));
         }
         ExecutorVerification::from_host(
-            self.executor_request(json!({"action":"registry.probe","id":id}))
+            self.collaboration_request(&json!({"action":"registry.probe","id":id}))
                 .await?,
         )
     }
@@ -213,11 +205,25 @@ mod tests {
         let mut opted_in = new;
         opted_in["entity"]["enabled"] = json!(true);
         opted_in["entity"]["accountProfile"] = json!("managed");
+        opted_in["entity"]["officialSubagents"] = json!("disabled");
         let explicit = serde_json::from_value::<ExecutorEdit>(opted_in)
             .unwrap()
             .save_request(Map::new());
         assert_eq!(explicit["entity"]["enabled"], true);
         assert_eq!(explicit["entity"]["accountProfile"], "managed");
+        assert_eq!(explicit["entity"]["officialSubagents"], "disabled");
+        for policy in [json!("allowed"), json!("disabled"), Value::Null] {
+            let update: ExecutorEdit = serde_json::from_value(
+                json!({"expectedRevision":1,"entity":{"id":"c","officialSubagents":policy}}),
+            )
+            .unwrap();
+            assert!(update.id().is_ok());
+            assert_eq!(
+                update.save_request(explicit["entity"].as_object().unwrap().clone())["entity"]
+                    ["officialSubagents"],
+                policy
+            );
+        }
         for invalid in [
             json!({"entity":{"id":"x","enabled":true}}),
             json!({"expectedRevision":-1,"entity":{"id":"x"}}),
@@ -229,6 +235,7 @@ mod tests {
             json!({"expectedRevision":3,"entity":{"id":"x","kind":"native"}}),
             json!({"expectedRevision":3,"entity":{"id":"x","networkAccess":"true"}}),
             json!({"expectedRevision":3,"entity":{"id":"x","authToken":"private"}}),
+            json!({"expectedRevision":3,"entity":{"id":"x","officialSubagents":true}}),
             json!({"expectedRevision":3,"entity":{"id":"x","action":"registry.account.logout"}}),
         ] {
             assert!(!serde_json::from_value::<ExecutorEdit>(invalid)

@@ -57,10 +57,12 @@ pub(super) fn park(db: &Connection, v: &Value) -> R<Value> {
         "SELECT EXISTS(SELECT 1 FROM journal.session_events wait
          JOIN collab_events fact ON fact.project=?1 AND fact.member=?2 AND fact.type='member.waiting'
           AND json_extract(fact.payload,'$.runId')=?4 AND json_extract(fact.payload,'$.replyTo')=?5
-          AND json_extract(fact.payload,'$.requestId')=wait.call_id
+          AND json_extract(fact.payload,'$.requestId')=CASE WHEN wait.payload_json->>'$.result.managedDependency'=1
+            THEN wait.call_id||':dependency' ELSE wait.call_id END
          WHERE wait.session_id=?3 AND wait.run_id=?4 AND wait.event_type='agent.control.completed'
-          AND json_extract(wait.payload_json,'$.operation.action')='projectWait'
-          AND json_extract(wait.payload_json,'$.operation.replyTo')=?5
+          AND ((wait.payload_json->>'$.operation.action'='projectWait' AND wait.payload_json->>'$.operation.replyTo'=?5)
+            OR (wait.payload_json->>'$.operation.action'='projectSend' AND wait.payload_json->>'$.operation.type'='question'
+             AND wait.payload_json->>'$.result.managedDependency'=1 AND wait.payload_json->>'$.result.messageId'=?5))
           AND json_extract(wait.payload_json,'$.result.replyTo')=?5
           AND json_extract(wait.payload_json,'$.result.ready') IS 0
           AND json_type(wait.payload_json,'$.result.wait')='object'

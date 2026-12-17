@@ -1,5 +1,567 @@
 use super::*;
 
+fn finish_direct(st: &Store, task: &Value, outcome: &str, text: &str) -> Value {
+    transaction(&st.c, &st.s, |db| {
+        let key = json!({"taskId":task["id"],"attemptId":work::current_attempt(task)?["id"]});
+        let running = work::task_action(db, "p", "task.claim", &key, None)?;
+        work::settle(
+            db,
+            "p",
+            &running,
+            work::current_attempt(&running)?.clone(),
+            outcome,
+            text,
+        )
+    })
+    .unwrap()
+}
+
+#[test]
+fn direct_result_uses_the_planners_address_book_and_the_ordinary_bus() {
+    let st = Store::new();
+    for s in ["a", "b"] {
+        planner(&st, s);
+        activate(&st, s);
+    }
+    let setup = |s| {
+        st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":s,"requestId":"init","enabled":true}),false)
+    };
+    let team = setup("a")["classicTeam"].clone();
+    let other = setup("b");
+    let target = &team["workerIds"][0];
+    let send = json!({"action":"task.create","projectId":"p","scopeSessionId":"a","member":"方案策划者","requestId":"direct","title":"Evaluate","deliverTo":"执行者"});
+    let mut invalid = send.clone();
+    for address in [
+        other["classicTeam"]["workerIds"][0].clone(),
+        json!("Nobody"),
+        team["plannerId"].clone(),
+    ] {
+        invalid["deliverTo"] = address;
+        assert!(st.rejected(invalid.clone()));
+    }
+    let find = json!({"action":"team.resolve","projectId":"p","scopeSessionId":"a","member":"方案策划者","deliverTo":"执行者"});
+    let route = st.run_command(find, false);
+    assert_eq!(route["member"]["id"], team["plannerId"]);
+    assert_eq!(route["recipient"]["id"], *target);
+    let task = st.run_command(send.clone(), false);
+    assert!(task.get("classic").is_none());
+    assert_eq!(task["deliverTo"], *target);
+    assert_eq!(task, st.run_command(send, false));
+    let finished = finish_direct(&st, &task, "succeeded", "Use option B");
+    assert_eq!(finished["status"], "succeeded");
+    let bus = |s| {
+        st.run_command(
+            json!({"action":"events.read","projectId":"p","scopeSessionId":s}),
+            false,
+        )["events"]
+            .clone()
+    };
+    let events = bus("a");
+    let messages: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "message.sent")
+        .collect();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["messageType"], "task.result");
+    assert_eq!(messages[1]["recipientIds"], json!(["coordinator-a"]));
+    let deliveries: Vec<_> = messages
+        .into_iter()
+        .filter(|e| e["recipientIds"] == json!([target]))
+        .collect();
+    assert_eq!(deliveries.len(), 1, "{deliveries:?}");
+    let delivery = deliveries[0];
+    assert_eq!(delivery["senderId"], team["plannerId"]);
+    assert_eq!(delivery["recipientIds"], json!([target]));
+    assert_eq!(delivery["taskId"], task["id"]);
+    assert_eq!(delivery["attemptId"], task["attempts"][0]["id"]);
+    assert_eq!(delivery["messageType"], "message");
+    assert_eq!(delivery["summary"], "Use option B");
+    assert!(!bus("b").to_string().contains("Use option B"));
+    transaction(&st.c, &st.s, |db| {
+        let duplicate = work::task(db, "p", id(&task, "id")?)?;
+        work::settle(
+            db,
+            "p",
+            &duplicate,
+            work::current_attempt(&duplicate)?.clone(),
+            "succeeded",
+            "Use option B",
+        )?;
+        assert_eq!(work::tasks(db, "p")?.len(), 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(bus("a"), events);
+}
+
+#[test]
+fn direct_result_refuses_ambiguous_names_and_revoked_routes_without_losing_the_delivery() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    let setup=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init","enabled":true}),false);
+    let roles = &setup["classicTeam"];
+    let target = &roles["workerIds"][0];
+    let save = |member: &Value, patch: Value| {
+        let view = st.run_command(
+            json!({"action":"project.snapshot","scopeSessionId":"a","projectId":"p"}),
+            false,
+        );
+        let mut entity = view["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == *member)
+            .unwrap()
+            .clone();
+        entity
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        st.run_command(
+            json!({"action":"member.save","scopeSessionId":"a","projectId":"p","entity":entity,
+            "expectedRevision":entity["revision"],"rememberAsDefault":false}),
+            false,
+        )
+    };
+    save(&roles["reviewerId"], json!({"name":"执行者"}));
+    let mut send = json!({"action":"task.create","projectId":"p","scopeSessionId":"a","memberId":roles["plannerId"],
+        "requestId":"send","title":"Evaluate","deliverTo":"执行者"});
+    assert!(st
+        .cmd(send.clone(), false)
+        .unwrap_err()
+        .to_string()
+        .contains("Ambiguous"));
+    send["deliverTo"] = target.clone();
+    let task = st.run_command(send.clone(), false);
+    save(target, json!({"receiveTypes":["question"]}));
+    let finished = finish_direct(&st, &task, "succeeded", "confidential");
+    assert_eq!(finished["attempts"][0]["result"], "confidential");
+    send["requestId"] = json!("next");
+    assert!(st.rejected(send));
+    let events = st.run_command(
+        json!({"action":"events.read","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    let events = events["events"].as_array().unwrap();
+    assert!(events
+        .iter()
+        .any(|row| row["type"] == "task.delivery.failed" && row["taskId"] == task["id"]));
+    let messages: Vec<_> = events
+        .iter()
+        .filter(|row| row["type"] == "message.sent")
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["messageType"], "task.result");
+    assert_eq!(messages[0]["recipientIds"], json!(["coordinator-a"]));
+    assert!(!events
+        .iter()
+        .any(|row| row["type"] == "message.sent" && row["recipientIds"] == json!([target])));
+}
+
+#[test]
+fn direct_result_skips_unfinished_work_and_follows_the_original_id_after_a_rename() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    let setup=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init","enabled":true}),false);
+    let roles = &setup["classicTeam"];
+    let worker = &roles["workerIds"][0];
+    let create = |request: &str| {
+        st.run_command(
+            json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
+        "member":"方案策划者","requestId":request,"title":"Plan","deliverTo":"执行者"}),
+            false,
+        )
+    };
+    for status in ["cancelled", "failed"] {
+        let task = create(status);
+        let finished = finish_direct(&st, &task, status, "No conclusion");
+        assert_eq!(finished["status"], status);
+    }
+    let task = create("valid");
+    for (key, name) in [(worker, "Builder"), (&roles["reviewerId"], "执行者")] {
+        let view = st.run_command(
+            json!({"action":"project.snapshot","scopeSessionId":"a","projectId":"p"}),
+            false,
+        );
+        let mut member = view["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == *key)
+            .unwrap()
+            .clone();
+        member["name"] = json!(name);
+        st.run_command(
+            json!({"action":"member.save","scopeSessionId":"a","projectId":"p","entity":member,
+            "expectedRevision":member["revision"],"rememberAsDefault":false}),
+            false,
+        );
+    }
+    finish_direct(&st, &task, "succeeded", "Ready");
+    let events = st.run_command(
+        json!({"action":"events.read","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    let forwarded: Vec<_> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "message.sent" && e["messageType"] == "message")
+        .collect();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(forwarded[0]["recipientIds"], json!([worker]));
+    assert_eq!(forwarded[0]["summary"], "Ready");
+}
+
+#[test]
+fn classic_assignments_only_use_the_explicit_review_focus_and_skip_handoffs_for_direct_mail() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    st.fact(
+        "a",
+        3,
+        "message.committed",
+        "",
+        json!({"messageId":"q","role":"user","content":"Check the change"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "run.started",
+        "r",
+        json!({"inputMessageId":"q","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let setup=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init","enabled":true,
+        "bindings":[{"id":"reviewer","registrationId":"native","roleDescription":"Examine variable names"}]}),false);
+    let team = &setup["classicTeam"];
+    let request = json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"one",
+        "member":"方案策划者","title":"Plan","deliverTo":"执行者"});
+    let direct = st.run_command(request, true);
+    assert_eq!(direct["requestedBy"], root["id"]);
+    assert!(direct.get("classic").is_none());
+    assert_eq!(direct["deliverTo"], team["workerIds"][0]);
+    let read = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":"r",
+        "taskId":direct["id"],"attemptId":direct["attempts"][0]["id"]});
+    assert_eq!(
+        st.run_command(read.clone(), true)["directDelivery"]["status"],
+        "notSent"
+    );
+    finish_direct(&st, &direct, "succeeded", "Do the work");
+    let receipt = st.run_command(read, true);
+    let sent = &receipt["directDelivery"];
+    assert_eq!(sent["status"], "delivered");
+    assert_eq!(sent["recipientId"], team["workerIds"][0]);
+    assert!(sent["messageId"].is_string() && sent["deliveryId"].is_string());
+    st.run_command(
+        json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"two",
+        "memberId":team["workerIds"][0],"title":"Check a file"}),
+        true,
+    );
+    finish_classic(&st, "execute", "Change whitespace", "Check a file");
+    finish_classic(&st, "review", "Report", "Examine variable names");
+}
+
+fn direct_fixture() -> (Store, Value) {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false);
+    let roles=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init","enabled":true}),false);
+    (st, roles["classicTeam"].clone())
+}
+
+#[test]
+fn native_template_resolves_the_model_before_save_and_binding() {
+    let (st, _) = direct_fixture();
+    let save = |model: &str, registration: &str| {
+        json!({"action":"template.save","expectedRevision":0,
+            "entity":{"id":"delivery","name":"Team","members":[{
+                "id":"plan","name":"Plan","registrationId":registration,"model":model}]}})
+    };
+    assert!(st.rejected(save("unknown", "native")));
+    assert!(st.rejected(save("Shared", "native")));
+    let template = st.run_command(save("deepseek-flash", "native"), false);
+    assert_eq!(template["members"][0]["model"], "native-flash");
+    let mut cmd = json!({"action":"template.apply","projectId":"p","scopeSessionId":"a",
+        "requestId":"apply","templateId":"delivery","templateRevision":1,"rememberAsDefault":false,
+        "bindings":[{"id":"plan","registrationId":"native","model":"unknown"}]});
+    assert!(st.rejected(cmd.clone()));
+    cmd["bindings"][0]["model"] = json!("Flash");
+    let installed = st.run_command(cmd, false);
+    assert!(installed["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["templateModel"] == "native-flash"));
+    let mut external = save("deepseek-flash", "pi");
+    external["entity"]["id"] = json!("vendor");
+    assert_eq!(
+        st.run_command(external, false)["members"][0]["model"],
+        "deepseek-flash"
+    );
+}
+
+fn direct_order(st: &Store) -> Value {
+    st.run_command(
+        json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
+        "member":"方案策划者","requestId":"direct","title":"Plan","deliverTo":"执行者"}),
+        false,
+    )
+}
+
+#[test]
+fn unavailable_native_model_finishes_the_original_attempt_without_claiming_again() {
+    let (st, _) = direct_fixture();
+    let order = direct_order(&st);
+    transaction(&st.c,&st.s, |db| {
+        let attempt = id(work::current_attempt(&order)?, "id")?;
+        db.execute("UPDATE collab_attempts SET data=json_set(data,'$.registration.model','removed') WHERE project='p' AND id=?", [attempt])?;
+        for _ in 0..2 {
+            assert!(native::next(db,8,Ok(&[]))?["job"].is_null());
+        }
+        let task=work::task(db,"p",id(&order,"id")?)?;
+        let done=work::current_attempt(&task)?;
+        assert_eq!(done["id"],attempt);
+        assert_eq!(task["status"],"failed");
+        assert!(req(done,"result")?.contains("llm_profile_unavailable"));
+        assert!(done.get("proposedSessionId").is_none());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn rebinding_does_not_strand_a_queued_assignment_or_transfer_an_incoming_result() {
+    let (st, roles) = direct_fixture();
+    let order = direct_order(&st);
+    let change = |key: &str, reg: &str| {
+        json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a",
+        "requestId":format!("{key}-{reg}"),"enabled":true,"bindings":[{"id":key,"registrationId":reg,"model":"updated"}]})
+    };
+    assert!(st.rejected(change("planner", "pi")));
+    st.run_command(change("planner", "native"), false);
+    st.run_command(change("worker", "pi"), false);
+    st.run_command(change("worker", "native"), false);
+    let done = finish_direct(&st, &order, "succeeded", "Keep private");
+    assert_eq!(done["status"], "succeeded");
+    let events = st.run_command(
+        json!({"action":"events.read","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    let events = events["events"].as_array().unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "task.delivery.failed" && e["taskId"] == order["id"]));
+    assert!(!events
+        .iter()
+        .any(|e| e["type"] == "message.sent" && e["recipientIds"] == roles["workerIds"]));
+    st.run_command(change("planner", "pi"), false);
+}
+
+#[test]
+fn direct_result_tracks_immediate_and_deferred_gate_failure_on_the_original_attempt() {
+    for immediate in [true, false] {
+        let (st, roles) = direct_fixture();
+        let mut route = json!({"action":"reviewRoute.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,
+            "entity":{"messageType":"message","enabled":true,"reviewerId":roles[if immediate {"plannerId"} else {"reviewerId"}]}});
+        st.run_command(route.clone(), false);
+        let order = direct_order(&st);
+        finish_direct(&st, &order, "succeeded", "Requires review");
+        let events = || {
+            st.run_command(
+                json!({"action":"events.read","projectId":"p","scopeSessionId":"a"}),
+                false,
+            )["events"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let status = || {
+            transaction(&st.c, &st.s, |db| {
+                direct::receipt(db, "p", &order, work::current_attempt(&order)?)
+            })
+            .unwrap()["status"]
+                .clone()
+        };
+        if !immediate {
+            assert_eq!(status(), "pendingReview");
+            assert!(!events().iter().any(|e| e["type"] == "task.delivery.failed"));
+            route["expectedRevision"] = json!(1);
+            route["entity"]["enabled"] = json!(false);
+            st.run_command(route, false);
+            transaction(&st.c, &st.s, |db| gate::expire(db, "p")).unwrap();
+        }
+        assert_eq!(status(), "failed");
+        let events = events();
+        assert!(events.iter().any(|e| e["type"] == "message.review.decided"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["type"] == "task.delivery.failed"
+                    && e["taskId"] == order["id"]
+                    && e["attemptId"] == order["attempts"][0]["id"])
+                .count(),
+            1
+        );
+        assert!(!events
+            .iter()
+            .any(|e| e["type"] == "message.sent" && e["recipientIds"] == roles["workerIds"]));
+    }
+}
+
+#[test]
+fn classic_install_keeps_the_failure_reviewer_and_coordinator_revision() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    st.run_command(json!({"action":"template.save","expectedRevision":0,"entity":{
+        "id":"config","name":"Config","failureReviewerRoleId":"reviewer","members":[
+        {"id":"planner","name":"Plan"},{"id":"executor","name":"Build"},{"id":"reviewer","name":"Audit"}]}}),false);
+    let roles=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init",
+        "enabled":true,"templateId":"config","templateRevision":1,"bindings":[
+        {"id":"planner","registrationId":"native"},{"id":"executor","registrationId":"native"},{"id":"reviewer","registrationId":"native"}]}),false);
+    let view = st.run_command(
+        json!({"action":"project.snapshot","scopeSessionId":"a","projectId":"p"}),
+        false,
+    );
+    let owner = view["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == root["id"])
+        .unwrap();
+    assert_eq!(
+        owner["failureReviewerId"],
+        roles["classicTeam"]["reviewerId"]
+    );
+    assert!(owner["revision"].as_i64().unwrap() > root["revision"].as_i64().unwrap());
+}
+
+#[test]
+fn template_reversal_obeys_the_final_hierarchy_and_keeps_receipt_order() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    let mut save = json!({"action":"template.save","expectedRevision":0,"entity":{"id":"swap","name":"Swap","members":[
+        {"id":"left","name":"Left","registrationId":"native"},
+        {"id":"right","name":"Right","managerId":"left","registrationId":"native"}]}});
+    let apply = |n: i64| {
+        st.run_command(json!({"action":"template.apply","projectId":"p","scopeSessionId":"a",
+        "requestId":format!("apply-{n}"),"templateId":"swap","templateRevision":n,"rememberAsDefault":false}),false)
+    };
+    st.run_command(save.clone(), false);
+    let before = apply(1);
+    save["expectedRevision"] = json!(1);
+    save["entity"]["members"][0]["managerId"] = json!("right");
+    assert!(st.rejected(save.clone()));
+    save["entity"]["members"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("managerId");
+    st.run_command(save, false);
+    let after = apply(2);
+    assert_eq!(before["members"][0]["id"], after["members"][0]["id"]);
+    assert_eq!(after["members"][0]["managerId"], before["members"][1]["id"]);
+    assert_eq!(after["members"][1]["managerId"], root["id"]);
+}
+
+#[test]
+fn portable_team_resolves_bindings_in_the_installation_only() {
+    let st = Store::new();
+    for s in ["a", "b"] {
+        planner(&st, s);
+        activate(&st, s);
+    }
+    let template = st.run_command(json!({"action":"template.save","expectedRevision":0,
+        "entity":{"id":"portable","name":"Portable","members":[
+            {"id":"design","name":"Designer","contacts":["code"],"roleDescription":"Specify criteria"},
+            {"id":"code","name":"Implementer","contacts":["design"],"managerId":"design"}
+        ]}}),false);
+    assert!(template["members"][0].get("registrationId").is_none());
+    let mut apply = json!({"action":"template.apply","projectId":"p","scopeSessionId":"a",
+        "templateId":"portable","templateRevision":1,"requestId":"setup","rememberAsDefault":false});
+    assert!(st.cmd(apply.clone(), false).is_err());
+    let bind =
+        json!({"id":"design","registrationId":"native","model":"alpha","roleDescription":""});
+    for bad in [
+        json!({"id":"code","registrationId":"missing"}),
+        bind.clone(),
+        json!({"id":"unknown","registrationId":"native"}),
+    ] {
+        apply["bindings"] = json!([bind, bad]);
+        assert!(st.cmd(apply.clone(), false).is_err());
+    }
+    let snapshot = |s| {
+        st.run_command(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":s}),
+            false,
+        )
+    };
+    assert_eq!(snapshot("a")["members"].as_array().unwrap().len(), 1);
+    apply["bindings"] = json!([bind,{"id":"code","registrationId":"native"}]);
+    let receipt = st.run_command(apply.clone(), false);
+    assert_eq!(st.run_command(apply.clone(), false), receipt);
+    let rows = &receipt["members"];
+    assert_eq!(rows[1]["managerId"], rows[0]["id"]);
+    assert_eq!(rows[0]["contacts"][0], rows[1]["id"]);
+    assert_eq!(rows[0]["templateModel"], "alpha");
+    assert!(rows[0]["roleDescription"].is_null());
+    apply["requestId"] = json!("rebind");
+    apply["bindings"][0]["model"] = json!("beta");
+    let changed = st.run_command(apply, false);
+    assert_eq!(changed["members"][0]["id"], rows[0]["id"]);
+    assert_eq!(changed["members"][0]["templateModel"], "beta");
+    assert_eq!(snapshot("a")["members"].as_array().unwrap().len(), 3);
+    assert_eq!(snapshot("b")["members"].as_array().unwrap().len(), 1);
+    let catalog = st.run_command(json!({"action":"template.list"}), false);
+    assert!(catalog["templates"].as_array().unwrap().contains(&template));
+}
+
+#[test]
+fn portable_team_classic_binds_executors_without_changing_the_main_conversation() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false);
+    let mut setup = json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"init",
+        "bindings":[{"id":"planner","registrationId":"pi","model":"alpha","roleDescription":"Write criteria"},
+                    {"id":"worker","registrationId":"native","roleDescription":""}]});
+    let team = st.run_command(setup.clone(), false)["classicTeam"].clone();
+    let find = |key: &Value| {
+        st.run_command(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+            false,
+        )["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == *key)
+            .unwrap()
+            .clone()
+    };
+    let designer = find(&team["plannerId"]);
+    assert_eq!(designer["registrationId"], "pi");
+    assert_eq!(designer["model"], "alpha");
+    assert_eq!(designer["roleDescription"], "Write criteria");
+    assert!(find(&team["workerIds"][0])["roleDescription"].is_null());
+    assert_eq!(designer["managerId"], root["id"]);
+    assert_eq!(designer["contacts"].as_array().unwrap().len(), 2);
+    setup["requestId"] = json!("edit");
+    setup["bindings"] = json!([{"id":"planner","registrationId":"native"},{"id":"worker","registrationId":"invalid"}]);
+    assert!(st.cmd(setup.clone(), false).is_err());
+    assert_eq!(find(&team["plannerId"]), designer);
+    setup["bindings"] = json!([{"id":"planner","registrationId":"native"}]);
+    assert_eq!(st.run_command(setup, false)["classicTeam"], team);
+    let updated = find(&team["plannerId"]);
+    assert_eq!(updated["registrationId"], "native");
+    assert!(updated["model"].is_null());
+    assert_eq!(updated["roleDescription"], "Write criteria");
+}
+
 #[test]
 fn session_identities_preserve_long_scope_and_run_in_collaboration_context() {
     let st = Store::new();
@@ -100,6 +662,815 @@ fn planner(st: &Store, s: &str) {
         "plan",
         json!({"runtimeSnapshot":{"collaborationRole":"planner"}}),
     );
+}
+
+fn finish_classic(st: &Store, stage: &str, result: &str, expected: &str) {
+    transaction(&st.c, &st.s, |db| {
+        let tasks = work::tasks(db, "p")?;
+        let t = tasks
+            .iter()
+            .find(|t| t["status"] == "queued" && t["classic"]["stage"] == stage)
+            .unwrap_or_else(|| panic!("No {stage} in {tasks:?}"));
+        let a = work::current_attempt(t)?;
+        let prompt = classic::assignment(db, "p", t, a)?;
+        assert!(prompt.contains(expected), "{prompt}");
+        if matches!(stage, "plan" | "execute") {
+            assert!(
+                prompt.contains("projectSend")
+                    && prompt.contains("projectWait")
+                    && prompt.contains("messageId")
+            );
+            assert!(prompt.contains(t["classic"]["coordinatorId"].as_str().unwrap()));
+        }
+        if stage == "execute" {
+            let coordinator = id(&t["classic"], "coordinatorId")?.to_owned();
+            assert!(classic::check_result_route(db, "p", id(t, "id")?, &[coordinator]).is_err());
+            classic::check_result_route(
+                db,
+                "p",
+                id(t, "id")?,
+                &[id(&t["classic"], "reviewerId")?.to_owned()],
+            )?;
+        }
+        let address = json!({"taskId":t["id"],"attemptId":a["id"]});
+        let running = if stage == "review" {
+            let claim = native::next(db, 8, Ok(&profiles()))?;
+            let job = &claim["job"];
+            assert_eq!(job["taskId"], t["id"], "{claim}");
+            assert_eq!(job["projectOpinion"], true);
+            assert_eq!(job["dutyReadOnly"], true);
+            assert!(job.get("sessionId").is_none() && job["proposedSessionId"].is_string());
+            let instructions = req(job, "title")?;
+            assert!(
+                instructions.contains(expected)
+                    && instructions.contains("advisory")
+                    && instructions.contains("code style")
+            );
+            assert!(!instructions.contains("DECISION pass"));
+            assert!(!instructions.contains("For code, examine correctness"));
+            if t["classic"]["reviewRoleConfigured"] == true && a["roleDescription"].is_string() {
+                assert!(instructions.contains(req(a, "roleDescription")?));
+            }
+            if expected == "Examine variable names" {
+                assert!(!instructions.contains("按需求和验收标准独立审查"));
+            }
+            work::task(db, "p", id(t, "id")?)?
+        } else {
+            work::task_action(db, "p", "task.claim", &address, None)?
+        };
+        work::settle(
+            db,
+            "p",
+            &running,
+            work::current_attempt(&running)?.clone(),
+            "succeeded",
+            result,
+        )?;
+        review::wake_idle(db, "p")?;
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    st.fact(
+        "a",
+        3,
+        "message.committed",
+        "",
+        json!({"messageId":"q","role":"user","content":"Check the patch"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "run.started",
+        "r",
+        json!({"inputMessageId":"q","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false);
+    st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
+        "entity":{"id":"critic","name":"Critic","roleDescription":"Old assignment","registrationId":"pi","managerId":root["id"]}}),false);
+    let team=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup","reviewerId":"critic","plannerId":root["id"]}),false)["classicTeam"].clone();
+    let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"go","title":"Check a file","memberId":team["workerIds"][0]}),true);
+    finish_classic(&st, "execute", "Change whitespace", "Check a file");
+    let j = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert!(j.prompt.contains("Change whitespace") && j.prompt.contains("advisory"));
+    assert!(!j.vendor_execution && !j.network_access);
+    assert_ne!(j.official_subagents, Some(true));
+    assert!(!j.prompt.contains("Old assignment") && !j.prompt.contains("Use project_mailbox"));
+    st.run_command(json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"r","requestId":"q","type":"question","to":["critic"],"text":"Unrelated mail"}),true);
+    assert!(external_inbox::offer_external_mail(&st.c, &st.s, &j)
+        .unwrap()
+        .is_empty());
+    for action in [
+        "message.recv",
+        "message.send",
+        "task.create",
+        "task.review",
+        "task.retry",
+    ] {
+        let err = external_message(
+            &st.c,
+            &st.s,
+            "p",
+            "critic",
+            &j.attempt_id,
+            json!({"action":action,"requestId":action}),
+        )
+        .unwrap_err();
+        assert!(err.contains("independent report"), "{err}");
+    }
+    finish_external(&st.c, &st.s, &j, "succeeded", "See style issue.").unwrap();
+    let receipt=st.run_command(json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":"r","taskId":task["id"],"attemptId":task["attempts"][0]["id"]}),true);
+    assert_eq!(receipt["reviewReport"]["text"], "See style issue.");
+    assert_eq!(receipt["attempt"]["review"]["status"], "pending");
+}
+
+#[test]
+fn classic_worker_report_is_bound_to_the_formal_review_without_an_early_inbox_turn() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    st.fact(
+        "a",
+        3,
+        "message.committed",
+        "",
+        json!({"messageId":"q","role":"user","content":"Check the change"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "run.started",
+        "r",
+        json!({"inputMessageId":"q","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let team=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup"}),false)["classicTeam"].clone();
+    st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"go","title":"Check a file","memberId":team["plannerId"]}),true);
+    finish_classic(&st, "plan", "Plan for worker", "Check a file");
+    transaction(&st.c,&st.s,|db|{
+        let t=work::tasks(db,"p")?.into_iter().find(|t|t["classic"]["stage"]=="execute").unwrap();
+        let a=work::current_attempt(&t)?;
+        let running=work::task_action(db,"p","task.claim",&json!({"taskId":t["id"],"attemptId":a["id"]}),None)?;
+        let v=json!({"messageId":"peer-report","type":"report","from":t["memberId"],"to":[team["reviewerId"]],"text":"separate style evidence"});
+        let receipt=mail::publish(db,"p",&v,Some(id(&t,"id")?),Some(id(a,"id")?))?;
+        assert_eq!(receipt["status"],"attached");
+        for kind in ["answer","custom-report"] {
+            let mut extra=v.clone();
+            extra["messageId"]=json!(format!("extra-{kind}"));
+            extra["type"]=json!(kind);
+            assert_eq!(mail::publish(db,"p",&extra,Some(id(&t,"id")?),Some(id(a,"id")?))?["status"],"attached");
+        }
+        for ask in [json!({"type":"question"}),json!({"type":"answer","replyTo":"q"})] {
+            assert!(classic::attach_material(db,"p",id(&t,"id")?,id(a,"id")?,id(&team,"reviewerId")?,&ask)?.is_none());
+        }
+        // The worker mistakenly threaded a delivery to D on a question to A.
+        // A reference alone must not turn it into a reply or a waitable delivery.
+        let worker=id(&t,"memberId")?;
+        let reviewer=id(&team,"reviewerId")?;
+        let owner=id(&t["classic"],"coordinatorId")?;
+        let q=json!({"messageId":"ask-owner","type":"question","from":worker,"to":[owner],"text":"Which tone?"});
+        let asked=mail::publish(db,"p",&q,Some(id(&t,"id")?),Some(id(a,"id")?))?;
+        mail::command(db,"p",owner,"message.ack",&asked["deliveries"][0])?;
+        let mut delivery=json!({"messageId":"for-audit","type":"delivery","from":worker,"to":[reviewer],"text":"draft","replyTo":"ask-owner"});
+        let attached=mail::publish(db,"p",&delivery,Some(id(&t,"id")?),Some(id(a,"id")?))?;
+        assert_eq!(attached["status"],"attached");
+        let invalid=mail::command(db,"p",worker,"message.await",&json!({"sessionId":"c","runId":"c1","requestId":"wrong-wait","replyTo":"for-audit"})).unwrap_err();
+        assert!(invalid.0.contains("final response"));
+        assert!(mail::waiting(db,"p")?.is_empty());
+        // An open question requires an answer before its owner can wait again.
+        let owner_wait=json!({"sessionId":"a","runId":"r","requestId":"owner-awaits","replyTo":t["classic"]["orderId"]});
+        assert_eq!(mail::command(db,"p",owner,"message.await",&owner_wait)?["ready"],false);
+        assert_eq!(mail::command(db,"p",worker,"message.await",&json!({"sessionId":"c","runId":"c1","requestId":"waiting-for-owner","replyTo":"ask-owner"}))?["ready"],false);
+        let owner_context=entities::context(db,"a",Some("r"))?;
+        assert_eq!(owner_context["blockingClassicQuestion"],"ask-owner");
+        let waiting_again=mail::command(db,"p",owner,"message.await",&owner_wait).unwrap_err();
+        assert!(waiting_again.0.contains("ask-owner"));
+        let response=json!({"messageId":"owner-response","type":"answer","from":owner,"to":[worker],"replyTo":"ask-owner","text":"Informal"});
+        let replied=mail::publish(db,"p",&response,None,None)?;
+        mail::command(db,"p",worker,"message.ack",&replied["deliveries"][0])?;
+        mail::resolve_waits(db,"p")?;
+        assert!(entities::context(db,"a",Some("r"))?["blockingClassicQuestion"].is_null());
+        assert_eq!(mail::command(db,"p",owner,"message.await",&owner_wait)?["ready"],false);
+        assert_eq!(mail::waiting(db,"p")?.len(),1);
+        let original=json!({"messageId":"from-audit","type":"question","from":reviewer,"to":[worker],"text":"What changed?"});
+        let received=mail::publish(db,"p",&original,None,None)?;
+        mail::command(db,"p",worker,"message.ack",&received["deliveries"][0])?;
+        delivery["replyTo"]=json!("from-audit");
+        assert!(classic::attach_material(db,"p",id(&t,"id")?,id(a,"id")?,reviewer,&delivery)?.is_none());
+        assert_eq!(db.query_row("SELECT count(*) FROM collab_deliveries WHERE recipient=?",params![team["reviewerId"].as_str()],|r|r.get::<_,i64>(0))?,0);
+        work::settle(db,"p",&running,work::current_attempt(&running)?.clone(),"succeeded","work")?;
+        Ok(())
+    }).unwrap();
+    finish_classic(
+        &st,
+        "review",
+        "report for manager",
+        "separate style evidence",
+    );
+    let (order, receipt) = transaction(&st.c, &st.s, |db| {
+        let t = work::tasks(db, "p")?
+            .into_iter()
+            .find(|t| t["classic"]["stage"] == "execute")
+            .unwrap();
+        let owner = id(&t["classic"], "coordinatorId")?;
+        let delivery = mail::command(db, "p", owner, "message.recv", &json!({"replyTo":t["id"]}))?
+            ["deliveries"][0]
+            .clone();
+        mail::command(db, "p", owner, "message.ack", &delivery)?;
+        Ok((
+            t["classic"]["orderId"].clone(),
+            delivery["deliveryId"].clone(),
+        ))
+    })
+    .unwrap();
+    assert!(receipt.is_string());
+    let by_order = st.run_command(
+        json!({"action":"bus.query","projectId":"p","scopeSessionId":"a","objectId":order}),
+        false,
+    );
+    assert!(by_order["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["type"] == "message.acknowledged" && e["deliveryId"] == receipt));
+    let snapshot = st.run_command(
+        json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    let stages = snapshot["tasks"].as_array().unwrap();
+    assert!(!stages.iter().any(|t| t["inboxWake"] == true));
+    let e = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "classic.material")
+        .unwrap();
+    assert_eq!(e["category"], "state");
+    assert!(!e.to_string().contains("separate style evidence"));
+}
+
+#[test]
+fn classic_report_is_plain_evidence_even_when_it_looks_like_a_decision() {
+    let st = Store::new();
+    planner(&st, "a");
+    let owner = activate(&st, "a");
+    st.fact(
+        "a",
+        3,
+        "message.committed",
+        "",
+        json!({"messageId":"q","role":"user","content":"Check code style"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "run.started",
+        "r",
+        json!({"inputMessageId":"q","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let team=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup","plannerId":owner["id"]}),false)["classicTeam"].clone();
+    let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"go","title":"Check a file","memberId":team["workerIds"][0]}),true);
+    finish_classic(&st, "execute", "Change whitespace", "Check a file");
+    let report = "DECISION pass\nDECISION revise\nCheck \\.\nSecond line contains \"quotes\"";
+    assert_eq!(team["reviewRoleConfigured"], true);
+    finish_classic(&st, "review", report, "Change whitespace");
+    let attempts = &task["attempts"];
+    let read = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":"r","taskId":task["id"],"attemptId":attempts[0]["id"]});
+    let got = st.run_command(read, true);
+    assert_eq!(got["reviewReport"]["text"], report);
+    assert_eq!(got["task"]["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(got["attempt"]["review"]["status"], "pending");
+    assert!(got["attempt"]["review"].get("decidedBy").is_none());
+}
+
+#[test]
+fn classic_order_waits_for_every_selected_worker_and_reports_without_acting_on_advice() {
+    for outcome in ["pass", "revise", "user", "planner", "invalid", "empty"] {
+        let st = Store::new();
+        planner(&st, "a");
+        let root = activate(&st, "a");
+        st.fact(
+            "a",
+            3,
+            "message.committed",
+            "",
+            json!({"messageId":"request","role":"user","content":"Deliver two checks"}),
+        );
+        st.fact(
+            "a",
+            4,
+            "run.started",
+            "order",
+            json!({"inputMessageId":"request","runtimeSnapshot":{"collaborationRole":"planner"}}),
+        );
+        let team=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup"}),false)["classicTeam"].clone();
+        st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
+            "entity":{"id":"second","name":"Second","registrationId":"native","managerId":root["id"]}}),false);
+        let mut order = json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"order","requestId":"assign","title":"Verify both","memberId":team["plannerId"],"classicWorkerIds":[team["reviewerId"]]});
+        assert!(st.cmd(order.clone(), true).is_err());
+        order["classicWorkerIds"] = json!([team["workerIds"][0], "second"]);
+        st.run_command(order, true);
+        assert_eq!(project_context(&st, "a")["classicTeam"], team);
+        st.fact(
+            "a",
+            5,
+            "run.settled",
+            "plan",
+            json!({"outcome":"completed"}),
+        );
+        st.fact(
+            "a",
+            6,
+            "run.settled",
+            "order",
+            json!({"outcome":"completed"}),
+        );
+        let snapshot = || {
+            st.run_command(
+                json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+                false,
+            )
+        };
+        let count = |kind: &str| {
+            snapshot()["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["type"] == kind)
+                .count()
+        };
+        let wakes = || {
+            snapshot()["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| t["reviewWake"] == true)
+                .count()
+        };
+        finish_classic(&st, "plan", "Check separate parts", "second");
+        finish_classic(&st, "execute", "Result A", "Check separate parts");
+        finish_classic(&st, "execute", "Result B", "Check separate parts");
+        finish_classic(
+            &st,
+            "review",
+            r#"{"decision":"pass","note":"A passed"}"#,
+            "Result A",
+        );
+        assert_eq!(wakes(), 0);
+        assert_eq!(count("classic.reported"), 0);
+        let answer = if outcome == "empty" {
+            "   ".to_string()
+        } else if outcome == "invalid" {
+            "not a verdict".to_owned()
+        } else {
+            json!({"decision":outcome,"note":"What is the required threshold?"}).to_string()
+        };
+        finish_classic(&st, "review", &answer, "Result B");
+        assert_eq!(wakes(), 1);
+        assert_eq!(count("classic.reported"), usize::from(outcome != "empty"));
+        assert_eq!(count("classic.escalated"), usize::from(outcome == "empty"));
+        assert_eq!(count("attempt.reviewed"), 0);
+        assert_eq!(count("classic.assigned"), 4);
+        for event in snapshot()["events"].as_array().unwrap() {
+            if event["type"] == "classic.assigned" {
+                assert_eq!(event["category"], "state");
+                assert!(event.get("senderId").is_none());
+                assert!(event["payload"]["fromTaskId"].is_string());
+                assert!(event["payload"]["sourceMemberId"].is_string());
+                assert_eq!(event["payload"]["ownerId"], root["id"]);
+            }
+            if event["type"] == "classic.reported" {
+                assert_eq!(event["category"], "state");
+            }
+        }
+        assert_eq!(count("project.accepted"), 0);
+    }
+}
+
+#[test]
+fn classic_only_the_responsible_agent_can_request_a_revision_after_reading_the_report() {
+    let st = Store::new();
+    planner(&st, "a");
+    let root = activate(&st, "a");
+    st.fact(
+        "a",
+        3,
+        "message.committed",
+        "",
+        json!({"messageId":"request","role":"user","content":"Deliver one short sentence"}),
+    );
+    st.fact(
+        "a",
+        4,
+        "run.started",
+        "order",
+        json!({"inputMessageId":"request","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    let configured=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup"}),false);
+    let team = &configured["classicTeam"];
+    let start = json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"order","requestId":"assign","title":"Write the sentence","memberId":team["plannerId"]});
+    let plan = st.run_command(start.clone(), true);
+    assert_eq!(plan, st.run_command(start, true));
+    assert_eq!(plan["classic"]["stage"], "plan");
+    for role in [
+        &team["workerIds"][0],
+        &team["reviewerId"],
+        &team["plannerId"],
+    ] {
+        let duplicate = json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"order",
+            "requestId":format!("extra-{}",role.as_str().unwrap()),"title":"Do the same work again","memberId":role});
+        assert!(
+            matches!(st.cmd(duplicate, true),Err(Failure(reason)) if reason.contains("already covers") && reason.contains(plan["id"].as_str().unwrap()))
+        );
+    }
+    assert_eq!(
+        transaction(&st.c, &st.s, |db| work::tasks(db, "p"))
+            .unwrap()
+            .len(),
+        1
+    );
+    st.fact(
+        "a",
+        5,
+        "run.settled",
+        "plan",
+        json!({"outcome":"completed"}),
+    );
+    st.fact(
+        "a",
+        6,
+        "run.settled",
+        "order",
+        json!({"outcome":"completed"}),
+    );
+    let all = || transaction(&st.c, &st.s, |db| work::tasks(db, "p")).unwrap();
+    let finish =
+        |stage: &str, result: &str, expected: &str| finish_classic(&st, stage, result, expected);
+    finish(
+        "plan",
+        "One sentence. Acceptance criterion: end with a period.",
+        "acceptance criteria",
+    );
+    assert!(all().iter().all(|t| t["memberId"] != root["id"]));
+    finish("execute", "Not yet", "end with a period");
+    let original = all()[1].clone();
+    assert!(st.rejected(json!({"action":"task.review","projectId":"p","scopeSessionId":"a","taskId":original["id"],
+        "attemptId":original["attempts"][0]["id"],"decisionId":original["attempts"][0]["review"]["decisionId"],"decision":"accept","requestId":"early"})));
+    finish(
+        "review",
+        r#"{"decision":"revise","note":"Add the period"}"#,
+        "Not yet",
+    );
+    let tasks = all();
+    assert_eq!(tasks.iter().filter(|t| t["reviewWake"] == true).count(), 1);
+    assert_eq!(tasks[1]["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks[1]["attempts"][0]["review"]["status"], "pending");
+    assert!(tasks[1]["attempts"][0]["review"].get("decidedBy").is_none());
+    let wake = st.run_command(json!({"action":"native.next"}), true)["job"].clone();
+    st.run_command(json!({"action":"native.bind","projectId":"p","sessionId":"a","runId":wake["runId"],"taskId":wake["taskId"],"attemptId":wake["attemptId"]}),true);
+    let run = wake["runId"].as_str().unwrap();
+    st.fact(
+        "a",
+        7,
+        "message.committed",
+        run,
+        json!({"role":"system","messageId":"review-wake","content":"Review delivered work"}),
+    );
+    st.fact("a",8,"run.started",run,json!({"inputMessageId":"review-wake","runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true}}));
+    let accept = json!({"action":"project.accept","projectId":"p","sessionId":"a","runId":run,"requestId":"all"});
+    assert_eq!(st.run_command(accept.clone(), true)["accepted"], false);
+    let first = &tasks[1]["attempts"][0];
+    let read = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":run,"taskId":tasks[1]["id"],"attemptId":first["id"]});
+    let mut revise = read.clone();
+    revise["action"] = json!("task.review");
+    revise["requestId"] = json!("revise");
+    revise["decisionId"] = first["review"]["decisionId"].clone();
+    revise["decision"] = json!("revise");
+    revise["note"] = json!("Add the period");
+    assert!(st.cmd(revise.clone(), true).is_err());
+    let inspected = st.run_command(read, true);
+    assert_eq!(inspected["reviewReport"]["reviewerId"], team["reviewerId"]);
+    assert!(inspected["reviewReport"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Add the period"));
+    st.run_command(revise, true);
+    let revised = all();
+    assert_eq!(revised[1]["attempts"][0]["review"]["decidedBy"], root["id"]);
+    assert_eq!(
+        revised[1]["attempts"][1]["revisionOf"],
+        original["attempts"][0]["id"]
+    );
+    finish("execute", "Done.", "Add the period");
+    finish("review", "Correct punctuation", "Done.");
+    let tasks = all();
+    assert_eq!(tasks.iter().filter(|t| t["reviewWake"] == true).count(), 1);
+    assert_ne!(
+        tasks[1]["attempts"][1]["review"]["classicReport"]["taskId"],
+        first["review"]["classicReport"]["taskId"]
+    );
+    assert_ne!(
+        tasks[2]["attempts"][0]["proposedSessionId"],
+        tasks[4]["attempts"][0]["proposedSessionId"]
+    );
+    for t in &tasks[..2] {
+        let a = work::current_attempt(t).unwrap();
+        let read = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":run,"taskId":t["id"],"attemptId":a["id"]});
+        st.run_command(read.clone(), true);
+        let mut cmd = read;
+        cmd["action"] = json!("task.review");
+        cmd["decision"] = json!("accept");
+        cmd["decisionId"] = a["review"]["decisionId"].clone();
+        cmd["note"] = json!("Checked against criteria");
+        cmd["requestId"] = a["id"].clone();
+        st.run_command(cmd, true);
+    }
+    let mut end = accept;
+    end["requestId"] = json!("finished");
+    let receipt = st.run_command(end.clone(), true);
+    assert_eq!(receipt["accepted"], true);
+    assert_eq!(receipt["requiredCount"], 2);
+    assert_eq!(receipt, st.run_command(end, true));
+    let snapshot = st.run_command(
+        json!({"action":"project.snapshot","scopeSessionId":"a","projectId":"p"}),
+        false,
+    );
+    let events = snapshot["events"].as_array().unwrap();
+    let by_order=st.run_command(json!({"action":"bus.query","projectId":"p","scopeSessionId":"a","objectId":tasks[0]["classic"]["orderId"]}),false);
+    let indexed = by_order["events"].as_array().unwrap();
+    assert!(indexed.iter().any(|e| e["type"] == "project.accepted"));
+    for t in tasks.iter().filter(|t| t["classic"].is_object()) {
+        assert!(indexed
+            .iter()
+            .any(|e| e["type"] == "task.created" && e["taskId"] == t["id"]));
+    }
+    for (kind, n) in [
+        ("classic.assigned", 3),
+        ("classic.reviewed", 2),
+        ("classic.reported", 2),
+        ("project.accepted", 1),
+    ] {
+        assert_eq!(
+            events.iter().filter(|event| event["type"] == kind).count(),
+            n,
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn graph_preserves_nested_dual_edges_and_commits_visible_links_in_one_conversation() {
+    let st = Store::new();
+    planner(&st, "a");
+    planner(&st, "b");
+    let root = activate(&st, "a");
+    assert_eq!(root["name"], "中心Agent");
+    let view = |s: &str| {
+        st.run_command(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":s}),
+            false,
+        )
+    };
+    let roles = json!({"id":"nested","name":"N","members":[
+        {"id":"p","name":"owner","registrationId":"native","contacts":["w"],"canDelegate":true},
+        {"id":"w","name":"worker","registrationId":"native","managerId":"p","contacts":["p"]},
+        {"id":"r","name":"reviewer","registrationId":"native","contacts":["w"]},
+        {"id":"t","name":"worker","registrationId":"native","managerId":"w"}
+    ]});
+    st.run_command(
+        json!({"action":"template.save","entity":roles,"expectedRevision":0}),
+        false,
+    );
+    st.run_command(
+        json!({"action":"template.apply","scopeSessionId":"a","projectId":"p","requestId":"install",
+        "templateId":"nested","templateRevision":1,"rememberAsDefault":false}),
+        false,
+    );
+    let snapshot = view("a");
+    let role = |key: &str| {
+        snapshot["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["templateMemberKey"] == key)
+            .unwrap()
+    };
+    let w = role("w");
+    let p = role("p");
+    let r = role("r");
+    let edges = snapshot["teamRelations"].as_array().unwrap();
+    assert_eq!(edges.iter().filter(|e| e["kind"] == "report").count(), 4);
+    assert!(edges
+        .iter()
+        .any(|e| e["kind"] == "report" && e["from"] == w["id"] && e["to"] == p["id"]));
+    assert_eq!(
+        edges
+            .iter()
+            .filter(|e| e["kind"] == "contact" && e["mutual"] == true)
+            .count(),
+        1
+    );
+    assert!(edges
+        .iter()
+        .any(|e| e["from"] == r["id"] && e["to"] == w["id"] && e["mutual"] == false));
+    let mut edit = json!({"action":"member.save","scopeSessionId":"a","projectId":"p","rememberAsDefault":false,
+        "entity":w,"expectedRevision":w["revision"],"reciprocalContacts":[{"id":p["id"],"revision":p["revision"]}]});
+    edit["entity"]["managerId"] = role("t")["id"].clone();
+    edit["entity"]["contacts"] = json!([]);
+    assert!(st.cmd(edit.clone(), false).is_err());
+    edit["entity"]["managerId"] = r["id"].clone();
+    edit["reciprocalContacts"][0]["revision"] = json!(0);
+    assert!(st.cmd(edit.clone(), false).is_err());
+    assert_eq!(view("a")["members"], snapshot["members"]);
+    edit["reciprocalContacts"][0]["revision"] = p["revision"].clone();
+    st.run_command(edit, false);
+    let after = view("a");
+    assert!(after["teamRelations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "report" && e["from"] == w["id"] && e["to"] == r["id"]));
+    assert!(after["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == p["id"] && m["contacts"] == json!([])));
+    assert_eq!(after["tasks"], json!([]));
+    activate(&st, "b");
+    assert_eq!(view("b")["members"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn classic_role_models_follow_selected_members_and_invalid_edits_roll_back() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    let view = || {
+        st.run_command(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+            false,
+        )
+    };
+    let mut cmd = json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"default",
+        "enabled":true,"roleModels":{"planner":"plan-profile","workers":["work-profile"],"reviewer":"review-profile"}});
+    let team = st.run_command(cmd.clone(), false)["classicTeam"].clone();
+    let before = view();
+    assert_eq!(before["members"].as_array().unwrap().len(), 4);
+    for (id, model) in [
+        (&team["plannerId"], "plan-profile"),
+        (&team["workerIds"][0], "work-profile"),
+        (&team["reviewerId"], "review-profile"),
+    ] {
+        assert!(before["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == *id
+                && m["model"] == model
+                && m["contacts"].as_array().unwrap().len() == 2));
+    }
+    for key in ["plannerId", "workerIds", "reviewerId"] {
+        cmd[key] = team[key].clone();
+    }
+    cmd["requestId"] = json!("bad");
+    cmd["roleModels"] = json!({"planner":"other","workers":["one","two"]});
+    assert!(st.cmd(cmd.clone(), false).is_err());
+    assert_eq!(view()["members"], before["members"]);
+    cmd["requestId"] = json!("clear");
+    cmd["roleModels"] = json!({"workers":[""]});
+    st.run_command(cmd, false);
+    assert!(view()["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == team["workerIds"][0] && m["model"].is_null()));
+}
+
+#[test]
+fn classic_installs_explicit_template_roles_and_projects_directional_permissions_in_one_chat() {
+    let st = Store::new();
+    planner(&st, "a");
+    planner(&st, "b");
+    let root = activate(&st, "a");
+    let t = json!({"id":"t","name":"custom","members":[
+        {"id":"b","name":"P","registrationId":"native","contacts":["c","d"],"canDelegate":true,"sendTypes":["progress"]},
+        {"id":"c","name":"W","registrationId":"native","contacts":["b"]},
+        {"id":"d","name":"R","registrationId":"native","contacts":[]}
+    ]});
+    st.run_command(
+        json!({"action":"template.save","entity":t,"expectedRevision":0}),
+        false,
+    );
+    let cmd = json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"templateId":"t",
+        "requestId":"setup","templateRevision":1,"plannerId":"b","reviewerId":"d","workerIds":["c"]});
+    let snapshot = |s: &str| {
+        st.run_command(
+            json!({"action":"project.snapshot","scopeSessionId":s,"projectId":"p"}),
+            false,
+        )
+    };
+    for (field, val) in [
+        ("plannerId", json!("gone")),
+        ("templateRevision", json!(2)),
+        ("workerIds", json!(["c", "c"])),
+    ] {
+        let mut bad = cmd.clone();
+        bad[field] = val;
+        assert!(st.cmd(bad, false).is_err());
+        assert_eq!(snapshot("a")["members"].as_array().unwrap().len(), 1);
+    }
+    let applied = st.run_command(cmd.clone(), false);
+    assert_eq!(st.run_command(cmd, false), applied);
+    let view = snapshot("a");
+    let roles = &applied["classicTeam"];
+    let (b, c, d) = (
+        &roles["plannerId"],
+        &roles["workerIds"][0],
+        &roles["reviewerId"],
+    );
+    assert_eq!(view["members"].as_array().unwrap().len(), 4);
+    let route = |a: &Value, b: &Value, kind: &str| {
+        view["teamRoutes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["from"] == *a && r["to"] == *b && r[kind] == true)
+    };
+    assert!(route(&root["id"], b, "delegate"));
+    assert!(route(b, c, "delegate"));
+    assert!(!route(b, c, "question"));
+    assert!(route(c, b, "question"));
+    assert!(!route(c, b, "delegate"));
+    assert!(!route(b, d, "delegate"));
+    assert!(!route(d, b, "question"));
+    activate(&st, "b");
+    assert_eq!(snapshot("b")["members"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn classic_preset_is_scoped_repeatable_and_keeps_the_user_team() {
+    let st = Store::new();
+    planner(&st, "a");
+    planner(&st, "b");
+    let root = activate(&st, "a");
+    let command = json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup"});
+    let result = st.run_command(command.clone(), false);
+    assert_eq!(result, st.run_command(command.clone(), false));
+    let mut same = command.clone();
+    same["requestId"] = json!("repeat");
+    assert_eq!(result, st.run_command(same, false));
+    let team = &result["classicTeam"];
+    assert_eq!(team["workerIds"].as_array().unwrap().len(), 1);
+    assert_eq!(team["subagentLimit"], 3);
+    assert_eq!(project_context(&st, "a")["classicTeam"], *team);
+    activate(&st, "b");
+    let snapshot = |s: &str| {
+        st.run_command(
+            json!({"action":"project.snapshot","scopeSessionId":s,"projectId":"p"}),
+            false,
+        )
+    };
+    assert_eq!(snapshot("a")["members"].as_array().unwrap().len(), 4);
+    assert_eq!(snapshot("b")["members"].as_array().unwrap().len(), 1);
+    let view = snapshot("a");
+    let peers: Vec<_> = view["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["id"] != root["id"])
+        .collect();
+    for m in &peers {
+        assert_eq!(m["managerId"], root["id"]);
+        assert_eq!(m["contacts"].as_array().unwrap().len(), 2);
+        for n in &peers {
+            if m["id"] != n["id"] {
+                assert!(entities::may_send(m, n, "question"));
+                assert!(!entities::may_delegate(m, n));
+            }
+        }
+    }
+    let mut changed = command;
+    changed["plannerId"] = root["id"].clone();
+    changed["reviewerId"] = team["reviewerId"].clone();
+    changed["workerIds"] = json!([team["reviewerId"]]);
+    changed["requestId"] = json!("conflict");
+    assert!(st.cmd(changed.clone(), false).is_err());
+    changed["workerIds"] = team["workerIds"].clone();
+    changed["requestId"] = json!("use-main");
+    assert_eq!(
+        st.run_command(changed.clone(), false)["classicTeam"]["plannerId"],
+        root["id"]
+    );
+    changed["enabled"] = json!(false);
+    changed["requestId"] = json!("off");
+    st.run_command(changed, false);
+    assert!(project_context(&st, "a").get("classicTeam").is_none());
+    assert_eq!(snapshot("a")["members"].as_array().unwrap().len(), 4);
 }
 fn project_context(st: &Store, s: &str) -> Value {
     st.run_command(

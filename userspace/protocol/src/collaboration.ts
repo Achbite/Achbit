@@ -91,7 +91,7 @@ export interface ExternalAccountReceipt {
 export interface CollaborationTemplateMember {
   id: string;
   name: string;
-  registrationId: string;
+  registrationId?: string;
   roleDescription?: string;
   firstWork?: 'assignment'|'inbox';
   model?: string;
@@ -112,7 +112,20 @@ export interface CollaborationTemplate {
   members: CollaborationTemplateMember[];
 }
 
+export type ClassicRoleModels = {planner?:string; reviewer?:string; workers?:(string | null)[]};
+export type RoleBinding = {id:string; registrationId:string; model?:string; effort?:string; roleDescription?:string};
+
+export interface ClassicTeam {
+  reviewRoleConfigured?: boolean;
+  plannerId: string;
+  workerIds: string[];
+  reviewerId: string;
+  subagentLimit: number;
+}
+
 export interface CollaborationMember {
+  templateMemberKey?: string;
+  classicTeam?: ClassicTeam;
   plannerMandate?: boolean;
   failureReviewerId?: string;
   failureReviewerSource?: 'user'|'coordinator';
@@ -219,6 +232,9 @@ export interface CollaborationAttempt {
   commandEvidence?: Array<{ itemId: string; status: 'failed' | 'declined' | 'completed'; exitCode?: number; reportedDiagnostic?: string }>;
   supervision?: CollaborationSupervision;
   review?: { decisionId: string; status: 'pending'|'accepted'|'revisionRequested'; note?: string;
+    classicWaiting?: boolean;
+    classicHandoffFailed?: boolean;
+    classicReport?: {ownerId: string; reviewerId: string; workerId: string; taskId: string; attemptId: string};
     opinionStatus?: 'waiting'|'ready'|'blocked'; opinionTaskId?:string; opinionReason?:string;
     ownerId?: string | null; inspectedBy?: string; decidedBy?: string; wakeTaskId?: string;
     recovery?: { failedWakeTaskId: string; failedWakeAttemptId: string; reason: string | null } };
@@ -242,6 +258,8 @@ export interface CollaborationAttempt {
 }
 
 export interface CollaborationTask {
+  deliverTo?: string;
+  classic?: ClassicTeam & {stage:'plan'|'execute'|'review'; orderId:string; coordinatorId:string};
   /** From task.created in scoped member history; absent on unverified legacy records. */
   inputOrigin?: CollaborationInputOrigin;
   /** Recorded task.created time in member.history when available. */
@@ -401,6 +419,8 @@ export interface CollaborationVendorInput extends InteractionProjection {
 }
 
 export interface CollaborationSnapshot {
+  teamRelations?: Array<{from:string; to:string} & ({kind:'report'} | {kind:'contact';mutual:boolean})>;
+  teamRoutes?: Array<{from:string; to:string; question:boolean; message?:boolean; delegate:boolean}>;
   pendingVendorInputs?: CollaborationVendorInput[];
   busEventCount?: number;
   failureReviewerCandidates?: string[];
@@ -457,7 +477,7 @@ export type CollaborationUserCommand =
   | {action: 'registry.list' | 'template.list'}
   | {action: 'template.delete'; templateId: string; expectedRevision: number; requestId: string}
   | ({action: 'template.save'} & Save<CollaborationTemplate>)
-  | ({action: 'template.apply'; templateId: string; templateRevision: number; requestId: string; managerId?: string} & Project)
+  | ({action: 'template.apply'; bindings?:RoleBinding[]; templateId: string; templateRevision: number; requestId: string; managerId?: string; rememberAsDefault?:boolean} & Project)
   | ({action: `registry.account.${ExternalAccountAction}`; id: string; attemptId?: string; locale?: string; timezoneOffsetSeconds?: number} & (ExternalMemberAccountTarget | {accountTarget?:never}))
   | {action: 'registry.resolve' | 'registry.probe'; id: string}
   | {action: 'registry.remove.preview' | 'registry.remove'; id: string; expectedRevision: number; instanceId: string}
@@ -466,16 +486,17 @@ export type CollaborationUserCommand =
   | ({action: 'bus.query'; scopeSessionId: string; afterSequence?: number; beforeSequence?: number; limit?: number} & CollaborationBusFilter & Project)
   | ({action: 'bus.detail'; scopeSessionId: string} & ({sequence: number; messageId?: never; eventRef?:never} | {messageId: string; sequence?: never; eventRef?:never} | {eventRef:string; sequence?:never; messageId?:never}) & Project)
   | ({action: 'team.setFailureReviewer'; reviewerId:string|null; scopeSessionId:string; requestId:string} & Project)
+  | ({action: 'team.setClassic'; bindings?:RoleBinding[]; scopeSessionId:string; enabled:boolean; requestId:string; plannerId?:string; workerIds?:string[]; reviewerId?:string; templateId?:string; templateRevision?:number; roleModels?:ClassicRoleModels} & Project)
   | ({action: 'team.setCustomizationPolicy'; scopeSessionId: string; enabled: boolean; requestId: string} & Project)
   | ({action: 'team.activate'; scopeSessionId: string} & Project)
   | ({action: 'member.history'; scopeSessionId: string; memberId: string; limit?: number; before?: CollaborationMemberHistoryCursor; focusTaskId?: string; ifRevision?: string} & Project)
   | ({action: 'evidence.decide'; approvalId: string; decision: 'allow' | 'deny'} & Project)
   | ({action: 'reviewRoute.save'; rememberAsDefault?: boolean; expectedRevision: number; entity: Omit<CollaborationReviewRoute,'revision'>} & Project)
   | ({action: 'member.retire'; scopeSessionId: string; memberId: string; expectedRevision: number; requestId: string; policy: MemberRetirementPolicy; replacementMemberId?:string; rememberAsDefault?: boolean} & Project)
-  | ({action: 'member.save'; adoptRegistration?: boolean; rememberAsDefault?: boolean} & Project & Save<CollaborationMember>)
+  | ({action: 'member.save'; adoptRegistration?: boolean; rememberAsDefault?: boolean; reciprocalContacts?:Array<{id:string;revision:number}>} & Project & Save<CollaborationMember>)
   | ({action: 'rule.save'; rememberAsDefault?: boolean} & Project & Save<CollaborationRule>)
   | ({action: 'rule.preview'; ruleId: string} & Project)
-  | ({action: 'task.create'; requiredForAcceptance?: boolean; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
+  | ({action: 'task.create'; deliverTo?: string; requiredForAcceptance?: boolean; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
   | ({action: 'task.retry' | 'task.cancel'; requestId: string; attemptId?: string} & Task)
   | ({action: 'vendor.input.respond'; scopeSessionId: string; memberId: string; interactionId: string; vendorSessionId: string; vendorTurnId: string; vendorRequestId: string | number; response: string; requestId: string} & Attempt)
   | ({action: 'file.decide'; scopeSessionId: string; memberId: string; approvalId: string; decision: 'allow' | 'deny'; requestId: string} & Attempt)
@@ -492,7 +513,7 @@ export type CollaborationUserCommand =
 /** Session transport binds the acting member to its actual session and run. */
 export type CollaborationSessionCommand =
   | ({action:'project.accept'; requestId:string} & Session)
-  | ({action: 'task.create'; requiredForAcceptance?: boolean; member: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]} & Session)
+  | ({action: 'task.create'; deliverTo?: string; requiredForAcceptance?: boolean; member: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]} & Session)
   | {action: 'project.context'; sessionId: string; runId: string}
   | ({action: 'coordinator.bind'} & Session)
   | ({action: 'member.bind'; memberId: string; sessionId: string} & Project)

@@ -120,6 +120,18 @@ fn outcome(
             attempt,
             &row,
         )?;
+        if status != "passed" && row["forwardedTaskId"].is_string() {
+            append(
+                db,
+                p,
+                "task.delivery.failed",
+                opt(&row, "senderId"),
+                opt(&row, "forwardedTaskId"),
+                opt(&row, "forwardedAttemptId"),
+                &json!({"recipientId":row["recipientIds"][0],
+                "messageId":row["messageId"],"reason":reason}),
+            )?;
+        }
     }
     Ok(())
 }
@@ -249,7 +261,19 @@ pub(super) fn hold(
     let mut row = json!({"messageId":message,"messageType":kind,"senderId":payload["from"],"recipientIds":payload["to"],
         "reviewerId":route["reviewerId"],"routeRevision":route["revision"],"status":"pending","submittedAt":submitted_at,"expiresAt":expires_at});
     let origin = if let Some(t) = task {
-        work::task(db, p, t)?["userRequest"].clone()
+        let source = work::task(db, p, t)?;
+        // Only the framework's post-settlement delivery belongs to this task.
+        // A member's ordinary messages while running stay independent.
+        if kind == "message"
+            && source["status"] == "succeeded"
+            && source["deliverTo"].is_string()
+            && payload["to"] == json!([source["deliverTo"]])
+            && payload["tags"] == json!(["direct-result"])
+        {
+            row["forwardedTaskId"] = json!(t);
+            row["forwardedAttemptId"] = json!(attempt);
+        }
+        source["userRequest"].clone()
     } else if let (Some(s), Some(r)) = (opt(command, "sessionId"), opt(command, "runId")) {
         review::session_request(db, p, s, r)?.unwrap_or(Value::Null)
     } else {

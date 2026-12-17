@@ -279,6 +279,7 @@ impl SessionProjection {
                     .feedback
                     .as_deref()
                     .is_some_and(|feedback| !matches!(feedback, "up" | "down"))
+                || message.publication_kind.is_some() && message.role != "assistant"
                 || message.feedback.is_some() && message.role != "assistant"
                 || message
                     .command_id

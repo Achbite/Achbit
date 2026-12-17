@@ -142,7 +142,7 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
         return Ok(receipt);
     }
     let mut query = db.prepare(
-        "SELECT t.id,a.status,a.data->>'$.review.status' FROM collab_tasks t
+        "SELECT t.id,a.status,a.data->>'$.review.status',t.data->>'$.classic.orderId' FROM collab_tasks t
          LEFT JOIN collab_attempts a ON a.rowid=(SELECT max(last.rowid) FROM collab_attempts last
              WHERE last.project=t.project AND last.task=t.id)
          WHERE t.project=?1 AND t.data->>'$.ownerSessionId'=?2 AND t.data->>'$.userRequest.sessionId'=?2
@@ -157,9 +157,13 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
         opt(&origin, "taskId")
     ])?;
     let mut count = 0;
+    let mut orders = std::collections::BTreeSet::<String>::new();
     let mut pending = Vec::new();
     while let Some(row) = rows.next()? {
         count += 1;
+        if let Some(order) = row.get(3)? {
+            orders.insert(order);
+        }
         let status: Option<String> = row.get(1)?;
         let review: Option<String> = row.get(2)?;
         if status.as_deref() != Some("succeeded") || review.as_deref() != Some("accepted") {
@@ -181,7 +185,7 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
         Some(member_id(owner)?),
         None,
         None,
-        &json!({"scopeSessionId":session,"userRequest":origin,"requiredCount":count}),
+        &json!({"scopeSessionId":session,"userRequest":origin,"requiredCount":count,"orderIds":orders}),
     )?;
     Ok(
         json!({"accepted":true,"requiredCount":count,"acceptanceSequence":team_bus::delivery_seq(db,p,seq)?}),
@@ -334,6 +338,7 @@ pub(super) fn wake_idle(db: &Connection, p: &str) -> R<()> {
     let rows = json_rows(db, "SELECT json_object('task',a.task,'attempt',a.id,'owner',json_extract(a.data,'$.review.ownerId'))
         FROM collab_attempts a WHERE a.project=? AND a.status='succeeded'
         AND json_extract(a.data,'$.review.status')='pending' AND json_type(a.data,'$.review.ownerId')='text'
+        AND coalesce(a.data->>'$.review.classicWaiting',0)=0
         AND coalesce(a.data->>'$.review.opinionStatus','ready')='ready' AND json_type(a.data,'$.review.wakeTaskId') IS NULL
         AND a.rowid=(SELECT MAX(x.rowid) FROM collab_attempts x WHERE x.project=a.project AND x.task=a.task)
         ORDER BY a.rowid",[p])?;

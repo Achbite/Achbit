@@ -115,6 +115,9 @@ pub(super) fn prompt(db: &Connection, p: &str, opinion: &Value, reviewer: &Value
         if attempt["review"]["decisionId"] != source["decisionId"] {
             return fail("Source delivery changed before independent review");
         }
+        if workflow::independent(opinion) {
+            return workflow::assignment(db, p, opinion, work::current_attempt(opinion)?);
+        }
         let exchanges = json_rows(
             db,
             include_str!("review_exchanges.sql"),

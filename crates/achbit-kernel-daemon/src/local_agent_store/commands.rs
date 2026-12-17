@@ -235,11 +235,24 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
                 "sessionId",
                 "settings",
             ],
-            &[],
+            if command_type == "session.model-settings.set" {
+                &["rememberAsDefault"]
+            } else {
+                &[]
+            },
         )?;
         if command_type == "session.subagent-settings.set" {
             validate_subagent_settings(&command["settings"])?;
         } else {
+            if command
+                .get("rememberAsDefault")
+                .is_some_and(|v| !v.is_boolean())
+            {
+                return Err(LocalAgentStoreError::new(
+                    "session_model_settings_invalid",
+                    "模型保存范围无效。",
+                ));
+            }
             validate_model_settings(&command["settings"])?;
         }
     }

@@ -1,6 +1,37 @@
 use super::*;
 use tempfile::TempDir;
 
+fn profiles() -> Vec<Value> {
+    let mut profiles: Vec<_> = [
+        "flash",
+        "beta",
+        "registered",
+        "later",
+        "from-template",
+        "pinned",
+        "updated",
+        "complex",
+        "alpha",
+        "plan-profile",
+        "work-profile",
+        "review-profile",
+        "other",
+    ]
+    .into_iter()
+    .map(|id| json!({"profileId":id}))
+    .collect();
+    profiles.extend([
+        json!({"profileId":"native-flash","model":"deepseek-flash","name":"Flash"}),
+        json!({"profileId":"model-a","name":"Shared"}),
+        json!({"profileId":"model-b","name":"Shared"}),
+    ]);
+    profiles
+}
+
+fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
+    dispatch_with_profiles(db, v, internal, Ok(&profiles()))
+}
+
 pub(crate) struct Store {
     _root: TempDir,
     pub(crate) c: PathBuf,

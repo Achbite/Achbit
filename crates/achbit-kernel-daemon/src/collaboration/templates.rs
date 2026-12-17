@@ -14,7 +14,41 @@ pub(super) fn seed(db: &Connection) -> R<()> {
 pub(super) fn list(db: &Connection) -> R<Vec<Value>> {
     json_rows(db, "SELECT data FROM collab_templates ORDER BY id", [])
 }
-pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
+// Install managers first so reversing a valid reporting edge does not form a
+// temporary cycle through an old edge. The caller still sees template order.
+fn reporting_order(roles: &[Value]) -> R<Vec<usize>> {
+    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut ordered = Vec::with_capacity(roles.len());
+    let mut ids = HashSet::with_capacity(roles.len());
+    for (index, role) in roles.iter().enumerate() {
+        ids.insert(id(role, "id")?);
+        if let Some(manager) = opt(role, "managerId") {
+            children.entry(manager).or_default().push(index);
+        } else {
+            ordered.push(index);
+        }
+    }
+    if children.keys().any(|manager| !ids.contains(manager)) {
+        return fail("Unknown template manager");
+    }
+    let mut next = 0;
+    while next < ordered.len() {
+        let manager = id(&roles[ordered[next]], "id")?;
+        if let Some(reports) = children.remove(manager) {
+            ordered.extend(reports);
+        }
+        next += 1;
+    }
+    if ordered.len() != roles.len() {
+        return fail("Cyclic template delegation");
+    }
+    Ok(ordered)
+}
+pub(super) fn save(
+    db: &Connection,
+    command: &Value,
+    profiles: model_config::Profiles<'_>,
+) -> R<Value> {
     let entity = &command["entity"];
     let key = id(entity, "id")?;
     let old = read_json(db, "SELECT data FROM collab_templates WHERE id=?", [key])?;
@@ -39,18 +73,14 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
         if !keys.insert(member) {
             return fail("Duplicate template member key");
         }
-        let reg = registration(db, id(input, "registrationId")?)?;
-        if reg["scopeSessionId"].is_string() {
-            return fail("A reusable template requires a shared executor");
-        }
-        let mut value = json!({"id":member,"name":req(input,"name")?,"registrationId":reg["id"],
+        let mut value = json!({"id":member,"name":req(input,"name")?,
             "contacts":strings(input,"contacts")?,"subscriptions":strings(input,"subscriptions")?,
             "canDelegate":bool_field(input,"canDelegate",false)?,"canBroadcast":bool_field(input,"canBroadcast",false)?});
-        if ["model", "effort"]
-            .iter()
-            .any(|field| opt(input, field).is_some() && !appointment::accepts(&reg, field))
-        {
-            return fail("One-shot stdio cannot negotiate models or reasoning effort");
+        if input.get("registrationId").is_some() {
+            let reg = shared_executor(db, input)?;
+            value["registrationId"] = reg["id"].clone();
+        } else if opt(input, "model").is_some() || opt(input, "effort").is_some() {
+            return fail("Select an executor before setting a default model or effort");
         }
         for field in ["sendTypes", "receiveTypes"] {
             if input.get(field).is_some() {
@@ -62,6 +92,7 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
                 value[field] = json!(s);
             }
         }
+        model_config::normalize_member(db, &mut value, profiles)?;
         definitions.push(value);
     }
     for input in &definitions {
@@ -71,19 +102,8 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
         {
             return fail("Invalid template contact");
         }
-        let mut seen = HashSet::from([id(input, "id")?]);
-        let mut next = opt(input, "managerId");
-        while let Some(manager) = next {
-            if !seen.insert(manager) {
-                return fail("Cyclic template delegation");
-            }
-            let target = definitions
-                .iter()
-                .find(|m| m["id"] == manager)
-                .ok_or_else(|| Failure("Unknown template manager".into()))?;
-            next = opt(target, "managerId");
-        }
     }
+    reporting_order(&definitions)?;
     let mut template =
         json!({"id":key,"name":req(entity,"name")?,"revision":revision,"members":definitions});
     if let Some(role) = opt(entity, "failureReviewerRoleId") {
@@ -91,15 +111,8 @@ pub(super) fn save(db: &Connection, command: &Value) -> R<Value> {
             .iter()
             .find(|d| d["id"] == role)
             .ok_or_else(|| Failure("Unknown failure reviewer role".into()))?;
-        let reg = registration(db, id(definition, "registrationId")?)?;
-        if !matches!(opt(&reg, "kind"), Some("native" | "pi" | "dsh" | "codex"))
-            || reg["launchMode"] == "manual"
-            || reg["enabled"] != true
-            || reg["pendingRemoval"] == true
-        {
-            return fail(
-                "Failure reviewer requires an enabled automatic executor with attempt inspection",
-            );
+        if definition.get("registrationId").is_some() {
+            check_reviewer(&shared_executor(db, definition)?)?;
         }
         template["failureReviewerRoleId"] = json!(role);
     }
@@ -141,9 +154,59 @@ pub(super) fn delete(db: &Connection, v: &Value) -> R<Value> {
     Ok(done)
 }
 
-pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value> {
+fn shared_executor(db: &Connection, role: &Value) -> R<Value> {
+    let reg = registration(db, id(role, "registrationId")?)?;
+    if reg["scopeSessionId"].is_string() {
+        return fail("A reusable template requires a shared executor");
+    }
+    if ["model", "effort"]
+        .iter()
+        .any(|field| opt(role, field).is_some() && !appointment::accepts(&reg, field))
+    {
+        return fail("One-shot stdio cannot negotiate models or reasoning effort");
+    }
+    Ok(reg)
+}
+
+fn check_reviewer(reg: &Value) -> R<()> {
+    if !matches!(opt(reg, "kind"), Some("native" | "pi" | "dsh" | "codex"))
+        || reg["launchMode"] == "manual"
+        || reg["enabled"] != true
+        || reg["pendingRemoval"] == true
+    {
+        return fail(
+            "Failure reviewer requires an enabled automatic executor with attempt inspection",
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    db: &Connection,
+    project: &str,
+    command: &Value,
+    profiles: model_config::Profiles<'_>,
+) -> R<Value> {
+    install(
+        db,
+        project,
+        command,
+        bool_field(command, "rememberAsDefault", true)?,
+        profiles,
+    )
+}
+
+// The workflow uses the same role bindings, contacts and revision checks as Settings.
+// Its installation is local to the selected conversation.
+pub(super) fn install(
+    db: &Connection,
+    project: &str,
+    command: &Value,
+    remember: bool,
+    profiles: model_config::Profiles<'_>,
+) -> R<Value> {
     let key = id(command, "templateId")?;
-    let template = read_json(db, "SELECT data FROM collab_templates WHERE id=?", [key])?
+    let mut template = read_json(db, "SELECT data FROM collab_templates WHERE id=?", [key])?
         .ok_or_else(|| Failure("Unknown template".into()))?;
     if template["revision"] != command["templateRevision"] {
         return fail("Template revision changed");
@@ -154,9 +217,38 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
         team::require_target(db, project, command, manager)?;
         enabled_member(db, project, manager)?;
     }
-    let definitions = template["members"]
-        .as_array()
+    let reviewer = opt(&template, "failureReviewerRoleId").map(str::to_owned);
+    let mut members = template["members"].take();
+    let definitions = members
+        .as_array_mut()
         .ok_or_else(|| Failure("Invalid template".into()))?;
+    // Resolve every slot on a private copy before writing identities or edges.
+    let overrides = bindings::read(command)?;
+    let mut matched = 0;
+    for role in definitions.iter_mut() {
+        let key = id(role, "id")?.to_owned();
+        if let Some(binding) = overrides.get(key.as_str()) {
+            matched += 1;
+            bindings::merge(role, binding)?;
+        }
+        if role.get("registrationId").is_none() {
+            return fail(&format!("Select an executor for template role {key}"));
+        }
+        let reg = shared_executor(db, role)?;
+        if reg["kind"] == "native" {
+            model_config::normalize(role, profiles)?;
+        }
+        if reg["enabled"] != true || reg["pendingRemoval"] == true {
+            return fail(&format!("Executor unavailable for template role {key}"));
+        }
+        if reviewer.as_deref() == Some(&key) {
+            check_reviewer(&reg)?;
+        }
+    }
+    if matched != overrides.len() {
+        return fail("Unknown template role binding");
+    }
+    let definitions = definitions.as_slice();
     let root = match manager {
         Some(m) => team::root_for_member(db, project, m)?,
         None => None,
@@ -212,7 +304,7 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
     if manager.is_some_and(|m| ids.values().any(|id| id == m)) {
         return fail("Template manager must be outside the installed team");
     }
-    let mut applied = Vec::new();
+    let mut applied = vec![Value::Null; definitions.len()];
     // Persist identities before edges so a template may safely use forward
     // references or reciprocal contacts within a single transaction.
     for definition in definitions {
@@ -234,10 +326,21 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
             )?;
         }
     }
-    for definition in definitions {
+    for index in reporting_order(definitions)? {
+        let definition = &definitions[index];
         let target = &ids[id(definition, "id")?];
         let mut entity = member(db, project, target)?;
         let previous = entity["revision"].clone();
+        if entity["registrationId"] != definition["registrationId"] {
+            bindings::clear_executor(&mut entity);
+        }
+        if let Some(binding) = overrides.get(id(definition, "id")?) {
+            for field in ["model", "effort"] {
+                if binding.get(field).is_some() {
+                    entity.as_object_mut().unwrap().remove(field);
+                }
+            }
+        }
         entity["name"] = definition["name"].clone();
         entity["registrationId"] = definition["registrationId"].clone();
         entity["roleDescription"] = definition["roleDescription"].clone();
@@ -277,7 +380,7 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
             "UPDATE collab_members SET data=? WHERE project=? AND id=?",
             params![saved.to_string(), project, target],
         )?;
-        applied.push(saved);
+        applied[index] = saved;
     }
     if let Some(root) = root {
         if let Some(role) = opt(&template, "failureReviewerRoleId") {
@@ -289,7 +392,9 @@ pub(super) fn apply(db: &Connection, project: &str, command: &Value) -> R<Value>
                 failure_reviewer_config::set(db, project, &center, Some(&ids[role]), "user")?;
             }
         }
-        team::remember(db, project, &root)?;
+        if remember {
+            team::remember(db, project, &root)?;
+        }
     }
     append(
         db,

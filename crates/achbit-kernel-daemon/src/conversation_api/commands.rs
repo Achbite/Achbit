@@ -141,10 +141,9 @@ pub(crate) async fn conversation_command_submit(
             return session_service_error(error);
         }
     }
-    let settings_edit = matches!(
-        command["type"].as_str(),
-        Some("session.model-settings.set" | "session.subagent-settings.set")
-    );
+    let settings_edit = command["type"] == "session.subagent-settings.set"
+        || (command["type"] == "session.model-settings.set"
+            && command["rememberAsDefault"] != false);
     let _preferences = if settings_edit {
         Some(state.local_agent.conversation_preferences.lock().await)
     } else {

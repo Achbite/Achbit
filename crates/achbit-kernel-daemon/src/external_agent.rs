@@ -1253,6 +1253,7 @@ read -r more
         let root = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let make_job = |script: &str, timeout_ms| ExternalJob {
+            independent_report: false,
             inbox_wake: false,
             owner_session: None,
             workspace: root.path().into(),
