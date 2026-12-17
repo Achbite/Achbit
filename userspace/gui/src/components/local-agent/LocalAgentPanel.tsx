@@ -29,6 +29,7 @@ import { ComposerDecisionPanels } from './ComposerDecisionPanels';
 import { isAutomaticApproval, isAutomaticPlanReview } from './composerDecisions';
 import { ConversationBodies } from './ConversationBodies';
 import { ConversationTranscript } from './ConversationTranscript';
+import { PreviewReview } from './PreviewCheckSummary';
 import { ConversationLayoutCache } from './conversationVirtualizer';
 import { ReaderControls, ResourcePreview, useResourcePreview } from './ResourcePreview';
 import { ArtifactLinks, ArtifactShortcuts } from './ArtifactLinks';
@@ -83,7 +84,9 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const storedTitle = activeSummary?.title.trim()
     || (projection && projection.sessionId === sessionId ? projection.display.creationTitle.trim() : '');
   const emptyPreparedChat = preparedFromProjectId && !projection?.run && !projection?.messages.length;
-  const title = emptyPreparedChat && storedTitle === t('zh-CN', 'agent.session.newTitle') ? '' : storedTitle;
+  const initialTitle = t(language, 'agent.session.newTitle');
+  const preparedPlaceholder = emptyPreparedChat && [t('zh-CN', 'agent.session.newTitle'), t('en-US', 'agent.session.newTitle')].includes(storedTitle);
+  const title = preparedPlaceholder ? '' : storedTitle || (sessionId && !emptyPreparedChat ? initialTitle : '');
   const conversationItems = projectionItems(content);
   const foregroundShells = useMemo(() => current && content && current.sessionId === sessionId ? blockingShells({run: current.run, activities: content.activities}) : [], [sessionId, current, content]);
   const assistantDraft = current?.assistantDraft ?? null;
@@ -122,7 +125,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   const { bodyRef, showJumpToLatest, scrollToLatest } = viewport;
   const [accessoryDock, setAccessoryDock] = useState<HTMLElement | null>(null);
   const composer = useAgentComposer(language, viewport.setLatestFollowMode);
-  const review = useSelectionReview(sessionId, language === 'zh-CN', composer.appendTextReview, setUiActionError);
+  const review = useSelectionReview(sessionId, language, composer.appendTextReview, setUiActionError);
   const projectQuestions = usesProjectQuestionCards(current);
   const hasQuestionDraft = current?.interactions.some(question => question.status === 'pending');
   const hasUnappliedInput = current?.queuedInputs.some(input => input.status === 'notApplied');
@@ -208,35 +211,37 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         modelRequest={composer.modelPanelRequest?.sequence}>
       <div className="local-agent__viewport">
       <ConversationBodies covered={graphOpen} sessionId={sessionId} createdAt={activeSummary?.createdAt} projection={projection} viewport={viewport} draftCommand={localInputs[0]?.commandId}>
-        <ConversationTranscript
-          layoutCache={conversationLayouts.current}
-          displaySettledRunIds={display.displaySettledRunIds}
-          onDisplayed={display.onDisplayed}
-          showReasoning={showReasoning}
-          language={language}
-          loading={loading && loadingPurpose === 'session'}
-          projection={projection}
-          activeProject={activeProject}
-          hasConversationContent={hasConversationContent}
-          conversationItems={conversationItems}
-          localInputs={localInputs}
-          draftItems={draftItems}
-          presentation={presentation}
-          viewport={viewport.reading}
-          openWorkspaceResource={resourcePreview.openWorkspaceResource}
-          openAttachment={resourcePreview.openAttachment}
-          setUiActionError={setUiActionError}
-          canEditMessage={composer.canEditMessage}
-          onEditMessage={composer.beginMessageEdit}
-          unappliedRecovery={hasUnappliedInput ? composer.unappliedRecovery : undefined}
-          automaticReview={automaticReview}
-          foregroundShells={foregroundShells}
-          separatePendingQuestions={projectQuestions}
-          foregroundInteractionId={composer.foregroundInteractionId}
-          onFocusInteraction={hasQuestionDraft ? composer.focusInteraction : undefined}
-          readInteractionDraft={hasQuestionDraft ? composer.readInteractionDraft : undefined}
-          onInteractionDraftChange={hasQuestionDraft ? composer.updateInteractionDraft : undefined}
-        />
+        <PreviewReview.Provider value={review.edit}>
+          <ConversationTranscript
+            layoutCache={conversationLayouts.current}
+            displaySettledRunIds={display.displaySettledRunIds}
+            onDisplayed={display.onDisplayed}
+            showReasoning={showReasoning}
+            language={language}
+            loading={loading && loadingPurpose === 'session'}
+            projection={projection}
+            activeProject={activeProject}
+            hasConversationContent={hasConversationContent}
+            conversationItems={conversationItems}
+            localInputs={localInputs}
+            draftItems={draftItems}
+            presentation={presentation}
+            viewport={viewport.reading}
+            openWorkspaceResource={resourcePreview.openWorkspaceResource}
+            openAttachment={resourcePreview.openAttachment}
+            setUiActionError={setUiActionError}
+            canEditMessage={composer.canEditMessage}
+            onEditMessage={composer.beginMessageEdit}
+            unappliedRecovery={hasUnappliedInput ? composer.unappliedRecovery : undefined}
+            automaticReview={automaticReview}
+            foregroundShells={foregroundShells}
+            separatePendingQuestions={projectQuestions}
+            foregroundInteractionId={composer.foregroundInteractionId}
+            onFocusInteraction={hasQuestionDraft ? composer.focusInteraction : undefined}
+            readInteractionDraft={hasQuestionDraft ? composer.readInteractionDraft : undefined}
+            onInteractionDraftChange={hasQuestionDraft ? composer.updateInteractionDraft : undefined}
+          />
+        </PreviewReview.Provider>
         {mode === 'panel' && !!display.artifacts.length && <ArtifactLinks location="conversation" artifacts={display.artifacts} />}
         {mode !== 'panel' && !!display.artifacts.length && <ArtifactShortcuts location="shortcuts"
           title={t(language, 'achbitGui.outputs.title')} artifacts={display.artifacts} />}

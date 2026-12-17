@@ -1,3 +1,4 @@
+import { activeT } from '../../i18n';
 import type { ContentImage } from './contentImage';
 import * as resources from '../../services/conversationResources';
 import { useEffect, useState } from 'react';
@@ -106,7 +107,7 @@ const defaultHost: ConversationHost = {
     }
     if (/^https?:\/\//i.test(source)) return { url: source };
     const resource = /^workspace:\/\/([^/]+)\/(.+)$/.exec(source);
-    if (!sessionId || !resource) throw new Error('图片需要 HTTP(S) 地址或 workspace://<workspaceId>/<logicalPath> 资源引用。');
+    if (!sessionId || !resource) throw new Error(activeT('preview.imageSource'));
     const blob = await readConversationImage(sessionId, decodeURIComponent(resource[1]), decodeURIComponent(resource[2]), signal);
     const url = URL.createObjectURL(blob);
     return { url, release: () => URL.revokeObjectURL(url) };

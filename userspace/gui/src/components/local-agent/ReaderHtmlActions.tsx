@@ -40,7 +40,6 @@ export function ReaderHtmlActions({ active, canReview, openBrowser, language, re
   language: UiLanguage; resolve(): Promise<string>; archive?: ArchivedPage;
 }) {
   const host = useConversationHost();
-  const chinese = language === 'zh-CN';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
@@ -59,9 +58,7 @@ export function ReaderHtmlActions({ active, canReview, openBrowser, language, re
       controller.signal.throwIfAborted();
       if (archive) {
         const file = await host.resources.readResourceBlob(archive.sessionId, archive.reference, 'document', controller.signal);
-        if (!await matchesDelivery(archive.blob, file)) throw new Error(chinese
-          ? '文件已更新。请从文件树打开新版，或下载当前版本。'
-          : 'The file changed. Open the latest version from the file tree or download this version.');
+        if (!await matchesDelivery(archive.blob, file)) throw new Error(t(language, 'preview.changed'));
       }
       if (!controller.signal.aborted) openBrowser(path, review);
     } catch (reason) {
@@ -71,9 +68,9 @@ export function ReaderHtmlActions({ active, canReview, openBrowser, language, re
     }
   };
   const annotate = t(language, 'reader.annotation.annotation');
-  const browse = chinese ? '在浏览器中打开' : 'Open in browser';
+  const browse = t(language, 'preview.browse');
   return <div className="reader-html-actions">
-    {canReview && <Button size="compact" aria-label={annotate} title={chinese ? '在内置浏览器中标注' : 'Annotate in the built-in browser'}
+    {canReview && <Button size="compact" aria-label={annotate} title={t(language, 'preview.annotateBrowser')}
       disabled={busy} onClick={() => void open(true)}><UiIcon name="compose" size={14} /><span>{annotate}</span></Button>}
     <Button size="compact" aria-label={browse} title={browse} disabled={busy} onClick={() => void open(false)}>
       <UiIcon name="browser" size={14} /><span>{browse}</span>

@@ -32,7 +32,7 @@ test('desktop preview actions use the delivered bytes and native download never 
   assert.equal(await matchesDelivery(first, new Blob(['<p>版本乙</p>'])), false);
   assert.equal(await matchesDelivery(first, new Blob([])), false);
   const render = () => renderToStaticMarkup(createElement(DocumentDownload,
-    { blob:first, filename:'reviews/index.html', chinese:true }));
+    { blob:first, filename:'reviews/index.html', language:'zh-CN' }));
   assert.match(render(), /download="index.html"/);
   const host = useConversationHost();
   const previous = host.saveDocument;

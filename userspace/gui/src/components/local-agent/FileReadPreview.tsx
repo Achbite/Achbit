@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConversationResourceReadResult } from '../../services/localAgentApi';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { useConversationHost } from './ConversationHost';
 import { requestReader } from './readerState';
 import { resourceFilename } from './resourceLinks';
@@ -23,17 +23,17 @@ export function FileReadPreview({ sessionId, workspaceId, path, language }: {
     <div className="conversation-change-row">
       <button type="button" className="conversation-change-file" title={path}
         onClick={() => requestReader(sessionId, { kind: 'workspace', workspaceId, logicalPath: path })}>
-        <span>{resourceFilename(path)}</span><small>{language === 'zh-CN' ? '当前文件' : 'Current file'}</small>
+        <span>{resourceFilename(path)}</span><small>{t(language, 'preview.current')}</small>
       </button>
       {state.error ? <p className="conversation-inline-notice" role="alert">{state.error}</p>
-        : !state.result ? <p className="conversation-inline-notice" role="status">{language === 'zh-CN' ? '正在读取…' : 'Loading…'}</p>
+        : !state.result ? <p className="conversation-inline-notice" role="status">{t(language, 'preview.reading')}</p>
         : <>
           <div className="conversation-inline-code">
             {state.result.content.split('\n').map((line, index) => <div className="conversation-inline-line" key={index}>
               <span className="conversation-inline-number">{state.result!.startLine + index}</span><code>{line || '\u200b'}</code>
             </div>)}
           </div>
-          {state.result.truncated && <p className="conversation-inline-notice">{language === 'zh-CN' ? '仅显示部分内容' : 'Showing part of the file'}</p>}
+          {state.result.truncated && <p className="conversation-inline-notice">{t(language, 'preview.truncated')}</p>}
         </>}
     </div>
   </section>;

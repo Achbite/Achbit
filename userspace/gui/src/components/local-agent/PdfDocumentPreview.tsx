@@ -3,7 +3,7 @@ import { AnnotationEditorType, AnnotationMode, type PDFDocumentProxy } from 'pdf
 import { EventBus, PDFLinkService, PDFViewer } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs';
 import { openPdfBytes } from './pdfDocument';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { readViewState, saveViewState } from './readerState';
 import { bindViewerZoom } from './viewerZoom';
 
@@ -13,7 +13,6 @@ const fixedScales = ['0.5', '0.75', '1', '1.25', '1.5', '2'];
 
 /** PDF.js owns page layout and its bounded render queue; this shell owns only reader controls. */
 export default function PdfDocumentPreview({ blob, language, readingKey }: { blob: Blob; language: UiLanguage; readingKey?: string }) {
-  const chinese = language === 'zh-CN';
   const viewport = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
   const viewer = useRef<PDFViewer | null>(null);
@@ -138,23 +137,23 @@ export default function PdfDocumentPreview({ blob, language, readingKey }: { blo
     else setPageDraft(String(page));
   };
   return <div className="document-pdf">
-    <div className="document-preview__toolbar document-pdf__controls" aria-label={chinese ? 'PDF 阅读控制' : 'PDF reader controls'}>
-      <button type="button" disabled={!count || page <= 1} onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page - 1; }}>{chinese ? '上一页' : 'Previous'}</button>
-      <label>{chinese ? '页码' : 'Page'} <input type="number" min={1} max={count || 1} value={pageDraft} disabled={!count}
+    <div className="document-preview__toolbar document-pdf__controls" aria-label={t(language, 'preview.pdf.controls')}>
+      <button type="button" disabled={!count || page <= 1} onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page - 1; }}>{t(language, 'preview.pdf.previous')}</button>
+      <label>{t(language, 'preview.pdf.page')} <input type="number" min={1} max={count || 1} value={pageDraft} disabled={!count}
         onChange={(event) => setPageDraft(event.target.value)} onBlur={commitPage} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commitPage(); } if (event.key === 'Escape') setPageDraft(String(page)); }} /></label>
       <span>/ {count || '—'}</span>
-      <button type="button" disabled={!count || page >= count} onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page + 1; }}>{chinese ? '下一页' : 'Next'}</button>
-      <label>{chinese ? '缩放' : 'Zoom'} <select value={scale} disabled={!count} onChange={(event) => changeScale.current?.(event.target.value)}>
-        <option value="page-width">{chinese ? '适合宽度' : 'Fit width'}</option>
-        <option value="page-fit">{chinese ? '适合整页' : 'Fit page'}</option>
+      <button type="button" disabled={!count || page >= count} onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page + 1; }}>{t(language, 'preview.pdf.next')}</button>
+      <label>{t(language, 'preview.pdf.zoom')} <select value={scale} disabled={!count} onChange={(event) => changeScale.current?.(event.target.value)}>
+        <option value="page-width">{t(language, 'preview.pdf.fitWidth')}</option>
+        <option value="page-fit">{t(language, 'preview.pdf.fitPage')}</option>
         {fixedScales.map((value) => <option key={value} value={value}>{Math.round(Number(value) * 100)}%</option>)}
         {!['page-width', 'page-fit', ...fixedScales].includes(scale) && <option value={scale}>{Math.round(Number(scale) * 100)}%</option>}
       </select></label>
-      {!count && !error && <span role="status">{chinese ? '正在读取…' : 'Loading…'}</span>}
+      {!count && !error && <span role="status">{t(language, 'preview.reading')}</span>}
     </div>
     {error && <p role="alert" className="local-agent__resource-error">{error}</p>}
     <div className="document-pdf__surface">
-      <div ref={viewport} className="document-pdf__viewport" tabIndex={0} aria-label={chinese ? 'PDF 连续阅读区域' : 'PDF continuous reader'}>
+      <div ref={viewport} className="document-pdf__viewport" tabIndex={0} aria-label={t(language, 'preview.pdf.surface')}>
         <div ref={pages} className="pdfViewer" />
       </div>
     </div>

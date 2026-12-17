@@ -11,6 +11,12 @@ import conversationDesign from '../../../../examples/inline-design-preview/conve
 
 const designSamples: Record<string, string> = {
   scenes: conversationDesign,
+  localForm: `<form onsubmit="event.preventDefault(); document.querySelector('output').textContent += (event.submitter?.id || 'enter') + ' '">
+    <input required><button id="answer"><span>Answer</span></button>
+    <button id="skip" onclick="event.preventDefault()">Skip</button>
+    <button id="external" formaction="https://example.invalid/">External</button>
+    <button id="enter" type="button" onclick="this.form.requestSubmit()">Keyboard</button>
+  </form><output></output>`,
   comparison: '<script type="application/json" id="achbit-preview-design">{"version":1,"navigation":"segments","pages":[{"id":"a","label":"方案 A"},{"id":"b","label":"方案 B"}]}</script><button data-achbit-page="a">First</button><button data-achbit-page="b" hidden>Second</button>',
   invalid: '<script type="application/json" id="achbit-preview-design">{"version":5}</script><button onclick="this.textContent=42">Still interactive</button>',
 };

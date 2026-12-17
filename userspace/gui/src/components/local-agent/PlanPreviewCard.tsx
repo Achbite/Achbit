@@ -19,7 +19,7 @@ export function PlanPreviewCard({ preview, language, onToggle }: PlanPreviewCard
     if (cardRef.current) onToggle?.(cardRef.current, !expanded);
     setExpanded(!expanded);
   };
-  const status = language === 'zh-CN' ? '正在生成计划' : 'Generating plan';
+  const status = t(language, 'preview.plan.generating');
   return <section ref={cardRef} className="local-agent__plan-card conversation-plan-preview" aria-label={status}>
     {expanded ? <div className="local-agent__plan-document">
       <button type="button" className="local-agent__plan-document-meta" aria-expanded="true" aria-label={t(language, 'agent.plan.collapse')} onClick={toggle}>
@@ -37,10 +37,9 @@ export function PlanPreviewCard({ preview, language, onToggle }: PlanPreviewCard
 }
 
 export function PlanPreviewContent({ preview, language }: Omit<PlanPreviewCardProps, 'onToggle'>) {
-  const chinese = language === 'zh-CN';
   return <>
     <PlanDocument title={preview.title} summary={preview.summary}
       steps={preview.steps.map((title) => ({ title }))} language={language} streaming />
-    <small className="conversation-plan-preview-note">{chinese ? '生成完成后统一确认' : 'Confirm once the plan is complete'}{preview.truncated ? (chinese ? ' · 预览已截断' : ' · Preview truncated') : ''}</small>
+    <small className="conversation-plan-preview-note">{t(language, 'preview.plan.confirm')}{preview.truncated ? ' · ' + t(language, 'preview.plan.truncated') : ''}</small>
   </>;
 }

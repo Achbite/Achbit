@@ -24,16 +24,15 @@ export function planScopeAddition(previous: PlanProjection | undefined, current:
 }
 
 export function planOperationDetail(operation: PlanOperation, language: UiLanguage = 'zh-CN'): string {
-  const chinese = language === 'zh-CN';
   if ('writablePaths' in operation) {
     const paths = operation.writablePaths.map((target) => target.path + (target.kind === 'directory' ? '/' : '')).join(', ') || t(language, 'agent.plan.noProjectWrites');
     return `${t(language, 'agent.tool.shell.command')} · ${t(language, 'agent.tool.shell.writeScope')}: ${paths}${operation.command ? `\n${operation.command}` : ''}${operation.terminal ? ` · ${t(language, 'agent.plan.interactiveTerminal')}` : ''}`;
   }
-  const label = operation.operation === 'fs.delete' ? (chinese ? '删除' : 'Delete')
-    : operation.operation === 'fs.write' ? (chinese ? '写入' : 'Write')
-      : operation.operation === 'document.render' ? (chinese ? '生成文档' : 'Render document') : (chinese ? '编辑' : 'Edit');
+  const label = operation.operation === 'fs.delete' ? (t(language, 'conversation.planReview.delete'))
+    : operation.operation === 'fs.write' ? (t(language, 'conversation.planReview.write'))
+      : operation.operation === 'document.render' ? (t(language, 'conversation.planReview.renderDocument')) : (t(language, 'conversation.planReview.edit'));
   const directory = operation.targetKind === 'directoryTree'
-    ? operation.operation === 'fs.delete' ? (chinese ? '（删除目录树）' : ' (delete directory tree)')
-      : (chinese ? '（目录内文件，含新建）' : ' (descendant files, including new files)') : '';
+    ? operation.operation === 'fs.delete' ? (t(language, 'conversation.planReview.deleteDirectoryTree'))
+      : (t(language, 'conversation.planReview.includeDescendants')) : '';
   return `${label} · ${operation.target}${directory}`;
 }

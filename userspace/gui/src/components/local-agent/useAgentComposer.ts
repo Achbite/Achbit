@@ -749,7 +749,7 @@ export function useAgentComposer(
     appendReview({ inputId: nextPanelId('annotation'), text: formatBrowserAnnotation(annotation, previewId, language === 'zh-CN', screenshot),
       expanded: false, browserReview: { annotation, previewId, screenshot } });
   const appendTextReview = (note: TextReview) =>
-    appendReview({ inputId: nextPanelId('annotation'), text: formatTextReview(note, language === 'zh-CN'), expanded: false, textReview: note });
+    appendReview({ inputId: nextPanelId('annotation'), text: formatTextReview(note, language), expanded: false, textReview: note });
   const removeReview = (inputId: string) => {
     const current = currentComposerStateRef.current;
     const next = removeAnnotation(current, inputId);

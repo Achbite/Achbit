@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { t, type UiLanguage } from '../../i18n';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, ContextMenu, IconButton, UiIcon } from '../../ui-components';
 import { clearReadingSelection, readingTextFragments } from '../shared/textSelection';
@@ -14,7 +15,7 @@ type Target = { session: string; anchor: ReviewAnchor; note: TextReview } & (
 );
 const selectionRoot = '.local-agent__message-text, [data-review-path]';
 
-function selectedPassage(event: MouseEvent, chinese: boolean) {
+function selectedPassage(event: MouseEvent, language: UiLanguage) {
   const target = event.target;
   if (!(target instanceof Element) || target.closest('textarea, input, button, dialog, [role="menu"]')) return null;
   const root = target.closest<HTMLElement>(selectionRoot);
@@ -30,7 +31,7 @@ function selectedPassage(event: MouseEvent, chinese: boolean) {
   const excerpt = selection.toString();
   if (!location || !excerpt.trim()) return null;
   const note: TextReview = { id: nextPanelId('excerpt'), location, source: file ? 'file' : 'message',
-    title: file?.split(/[\\/]/).at(-1) || (chinese ? '对话选段' : 'Conversation excerpt'), excerpt, comment: '' };
+    title: file?.split(/[\\/]/).at(-1) || (t(language, 'preview.excerpt')), excerpt, comment: '' };
   const initial = range.getBoundingClientRect();
   const anchor = { range: range.cloneRange(), surface: root, initial, pointerY: event.clientY || initial.top };
   return { note, anchor };
@@ -72,7 +73,7 @@ function highlightPassage(anchor: ReviewAnchor) {
   return clear;
 }
 
-export function useSelectionReview(session: string | null, chinese: boolean, add: (note: TextReview) => void,
+export function useSelectionReview(session: string | null, language: UiLanguage, add: (note: TextReview) => void,
   report: (error: string) => void) {
   const host = useConversationHost();
   const [current, setCurrent] = useState<Target | null>(null);
@@ -84,24 +85,24 @@ export function useSelectionReview(session: string | null, chinese: boolean, add
   const close = () => setCurrent(active => active === target ? null : active);
   function capture(event: MouseEvent) {
     if (!session) return;
-    const selection = selectedPassage(event, chinese);
+    const selection = selectedPassage(event, language);
     if (!selection) return;
     event.preventDefault();
     event.stopPropagation();
     const { initial } = selection.anchor;
     setCurrent({ session, ...selection, editing: false, x: event.clientX || initial.left, y: event.clientY || initial.bottom });
   }
-  function edit(note: TextReview, row: HTMLElement) {
+  const edit = useCallback((note: TextReview, row: HTMLElement) => {
     if (session) setCurrent({ session, anchor: { row: row.getBoundingClientRect() }, note, editing: true });
-  }
-  const label = chinese ? '添加批注' : 'Annotate selection';
+  }, [session]);
+  const label = t(language, 'preview.annotate');
   const layer = target && (target.editing
-    ? <ReviewEditor key={target.note.id} target={target} chinese={chinese} close={close} add={add} />
-    : <ContextMenu x={target.x} y={target.y} label={chinese ? '所选文字' : 'Selected text'} className="selection-review-menu"
+    ? <ReviewEditor key={target.note.id} target={target} language={language} close={close} add={add} />
+    : <ContextMenu x={target.x} y={target.y} label={t(language, 'preview.selected')} className="selection-review-menu"
         avoid={'range' in target.anchor ? target.anchor.initial : undefined} onClose={close}>
         <Button role="menuitem" onClick={() => setCurrent({ ...target, editing: true })}><UiIcon name="compose"/>{label}</Button>
         <Button role="menuitem" onClick={() => { void host.copyText(target.note.excerpt).catch(e => report(String(e))); close(); }}>
-          <UiIcon name="copy"/>{chinese ? '复制' : 'Copy'}</Button>
+          <UiIcon name="copy"/>{t(language, 'preview.copy')}</Button>
       </ContextMenu>);
   return { capture, edit, layer };
 }
@@ -111,15 +112,15 @@ function fitComment(input: HTMLTextAreaElement) {
   input.style.height = input.scrollHeight + 'px';
 }
 
-function ReviewEditor({ target, chinese, close, add }: {
-  target: Target; chinese: boolean; close(): void; add(note: TextReview): void;
+function ReviewEditor({ target, language, close, add }: {
+  target: Target; language: UiLanguage; close(): void; add(note: TextReview): void;
 }) {
   const panel = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const [comment, setComment] = useState(target.note.comment);
   const [error, setError] = useState('');
-  const label = chinese ? '批注' : 'Annotation';
+  const label = t(language, 'preview.annotation');
   useDismissibleLayer({ open: true, roots: [panel], onDismiss: reason => {
     if (reason === 'escape' || !comment.trim() || comment === target.note.comment) close();
   } });
@@ -137,7 +138,7 @@ function ReviewEditor({ target, chinese, close, add }: {
       catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     }}>
     <textarea ref={field} rows={1} aria-label={label} value={comment}
-      placeholder={chinese ? '输入批注…' : 'Add a comment…'} onChange={e => setComment(e.target.value)}
+      placeholder={t(language, 'preview.comment')} onChange={e => setComment(e.target.value)}
       onCompositionStart={() => { composing.current = true; }}
       onCompositionEnd={() => { composing.current = false; }}
       onKeyDown={e => {
@@ -150,10 +151,10 @@ function ReviewEditor({ target, chinese, close, add }: {
           if (!e.repeat) panel.current?.requestSubmit();
         }
       }} />
-    <IconButton icon="close" aria-label={chinese ? '取消' : 'Cancel'} aria-keyshortcuts="Escape" onClick={close} />
+    <IconButton icon="close" aria-label={t(language, 'preview.cancel')} aria-keyshortcuts="Escape" onClick={close} />
     <IconButton icon="arrowUp" type="submit" disabled={!comment.trim()} variant="primary"
       aria-keyshortcuts="Control+Enter Meta+Enter"
-      aria-label={target.note.comment ? (chinese ? '更新批注' : 'Update annotation') : (chinese ? '加入输入框' : 'Add to draft')} />
+      aria-label={target.note.comment ? (t(language, 'preview.update')) : (t(language, 'preview.add'))} />
     {error && <p role="alert">{error}</p>}
   </form>, document.body);
 }

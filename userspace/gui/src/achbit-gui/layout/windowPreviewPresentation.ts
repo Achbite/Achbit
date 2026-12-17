@@ -1,21 +1,34 @@
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import type { ComputerPreview, PreviewSource, PreviewWindowTarget } from '../../services/computerPreview';
 
-const messages = {
-  'zh-CN': {
-    title: '操作预览', desktop: '桌面窗口', browser: '浏览器', close: '隐藏此浮窗', open: '前往窗口',
-    expand: '展开预览', fold: '折叠预览', restore: '恢复预览', active: '实时画面', hasFrame: '画面可见', noFrame: '等待画面', accessibility: '仅辅助功能 · 无画面',
-    starting: '正在连接', updating: '正在更新', stopping: '正在结束', stopped: '已结束', inactive: '目标未连接', closed: '窗口已关闭', failed: '预览不可用',
-    frameIssue: '画面更新失败', windowIssue: '无法读取窗口信息', sourceNote: '来源状态', openIssue: '未能显示目标窗口', opening: '正在显示目标', details: '查看技术详情',
-  },
-  'en-US': {
-    title: 'Operation preview', desktop: 'Desktop window', browser: 'Browser', close: 'Hide this preview', open: 'Show window',
-    expand: 'Expand preview', fold: 'Fold preview', restore: 'Restore preview', active: 'Live frame', hasFrame: 'Frame available', noFrame: 'Waiting for a frame', accessibility: 'Accessibility only · no image',
-    starting: 'Connecting', updating: 'Updating', stopping: 'Finishing', stopped: 'Finished', inactive: 'Target disconnected', closed: 'Window closed', failed: 'Preview unavailable',
-    frameIssue: 'Frame update failed', windowIssue: 'Window information unavailable', sourceNote: 'Source status', openIssue: 'Could not show the target window', opening: 'Showing target', details: 'View technical details',
-  },
-};
-export const windowPreviewLabels = (language: UiLanguage) => messages[language === 'zh-CN' ? 'zh-CN' : 'en-US'];
+export const windowPreviewLabels = (language: UiLanguage) => ({
+  title: t(language, 'preview.window.title'),
+  desktop: t(language, 'preview.window.desktop'),
+  browser: t(language, 'preview.window.browser'),
+  close: t(language, 'preview.window.close'),
+  open: t(language, 'preview.window.open'),
+  expand: t(language, 'preview.window.expand'),
+  fold: t(language, 'preview.window.fold'),
+  restore: t(language, 'preview.window.restore'),
+  active: t(language, 'preview.window.active'),
+  hasFrame: t(language, 'preview.window.hasFrame'),
+  noFrame: t(language, 'preview.window.noFrame'),
+  accessibility: t(language, 'preview.window.accessibility'),
+  starting: t(language, 'preview.window.starting'),
+  updating: t(language, 'preview.window.updating'),
+  stopping: t(language, 'preview.window.stopping'),
+  stopped: t(language, 'preview.window.stopped'),
+  inactive: t(language, 'preview.window.inactive'),
+  closed: t(language, 'preview.window.closed'),
+  failed: t(language, 'preview.window.failed'),
+  frameIssue: t(language, 'preview.window.frameIssue'),
+  windowIssue: t(language, 'preview.window.windowIssue'),
+  sourceNote: t(language, 'preview.window.sourceNote'),
+  openIssue: t(language, 'preview.window.openIssue'),
+  opening: t(language, 'preview.window.opening'),
+  details: t(language, 'preview.window.details'),
+});
+
 export type WindowView = ComputerPreview<PreviewWindowTarget>;
 export interface PreviewIssue { lane: 'open' | 'frame' | 'source'; label: string; detail: string }
 

@@ -176,11 +176,13 @@
   scroll-padding-block-end: var(--selection-scroll-inset, 0px);
 }
 
+.local-agent--workbench .local-agent__body { --conversation-start-fade: 40px; }
+
 /* Change only the mask. Inherited custom properties would restyle every history row on scroll. */
 .local-agent--workbench:where(:not(.local-agent--empty)) .local-agent__body[data-fade-start] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%), var(--conversation-end-stops));
-  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(40px, 14%), var(--conversation-end-stops));
-  scroll-padding-block-start: min(40px, 14%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(var(--conversation-start-fade), 14%), var(--conversation-end-stops));
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.32) min(9px, 3%), rgba(0,0,0,.8) min(23px, 8%), black min(var(--conversation-start-fade), 14%), var(--conversation-end-stops));
+  scroll-padding-block-start: min(var(--conversation-start-fade), 14%);
 }
 
 /* Both the standalone conversation and the workbench must let the final link scroll clear of the editor. */
