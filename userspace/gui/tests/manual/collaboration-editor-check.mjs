@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/修复-TCR.md
 export async function checkCollaborationEditors({ navigate, evaluate, until, click, key, cmd, record }) {
   const form = 'dialog[open].project-editor-layer';
   const visibleForm = 'document.querySelector(' + JSON.stringify(form) + ')';

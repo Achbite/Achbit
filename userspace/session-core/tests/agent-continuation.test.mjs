@@ -278,7 +278,6 @@ test('retiring a capability implementation still waits for its final request lea
   assert.equal(nextDisposed, 1);
 });
 
-// T-052 coordination-v2/TCR.md — a disconnected project bus must never gate ordinary requests.
 for (const mode of ['minimal', 'full']) test(`ordinary ${mode} Loop runs with the project bus unavailable`, async t => {
   const sessionId = 'session:ordinary-'+mode;
   const busCalls = [];

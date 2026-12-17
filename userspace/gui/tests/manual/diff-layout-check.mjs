@@ -1,4 +1,3 @@
-// T-082. The same documents must survive presentation and viewport changes.
 import assert from 'node:assert/strict';
 
 export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, click, record }) {

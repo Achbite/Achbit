@@ -1,4 +1,3 @@
-// TCRs: .task-artifacts/T-024-Usage_UI-20261122/{compact-numbers,anchored-details}/TCR.md
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
@@ -46,7 +45,6 @@ test('model usage keeps small counts exact and promotes rounded totals across de
   }
 });
 
-// TCR: .task-artifacts/T-052-Agent_CLI_Research-20261129/实施-TCR.md
 test('grouped charts preserve complete model IDs, zeroes and gaps; hidden rows retain their share of all reported tokens', async t => {
   const [{ default: UsageChart }, { usageTrendRows, UsageTrendLegend }] = await loadGuiModules(t, [
     `${feature}/UsageChart.tsx`, `${feature}/UsageTrends.tsx`,
@@ -118,7 +116,6 @@ test('usage queries fall back on rejection of groupBy only; successful and faile
   assert.equal(bodies.length, 1);
 });
 
-// TCR: .task-artifacts/T-052-Agent_CLI_Research-20261129/usage-focus-preview/implementation/TCR.md
 test('the time guide uses the full plot height and clamps the first and last time slots', async t => {
   const [{ bucketAtPosition }] = await loadGuiModules(t, [`${feature}/UsageTrendChart.tsx`]);
   const box = { left: 40, right: 340, top: 10, bottom: 210, width: 300, height: 200 };

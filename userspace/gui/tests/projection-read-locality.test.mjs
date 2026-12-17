@@ -1,5 +1,4 @@
 import { history, reader, pause } from './complete-reading-fixture.mjs';
-// TCR: .task-artifacts/T-020-GUI_Startup-20261121/locality-fix/data/TCR.md
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';

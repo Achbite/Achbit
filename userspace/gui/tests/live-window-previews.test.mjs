@@ -1,4 +1,3 @@
-// Behavior contract: .task-artifacts/T-044-Floating_Motion-20261128/multi-window/live-contract.md
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGuiModule } from './gui-projection-contract.mjs';

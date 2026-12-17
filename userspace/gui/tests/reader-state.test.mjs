@@ -88,7 +88,6 @@ test('only explicitly closing the selected native page selects the remaining fil
   assert.deepEqual([start.tabs, start.activeId], [file.tabs, null]);
 });
 
-// TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
 test('file-backed output and body links open the same file target as the file tree', async t => {
   const { artifactReaderTarget, selectReaderTarget, readerTargetKey, readReaderViewState } = await setup(t);
   const artifact = { artifactId: 'artifact:first', sessionId: 'session:a', contentMode: 'fixed', contentType: 'text/markdown',
@@ -126,7 +125,6 @@ test('file routing distinguishes workspaces and paths while archive-only and exp
     'an explicitly requested interactive component is not converted into a static file view');
 });
 
-// TCR: .task-artifacts/T-044-Floating_Motion-20261128/multi-window/package-and-open/TCR.md
 // Opening a delivered artifact selects a version, unlike opening the same file from disk.
 test('an HTML delivery selects the exact interactive archive, not its mutable file or a similarly named output', async t => {
   const { artifactReaderTarget, readerTargetKey, selectReaderTarget, readReaderViewState } = await setup(t);

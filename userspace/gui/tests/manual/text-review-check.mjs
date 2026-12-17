@@ -1,4 +1,3 @@
-// T-082. Same workbench and selection boundary as the desktop app.
 import assert from 'node:assert/strict';
 
 export async function checkTextReview({navigate, evaluate, until, click, cmd, key, frame, record}) {

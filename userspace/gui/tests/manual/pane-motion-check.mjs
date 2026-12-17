@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/workbench-motion-TCR.md
 const toggle = '[data-ui-action="reader.controls.toggle"]';
 const treeToggle = '[data-ui-action="reader.controls.toggle-tree"]';
 

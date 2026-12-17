@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/三层复审-20261211/release-stabilization/GUI-TCR.md
 export async function checkReviewStabilization({ navigate, evaluate, until, click, frame, record }) {
   const path = '/fixture/lifecycle-composer', theme = '/fixture/lifecycle-theme';
   const status = id => `displayFixture.statuses[${JSON.stringify(id)}]`;

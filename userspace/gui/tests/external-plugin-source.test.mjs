@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/T-072-Release_0_8_3-20261212/external-source.md
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

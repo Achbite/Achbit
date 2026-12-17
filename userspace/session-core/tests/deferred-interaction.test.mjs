@@ -5,7 +5,6 @@ import { assertRuntimeContract } from './support/runtimeContract.mjs';
 import { actorWith, fakeRunPreparation, emptyKernel, providerEvent, createSession,
   messageCommand, readEvents, waitForProjection, waitUntil, workspaceBinding } from './local-agent-fixtures.mjs';
 
-// TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
 test('explicit session.wait promotes unanswered questions after independent work and resumes the same Loop once', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:question-explicit-wait';
   await createSession(journal, sessionId, [workspaceBinding]);

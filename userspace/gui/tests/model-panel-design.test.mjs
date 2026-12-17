@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/model-panel-preview/TCR.md (confirmed implementation).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
@@ -136,7 +135,6 @@ test('model settings target opens only its matching editor without changing the 
   assert.doesNotMatch(html, /data-profile-id="other" open/);
 });
 
-// TCR: .task-artifacts/ui-small-fixes-20261115/TCR.md.
 test('the explicit overview target opens Models & services without a connection or profile target', async t => {
   const [{ default: SettingsCenter }, { default: LlmSection }, { useSettingsStore: settings }, { useLocalAgentStore: agent }] = await loadGuiModules(t, [
     '/src/components/settings-center/SettingsCenter.tsx', '/src/components/settings-center/sections/LlmSection.tsx',

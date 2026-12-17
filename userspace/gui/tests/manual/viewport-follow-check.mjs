@@ -1,4 +1,4 @@
-// TCR: T-033-Conversation_Opening-20261126. Read the actual scroll container, not just the arrow.
+// The arrow can update before the scroll container reaches the end.
 export async function checkViewportFollow({ navigate, evaluate, cmd, until, click, record }) {
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
   await navigate('viewport');

@@ -108,7 +108,7 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
   min = ideal; assert.equal(sample().minimumWidth, 368, 'only intrinsically wide content asks for a larger minimum canvas');
   ideal = min = 224; sample(); env.innerWidth = 224; ideal = min = 180;
   assert.equal(sample().preferredWidth, 0, 'viewport-dependent lengths release the cap instead of shrinking recursively');
-  // T-044: an asynchronous grid can change its suggestion again after the host widens it.
+  // The grid can request another resize after the host widens it.
   env.innerWidth = 840; ideal = 526; min = 255; sample();
   for (const late of [529, 522, 526, 531]) {
     ideal = late;

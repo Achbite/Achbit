@@ -688,7 +688,6 @@ test('registering starts with six local setup choices and never saves by selecti
   assert.deepEqual(writes, []);
 });
 
-// TCR: external-agent-setup-20261204/Registration-GUI-TCR.md.
 test('setup messages distinguish a supplied destination from an invitation to choose one on the target Host', async t => {
   const [{ registrationMessage, absoluteHostPath }] = await loadGuiModules(t, ['/src/components/collaboration/RegistrationSetup.tsx']);
   for (const path of ['/opt/my agent', 'C:\\Agents\\helper.exe', 'C:/工具', '\\\\server\\share\\tool'])

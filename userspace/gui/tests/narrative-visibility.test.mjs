@@ -1,4 +1,3 @@
-// TCR: external evidence/process-folding-0660-20261027/TCR.md
 // Preserve the stable 0.6.60 process grouping: narrative and tools fold together.
 import assert from 'node:assert/strict';
 import test from 'node:test';

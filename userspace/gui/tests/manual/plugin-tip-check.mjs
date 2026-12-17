@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// TCR in T-071-Architecture_Review-20261212/implementation/notice.md.
 export async function checkPluginTip({ navigate, evaluate, cmd, until, frame, click, key, type, record }) {
   const tip = '.plugin-tip', gear = '[data-ui-action="navigation.sidebar.settings"]';
   const dismiss = '[data-ui-action="navigation.plugin-tip.dismiss"]', manage = '[data-ui-action="navigation.plugin-tip.manage"]';

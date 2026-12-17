@@ -143,7 +143,6 @@ test('initial cold preparation outlives the short control deadline and releases 
   assert.deepEqual(f.releases, [owner]);
 });
 
-// TCR: T-022-Loop_Audit-20261122/最简Loop工具集/实施/TCR.md
 const shape = { type: 'string' }, integer = { type: 'integer' }, access = { type: 'object' };
 const binding = { workspaceId: 'project:root', displayName: 'Project' };
 const bound = (name, possibleEffect, props, required) => ({ name, toolBindingRef: `binding:${name}`, origin: 'coreBuiltin', availability: 'callable', possibleEffects: [possibleEffect], description: `Bounds for ${name}.`, inputSchema: {type:'object', additionalProperties:false, properties:props, required} });

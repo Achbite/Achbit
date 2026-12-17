@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';

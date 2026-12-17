@@ -4,7 +4,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { findReactElement, installGuiFetch, loadGuiModules } from './gui-projection-contract.mjs';
 
-// TCR: .task-artifacts/T-075-Session_History-20261212/paper/links-TCR.md
 const root = '/src/components/local-agent/';
 const owner = 'session:child', workspace = 'workspace:export';
 const loaded = (t, ...paths) => loadGuiModules(t, paths.map(path => path.startsWith('/') ? path : root + path));

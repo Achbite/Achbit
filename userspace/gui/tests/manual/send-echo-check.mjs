@@ -1,4 +1,3 @@
-// TCR: T-031-UI_System-20261126/message-send-implementation. Real controls, independently gated facts.
 import assert from 'node:assert/strict';
 
 export async function checkSendEcho({ navigate, evaluate, until, frame, click, key, type, record, cmd }) {

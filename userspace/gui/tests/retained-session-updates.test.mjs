@@ -1,4 +1,3 @@
-// TCR: T-043-Session_Switch_Review-20261128/TCR-background.md
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { waitUntil } from '../../session-core/tests/local-agent-fixtures.mjs';

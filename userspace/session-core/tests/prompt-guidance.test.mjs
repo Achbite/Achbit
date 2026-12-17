@@ -162,7 +162,6 @@ test('minimal AC is an ordered subset of full ABC from the same prompt producers
   assert.match(rich.get('instruction:achbit.rich-replies'), /Mermaid/u);
   assert.match(rich.get('instruction:achbit.rich-replies'), /UI iterations.*current screen.*inline interactive preview.*annotat/iu);
   assert.match(rich.get('instruction:achbit.rich-replies'), /macOS.*built-in browser.*containerized Chromium.*Keychain/u);
-  // TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
   assert.match(rich.get('instruction:achbit.rich-replies'), /Standalone components can be previewed interactively[\s\S]*Frontend Design/u);
   assert.match(rich.get('instruction:achbit.rich-replies'), /self-contained HTML[\s\S]*inline preview the default[\s\S]*achbit-preview fence[\s\S]*sidebar browser/u);
   assert.doesNotMatch(rich.get('instruction:achbit.rich-replies'), /artifact\.prepare|artifact\.present|browser\.open/u,

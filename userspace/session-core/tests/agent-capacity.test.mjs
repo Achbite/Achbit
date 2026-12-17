@@ -5,7 +5,6 @@ import { messageCommand, waitUntil, readEvents } from './local-agent-fixtures.mj
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 
 
-// T-022/最简Loop工具集/实施/子代理增额/TCR.md: verify the real Session admission and review boundaries.
 for (const scenario of ['allow', 'deny', 'ask', 'invalid', 'manual']) test(`subagent capacity: ${scenario} reviews the exact dispatch before startup`, async t => {
   const ownerId = `session:capacity-${scenario}`, requests = [], childInputs = [], round = { main: 0 };
   const permissions = { 'agent.permissions.shell': scenario === 'manual' ? 'ask' : 'review',

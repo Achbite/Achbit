@@ -214,7 +214,7 @@ test('resource preview keeps expansion beside the shared sidebar control while c
     selectTab(){},closeTab(){},newPage(){},expand(){},resize(){},openTarget(){},
   } }));
   assert.match(html, /role="separator"/);
-  // TCR: .task-artifacts/browser-interaction-20261117/TCR.md — the pane and its toggle share the file-sidebar label.
+  // The pane and its toggle share the file sidebar label.
   assert.doesNotMatch(html, /<button[^>]*aria-label="(?:铺满工作区|文件与预览)"/);
   assert.match(html, /<aside[^>]*aria-label="文件与预览"/);
   for (const expanded of [false, true]) {

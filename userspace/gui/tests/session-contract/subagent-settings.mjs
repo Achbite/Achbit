@@ -24,7 +24,6 @@ const subagentFixture = () => ({ enabled: true, profileId: '', reasoningEffort: 
 const userSettingsWithSubagents = settings => ({ ...DEFAULT_USER_SETTINGS, 'workbench.language': 'en-US',
   ...Object.fromEntries(Object.entries(settings).map(([key, value]) => [`agent.subagents.${key}`, value])) });
 
-// TCR: .task-artifacts/T-010-Plugin_Review-20261120/session-settings-gui-TCR.md
 test('A/B/C/D keep independent model, effort and subagents; only an explicit edit selects future defaults', async t => {
   const journal = new InMemoryCommandJournal(), actors = new Map(), writes = [];
   const initial = subagentFixture(), a = 'session:settings-a', b = 'session:settings-b', c = 'session:settings-c', d = 'session:settings-d';
