@@ -2,6 +2,10 @@
 
 Show a self-contained HTML demo, interactive explanation or design review **in the reply by default**, near the text that introduces it. Deliver the archived artifact and use its returned reference in the fence below. Several scenes can share one document. The sidebar Reader gives the same archived version more room; use the sidebar browser when reviewing an actual application, development server or navigation between URLs. Ordinary explanations, source code, documents and links retain their own presentations.
 
+The session working directory is writable scratch space for drafts, screenshots and other temporary files. Use its workspace handle with a relative path such as `preview/index.html`. Achbit cleans up the directory when the session is deleted. Only the version shared inline needs an artifact reference.
+
+Base the preview on the current screen and supplied examples. At delivery, aim to check the rendered layout and try the key interactions in the connected built-in browser or an approved container with Chromium. If neither is available, the draft can still be shared with a note about what remains unverified. Launching a host browser can trigger macOS Keychain prompts.
+
 ## Inline reference
 
 An `achbit-preview` fence renders an archived HTML artifact interactively. Use the actual artifact URI returned by the existing archive and delivery tools:
@@ -19,6 +23,8 @@ Continue the explanation here.
 The preview block refers to the archived HTML. An ordinary `artifact://` link stays a link until clicked. Opening a fixed `text/html` delivery from the conversation or output list uses the same isolated interactive Reader as the inline preview. Versions at the same workspace path stay distinct. If archived bytes are missing, the Reader reports the error. Other file-backed deliveries use their ordinary viewer.
 
 An HTML path opened from the file tree, an attachment or a workspace file link uses a read-only document preview. An ordinary HTML code fence displays source.
+
+For a local form demo, omit the form action and handle `submit` in the preview. The isolated frame supports submit buttons and `requestSubmit()` for these local interactions. It never grants permission to send a form. Use a regular button for other actions.
 
 ## Optional scenes and quick adjustments
 
@@ -53,10 +59,14 @@ When the native browser is available, **Open in browser** opens the workspace pa
 
 ## Reading and scrolling
 
+Open **More preview actions** to see the current frame size and a local check of control centers. The viewer samples up to 128 controls, skips hidden or disabled ones and counts centers outside the visible area separately. Scroll or resize to update the counts. The check never presses a button or reads form values. Inspect the layout and try the intended interaction before reporting that it works.
+
+Use **Annotate results** to attach a snapshot to a draft. Only sending the draft shares that snapshot. Saving, archiving and presenting HTML each have their own receipt. A delivery receipt confirms the archived version, without making any claim about what appeared on screen.
+
 A component keeps its natural size when it fits. Conversation previews are centered horizontally. The sidebar Reader centers components on both axes. Wider content reflows first. Fixed-width components scale down only when their minimum width cannot fit. Viewport-filling apps use the available pane and reflow on resize without a reload.
 
 Scroll inside a tall inline preview to reach controls below the fold, even during playback. At the top or bottom, continued scrolling can move the conversation. While the document is scrolled, Achbit defers measuring its preferred width until you return to the origin. Playback updates can still change the content height.
 
-Hover over the preview, tap it or focus its card with Tab to reveal **More preview actions** (source, save image and reload) and **View this version in the sidebar**. The controls stay visible while the pointer or focus is in the preview or its toolbar. A declared design shows its title, actions and available scene or adjustment controls immediately.
+Give the delivery a short descriptive label. The inline title sits beside **More preview actions** (source, save image and reload) and **View this version in the sidebar**. Designs keep scene and adjustment controls below the content. For a plain file named only by its HTML filename, hover, tap or focus the preview with Tab to reveal the actions.
 
 Each placement has its own temporary interaction state. The four most recently used preview rows stay mounted while scrolling in the current conversation. Returning to a cached conversation resumes its mounted previews. Reopening a released view starts the archived version again. Preview interactions are local to the view, separate from model calls and Session history.

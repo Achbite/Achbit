@@ -11,8 +11,10 @@ export function visibleWorkspaceHandles(bindings: readonly WorkspaceBindingDispl
   if (!runtime) return handles;
   return handles.flatMap((handle, index) => {
     const id = bindings[index]!.workspaceId;
+    if (id === runtime.environment.sessionWorkdirId) {
+      return [{ ...handle, displayName: 'Writable session directory for preview drafts and temporary files. Removed when the session is deleted.' }];
+    }
     if (index === 0 && id === describedPrimary) return [];
-    if (id === runtime.environment.sessionWorkdirId) return index === 0 ? [{ ...handle, displayName: 'Session working directory' }] : [];
     return [handle];
   });
 }
@@ -63,7 +65,7 @@ export function appendConversationMessage(
       const currentHandles = visibleWorkspaceHandles(messageBindings, runtime);
       messages.push({
         contributionId: `workspace-snapshot:${event.payload.messageId}`, contributionKind: 'workspaceBindings',
-        label: '本轮目录与资源引用', message: { role: 'system',
+        label: 'Workspace and resource references', message: { role: 'system',
           content: `Current workspace and resource handles (primary is the default; addresses, not access grants): ${JSON.stringify(currentHandles)}` },
       });
     }
@@ -72,7 +74,7 @@ export function appendConversationMessage(
     messages.push({
       contributionId,
       contributionKind: 'journalMessages',
-      label: projectInput ? projectInputLabel : event.payload.role === 'user' ? '用户消息' : 'Assistant 消息',
+      label: projectInput ? projectInputLabel : event.payload.role === 'user' ? 'User message' : 'Assistant message',
       message: projectInput ? projectInputForModel(event.payload.content, providerFilesystemReferences(event.payload.filesystemReferences ?? [], messageBindings)) : {
         role: event.payload.role,
         content: (() => {
@@ -98,7 +100,7 @@ export function appendConversationMessage(
       messages.push({
         contributionId: `narrative:${event.payload.narrativeId}`,
         contributionKind: 'journalMessages',
-        label: '运行叙述',
+        label: 'Run narrative',
         message: {
           role: 'assistant',
           content: event.payload.content,

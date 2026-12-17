@@ -95,7 +95,7 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
     },
     {
       name: SESSION_CONTROL_ARTIFACT_PRESENT,
-      description: 'Register requested results and review materials in the outputs table by returned artifactId. Use returned references as clickable Markdown links in the reply. To preview a UI iteration or other self-contained HTML demo, show it inline in an achbit-preview fence containing only its returned artifact URI. Writing or archiving a file alone does not deliver it. Re-prepare changed files and reuse deliveryId. Keep scripts, logs and images intermediate unless selected for review. Presentation does not load pixels into model context.',
+      description: 'Register requested results and review materials in the outputs table by returned artifactId. Use returned references as clickable Markdown links in the reply. To preview a UI iteration or other self-contained HTML demo, show it inline in an achbit-preview fence containing only its returned artifact URI. Writing or archiving a file alone does not deliver it. Re-prepare changed files to reuse deliveryId. Presentation does not load pixels into model context.',
       inputSchema: { type: 'object', additionalProperties: false, required: ['items'], properties: {
         items: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
           required: ['artifactId', 'label'], properties: {
@@ -198,7 +198,7 @@ export function decodeSessionControlCall(
     if (!Array.isArray(input.pluginUris) || input.pluginUris.length < 1
       || input.pluginUris.some(uri => typeof uri !== 'string' || !/^plugin:\/\/[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(uri))
       || new Set(input.pluginUris).size !== input.pluginUris.length) {
-      throw new SessionControlError('plugin_selection_invalid', 'pluginUris 必须包含至少一个不重复的已发现插件 URI。', '$.pluginUris');
+      throw new SessionControlError('plugin_selection_invalid', 'pluginUris must be a nonempty array of discovered plugin URIs without duplicates.', '$.pluginUris');
     }
     return { kind: 'pluginActivate', callId: canonicalCallId, pluginUris: input.pluginUris as string[] };
   }

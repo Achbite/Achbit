@@ -5,6 +5,7 @@ import type { SessionProductComponent } from './sessionConfiguration.js';
 import { decodeSessionEnvironment, environmentInstruction } from './sessionEnvironment.js';
 import { replyFormatInstruction } from './coreInstructions.js';
 import type { ToolGuidanceContributor } from './toolPromptContributions.js';
+import { previewHandoff } from './previewGuidance.js';
 
 /** The documentation index is shared; product operations adds detail at the relevant entries. */
 export function productDocumentation(environment: JsonObject, expanded = true) {
@@ -104,21 +105,40 @@ export function projectCoordinatorInstruction(environment: JsonObject, canRead: 
   return { id: 'achbit.project-coordinator', text };
 }
 
-const uiPreview = 'For UI iterations, start from the current screen. Prefer an inline interactive preview users can annotate, with a brief caption. '
-  + 'On macOS, reuse the built-in browser or containerized Chromium for UI checks to avoid Keychain prompts.';
+const previewChecks = 'On macOS, host browsers can trigger prompts. With no built-in browser check or verified containerized Chromium, delivery without a screenshot can avoid Keychain prompts. Note any unverified interactions.';
+const uiPreview = 'For UI iterations, the current screen and supplied examples can guide an inline interactive preview users can annotate, with a brief caption. '
+  + 'The live frame can be shorter than the reference screen. Keep essential actions visible and let long content scroll. '
+  + 'At delivery, aim for a visual check of the rendered layout and try key interactions. '
+  + previewChecks;
+
+function projectPreview(text: string, { tools }: InstructionSurface) {
+  if (!text.includes(previewChecks)) return text;
+  const available = (uri: string, name: string) => tools.some(tool => tool.availability === 'callable'
+    && tool.origin === 'extension' && tool.pluginUri === uri && tool.name === name);
+  const browser = (name: string) => available('plugin://computer-use@builtin', name);
+  const bound = (browser('browser.open') || browser('browser.page'))
+    && (browser('browser.observe') || browser('browser.capture'));
+  if (bound) return text.replace(previewChecks, 'The connected built-in browser is available for this check.');
+  if (available('plugin://containers@builtin', 'container')) return text.replace(previewChecks,
+    'An approved container can help if it already has Chromium. Otherwise note any unchecked behavior. Host browsers can trigger Keychain prompts on macOS.');
+  return text;
+}
 const richLayout = `Prefer a fenced Mermaid diagram labeled mermaid when it makes a flow, interaction sequence, or state transition easier to follow.
 Prefer a Markdown table when comparing items across the same fields. Use prose or a short list when clearer.
 ${uiPreview}`;
 const richReplyText = `${richLayout}
-Standalone components can be previewed interactively within a reply. For self-contained HTML demos and design reviews, make the inline preview the default: put the delivered artifact URI alone in an achbit-preview fence where the user should try it. Use a sidebar browser for an actual application, development server or cross-page workflow, not just to show another scene. Frontend Design covers the design; interactive-previews.md under Product guides describes optional scene navigation and quick adjustments.`;
+Standalone components can be previewed interactively. For self-contained HTML, making the inline preview the default allows annotation. An achbit-preview fence takes just the delivered URI. The sidebar browser supports live apps and cross-page workflows. See Frontend Design and interactive-previews.md for optional controls.`;
 const richReplies = {
   id: 'achbit.rich-replies', enabledByDefault: true,
   text: richReplyText,
-  project: (text, { runtime }) => runtime.coreToolInterface === 'shared' && text === richReplyText ? richLayout : text,
+  project: (text, surface) => projectPreview(
+    surface.runtime.coreToolInterface === 'shared' && text === richReplyText ? richLayout : text, surface),
 } satisfies SessionProductComponent;
+
 
 export const conversationFormat = {
   id: 'achbit.conversation-format',
+  toolGuidance: previewHandoff,
   defaultForConversation: true,
   text: [
     '<presentation>',
@@ -130,8 +150,12 @@ export const conversationFormat = {
     `- ${uiPreview}`,
     '</presentation>',
   ].join('\n'),
-  project: (text, { runtime, userReply, replayConversationFormat }) => (userReply || replayConversationFormat) && runtime.mode !== 'minimal'
-    && !runtime.projectAssignment && !runtime.dutyReadOnly && !runtime.projectOpinion ? text : undefined,
+  project: (text, surface) => {
+    const { runtime, userReply, replayConversationFormat } = surface;
+    if (!(userReply || replayConversationFormat) || runtime.mode === 'minimal'
+      || runtime.projectAssignment || runtime.dutyReadOnly || runtime.projectOpinion) return;
+    return projectPreview(text, surface);
+  },
 } satisfies SessionProductComponent;
 
 export const achbitProductComponents: readonly SessionProductComponent[] = [

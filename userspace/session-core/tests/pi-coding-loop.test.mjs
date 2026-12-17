@@ -131,6 +131,8 @@ for (const mode of ['minimal', 'full']) test(`attachments supplement the default
   const text = request.messages.map(m => m.content).join('\n');
   assert.ok(text.includes('<cwd>\n/default/project\n</cwd>'));
   assert.doesNotMatch(text, /Host-managed directory|attached project|every project call/iu);
+  assert.match(text, /"handle":"workspace2".*Writable session.*preview drafts.*session.*deleted/iu);
+  assert.doesNotMatch(text, /"handle":"primary","displayName":"(?:Session|Writable session)/u);
   const supplied = request.messages.find(m => m.role === 'user').content;
   assert.match(supplied, /do not change the (?:default )?working directory/iu);
   assert.match(supplied, /"workspace":"workspace3","path":"\."/u);

@@ -783,7 +783,7 @@ export class SessionService implements ConversationPort {
       });
       try {
         installed.composition.instructionProjectors = this.configurations.instructionProjectors(promptRecipe);
-        const productToolGuidance = this.configurations.productToolGuidance(recipe);
+        const productToolGuidance = this.configurations.productToolGuidance(recipe, promptRecipe);
         if (productToolGuidance.length) {
           installed.composition.toolGuidance = [...(installed.composition.toolGuidance ?? []), ...productToolGuidance];
         }
