@@ -187,7 +187,7 @@ fn inspect_directory(path: &str) -> Result<serde_json::Value, String> {
         chosen
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or("插件文件名无法读取")?
+            .ok_or("Cannot read the plugin filename.")?
     } else {
         let manifests = [
             "achbit-ui.json",
@@ -200,8 +200,8 @@ fn inspect_directory(path: &str) -> Result<serde_json::Value, String> {
         .collect::<Vec<_>>();
         match manifests.as_slice() {
             [name] => *name,
-            [] => return Err(format!("{}：没有找到插件清单", root.display())),
-            _ => return Err("文件夹中有多份插件清单，请直接选择需要添加的清单文件。".into()),
+            [] => return Err(format!("{}: No plugin manifest found.", root.display())),
+            _ => return Err("This folder contains multiple plugin manifests. Select the manifest file directly.".into()),
         }
     };
     if manifest_name == achbit_kernel_abi::SERVICE_PLUGIN_MANIFEST {
@@ -213,7 +213,7 @@ fn inspect_directory(path: &str) -> Result<serde_json::Value, String> {
     if manifest_name == "achbit-ui.json" {
         let (manifest, _) = read_ui_module(root)?;
         return Ok(
-            json!({"kind":"ui","manifestPath":root.join(manifest_name),"path":root,"id":manifest.id,"name":manifest.name,"description":manifest.description.unwrap_or_else(||"自定阅读、正文或主题展示。".into()),"slots":manifest.slots}),
+            json!({"kind":"ui","manifestPath":root.join(manifest_name),"path":root,"id":manifest.id,"name":manifest.name,"description":manifest.description.unwrap_or_else(||"Customize readers, content or themes.".into()),"slots":manifest.slots}),
         );
     }
     if manifest_name == achbit_kernel_abi::TOOL_PLUGIN_MANIFEST {
@@ -225,7 +225,7 @@ fn inspect_directory(path: &str) -> Result<serde_json::Value, String> {
     }
     if manifest_name != "SKILL.md" {
         return Err(
-            "请选择 achbit-ui.json、achbit-tool.json、achbit-service.json 或 SKILL.md。".into(),
+            "Select achbit-ui.json, achbit-tool.json, achbit-service.json or SKILL.md.".into(),
         );
     }
     let skill = if chosen.is_file() {
@@ -316,7 +316,7 @@ pub fn skill_labels(
                 })
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| "提供任务方法与指导资料。".into());
+        .unwrap_or_else(|| "Provides task methods and reference material.".into());
     (name, description)
 }
 

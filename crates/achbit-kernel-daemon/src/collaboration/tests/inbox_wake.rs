@@ -797,7 +797,7 @@ fn session_delete_requires_handoff_and_confirmed_external_checkpoint_release() {
         finish_external(&st.c, &st.s, &resumed, "succeeded", "Option A").unwrap();
         let waiting_for_release = check().unwrap_err();
         assert!(
-            waiting_for_release.contains("外部执行器的回收尚无确认记录"),
+            waiting_for_release.contains("External runner cleanup is unconfirmed"),
             "{waiting_for_release}"
         );
         assert!(waiting_for_release.contains(&original.attempt_id));

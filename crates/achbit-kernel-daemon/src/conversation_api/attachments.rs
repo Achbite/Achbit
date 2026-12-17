@@ -9,14 +9,14 @@ pub(super) fn save_input_resource(
     let mut display_name: String = content
         .lines()
         .find(|line| !line.trim().is_empty())
-        .unwrap_or("粘贴的文本")
+        .unwrap_or("Pasted text")
         .trim()
         .chars()
         .filter(|character| !character.is_control())
         .take(80)
         .collect();
     if display_name.is_empty() {
-        display_name = "粘贴的文本".to_string();
+        display_name = "Pasted text".to_string();
     }
     save_input_bytes(
         state,
@@ -153,7 +153,7 @@ pub(crate) async fn conversation_input_upload(
         Err(error) if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
             return ApiResponse::error(
                 "input_resource_capacity_exceeded",
-                "单条输入超过 32 MiB 接纳限额；原文未被截断或提交。",
+                "Input exceeds the 32 MiB limit. The original was neither truncated nor submitted.",
             );
         }
         Err(error) => {
@@ -207,7 +207,7 @@ pub(super) fn resolve_filesystem_references(
                 if !seen_sources.insert(format!("directory\0{canonical_root}")) {
                     return Err((
                         "conversation_filesystem_reference_duplicate",
-                        "同一目录不能在一条消息中重复附加。".to_string(),
+                        "Cannot attach the same directory twice to a message.".to_string(),
                     ));
                 }
                 let workspace_ids = prepare_roots(catalog, workspaces, vec![canonical_root], now)
@@ -222,7 +222,7 @@ pub(super) fn resolve_filesystem_references(
                     .next()
                     .ok_or((
                         "conversation_workspace_not_found",
-                        "Host 未能登记目录引用。".to_string(),
+                        "Host could not register the directory reference.".to_string(),
                     ))?;
                 let reference_id = random_id("filesystem-reference").map_err(|error| {
                     (
@@ -242,36 +242,39 @@ pub(super) fn resolve_filesystem_references(
                 let source = fs::canonicalize(&input.path).map_err(|error| {
                     (
                         "conversation_filesystem_reference_invalid",
-                        format!("本地文件不可用：{error}"),
+                        format!("Local file unavailable: {error}"),
                     )
                 })?;
                 let metadata = source.metadata().map_err(|error| {
                     (
                         "conversation_filesystem_reference_invalid",
-                        format!("读取本地文件元数据失败：{error}"),
+                        format!("Failed to read local file metadata: {error}"),
                     )
                 })?;
                 if !metadata.is_file() {
                     return Err((
                         "conversation_filesystem_reference_invalid",
-                        "文件引用必须指向普通文件。".to_string(),
+                        "A file reference must point to a regular file.".to_string(),
                     ));
                 }
                 if metadata.len() > MAX_REFERENCE_FILE_BYTES {
                     return Err((
                         "conversation_filesystem_reference_too_large",
-                        format!("单个文件引用不能超过 {} 字节。", MAX_REFERENCE_FILE_BYTES),
+                        format!(
+                            "A file reference cannot exceed {} bytes.",
+                            MAX_REFERENCE_FILE_BYTES
+                        ),
                     ));
                 }
                 total_file_bytes = total_file_bytes.checked_add(metadata.len()).ok_or((
                     "conversation_filesystem_reference_too_large",
-                    "文件引用总大小溢出。".to_string(),
+                    "Total referenced file size overflow.".to_string(),
                 ))?;
                 if total_file_bytes > MAX_REFERENCE_TOTAL_BYTES {
                     return Err((
                         "conversation_filesystem_reference_too_large",
                         format!(
-                            "单条消息的文件引用总计不能超过 {} 字节。",
+                            "Files referenced by one message cannot exceed {} bytes in total.",
                             MAX_REFERENCE_TOTAL_BYTES
                         ),
                     ));
@@ -280,7 +283,7 @@ pub(super) fn resolve_filesystem_references(
                 if !seen_sources.insert(format!("file\0{canonical_source}")) {
                     return Err((
                         "conversation_filesystem_reference_duplicate",
-                        "同一文件不能在一条消息中重复附加。".to_string(),
+                        "Cannot attach the same file twice to a message.".to_string(),
                     ));
                 }
                 let file_name = source
@@ -289,7 +292,7 @@ pub(super) fn resolve_filesystem_references(
                     .filter(|name| !name.trim().is_empty())
                     .ok_or((
                         "conversation_filesystem_reference_invalid",
-                        "文件名不是有效 UTF-8。".to_string(),
+                        "Filename is not valid UTF-8.".to_string(),
                     ))?
                     .to_string();
                 let reference_id = random_id("filesystem-reference").map_err(|error| {
@@ -302,7 +305,7 @@ pub(super) fn resolve_filesystem_references(
                 // grant the Kernel a default workspace scope.
                 let parent = source.parent().ok_or((
                     "conversation_filesystem_reference_invalid",
-                    "文件引用缺少父目录。".to_string(),
+                    "File reference has no parent directory.".to_string(),
                 ))?;
                 let workspace_ids = prepare_roots(
                     catalog,
@@ -331,7 +334,7 @@ pub(super) fn resolve_filesystem_references(
             _ => {
                 return Err((
                     "conversation_filesystem_reference_kind_invalid",
-                    "文件系统引用 kind 必须是 file 或 directory。".to_string(),
+                    "Filesystem reference kind must be file or directory.".to_string(),
                 ))
             }
         }
@@ -421,20 +424,21 @@ pub(super) fn validate_message_filesystem_references(
     session_id: &str,
     command: &Value,
 ) -> Result<(), (&'static str, String)> {
-    catalog
-        .session(session_id)
-        .ok_or(("conversation_session_not_found", "对话不存在。".to_string()))?;
+    catalog.session(session_id).ok_or((
+        "conversation_session_not_found",
+        "Conversation not found.".to_string(),
+    ))?;
     let Some(value) = command.get("filesystemReferences") else {
         return Ok(());
     };
     let references = value.as_array().ok_or((
         "conversation_filesystem_references_invalid",
-        "filesystemReferences 必须是数组。".to_string(),
+        "filesystemReferences must be an array.".to_string(),
     ))?;
     if references.len() > MAX_MESSAGE_FILESYSTEM_REFERENCES {
         return Err((
             "conversation_filesystem_references_invalid",
-            "单次消息最多附加八个文件系统引用。".to_string(),
+            "A message can contain at most eight filesystem references.".to_string(),
         ));
     }
     let mut reference_ids = HashSet::new();
@@ -442,7 +446,7 @@ pub(super) fn validate_message_filesystem_references(
     for reference in references {
         let object = reference.as_object().ok_or((
             "conversation_filesystem_reference_invalid",
-            "文件系统引用必须是对象。".to_string(),
+            "Filesystem reference must be an object.".to_string(),
         ))?;
         let reference_id = reference
             .get("referenceId")
@@ -450,7 +454,7 @@ pub(super) fn validate_message_filesystem_references(
             .filter(|value| valid_id(value))
             .ok_or((
                 "conversation_filesystem_reference_invalid",
-                "文件系统引用缺少有效 referenceId。".to_string(),
+                "Filesystem reference lacks a valid referenceId.".to_string(),
             ))?;
         let workspace_id = reference
             .get("workspaceId")
@@ -458,7 +462,7 @@ pub(super) fn validate_message_filesystem_references(
             .filter(|value| valid_id(value))
             .ok_or((
                 "conversation_filesystem_reference_invalid",
-                "文件系统引用缺少有效 workspaceId。".to_string(),
+                "Filesystem reference lacks a valid workspaceId.".to_string(),
             ))?;
         let logical_path = reference
             .get("logicalPath")
@@ -466,7 +470,7 @@ pub(super) fn validate_message_filesystem_references(
             .filter(|value| valid_reference_logical_path(value))
             .ok_or((
                 "conversation_filesystem_reference_invalid",
-                "文件系统引用缺少有效 logicalPath。".to_string(),
+                "Filesystem reference lacks a valid logicalPath.".to_string(),
             ))?;
         let display_name = reference
             .get("displayName")
@@ -474,22 +478,22 @@ pub(super) fn validate_message_filesystem_references(
             .filter(|value| !value.is_empty())
             .ok_or((
                 "conversation_filesystem_reference_invalid",
-                "文件系统引用缺少 displayName。".to_string(),
+                "Filesystem reference lacks displayName.".to_string(),
             ))?;
         let kind = reference.get("kind").and_then(Value::as_str).ok_or((
             "conversation_filesystem_reference_invalid",
-            "文件系统引用缺少 kind。".to_string(),
+            "Filesystem reference lacks kind.".to_string(),
         ))?;
         let workspace = catalog.workspace(workspace_id).ok_or((
             "conversation_filesystem_reference_not_found",
-            "文件系统引用不在 Host workspace catalog 中。".to_string(),
+            "Filesystem reference is missing from the Host workspace catalog.".to_string(),
         ))?;
         if !reference_ids.insert(reference_id)
             || !targets.insert(format!("{workspace_id}\0{logical_path}"))
         {
             return Err((
                 "conversation_filesystem_reference_mismatch",
-                "文件系统引用与 Host workspace catalog 不一致或重复。".to_string(),
+                "Duplicate filesystem reference or Host workspace catalog mismatch.".to_string(),
             ));
         }
         let target = resolve_catalog_reference_path(workspace, logical_path)?;
@@ -503,7 +507,7 @@ pub(super) fn validate_message_filesystem_references(
                 {
                     return Err((
                         "conversation_filesystem_reference_mismatch",
-                        "目录引用与 Host 登记事实不一致。".to_string(),
+                        "Directory reference differs from Host registration.".to_string(),
                     ));
                 }
             }
@@ -514,16 +518,16 @@ pub(super) fn validate_message_filesystem_references(
                     .filter(|value| !value.is_empty())
                     .ok_or((
                         "conversation_filesystem_reference_invalid",
-                        "文件引用缺少 mediaType。".to_string(),
+                        "File reference lacks mediaType.".to_string(),
                     ))?;
                 let byte_length = reference.get("byteLength").and_then(Value::as_u64).ok_or((
                     "conversation_filesystem_reference_invalid",
-                    "文件引用缺少 byteLength。".to_string(),
+                    "File reference lacks byteLength.".to_string(),
                 ))?;
                 let metadata = target.metadata().map_err(|error| {
                     (
                         "conversation_filesystem_reference_unavailable",
-                        format!("读取文件引用元数据失败：{error}"),
+                        format!("Failed to read referenced file metadata: {error}"),
                     )
                 })?;
                 let pasted = reference.get("source").is_some();
@@ -551,14 +555,14 @@ pub(super) fn validate_message_filesystem_references(
                 {
                     return Err((
                         "conversation_filesystem_reference_mismatch",
-                        "文件引用与 Host 登记对象不一致。".to_string(),
+                        "File reference differs from Host registration.".to_string(),
                     ));
                 }
             }
             _ => {
                 return Err((
                     "conversation_filesystem_reference_kind_invalid",
-                    "文件系统引用 kind 必须是 file 或 directory。".to_string(),
+                    "Filesystem reference kind must be file or directory.".to_string(),
                 ))
             }
         }
@@ -587,7 +591,7 @@ fn resolve_catalog_reference_path(
     let canonical_root = fs::canonicalize(&workspace.canonical_root).map_err(|error| {
         (
             "conversation_filesystem_reference_unavailable",
-            format!("Host workspace 根不可用：{error}"),
+            format!("Host workspace root unavailable: {error}"),
         )
     })?;
     let requested = if logical_path == "." {
@@ -598,13 +602,13 @@ fn resolve_catalog_reference_path(
     let canonical = fs::canonicalize(requested).map_err(|error| {
         (
             "conversation_filesystem_reference_unavailable",
-            format!("Host 文件系统引用不可用：{error}"),
+            format!("Host filesystem reference unavailable: {error}"),
         )
     })?;
     if !canonical.starts_with(&canonical_root) {
         return Err((
             "conversation_filesystem_reference_escape",
-            "文件系统引用逃逸 Host workspace 根。".to_string(),
+            "Filesystem reference escapes the Host workspace root.".to_string(),
         ));
     }
     Ok(canonical)
@@ -624,7 +628,7 @@ pub(super) fn command_file_input_media_types(
     {
         let run_id = projection["run"]["runId"]
             .as_str()
-            .ok_or("活动运行缺少 runId。")?;
+            .ok_or("Missing runId for active run.")?;
         return state
             .local_agent
             .journal
@@ -675,14 +679,15 @@ pub(super) fn validate_required_filesystem_plugins(
         if media_type == "application/pdf" && required_uri.is_none() {
             return Err((
                 "plugin_selection_unavailable",
-                "PDF 文件引用需要一个声明 application/pdf 激活类型的可用插件。".to_string(),
+                "PDF references require an available plugin declaring application/pdf activation."
+                    .to_string(),
             ));
         }
         if let Some(uri) = required_uri {
             if !selected_uris.contains(uri.as_str()) {
                 return Err((
                     "plugin_selection_required",
-                    format!("文件类型 {media_type} 需要显式选择插件 {uri}。"),
+                    format!("File type {media_type} requires explicit selection of plugin {uri}."),
                 ));
             }
         }

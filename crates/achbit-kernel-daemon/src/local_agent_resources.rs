@@ -38,7 +38,7 @@ impl SessionResources {
         {
             return Err(SessionServiceError::new(
                 "agent_resource_not_owned",
-                "只能管理自己及后代 Agent 的工作目录。",
+                "Only working directories of this agent and its descendants can be managed.",
             ));
         }
         // Workdirs are registered after Session creation. Their Host catalog owner,

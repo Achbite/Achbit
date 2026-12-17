@@ -78,7 +78,7 @@ impl SessionServiceProcess {
         let child = spawn_owned_host_process(&mut command).map_err(|error| {
             SessionServiceError::new(
                 "session_service_spawn_failed",
-                format!("启动 Node Session Service 失败：{error}"),
+                format!("Failed to start Node session service: {error}"),
             )
         })?;
         Self::from_process(child)
@@ -89,13 +89,13 @@ impl SessionServiceProcess {
         let mut stdin = starting.child_mut().stdin.take().ok_or_else(|| {
             SessionServiceError::new(
                 "session_service_pipe_failed",
-                "Node Session Service 缺少标准输入管道。",
+                "Node session service lacks a stdin pipe.",
             )
         })?;
         let stdout = starting.child_mut().stdout.take().ok_or_else(|| {
             SessionServiceError::new(
                 "session_service_pipe_failed",
-                "Node Session Service 缺少标准输出管道。",
+                "Node session service lacks a stdout pipe.",
             )
         })?;
         let stderr_receipt = Arc::new(Mutex::new(Vec::new()));
@@ -160,7 +160,7 @@ impl SessionServiceProcess {
                         None => {
                             pending.fail(SessionServiceError::new(
                                 "session_service_response_identity_mismatch",
-                                "Session Service 回复没有对应的待处理请求。",
+                                "No pending request for session service reply.",
                             ));
                             break;
                         }
@@ -187,7 +187,7 @@ impl SessionServiceProcess {
                     if let Ok(mut pending) = writer_responses.lock() {
                         pending.fail(SessionServiceError::new(
                             "session_service_request_write_failed",
-                            format!("写入 Session Service 请求失败：{error}"),
+                            format!("Cannot write session service request: {error}"),
                         ));
                     }
                     break;
@@ -216,7 +216,7 @@ impl SessionServiceProcess {
                 .map_err(|_| transport_lock_error())?
                 .fail_and_stop(SessionServiceError::new(
                     "session_service_not_ready",
-                    "Session Service 启动握手没有返回 ready。",
+                    "Session service startup handshake did not return ready.",
                 )));
         }
         Ok(service)
@@ -370,11 +370,11 @@ impl SessionServiceProcess {
                 let failure = match error {
                     mpsc::RecvTimeoutError::Timeout => SessionServiceError::new(
                         "session_service_response_timeout",
-                        "Session Service 在本地 transport 截止时间内没有回复。",
+                        "Session service did not respond within the local transport deadline.",
                     ),
                     mpsc::RecvTimeoutError::Disconnected => SessionServiceError::new(
                         "session_service_response_reader_failed",
-                        "Session Service 回复读取线程异常结束。",
+                        "Session service reply reader thread ended unexpectedly.",
                     ),
                 };
                 Err(self
@@ -422,7 +422,7 @@ impl SessionServiceProcess {
             (Err(mut original), Err(cleanup)) => {
                 original
                     .message
-                    .push_str(&format!(" 清理失败：{}", cleanup.message));
+                    .push_str(&format!(" Cleanup failed: {}", cleanup.message));
                 Err(original)
             }
         }
@@ -432,7 +432,7 @@ impl SessionServiceProcess {
 fn transport_lock_error() -> SessionServiceError {
     SessionServiceError::new(
         "session_service_lock_failed",
-        "Session Service transport 锁已损坏。",
+        "Session service transport lock poisoned.",
     )
 }
 
@@ -666,13 +666,13 @@ impl OwnedSessionService {
         .map_err(|error| {
             SessionServiceError::new(
                 "session_service_request_encode_failed",
-                format!("编码 Session Service 请求失败：{error}"),
+                format!("Cannot encode session service request: {error}"),
             )
         })?;
         if encoded.len() > MAX_FRAME_BYTES {
             return Err(SessionServiceError::new(
                 "session_service_request_too_large",
-                "Session Service 请求超过本地 transport 上限。",
+                "Session service request exceeds local transport limit.",
             ));
         }
         encoded.push(b'\n');
@@ -692,7 +692,7 @@ impl OwnedSessionService {
         {
             return Err(self.fail_and_stop(SessionServiceError::new(
                 "session_service_request_write_failed",
-                "Session Service 输入写入线程已经结束。",
+                "Session service input writer thread ended.",
             )));
         }
         Ok(receiver)
@@ -707,7 +707,7 @@ impl OwnedSessionService {
             .clone();
         if self.stopped || self.closing {
             return Err(terminal.unwrap_or_else(|| {
-                SessionServiceError::new("session_service_stopped", "Session Service 已停止。")
+                SessionServiceError::new("session_service_stopped", "Session service stopped.")
             }));
         }
         if let Some(error) = terminal {
@@ -717,7 +717,7 @@ impl OwnedSessionService {
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err(self.fail_and_stop(SessionServiceError::new(
                 "session_service_unavailable",
-                "Session Service 已退出。",
+                "Session service exited.",
             ))),
             Err(error) => Err(self.fail_and_stop(process_wait_error(error))),
         }
@@ -745,7 +745,10 @@ impl OwnedSessionService {
         } else {
             Err(SessionServiceError::new(
                 "session_service_io_thread_failed",
-                format!("Session Service IO 线程异常结束：{}", failed.join(", ")),
+                format!(
+                    "Session service I/O thread ended unexpectedly: {}",
+                    failed.join(", ")
+                ),
             ))
         }
     }
@@ -767,12 +770,12 @@ impl OwnedSessionService {
                 if let Err(error) = self.join_io() {
                     terminal
                         .message
-                        .push_str(&format!(" 清理失败：{}", error.message));
+                        .push_str(&format!(" Cleanup failed: {}", error.message));
                 }
             }
             Err(error) => terminal
                 .message
-                .push_str(&format!(" 清理 Session Service 进程失败：{error}")),
+                .push_str(&format!(" Session service process cleanup failed: {error}")),
         }
         terminal.message = message_with_stderr(&terminal.message, &self.stderr_receipt);
         if let Ok(mut responses) = self.responses.lock() {
@@ -802,7 +805,7 @@ impl OwnedSessionService {
         terminate_owned_process_tree_checked(&mut self.owned).map_err(|error| {
             SessionServiceError::new(
                 "session_service_kill_failed",
-                format!("终止未退出的 Session Service 失败：{error}"),
+                format!("Cannot terminate the remaining session service process: {error}"),
             )
         })?;
         self.stopped = true;
@@ -814,7 +817,7 @@ impl Drop for OwnedSessionService {
     fn drop(&mut self) {
         self.fail_and_stop(SessionServiceError::new(
             "session_service_stopped",
-            "Session Service 已停止。",
+            "Session service stopped.",
         ));
     }
 }
@@ -829,25 +832,25 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Vec<u8>, SessionServiceError>
         .map_err(|error| {
             SessionServiceError::new(
                 "session_service_response_read_failed",
-                format!("读取 Session Service 回复失败：{error}"),
+                format!("Cannot read session service reply: {error}"),
             )
         })?;
     if size == 0 {
         return Err(SessionServiceError::new(
             "session_service_response_missing",
-            "Session Service 未返回回复。",
+            "No reply from session service.",
         ));
     }
     if size > MAX_FRAME_BYTES + 1 {
         return Err(SessionServiceError::new(
             "session_service_response_invalid",
-            "Session Service 回复超过本地 transport 上限。",
+            "Session service reply exceeds local transport limit.",
         ));
     }
     if encoded.pop() != Some(b'\n') {
         return Err(SessionServiceError::new(
             "session_service_response_invalid",
-            "Session Service 回复未按本地行协议结束。",
+            "Session service reply lacks a local line terminator.",
         ));
     }
     if encoded.last() == Some(&b'\r') {
@@ -877,7 +880,7 @@ fn read_response(reader: &mut impl BufRead) -> Result<Value, SessionServiceError
         if !valid || text.is_none_or(str::is_empty) || final_chunk.is_none() {
             return Err(SessionServiceError::new(
                 "session_service_response_invalid",
-                "Session Service 回复分帧无效。",
+                "Invalid session service reply framing.",
             ));
         }
         response.extend_from_slice(text.expect("validated chunk text").as_bytes());
@@ -911,7 +914,7 @@ fn message_with_stderr(message: &str, receipt: &Arc<Mutex<Vec<u8>>>) -> String {
     if stderr.is_empty() {
         message.to_string()
     } else {
-        format!("{message} Session stderr：{stderr}")
+        format!("{message} Session stderr: {stderr}")
     }
 }
 
@@ -919,7 +922,7 @@ fn decode_response_json(encoded: &[u8]) -> Result<Value, SessionServiceError> {
     serde_json::from_slice(encoded).map_err(|error| {
         SessionServiceError::new(
             "session_service_response_json_invalid",
-            format!("Session Service 回复不是有效 JSON：{error}"),
+            format!("Invalid JSON in session service reply: {error}"),
         )
     })
 }
@@ -936,7 +939,7 @@ fn decode_response(
     {
         return Err(SessionServiceError::new(
             "session_service_response_identity_mismatch",
-            "Session Service 回复身份无效。",
+            "Invalid session service reply identity.",
         ));
     }
     let request_id = request_id.expect("validated requestId").to_string();
@@ -955,7 +958,7 @@ fn decode_response(
             error
                 .and_then(|value| value.get("message"))
                 .and_then(Value::as_str)
-                .unwrap_or("Session Service 请求失败。"),
+                .unwrap_or("Session service request failed."),
         );
         failure.details = error.and_then(|value| value.get("details")).cloned();
         Err(failure)
@@ -992,14 +995,14 @@ fn runtime_file(environment: &str, relative: &str) -> Result<PathBuf, SessionSer
     let root = std::env::var_os("ACHBIT_RUNTIME_DIR").ok_or_else(|| {
         SessionServiceError::new(
             "session_service_asset_root_unavailable",
-            "Host 未设置 ACHBIT_RUNTIME_DIR。",
+            "Host has not set ACHBIT_RUNTIME_DIR.",
         )
     })?;
     let path = PathBuf::from(root).join(relative);
     if !path.is_file() {
         return Err(SessionServiceError::new(
             "session_service_asset_missing",
-            format!("运行资源不存在：{}", path.display()),
+            format!("Runtime resource not found: {}", path.display()),
         ));
     }
     Ok(path)
@@ -1013,7 +1016,7 @@ fn environment_file(name: &str) -> Result<Option<PathBuf>, SessionServiceError> 
     if !path.is_file() {
         return Err(SessionServiceError::new(
             "session_service_configured_path_invalid",
-            format!("{name} 指定的文件不存在：{}", path.display()),
+            format!("File specified by {name} not found: {}", path.display()),
         ));
     }
     Ok(Some(path))
@@ -1022,7 +1025,7 @@ fn environment_file(name: &str) -> Result<Option<PathBuf>, SessionServiceError> 
 fn process_wait_error(error: std::io::Error) -> SessionServiceError {
     SessionServiceError::new(
         "session_service_wait_failed",
-        format!("检查 Session Service 状态失败：{error}"),
+        format!("Cannot check session service status: {error}"),
     )
 }
 
@@ -1490,20 +1493,20 @@ input.once('line', line => {
         );
         let short = read_frame(&mut Cursor::new("truncated")).unwrap_err();
         assert_eq!(short.code, "session_service_response_invalid");
-        assert!(short.message.contains("行协议"));
+        assert!(short.message.contains("line terminator"));
         let mut crlf = vec![b'x'; MAX_FRAME_BYTES - 1];
         crlf.extend_from_slice(b"\r\n");
         let frame = read_frame(&mut Cursor::new(crlf)).unwrap();
         assert_eq!(frame.len(), MAX_FRAME_BYTES - 1);
         let mut unterminated = Cursor::new(vec![b'x'; MAX_FRAME_BYTES * 2]);
         let error = read_frame(&mut unterminated).unwrap_err();
-        assert!(error.message.contains("上限"));
+        assert!(error.message.contains("transport limit"));
         assert!(unterminated.position() <= (MAX_FRAME_BYTES + 2) as u64);
         let mut oversized = vec![b'x'; MAX_FRAME_BYTES + 1];
         oversized.push(b'\n');
         let error = read_frame(&mut Cursor::new(oversized)).unwrap_err();
         assert_eq!(error.code, "session_service_response_invalid");
-        assert!(error.message.contains("上限"));
+        assert!(error.message.contains("transport limit"));
     }
 
     #[test]
@@ -1529,7 +1532,7 @@ input.once('line', line => {
         assert_eq!(error.code, "session_service_response_json_invalid");
         assert!(error
             .message
-            .starts_with("Session Service 回复不是有效 JSON："));
+            .starts_with("Invalid JSON in session service reply:"));
         let value = read_response(&mut Cursor::new("null\n")).unwrap();
         assert_eq!(
             decode_response(value).unwrap_err().code,

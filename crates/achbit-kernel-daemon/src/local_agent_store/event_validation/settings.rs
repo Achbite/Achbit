@@ -22,7 +22,7 @@ pub(super) fn session_created(
         validate_id(
             "profileId",
             profile_id.as_str().ok_or_else(|| {
-                LocalAgentStoreError::new("session_event_invalid", "profileId 无效。")
+                LocalAgentStoreError::new("session_event_invalid", "Invalid profileId.")
             })?,
         )?;
     }
@@ -56,7 +56,7 @@ pub(super) fn session_directory_index_attached(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "directory-index attached 缺少 workspaceBinding。",
+                "Missing workspaceBinding for attached directory index.",
             )
         })?]))?;
 
@@ -89,7 +89,7 @@ pub(super) fn plugin_change(payload: &Value, event_type: &str) -> Result<(), Loc
         required_string(payload, "kernelCatalogSnapshotRef")?;
     }
     let uris = payload["pluginUris"].as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "pluginUris 必须是数组。")
+        LocalAgentStoreError::new("session_event_invalid", "pluginUris must be an array.")
     })?;
     let mut seen = std::collections::HashSet::new();
     if uris.is_empty()
@@ -106,7 +106,7 @@ pub(super) fn plugin_change(payload: &Value, event_type: &str) -> Result<(), Loc
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "pluginUris 必须包含至少一个不重复的 source-qualified 插件 URI。",
+            "pluginUris requires at least one source-qualified plugin URI without duplicates.",
         ));
     }
 
@@ -121,7 +121,7 @@ pub(super) fn session_plugins_failed(payload: &Value) -> Result<(), LocalAgentSt
     ) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "无效的插件激活结果。",
+            "Invalid plugin activation result.",
         ));
     }
     validate_local_agent_error(&payload["error"])?;
@@ -147,13 +147,13 @@ pub(super) fn session_control_rejected(payload: &Value) -> Result<(), LocalAgent
     ) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "session.control.rejected toolName 不是 Session control。",
+            "session.control.rejected toolName is not a session control.",
         ));
     }
     if !payload.get("input").is_some_and(Value::is_object) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "session.control.rejected input 必须是对象。",
+            "session.control.rejected input must be an object.",
         ));
     }
     let error = payload.get("error").expect("validated error");

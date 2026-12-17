@@ -3,7 +3,7 @@
   "id": "github",
   "uri": "plugin://github@first-party",
   "displayName": "GitHub",
-  "shortDescription": "读取 GitHub 仓库、Issue 和 PR 链接，搜索仓库与代码。",
+  "shortDescription": "Read GitHub repository, issue and pull request links and search repositories and code.",
   "activationMediaTypes": [],
   "providerRef": "tool-provider:first-party:github",
   "capabilityRefs": [

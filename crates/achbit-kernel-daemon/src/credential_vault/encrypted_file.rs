@@ -35,13 +35,13 @@ fn read_key(path: &Path) -> io::Result<[u8; KEY_BYTES]> {
     if !metadata.is_file() || metadata.len() != KEY_BYTES as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "本机凭据密钥文件格式无效。",
+            "Invalid local credential key file format.",
         ));
     }
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "本机凭据密钥文件须仅供当前用户读写。",
+            "Only the current user may read or write the local credential key file.",
         ));
     }
     let mut bytes = [0; KEY_BYTES];
@@ -63,7 +63,7 @@ fn encryption_key(paths: &HostPaths, create: bool) -> Result<LessSafeKey, String
                     .extension()
                     .is_some_and(|ext| ext == "gcm")
                 {
-                    return Err("本机凭据密钥缺失，请恢复原密钥。".into());
+                    return Err("Local credential key missing. Restore the original key.".into());
                 }
             }
             let parent = &paths.directories.data_dir;
@@ -80,13 +80,13 @@ fn encryption_key(paths: &HostPaths, create: bool) -> Result<LessSafeKey, String
             bytes
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err("本机凭据密钥缺失，请恢复原密钥。".into())
+            return Err("Local credential key missing. Restore the original key.".into())
         }
-        Err(e) => return Err(format!("读取本机凭据密钥失败：{e}")),
+        Err(e) => return Err(format!("Failed to read local credential key: {e}")),
     };
     UnboundKey::new(&AES_256_GCM, &bytes)
         .map(LessSafeKey::new)
-        .map_err(|_| "无法载入本机凭据密钥。".into())
+        .map_err(|_| "Failed to load local credential key.".into())
 }
 
 pub(super) fn write(paths: &HostPaths, item: &Item, value: &str) -> Result<(), String> {
@@ -105,7 +105,7 @@ pub(super) fn write(paths: &HostPaths, item: &Item, value: &str) -> Result<(), S
         Aad::from(item.id.as_bytes()),
         &mut sealed,
     )
-    .map_err(|_| "本机凭据加密失败。".to_string())?;
+    .map_err(|_| "Local credential encryption failed.".to_string())?;
     let mut file = NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
     file.write_all(&nonce)
         .and_then(|()| file.write_all(&sealed))
@@ -119,18 +119,21 @@ pub(super) fn write(paths: &HostPaths, item: &Item, value: &str) -> Result<(), S
 }
 
 pub(super) fn read(paths: &HostPaths, item: &Item) -> Result<String, String> {
-    let mut bytes =
-        fs::read(value_path(paths, item)).map_err(|e| format!("读取加密凭据文件失败：{e}"))?;
+    let mut bytes = fs::read(value_path(paths, item))
+        .map_err(|e| format!("Failed to read encrypted credential file: {e}"))?;
     let (nonce, sealed) = bytes
         .split_at_mut_checked(NONCE_LEN)
-        .ok_or("本机凭据文件不完整。")?;
-    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "本机凭据文件不完整。")?;
+        .ok_or("Incomplete local credential file.")?;
+    let nonce =
+        Nonce::try_assume_unique_for_key(nonce).map_err(|_| "Incomplete local credential file.")?;
     let opened = encryption_key(paths, false)?
         .open_in_place(nonce, Aad::from(item.id.as_bytes()), sealed)
-        .map_err(|_| "本机凭据解密失败，请检查密钥或恢复凭据文件。")?;
+        .map_err(|_| {
+            "Credential decryption failed. Check the key or restore the credential file."
+        })?;
     std::str::from_utf8(opened)
         .map(str::to_owned)
-        .map_err(|_| "本机凭据编码无效。".into())
+        .map_err(|_| "Invalid local credential encoding.".into())
 }
 
 pub(super) fn remove(paths: &HostPaths, item: &Item) -> Result<(), String> {
@@ -264,7 +267,9 @@ mod tests {
         let mut altered = original.clone();
         *altered.last_mut().unwrap() ^= 1;
         fs::write(&file, &altered).unwrap();
-        assert!(read(&paths, &item).unwrap_err().contains("解密失败"));
+        assert!(read(&paths, &item)
+            .unwrap_err()
+            .contains("decryption failed"));
         fs::write(&file, &original).unwrap();
         fs::write(value_path(&paths, &other), &original).unwrap();
         assert!(
@@ -272,10 +277,12 @@ mod tests {
             "ciphertext is bound to its entry"
         );
         fs::remove_file(key_path(&paths)).unwrap();
-        assert!(read(&paths, &item).unwrap_err().contains("密钥缺失"));
+        assert!(read(&paths, &item)
+            .unwrap_err()
+            .contains("credential key missing"));
         assert!(write(&paths, &other, "replacement")
             .unwrap_err()
-            .contains("密钥缺失"));
+            .contains("credential key missing"));
         assert!(!key_path(&paths).exists());
         assert_eq!(fs::read(file).unwrap(), original);
     }

@@ -3,7 +3,7 @@
   "id": "arxiv",
   "uri": "plugin://arxiv@first-party",
   "displayName": "arXiv",
-  "shortDescription": "搜索 arXiv 论文，按章节或页码阅读原文。",
+  "shortDescription": "Search papers and read full text by section or page.",
   "activationMediaTypes": [],
   "providerRef": "tool-provider:first-party:arxiv",
   "capabilityRefs": [

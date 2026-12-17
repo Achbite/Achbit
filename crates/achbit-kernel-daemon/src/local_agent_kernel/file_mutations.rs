@@ -50,7 +50,7 @@ impl FileMutationLocks {
         cancellation: &KernelCancellationToken,
     ) -> Result<Option<FileMutationGuard<'_>>, LocalAgentKernelError> {
         let mut held = self.held.lock().map_err(|_| {
-            LocalAgentKernelError::new("file_mutation_lock_failed", "文件目标锁已损坏。")
+            LocalAgentKernelError::new("file_mutation_lock_failed", "File target lock poisoned.")
         })?;
         loop {
             if cancellation.is_cancelled() {
@@ -72,7 +72,10 @@ impl FileMutationLocks {
                 .changed
                 .wait_timeout(held, Duration::from_millis(20))
                 .map_err(|_| {
-                    LocalAgentKernelError::new("file_mutation_lock_failed", "文件目标锁已损坏。")
+                    LocalAgentKernelError::new(
+                        "file_mutation_lock_failed",
+                        "File target lock poisoned.",
+                    )
                 })?
                 .0;
         }
@@ -124,13 +127,13 @@ impl LocalAgentKernel {
             if !seen.insert(request.call_id.clone()) {
                 return Err(LocalAgentKernelError::new(
                     "tool_call_identity_conflict",
-                    "文件准备请求不能重复 callId。",
+                    "Duplicate callId in file preparation request.",
                 ));
             }
             if !matches!(request.tool_name.as_str(), "fs.write" | "fs.edit") {
                 return Err(LocalAgentKernelError::new(
                     "file_preparation_tool_invalid",
-                    "文件并行准备仅接受 fs.write 和 fs.edit。",
+                    "Parallel file preparation supports only fs.write and fs.edit.",
                 ));
             }
             let effect = match self.prepare_tool_target(&request) {
@@ -155,7 +158,7 @@ impl LocalAgentKernel {
             let targets = effect.file_mutation_targets().ok_or_else(|| {
                 LocalAgentKernelError::new(
                     "file_preparation_binding_invalid",
-                    "文件工具绑定没有对应的 Kernel 文件修改执行器。",
+                    "No matching kernel file mutation executor for the file tool binding.",
                 )
             })?;
             self.validate_prepared_file_call(&request, &targets)?;
@@ -169,7 +172,10 @@ impl LocalAgentKernel {
             prepared.push(PreparedFileCall { request, targets });
         }
         let mut bound = self.prepared_file_calls.lock().map_err(|_| {
-            LocalAgentKernelError::new("file_preparation_lock_failed", "文件调用准备状态锁已损坏。")
+            LocalAgentKernelError::new(
+                "file_preparation_lock_failed",
+                "File call preparation state lock poisoned.",
+            )
         })?;
         // Validate again under the write lock so concurrent preparation cannot
         // replace the identity or target fixed by the first request.
@@ -226,7 +232,10 @@ impl LocalAgentKernel {
         targets: &[PathBuf],
     ) -> Result<(), LocalAgentKernelError> {
         let bound = self.prepared_file_calls.lock().map_err(|_| {
-            LocalAgentKernelError::new("file_preparation_lock_failed", "文件调用准备状态锁已损坏。")
+            LocalAgentKernelError::new(
+                "file_preparation_lock_failed",
+                "File call preparation state lock poisoned.",
+            )
         })?;
         if bound
             .get(&request.call_id)
@@ -246,7 +255,7 @@ impl LocalAgentKernel {
             .map_err(|_| {
                 LocalAgentKernelError::new(
                     "file_preparation_lock_failed",
-                    "文件调用准备状态锁已损坏。",
+                    "File call preparation state lock poisoned.",
                 )
             })?
             .retain(|_, call| {
@@ -261,7 +270,7 @@ impl LocalAgentKernel {
 fn prepared_call_changed() -> LocalAgentKernelError {
     LocalAgentKernelError::new(
         "file_preparation_changed",
-        "文件调用的绑定、输入或真实目标与准备时不一致。",
+        "The file call binding, input or resolved target changed after preparation.",
     )
 }
 

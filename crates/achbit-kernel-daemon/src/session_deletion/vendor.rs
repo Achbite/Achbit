@@ -90,7 +90,7 @@ async fn drain<F: std::future::Future<Output = Result<CodexDelete, String>>>(
             Ok(never) => match never {},
             Err(e) => {
                 return Err(format!(
-                    "成员 {} 的 codex 会话 {} 删除待重试：{e}",
+                    "Deletion of member {} Codex session {} pending retry: {e}",
                     route.member, route.thread
                 ))
             }

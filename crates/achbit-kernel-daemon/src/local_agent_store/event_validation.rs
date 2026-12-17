@@ -24,7 +24,7 @@ pub(super) fn validate_new_event(
     if !object.get("payload").is_some_and(Value::is_object) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "Session Event payload 必须是对象。",
+            "Session event payload must be an object.",
         ));
     }
     let allowed = [
@@ -104,7 +104,7 @@ pub(super) fn validate_new_event(
     if !allowed.contains(&event_type) || event_type == "session.created" && !allow_creation {
         return Err(LocalAgentStoreError::new(
             "session_event_type_invalid",
-            format!("当前 Session 合同不接受事件：{event_type}"),
+            format!("Unsupported session event: {event_type}"),
         ));
     }
     let needs_run = !matches!(
@@ -161,7 +161,7 @@ pub(super) fn validate_new_event(
         validate_id(
             "runId",
             run_id.as_str().ok_or_else(|| {
-                LocalAgentStoreError::new("session_event_invalid", "runId 无效。")
+                LocalAgentStoreError::new("session_event_invalid", "Invalid runId.")
             })?,
         )?;
     }
@@ -173,7 +173,7 @@ pub(super) fn validate_new_event(
     if event_type == "todo.updated" && event.get("callId").is_some() != progress_call {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "Todo control 调用必须同时携带 callId 和 providerCallId。",
+            "Todo control calls require both callId and providerCallId.",
         ));
     }
     if needs_call || progress_call {
@@ -199,7 +199,7 @@ pub(super) fn validate_new_event(
         if provider_call_id == logical_call_id {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Session LogicalCallId 不能复用 providerCallId。",
+                "Session LogicalCallId cannot reuse providerCallId.",
             ));
         }
         if event_type == "interaction.requested" {
@@ -208,7 +208,7 @@ pub(super) fn validate_new_event(
             if interaction_id == logical_call_id || interaction_id == provider_call_id {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "InteractionId、LogicalCallId 与 providerCallId 必须互不复用。",
+                    "InteractionId, LogicalCallId and providerCallId must be distinct.",
                 ));
             }
         }
@@ -218,7 +218,7 @@ pub(super) fn validate_new_event(
             if plan_id == logical_call_id || plan_id == provider_call_id {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "PlanId、LogicalCallId 与 providerCallId 必须互不复用。",
+                    "PlanId, LogicalCallId and providerCallId must be distinct.",
                 ));
             }
         }

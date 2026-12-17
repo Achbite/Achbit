@@ -8,7 +8,7 @@ pub(super) fn tool_started(payload: &Value) -> Result<(), LocalAgentStoreError> 
         .map_err(|_| {
             LocalAgentStoreError::new(
                 "tool_started_invalid",
-                "startedAt 必须是 Kernel epoch 毫秒。",
+                "startedAt must use kernel epoch milliseconds.",
             )
         })?;
 
@@ -27,7 +27,7 @@ pub(super) fn tool_not_executed(payload: &Value) -> Result<(), LocalAgentStoreEr
     {
         return Err(LocalAgentStoreError::new(
             "tool_not_executed_invalid",
-            "未执行原因与前驱引用不一致。",
+            "Non-execution reason differs from predecessor reference.",
         ));
     }
     if let Some(id) = payload.get("predecessorCallId") {
@@ -62,7 +62,7 @@ pub(super) fn tool_input_rejected(event: &Value) -> Result<(), LocalAgentStoreEr
         if required_string(rejection, field)? != required_string(event, field)? {
             return Err(LocalAgentStoreError::new(
                 "tool_rejection_identity_mismatch",
-                "工具参数拒绝身份与 Session 事件不一致。",
+                "Rejected tool input identity differs from the session event.",
             ));
         }
     }
@@ -80,7 +80,7 @@ pub(super) fn tool_input_rejected(event: &Value) -> Result<(), LocalAgentStoreEr
     if !rejection["input"].is_object() {
         return Err(LocalAgentStoreError::new(
             "tool_rejection_invalid",
-            "工具参数拒绝必须保留原始输入对象。",
+            "Rejected tool arguments must retain the original input object.",
         ));
     }
 

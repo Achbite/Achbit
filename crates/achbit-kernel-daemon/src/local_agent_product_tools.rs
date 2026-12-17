@@ -348,8 +348,8 @@ pub(crate) fn bundled_skill_settings() -> Vec<Value> {
         .map(|skill| {
             json!({
                 "id": skill.id,
-                "displayName": if skill.id == "achbit-documents" { "文档排版" } else { skill.id },
-                "description": if skill.id == "achbit-documents" { "排版并导出 HTML、PDF 和 Markdown。" } else { skill.description() },
+                "displayName": if skill.id == "achbit-documents" { "Document layout" } else { skill.id },
+                "description": if skill.id == "achbit-documents" { "Format and export HTML, PDF and Markdown." } else { skill.description() },
                 "source": "builtin",
             })
         })

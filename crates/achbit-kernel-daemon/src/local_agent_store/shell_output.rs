@@ -19,8 +19,9 @@ impl SessionCatalogReader {
         ] {
             validate_id(field, id)?;
         }
-        let missing =
-            || LocalAgentStoreError::new("shell_output_not_found", "Shell 输出记录不存在。");
+        let missing = || {
+            LocalAgentStoreError::new("shell_output_not_found", "Shell output record not found.")
+        };
         let encoded: String = self.lock()?.query_row(&format!(
             "SELECT payload_json FROM session_events
              WHERE session_id=?1 AND sequence=?2 AND event_type='tool.completed' AND run_id=?3 AND call_id=?4
@@ -49,7 +50,7 @@ impl SessionCatalogReader {
         else {
             return Err(LocalAgentStoreError::new(
                 "shell_output_invalid",
-                "Shell 输出记录损坏。",
+                "Invalid Shell output record.",
             ));
         };
         Ok(

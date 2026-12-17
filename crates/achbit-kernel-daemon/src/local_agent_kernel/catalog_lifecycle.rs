@@ -91,7 +91,7 @@ impl LocalAgentKernel {
             if state.released_run_bindings.contains_key(&key) {
                 return Err(LocalAgentKernelError::new(
                     "tool_catalog_run_already_released",
-                    "当前 run 的 catalog lease 已经释放，不能重新获取。",
+                    "The released catalog lease cannot be reacquired for this run.",
                 ));
             }
             if let Some(existing) = state.run_bindings.get(&key) {
@@ -100,7 +100,7 @@ impl LocalAgentKernel {
                 {
                     return Err(LocalAgentKernelError::new(
                         "tool_catalog_run_identity_conflict",
-                        "当前 run 已固定到其他 ExtensionGenerationRef 或 catalog snapshot。",
+                        "The run is pinned to a different ExtensionGenerationRef or catalog snapshot.",
                     ));
                 }
             } else {
@@ -108,7 +108,7 @@ impl LocalAgentKernel {
                 {
                     return Err(LocalAgentKernelError::new(
                         "extension_generation_identity_conflict",
-                        "Prepared generation 与请求的 ExtensionGenerationRef 不一致。",
+                        "Prepared generation differs from the requested ExtensionGenerationRef.",
                     ));
                 }
                 if let Some(adapter) = generation.catalog.container_runtime() {
@@ -117,7 +117,7 @@ impl LocalAgentKernel {
                         if !Arc::ptr_eq(existing, &adapter) {
                             return Err(LocalAgentKernelError::new(
                                 "container_runtime_identity_conflict",
-                                "当前 run 的工具视图必须共享同一个容器 owner。",
+                                "All tool views in this run must share a container owner.",
                             ));
                         }
                     } else {
@@ -150,7 +150,7 @@ impl LocalAgentKernel {
         if !state.run_bindings.contains_key(&keep) {
             return Err(LocalAgentKernelError::new(
                 "tool_catalog_keep_binding_missing",
-                "当前请求保留的工具视图不存在或已退役。",
+                "The tool view retained for this request is missing or retired.",
             ));
         }
         let keys: Vec<_> = state
@@ -192,7 +192,7 @@ impl LocalAgentKernel {
         } else {
             Err(LocalAgentKernelError::new(
                 "tool_view_retire_failed",
-                errors.join("；"),
+                errors.join("; "),
             ))
         }
     }
@@ -219,7 +219,7 @@ impl LocalAgentKernel {
         let missing_binding = || {
             LocalAgentKernelError::new(
                 "tool_catalog_run_binding_not_found",
-                "当前 run 的物理 catalog 绑定已丢失，无法确认旧实例已经释放。",
+                "Physical catalog binding lost. Cannot confirm release of the previous instance.",
             )
         };
         let previous = {
@@ -248,7 +248,7 @@ impl LocalAgentKernel {
             {
                 return Err(LocalAgentKernelError::new(
                     "run_runtime_cleanup_unconfirmed",
-                    "旧运行仍有未确认的工具执行或外部资源，重启不能代替资源清理回执。",
+                    "Previous tool execution or external resource release remains unconfirmed. Restart cannot replace a cleanup receipt.",
                 ));
             }
         }
@@ -432,7 +432,7 @@ impl LocalAgentKernel {
         } else {
             Err(LocalAgentKernelError::new(
                 "tool_provider_dispose_failed",
-                errors.join("；"),
+                errors.join("; "),
             ))
         }
     }
@@ -463,7 +463,7 @@ impl LocalAgentKernel {
             if remaining.is_zero() || !control.wait_complete(remaining) {
                 return Err(LocalAgentKernelError::new(
                     "tool_runtime_cleanup_timeout",
-                    "Kernel attempt 资源未在限定时间内完成回收。",
+                    "Kernel attempt cleanup timed out.",
                 ));
             }
         }
@@ -474,7 +474,7 @@ impl LocalAgentKernel {
         {
             return Err(LocalAgentKernelError::new(
                 "tool_runtime_cleanup_incomplete",
-                "Kernel attempt 完成清理后仍保留 active call。",
+                "The kernel attempt still has an active call after cleanup.",
             ));
         }
         Ok(())
@@ -551,7 +551,7 @@ pub(super) fn dispose_generations(
     } else {
         Err(LocalAgentKernelError::new(
             "tool_provider_dispose_failed",
-            errors.join("；"),
+            errors.join("; "),
         ))
     }
 }

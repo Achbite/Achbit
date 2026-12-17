@@ -139,29 +139,31 @@ pub(crate) fn resolve_llm_profile(
     let profiles = configured_profiles
         .get("profiles")
         .and_then(Value::as_array)
-        .ok_or_else(|| "LLM Profile 列表不存在。".to_string())?;
+        .ok_or_else(|| "LLM profile list not found.".to_string())?;
     let profile = match selected_id {
         Some(id) => profiles
             .iter()
             .find(|profile| profile.get("id").and_then(Value::as_str) == Some(id))
-            .ok_or_else(|| format!("LLM Profile 不存在：{id}"))?,
-        None => return Err("没有配置默认 LLM Profile。".to_string()),
+            .ok_or_else(|| format!("LLM profile not found: {id}"))?,
+        None => return Err("No default LLM profile configured.".to_string()),
     };
     if !llm_profile_value_is_enabled(profile) {
-        return Err("选中的 LLM Profile 未启用或格式无效。".to_string());
+        return Err("Selected LLM profile is disabled or invalid.".to_string());
     }
     let context_window_tokens = profile
         .get("contextWindowTokens")
         .and_then(Value::as_u64)
         .filter(|value| *value > 0)
-        .ok_or_else(|| "LLM Profile 缺少正数 contextWindowTokens。".to_string())?;
+        .ok_or_else(|| "LLM profile requires positive contextWindowTokens.".to_string())?;
     let max_output_tokens = profile
         .get("maxOutputTokens")
         .and_then(token_limit_u32)
         .filter(|value| *value > 0)
-        .ok_or_else(|| "LLM Profile 缺少正数 maxOutputTokens。".to_string())?;
+        .ok_or_else(|| "LLM profile requires positive maxOutputTokens.".to_string())?;
     if u64::from(max_output_tokens) >= context_window_tokens {
-        return Err("LLM Profile 的 maxOutputTokens 必须小于 contextWindowTokens。".to_string());
+        return Err(
+            "LLM profile maxOutputTokens must be less than contextWindowTokens.".to_string(),
+        );
     }
     let connection = crate::model_connections::connection(
         gui,
@@ -178,10 +180,12 @@ pub(crate) fn resolve_llm_profile(
         && connection.credential_ref.is_some()
         && secret.is_none()
     {
-        return Err("连接的本地凭据不存在。".into());
+        return Err("Local connection credential missing.".into());
     }
     let (api_key, account_id) = if connection.credential_kind == "oauth" {
-        let credential = crate::model_auth::decode_credential(&secret.ok_or("订阅需要登录。")?)?;
+        let credential = crate::model_auth::decode_credential(
+            &secret.ok_or("Sign in to use the subscription.")?,
+        )?;
         (None, Some(credential.account_id))
     } else if connection.credential_kind == "none" {
         (None, None)
@@ -319,17 +323,21 @@ impl ProviderTransportError {
             return message.clone();
         }
         match self.code {
-            "provider_kind_unsupported" => "当前 Provider 类型不受支持。",
-            "provider_api_key_missing" => "当前 Provider Profile 没有配置 API Key。",
-            "provider_request_too_large" => "Provider 请求超过本地传输上限。",
-            "provider_envelope_invalid" => "Provider 请求正文不是当前闭合结构。",
-            "provider_hosted_tool_unsupported" => "当前 Provider API surface 不支持 hosted tool。",
-            "provider_hosted_tool_invalid" => "Provider hosted tool 合同无效。",
-            "provider_envelope_too_large" => "Provider 单个流事件超过结构上限。",
-            "provider_probe_timeout" => "Provider 探测超时。",
-            "provider_http_status_failed" => "Provider 返回非成功 HTTP 状态。",
-            "provider_transport_failed" => "Provider 连接失败。",
-            _ => "Provider 流未正常完成。",
+            "provider_kind_unsupported" => "Unsupported provider type.",
+            "provider_api_key_missing" => "Missing API key for the current provider profile.",
+            "provider_request_too_large" => "Provider request exceeds local transport limit.",
+            "provider_envelope_invalid" => {
+                "Provider request body does not match the closed schema."
+            }
+            "provider_hosted_tool_unsupported" => {
+                "This provider API surface does not support hosted tools."
+            }
+            "provider_hosted_tool_invalid" => "Invalid provider hosted tool contract.",
+            "provider_envelope_too_large" => "Provider stream event exceeds structural limit.",
+            "provider_probe_timeout" => "Provider probe timed out.",
+            "provider_http_status_failed" => "Provider returned an unsuccessful HTTP status.",
+            "provider_transport_failed" => "Provider connection failed.",
+            _ => "Provider stream ended abnormally.",
         }
         .to_string()
     }
@@ -359,7 +367,7 @@ fn prepare_provider_request(
     {
         return Err(ProviderTransportError::message(
             "provider_native_replay_source_mismatch",
-            "原生 Anthropic 回放不能发送给另一个协议。",
+            "Native Anthropic replay cannot be sent over another protocol.",
         ));
     }
     let tools = envelope.tools.as_slice();
@@ -374,14 +382,14 @@ fn prepare_provider_request(
     {
         return Err(ProviderTransportError::message(
             "provider_reasoning_effort_unsupported",
-            "该通义千问模型不支持所选推理强度。",
+            "This Qwen model does not support the selected reasoning effort.",
         ));
     }
     if let Some(efforts) = crate::llm_protocol::gemini_chat_efforts(profile) {
         if profile.thinking.as_deref() == Some("disabled") {
             return Err(ProviderTransportError::message(
                 "provider_thinking_disable_unsupported",
-                "Gemini 4 无法关闭推理。",
+                "Gemini 4 requires reasoning.",
             ));
         }
         if profile
@@ -391,7 +399,7 @@ fn prepare_provider_request(
         {
             return Err(ProviderTransportError::message(
                 "provider_reasoning_effort_unsupported",
-                "该 Gemini 4 型号不支持所选推理强度。",
+                "This Gemini 4 model does not support the selected reasoning effort.",
             ));
         }
     }
@@ -399,13 +407,13 @@ fn prepare_provider_request(
         if profile.thinking.as_deref() == Some("disabled") {
             return Err(ProviderTransportError::message(
                 "provider_thinking_disable_unsupported",
-                "该 GPT 型号 必须开启推理。",
+                "This GPT model requires reasoning.",
             ));
         }
         if kind == ProviderStreamKind::OpenAiCompatible && !tools.is_empty() {
             return Err(ProviderTransportError::message(
                 "provider_tool_protocol_unsupported",
-                "该 GPT 型号 调用工具时需要 Responses 协议。",
+                "This GPT model requires the Responses protocol for tool calls.",
             ));
         }
     }
@@ -416,14 +424,14 @@ fn prepare_provider_request(
         if kind != ProviderStreamKind::OpenAiCompatible {
             return Err(ProviderTransportError::message(
                 "provider_file_input_unsupported",
-                "当前协议不支持原生文件输入。",
+                "The current protocol does not support native file input.",
             ));
         }
         for message in messages {
             if message.files.len() != message.file_data.len() {
                 return Err(ProviderTransportError::message(
                     "provider_file_input_unresolved",
-                    "原生文件输入尚未由 Host 读取。",
+                    "Host has not read the native file input.",
                 ));
             }
             if message
@@ -433,7 +441,7 @@ fn prepare_provider_request(
             {
                 return Err(ProviderTransportError::message(
                     "provider_file_input_unsupported",
-                    "当前模型未声明该原生文件输入类型。",
+                    "The current model does not declare this native file input type.",
                 ));
             }
         }
@@ -496,7 +504,7 @@ fn prepare_provider_request(
                 ProviderStreamKind::Ollama => {
                     return Err(ProviderTransportError::message(
                         "provider_tool_choice_unsupported",
-                        "Ollama 无法在保留工具定义时强制禁止工具调用。",
+                        "Ollama cannot disable tool calls while retaining tool definitions.",
                     ))
                 }
             };
@@ -513,7 +521,7 @@ fn prepare_provider_request(
     let body = serde_json::to_vec(&provider_body).map_err(|error| {
         ProviderTransportError::message(
             "provider_request_encode_failed",
-            format!("无法编码 Provider 请求：{error}"),
+            format!("Cannot encode provider request: {error}"),
         )
     })?;
     if body.len() > PROVIDER_REQUEST_LIMIT {
@@ -691,7 +699,7 @@ fn sse_payload(raw: &[u8]) -> Result<Option<Vec<u8>>, ProviderTransportError> {
     let text = std::str::from_utf8(raw).map_err(|error| {
         ProviderTransportError::message(
             "provider_stream_utf8_invalid",
-            format!("Provider SSE 不是 UTF-8：{error}"),
+            format!("Provider SSE is not UTF-8: {error}"),
         )
     })?;
     let mut data = Vec::new();

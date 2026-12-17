@@ -171,12 +171,18 @@ pub(crate) async fn conversation_read(
     Json(mut body): Json<Value>,
 ) -> Response {
     let Some(query) = body.as_object_mut() else {
-        return ApiResponse::error("conversation_read_invalid", "读取选项必须是对象。")
-            .into_response();
+        return ApiResponse::error(
+            "conversation_read_invalid",
+            "Read options must be an object.",
+        )
+        .into_response();
     };
     if query.contains_key("sessionId") {
-        return ApiResponse::error("conversation_read_invalid", "sessionId 使用请求路径。")
-            .into_response();
+        return ApiResponse::error(
+            "conversation_read_invalid",
+            "Use the request path for sessionId.",
+        )
+        .into_response();
     }
     let reader = matches!(
         query.get("view").and_then(Value::as_str),
@@ -264,7 +270,9 @@ fn check_session_write(gui: &crate::GuiState, session_id: &str) -> Result<(), Se
     if let Some(root) = pending {
         return Err(SessionServiceError::new(
             "session_delete_in_progress",
-            format!("会话正在清理。可通过原会话 {root} 重试删除。"),
+            format!(
+                "Session cleanup in progress. Retry deletion from the original session {root}."
+            ),
         ));
     }
     Ok(())
@@ -375,7 +383,7 @@ pub(crate) async fn request_service(
     .map_err(|error| {
         SessionServiceError::new(
             "session_service_join_failed",
-            format!("Session Service 请求任务结束异常：{error}"),
+            format!("Session service request task failed: {error}"),
         )
     })?
 }
@@ -414,7 +422,7 @@ fn selected_profile_id(
         })
         .ok_or((
             "llm_profile_unavailable",
-            "没有可用于新对话的模型 Profile。".to_string(),
+            "No model profile available for new chats.".to_string(),
         ))?;
     let enabled = profiles.iter().any(|profile| {
         profile.get("id").and_then(Value::as_str) == Some(selected)
@@ -423,7 +431,7 @@ fn selected_profile_id(
     if !enabled {
         return Err((
             "llm_profile_unavailable",
-            format!("模型 Profile 不存在或未启用：{selected}"),
+            format!("Missing or disabled model profile: {selected}"),
         ));
     }
     Ok(selected.to_string())
@@ -436,7 +444,7 @@ fn random_id(prefix: &str) -> Result<String, SessionServiceError> {
     getrandom::fill(&mut entropy).map_err(|error| {
         SessionServiceError::new(
             "local_agent_entropy_failed",
-            format!("生成本地标识失败：{error}"),
+            format!("Failed to generate a local ID: {error}"),
         )
     })?;
     let mut value = format!("{prefix}:");

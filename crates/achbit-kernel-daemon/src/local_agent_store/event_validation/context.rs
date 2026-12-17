@@ -43,7 +43,7 @@ pub(super) fn context_compaction_requested(event: &Value) -> Result<(), LocalAge
             if event.get("callId").is_some() {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Pressure compaction 不能携带 callId。",
+                    "Pressure compaction cannot include callId.",
                 ));
             }
         }
@@ -86,14 +86,14 @@ pub(super) fn context_compaction_requested(event: &Value) -> Result<(), LocalAge
             if event.get("callId").is_some() {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "User focus compaction 不能携带 callId。",
+                    "User focus compaction cannot include callId.",
                 ));
             }
         }
         _ => {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context.compaction.requested trigger 无效。",
+                "Invalid context.compaction.requested trigger.",
             ))
         }
     }
@@ -160,7 +160,7 @@ pub(super) fn context_compacted(event: &Value) -> Result<(), LocalAgentStoreErro
     ) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context.compacted trigger 无效。",
+            "Invalid context.compacted trigger.",
         ));
     }
     required_u64(payload, "coveredThroughSequence")?;
@@ -168,13 +168,13 @@ pub(super) fn context_compacted(event: &Value) -> Result<(), LocalAgentStoreErro
     if summary.trim().is_empty() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context.compacted summary 不能为空。",
+            "context.compacted summary cannot be empty.",
         ));
     }
     if event.get("callId").is_some() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context.compacted 不能携带 callId。",
+            "context.compacted cannot include callId.",
         ));
     }
 
@@ -212,7 +212,7 @@ pub(super) fn context_composed(payload: &Value) -> Result<(), LocalAgentStoreErr
     ) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context.composed purpose 无效。",
+            "Invalid context.composed purpose.",
         ));
     }
     if !matches!(
@@ -221,7 +221,7 @@ pub(super) fn context_composed(payload: &Value) -> Result<(), LocalAgentStoreErr
     ) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context.composed responseConstraint 无效。",
+            "Invalid context.composed responseConstraint.",
         ));
     }
     required_u64(payload, "dynamicInstructionBytes")?;
@@ -285,7 +285,7 @@ pub(super) fn context_updated(payload: &Value) -> Result<(), LocalAgentStoreErro
         if reasoning > output_tokens {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                format!("reasoningOutputTokens={reasoning} 超过 outputTokens={output_tokens}。"),
+                format!("reasoningOutputTokens={reasoning} exceeds outputTokens={output_tokens}."),
             ));
         }
     }
@@ -293,14 +293,14 @@ pub(super) fn context_updated(payload: &Value) -> Result<(), LocalAgentStoreErro
     if context_window_tokens == 0 {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "contextWindowTokens=0，需要正整数。",
+            "contextWindowTokens=0. Expected a positive integer.",
         ));
     }
     // The receipt contains response totals, including any provider-hosted steps.
     if input_tokens.checked_add(output_tokens).is_none() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            format!("inputTokens={input_tokens} 与 outputTokens={output_tokens} 之和溢出。"),
+            format!("Overflow adding inputTokens={input_tokens} and outputTokens={output_tokens}."),
         ));
     }
     let cache_read = payload.get("cacheReadInputTokens");
@@ -308,7 +308,7 @@ pub(super) fn context_updated(payload: &Value) -> Result<(), LocalAgentStoreErro
     if cache_read.is_some() != cache_miss.is_some() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context.updated 缓存读取和未命中字段必须同时存在。",
+            "context.updated requires cache read and miss fields together.",
         ));
     }
     if cache_read.is_some() {
@@ -320,7 +320,7 @@ pub(super) fn context_updated(payload: &Value) -> Result<(), LocalAgentStoreErro
         {
             return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            format!("cacheReadInputTokens={read} 与 cacheMissInputTokens={miss} 之和必须等于 inputTokens={input_tokens}。"),
+            format!("cacheReadInputTokens={read} and cacheMissInputTokens={miss} must sum to inputTokens={input_tokens}."),
         ));
         }
     }

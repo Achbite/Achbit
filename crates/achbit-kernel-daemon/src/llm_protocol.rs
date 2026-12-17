@@ -148,13 +148,13 @@ pub(crate) fn anthropic_controls(
             {
                 return Err(ProviderTransportError::message(
                     "provider_reasoning_effort_unsupported",
-                    "当前模型不支持所选 reasoning effort；配置没有被自动降档。",
+                    "This model does not support the selected reasoning effort. The setting was preserved.",
                 ));
             }
             if disabled && cannot_disable(rule, profile.reasoning_effort.as_deref()) {
                 return Err(ProviderTransportError::message(
                     "provider_thinking_disable_unsupported",
-                    "当前模型和 effort 不支持关闭 thinking。",
+                    "Thinking cannot be disabled for this model and effort.",
                 ));
             }
         }
@@ -171,7 +171,7 @@ pub(crate) fn anthropic_controls(
         if max_tokens <= MANUAL_THINKING_MIN {
             return Err(ProviderTransportError::message(
                 "provider_thinking_budget_invalid",
-                "手动 thinking 至少需要 1024 tokens，且预算必须小于 max_tokens。",
+                "Manual thinking requires at least 1024 tokens and a budget below max_tokens.",
             ));
         }
         Some(
@@ -196,7 +196,7 @@ pub(crate) fn ollama_thinking(
         {
             return Err(ProviderTransportError::message(
                 "provider_thinking_disable_unsupported",
-                "该模型始终使用 thinking；false 只会映射到低强度，不能当作关闭。",
+                "This model always uses thinking. false maps to low effort and cannot disable it.",
             ));
         }
         return Ok(json!(false));
@@ -210,7 +210,7 @@ pub(crate) fn ollama_thinking(
         {
             return Err(ProviderTransportError::message(
                 "provider_reasoning_effort_unsupported",
-                "当前 Ollama 模型没有声明所选 thinking 等级；未改为布尔值或自动降档。",
+                "The Ollama model does not declare this thinking level. No boolean conversion or downgrade was applied.",
             ));
         }
         return Ok(json!(effort));

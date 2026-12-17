@@ -120,7 +120,7 @@ pub(crate) fn local_agent_provider_stream_response(
                         &request_id, provider_attempt_id.as_deref(),
                         "failed",
                         crate::provider_transport::secondary_failure(
-                            json!({"code":"provider_http_failed", "message":format!("Provider 返回 HTTP {status}。")}),
+                            json!({"code":"provider_http_failed", "message":format!("Provider returned HTTP {status}.")}),
                             "execution_archive_failed", error.to_string()),
                     )));
                     return;
@@ -285,7 +285,7 @@ pub(crate) fn local_agent_provider_stream_response(
                                     "failed",
                                     json!({
                                         "code": "provider_stream_emission_invalid",
-                                        "message": "Kernel 流解析器产生了缺少 output_index 的完成项。",
+                                        "message": "Kernel stream parser produced a completed item without output_index.",
                                     }),
                                 );
                                 yield Ok::<Bytes, Infallible>(Bytes::from(packet));
@@ -298,7 +298,7 @@ pub(crate) fn local_agent_provider_stream_response(
                                     "failed",
                                     json!({
                                         "code": "provider_stream_emission_invalid",
-                                        "message": "Kernel 流解析器产生了缺少 item 的完成项。",
+                                        "message": "Kernel stream parser produced a completion without an item.",
                                     }),
                                 );
                                 yield Ok::<Bytes, Infallible>(Bytes::from(packet));
@@ -313,7 +313,7 @@ pub(crate) fn local_agent_provider_stream_response(
                                     "failed",
                                     json!({
                                         "code": "provider_hosted_search_unrequested",
-                                        "message": "Provider 返回了当前请求未启用的 hosted search 事实。",
+                                        "message": "Provider returned hosted search data when search was disabled for this request.",
                                     }),
                                 );
                                 yield Ok::<Bytes, Infallible>(Bytes::from(packet));
@@ -373,7 +373,7 @@ pub(crate) fn local_agent_provider_stream_response(
                 "failed",
                 json!({
                     "code": "provider_hosted_search_unrequested",
-                    "message": "Provider 返回了当前请求未启用的 hosted search 事实。",
+                    "message": "Provider returned hosted search data when search was disabled for this request.",
                 }),
             );
             yield Ok::<Bytes, Infallible>(Bytes::from(packet));
@@ -477,7 +477,7 @@ pub(crate) fn local_agent_provider_stream_response(
                 "failed",
                 json!({
                     "code": "provider_response_build_failed",
-                    "message": "无法创建 Provider 流响应。",
+                    "message": "Cannot create provider stream response.",
                 }),
             )))
         })
@@ -619,8 +619,8 @@ pub(super) fn provider_http_failure(
                 .collect::<String>()
         });
     let message = match detail {
-        Some(detail) => format!("Provider 返回 HTTP {status}：{detail}"),
-        None => format!("Provider 返回 HTTP {status}。"),
+        Some(detail) => format!("Provider returned HTTP {status}: {detail}"),
+        None => format!("Provider returned HTTP {status}."),
     };
     let mut failure = crate::provider_transport::upstream_failure(
         "provider_http_failed",

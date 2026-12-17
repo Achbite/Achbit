@@ -12,7 +12,7 @@ impl LocalAgentKernel {
         )? {
             return Err(LocalAgentKernelError::new(
                 "session_workspace_snapshot_mismatch",
-                "Kernel 请求的 workspaceBindings 不属于当前 run 已提交的资源视图。",
+                "Kernel workspaceBindings are outside the committed resource view for this run.",
             ));
         }
         Ok(())
@@ -53,13 +53,13 @@ impl LocalAgentKernel {
         {
             return Err(LocalAgentKernelError::new(
                 "planner_tool_forbidden",
-                "当前运行只允许读取已授权的证据。",
+                "This run may read only authorized evidence.",
             ));
         }
         if binding.availability() == ToolAvailability::Blocked {
             return Err(LocalAgentKernelError::new(
                 "tool_blocked",
-                format!("Kernel 工具 {} 当前被阻止，不能执行。", request.tool_name),
+                format!("Kernel tool {} is currently blocked.", request.tool_name),
             ));
         }
         if binding.is_process() {
@@ -132,7 +132,7 @@ impl LocalAgentKernel {
                 return Err(LocalAgentKernelError::input(
                     "$.path",
                     "assignmentWorkdir",
-                    "请选择此次派单工作目录内的读取目标。",
+                    "Select a read target inside the assignment working directory.",
                     None,
                 ));
             }
@@ -256,7 +256,7 @@ impl LocalAgentKernel {
             return Err(LocalAgentKernelError::input(
                 "$.workspaceId",
                 "workspaceOwner",
-                "该托管目录不属于当前会话。",
+                "This managed directory belongs to another session.",
                 None,
             ));
         }
@@ -465,7 +465,7 @@ pub(super) fn prepare_effect_target(
                 return Err(LocalAgentKernelError::input(
                     "$.workspaceId",
                     "additionalProperties",
-                    "非 workspace 工具不能携带 workspaceId。",
+                    "Non-workspace tools cannot specify workspaceId.",
                     None,
                 ));
             }
@@ -475,7 +475,7 @@ pub(super) fn prepare_effect_target(
     if let Some(workspace_id) = workspace_id.as_deref() {
         if !workspace_bindings.iter().any(|id| id == workspace_id) {
             let mut error = LocalAgentKernelError::input("$.workspaceId", "workspaceBinding",
-                    "工具引用的 workspace 不在当前运行的目录集合中。请选择已绑定目录；需要其他位置时请向用户确认。", None);
+                    "Tool workspace outside the current directory set. Choose a bound directory or confirm a new location with the user.", None);
             error.code = "workspace_not_bound";
             return Err(error);
         }
@@ -507,7 +507,7 @@ pub(super) fn prepare_effect_target(
             if resolved.access.read_only() && scope == PreparedEffectScope::WorkspaceMutation {
                 let mut error = LocalAgentKernelError::input(
                         "$.workspaceId", "readOnlyInput",
-                        "会话输入快照只读。可直接读取或在内部浏览器打开；编辑预览请使用已绑定的 Achbit 会话工作目录中的副本。",
+                        "Session input snapshots are read-only. Read directly or open in the built-in browser. Preview edits can use a copy in the bound session working directory.",
                         None,
                     );
                 error.code = "input_resource_read_only";
@@ -518,13 +518,13 @@ pub(super) fn prepare_effect_target(
             let canonical_root = std::fs::canonicalize(&root).map_err(|error| {
                 LocalAgentKernelError::new(
                     "workspace_root_unavailable",
-                    format!("Workspace root 不可用：{error}"),
+                    format!("Workspace root unavailable: {error}"),
                 )
             })?;
             if !canonical_root.is_dir() {
                 return Err(LocalAgentKernelError::new(
                     "workspace_root_invalid",
-                    "Workspace root 不是目录。",
+                    "Workspace root is not a directory.",
                 ));
             }
             let boundary = WorkspaceBoundary::new(canonical_root.clone());

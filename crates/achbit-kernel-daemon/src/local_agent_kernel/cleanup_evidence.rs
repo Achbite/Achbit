@@ -41,7 +41,10 @@ impl LocalToolRecordStore {
             .connection
             .lock()
             .map_err(|_| {
-                LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord Store 锁已损坏。")
+                LocalAgentKernelError::new(
+                    "tool_record_lock_failed",
+                    "ToolRecord store lock poisoned.",
+                )
             })?
             .execute(
                 "INSERT INTO unconfirmed_runtime_resources
@@ -64,7 +67,7 @@ impl LocalToolRecordStore {
         if count != 1 {
             return Err(LocalAgentKernelError::new(
                 "tool_execution_registration_failed",
-                "无法登记唯一的 Shell 执行身份。",
+                "Could not register a unique Shell execution identity.",
             ));
         }
         Ok(())
@@ -74,7 +77,10 @@ impl LocalToolRecordStore {
         self.connection
             .lock()
             .map_err(|_| {
-                LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord Store 锁已损坏。")
+                LocalAgentKernelError::new(
+                    "tool_record_lock_failed",
+                    "ToolRecord store lock poisoned.",
+                )
             })?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM unconfirmed_runtime_resources WHERE reason=?1)",
@@ -94,7 +100,7 @@ impl LocalToolRecordStore {
             LocalAgentKernelError::new("tool_record_encode_failed", error.to_string())
         })?;
         let db = self.connection.lock().map_err(|_| {
-            LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord Store 锁已损坏。")
+            LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord store lock poisoned.")
         })?;
         let mut missing = Vec::new();
         // A committed active ToolRecord can precede the first process.updated.

@@ -238,13 +238,16 @@ impl UsageStore {
     }
 
     fn query(&self, query: &UsageQuery) -> Result<Value, String> {
-        let tz: Tz = query.time_zone.parse().map_err(|_| "统计时区无效。")?;
+        let tz: Tz = query
+            .time_zone
+            .parse()
+            .map_err(|_| "Invalid usage time zone.")?;
         if query.to > i64::MAX as u64
             || query.to <= query.from
             || query.to - query.from > 366 * 86_400_000
             || !matches!(query.granularity.as_str(), "hour" | "day")
         {
-            return Err("统计范围或粒度无效。".into());
+            return Err("Invalid usage range or granularity.".into());
         }
         let mut buckets = make_buckets(query, tz)?;
         let mut totals = Totals::default();
@@ -498,24 +501,27 @@ struct Bucket {
 }
 fn make_buckets(query: &UsageQuery, tz: Tz) -> Result<Vec<Bucket>, String> {
     let mut cursor = DateTime::<Utc>::from_timestamp_millis(
-        query.from.try_into().map_err(|_| "统计时间越界。")?,
+        query
+            .from
+            .try_into()
+            .map_err(|_| "Usage time outside valid range.")?,
     )
-    .ok_or("统计时间越界。")?
+    .ok_or("Usage time outside valid range.")?
     .with_timezone(&tz);
     let mut buckets = Vec::new();
     while (cursor.timestamp_millis() as u64) < query.to {
         let next = if query.granularity == "hour" {
             cursor
                 .checked_add_signed(chrono::Duration::hours(1))
-                .ok_or("统计时间越界。")?
+                .ok_or("Usage time outside valid range.")?
         } else {
             let day = cursor
                 .date_naive()
                 .checked_add_days(Days::new(1))
-                .ok_or("统计时间越界。")?;
+                .ok_or("Usage time outside valid range.")?;
             tz.from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
                 .earliest()
-                .ok_or("统计日期没有本地午夜。")?
+                .ok_or("No local midnight on the requested usage date.")?
         };
         buckets.push(Bucket {
             start: cursor.timestamp_millis() as u64,

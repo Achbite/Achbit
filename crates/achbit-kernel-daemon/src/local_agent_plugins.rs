@@ -417,6 +417,12 @@ pub(crate) fn search_scoped(
 ) -> Result<Value, String> {
     let (revision, sources, _) = plugin_catalog(settings, scope)?;
     let query = query.trim().to_lowercase();
+    // Alternate search terms stay out of the model's plugin descriptions.
+    static SEARCH_TERMS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let search_terms = SEARCH_TERMS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../config/ui/plugin-search-terms.json"))
+            .expect("valid built-in plugin search terms")
+    });
     let uri_query = query.starts_with("plugin://") && !query.contains(char::is_whitespace);
     let terms = query
         .split_whitespace()
@@ -446,7 +452,8 @@ pub(crate) fn search_scoped(
         }
         if !terms.is_empty() && !uri_query {
             let searchable = format!(
-                "{} {} {} {} {}",
+                "{} {} {} {} {} {}",
+                search_terms[&item.uri].as_str().unwrap_or_default(),
                 item.uri,
                 item.display_name,
                 item.short_description,
@@ -647,7 +654,7 @@ pub(crate) fn resolve_with_history(
     for selection in selections.iter() {
         if let Some(entry) = lookup(&selection.uri)? {
             if !active_uris.insert(entry.public().uri.as_str()) {
-                return Err("plugin_selection_invalid: 插件重复选择。".into());
+                return Err("plugin_selection_invalid: Duplicate plugin selection.".into());
             }
         }
     }
@@ -669,17 +676,20 @@ pub(crate) fn resolve_with_history(
             || !selection_ids.insert(selection.selection_id.clone())
             || !uris.insert(selection.uri.clone())
         {
-            return Err("plugin_selection_invalid: 插件选择字段无效或重复。".to_string());
+            return Err(
+                "plugin_selection_invalid: Invalid or duplicate plugin selection fields."
+                    .to_string(),
+            );
         }
         let entry = lookup(&selection.uri)?.cloned().ok_or_else(|| {
             format!(
-                "plugin_selection_unavailable: 显式选择的插件不可用：{}",
+                "plugin_selection_unavailable: Explicitly selected plugin unavailable: {}",
                 selection.uri
             )
         })?;
         if matches!(&entry, PluginCatalogEntry::Skill(locator) if !locator.public.enabled) {
             return Err(format!(
-                "plugin_selection_disabled: 插件未启用：{}",
+                "plugin_selection_disabled: Plugin disabled: {}",
                 selection.uri
             ));
         }
@@ -691,13 +701,13 @@ pub(crate) fn resolve_with_history(
             PluginCatalogEntry::Unavailable(public) => {
                 return Err(match public.error {
                     Some(error) => format!("{}: {}", error.code, error.message),
-                    None => format!("plugin_selection_disabled: 插件未启用：{}", public.uri),
+                    None => format!("plugin_selection_disabled: Plugin disabled: {}", public.uri),
                 });
             }
         };
         if !source.public.enabled || !source.public.available {
             return Err(format!(
-                "plugin_selection_disabled: 插件未启用：{}",
+                "plugin_selection_disabled: Plugin disabled: {}",
                 source.public.uri
             ));
         }
@@ -847,7 +857,7 @@ fn plugin_catalog(
             public: PublicPluginCatalogItem {
                 uri: uri.into(),
                 display_name: "Computer Use".into(),
-                short_description: "在任务需要界面交互或视觉确认时，查看内置浏览器页面，或通过已获准的桌面工具操作目标窗口。"
+                short_description: "Inspect built-in browser pages or use authorized desktop tools for UI interaction and visual checks."
                     .into(),
                 icon_ref: None,
                 management: Some(json!({"key":"plugins.disabled","id":uri})),
@@ -859,7 +869,7 @@ fn plugin_catalog(
             plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:computer-use".into()],
-            capability_summary: "Inspect built-in browser pages or use authorized desktop accessibility controls and window screenshots for UI interaction or visual verification. 页面元素、无障碍控件、截图。".into(),
+            capability_summary: "Inspect built-in browser pages or use authorized desktop accessibility controls and window screenshots for UI interaction or visual verification.".into(),
             tool_prompt_provider: None,
             contribution: PluginContribution::Host,
             implementation: json!({"host":"native","plugin":"computer-use"}),
@@ -874,7 +884,7 @@ fn plugin_catalog(
             public: PublicPluginCatalogItem {
                 uri: uri.into(),
                 display_name: "Containers".into(),
-                short_description: "在已授权容器中运行命令，创建独立测试容器。".into(),
+                short_description: "Run commands in authorized containers and create isolated test containers.".into(),
                 icon_ref: None,
                 management: Some(json!({"key":"plugins.disabled","id":uri})),
                 activation_media_types: vec![],
@@ -901,7 +911,7 @@ fn plugin_catalog(
                 uri: uri.into(),
                 display_name: "Documents".into(),
                 short_description:
-                    "生成和渲染 HTML、PDF 或 Markdown 文档，按需使用排版模板与字体指导。".into(),
+                    "Create and render HTML, PDF or Markdown documents with optional layout templates and font guidance.".into(),
                 icon_ref: None,
                 management: Some(json!({"key":"plugins.disabled","id":uri})),
                 activation_media_types: vec![],
@@ -920,7 +930,7 @@ fn plugin_catalog(
         }),
     )?;
     let uri = SESSION_DIAGNOSTICS_URI;
-    let description = "读取本次会话的运行摘要、上下文和推理诊断。";
+    let description = "Read run summaries, context and reasoning diagnostics for this session.";
     let enabled = !disabled_plugins.iter().any(|id| id == uri);
     insert_plugin_source(
         &mut sources,
@@ -1000,7 +1010,7 @@ fn plugin_catalog(
         for media_type in &source.activation_media_types {
             if let Some(previous) = activation_owners.insert(media_type, &source.uri) {
                 return Err(format!(
-                    "Plugin activationMediaTypes 重复：{media_type} 同时属于 {previous} 和 {}",
+                    "Duplicate plugin activationMediaTypes: {media_type} belongs to both {previous} and {}",
                     source.uri
                 ));
             }
@@ -1019,7 +1029,7 @@ fn insert_plugin_source(
 ) -> Result<(), String> {
     let uri = source.public().uri.clone();
     if sources.insert(uri.clone(), source).is_some() {
-        return Err(format!("Plugin URI 重复：{uri}"));
+        return Err(format!("Duplicate plugin URI: {uri}"));
     }
     Ok(())
 }
@@ -1165,7 +1175,7 @@ fn skill_catalog_entries(
         .and_then(Value::as_str)
         .unwrap_or("[]");
     let mounts: Vec<SkillMountSetting> = serde_json::from_str(encoded)
-        .map_err(|error| format!("解析 skills.mounts 失败：{error}"))?;
+        .map_err(|error| format!("Cannot parse skills.mounts: {error}"))?;
     let mut claims = MountClaims::default();
     let mut files = Vec::new();
     let mut entries = bundled_skill_entries(disabled)?;
@@ -1176,7 +1186,7 @@ fn skill_catalog_entries(
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| mount.id.clone()),
-            short_description: "任务方法与指导资料。".into(),
+            short_description: "Task methods and reference material.".into(),
             icon_ref: None,
             management: Some(json!({"key":"skills.mounts","id":mount.id,"path":mount.path})),
             activation_media_types: Vec::new(),
@@ -1197,10 +1207,13 @@ fn skill_catalog_entries(
             public.activation_media_types =
                 normalize_activation_media_types(&mount.activation_media_types)?;
             if mount.path.trim().is_empty() {
-                return Err(format!("Skill 挂载 {} 的路径不能为空。", mount.id));
+                return Err(format!(
+                    "Skill mount {} requires a nonempty path.",
+                    mount.id
+                ));
             }
             let root = fs::canonicalize(mount.path.trim())
-                .map_err(|error| format!("Skill 挂载 {} 不可用：{error}", mount.path))?;
+                .map_err(|error| format!("Skill mount {} unavailable: {error}", mount.path))?;
             let mut mounted_files = Vec::new();
             collect_skill_files(&root, &mut mounted_files)?;
             Ok((root, mounted_files))
@@ -1326,7 +1339,7 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
     };
     let instructions = file
         .and_then(project_skills::read_entry)
-        .map_err(|error| format!("读取 Skill {} 失败：{error}", path.display()))?;
+        .map_err(|error| format!("Cannot read skill {}: {error}", path.display()))?;
     let declared = achbit_host_connection::plugin_artifact::skill_frontmatter(&instructions)?
         .unwrap_or_default();
     let manual_only = declared.manual_only;
@@ -1343,7 +1356,7 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
         short_description.clone()
     };
     path.to_str()
-        .ok_or_else(|| format!("Skill 路径不是 UTF-8：{}", path.display()))?;
+        .ok_or_else(|| format!("Skill path is not UTF-8: {}", path.display()))?;
     let plugin_artifact_ref = crate::utils::new_runtime_ref("plugin-artifact")?;
     Ok(PluginSource {
         public: PublicPluginCatalogItem {
@@ -1383,7 +1396,7 @@ fn normalize_activation_media_types(values: &[String]) -> Result<Vec<String>, St
                     })
             });
         if !valid {
-            return Err(format!("Skill activationMediaTypes 无效：{value}"));
+            return Err(format!("Invalid skill activationMediaTypes: {value}"));
         }
         normalized.insert(candidate);
     }
@@ -1434,16 +1447,19 @@ fn collect_skill_files(path: &Path, output: &mut Vec<PathBuf>) -> Result<(), Str
         output.push(direct);
     }
     let mut entries = fs::read_dir(path)
-        .map_err(|error| format!("扫描 Skill 目录 {} 失败：{error}", path.display()))?
+        .map_err(|error| format!("Cannot scan skill directory {}: {error}", path.display()))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("扫描 Skill 目录 {} 失败：{error}", path.display()))?;
+        .map_err(|error| format!("Cannot scan skill directory {}: {error}", path.display()))?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("读取 Skill 条目 {} 失败：{error}", entry.path().display()))?;
+        let file_type = entry.file_type().map_err(|error| {
+            format!(
+                "Cannot read skill entry {}: {error}",
+                entry.path().display()
+            )
+        })?;
         if file_type.is_dir()
             && !file_type.is_symlink()
             && !name.starts_with('.')

@@ -94,7 +94,7 @@ impl SessionCatalogReader {
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LocalAgentStoreError> {
         self.0.lock().map_err(|_| {
-            LocalAgentStoreError::new("session_store_lock_failed", "Session Store 锁已损坏。")
+            LocalAgentStoreError::new("session_store_lock_failed", "Session store lock poisoned.")
         })
     }
 
@@ -119,7 +119,7 @@ impl SessionCatalogReader {
             )
             .optional()
             .map_err(sql_error("session_read_failed"))?
-            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session 不存在。"))?;
+            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session not found."))?;
         // Never materialize model context or unrelated tool outputs. Requested
         // records and artifact sources stay intact for Session's shared decoder.
         let mut statement = connection.prepare(
@@ -199,7 +199,7 @@ impl SessionCatalogReader {
             )
             .optional()
             .map_err(sql_error("session_read_failed"))?
-            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session 不存在。"))?;
+            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session not found."))?;
         // Extract before materialization: runtime snapshots, messages, tool results
         // and task request/result bodies are never decoded or returned by this read path.
         let mut statement = connection.prepare(
@@ -257,7 +257,7 @@ impl SessionCatalogReader {
             if !visited.insert(current) {
                 return Err(LocalAgentStoreError::new(
                     "agent_lineage_cycle",
-                    "Agent 父子关系存在循环。",
+                    "Cycle in agent parent relationships.",
                 ));
             }
             current = context["parentSessionId"]
@@ -330,7 +330,7 @@ fn open_session_store(path: &Path) -> Result<Connection, LocalAgentStoreError> {
         std::fs::create_dir_all(parent).map_err(|error| {
             LocalAgentStoreError::new(
                 "session_store_directory_failed",
-                format!("创建 Session Store 目录失败：{error}"),
+                format!("Cannot create session store directory: {error}"),
             )
         })?;
     }
@@ -384,7 +384,7 @@ fn message_audience(payload: &str) -> serde_json::Result<Option<Box<serde_json::
 }
 
 pub(crate) fn missing_creation_fact() -> LocalAgentStoreError {
-    LocalAgentStoreError::new("session_not_found", "Session creation fact 不存在。")
+    LocalAgentStoreError::new("session_not_found", "Missing session creation record.")
 }
 
 fn creation_agent_context(
@@ -809,7 +809,7 @@ impl LocalAgentJournal {
         if events.is_empty() {
             return Err(LocalAgentStoreError::new(
                 "session_event_batch_empty",
-                "Session Event batch 不能为空。",
+                "Session event batch cannot be empty.",
             ));
         }
         let validated_events = events
@@ -823,7 +823,7 @@ impl LocalAgentJournal {
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_batch_identity_mismatch",
-                "同一原子 batch 的事件必须属于同一 Session。",
+                "All events in an atomic batch must belong to the same session.",
             ));
         }
         let mut connection = self.lock()?;
@@ -898,7 +898,7 @@ impl LocalAgentJournal {
             .get("events")
             .and_then(Value::as_array)
             .ok_or_else(|| {
-                LocalAgentStoreError::new("session_command_invalid", "events 必须是数组。")
+                LocalAgentStoreError::new("session_command_invalid", "events must be an array.")
             })?;
         let reply = object.get("reply").expect("required reply");
         validate_command(command)?;
@@ -913,7 +913,7 @@ impl LocalAgentJournal {
         {
             return Err(LocalAgentStoreError::new(
                 "session_command_identity_mismatch",
-                "命令、事件与回复身份不一致。",
+                "Command, event and reply identities differ.",
             ));
         }
         let mut connection = self.lock()?;
@@ -931,7 +931,7 @@ impl LocalAgentJournal {
         if existing.is_some() {
             return Err(LocalAgentStoreError::new(
                 "session_command_already_recorded",
-                "commandId 已经提交。",
+                "commandId already committed.",
             ));
         }
         let mut committed = Vec::with_capacity(events.len());
@@ -1032,13 +1032,13 @@ pub(crate) fn delete_session_archive(
     if session_store_path == tool_record_store_path {
         return Err(LocalAgentStoreError::new(
             "session_archive_store_identity_invalid",
-            "Session Store 与 ToolRecord Store 不能使用同一路径。",
+            "Session store and tool record store require different paths.",
         ));
     }
     let tool_store_path = tool_record_store_path.to_str().ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_archive_store_path_invalid",
-            "ToolRecord Store 路径不是有效 UTF-8。",
+            "Tool record store path is not valid UTF-8.",
         )
     })?;
     let mut connection = Connection::open(session_store_path).map_err(sql_open_error)?;
@@ -1067,7 +1067,7 @@ pub(crate) fn delete_session_archive(
     if !tool_table_present {
         return Err(LocalAgentStoreError::new(
             "session_archive_tool_store_incomplete",
-            "ToolRecord Store 缺少 tool_records 表。",
+            "Tool record store lacks the tool_records table.",
         ));
     }
 
@@ -1092,7 +1092,7 @@ pub(crate) fn delete_session_archive(
     if session_count == 0 {
         return Err(LocalAgentStoreError::new(
             "session_not_found",
-            "Session 不存在。",
+            "Session not found.",
         ));
     }
     transaction
@@ -1106,7 +1106,7 @@ fn required_positive_revision(value: &Value, field: &str) -> Result<u64, LocalAg
     if revision == 0 {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            format!("{field} 必须是正整数。"),
+            format!("{field} must be a positive integer."),
         ));
     }
     Ok(revision)
@@ -1134,7 +1134,7 @@ fn run_provider_runtime_from_connection(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_run_runtime_snapshot_missing",
-                "run.started 缺少冻结的 Provider runtime snapshot。",
+                "run.started lacks a frozen provider runtime snapshot.",
             )
         })?
         .get::<_, String>(0)
@@ -1146,14 +1146,14 @@ fn run_provider_runtime_from_connection(
     {
         return Err(LocalAgentStoreError::new(
             "session_run_runtime_snapshot_ambiguous",
-            "同一 run 存在多个 run.started runtime snapshot。",
+            "Multiple run.started runtime snapshots for one run.",
         ));
     }
     let payload = decode_json(&encoded, "session_run_runtime_snapshot_corrupt")?;
     let runtime_snapshot = payload.get("runtimeSnapshot").ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_run_runtime_snapshot_corrupt",
-            "run.started 缺少 runtimeSnapshot。",
+            "run.started lacks runtimeSnapshot.",
         )
     })?;
     let provider = validate_run_runtime_snapshot(runtime_snapshot)?;
@@ -1179,7 +1179,7 @@ fn validate_local_agent_error(value: &Value) -> Result<(), LocalAgentStoreError>
     {
         return Err(LocalAgentStoreError::new(
             "error_diagnostics_invalid",
-            "错误诊断字段无效。",
+            "Invalid error diagnostic fields.",
         ));
     }
     let code = required_string(value, "code")?;
@@ -1187,7 +1187,7 @@ fn validate_local_agent_error(value: &Value) -> Result<(), LocalAgentStoreError>
     if code.trim() != code || message.trim().is_empty() || message.contains('\0') {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "LocalAgentError code 或 message 无效。",
+            "Invalid LocalAgentError code or message.",
         ));
     }
     Ok(())
@@ -1201,7 +1201,10 @@ fn validate_input_rejection_error(error: &Value) -> Result<(), LocalAgentStoreEr
         .as_array()
         .filter(|issues| !issues.is_empty())
         .ok_or_else(|| {
-            LocalAgentStoreError::new("tool_rejection_invalid", "工具参数拒绝必须包含字段诊断。")
+            LocalAgentStoreError::new(
+                "tool_rejection_invalid",
+                "Rejected tool arguments require field diagnostics.",
+            )
         })?;
     for issue in issues {
         exact_object(issue, &["path", "rule", "message"], &["expected"])?;
@@ -1228,7 +1231,7 @@ fn validate_run_settlement(value: &Value) -> Result<(), LocalAgentStoreError> {
         _ => {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Run settlement outcome 无效。",
+                "Invalid run settlement outcome.",
             ))
         }
     }
@@ -1237,18 +1240,24 @@ fn validate_run_settlement(value: &Value) -> Result<(), LocalAgentStoreError> {
 
 fn validate_unique_ids(value: &Value, field: &str) -> Result<(), LocalAgentStoreError> {
     let values = value.get(field).and_then(Value::as_array).ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", format!("{field} 必须是数组。"))
+        LocalAgentStoreError::new(
+            "session_event_invalid",
+            format!("{field} must be an array."),
+        )
     })?;
     let mut seen = std::collections::HashSet::with_capacity(values.len());
     for candidate in values {
         let identity = candidate.as_str().ok_or_else(|| {
-            LocalAgentStoreError::new("session_event_invalid", format!("{field} 必须只包含标识。"))
+            LocalAgentStoreError::new(
+                "session_event_invalid",
+                format!("{field} must contain only IDs."),
+            )
         })?;
         validate_runtime_identity(field, identity)?;
         if !seen.insert(identity) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                format!("{field} 不能重复。"),
+                format!("Duplicate entries in {field}."),
             ));
         }
     }
@@ -1261,7 +1270,10 @@ fn exact_object<'a>(
     optional: &[&str],
 ) -> Result<&'a Map<String, Value>, LocalAgentStoreError> {
     let object = value.as_object().ok_or_else(|| {
-        LocalAgentStoreError::new("local_agent_message_invalid", "消息必须是 JSON 对象。")
+        LocalAgentStoreError::new(
+            "local_agent_message_invalid",
+            "Message must be a JSON object.",
+        )
     })?;
     if required.iter().any(|key| !object.contains_key(*key))
         || object
@@ -1270,7 +1282,7 @@ fn exact_object<'a>(
     {
         return Err(LocalAgentStoreError::new(
             "local_agent_message_shape_invalid",
-            "消息包含缺失或未声明字段。",
+            "Missing or undeclared message fields.",
         ));
     }
     Ok(object)
@@ -1313,7 +1325,7 @@ fn verify_session_store(connection: &Connection) -> Result<(), LocalAgentStoreEr
             .map_err(|error| {
                 LocalAgentStoreError::new(
                     "session_store_schema_incomplete",
-                    format!("Session Store 无法读取 {table} 的必需字段：{error}"),
+                    format!("Session store cannot read required fields of {table}: {error}"),
                 )
             })?;
     }
@@ -1338,7 +1350,7 @@ fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str, LocalAg
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "local_agent_message_invalid",
-                format!("{field} 必须是非空字符串。"),
+                format!("{field} must be a nonempty string."),
             )
         })
 }
@@ -1347,7 +1359,7 @@ fn required_u64(value: &Value, field: &str) -> Result<u64, LocalAgentStoreError>
     value.get(field).and_then(Value::as_u64).ok_or_else(|| {
         LocalAgentStoreError::new(
             "local_agent_message_invalid",
-            format!("{field} 必须是非负整数。"),
+            format!("{field} must be a nonnegative integer."),
         )
     })
 }
@@ -1356,7 +1368,7 @@ fn validate_display_title(value: &str) -> Result<(), LocalAgentStoreError> {
     if value.is_empty() || value.chars().count() > 120 || value.chars().any(char::is_control) {
         return Err(LocalAgentStoreError::new(
             "local_agent_display_invalid",
-            "显示名称必须是 1 到 120 个可显示字符。",
+            "Display name must contain 1 to 120 printable characters.",
         ));
     }
     Ok(())
@@ -1370,7 +1382,7 @@ fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentStoreError> {
     if !achbit_kernel_abi::valid_session_identity(value) || (bounded_name && value.len() > 128) {
         return Err(LocalAgentStoreError::new(
             "local_agent_identity_invalid",
-            format!("{field} 不是有效标识。"),
+            format!("Invalid identifier in {field}."),
         ));
     }
     Ok(())
@@ -1379,7 +1391,10 @@ fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentStoreError> {
 fn random_id(prefix: &str) -> Result<String, LocalAgentStoreError> {
     let mut entropy = [0u8; 16];
     getrandom::fill(&mut entropy).map_err(|_| {
-        LocalAgentStoreError::new("local_agent_entropy_failed", "无法生成本地事件标识。")
+        LocalAgentStoreError::new(
+            "local_agent_entropy_failed",
+            "Cannot generate local event ID.",
+        )
     })?;
     let mut value = String::with_capacity(prefix.len() + 1 + entropy.len() * 2);
     value.push_str(prefix);
@@ -1393,18 +1408,18 @@ fn random_id(prefix: &str) -> Result<String, LocalAgentStoreError> {
 
 fn encode_json(value: &Value, code: &'static str) -> Result<String, LocalAgentStoreError> {
     serde_json::to_string(value)
-        .map_err(|error| LocalAgentStoreError::new(code, format!("JSON 编码失败：{error}")))
+        .map_err(|error| LocalAgentStoreError::new(code, format!("JSON encoding failed: {error}")))
 }
 
 fn decode_json(encoded: &str, code: &'static str) -> Result<Value, LocalAgentStoreError> {
     serde_json::from_str(encoded)
-        .map_err(|error| LocalAgentStoreError::new(code, format!("JSON 解码失败：{error}")))
+        .map_err(|error| LocalAgentStoreError::new(code, format!("JSON decoding failed: {error}")))
 }
 
 fn sql_open_error(error: rusqlite::Error) -> LocalAgentStoreError {
     LocalAgentStoreError::new(
         "session_store_open_failed",
-        format!("打开 Session Store 失败：{error}"),
+        format!("Cannot open session store: {error}"),
     )
 }
 
@@ -1436,7 +1451,7 @@ fn validate_session_timing(value: &Value, run: bool) -> Result<(), LocalAgentSto
         if !matches!(value["coverage"].as_str(), Some("complete" | "partial")) {
             return Err(LocalAgentStoreError::new(
                 "run_timing_invalid",
-                "计时覆盖范围无效。",
+                "Invalid timing coverage.",
             ));
         }
     } else {
@@ -1457,7 +1472,10 @@ fn validate_session_timing(value: &Value, run: bool) -> Result<(), LocalAgentSto
     }
     if let Some(segments) = value.get("textSegments") {
         let segments = segments.as_array().ok_or_else(|| {
-            LocalAgentStoreError::new("provider_timing_invalid", "文本段计时必须为数组。")
+            LocalAgentStoreError::new(
+                "provider_timing_invalid",
+                "Text segment timings must be an array.",
+            )
         })?;
         for segment in segments {
             exact_object(
@@ -1480,7 +1498,7 @@ fn validate_session_timing(value: &Value, run: bool) -> Result<(), LocalAgentSto
             {
                 return Err(LocalAgentStoreError::new(
                     "provider_timing_invalid",
-                    "文本段计时字段无效。",
+                    "Invalid text segment timing fields.",
                 ));
             }
             if segment.get("endedAt").is_some() {
@@ -1515,7 +1533,7 @@ fn validate_session_timing(value: &Value, run: bool) -> Result<(), LocalAgentSto
             if !number.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0) {
                 return Err(LocalAgentStoreError::new(
                     "session_timing_invalid",
-                    "计时时长必须是有限非负数。",
+                    "Duration must be finite and nonnegative.",
                 ));
             }
         }
@@ -1530,7 +1548,7 @@ fn validate_session_timing(value: &Value, run: bool) -> Result<(), LocalAgentSto
     {
         return Err(LocalAgentStoreError::new(
             "session_timing_invalid",
-            "计时响应类型无效。",
+            "Invalid timing response type.",
         ));
     }
     Ok(())

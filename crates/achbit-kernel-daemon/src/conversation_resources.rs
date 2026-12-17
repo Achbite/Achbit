@@ -77,7 +77,7 @@ pub(crate) async fn resource_projection(
     if !valid_id(session_id) {
         return Err(ApiResponse::error(
             "conversation_resource_identity_invalid",
-            "资源身份无效。",
+            "Invalid resource ID.",
         ));
     }
     request_service(
@@ -115,7 +115,7 @@ pub(crate) fn resolve_resource_for_read(
         {
             return Err(ApiResponse::error(
                 "conversation_resource_identity_invalid",
-                "变更引用不能混合其他资源身份。",
+                "Change references cannot include other resource IDs.",
             ));
         }
         let change = projection["activities"]
@@ -126,9 +126,14 @@ pub(crate) fn resolve_resource_for_read(
                     .find(|activity| activity["tool"]["recordId"] == reference.record_id)
             })
             .and_then(|activity| activity["tool"]["fileChanges"].get(reference.index))
-            .ok_or_else(|| ApiResponse::error("file_change_not_found", "变更记录不存在。"))?;
+            .ok_or_else(|| {
+                ApiResponse::error("file_change_not_found", "Change record not found.")
+            })?;
         let path = change["path"].as_str().ok_or_else(|| {
-            ApiResponse::error("file_change_path_invalid", "变更没有有效文件路径。")
+            ApiResponse::error(
+                "file_change_path_invalid",
+                "The change has no valid file path.",
+            )
         })?;
         if !std::path::Path::new(path).is_absolute() {
             return resolve_resource(
@@ -157,7 +162,7 @@ pub(crate) fn resolve_resource_for_read(
         }
         return Err(ApiResponse::error(
             "conversation_resource_grant_unavailable",
-            "该文件不在当前可访问范围内。",
+            "File outside the accessible scope.",
         ));
     }
     let root = match (&resource.workspace_id, &resource.file_grant) {
@@ -172,11 +177,14 @@ pub(crate) fn resolve_resource_for_read(
             if gui.conversation_catalog.session(session_id).is_none() {
                 return Err(ApiResponse::error(
                     "conversation_session_not_found",
-                    "对话不存在。",
+                    "Conversation not found.",
                 ));
             }
             let workspace = gui.conversation_catalog.workspace(id).ok_or_else(|| {
-                ApiResponse::error("conversation_workspace_not_found", "工作目录不存在。")
+                ApiResponse::error(
+                    "conversation_workspace_not_found",
+                    "Working directory not found.",
+                )
             })?;
             let root = PathBuf::from(&workspace.canonical_root);
             if !projection_binds_directory(projection, id)
@@ -188,7 +196,7 @@ pub(crate) fn resolve_resource_for_read(
                 if files.peek().is_none() {
                     return Err(ApiResponse::error(
                         "conversation_resource_workspace_not_bound",
-                        "资源不属于当前对话及后代 Agent 的托管目录。",
+                        "Resource outside the managed directories of this chat and its descendant agents.",
                     ));
                 }
                 // Link resolution uses the base path as coordinates. This never
@@ -204,7 +212,7 @@ pub(crate) fn resolve_resource_for_read(
                     .ok_or_else(|| {
                         ApiResponse::error(
                             "conversation_resource_not_found",
-                            "该文件不在当前对话的附件范围内。",
+                            "File outside this conversation's attachment scope.",
                         )
                     });
             }
@@ -222,7 +230,7 @@ pub(crate) fn resolve_resource_for_read(
                 .ok_or_else(|| {
                     ApiResponse::error(
                         "conversation_resource_grant_unavailable",
-                        "该文件许可已失效。",
+                        "File permission expired.",
                     )
                 })?;
             let access = match reference.access {
@@ -236,7 +244,7 @@ pub(crate) fn resolve_resource_for_read(
                 .ok_or_else(|| {
                     ApiResponse::error(
                         "conversation_resource_grant_invalid",
-                        "文件许可中没有此资源。",
+                        "Resource not covered by this file permission.",
                     )
                 })?;
             PathBuf::from(path)
@@ -244,7 +252,7 @@ pub(crate) fn resolve_resource_for_read(
         _ => {
             return Err(ApiResponse::error(
                 "conversation_resource_identity_invalid",
-                "必须提供一个工作区或文件许可引用。",
+                "Provide a workspace or file permission reference.",
             ))
         }
     };
@@ -257,7 +265,7 @@ pub(crate) fn resolve_resource_for_read(
         }
         return Err(ApiResponse::error(
             "conversation_resource_not_directory",
-            "单文件许可不包含所在目录。",
+            "A single-file permission does not cover its parent directory.",
         ));
     }
     crate::host_inspection::resolve_workspace_read_path(&root, &resource.logical_path)

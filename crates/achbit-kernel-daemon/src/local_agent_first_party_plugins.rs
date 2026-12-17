@@ -82,16 +82,16 @@ pub(crate) fn descriptors() -> Result<Vec<FirstPartyPluginDescriptor>, String> {
 
 pub(crate) fn provider_binary() -> Result<PathBuf, String> {
     let executable = std::env::current_exe()
-        .map_err(|error| format!("定位 first-party provider 失败：{error}"))?;
+        .map_err(|error| format!("Cannot locate first-party provider: {error}"))?;
     let directory = executable
         .parent()
-        .ok_or_else(|| "定位 first-party provider 目录失败。".to_string())?;
+        .ok_or_else(|| "Cannot locate first-party provider directory.".to_string())?;
     Ok(directory.join(format!("{PROVIDER_BINARY}{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> {
     let manifest: FirstPartyPluginManifest = serde_json::from_str(encoded)
-        .map_err(|error| format!("解析 first-party plugin manifest 失败：{error}"))?;
+        .map_err(|error| format!("Cannot parse first-party plugin manifest: {error}"))?;
     if manifest.schema_version != "achbit.first-party-plugin.v1"
         || manifest.id.is_empty()
         || manifest.uri != format!("plugin://{}@first-party", manifest.id)
@@ -103,7 +103,7 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
         || manifest.tools.is_empty()
     {
         return Err(format!(
-            "first-party plugin manifest identity 无效：{}",
+            "Invalid first-party plugin manifest identity: {}",
             manifest.id
         ));
     }
@@ -122,7 +122,7 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
             || tool.prompt_contribution.prompt_snippet.trim().is_empty()
         {
             return Err(format!(
-                "first-party plugin tool descriptor 无效：{}",
+                "Invalid first-party plugin tool descriptor: {}",
                 tool.canonical_name
             ));
         }
@@ -135,7 +135,7 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
             ) if !argument.is_empty() => {}
             _ => {
                 return Err(format!(
-                    "first-party plugin effect/binding 不一致：{}",
+                    "First-party plugin effect and binding mismatch: {}",
                     tool.canonical_name
                 ))
             }

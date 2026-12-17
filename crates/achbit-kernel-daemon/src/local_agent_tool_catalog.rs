@@ -538,7 +538,7 @@ impl CatalogResources {
         self.state.lock().map_err(|_| {
             ToolCatalogError::new(
                 "tool_provider_disposer_lock_failed",
-                "ToolProvider disposer 状态锁已损坏。",
+                "ToolProvider disposer state lock poisoned.",
             )
         })
     }
@@ -548,7 +548,7 @@ impl CatalogResources {
         if state.retired {
             return Err(ToolCatalogError::new(
                 "tool_catalog_retired",
-                "旧工具视图已退役，不能接纳新的物理调用。",
+                "Retired tool view cannot admit new physical calls.",
             ));
         }
         state.active_attempts += 1;
@@ -582,7 +582,7 @@ impl CatalogResources {
         if state.active_attempts != 0 {
             return Err(ToolCatalogError::new(
                 "tool_catalog_generation_busy",
-                "Kernel catalog generation 仍有物理 attempt lease。",
+                "Kernel catalog generation still holds physical attempt leases.",
             ));
         }
         state.retired = true;
@@ -606,7 +606,7 @@ impl CatalogResources {
                 .iter()
                 .map(|error| format!("{}: {}", error.code, error.message))
                 .collect::<Vec<_>>()
-                .join("；");
+                .join("; ");
             Err(ToolCatalogError::new(
                 "tool_provider_dispose_failed",
                 message,
@@ -783,7 +783,7 @@ impl ToolCatalogSnapshot {
                     return Err(rollback_installation(
                         ToolCatalogError::new(
                             "tool_catalog_name_conflict",
-                            "多个 ToolProvider 注册了相同 canonical tool name。",
+                            "Multiple ToolProviders registered the same canonical tool name.",
                         ),
                         disposers,
                     ));
@@ -961,13 +961,13 @@ impl ToolCatalogSnapshot {
         let bound_name = self.bindings.get(binding_ref).ok_or_else(|| {
             ToolCatalogError::new(
                 "tool_binding_not_found",
-                "toolBindingRef 不属于当前 Kernel catalog snapshot。",
+                "toolBindingRef does not belong to this kernel catalog snapshot.",
             )
         })?;
         if bound_name != tool_name {
             return Err(ToolCatalogError::new(
                 "tool_binding_identity_mismatch",
-                "toolBindingRef 与 canonical tool name 不一致。",
+                "toolBindingRef differs from the canonical tool name.",
             ));
         }
         Ok(PreparedCatalogBinding {
@@ -1799,7 +1799,7 @@ fn rollback_installation(
     for dispose in disposers.into_iter().rev() {
         if let Err(error) = dispose() {
             failure.message.push_str(&format!(
-                "；初始化回滚清理失败 {}: {}",
+                ". Initialization rollback cleanup failed {}: {}",
                 error.code, error.message
             ));
         }
@@ -1811,7 +1811,7 @@ fn validate_ref(field: &str, value: &str) -> Result<(), ToolCatalogError> {
     if value.is_empty() || value.len() > 192 || value.chars().any(char::is_control) {
         return Err(ToolCatalogError::new(
             "tool_catalog_identity_invalid",
-            format!("{field} 不是有效标识。"),
+            format!("Invalid identifier in {field}."),
         ));
     }
     Ok(())

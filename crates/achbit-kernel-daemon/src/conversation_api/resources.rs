@@ -42,8 +42,11 @@ pub(crate) async fn conversation_resource_read(
         } else if target.is_file() {
             "file"
         } else {
-            return ApiResponse::error("conversation_resource_not_found", "目标文件或目录不存在。")
-                .into_response();
+            return ApiResponse::error(
+                "conversation_resource_not_found",
+                "Target file or directory not found.",
+            )
+            .into_response();
         };
         if kind == "file" && matches!(body.format, Some(ResourceReadFormat::OpenPath)) {
             return match tokio::task::spawn_blocking(move || {
@@ -66,7 +69,7 @@ pub(crate) async fn conversation_resource_read(
         if body.start_byte.is_some() {
             return ApiResponse::error(
                 "conversation_document_range_invalid",
-                "文档预览不接受文本游标。",
+                "Document previews do not accept text cursors.",
             )
             .into_response();
         }
@@ -87,7 +90,7 @@ pub(crate) async fn conversation_resource_read(
         if body.start_byte.is_some() {
             return ApiResponse::error(
                 "conversation_image_range_invalid",
-                "图片读取不接受文本游标。",
+                "Image reads do not accept text cursors.",
             )
             .into_response();
         }
@@ -226,7 +229,7 @@ pub(super) fn read_document_resource(path: &StdPath) -> Result<(&'static str, Ve
         "pdf" => "application/pdf",
         "html" | "htm" => "text/html; charset=utf-8",
         "md" | "markdown" => "text/markdown; charset=utf-8",
-        _ => return Err("文档预览支持 HTML、PDF 和 Markdown 文件。".into()),
+        _ => return Err("Document previews support HTML, PDF and Markdown files.".into()),
     };
     let mut bytes = Vec::new();
     fs::File::open(path)
@@ -280,7 +283,7 @@ pub(super) async fn read_reader_image(
         // handles its encoding and reports a decode error for invalid documents.
         "image/svg+xml"
     } else {
-        return Err("当前资源不是支持的图片。".into());
+        return Err("Unsupported image resource.".into());
     };
     Ok((media, bytes))
 }
@@ -292,14 +295,14 @@ pub(crate) fn read_image_resource(path: &StdPath) -> Result<(&'static str, Vec<u
 
 fn check_image_size(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > achbit_kernel_tools::file_content::MAX_IMAGE_INPUT_BYTES {
-        return Err("图片超过 8 MiB 读取限额。".into());
+        return Err("Image exceeds the 8 MiB read limit.".into());
     }
     Ok(())
 }
 
 fn provider_image_type(bytes: &[u8]) -> Result<&'static str, String> {
     achbit_kernel_tools::file_content::image_type_from_header(bytes)
-        .ok_or_else(|| "当前资源不是支持的 PNG、JPEG、GIF 或 WebP 图片。".into())
+        .ok_or_else(|| "Expected a PNG, JPEG, GIF or WebP image.".into())
 }
 
 pub(crate) fn image_media_type(bytes: &[u8]) -> Result<&'static str, String> {
@@ -317,10 +320,10 @@ pub(crate) async fn resolve_provider_images(
     for message in messages {
         if !message.tool_images.is_empty() {
             if !image_input {
-                return Err("当前模型未声明图片输入能力，请使用视觉模型查看工具截图。".into());
+                return Err("The current model does not declare image input. Use a vision model to view tool screenshots.".into());
             }
             if message.role != "user" {
-                return Err("工具截图必须作为当前视觉输入提供。".into());
+                return Err("A tool screenshot must be supplied as current visual input.".into());
             }
             for image in &message.tool_images {
                 let record = state
@@ -328,29 +331,31 @@ pub(crate) async fn resolve_provider_images(
                     .kernel
                     .read_record(&image.call_id)
                     .map_err(|error| error.message)?
-                    .ok_or("工具记录不存在。")?;
+                    .ok_or("Tool record not found.")?;
                 if record["sessionId"].as_str() != Some(session_id)
                     || record["outcome"] != "completed"
                 {
-                    return Err("截图必须来自当前会话已完成的工具记录。".into());
+                    return Err(
+                        "Screenshots must come from completed tool records in this session.".into(),
+                    );
                 }
                 let id = &image.artifact_id;
                 let declared = record["output"]["modelImages"]
                     .as_array()
                     .is_some_and(|images| images.iter().any(|image| image["artifactId"] == *id));
                 if !declared {
-                    return Err("工具未声明该视觉结果。".into());
+                    return Err("The tool did not declare this visual result.".into());
                 }
                 let artifact = record["output"]["artifacts"]
                     .as_array()
                     .and_then(|items| items.iter().find(|item| item["artifactId"] == *id))
-                    .ok_or("截图产物不存在。")?;
+                    .ok_or("Screenshot artifact not found.")?;
                 if artifact["contentMode"] != "fixed" {
-                    return Err("截图必须是固定归档产物。".into());
+                    return Err("Screenshots must be fixed artifacts.".into());
                 }
                 let path = artifact["contentRef"]
                     .as_str()
-                    .ok_or("截图归档内容缺失。")?;
+                    .ok_or("Archived screenshot content is missing.")?;
                 let (media, bytes) = read_image_resource(StdPath::new(path))?;
                 message
                     .image_data
@@ -363,7 +368,7 @@ pub(crate) async fn resolve_provider_images(
         for image in &message.images {
             if !image_input {
                 return Err(
-                    "当前模型未声明图片输入能力，请切换视觉模型或在模型设置中启用图片输入。".into(),
+                    "The model does not declare image input. Select a vision model or enable image input in model settings.".into(),
                 );
             }
             let root = {
@@ -374,13 +379,13 @@ pub(crate) async fn resolve_provider_images(
                 let workspace = gui
                     .conversation_catalog
                     .workspace(&image.workspace_id)
-                    .ok_or("图片附件目录不存在。")?;
+                    .ok_or("Image attachment directory not found.")?;
                 if workspace
                     .owner_session_id
                     .as_deref()
                     .is_some_and(|owner| owner != session_id)
                 {
-                    return Err("图片引用不属于当前会话。".into());
+                    return Err("The image reference belongs to another session.".into());
                 }
                 // Exact images explicitly supplied by the user are model inputs.
                 // This does not grant tools access to the source file or its parent.
@@ -414,7 +419,9 @@ pub(crate) fn resolve_provider_files(
     for message in messages {
         for file in &message.files {
             if !file_input_media_types.contains(&file.media_type) {
-                return Err("当前模型未声明该原生文件输入类型。".into());
+                return Err(
+                    "The current model does not declare this native file input type.".into(),
+                );
             }
             let workspace = {
                 let gui = state.gui.lock().expect("gui state lock");
@@ -423,7 +430,7 @@ pub(crate) fn resolve_provider_files(
                 }
                 gui.conversation_catalog
                     .workspace(&file.workspace_id)
-                    .ok_or("文件附件目录不存在。")?
+                    .ok_or("File attachment directory not found.")?
                     .clone()
             };
             message
@@ -446,10 +453,10 @@ pub(super) fn read_provider_file(
             .as_deref()
             .is_some_and(|owner| owner != session_id)
     {
-        return Err("文件引用不属于当前会话。".into());
+        return Err("The file reference belongs to another session.".into());
     }
     if file.media_type != "application/pdf" {
-        return Err("当前原生文件输入仅支持 PDF。".into());
+        return Err("Only PDF is supported for native file input.".into());
     }
     let path = crate::host_inspection::resolve_workspace_read_path(
         StdPath::new(&workspace.canonical_root),
@@ -458,7 +465,7 @@ pub(super) fn read_provider_file(
     .map_err(|error| error.message)?;
     let (media, bytes) = read_document_resource(&path)?;
     if media != file.media_type {
-        return Err("文件内容与附件格式不一致。".into());
+        return Err("File contents do not match the attachment format.".into());
     }
     Ok(crate::local_agent_api::LocalProviderFile {
         filename: file.display_name.clone(),
@@ -492,7 +499,7 @@ pub(crate) async fn conversation_change_read(
         .and_then(|activity| activity["tool"]["fileChanges"].as_array())
         .and_then(|changes| changes.get(body.index));
     let Some(change) = change else {
-        return ApiResponse::error("file_change_not_found", "变更记录不存在。");
+        return ApiResponse::error("file_change_not_found", "Change record not found.");
     };
     read_file_change_response(change)
 }
@@ -516,8 +523,8 @@ pub(super) fn read_file_change_response(change: &Value) -> Json<ApiResponse> {
                     (
                         "file_change_binary_content",
                         format!(
-                            "{} 是二进制文件，不提供文本行数和逐行对比。",
-                            change["path"].as_str().unwrap_or("文件")
+                            "{} is binary. Line counts and line-by-line comparisons are unavailable.",
+                            change["path"].as_str().unwrap_or("File")
                         ),
                     )
                 } else {

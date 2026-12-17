@@ -143,7 +143,9 @@ fn provider_import_and_catalog_are_independent_of_another_denied_legacy_entry() 
     assert_eq!(fs::read(legacy).unwrap(), source);
     for _ in 0..2 {
         let error = read(&paths, "unavailable").unwrap_err();
-        assert!(error.contains("写入") && error.contains("fixture vault locked"));
+        assert!(
+            error.contains("write system credential") && error.contains("fixture vault locked")
+        );
         assert_eq!(fs::read(legacy).unwrap(), source);
         let state = load(legacy).unwrap().unwrap();
         assert_eq!(
@@ -186,11 +188,15 @@ fn partial_import_preserves_changed_source_and_revoked_references() {
         &json!({"one":"fixture one","two":"new test bytes", "new":"new test entry"}),
     )
     .unwrap();
-    assert!(read(&paths, "two").unwrap_err().contains("被修改"));
+    assert!(read(&paths, "two")
+        .unwrap_err()
+        .contains("changed during migration"));
     assert!(legacy.exists());
     assert!(read(&paths, "one").unwrap().is_none());
     fs::remove_file(legacy).unwrap();
-    assert!(read(&paths, "two").unwrap_err().contains("旧文件缺失"));
+    assert!(read(&paths, "two")
+        .unwrap_err()
+        .contains("missing legacy credential file"));
     assert!(prepare_startup(&paths).is_ok());
     assert!(update(
         &paths,

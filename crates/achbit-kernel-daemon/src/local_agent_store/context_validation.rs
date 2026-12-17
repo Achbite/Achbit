@@ -21,7 +21,10 @@ pub(super) fn validate_context_model_view(value: &Value) -> Result<(), LocalAgen
     exact_object(value, &["throughSequence", "additions"], &[])?;
     required_u64(value, "throughSequence")?;
     let additions = value["additions"].as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "modelView additions 必须是数组。")
+        LocalAgentStoreError::new(
+            "session_event_invalid",
+            "modelView additions must be an array.",
+        )
     })?;
     for contribution in additions {
         exact_object(
@@ -46,7 +49,7 @@ pub(super) fn validate_context_model_view(value: &Value) -> Result<(), LocalAgen
         .map_err(|error| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                format!("modelView message 无效：{error}"),
+                format!("Invalid modelView message: {error}"),
             )
         })?;
     }
@@ -55,7 +58,10 @@ pub(super) fn validate_context_model_view(value: &Value) -> Result<(), LocalAgen
 
 pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentStoreError> {
     let messages = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "context messages 必须是数组。")
+        LocalAgentStoreError::new(
+            "session_event_invalid",
+            "Context messages must be an array.",
+        )
     })?;
     let mut contribution_ids = std::collections::HashSet::new();
     let mut call_ids = std::collections::HashSet::new();
@@ -76,7 +82,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
         if required_u64(message, "messageIndex")? != message_index as u64 {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context messageIndex 必须与 Provider request 消息顺序一致。",
+                "Context messageIndex must match provider request order.",
             ));
         }
         let contribution_id = required_string(message, "contributionId")?;
@@ -84,7 +90,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
         if !contribution_ids.insert(contribution_id) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context contributionId 不能重复。",
+                "Duplicate context contributionId.",
             ));
         }
         if ![
@@ -98,7 +104,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context contributionKind 无效。",
+                "Invalid context contributionKind.",
             ));
         }
         required_string(message, "label")?;
@@ -106,7 +112,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
         if !["system", "user", "assistant", "tool"].contains(&role) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context message role 无效。",
+                "Invalid context message role.",
             ));
         }
         let blocks = message
@@ -115,7 +121,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "context message blocks 必须是数组。",
+                    "Context message blocks must be an array.",
                 )
             })?;
         let mut result_count = 0usize;
@@ -124,7 +130,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
             if required_u64(block, "blockIndex")? != block_index as u64 {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "context blockIndex 必须连续并保持消息内顺序。",
+                    "Context blockIndex must be consecutive in message order.",
                 ));
             }
             match required_string(block, "kind")? {
@@ -133,7 +139,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if role == "tool" {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "tool message 只能投影 toolResult block。",
+                            "Tool messages can project only toolResult blocks.",
                         ));
                     }
                 }
@@ -142,7 +148,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if role != "assistant" {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "reasoning block 只能属于 assistant message。",
+                            "Reasoning blocks require assistant messages.",
                         ));
                     }
                 }
@@ -151,7 +157,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if role != "assistant" {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "toolCall block 只能属于 assistant message。",
+                            "toolCall blocks require assistant messages.",
                         ));
                     }
                     let call_id = required_string(block, "callId")?;
@@ -159,7 +165,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if !call_ids.insert(call_id) {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "context tool callId 不能重复。",
+                            "Duplicate context tool callId.",
                         ));
                     }
                     required_string(block, "toolName")?;
@@ -169,7 +175,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if role != "tool" {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "toolResult block 只能属于 tool message。",
+                            "toolResult blocks require tool messages.",
                         ));
                     }
                     let result_for_call_id = required_string(block, "resultForCallId")?;
@@ -177,7 +183,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if !call_ids.contains(result_for_call_id) {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "context toolResult 缺少此前同请求中的 toolCall。",
+                            "Context toolResult lacks a preceding toolCall in the same request.",
                         ));
                     }
                     result_count += 1;
@@ -187,7 +193,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if role != "assistant" {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "hostedWebSearch block 只能属于 assistant message。",
+                            "hostedWebSearch blocks require assistant messages.",
                         ));
                     }
                     let call_id = required_string(block, "providerCallId")?;
@@ -195,14 +201,14 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
                     if !hosted_search_ids.insert(call_id) {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "context hosted search call id 不能重复。",
+                            "Duplicate hosted search call ID in context.",
                         ));
                     }
                 }
                 _ => {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "context message block kind 无效。",
+                        "Invalid context message block kind.",
                     ))
                 }
             }
@@ -210,7 +216,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
         if role == "tool" && (blocks.len() != 1 || result_count != 1) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "tool message 必须且只能包含一个 toolResult block。",
+                "Tool messages must contain exactly one toolResult block.",
             ));
         }
         validate_context_items(
@@ -227,7 +233,7 @@ pub(super) fn validate_context_messages(value: &Value) -> Result<(), LocalAgentS
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context filesystemReferences 只能属于 user message。",
+                "Context filesystemReferences require user messages.",
             ));
         }
     }
@@ -292,7 +298,7 @@ pub(super) fn validate_provider_turn_output_blocks(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "provider.turn.settled orderedOutputBlocks 必须是非空数组。",
+                "provider.turn.settled orderedOutputBlocks must be a nonempty array.",
             )
         })?;
     let expected_call_ids = ordered_call_ids
@@ -314,13 +320,13 @@ pub(super) fn validate_provider_turn_output_blocks(
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "provider output block 缺少非负整数 outputIndex。",
+                    "Provider output block lacks a nonnegative integer outputIndex.",
                 )
             })?;
         if previous_output_index.is_some_and(|previous| output_index <= previous) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "provider output blocks 没有按 outputIndex 递增。",
+                "Provider output blocks are not in increasing outputIndex order.",
             ));
         }
         previous_output_index = Some(output_index);
@@ -331,7 +337,7 @@ pub(super) fn validate_provider_turn_output_blocks(
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "provider output block 缺少原生 item。",
+                    "Provider output block lacks a native item.",
                 )
             })?;
         match kind {
@@ -340,7 +346,7 @@ pub(super) fn validate_provider_turn_output_blocks(
                 if item.get("type").and_then(Value::as_str) != Some("reasoning") {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "reasoning block 与原生 item 类型不一致。",
+                        "Reasoning block type differs from native item.",
                     ));
                 }
             }
@@ -353,7 +359,7 @@ pub(super) fn validate_provider_turn_output_blocks(
                 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "narrative block 无效或重复。",
+                        "Invalid or duplicate narrative block.",
                     ));
                 }
             }
@@ -367,7 +373,7 @@ pub(super) fn validate_provider_turn_output_blocks(
                 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "finalMessage block 无效或重复。",
+                        "Invalid or duplicate finalMessage block.",
                     ));
                 }
             }
@@ -399,7 +405,7 @@ pub(super) fn validate_provider_turn_output_blocks(
                 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "toolCall block 与原生 item 不一致。",
+                        "toolCall block differs from native item.",
                     ));
                 }
                 if kind == "toolCall" {
@@ -431,14 +437,14 @@ pub(super) fn validate_provider_turn_output_blocks(
                 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "providerHosted block 与原生 item 不一致。",
+                        "providerHosted block differs from native item.",
                     ));
                 }
             }
             _ => {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "provider output block kind 无效。",
+                    "Invalid provider output block kind.",
                 ));
             }
         }
@@ -462,7 +468,7 @@ pub(super) fn validate_provider_turn_output_blocks(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "provider output blocks 与完成事实不一致。",
+            "Provider output blocks differ from completion record.",
         ));
     }
     Ok(())
@@ -475,7 +481,7 @@ pub(super) fn validate_context_items(
     let items = value.as_array().ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_event_invalid",
-            format!("context {field} 必须是数组。"),
+            format!("Context {field} must be an array."),
         )
     })?;
     let mut item_ids = std::collections::HashSet::new();
@@ -486,7 +492,7 @@ pub(super) fn validate_context_items(
         if !item_ids.insert(item_id) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                format!("context {field} itemId 不能重复。"),
+                format!("Duplicate context {field} itemId."),
             ));
         }
         required_string(item, "label")?;
@@ -496,7 +502,7 @@ pub(super) fn validate_context_items(
 
 pub(super) fn validate_context_tools(value: &Value) -> Result<(), LocalAgentStoreError> {
     let tools = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "context tools 必须是数组。")
+        LocalAgentStoreError::new("session_event_invalid", "Context tools must be an array.")
     })?;
     let mut canonical_names = std::collections::HashSet::new();
     let mut wire_names = std::collections::HashSet::new();
@@ -523,13 +529,13 @@ pub(super) fn validate_context_tools(value: &Value) -> Result<(), LocalAgentStor
         if item_id != canonical_name || label != wire_name {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context tool itemId/label 必须精确映射 canonicalName/wireName。",
+                "Context tool itemId and label must match canonicalName and wireName exactly.",
             ));
         }
         if !canonical_names.insert(canonical_name) || !wire_names.insert(wire_name) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context tool canonicalName 和 wireName 不能重复。",
+                "Duplicate canonicalName or wireName in context tools.",
             ));
         }
         let origin = required_string(tool, "origin")?;
@@ -540,7 +546,7 @@ pub(super) fn validate_context_tools(value: &Value) -> Result<(), LocalAgentStor
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context tool origin 或 availability 无效。",
+                "Invalid context tool origin or availability.",
             ));
         }
         if origin == "providerHosted"
@@ -548,7 +554,7 @@ pub(super) fn validate_context_tools(value: &Value) -> Result<(), LocalAgentStor
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Provider hosted context tool 必须是 web_search。",
+                "Provider-hosted context tool must be web_search.",
             ));
         } else if origin == "extension" {
             let plugin_uri = required_string(tool, "pluginUri")?;
@@ -558,13 +564,13 @@ pub(super) fn validate_context_tools(value: &Value) -> Result<(), LocalAgentStor
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "extension context tool 缺少合法 pluginUri。",
+                    "Extension context tool lacks a valid pluginUri.",
                 ));
             }
         } else if has_plugin_uri {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "core/session control context tool 不能携带 pluginUri。",
+                "Core and session control context tools cannot include pluginUri.",
             ));
         }
     }
@@ -582,12 +588,15 @@ pub(super) fn validate_context_partitions(value: &Value) -> Result<(), LocalAgen
         "filesystemReferences",
     ];
     let partitions = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "context partitions 必须是数组。")
+        LocalAgentStoreError::new(
+            "session_event_invalid",
+            "Context partitions must be an array.",
+        )
     })?;
     if partitions.len() != ORDER.len() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context partitions 必须包含七个固定顺序分区。",
+            "Expected seven context partitions in fixed order.",
         ));
     }
     let mut total_shape_units = 0_u64;
@@ -596,7 +605,7 @@ pub(super) fn validate_context_partitions(value: &Value) -> Result<(), LocalAgen
         if required_string(partition, "kind")? != ORDER[index] {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "context partitions 顺序或 kind 无效。",
+                "Invalid context partition order or kind.",
             ));
         }
         required_u64(partition, "itemCount")?;
@@ -605,14 +614,14 @@ pub(super) fn validate_context_partitions(value: &Value) -> Result<(), LocalAgen
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "context partition requestShapeUnits 溢出。",
+                    "Context partition requestShapeUnits overflow.",
                 )
             })?;
     }
     if total_shape_units == 0 {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context partition requestShapeUnits 不能全部为零。",
+            "Context partition requestShapeUnits cannot all be zero.",
         ));
     }
     Ok(())

@@ -63,7 +63,7 @@ impl HostWorkspaceService {
         let current = self.lock_state()?.current.clone().ok_or_else(|| {
             host_service_error(
                 "host_workspace_missing",
-                "保存工作区前必须先打开一个工作区。",
+                "Open a workspace before saving it.",
             )
         })?;
         let file_name =
@@ -97,7 +97,10 @@ impl HostWorkspaceService {
         &self,
     ) -> Result<std::sync::MutexGuard<'_, HostWorkspaceState>, KernelErrorEnvelope> {
         self.state.lock().map_err(|_| {
-            host_service_error("host_workspace_unavailable", "Host 工作区状态锁已损坏。")
+            host_service_error(
+                "host_workspace_unavailable",
+                "Host workspace state lock poisoned.",
+            )
         })
     }
 }
@@ -129,7 +132,7 @@ fn resolve_workspace_root(path: &str) -> Result<ResolvedWorkspaceRoot, KernelErr
         let root = source.canonicalize().map_err(|error| {
             host_service_error(
                 "host_workspace_unavailable",
-                format!("无法规范化工作区 {path}：{error}"),
+                format!("Cannot canonicalize workspace {path}: {error}"),
             )
         })?;
         return Ok(ResolvedWorkspaceRoot {
@@ -146,13 +149,13 @@ fn resolve_workspace_root(path: &str) -> Result<ResolvedWorkspaceRoot, KernelErr
         let text = fs::read_to_string(&source).map_err(|error| {
             host_service_error(
                 "host_workspace_unavailable",
-                format!("无法读取工作区文件 {path}：{error}"),
+                format!("Cannot read workspace file {path}: {error}"),
             )
         })?;
         let value: Value = serde_json::from_str(&text).map_err(|error| {
             host_service_error(
                 "host_workspace_invalid_file",
-                format!("工作区文件不是有效 JSON：{error}"),
+                format!("Invalid workspace JSON: {error}"),
             )
         })?;
         let folder_path = value
@@ -164,20 +167,20 @@ fn resolve_workspace_root(path: &str) -> Result<ResolvedWorkspaceRoot, KernelErr
             .ok_or_else(|| {
                 host_service_error(
                     "host_workspace_invalid_file",
-                    "工作区文件缺少 folders[0].path。",
+                    "Missing folders[0].path in workspace file.",
                 )
             })?;
         let source_path = source.canonicalize().map_err(|error| {
             host_service_error(
                 "host_workspace_unavailable",
-                format!("无法规范化工作区文件 {path}：{error}"),
+                format!("Cannot canonicalize workspace file {path}: {error}"),
             )
         })?;
         let base = source.parent().unwrap_or_else(|| Path::new("."));
         let root = base.join(folder_path).canonicalize().map_err(|error| {
             host_service_error(
                 "host_workspace_unavailable",
-                format!("无法规范化工作区目录 {folder_path}：{error}"),
+                format!("Cannot canonicalize workspace folder {folder_path}: {error}"),
             )
         })?;
         return Ok(ResolvedWorkspaceRoot {
@@ -192,7 +195,7 @@ fn resolve_workspace_root(path: &str) -> Result<ResolvedWorkspaceRoot, KernelErr
     }
     Err(host_service_error(
         "host_workspace_invalid_path",
-        format!("{path} 不是目录或 .code-workspace 文件。"),
+        format!("{path} is neither a directory nor a .code-workspace file."),
     ))
 }
 
@@ -258,7 +261,10 @@ fn preflight_workspace_root_readable(root: &Path) -> Result<(), KernelErrorEnvel
     fs::read_dir(root).map(|_| ()).map_err(|error| {
         host_service_error(
             "host_workspace_root_unreadable",
-            format!("无法读取工作区目录 {}：{error}", root.display()),
+            format!(
+                "Cannot read workspace directory {}: {error}",
+                root.display()
+            ),
         )
     })
 }
@@ -268,7 +274,7 @@ fn normalize_workspace_file_name(name: &str) -> Result<String, KernelErrorEnvelo
     if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
         return Err(host_service_error(
             "host_workspace_invalid_file_name",
-            "工作区文件名不能为空，也不能包含路径分隔符。",
+            "Workspace filename cannot be empty or contain path separators.",
         ));
     }
     let sanitized = trimmed
@@ -290,12 +296,15 @@ fn normalize_workspace_file_name(name: &str) -> Result<String, KernelErrorEnvelo
 
 fn atomic_write_workspace_json(path: &Path, value: &Value) -> Result<(), KernelErrorEnvelope> {
     let parent = path.parent().ok_or_else(|| {
-        host_service_error("host_workspace_invalid_path", "工作区文件没有父目录。")
+        host_service_error(
+            "host_workspace_invalid_path",
+            "Workspace file has no parent directory.",
+        )
     })?;
     let content = serde_json::to_vec_pretty(value).map_err(|error| {
         host_service_error(
             "host_workspace_save_failed",
-            format!("无法编码工作区文件：{error}"),
+            format!("Cannot encode workspace file: {error}"),
         )
     })?;
     let temp_path = parent.join(format!(
@@ -310,27 +319,36 @@ fn atomic_write_workspace_json(path: &Path, value: &Value) -> Result<(), KernelE
         .map_err(|error| {
             host_service_error(
                 "host_workspace_save_failed",
-                format!("无法创建临时文件 {}：{error}", temp_path.display()),
+                format!(
+                    "Cannot create temporary file {}: {error}",
+                    temp_path.display()
+                ),
             )
         })?;
     let cleanup = HostTemporaryPath::new(temp_path.clone());
     std::io::Write::write_all(&mut temp_file, &content).map_err(|error| {
         host_service_error(
             "host_workspace_save_failed",
-            format!("无法写入临时文件 {}：{error}", temp_path.display()),
+            format!(
+                "Cannot write temporary file {}: {error}",
+                temp_path.display()
+            ),
         )
     })?;
     temp_file.sync_all().map_err(|error| {
         host_service_error(
             "host_workspace_save_failed",
-            format!("无法同步临时文件 {}：{error}", temp_path.display()),
+            format!(
+                "Cannot sync temporary file {}: {error}",
+                temp_path.display()
+            ),
         )
     })?;
     drop(temp_file);
     fs::rename(&temp_path, path).map_err(|error| {
         host_service_error(
             "host_workspace_save_failed",
-            format!("无法保存工作区文件 {}：{error}", path.display()),
+            format!("Cannot save workspace file {}: {error}", path.display()),
         )
     })?;
     cleanup.disarm();

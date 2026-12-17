@@ -67,12 +67,12 @@ pub(super) fn check(db: &Connection, ids: &str, journal: &FsPath) -> R<Vec<Strin
         conflicts.extend(
             bindings
                 .into_iter()
-                .map(|reference| format!("成员会话 {session} ← {reference}")),
+                .map(|reference| format!("Member session {session} ← {reference}")),
         );
         if let Some(tag) = catalog_project.filter(|_| verify_session(db, p, session).is_err()) {
             conflicts.push(format!(
-                "成员会话 {session} 位于项目 {}，归属项目为 {p}",
-                tag.as_deref().unwrap_or("（未分组）")
+                "Member session {session} is in project {} but belongs to {p}",
+                tag.as_deref().unwrap_or("(ungrouped)")
             ));
         }
         if archived {
@@ -94,11 +94,9 @@ pub(super) fn check(db: &Connection, ids: &str, journal: &FsPath) -> R<Vec<Strin
                   AND json_extract(original.payload_json,'$.inputMessageId')=json_extract(session_events.payload_json,'$.inputMessageId')
                   AND json_type(session_events.payload_json,'$.continuation')='object')))
                 ", params![session,serde_json::to_string(&command_ids)?,serde_json::to_string(&runs)?])?;
-            conflicts.extend(
-                independent
-                    .into_iter()
-                    .map(|input| format!("成员会话 {session} 含独立输入或其他运行（{input}）")),
-            );
+            conflicts.extend(independent.into_iter().map(|input| {
+                format!("Member session {session} has independent input or other runs ({input})")
+            }));
         }
         children.insert(session.to_owned());
     }
@@ -106,7 +104,7 @@ pub(super) fn check(db: &Connection, ids: &str, journal: &FsPath) -> R<Vec<Strin
         conflicts.sort();
         conflicts.dedup();
         return fail(&format!(
-            "请先处理协作会话的以下引用：\n{}",
+            "Resolve these collaboration session references first:\n{}",
             conflicts.join("\n")
         ));
     }

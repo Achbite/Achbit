@@ -379,7 +379,7 @@ impl HttpKernelClient {
                 .is_some_and(|value| !value.is_array())
             {
                 return Err(KernelClientError::Api(
-                    "filesystemReferences 必须是数组。".into(),
+                    "filesystemReferences must be an array.".into(),
                 ));
             }
             if let Some(text) = command[field]

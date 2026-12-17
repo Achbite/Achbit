@@ -56,7 +56,7 @@ impl UnconfirmedResource {
              WHERE session_id=? AND run_id=? AND call_id=? AND attempt_id=? AND job_id=? AND reason=?)",
             values, |row| row.get::<_,bool>(0),
         ).map_err(sql_error("session_cleanup_evidence_write_failed"))? {
-            return Err(LocalAgentStoreError::new("session_cleanup_evidence_write_failed", "未能保存待核实的执行身份。"));
+            return Err(LocalAgentStoreError::new("session_cleanup_evidence_write_failed", "Cannot save execution identity pending verification."));
         }
         Ok(())
     }
@@ -254,7 +254,7 @@ impl LocalAgentJournal {
             let (slot, present, revision, sequence, kind, run_id, call_id, payload) =
                 row.map_err(sql_error("session_lifecycle_read_failed"))?;
             let session_id = present.ok_or_else(|| {
-                LocalAgentStoreError::new("session_not_found", "Session 不存在。")
+                LocalAgentStoreError::new("session_not_found", "Session not found.")
             })?;
             let (current, events) = &mut groups[slot as usize];
             *current = revision;
@@ -290,7 +290,7 @@ impl LocalAgentJournal {
             )
             .optional()
             .map_err(sql_error("session_read_failed"))?
-            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session 不存在。"))?;
+            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session not found."))?;
         let mut statement = connection.prepare(
             "SELECT sequence, event_type, run_id,
              CASE WHEN event_type='provider.turn.settled'

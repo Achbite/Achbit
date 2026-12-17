@@ -12,7 +12,7 @@ impl LocalAgentKernel {
         {
             return Ok(Admission::denied(
                 "run_already_settled",
-                "当前 run 已 settled，所有 authority 均已失效。",
+                "All authorizations expired when this run settled.",
             ));
         }
         if let Some(denied) = policy_denial(prepared) {
@@ -26,7 +26,7 @@ impl LocalAgentKernel {
         {
             return Ok(Admission::denied(
                 "plan_confirmation_required",
-                "请先确认本次任务的计划。",
+                "Confirm the task plan first.",
             ));
         }
         if let PreparedToolInput::Container { input, target } = &prepared.input {
@@ -188,14 +188,14 @@ impl LocalAgentKernel {
         {
             return Ok(Admission::denied(
                 "network_denied",
-                "当前权限设置禁止网络访问。",
+                "Current permissions prohibit network access.",
             ));
         }
         let rule = prepared.command_rule();
         if rule == Some("deny") {
             return Ok(Admission::denied(
                 "command_rule_denied",
-                "用户命令规则阻止了此操作。",
+                "A user command rule blocked this action.",
             ));
         }
         let workspace = if prepared.process_workspace_mode.as_deref() == Some("write") {
@@ -293,7 +293,7 @@ impl LocalAgentKernel {
             return Ok(Some(Admission::Denied {
                 authority: json!({"decision":"deny","source":source,"authorityId":authority.authority_id}),
                 error: json!({"code":"tool_effect_denied",
-                    "message":if source == "agent" { "受委托的审查代理拒绝了本次操作。" } else { "用户拒绝了本次操作。" }}),
+                    "message":if source == "agent" { "The delegated reviewer denied this action." } else { "The user denied this action." }}),
             }));
         }
         Ok(None)
@@ -318,7 +318,7 @@ impl LocalAgentKernel {
             {
                 return Err(LocalAgentKernelError::new(
                     "non_workspace_authority_invalid",
-                    "调用审批 authority 与当前 journal fact 不一致。",
+                    "Call approval authority differs from the current journal record.",
                 ));
             }
             if self.journal.authority_revoked(
@@ -402,11 +402,11 @@ impl LocalAgentKernel {
                 authority: json!({
                     "decision": "deny",
                     "source": "userSetting",
-                    "reason": "用户设置拒绝了该非 workspace effect。",
+                    "reason": "User settings denied this effect outside the workspace.",
                 }),
                 error: json!({
                     "code": "tool_effect_denied_by_setting",
-                    "message": "用户设置拒绝了该非 workspace effect。",
+                    "message": "User settings denied this effect outside the workspace.",
                 }),
             }),
         }
@@ -450,7 +450,7 @@ impl LocalAgentKernel {
         Ok(Admission::Denied {
             authority: json!({"decision":"deny","source":"planScope"}),
             error: json!({"code":"plan_scope_required",
-                "message":"操作未执行：目标未被已确认的 Plan 覆盖。请先发布或调整 Plan，说明必要性和新增目标；执行审批不能替代计划确认。"}),
+                "message":"Action not executed. The confirmed plan does not cover this target. Publish or revise the plan with the reason and additional targets. Execution approval cannot replace plan confirmation."}),
         })
     }
 
@@ -551,7 +551,7 @@ impl LocalAgentKernel {
         let id = authority["workspaceId"].as_str().ok_or_else(|| {
             LocalAgentKernelError::new(
                 "plan_workspace_missing",
-                "Plan authority 缺少 workspaceId。",
+                "Plan authority lacks workspaceId.",
             )
         })?;
         if id == policy.id {
@@ -567,7 +567,7 @@ impl LocalAgentKernel {
         let boundary = WorkspaceBoundary::new(root);
         let rebase = |value: &mut Value| -> Result<(), LocalAgentKernelError> {
             let path = value.as_str().ok_or_else(|| {
-                LocalAgentKernelError::new("plan_target_invalid", "Plan target 必须是路径。")
+                LocalAgentKernelError::new("plan_target_invalid", "Plan target must be a path.")
             })?;
             let path = boundary.resolve_mutation(path).map_err(|error| {
                 LocalAgentKernelError::new("plan_target_invalid", error.to_string())
@@ -634,14 +634,14 @@ impl LocalAgentKernel {
                 {
                     return Err(LocalAgentKernelError::new(
                         "plan_workspace_binding_invalid",
-                        "Plan 引用了未知工作区。",
+                        "Plan references an unknown workspace.",
                     ));
                 }
                 let workspace = self.resolve_owned_workspace(&request.session_id, id)?;
                 if !matches!(workspace.access, WorkspaceAccess::Project) {
                     return Err(LocalAgentKernelError::new(
                         "plan_workspace_binding_invalid",
-                        "该资源不能加入项目工作区。",
+                        "This resource cannot be added to the project workspace.",
                     ));
                 }
                 let root = std::fs::canonicalize(&workspace.root).map_err(|error| {
@@ -669,7 +669,7 @@ impl LocalAgentKernel {
             if !authorities.is_empty() {
                 return Err(LocalAgentKernelError::new(
                     "plan_workspace_binding_invalid",
-                    "新增目录超出继承的计划范围，请先由父任务取得授权。",
+                    "The new directory exceeds the inherited plan scope. Obtain authorization from the parent task first.",
                 ));
             }
             return Ok(
@@ -986,7 +986,7 @@ pub(super) fn permission_mode(
         Some("deny") => Ok(PermissionMode::Deny),
         _ => Err(LocalAgentKernelError::new(
             "agent_permission_setting_invalid",
-            format!("{key} 必须是 ask、review、allow 或 deny。"),
+            format!("{key} must be ask, review, allow or deny."),
         )),
     }
 }
@@ -1003,7 +1003,7 @@ pub(super) fn workspace_mutation_mode(
         Some("allow") => Ok(WorkspaceMutationMode::Allow),
         _ => Err(LocalAgentKernelError::new(
             "agent_permission_setting_invalid",
-            "agent.permissions.workspaceMutation 必须是 plan、review 或 allow。",
+            "agent.permissions.workspaceMutation must be plan, review or allow.",
         )),
     }
 }

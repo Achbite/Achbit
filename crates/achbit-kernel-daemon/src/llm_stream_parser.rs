@@ -216,13 +216,13 @@ impl ProviderStreamAccumulator {
         if self.source_done {
             return Err(ProviderStreamError::new(
                 "provider_stream_data_after_terminal",
-                "Provider 在完成标记后继续返回数据。",
+                "Provider sent data after the completion marker.",
             ));
         }
         let text = std::str::from_utf8(payload).map_err(|error| {
             ProviderStreamError::new(
                 "provider_stream_utf8_invalid",
-                format!("Provider 流不是 UTF-8：{error}"),
+                format!("Provider stream is not UTF-8: {error}"),
             )
         })?;
         match self.kind {
@@ -245,7 +245,7 @@ impl ProviderStreamAccumulator {
         {
             return Err(ProviderStreamError::new(
                 "provider_usage_invalid",
-                format!("reasoningOutputTokens={reasoning} 超过 outputTokens={output_tokens}。"),
+                format!("reasoningOutputTokens={reasoning} exceeds outputTokens={output_tokens}."),
             ));
         }
         match self.kind {
@@ -313,14 +313,14 @@ impl ProviderStreamAccumulator {
             set_token_count(
                 &mut self.reasoning_output_tokens,
                 reasoning,
-                "推理输出 token",
+                "reasoning output tokens",
             )?;
         }
         // This optional field is retained only when explicitly reported.
         set_token_count(
             &mut self.cache_creation_input_tokens,
             response.pointer("/usage/input_tokens_details/cache_creation_tokens"),
-            "缓存写入 token",
+            "cache write tokens",
         )?;
         Ok(())
     }
@@ -344,14 +344,14 @@ impl ProviderStreamAccumulator {
         if !self.source_done {
             return Err(ProviderStreamError::new(
                 "provider_stream_native_terminal_missing",
-                "Provider 流结束前没有完成标记。",
+                "Provider stream ended without a completion marker.",
             ));
         }
         if matches!(self.finish_reason.as_deref(), Some("length" | "max_tokens")) {
             return Err(ProviderStreamError::new(
                 "provider_output_truncated",
                 format!(
-                    "Provider 输出因 {} 截断，本轮工具未执行。",
+                    "Provider output truncated by {}. No tools were executed in this turn.",
                     self.finish_reason.as_deref().unwrap()
                 ),
             ));
@@ -365,7 +365,7 @@ impl ProviderStreamAccumulator {
                 {
                     return Err(ProviderStreamError::new(
                         "provider_native_block_incomplete",
-                        "Anthropic content block 缺少终态。",
+                        "Missing final state for Anthropic content block.",
                     ));
                 }
                 let replay = crate::llm_protocol::ProviderNativeReplay {
@@ -391,7 +391,7 @@ impl ProviderStreamAccumulator {
                     return Err(ProviderStreamError::new(
                         "provider_response_item_terminal_missing",
                         format!(
-                            "Responses output_index {output_index} 的工具参数缺少对应的原生 function_call 完成项。"
+                            "Responses output_index {output_index} tool arguments lack a completed function_call item."
                         ),
                     ));
                 }
@@ -407,7 +407,7 @@ impl ProviderStreamAccumulator {
                     return Err(ProviderStreamError::new(
                         "provider_response_item_terminal_missing",
                         format!(
-                            "Responses output_index {output_index} 的流式正文缺少对应的原生 message 完成项。"
+                            "Responses output_index {output_index} streamed text lacks a completed message item."
                         ),
                     ));
                 }
@@ -423,7 +423,7 @@ impl ProviderStreamAccumulator {
                     return Err(ProviderStreamError::new(
                         "provider_response_item_terminal_missing",
                         format!(
-                            "Responses output_index {output_index} 的流式 reasoning 缺少对应的原生 reasoning 完成项。"
+                            "Responses output_index {output_index} streamed reasoning lacks a completed reasoning item."
                         ),
                     ));
                 }
@@ -441,7 +441,7 @@ impl ProviderStreamAccumulator {
             let name = call.name.ok_or_else(|| {
                 ProviderStreamError::new(
                     "provider_tool_call_name_missing",
-                    format!("Provider 工具调用 {index} 缺少名称。"),
+                    format!("Provider tool call {index} has no name."),
                 )
             })?;
             let arguments = match call.complete_arguments {
@@ -454,14 +454,14 @@ impl ProviderStreamAccumulator {
                 None => serde_json::from_str(&call.arguments).map_err(|error| {
                     ProviderStreamError::new(
                         "provider_tool_call_arguments_invalid",
-                        format!("Provider 工具调用 {index} 参数不是有效 JSON：{error}"),
+                        format!("Invalid JSON in provider tool call {index} arguments: {error}"),
                     )
                 })?,
             };
             if request_id.is_none() && !arguments.is_object() {
                 return Err(ProviderStreamError::new(
                     "provider_tool_call_arguments_invalid",
-                    format!("Provider 工具调用 {index} 参数必须是 JSON 对象。"),
+                    format!("Provider tool call {index} arguments must be a JSON object."),
                 ));
             }
             let id = match (call.id, request_id) {
@@ -512,14 +512,14 @@ impl ProviderStreamAccumulator {
                 usage
                     .get("prompt_tokens")
                     .or_else(|| usage.get("input_tokens")),
-                "输入 token",
+                "input tokens",
             )?;
             set_token_count(
                 &mut self.output_tokens,
                 usage
                     .get("completion_tokens")
                     .or_else(|| usage.get("output_tokens")),
-                "输出 token",
+                "output tokens",
             )?;
             set_token_count(
                 &mut self.cache_read_input_tokens,
@@ -527,12 +527,12 @@ impl ProviderStreamAccumulator {
                     .get("prompt_cache_hit_tokens")
                     .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens"))
                     .or_else(|| usage.pointer("/input_tokens_details/cached_tokens")),
-                "缓存读取输入 token",
+                "cache read input tokens",
             )?;
             set_token_count(
                 &mut self.cache_miss_input_tokens,
                 usage.get("prompt_cache_miss_tokens"),
-                "缓存未命中输入 token",
+                "cache miss input tokens",
             )?;
         }
         let mut emissions = Vec::new();
@@ -567,7 +567,7 @@ impl ProviderStreamAccumulator {
                 set_once(
                     &mut buffer.id,
                     call.get("id").and_then(Value::as_str),
-                    "工具调用 ID",
+                    "tool call ID",
                 )?;
                 if let Some(value) = call.pointer("/extra_content/google/thought_signature") {
                     let signature = value
@@ -662,12 +662,12 @@ impl ProviderStreamAccumulator {
                     set_once(
                         &mut buffer.id,
                         item.get("call_id").and_then(Value::as_str),
-                        "工具调用 ID",
+                        "tool call ID",
                     )?;
                     set_once(
                         &mut buffer.name,
                         item.get("name").and_then(Value::as_str),
-                        "工具名称",
+                        "tool name",
                     )?;
                     emit_tool_arguments(index, buffer, true, &mut emissions);
                 }
@@ -680,7 +680,7 @@ impl ProviderStreamAccumulator {
                 if self.responses_output_items.contains_key(&index) {
                     return Err(ProviderStreamError::new(
                         "provider_output_delta_after_completion",
-                        "工具参数在完成后继续返回。",
+                        "Tool arguments continued after completion.",
                     ));
                 }
                 if let Some(text) = value.get("delta").and_then(Value::as_str) {
@@ -695,13 +695,13 @@ impl ProviderStreamAccumulator {
                 let item = value.get("item").ok_or_else(|| {
                     ProviderStreamError::new(
                         "provider_response_item_missing",
-                        "Responses output item 完成事件缺少 item。",
+                        "Missing item in Responses output item completion.",
                     )
                 })?;
                 if self.responses_output_items.contains_key(&index) {
                     return Err(ProviderStreamError::new(
                         "provider_response_item_duplicate",
-                        "Responses output_index 重复。",
+                        "Duplicate Responses output_index.",
                     ));
                 }
                 match item.get("type").and_then(Value::as_str) {
@@ -713,7 +713,7 @@ impl ProviderStreamAccumulator {
                             .ok_or_else(|| {
                                 ProviderStreamError::new(
                                     "provider_tool_call_invalid",
-                                    "Responses function_call 缺少 call_id。",
+                                    "Missing Responses function_call call_id.",
                                 )
                             })?;
                         let name = item
@@ -723,7 +723,7 @@ impl ProviderStreamAccumulator {
                             .ok_or_else(|| {
                                 ProviderStreamError::new(
                                     "provider_tool_call_invalid",
-                                    "Responses function_call 缺少工具名称。",
+                                    "Missing Responses function_call tool name.",
                                 )
                             })?;
                         let arguments =
@@ -732,16 +732,16 @@ impl ProviderStreamAccumulator {
                                 .ok_or_else(|| {
                                     ProviderStreamError::new(
                                         "provider_tool_call_invalid",
-                                        "Responses function_call 缺少 arguments。",
+                                        "Missing Responses function_call arguments.",
                                     )
                                 })?;
                         let buffer = self.tool_calls.entry(index).or_default();
-                        set_once(&mut buffer.id, Some(call_id), "工具调用 ID")?;
-                        set_once(&mut buffer.name, Some(name), "工具名称")?;
+                        set_once(&mut buffer.id, Some(call_id), "tool call ID")?;
+                        set_once(&mut buffer.name, Some(name), "tool name")?;
                         if !buffer.arguments.is_empty() && buffer.arguments != arguments {
                             return Err(ProviderStreamError::new(
                                 "provider_tool_call_arguments_conflict",
-                                "Responses 工具参数增量与完成内容不一致。",
+                                "Responses tool argument deltas differ from completed arguments.",
                             ));
                         }
                         if buffer.arguments.is_empty() {
@@ -753,7 +753,7 @@ impl ProviderStreamAccumulator {
                         if !valid_responses_hosted_search_item(item) {
                             return Err(ProviderStreamError::new(
                                 "provider_hosted_search_item_invalid",
-                                "Responses web_search_call 终态事实无效。",
+                                "Invalid final state for Responses web_search_call.",
                             ));
                         }
                         let id = item
@@ -765,7 +765,7 @@ impl ProviderStreamAccumulator {
                         }) {
                             return Err(ProviderStreamError::new(
                                 "provider_hosted_search_item_duplicate",
-                                "Responses web_search_call id 重复。",
+                                "Duplicate Responses web_search_call id.",
                             ));
                         }
                         self.hosted_web_search_calls.push(item.clone());
@@ -776,7 +776,7 @@ impl ProviderStreamAccumulator {
                             Some(streamed) if streamed != &text => {
                                 return Err(ProviderStreamError::new(
                                     "provider_response_item_text_mismatch",
-                                    "Responses message item 与流式正文不一致。",
+                                    "Responses message item differs from streamed text.",
                                 ));
                             }
                             Some(_) => {}
@@ -789,7 +789,7 @@ impl ProviderStreamAccumulator {
                             Some(streamed) if streamed != &text => {
                                 return Err(ProviderStreamError::new(
                                     "provider_response_item_reasoning_mismatch",
-                                    "Responses reasoning item 与流式内容不一致。",
+                                    "Responses reasoning item differs from streamed content.",
                                 ));
                             }
                             Some(_) => {}
@@ -799,7 +799,7 @@ impl ProviderStreamAccumulator {
                     _ => {
                         return Err(ProviderStreamError::new(
                             "provider_response_item_type_unsupported",
-                            "Responses 返回了当前合同未支持的 output item 类型。",
+                            "Unsupported Responses output item type.",
                         ));
                     }
                 }
@@ -812,22 +812,22 @@ impl ProviderStreamAccumulator {
                 set_token_count(
                     &mut self.input_tokens,
                     usage.get("input_tokens"),
-                    "输入 token",
+                    "input tokens",
                 )?;
                 set_token_count(
                     &mut self.output_tokens,
                     usage.get("output_tokens"),
-                    "输出 token",
+                    "output tokens",
                 )?;
                 set_token_count(
                     &mut self.cache_read_input_tokens,
                     usage.pointer("/input_tokens_details/cached_tokens"),
-                    "缓存读取输入 token",
+                    "cache read input tokens",
                 )?;
                 set_token_count(
                     &mut self.cache_creation_input_tokens,
                     usage.pointer("/input_tokens_details/cache_write_tokens"),
-                    "缓存写入输入 token",
+                    "cache write input tokens",
                 )?;
                 self.finish_reason = Some(if self.tool_calls.is_empty() {
                     "stop".to_string()
@@ -858,7 +858,7 @@ impl ProviderStreamAccumulator {
                         "provider_response_failed"
                     },
                     &json!({
-                        "type": event_type, "message": format!("Responses 请求未完成：{reason}"),
+                        "type": event_type, "message": format!("Responses request incomplete: {reason}"),
                     }),
                 ));
             }
@@ -900,7 +900,7 @@ impl ProviderStreamAccumulator {
                 {
                     return Err(ProviderStreamError::new(
                         "provider_native_block_invalid",
-                        "Anthropic block 类型无效或 index 重复。",
+                        "Invalid Anthropic block type or duplicate index.",
                     ));
                 }
                 if block["type"] == "text" {
@@ -918,12 +918,12 @@ impl ProviderStreamAccumulator {
                     set_once(
                         &mut buffer.id,
                         block.get("id").and_then(Value::as_str),
-                        "工具调用 ID",
+                        "tool call ID",
                     )?;
                     set_once(
                         &mut buffer.name,
                         block.get("name").and_then(Value::as_str),
-                        "工具名称",
+                        "tool name",
                     )?;
                     if let Some(input) = block.get("input").filter(|value| value.is_object()) {
                         buffer.complete_arguments = Some(input.clone());
@@ -941,7 +941,7 @@ impl ProviderStreamAccumulator {
                     .ok_or_else(|| {
                         ProviderStreamError::new(
                             "provider_native_block_missing",
-                            "Anthropic delta 没有活动 content block。",
+                            "Anthropic delta has no active content block.",
                         )
                     })?;
                 let (expected, field) = match delta["type"].as_str() {
@@ -952,20 +952,20 @@ impl ProviderStreamAccumulator {
                     _ => {
                         return Err(ProviderStreamError::new(
                             "provider_native_delta_unsupported",
-                            "Anthropic content delta 类型不受支持。",
+                            "Unsupported Anthropic content delta type.",
                         ))
                     }
                 };
                 if block["type"] != expected {
                     return Err(ProviderStreamError::new(
                         "provider_native_delta_invalid",
-                        "Anthropic delta 与 block 类型不一致。",
+                        "Anthropic delta and block types differ.",
                     ));
                 }
                 let text = delta.get(field).and_then(Value::as_str).ok_or_else(|| {
                     ProviderStreamError::new(
                         "provider_native_delta_invalid",
-                        "Anthropic delta 不是文本。",
+                        "Anthropic delta is not text.",
                     )
                 })?;
                 if field != "partial_json" {
@@ -994,13 +994,13 @@ impl ProviderStreamAccumulator {
                 let block = self.anthropic_content.get_mut(&index).ok_or_else(|| {
                     ProviderStreamError::new(
                         "provider_native_block_missing",
-                        "Anthropic block stop 没有对应 block。",
+                        "Anthropic block stop has no matching block.",
                     )
                 })?;
                 if !self.anthropic_stopped.insert(index) {
                     return Err(ProviderStreamError::new(
                         "provider_native_block_duplicate",
-                        "Anthropic block 重复终止。",
+                        "Anthropic block stopped twice.",
                     ));
                 }
                 if block["type"] == "tool_use" {
@@ -1013,13 +1013,13 @@ impl ProviderStreamAccumulator {
                             serde_json::from_str(&call.arguments).map_err(|error| {
                                 ProviderStreamError::new(
                                     "provider_tool_arguments_unrepresentable",
-                                    format!("Anthropic tool_use input 无法编码：{error}"),
+                                    format!("Cannot encode Anthropic tool_use input: {error}"),
                                 )
                             })?;
                         if !input.is_object() {
                             return Err(ProviderStreamError::new(
                                 "provider_tool_arguments_unrepresentable",
-                                "Anthropic tool_use input 必须是对象。",
+                                "Anthropic tool_use input must be an object.",
                             ));
                         }
                         if call.complete_arguments.as_ref().is_some_and(|previous| {
@@ -1028,7 +1028,7 @@ impl ProviderStreamAccumulator {
                         }) {
                             return Err(ProviderStreamError::new(
                                 "provider_tool_call_arguments_conflict",
-                                "Anthropic 初始 input 与参数增量冲突。",
+                                "Anthropic initial input conflicts with argument deltas.",
                             ));
                         }
                         block["input"] = input.clone();
@@ -1061,16 +1061,16 @@ impl ProviderStreamAccumulator {
         // Replace reported counters; omitted or null optional inputs retain their
         // last reported value, never a synthetic zero or an additional increment.
         for (field, label, slot) in [
-            ("input_tokens", "输入 token", &mut self.input_tokens),
-            ("output_tokens", "输出 token", &mut self.output_tokens),
+            ("input_tokens", "input tokens", &mut self.input_tokens),
+            ("output_tokens", "output tokens", &mut self.output_tokens),
             (
                 "cache_read_input_tokens",
-                "缓存读取输入 token",
+                "cache read input tokens",
                 &mut self.cache_read_input_tokens,
             ),
             (
                 "cache_creation_input_tokens",
-                "缓存创建输入 token",
+                "cache creation input tokens",
                 &mut self.cache_creation_input_tokens,
             ),
         ] {
@@ -1118,7 +1118,7 @@ impl ProviderStreamAccumulator {
             set_once(
                 &mut buffer.name,
                 function.get("name").and_then(Value::as_str),
-                "工具名称",
+                "tool name",
             )?;
             if let Some(arguments) = function.get("arguments") {
                 buffer.complete_arguments = Some(arguments.clone());
@@ -1128,12 +1128,12 @@ impl ProviderStreamAccumulator {
             set_token_count(
                 &mut self.input_tokens,
                 value.get("prompt_eval_count"),
-                "输入 token",
+                "input tokens",
             )?;
             set_token_count(
                 &mut self.output_tokens,
                 value.get("eval_count"),
-                "输出 token",
+                "output tokens",
             )?;
             self.source_done = true;
             self.finish_reason = value
@@ -1256,10 +1256,10 @@ fn cache_usage_from_total(
         }
         (read, miss) => {
             let count =
-                |value: Option<u64>| value.map_or_else(|| "缺失".to_owned(), |n| n.to_string());
+                |value: Option<u64>| value.map_or_else(|| "missing".to_owned(), |n| n.to_string());
             return Err(ProviderStreamError::new(
                 "provider_usage_invalid",
-                format!("cacheReadInputTokens={} 和 cacheMissInputTokens={} 应完整划分 inputTokens={input_tokens}。", count(read), count(miss)),
+                format!("cacheReadInputTokens={} and cacheMissInputTokens={} must completely partition inputTokens={input_tokens}.", count(read), count(miss)),
             ));
         }
     };
@@ -1282,12 +1282,18 @@ fn anthropic_usage(
     let cache_miss_input_tokens = input_tokens
         .checked_add(cache_creation_input_tokens)
         .ok_or_else(|| {
-            ProviderStreamError::new("provider_usage_invalid", "Provider 输入 token 溢出。")
+            ProviderStreamError::new(
+                "provider_usage_invalid",
+                "Provider input token count overflow.",
+            )
         })?;
     let total_input_tokens = cache_miss_input_tokens
         .checked_add(cache_read_input_tokens)
         .ok_or_else(|| {
-            ProviderStreamError::new("provider_usage_invalid", "Provider 输入 token 溢出。")
+            ProviderStreamError::new(
+                "provider_usage_invalid",
+                "Provider input token count overflow.",
+            )
         })?;
     Ok(Some(ProviderUsage {
         input_tokens: total_input_tokens,
@@ -1302,7 +1308,7 @@ fn parse_json(payload: &str) -> Result<Value, ProviderStreamError> {
     serde_json::from_str(payload).map_err(|error| {
         ProviderStreamError::new(
             "provider_stream_json_invalid",
-            format!("Provider 流事件不是有效 JSON：{error}"),
+            format!("Invalid JSON in provider stream event: {error}"),
         )
     })
 }
@@ -1317,7 +1323,7 @@ fn required_tool_call_index(
         .ok_or_else(|| {
             ProviderStreamError::new(
                 "provider_tool_call_index_invalid",
-                format!("{context} 缺少非负整数 index。"),
+                format!("{context} lacks a nonnegative integer index."),
             )
         })
 }
@@ -1329,7 +1335,7 @@ fn required_output_index(value: Option<&Value>, context: &str) -> Result<i64, Pr
         .ok_or_else(|| {
             ProviderStreamError::new(
                 "provider_response_output_index_invalid",
-                format!("{context} 缺少非负整数 output_index。"),
+                format!("{context} lacks a nonnegative integer output_index."),
             )
         })
 }
@@ -1344,14 +1350,14 @@ fn responses_item_text(
         } else {
             Err(ProviderStreamError::new(
                 "provider_response_item_content_invalid",
-                "Responses message item 缺少 content。",
+                "Responses message item lacks content.",
             ))
         };
     };
     let parts = parts.as_array().ok_or_else(|| {
         ProviderStreamError::new(
             "provider_response_item_content_invalid",
-            "Responses output item content 不是数组。",
+            "Responses output item content must be an array.",
         )
     })?;
     let mut text = String::new();
@@ -1362,7 +1368,7 @@ fn responses_item_text(
         let value = part.get("text").and_then(Value::as_str).ok_or_else(|| {
             ProviderStreamError::new(
                 "provider_response_item_content_invalid",
-                "Responses output item 文本 part 缺少 text。",
+                "Responses output item text part lacks text.",
             )
         })?;
         text.push_str(value);
@@ -1370,7 +1376,7 @@ fn responses_item_text(
     if expected_part_type == "output_text" && text.is_empty() {
         return Err(ProviderStreamError::new(
             "provider_response_item_content_invalid",
-            "Responses message item 没有 output_text。",
+            "Responses message item lacks output_text.",
         ));
     }
     Ok(text)
@@ -1387,7 +1393,7 @@ fn set_once(
     if slot.as_deref().is_some_and(|existing| existing != value) {
         return Err(ProviderStreamError::new(
             "provider_tool_call_identity_conflict",
-            format!("Provider 在同一响应中改变了{label}。"),
+            format!("Provider changed {label} within one response."),
         ));
     }
     if slot.is_none() {
@@ -1426,17 +1432,19 @@ fn set_token_count(
         let observed = match value {
             Value::Number(number) => number.to_string(),
             Value::Null => "null".to_owned(),
-            _ => "非数值".to_owned(),
+            _ => "not numeric".to_owned(),
         };
         ProviderStreamError::new(
             "provider_usage_invalid",
-            format!("Provider {label}计数={observed}，需要非负整数。"),
+            format!("Provider {label} count={observed} must be a nonnegative integer."),
         )
     })?;
     if let Some(previous) = slot.filter(|previous| *previous != value) {
         return Err(ProviderStreamError::new(
             "provider_usage_conflict",
-            format!("Provider 在同一响应中将{label}计数从 {previous} 改为 {value}。"),
+            format!(
+                "Provider changed {label} count from {previous} to {value} within one response."
+            ),
         ));
     }
     *slot = Some(value);

@@ -30,7 +30,7 @@ pub(crate) async fn conversation_inactive_delete(
 fn inactive_preview_changed() -> Json<ApiResponse> {
     ApiResponse::error(
         "storage_inactive_preview_changed",
-        "请刷新后重新确认非活跃对话。",
+        "Refresh and confirm inactive conversations again.",
     )
 }
 
@@ -51,7 +51,7 @@ pub(super) async fn delete_conversation_session(
             Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
         };
         if pending.is_none() && gui.conversation_catalog.session(&session_id).is_none() {
-            return ApiResponse::error("conversation_session_not_found", "对话不存在。");
+            return ApiResponse::error("conversation_session_not_found", "Conversation not found.");
         }
         (path, pending)
     };
@@ -60,11 +60,17 @@ pub(super) async fn delete_conversation_session(
     }
     // A request for a member cannot widen into deletion of the enclosing family.
     if pending.as_ref().is_some_and(|root| root != &session_id) {
-        return ApiResponse::error("session_delete_in_progress", "该会话所属家族正在删除。");
+        return ApiResponse::error(
+            "session_delete_in_progress",
+            "This session family is being deleted.",
+        );
     }
     let Some(_claim) = crate::session_deletion::ActiveDeletion::claim(&catalog_path, &session_id)
     else {
-        return ApiResponse::error("session_delete_in_progress", "该会话正在删除。");
+        return ApiResponse::error(
+            "session_delete_in_progress",
+            "This session is being deleted.",
+        );
     };
     if pending.is_none() {
         // The older bridge rejects non-boolean trackCleanup. A guarded deletion
@@ -102,7 +108,7 @@ pub(super) async fn delete_conversation_session(
         Ok(_) => {
             return ApiResponse::error(
                 "conversation_delete_receipt_invalid",
-                "Host 删除清单不存在。",
+                "Host deletion manifest not found.",
             )
         }
         Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
@@ -144,7 +150,7 @@ pub(super) async fn delete_conversation_session(
             Ok(_) => {
                 return ApiResponse::error(
                     "conversation_delete_receipt_invalid",
-                    "Session 删除回执超出已登记的家族。",
+                    "Session deletion receipt extends beyond the registered family.",
                 )
             }
             Err(error) => return ApiResponse::error("conversation_delete_receipt_invalid", error),
@@ -162,7 +168,7 @@ pub(super) async fn delete_conversation_session(
                 Ok(_) => {
                     return ApiResponse::error(
                         "conversation_delete_cleanup_failed",
-                        "私有目录归属与删除清单不一致。",
+                        "Private directory ownership differs from the deletion manifest.",
                     )
                 }
                 Err(error) => return ApiResponse::error(error.code, error.message),
@@ -241,17 +247,18 @@ pub(super) fn deletion_cleanup_ids(
         let values = receipt
             .get(field)
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("Session 删除回执缺少 {field}。"))?;
+            .ok_or_else(|| format!("Session deletion receipt lacks {field}."))?;
         let mut unique = HashSet::new();
         values
             .iter()
             .map(|value| {
-                let id = value
-                    .as_str()
-                    .filter(|id| valid_id(id))
-                    .ok_or_else(|| format!("Session 删除回执 {field} 包含无效标识。"))?;
+                let id = value.as_str().filter(|id| valid_id(id)).ok_or_else(|| {
+                    format!("Invalid ID in session deletion receipt field {field}.")
+                })?;
                 if !unique.insert(id) {
-                    return Err(format!("Session 删除回执 {field} 包含重复标识。"));
+                    return Err(format!(
+                        "Duplicate ID in session deletion receipt field {field}."
+                    ));
                 }
                 Ok(id.to_string())
             })
@@ -264,10 +271,13 @@ pub(super) fn deletion_cleanup_ids(
             || !remaining.iter().any(|id| id == session_id)
             || deleted.iter().any(|id| remaining.contains(id))
         {
-            return Err("Session 部分删除回执未明确区分已删除和剩余会话。".into());
+            return Err(
+                "Partial deletion receipt does not distinguish deleted and remaining sessions."
+                    .into(),
+            );
         }
     } else if receipt["deleted"] != true || !deleted.iter().any(|id| id == session_id) {
-        return Err("Session 删除回执未确认请求会话已删除。".into());
+        return Err("The receipt does not confirm deletion of the requested session.".into());
     }
     Ok(deleted)
 }

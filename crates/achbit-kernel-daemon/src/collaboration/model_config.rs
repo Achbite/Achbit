@@ -250,7 +250,7 @@ pub(super) fn configure(
         return fail("Ambiguous member name in user instruction; specify its project member ID");
     }
     if !named && !authorizes(&text, &target, &model_aliases, &effort_aliases) {
-        return fail("Current human input does not explicitly authorize these settings. Use: 把 成员名 的模型切换为 模型ID，推理强度设为 high / Set Member model to model-id and effort to high. To inherit use 执行器默认 or default.");
+        return fail("The current user input does not explicitly authorize these settings. Example: Set Member model to model-id and effort to high. Use default to inherit.");
     }
     let defaults = m.get("registrationDefaults").unwrap_or(&reg);
     if reg["kind"] == "native" {

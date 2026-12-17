@@ -176,7 +176,7 @@ fn computer_discovery_describes_when_to_select_it_and_retains_capability_keyword
     assert!(item["shortDescription"]
         .as_str()
         .unwrap()
-        .contains("需要界面交互或视觉确认"));
+        .contains("UI interaction and visual checks"));
 }
 
 #[test]
@@ -449,7 +449,7 @@ fn unavailable_plugins_preserve_their_errors_without_blocking_selected_skills() 
             "Good Skill",
             "Read the selected fixture-only document.",
             "good",
-            "提供任务方法与指导资料。",
+            "Provides task methods and reference material.",
         ),
         (
             "metadata",

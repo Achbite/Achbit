@@ -146,7 +146,7 @@ pub(super) fn responses_request_body(
         if tool.tool_type != "webSearch" || tool.provider_tool_type != "web_search" {
             return Err(ProviderTransportError::message(
                 "provider_hosted_tool_invalid",
-                "Responses hosted tool 合同无效。",
+                "Invalid Responses hosted tool contract.",
             ));
         }
         provider_tools.push(json!({ "type": "web_search" }));
@@ -280,26 +280,26 @@ pub(super) fn responses_input(
             if message.role != "assistant" {
                 return Err(ProviderTransportError::message(
                     "provider_envelope_invalid",
-                    "Responses providerOutputBlocks 只能属于 assistant 消息。",
+                    "Responses providerOutputBlocks require an assistant message.",
                 ));
             }
             if blocks.is_empty() {
                 return Err(ProviderTransportError::message(
                     "provider_envelope_invalid",
-                    "Responses providerOutputBlocks 不能为空。",
+                    "Responses providerOutputBlocks cannot be empty.",
                 ));
             }
             for block in blocks {
                 let item = block.get("item").ok_or_else(|| {
                     ProviderTransportError::message(
                         "provider_envelope_invalid",
-                        "Responses providerOutputBlock 缺少原生 item。",
+                        "Responses providerOutputBlock lacks a native item.",
                     )
                 })?;
                 if !valid_responses_replay_item(item) {
                     return Err(ProviderTransportError::message(
                         "provider_envelope_invalid",
-                        "Responses providerOutputBlock 原生 item 无效。",
+                        "Invalid native item in Responses providerOutputBlock.",
                     ));
                 }
                 input.push(item.clone());
@@ -311,7 +311,7 @@ pub(super) fn responses_input(
                 if !valid_responses_hosted_search_item(item) {
                     return Err(ProviderTransportError::message(
                         "provider_envelope_invalid",
-                        "Responses providerItems 合同无效。",
+                        "Invalid Responses providerItems contract.",
                     ));
                 }
                 input.push(item.clone());
@@ -327,7 +327,7 @@ pub(super) fn responses_input(
                 .ok_or_else(|| {
                     ProviderTransportError::message(
                         "provider_envelope_invalid",
-                        "Responses tool 消息缺少 providerCallId。",
+                        "Responses tool message lacks providerCallId.",
                     )
                 })?;
             input.push(json!({"type":"function_call_output","call_id":call_id,"output":content}));
@@ -353,7 +353,7 @@ pub(super) fn responses_input(
                 value => serde_json::to_string(value).map_err(|error| {
                     ProviderTransportError::message(
                         "provider_request_encode_failed",
-                        format!("无法编码 Responses function_call 参数：{error}"),
+                        format!("Cannot encode Responses function_call arguments: {error}"),
                     )
                 })?,
             };

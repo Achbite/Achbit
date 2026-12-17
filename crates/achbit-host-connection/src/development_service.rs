@@ -216,7 +216,7 @@ fn unfinished_launches(directory: &Path) -> io::Result<bool> {
             // The owner exited before recording the group, or its Windows Job
             // handle is no longer available to prove all members have exited.
             return Err(io::Error::other(format!(
-                "开发服务 {} / {} 的进程组退出状态尚未确认",
+                "Exit of the process group for development service {} / {} is unconfirmed.",
                 host.file_name().to_string_lossy(),
                 entry.file_name().to_string_lossy()
             )));
@@ -348,9 +348,10 @@ mod tests {
         }
         assert!(host.join("development-1.owner").exists());
         drop(ServiceLaunch::begin(&host, "development-2").unwrap());
-        assert!(busy(&store)
-            .unwrap_err()
-            .to_string()
-            .contains("退出状态尚未确认"));
+        let error = busy(&store).unwrap_err().to_string();
+        assert!(
+            error.contains("process group") && error.contains("is unconfirmed"),
+            "{error}"
+        );
     }
 }

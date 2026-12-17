@@ -66,7 +66,7 @@ impl ConversationCatalog {
             for id in &project.workspace_ids {
                 if let Some((dir, true)) = relevant.get(id.as_str()) {
                     uses.insert(format!(
-                        "项目「{}」({}) · {}",
+                        "Project “{}” ({}) · {}",
                         project.title,
                         project.id,
                         dir.display()
@@ -92,7 +92,7 @@ impl ConversationCatalog {
                     .map(|s| s.title.as_str())
                     .unwrap_or(session_id);
                 uses.insert(format!(
-                    "会话「{title}」({session_id}) · {}",
+                    "Session “{title}” ({session_id}) · {}",
                     path.display()
                 ));
             }
@@ -109,7 +109,7 @@ impl ConversationCatalog {
             Ok(())
         } else {
             Err(format!(
-                "请先移除以下引用，再删除会话：\n{}",
+                "Remove the following references before deleting the session:\n{}",
                 uses.into_iter().collect::<Vec<_>>().join("\n")
             ))
         }
@@ -144,7 +144,10 @@ impl ConversationCatalog {
 
 fn reject_pending(path: &FsPath, pending: &[PathBuf]) -> Result<(), String> {
     if pending.iter().any(|root| inside(path, root)) {
-        return Err(format!("会话目录正在删除：{}", path.display()));
+        return Err(format!(
+            "Session directory is being deleted: {}",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -228,13 +231,13 @@ fn with_paths<T>(
             let w = gui
                 .conversation_catalog
                 .workspace(id)
-                .ok_or_else(|| format!("目录引用已经失效：{id}"))?;
+                .ok_or_else(|| format!("Directory reference expired: {id}"))?;
             let path = FsPath::new(&w.canonical_root).join(logical);
             reject_pending(&path, &pending)?;
             // A locator can outlive a prior family. Late commits must not create
             // fresh references to a managed path which cleanup has already removed.
             if path.starts_with(runtime_dir) && !path.exists() {
-                return Err(format!("目录引用已经失效：{}", path.display()));
+                return Err(format!("Directory reference expired: {}", path.display()));
             }
         }
         Ok::<_, String>(())

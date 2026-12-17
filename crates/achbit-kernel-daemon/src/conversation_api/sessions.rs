@@ -33,10 +33,7 @@ pub(crate) async fn conversation_session_create(
     let session_id = match body.session_id {
         Some(value) if valid_id(&value) => value,
         Some(_) => {
-            return ApiResponse::error(
-                "session_identity_invalid",
-                "sessionId 不是有效本地会话标识。",
-            )
+            return ApiResponse::error("session_identity_invalid", "Invalid local sessionId.")
         }
         None => match random_id("session") {
             Ok(value) => value,
@@ -46,12 +43,12 @@ pub(crate) async fn conversation_session_create(
     if body.project_id.is_some() && body.workspace_paths.is_some() {
         return ApiResponse::error(
             "conversation_binding_source_conflict",
-            "项目会话使用项目 binding 模板，不能同时提交 workspacePaths。",
+            "Project sessions use project binding templates and cannot also supply workspacePaths.",
         );
     }
 
     let now = crate::now_text();
-    let (profile_id, bindings, recipe, subagent_settings) = {
+    let (profile_id, bindings, recipe, subagent_settings, initial_title) = {
         // A root copies one completed preference edit; never mix A's model with B's delegation.
         let _preferences = state.local_agent.conversation_preferences.lock().await;
         let mut gui = state.gui.lock().expect("gui state lock");
@@ -59,7 +56,10 @@ pub(crate) async fn conversation_session_create(
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
         if gui.conversation_catalog.session(&session_id).is_some() {
-            return ApiResponse::error("conversation_session_exists", "对话已经存在。");
+            return ApiResponse::error(
+                "conversation_session_exists",
+                "Conversation already exists.",
+            );
         }
         if let Err(error) = check_session_write(&gui, &session_id) {
             return session_service_error(error);
@@ -75,7 +75,7 @@ pub(crate) async fn conversation_session_create(
                 .project_binding_snapshot(project_id)
             {
                 Ok(value) => value,
-                Err(code) => return ApiResponse::error(code, "项目不存在。"),
+                Err(code) => return ApiResponse::error(code, "Project not found."),
             }
         } else {
             let roots = match canonical_roots(body.workspace_paths.as_deref().unwrap_or(&[])) {
@@ -137,14 +137,22 @@ pub(crate) async fn conversation_session_create(
                 Err(error) => return ApiResponse::error(error.code, error.message),
             },
         };
-        (profile_id, bindings, recipe, subagent_settings)
+        (
+            profile_id,
+            bindings,
+            recipe,
+            subagent_settings,
+            crate::host_labels::for_settings(&gui.user_settings)
+                .initial
+                .clone(),
+        )
     };
 
     create_registered_session(
         &state,
         ConversationSessionRecord {
             id: session_id,
-            title: "新对话".into(),
+            title: initial_title,
             title_source: Some(crate::conversation_catalog::ConversationTitleSource::Initial),
             workspace_bindings: bindings,
             project_id: body.project_id,
@@ -198,7 +206,7 @@ pub(super) async fn create_registered_session(
         if gui.conversation_catalog.session(&session_id).is_some() {
             Err((
                 "conversation_session_exists",
-                "同一 sessionId 在创建期间被占用。".to_string(),
+                "The sessionId was taken during creation.".to_string(),
             ))
         } else if session
             .project_id
@@ -207,7 +215,7 @@ pub(super) async fn create_registered_session(
         {
             Err((
                 "conversation_project_changed_during_creation",
-                "项目在 Session 创建期间已被删除。".to_string(),
+                "The project was deleted during session creation.".to_string(),
             ))
         } else {
             if let Some(branch) = branch {
@@ -249,10 +257,7 @@ pub(crate) async fn create_agent_session(
     body: CreateAgentSessionRequest,
 ) -> Json<ApiResponse> {
     if !valid_id(&body.session_id) {
-        return ApiResponse::error(
-            "session_identity_invalid",
-            "sessionId 不是有效本地会话标识。",
-        );
+        return ApiResponse::error("session_identity_invalid", "Invalid local sessionId.");
     }
     if let Err(error) =
         crate::local_agent_store::validate_agent_context(&body.agent_context, &body.session_id)
@@ -285,7 +290,7 @@ pub(crate) async fn create_agent_session(
     if body.agent_context["ownerSessionId"] != owner_id {
         return ApiResponse::error(
             "agent_owner_mismatch",
-            "子 Agent owner 必须沿父会话的已记录谱系继承。",
+            "Subagent ownership must follow recorded parent session lineage.",
         );
     }
     let parent_bindings = match state
@@ -308,10 +313,16 @@ pub(crate) async fn create_agent_session(
             }
         }
         if gui.conversation_catalog.session(&body.session_id).is_some() {
-            return ApiResponse::error("conversation_session_exists", "对话已经存在。");
+            return ApiResponse::error(
+                "conversation_session_exists",
+                "Conversation already exists.",
+            );
         }
         if gui.conversation_catalog.session(parent_id).is_none() {
-            return ApiResponse::error("conversation_session_not_found", "父会话不存在。");
+            return ApiResponse::error(
+                "conversation_session_not_found",
+                "Parent session not found.",
+            );
         }
         let profile_id = match selected_profile_id(&gui, Some(&body.profile_id)) {
             Ok(profile) => profile,
@@ -323,7 +334,7 @@ pub(crate) async fn create_agent_session(
             let Some(workspace) = gui.conversation_catalog.workspace(&binding.workspace_id) else {
                 return ApiResponse::error(
                     "agent_workspace_unavailable",
-                    "父工作目录不在 Host catalog 中。",
+                    "Parent working directory missing from Host catalog.",
                 );
             };
             if !parent_bindings.contains(&binding.workspace_id)
@@ -332,7 +343,7 @@ pub(crate) async fn create_agent_session(
             {
                 return ApiResponse::error(
                     "agent_workspace_mismatch",
-                    "子 Agent 只能继承父 run 已绑定的目录，且身份与名称必须一致。",
+                    "A subagent may inherit only directories bound to the parent run with matching identities and names.",
                 );
             }
             // Private file snapshots and scratch directories stay with their owning Session.
@@ -456,7 +467,7 @@ pub(crate) async fn conversation_session_update(
     if body.title.is_none() && body.project_id.is_none() {
         return ApiResponse::error(
             "conversation_session_update_empty",
-            "会话更新至少需要 title 或 projectId。",
+            "Session updates require title or projectId.",
         );
     }
     let title = match body.title.as_deref() {
@@ -476,7 +487,7 @@ pub(crate) async fn conversation_session_update(
             return session_service_error(error);
         }
         let Some(mut session) = gui.conversation_catalog.session(&session_id).cloned() else {
-            return ApiResponse::error("conversation_session_not_found", "对话不存在。");
+            return ApiResponse::error("conversation_session_not_found", "Conversation not found.");
         };
         let renamed = title.is_some();
         if let Some(title) = title {
@@ -488,7 +499,7 @@ pub(crate) async fn conversation_session_update(
                 .as_deref()
                 .is_some_and(|id| gui.conversation_catalog.project(id).is_none())
             {
-                return ApiResponse::error("conversation_project_not_found", "项目不存在。");
+                return ApiResponse::error("conversation_project_not_found", "Project not found.");
             }
             session.project_id = project_id.clone();
         }

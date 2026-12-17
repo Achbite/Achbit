@@ -163,7 +163,7 @@ fn upstream_http_errors_keep_details_and_header_directives_without_retrying() {
     );
     assert_eq!(
         failure["message"],
-        "Provider 返回 HTTP 503：Try again later."
+        "Provider returned HTTP 503: Try again later."
     );
     assert_eq!(failure["diagnostics"]["category"], "provider");
     assert_eq!(failure["diagnostics"]["retryable"], false);
@@ -178,7 +178,7 @@ fn upstream_http_errors_keep_details_and_header_directives_without_retrying() {
         &failure["diagnostics"]
     ));
     let failure = provider_http_failure(502, b"upstream unavailable", None, None);
-    assert_eq!(failure["message"], "Provider 返回 HTTP 502。");
+    assert_eq!(failure["message"], "Provider returned HTTP 502.");
     assert_eq!(failure["diagnostics"]["category"], "provider");
     assert_eq!(
         failure["diagnostics"]["providerError"],
@@ -555,7 +555,7 @@ async fn provider_usage_failures_preserve_identity_and_archive_delivered_events(
         assert_eq!(
             failure["message"],
             if stage == "invalid" {
-                "cacheReadInputTokens=18 和 cacheMissInputTokens=10 应完整划分 inputTokens=30。"
+                "cacheReadInputTokens=18 and cacheMissInputTokens=10 must completely partition inputTokens=30."
             } else {
                 "fixture usage write denied"
             },

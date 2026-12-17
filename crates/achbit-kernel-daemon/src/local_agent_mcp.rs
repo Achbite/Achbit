@@ -120,7 +120,7 @@ impl McpTool {
                 let workspace_id = context.workspace_id.as_deref().ok_or_else(|| {
                     McpRuntimeError::new(
                         "mcp_workspace_binding_missing",
-                        "First-party workspace tool 缺少 prepared workspace identity。",
+                        "First-party workspace tool lacks a prepared workspace identity.",
                     )
                 })?;
                 Some(json!({
@@ -211,13 +211,13 @@ pub(crate) fn session_workdir_for_run(
         .map_err(|error| {
             McpRuntimeError::new(
                 "mcp_session_workdir_invalid",
-                format!("无法解析当前会话私有目录：{error}"),
+                format!("Cannot resolve the private session directory: {error}"),
             )
         })?;
     if !root.is_dir() {
         return Err(McpRuntimeError::new(
             "mcp_session_workdir_invalid",
-            "当前会话私有工作区不是目录。",
+            "Private session workspace is not a directory.",
         ));
     }
     Ok(Some(root))
@@ -338,7 +338,7 @@ impl McpRuntime {
                 .ok_or_else(|| {
                     McpRuntimeError::new(
                         "plugin_selection_unavailable",
-                        format!("显式选择的 MCP-backed 插件不可用：{uri}"),
+                        format!("Explicitly selected MCP-backed plugin unavailable: {uri}"),
                     )
                 })?;
             let ToolClient::Mcp(client) = &instance.client else {
@@ -360,7 +360,7 @@ impl McpRuntime {
         if tools.len() > MAX_MCP_TOOLS {
             return Err(McpRuntimeError::new(
                 "mcp_tool_limit_exceeded",
-                format!("MCP 工具数量超过上限 {MAX_MCP_TOOLS}"),
+                format!("MCP tool count exceeds limit {MAX_MCP_TOOLS}"),
             ));
         }
         for (identity, tool) in &mut tools {
@@ -409,7 +409,7 @@ impl McpRuntime {
         {
             return Err(McpRuntimeError::new(
                 "plugin_selection_unavailable",
-                format!("显式选择的 MCP-backed 插件不可用：{missing}"),
+                format!("Explicitly selected MCP-backed plugin unavailable: {missing}"),
             ));
         }
         Self::from_servers(
@@ -438,7 +438,7 @@ impl McpRuntime {
             if sources_by_uri.insert(uri.clone(), server).is_some() {
                 return Err(McpRuntimeError::new(
                     "mcp_server_duplicate",
-                    format!("MCP-backed plugin URI 重复：{uri}"),
+                    format!("Duplicate MCP-backed plugin URI: {uri}"),
                 ));
             }
         }
@@ -481,7 +481,7 @@ impl McpRuntime {
                     Some(session_workdir.as_deref().ok_or_else(|| {
                         McpRuntimeError::new(
                             "mcp_session_workdir_missing",
-                            "Chrome 文件工具需要当前会话的私有工作目录。",
+                            "Chrome file tools require a private session working directory.",
                         )
                     })?)
                 } else {
@@ -590,7 +590,7 @@ fn append_tools(
             return Err(McpRuntimeError::new(
                 "mcp_tool_duplicate",
                 format!(
-                    "{} 重复声明了工具 {}",
+                    "{} declared tool {} more than once.",
                     server.descriptor.uri, definition.name
                 ),
             ));
@@ -598,7 +598,7 @@ fn append_tools(
         if tools.len() > MAX_MCP_TOOLS {
             return Err(McpRuntimeError::new(
                 "mcp_tool_limit_exceeded",
-                format!("MCP 工具数量超过首版上限 {MAX_MCP_TOOLS}"),
+                format!("MCP tool count exceeds initial limit {MAX_MCP_TOOLS}"),
             ));
         }
     }
@@ -648,7 +648,7 @@ pub(crate) fn available_server_sources(
     let provider_binary = provider_binary.to_str().ok_or_else(|| {
         McpRuntimeError::new(
             "first_party_provider_unavailable",
-            "First-party provider 路径不是 UTF-8。",
+            "First-party provider path is not UTF-8.",
         )
     })?;
     for descriptor in local_agent_first_party_plugins::descriptors()
@@ -692,7 +692,7 @@ pub(crate) fn available_server_sources(
                 // An invalid repeated registration affects only its own address.
                 entry.get_mut().descriptor.error = Some(McpRuntimeError::new(
                     "plugin_uri_duplicate",
-                    format!("Plugin URI 重复：{uri}"),
+                    format!("Duplicate plugin URI: {uri}"),
                 ));
             }
         }
@@ -714,7 +714,7 @@ fn external_server_source(setting: McpServerSetting) -> Result<McpServerSource, 
         uri: mcp_plugin_uri(&setting.id),
         name: setting.name.clone(),
         short_description: if setting.description.trim().is_empty() {
-            "连接的外部工具".into()
+            "Connected external tools".into()
         } else {
             setting.description.clone()
         },
@@ -782,7 +782,7 @@ fn chrome_devtools_source_at(
     let quoted_entry = quoted_path_arg(&entry);
     let mut source = external_server_source(McpServerSetting {
         id: "achbit-chrome".into(), name: "Chrome".into(),
-        description: "Control existing Chrome browser pages and tabs by pageId: inspect, click, fill, navigate and capture screenshots. 浏览器 Chrome 页面和标签页控制。".into(),
+        description: "Control existing Chrome pages and tabs by pageId: inspect, click, fill, navigate and capture screenshots.".into(),
         transport: "stdio".into(), command: node.to_string_lossy().into(),
         args: format!("{quoted_entry} --autoConnect --experimental-structured-content --no-usage-statistics --no-performance-crux"),
         enabled: !disabled.iter().any(|disabled| disabled == uri),
@@ -884,7 +884,7 @@ fn tool_contract(
             if remote_name.is_empty() || public_name.len() > 128 {
                 return Err(McpRuntimeError::new(
                     "mcp_tool_name_invalid",
-                    format!("MCP 工具名称无法映射：{}", definition.name),
+                    format!("Cannot map MCP tool name: {}", definition.name),
                 ));
             }
             Ok(McpToolContract {
@@ -969,7 +969,7 @@ fn configured_servers(settings: &Value) -> Result<Vec<McpServerSetting>, McpRunt
     serde_json::from_str(encoded).map_err(|error| {
         McpRuntimeError::new(
             "mcp_config_invalid",
-            format!("解析 mcp.servers 失败：{error}"),
+            format!("Cannot parse mcp.servers: {error}"),
         )
     })
 }
@@ -1043,7 +1043,7 @@ fn local_cli_source(source: LocalPluginSource) -> McpServerSource {
             management: json!({"key":"plugins.sources","id":source.id,"path":source.path}),
             uri: format!("plugin://{}@cli", source.id),
             name: source.id.clone(),
-            short_description: "本地工具".into(),
+            short_description: "Local tools".into(),
             activation_media_types: vec![],
             implementation: Value::Null,
             content: Arc::from([]),
@@ -1063,7 +1063,7 @@ fn local_cli_source(source: LocalPluginSource) -> McpServerSource {
     let loaded = (|| -> Result<(), String> {
         let root = std::path::Path::new(&source.path);
         if !root.is_absolute() {
-            return Err("插件目录必须是绝对路径".into());
+            return Err("Plugin directory must be an absolute path.".into());
         }
         let artifact = achbit_kernel_abi::ToolPluginManifest::read(root)?;
         let manifest = artifact.manifest;
@@ -1139,15 +1139,15 @@ impl McpClient {
         let child = spawn_owned_host_process(&mut command).map_err(|error| {
             McpRuntimeError::new(
                 "mcp_server_spawn_failed",
-                format!("启动 MCP Server {} 失败：{error}", server.id),
+                format!("Cannot start MCP server {}: {error}", server.id),
             )
         })?;
         let mut starting = ChildStartupGuard::new(child);
         let stdin = starting.child_mut().stdin.take().ok_or_else(|| {
-            McpRuntimeError::new("mcp_server_pipe_failed", "MCP Server 缺少标准输入管道。")
+            McpRuntimeError::new("mcp_server_pipe_failed", "Missing MCP server stdin pipe.")
         })?;
         let stdout = starting.child_mut().stdout.take().ok_or_else(|| {
-            McpRuntimeError::new("mcp_server_pipe_failed", "MCP Server 缺少标准输出管道。")
+            McpRuntimeError::new("mcp_server_pipe_failed", "Missing MCP server stdout pipe.")
         })?;
         let transport = Arc::new(McpTransport::default());
         let reader_transport = Arc::clone(&transport);
@@ -1163,14 +1163,14 @@ impl McpClient {
                     Ok(None) => {
                         reader_transport.fail(McpRuntimeError::new(
                             "mcp_server_ended",
-                            format!("MCP Server {reader_server_id} 已退出。"),
+                            format!("MCP server {reader_server_id} exited."),
                         ));
                         break;
                     }
                     Ok(Some(frame)) => decode_frame(&reader_server_id, frame),
                     Err(error) => Err(McpRuntimeError::new(
                         "mcp_server_read_failed",
-                        format!("读取 MCP Server {reader_server_id} 失败：{error}"),
+                        format!("Cannot read from MCP server {reader_server_id}: {error}"),
                     )),
                 };
                 let value = match message {
@@ -1234,7 +1234,7 @@ impl McpClient {
                     .map_err(|error| {
                         McpRuntimeError::new(
                             "mcp_server_write_failed",
-                            format!("写入 MCP Server 失败：{error}"),
+                            format!("Cannot write to MCP server: {error}"),
                         )
                     });
                 let failed = result.as_ref().err().cloned();
@@ -1331,13 +1331,13 @@ impl McpClient {
                 None,
             )?;
             let page = result.get("tools").cloned().ok_or_else(|| {
-                McpRuntimeError::new("mcp_tools_invalid", "MCP tools/list 缺少 tools。")
+                McpRuntimeError::new("mcp_tools_invalid", "MCP tools/list lacks tools.")
             })?;
             let mut decoded: Vec<RemoteToolDefinition> =
                 serde_json::from_value(page).map_err(|error| {
                     McpRuntimeError::new(
                         "mcp_tools_invalid",
-                        format!("MCP tools/list 返回无效：{error}"),
+                        format!("Invalid MCP tools/list response: {error}"),
                     )
                 })?;
             if decoded
@@ -1346,14 +1346,14 @@ impl McpClient {
             {
                 return Err(McpRuntimeError::new(
                     "mcp_tools_invalid",
-                    "MCP 工具名称或 inputSchema 无效。",
+                    "Invalid MCP tool name or inputSchema.",
                 ));
             }
             tools.append(&mut decoded);
             if tools.len() > MAX_MCP_TOOLS {
                 return Err(McpRuntimeError::new(
                     "mcp_tool_limit_exceeded",
-                    format!("MCP 工具数量超过首版上限 {MAX_MCP_TOOLS}"),
+                    format!("MCP tool count exceeds initial limit {MAX_MCP_TOOLS}"),
                 ));
             }
             cursor = result
@@ -1428,13 +1428,13 @@ impl McpClient {
         if let Some(error) = value.get("error") {
             return Err(McpRuntimeError::new(
                 "mcp_request_failed",
-                format!("MCP Server {} 拒绝 {method}：{error}", self.server_id),
+                format!("MCP server {} rejected {method}: {error}", self.server_id),
             ));
         }
         value.get("result").cloned().ok_or_else(|| {
             McpRuntimeError::new(
                 "mcp_response_invalid",
-                format!("MCP Server {} 回复缺少 result。", self.server_id),
+                format!("MCP server {} reply lacks result.", self.server_id),
             )
         })
     }
@@ -1462,13 +1462,15 @@ impl McpClient {
         }
         match self.process.lock() {
             Ok(mut process) => process.stop_after_error(error),
-            Err(_) => McpRuntimeError::new("mcp_server_lock_failed", "MCP Server 状态锁已损坏。"),
+            Err(_) => {
+                McpRuntimeError::new("mcp_server_lock_failed", "MCP server state lock poisoned.")
+            }
         }
     }
 
     fn shutdown(&self) -> Result<(), McpRuntimeError> {
         let mut process = self.process.lock().map_err(|_| {
-            McpRuntimeError::new("mcp_server_lock_failed", "MCP Server 状态锁已损坏。")
+            McpRuntimeError::new("mcp_server_lock_failed", "MCP server state lock poisoned.")
         })?;
         process.stop()
     }
@@ -1483,7 +1485,7 @@ fn decode_tool_call_result(
         Some(value) => value.as_bool().ok_or_else(|| {
             McpRuntimeError::new(
                 "mcp_response_invalid",
-                format!("MCP 工具 {name} 的 isError 不是布尔值。"),
+                format!("MCP tool {name} isError must be a boolean."),
             )
         })?,
     };
@@ -1511,7 +1513,7 @@ fn decode_tool_call_result(
                         .flatten()
                         .any(|block| block["type"] == "image")
                     {
-                        return format!("MCP 工具 {name} 返回错误：{output}");
+                        return format!("MCP tool {name} returned an error: {output}");
                     }
                     let text = output["content"]
                         .as_array()
@@ -1522,9 +1524,9 @@ fn decode_tool_call_result(
                         .collect::<Vec<_>>()
                         .join("\n");
                     if text.is_empty() {
-                        format!("MCP 工具 {name} 返回错误，详见工具结果。")
+                        format!("MCP tool {name} returned an error. See tool result.")
                     } else {
-                        format!("MCP 工具 {name} 返回错误：{text}")
+                        format!("MCP tool {name} returned an error: {text}")
                     }
                 }),
         }
@@ -1648,7 +1650,7 @@ impl McpWaiter {
                 if remaining.is_zero() {
                     return Err(McpRuntimeError::new(
                         "mcp_server_timeout",
-                        format!("MCP Server {server_id} 请求超时。"),
+                        format!("MCP server {server_id} request timed out."),
                     ));
                 }
                 self.changed
@@ -1711,18 +1713,18 @@ impl McpTransport {
         let mut bytes = serde_json::to_vec(&value).map_err(|error| {
             McpRuntimeError::new(
                 "mcp_request_encode_failed",
-                format!("编码 MCP 请求失败：{error}"),
+                format!("Cannot encode MCP request: {error}"),
             )
         })?;
         if bytes.len() > MAX_MCP_FRAME_BYTES {
             return Err(McpRuntimeError::new(
                 "mcp_request_too_large",
-                "MCP 请求超过本地 transport 上限。",
+                "MCP request exceeds local transport limit.",
             ));
         }
         bytes.push(b'\n');
         let writes = state.writes.as_ref().ok_or_else(|| {
-            McpRuntimeError::new("mcp_server_stopped", "MCP Server 输入已经关闭。")
+            McpRuntimeError::new("mcp_server_stopped", "MCP server input closed.")
         })?;
         writes
             .send(McpWrite {
@@ -1838,12 +1840,12 @@ impl OwnedMcpProcess {
         }
         self.transport.fail(McpRuntimeError::new(
             "mcp_server_stopped",
-            "MCP Server 已停止。",
+            "MCP server stopped.",
         ));
         if let Err(error) = terminate_owned_process_tree_checked(&mut self.owned) {
             let error = McpRuntimeError::new(
                 "mcp_server_stop_failed",
-                format!("回收 MCP Server process tree 失败：{error}"),
+                format!("Cannot clean up MCP server process tree: {error}"),
             );
             self.stop_error = Some(error.clone());
             return Err(error);
@@ -1858,7 +1860,7 @@ impl OwnedMcpProcess {
                 first_error.get_or_insert_with(|| {
                     McpRuntimeError::new(
                         "mcp_server_reader_join_failed",
-                        format!("回收 MCP Server {stream} reader 失败。"),
+                        format!("Failed to clean up MCP server {stream} reader."),
                     )
                 });
             }
@@ -1884,19 +1886,19 @@ fn validate_server(server: &McpServerSetting) -> Result<(), McpRuntimeError> {
     if server.id.is_empty() || server.id.len() > 80 || server.id.chars().any(char::is_control) {
         return Err(McpRuntimeError::new(
             "mcp_server_identity_invalid",
-            "MCP Server id 无效。",
+            "Invalid MCP server ID.",
         ));
     }
     if !matches!(server.transport.as_str(), "stdio" | "cli") {
         return Err(McpRuntimeError::new(
             "mcp_transport_unsupported",
-            format!("首版本地 MCP 仅支持 stdio：{}", server.id),
+            format!("Local MCP currently supports only stdio: {}", server.id),
         ));
     }
     if server.command.trim().is_empty() {
         return Err(McpRuntimeError::new(
             "mcp_server_command_missing",
-            format!("MCP Server {} 缺少 command。", server.id),
+            format!("Missing command for MCP server {}.", server.id),
         ));
     }
     let command = std::path::Path::new(&server.command);
@@ -1904,7 +1906,7 @@ fn validate_server(server: &McpServerSetting) -> Result<(), McpRuntimeError> {
         return Err(McpRuntimeError::new(
             "mcp_server_command_unavailable",
             format!(
-                "MCP Server {} 启动命令不存在：{}",
+                "MCP server {} command not found: {}",
                 server.id, server.command
             ),
         ));
@@ -1936,13 +1938,13 @@ fn decode_frame(server_id: &str, frame: Vec<u8>) -> Result<Value, McpRuntimeErro
     let value: Value = serde_json::from_slice(&frame).map_err(|error| {
         McpRuntimeError::new(
             "mcp_response_json_invalid",
-            format!("MCP Server {server_id} 回复不是 JSON：{error}"),
+            format!("Invalid JSON in MCP server {server_id} reply: {error}"),
         )
     })?;
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(McpRuntimeError::new(
             "mcp_response_invalid",
-            format!("MCP Server {server_id} 回复缺少 JSON-RPC 版本。"),
+            format!("MCP server {server_id} reply lacks JSON-RPC version."),
         ));
     }
     Ok(value)
@@ -2015,7 +2017,7 @@ fn split_args(value: &str) -> Result<Vec<String>, McpRuntimeError> {
     if escaped || quote.is_some() {
         return Err(McpRuntimeError::new(
             "mcp_server_args_invalid",
-            "MCP Server args 中的引号或转义未闭合。",
+            "Unclosed quote or escape in MCP server args.",
         ));
     }
     if started {

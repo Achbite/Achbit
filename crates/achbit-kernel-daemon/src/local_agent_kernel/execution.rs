@@ -58,7 +58,7 @@ impl LocalAgentKernel {
                     if active.contains_key(&request.call_id) {
                         return Err(LocalAgentKernelError::new(
                             "tool_call_in_progress",
-                            "相同 callId 的工具调用仍在执行。",
+                            "A tool call with the same callId is still running.",
                         ));
                     }
                     active.insert(
@@ -100,7 +100,7 @@ impl LocalAgentKernel {
                         if fresh.file_mutation_targets() != targets {
                             return Err(LocalAgentKernelError::new(
                                 "file_preparation_changed",
-                                "等待文件目标锁期间真实目标发生变化。",
+                                "The resolved file target changed while waiting for the lock.",
                             ));
                         }
                         self.validate_prepared_file_call(&request, targets.as_ref().unwrap())?;
@@ -195,9 +195,10 @@ impl LocalAgentKernel {
                                 None => None,
                             };
                             let mut message =
-                                "取消发生时工具 effect 已进入执行边界，结果无法确定。".to_string();
+                                "Cancellation reached an executing tool effect. The outcome is unknown.".to_string();
                             if let Some(failure) = failure {
-                                message.push_str(&format!(" 原始执行失败：{failure}"));
+                                message
+                                    .push_str(&format!(" Original execution failure: {failure}"));
                             }
                             tool_record(
                                 &request,
@@ -236,7 +237,7 @@ impl LocalAgentKernel {
                         ),
                         (None, None) => Err(LocalAgentKernelError::new(
                             "tool_call_state_lost",
-                            "工具调用在进入执行前丢失了确定状态。",
+                            "The tool call lost its definitive state before execution.",
                         )),
                     };
                     record_result.and_then(|mut record| {
@@ -270,7 +271,7 @@ impl LocalAgentKernel {
             if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
                 return Err(LocalAgentKernelError::new(
                     "tool_call_identity_conflict",
-                    "callId 已绑定到其他 attemptId。",
+                    "callId is bound to a different attemptId.",
                 ));
             }
             if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
@@ -296,7 +297,7 @@ impl LocalAgentKernel {
                 if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
                     return Err(LocalAgentKernelError::new(
                         "tool_call_identity_conflict",
-                        "callId 已绑定到其他 attemptId。",
+                        "callId is bound to a different attemptId.",
                     ));
                 }
                 if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
@@ -321,14 +322,14 @@ impl LocalAgentKernel {
         if active.request.attempt_id != attempt_id {
             return Err(LocalAgentKernelError::new(
                 "tool_call_identity_conflict",
-                "callId 已绑定到其他 attemptId。",
+                "callId is bound to a different attemptId.",
             ));
         }
         active.control.request_cancel();
         if !active.control.wait_complete(ATTEMPT_CLEANUP_TIMEOUT) {
             return Err(LocalAgentKernelError::new(
                 "tool_cancel_cleanup_timeout",
-                "工具取消后物理资源未在限定时间内完成回收。",
+                "Physical resource cleanup timed out after tool cancellation.",
             ));
         }
         let record = match self.records.read(call_id)? {
@@ -336,12 +337,10 @@ impl LocalAgentKernel {
             None if active.control.completed_before_execution() => {
                 return Ok(cancel_reply(call_id, attempt_id, "notFound", None));
             }
-            None => {
-                return Err(LocalAgentKernelError::new(
-                    "tool_call_state_lost",
-                    "工具执行 owner 完成清理后没有写入唯一终态记录。",
-                ))
-            }
+            None => return Err(LocalAgentKernelError::new(
+                "tool_call_state_lost",
+                "The tool execution owner did not write a unique terminal record after cleanup.",
+            )),
         };
         validate_record_replay(&record, &active.request)?;
         let outcome = required_record_string(&record, "outcome")?.to_string();

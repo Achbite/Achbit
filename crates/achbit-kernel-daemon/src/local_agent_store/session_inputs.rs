@@ -8,7 +8,7 @@ pub(super) fn validate_agent_capabilities(value: &Value) -> Result<(), LocalAgen
     }) {
         return Err(LocalAgentStoreError::new(
             "agent_capabilities_invalid",
-            "continuation/delegation 必须是布尔值，messaging 可以是布尔值或 parent。",
+            "continuation and delegation must be booleans. messaging accepts a boolean or parent.",
         ));
     }
     Ok(())
@@ -111,7 +111,7 @@ pub(crate) fn validate_agent_context(
         {
             return Err(LocalAgentStoreError::new(
                 "agent_model_configuration_invalid",
-                "子代理模型配置无效。",
+                "Invalid subagent model settings.",
             ));
         }
     }
@@ -127,7 +127,7 @@ pub(crate) fn validate_agent_context(
             {
                 return Err(LocalAgentStoreError::new(
                     "agent_configuration_invalid",
-                    "贡献参数必须是对象。",
+                    "Contribution parameters must be an object.",
                 ));
             }
         }
@@ -144,7 +144,7 @@ pub(crate) fn validate_agent_context(
     if value["ownerSessionId"] == session_id || value["parentSessionId"] == session_id {
         return Err(LocalAgentStoreError::new(
             "agent_context_invalid",
-            "子会话不能以自身作为 owner 或 parent。",
+            "A child session cannot be its own owner or parent.",
         ));
     }
     Ok(())
@@ -154,7 +154,10 @@ pub(super) fn validate_workspace_bindings(
     value: &Value,
 ) -> Result<Vec<Value>, LocalAgentStoreError> {
     let values = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_binding_invalid", "workspaceBindings 必须是数组。")
+        LocalAgentStoreError::new(
+            "session_binding_invalid",
+            "workspaceBindings must be an array.",
+        )
     })?;
     let mut seen = std::collections::HashSet::new();
     let mut bindings = Vec::with_capacity(values.len());
@@ -166,7 +169,7 @@ pub(super) fn validate_workspace_bindings(
         if !seen.insert(workspace_id) {
             return Err(LocalAgentStoreError::new(
                 "session_binding_duplicate",
-                "workspaceBindings 不能重复。",
+                "Duplicate workspaceBindings.",
             ));
         }
         bindings.push(Value::Object(object.clone()));
@@ -179,12 +182,12 @@ pub(super) fn validate_filesystem_references(
     error_code: &'static str,
 ) -> Result<(), LocalAgentStoreError> {
     let references = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new(error_code, "filesystemReferences 必须是数组。")
+        LocalAgentStoreError::new(error_code, "filesystemReferences must be an array.")
     })?;
     if references.len() > 8 {
         return Err(LocalAgentStoreError::new(
             error_code,
-            "单条消息最多包含八个文件系统引用。",
+            "A message can include at most eight filesystem references.",
         ));
     }
     let mut reference_ids = std::collections::HashSet::new();
@@ -207,14 +210,14 @@ pub(super) fn validate_filesystem_references(
                 {
                     return Err(LocalAgentStoreError::new(
                         error_code,
-                        "文件引用 source 无效。",
+                        "Invalid file reference source.",
                     ));
                 }
                 let media_type = required_string(reference, "mediaType")?;
                 if !valid_media_type(media_type) {
                     return Err(LocalAgentStoreError::new(
                         error_code,
-                        "文件引用 mediaType 无效。",
+                        "Invalid file reference mediaType.",
                     ));
                 }
                 required_u64(reference, "byteLength")?;
@@ -225,7 +228,7 @@ pub(super) fn validate_filesystem_references(
             _ => {
                 return Err(LocalAgentStoreError::new(
                     error_code,
-                    "文件系统引用 kind 无效。",
+                    "Invalid filesystem reference kind.",
                 ))
             }
         }
@@ -241,13 +244,13 @@ pub(super) fn validate_filesystem_references(
         {
             return Err(LocalAgentStoreError::new(
                 error_code,
-                "文件系统引用 logicalPath 无效。",
+                "Invalid filesystem reference logicalPath.",
             ));
         }
         if !reference_ids.insert(reference_id) || !targets.insert((workspace_id, logical_path)) {
             return Err(LocalAgentStoreError::new(
                 error_code,
-                "文件系统引用 identity 或 target 不能重复。",
+                "Duplicate filesystem reference identity or target.",
             ));
         }
     }
@@ -258,7 +261,10 @@ pub(super) fn validate_plugin_selection_list(
     selections: &Value,
 ) -> Result<(), LocalAgentStoreError> {
     let selections = selections.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("plugin_selection_invalid", "pluginSelections 必须是数组。")
+        LocalAgentStoreError::new(
+            "plugin_selection_invalid",
+            "pluginSelections must be an array.",
+        )
     })?;
     let mut selection_ids = std::collections::HashSet::new();
     let mut uris = std::collections::HashSet::new();
@@ -270,7 +276,7 @@ pub(super) fn validate_plugin_selection_list(
         if !valid_plugin_uri(uri) {
             return Err(LocalAgentStoreError::new(
                 "plugin_selection_invalid",
-                "Plugin URI 必须是 source-qualified plugin://name@source。",
+                "Plugin URI must be source-qualified as plugin://name@source.",
             ));
         }
         let label = required_string(selection, "label")?;
@@ -278,7 +284,7 @@ pub(super) fn validate_plugin_selection_list(
         if !selection_ids.insert(selection_id) || !uris.insert(uri) {
             return Err(LocalAgentStoreError::new(
                 "plugin_selection_invalid",
-                "pluginSelections 的 selectionId 和 uri 不能重复。",
+                "Duplicate selectionId or uri in pluginSelections.",
             ));
         }
     }
