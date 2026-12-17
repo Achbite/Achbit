@@ -31,7 +31,7 @@ export function RetireMember({member,snapshot,language,refresh}: {
     } catch(e){setError(String(e));}
     finally {setBusy(false);}
   }
-  return <details><summary>{tr('retireMember')}</summary>
+  return <details className="project-member-section project-retire"><DisclosureSummary>{tr('retireMember')}</DisclosureSummary>
     <NativeSelect aria-label={tr('retireMember')} value={policy} onChange={e=>setPolicy(e.target.value as MemberRetirementPolicy)}>
       {(['whenIdle','afterCurrent','stop'] as const).map(v=><option key={v} value={v}>{tr('retire.'+v)}</option>)}
     </NativeSelect>

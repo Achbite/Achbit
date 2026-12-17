@@ -48,7 +48,7 @@ test('Session model choices reconcile complete settings and preserve acknowledge
         return Response.json({ ok: false, error: 'fixture_settings_save_failed' }, { status: 500 });
       }
       const command = JSON.parse(init.body), reply = await actor.submit(command);
-      if (reply.status === 'accepted') {
+      if (reply.status === 'accepted' && command.rememberAsDefault !== false) {
         defaultProfileId = command.settings.profileId;
         const profile = profiles.find(item => item.id === defaultProfileId);
         profile.reasoningEffort = command.settings.reasoningEffortOverride ?? profile.reasoningEffort;
@@ -81,6 +81,11 @@ test('Session model choices reconcile complete settings and preserve acknowledge
   assert.equal(await store.getState().selectModel('profile:off', null), true);
   assert.equal(store.getState().reasoningEffortOverride, null);
   assert.equal((await actor.snapshot()).run, null);
+  assert.equal(await store.getState().selectModel('profile:one','high',{sessionId}), true);
+  assert.equal((await actor.snapshot()).modelSettings.profileId,'profile:one');
+  assert.equal(store.getState().selectedProfileId,'profile:one');
+  assert.equal(defaultProfileId,'profile:off');
+  assert.equal(await store.getState().selectModel('profile:two','high',{sessionId:'other'}),false);
   store.getState().startNewSession();
   assert.equal(store.getState().selectedProfileId, 'profile:off');
   assert.equal(store.getState().reasoningEffortOverride, null);

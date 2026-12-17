@@ -1,3 +1,4 @@
+import { TeamGraphPanel } from './TeamGraph';
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import { AttemptControls } from './AttemptControls';
 import { HumanBlockers } from './HumanBlockers';
@@ -14,10 +15,10 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSessionStatuses } from '../../state/useSessionStatuses';
 import { SessionRunStatus } from '../local-agent/SessionRunStatus';
 import { requestReader, type ProjectWorkTarget } from '../local-agent/readerState';
-import { RetireMember } from './RetireMember';
-import { ApplyTemplate } from './TemplateLibrary';
-import { DispatchEditor, MemberEditor } from './ProjectEditors';
-import { collaborationRoute, memberActivity, projectAttention, projectText, useProject, waitReference } from './projectView';
+import { ClassicTeamEditor } from './ClassicTeamEditor';
+import { DispatchEditor, MemberEditor, dispatchTargets } from './ProjectEditors';
+import { ProjectTasks } from './ProjectTasks';
+import { collaborationRoute, memberActivity, projectAttention, projectRoster, projectText, reportingTree, type ReportingNode, useProject, waitReference } from './projectView';
 import { TeamSettingsButton } from './TeamSettingsButton';
 import { EvidenceRequests, MessageReviewHistory } from './ProjectGovernance';
 import { MemberModelControl } from './MemberModelControl';
@@ -28,7 +29,7 @@ import './projectPanel.css';
 
 type Tr = ReturnType<typeof projectText>;
 type AttemptTarget = NonNullable<ProjectWorkTarget['attempt']>;
-type Editor = { kind: 'member'; initial: CollaborationMember } | { kind: 'dispatch' } | { kind: 'template' };
+type Editor = { kind: 'member'; initial: CollaborationMember } | { kind: 'dispatch'; memberId?: string } | { kind: 'classic' };
 
 function emptyMember(): CollaborationMember {
   return { id: crypto.randomUUID(), name: '', registrationId: '', contacts: [], subscriptions: [],
@@ -43,104 +44,141 @@ function trackMemberLink(button: HTMLButtonElement | null) {
   };
 }
 
-function MemberHistoryLink({ member, activity, language, read }: {
-  member: CollaborationMember; activity: ReturnType<typeof memberActivity>; language: UiLanguage; read?(): void;
+function SessionMembersPanel({ tr, count = 0, busy, addMember, configureClassic, lead, graph, children }: {
+  tr: Tr; count?: number; busy?: boolean; addMember(): void; configureClassic(): void;
+  lead?: { member: CollaborationMember; edit(): void }; graph?: {snapshot:CollaborationSnapshot; language:UiLanguage;refresh():void}; children: React.ReactNode;
 }) {
-  const tr = projectText(language);
-  const statusId = useId();
-  const content = <>
-    <span className="project-member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase(language)}</span>
-    <strong className="project-member-name">{member.name}</strong>
-    {activity.kind === 'session' ? <SessionRunStatus id={statusId} language={language} run={activity.run} /> :
-      <small id={statusId} className="project-status" data-status={activity.status}>{tr(activity.status)}</small>}
-    {read && <UiIcon name="chevronRight" size={12}/>}
-  </>;
-  return read ? <Button ref={trackMemberLink} className="project-member-link" size="compact" data-history-member={member.id} onClick={read}
-    aria-label={tr('memberHistory.open', { name: member.name })} aria-describedby={statusId}>{content}</Button>
-    : <div className="project-member-link">{content}</div>;
-}
-
-function SessionMembersPanel({ tr, count, busy, manage, children }: {
-  tr: Tr; count?: number; busy?: boolean; manage(trigger: HTMLButtonElement): void; children: React.ReactNode;
-}) {
+  const [open,setOpen]=useState(false);
+  const trigger=useRef<HTMLButtonElement>(null);
   return <section className="project-panel project-session-members" aria-busy={busy}>
-    <PanelHeader><h3 tabIndex={-1}>{tr('sessionMembers')}{count !== undefined && <> <small className="project-count">{count}</small></>}</h3>
-      <IconButton data-project-manage size="compact" icon="more" disabled={busy} aria-label={tr('teamManagement')}
-        onClick={event => manage(event.currentTarget)} /></PanelHeader>
-    {children}
+    <PanelHeader>
+      <h3 tabIndex={-1}>{tr('teamChart')} <small className="project-count">
+        {lead ? tr('teamSize', { count }) : tr('memberCount', { n: count })}
+      </small></h3>
+      {graph && <Button size="compact" ref={trigger} aria-expanded={open} onClick={()=>setOpen(!open)}>{tr('graph.title')}</Button>}
+      <Button size="compact" aria-label={tr('addFromTemplate')} title={tr('addFromTemplate')} disabled={busy} onClick={addMember}>
+        <UiIcon name="plus" size={13}/>{tr('add')}
+      </Button>
+    </PanelHeader>
+    {graph && open && <TeamGraphPanel {...graph} close={()=>{setOpen(false);trigger.current?.focus()}}/>}
+    <div className="project-tree">
+      <details className="project-team-actions project-coordinator">
+        <DisclosureSummary>
+          <span className="project-member-avatar"><UiIcon name="subagents" size={15}/></span>
+          <strong>{lead?.member.name ?? tr('graph.lead')}</strong>
+          <small>{tr('mainConversation')}</small>
+        </DisclosureSummary>
+        <div className="project-coordinator-settings">
+          <p>{lead?.member.roleDescription || tr('coordinatorRole')}</p>
+          <div className="project-actions">
+            {lead && <Button size="compact" onClick={lead.edit}>
+              <UiIcon name="settings" size={13}/>{tr('centerSettings')}
+            </Button>}
+          </div>
+        </div>
+      </details>
+      <Button size="large" className="project-classic-entry" disabled={busy}
+        onClick={configureClassic} data-enabled={!!lead?.member.classicTeam}>
+        {tr('classicSetup')}<UiIcon name="chevronRight" size={12}/>
+      </Button>
+      {children}
+    </div>
   </section>;
 }
 
-function TeamSetupActions({ tr, busy, addMember, applyTemplate }: {
-  tr: Tr; busy?: boolean; addMember(): void; applyTemplate(): void;
-}) {
-  return <div className="project-actions">
-    <Button size="compact" disabled={busy} onClick={addMember}><UiIcon name="plus" size={13} />{tr('addMember')}</Button>
-    <Button size="compact" disabled={busy} onClick={applyTemplate}>{tr('applyTemplate')}</Button>
-  </div>;
-}
-
-function SessionMembers({ data, sessionId, language, read, manage }: {
-  data: CollaborationSnapshot; sessionId: string; language: UiLanguage; read(id: string): void; manage(trigger: HTMLButtonElement): void;
+function SessionMembers({ snapshot, language, sessionId, read, refresh, openEditor }: {
+  snapshot: CollaborationSnapshot; language: UiLanguage; sessionId: string;
+  read(id: string): void; refresh(): void; openEditor(value: Editor): void;
 }) {
   const tr = projectText(language);
   const statuses = useSessionStatuses();
-  const members = data.members.filter(member => member.sessionId !== sessionId).sort((a, b) => a.name.localeCompare(b.name, language));
-  return <SessionMembersPanel tr={tr} count={members.length} manage={manage}>
-    {members.map(member => <MemberHistoryLink key={member.id} member={member} language={language} read={() => read(member.id)}
-      activity={memberActivity(member.enabled, (data.waiting ?? []).some(wait => wait.memberId===member.id),
-        member.sessionId ? statuses[member.sessionId]?.run : null, data.tasks.filter(task => task.memberId===member.id))} />)}
-    {!members.length && <p>{language === 'zh-CN' ? '尚未添加协作成员' : 'No collaborators added yet'}</p>}
-  </SessionMembersPanel>;
-}
+  const [expanded, setExpanded] = useState<string>();
+  const { lead, members } = projectRoster(snapshot, sessionId);
+  members.sort((a, b) => a.name.localeCompare(b.name, language));
+  const targets = new Set(dispatchTargets(snapshot, sessionId));
+  const name = (id: string) => snapshot.members.find(row => row.id === id)?.name ?? id;
+  const edit = (member: CollaborationMember) => openEditor({kind:'member', initial:{...member}});
 
-function MemberRow({ member, activity, snapshot, language, edit, refresh, read }: {
-  member: CollaborationMember; activity: ReturnType<typeof memberActivity>; snapshot: CollaborationSnapshot;
-  language: UiLanguage; edit(m: CollaborationMember): void; refresh(): void; read?(): void;
-}) {
-  const tr = projectText(language);
-  const [expanded, setExpanded] = useState(false);
-  const contacts = member.contacts.map(id => snapshot.members.find(row => row.id === id)?.name ?? id);
-  return <div className="project-member">
-    <div className="project-member-row">
-      <MemberHistoryLink member={member} activity={activity} language={language} read={read} />
-      <IconButton size="compact" icon="more" aria-label={tr('memberHistory.settings', { name: member.name })}
-        aria-expanded={expanded} onClick={() => setExpanded(value => !value)} />
-    </div>
-    {expanded && <div className="project-member-body">
-      {member.roleDescription && <p>{member.roleDescription}</p>}
-      {contacts.length > 0 && <p>{tr('contacts')} · {contacts.join(language === 'zh-CN' ? '、' : ', ')}</p>}
-      {member.id !== snapshot.members.find(row=>row.sessionId===snapshot.scopeSessionId)?.id &&
-        <RetireMember member={member} snapshot={snapshot} language={language} refresh={refresh}/>}
-      <MemberModelControl member={member} snapshot={snapshot} language={language} onSave={refresh} />
-      <Button size="compact" onClick={() => edit(member)} aria-label={tr('editName', { name: member.name })}>
-        <UiIcon name="compose" size={13} />{tr('editMember')}
-      </Button>
-    </div>}
-  </div>;
-}
-
-function Organization({ data, edit, tr, sessionId, language, refresh, read }: {
-  data: CollaborationSnapshot; language: UiLanguage; edit(m: CollaborationMember): void; tr: Tr; sessionId: string; refresh(): void;
-  read(memberId: string): void;
-}) {
-  const sessionStatuses = useSessionStatuses();
-  function branch(managerId: string | undefined, visited: Set<string>) {
-    const members = data.members.filter(member => (member.managerId || undefined) === managerId && !visited.has(member.id));
-    return members.length > 0 && <ul>{members.map(member => {
-      const waiting = (data.waiting ?? []).some(wait => wait.memberId === member.id);
-      const work = data.tasks.filter(task => task.memberId === member.id);
-      const activity = memberActivity(member.enabled, waiting, member.sessionId ? sessionStatuses[member.sessionId]?.run : null, work);
+  function renderBranches(nodes: ReportingNode[]) {
+    return <ul>{nodes.map(({member, children}) => {
+      const activity = memberActivity(member.enabled, (snapshot.waiting ?? []).some(wait => wait.memberId === member.id),
+        member.sessionId ? statuses[member.sessionId]?.run : null, snapshot.tasks.filter(t => t.memberId === member.id));
       return <li key={member.id}>
-        <MemberRow member={member} activity={activity} snapshot={data} language={language} edit={edit} refresh={refresh}
-          read={member.sessionId === sessionId ? undefined : () => read(member.id)} />
-        {branch(member.id, new Set([...visited, member.id]))}
+        <MemberRow member={member} snapshot={snapshot} language={language} activity={activity}
+          expanded={expanded === member.id} toggle={() => setExpanded(expanded === member.id ? undefined : member.id)}
+          edit={() => edit(member)} refresh={refresh} read={() => read(member.id)} name={name}
+          dispatch={targets.has(member) ? () => openEditor({kind:'dispatch', memberId:member.id}) : undefined}/>
+        {children.length > 0 && renderBranches(children)}
       </li>;
     })}</ul>;
   }
-  return <div className="project-tree">{data.members.length > 0 && !data.members.some(m => m.sessionId === sessionId) && <strong>{tr('lead')}</strong>}{branch(undefined, new Set())}
-    {!!data.retiredMembers?.length && <details><summary>{tr('retiredMembers')}</summary>{data.retiredMembers.map(row=><Button key={row.id} size="compact" onClick={()=>read(row.id)}>{row.name}</Button>)}</details>}
-    {!data.members.length && <p>{tr('noEligibleMember')}</p>}</div>;
+  return <SessionMembersPanel tr={tr} count={members.length}
+      graph={lead && members.length>0 ? {snapshot,language,refresh} : undefined}
+      lead={lead ? {member: lead, edit: () => edit(lead)} : undefined}
+      addMember={() => openEditor({kind:'member', initial:emptyMember()})}
+      configureClassic={() => openEditor({kind:'classic'})}>
+      {!!members.length && renderBranches(reportingTree(members))}
+      {!!snapshot.retiredMembers?.length && <details className="project-team-actions">
+        <DisclosureSummary>{tr('retiredMembers')}</DisclosureSummary>
+        {snapshot.retiredMembers.map(row => <Button key={row.id} size="compact" onClick={() => read(row.id)}>{row.name}</Button>)}
+      </details>}
+    </SessionMembersPanel>;
+}
+
+function MemberRow({ member, activity, snapshot, language, edit, refresh, read, name, expanded, toggle, dispatch }: {
+  member: CollaborationMember; activity: ReturnType<typeof memberActivity>; snapshot: CollaborationSnapshot;
+  language: UiLanguage; edit(): void; refresh(): void; read(): void; name(id:string): string;
+  expanded: boolean; toggle(): void; dispatch?: () => void;
+}) {
+  const tr = projectText(language);
+  const [modelOpen, setModelOpen] = useState(false);
+  useEffect(() => { if (!expanded) setModelOpen(false); }, [expanded]);
+  const statusId = useId();
+  const detailsId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const modelTrigger = useRef<HTMLButtonElement>(null);
+  const history = tr('memberHistory.open', {name:member.name});
+  return <div className="project-member" onKeyDown={event => {
+    if (expanded && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+        !event.repeat && !document.querySelector('dialog[open]') &&
+        !(event.target as Element).matches('input, textarea, select, [contenteditable="true"]')) {
+      event.preventDefault();
+      if (modelOpen) { setModelOpen(false); modelTrigger.current?.focus({preventScroll:true}); return; }
+      toggle();
+      trigger.current?.focus({preventScroll:true});
+    }
+  }}>
+    <div className="project-member-row">
+      <Button ref={trigger} className="project-member-link" size="compact" data-member-details={member.id}
+        aria-expanded={expanded} aria-controls={expanded ? detailsId : undefined} aria-describedby={statusId}
+        aria-label={tr('memberDetails', {name: member.name})} onClick={() => { setModelOpen(false); toggle(); }}>
+        <UiIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={12}/>
+        <span className="project-member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase(language)}</span>
+        <strong className="project-member-name" title={member.name}>{member.name}</strong>
+        {activity.kind === 'session' ? <SessionRunStatus id={statusId} language={language} run={activity.run}/> :
+          <small id={statusId} className="project-status" data-status={activity.status}>{tr(activity.status)}</small>}
+      </Button>
+      <IconButton ref={trackMemberLink} icon="message" size="compact" data-history-member={member.id}
+        aria-label={history} title={history} aria-describedby={statusId} onClick={read}/>
+    </div>
+    {expanded && <div className="project-member-body" id={detailsId}>
+      {member.roleDescription && <p className="project-member-purpose">{member.roleDescription}</p>}
+      <MemberModelControl member={member} snapshot={snapshot} language={language} onSave={refresh}
+        summary={{ open: modelOpen, trigger: modelTrigger, toggle: () => setModelOpen(!modelOpen), manager: member.managerId ? name(member.managerId) : tr('mainConversation'),
+          contacts: member.contacts.map(name).join(language === 'zh-CN' ? '、' : ', ') }}/>
+      {modelOpen && <div className="project-member-options">
+        <MemberModelControl member={member} snapshot={snapshot} language={language} onSave={refresh}/>
+      </div>}
+      <div className="project-actions project-member-actions">
+        <Button size="compact" variant="secondary" disabled={!dispatch} data-dispatch-member={member.id}
+          aria-label={tr('dispatchTo',{name:member.name})} onClick={dispatch}><UiIcon name="plus" size={13}/>{tr('dispatch')}</Button>
+        <Button size="compact" onClick={read}>{tr('viewSession')}<UiIcon name="chevronRight" size={12}/></Button>
+        <Button size="compact" data-edit-member={member.id} onClick={edit}>
+          <UiIcon name="compose" size={13}/>{tr('memberSettings')}
+        </Button>
+      </div>
+    </div>}
+  </div>;
 }
 
 function WaitRow({ snapshot, events, memberId, replyTo, tr, openAttempt }: {
@@ -157,7 +195,7 @@ function WaitRow({ snapshot, events, memberId, replyTo, tr, openAttempt }: {
   </div>;
 }
 
-export type ProjectSetupAction = 'manage' | 'member' | 'template';
+export type ProjectSetupAction = 'member' | 'classic';
 
 type ProjectWorkspaceProps = {
   project: ProjectWorkTarget; parentSessionId: string; language: UiLanguage; active: boolean; onClose?(): void;
@@ -218,8 +256,7 @@ export function DraftProjectWorkspace({ projectId, language, onClose, onSetup }:
         <div><h2>{tr('project')}</h2>{name && <small>{name}</small>}</div>
         <TeamSettingsButton language={language} projectId={projectId} sessionId={null} />
       </PanelHeader>
-      <SessionMembersPanel tr={tr} busy={busy} manage={() => void openSetup('manage')}>
-        <TeamSetupActions tr={tr} busy={busy} addMember={() => void openSetup('member')} applyTemplate={() => void openSetup('template')} />
+      <SessionMembersPanel tr={tr} busy={busy} addMember={() => void openSetup('member')} configureClassic={() => void openSetup('classic')}>
         {error && <CollaborationErrorNotice language={language} error={error}/>}
       </SessionMembersPanel>
     </div>
@@ -248,31 +285,12 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
   const { events } = history;
   const [editor, setEditor] = useState<Editor | null>(() => {
     if (initialSetup === 'member') return { kind: 'member', initial: emptyMember() };
-    if (initialSetup === 'template') return { kind: 'template' };
+    if (initialSetup === 'classic') return { kind: 'classic' };
     return null;
   });
-  const [management, setManagement] = useState(!!initialSetup);
-  const overview = useRef<HTMLDivElement>(null);
-  const homeScroll = useRef(0);
-  const managingBefore = useRef(!!initialSetup);
-  const managementOrigin = useRef<HTMLElement | null>(null);
-  function manage(trigger: HTMLButtonElement) {
-    homeScroll.current = overview.current?.scrollTop ?? 0;
-    managementOrigin.current = trigger;
-    setManagement(true);
-  }
   const [receipt, setReceipt] = useState('');
   const head = useRef<HTMLHeadingElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (managingBefore.current === management || !overview.current) return;
-    managingBefore.current = management;
-    overview.current.scrollTop = management ? 0 : homeScroll.current;
-    const trigger = managementOrigin.current;
-    const destination = management ? head.current : trigger?.isConnected && trigger.getClientRects().length
-      ? trigger : overview.current.querySelector<HTMLElement>('[data-project-manage]');
-    destination?.focus({preventScroll:true});
-  }, [management]);
   useLayoutEffect(() => {
     if (active && !workspace.current?.contains(document.activeElement)) head.current?.focus({ preventScroll: true });
   }, [active]);
@@ -292,27 +310,25 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
       const focused = document.activeElement;
       if (focused !== document.body && !workspace.current?.contains(focused)) return;
       if (focused?.matches('select, input, textarea, [contenteditable="true"]')) return;
-      if (!management && !onClose) return;
+      if (!onClose) return;
       event.preventDefault();
-      if (management) setManagement(false);
-      else onClose?.();
+      onClose();
     };
     window.addEventListener('keydown', backOnEscape);
     return () => window.removeEventListener('keydown', backOnEscape);
-  }, [active, management, onClose]);
+  }, [active, onClose]);
   const attention = snapshot ? projectAttention(snapshot) : null;
   const name = (id: string) => snapshot?.members.find(m => m.id === id)?.name ?? id;
   return <div ref={workspace} className="project-work project-workspace" onClickCapture={event=>{
     readerTrigger.current=event.target instanceof Element ? event.target.closest<HTMLElement>('button') : null;
   }}>
-    <div ref={overview} className="project-overview">
+    <div className="project-overview">
       <PanelHeader className="project-rail-heading">
-        {management ? <IconButton data-project-overview-back size="compact" icon="arrowUp" className="project-return-arrow"
-          aria-label={tr('backOverview')} title={tr('backOverview') + ' (Esc)'} aria-keyshortcuts="Escape" onClick={() => setManagement(false)} /> : onClose && <IconButton {...identity.action('close', 'click')} size="compact" onClick={onClose} aria-label={tr('backChat')}
+        {onClose && <IconButton {...identity.action('close', 'click')} size="compact" onClick={onClose} aria-label={tr('backChat')}
           aria-keyshortcuts="Escape" title={tr('backChat') + ' (Esc)'} className="project-return-arrow" icon="arrowUp" />}
-        <div><h2 ref={head} tabIndex={-1}>{tr(management ? 'teamManagement' : 'project')}</h2><small>{projectName}</small></div>
+        <div><h2 ref={head} tabIndex={-1}>{tr('project')}</h2><small>{projectName}</small></div>
         <TeamSettingsButton language={language} projectId={projectId} sessionId={parentSessionId} />
-        {management && snapshot && <Button size="compact" variant="secondary" disabled={!snapshot.members.some(m=>m.enabled)}
+        {snapshot && <Button size="compact" variant="primary" disabled={!dispatchTargets(snapshot,parentSessionId).length}
           data-project-dispatch onClick={()=>setEditor({kind:'dispatch'})}><UiIcon name="plus" size={13}/>{tr('dispatch')}</Button>}
 
       </PanelHeader>
@@ -320,17 +336,8 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
       {!snapshot && !error && <p role="status">{tr('loading')}</p>}
       {snapshot && <>
         <FileApprovalNotices rows={snapshot.pendingFileApprovals ?? []} name={name} open={open} language={language}/>
-        <div className="project-home-sections" hidden={management}>
-          {snapshot.evidenceRequests?.some(request=>request.status==='human') && <EvidenceRequests snapshot={{...snapshot,evidenceRequests:snapshot.evidenceRequests.filter(request=>request.status==='human')}}
-            language={language} refresh={refresh} openAttempt={open}/>}
-          <HumanBlockers snapshot={snapshot} language={language} open={open}/>
-          <NativeDecisionNotices snapshot={snapshot} scopeSessionId={parentSessionId} active={active && !management} language={language} open={open}/>
-          <SessionMembers data={snapshot} sessionId={parentSessionId} language={language} read={readMember} manage={manage}/>
-          <ProjectBus active={active && !management} scope={scope} throughSequence={snapshot.throughSequence} events={events} total={snapshot.busEventCount}
-            members={snapshot.members} tasks={snapshot.tasks} language={language} name={name} inspect={readMember}
-            open={open} earlier={history.more} loading={history.loading} loadEarlier={history.loadEarlier} historyError={history.error} />
-        </div>
-        {management && <>
+        <HumanBlockers snapshot={snapshot} language={language} open={open}/>
+        <NativeDecisionNotices snapshot={snapshot} scopeSessionId={parentSessionId} active={active} language={language} open={open}/>
         <EvidenceRequests key={projectId} snapshot={snapshot} language={language} refresh={refresh} openAttempt={open}/>
         {attention && (attention.incidents.length > 0 || attention.reviews.length > 0 || attention.waiting.length > 0 || attention.memberWaits.length > 0) && <section className="project-panel project-attention">
           <h3><UiIcon name="activity" size={15}/>{tr('attention')}</h3>
@@ -338,30 +345,24 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
             {attention.incidents.map(({ task, attempt, supervision, stage }) => <Button {...identity.action('incident', 'click', { taskId: task.id, attemptId: attempt.id })}
               size="compact" key={attempt.id} title={presentAssignment(task,language).heading} onClick={() => open({ taskId: task.id, attemptId: attempt.id, anchor:incidentAnchor(attempt) })}>
               {name(task.memberId)}{supervision.ownerId && ' → ' + name(supervision.ownerId)} · {tr('supervision.' + stage)}</Button>)}</details>}
-          {attention.reviews.length > 0 && <details><DisclosureSummary><i data-status="pending" />{tr('review.pending')} <b>{attention.reviews.length}</b></DisclosureSummary>
+          {attention.reviews.length > 0 && <details open><DisclosureSummary><i data-status="pending" />{tr('review.pending')} <b>{attention.reviews.length}</b></DisclosureSummary>
             {attention.reviews.map(({ task, attempt }) => <Button size="compact" key={attempt.id} onClick={() => open({ taskId: task.id, attemptId: attempt.id, anchor:'review' })}>
-              {name(task.memberId)} · <span className="project-work-title">{presentAssignment(task,language).heading}</span></Button>)}</details>}
+              {name(task.memberId)} · <span className="project-work-title">{presentAssignment(task,language).heading}</span><small>{tr('viewDelivery')}</small></Button>)}</details>}
           {(attention.waiting.length > 0 || attention.memberWaits.length > 0) && <details><DisclosureSummary><i data-status="waiting" />{tr('waiting')} <b>{attention.waiting.length + attention.memberWaits.length}</b></DisclosureSummary>
             {attention.waiting.map(({ task, attempt }) => <WaitRow key={attempt.id} snapshot={snapshot} events={events} memberId={task.memberId}
               replyTo={attempt.replyTo} tr={tr} openAttempt={() => open({ taskId: task.id, attemptId: attempt.id })} />)}
             {attention.memberWaits.map(wait => <WaitRow key={wait.requestId} snapshot={snapshot} events={events} memberId={wait.memberId} replyTo={wait.replyTo} tr={tr} />)}</details>}
         </section>}
-        <section className="project-panel project-organization">
-          <details className="project-team-actions">
-            <DisclosureSummary><span className="project-section-name"><UiIcon name="subagents" size={15}/>{tr('organization')} <small className="project-count">{snapshot.members.length}</small></span>
-              <span className="project-team-manage">{tr('manage')}</span></DisclosureSummary>
-            <TeamSetupActions tr={tr} addMember={() => setEditor({ kind: 'member', initial: emptyMember() })}
-              applyTemplate={() => setEditor({ kind: 'template' })} />
-          </details>
-          <Organization data={snapshot} language={language} tr={tr} sessionId={parentSessionId} refresh={refresh}
-            read={readMember}
-            edit={m => setEditor({ kind: 'member', initial: { ...m } })} />
-        </section>
+        <SessionMembers snapshot={snapshot} language={language} sessionId={parentSessionId}
+          refresh={refresh} openEditor={setEditor} read={readMember}/>
+        <ProjectTasks snapshot={snapshot} language={language} open={open}/>
+        <ProjectBus active={active} scope={scope} throughSequence={snapshot.throughSequence} events={events} total={snapshot.busEventCount}
+          members={snapshot.members} tasks={snapshot.tasks} language={language} name={name} inspect={readMember}
+          open={open} earlier={history.more} loading={history.loading} loadEarlier={history.loadEarlier} historyError={history.error}/>
         <MessageReviewHistory snapshot={snapshot} language={language} openAttempt={(taskId, attemptId) => open({taskId, attemptId})}/>
-        </>}
         {editor && <>{editor.kind === 'member' ? <MemberEditor language={language} snapshot={snapshot} initial={editor.initial} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }}/>
-          : editor.kind === 'template' ? <ApplyTemplate language={language} snapshot={snapshot} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }} />
-          : <DispatchEditor scopeSessionId={parentSessionId} language={language} snapshot={snapshot} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }} />}</>}
+          : editor.kind === 'classic' ? <ClassicTeamEditor language={language} snapshot={snapshot} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }}/>
+          : <DispatchEditor initialMemberId={editor.memberId} scopeSessionId={parentSessionId} language={language} snapshot={snapshot} onClose={() => setEditor(null)} onSave={() => { setEditor(null); refresh(); }} />}</>}
       </>}
       {receipt && <p role="status" className="project-receipt">{receipt}</p>}
     </div>

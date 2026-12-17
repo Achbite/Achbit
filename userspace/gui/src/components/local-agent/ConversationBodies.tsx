@@ -12,6 +12,7 @@ interface ReadingBodyProps {
   sessionId: string | null;
   createdAt?: string;
   draftCommand?: string;
+  covered?: boolean;
   projection: SessionProjection | null;
   viewport: ConversationViewport;
   children: ReactNode;
@@ -67,8 +68,8 @@ const ReadingBody = memo(function ReadingBody({ view, active }: { view: ReadingV
   useLayoutEffect(() => {
     if (!active) for (const dialog of node.current?.querySelectorAll<HTMLDialogElement>('dialog[open]') ?? []) dialog.close();
   }, [active]);
-  return <div ref={attach} className={active ? 'local-agent__body' : undefined} hidden={!active} inert={!active}
-    data-following-tail={active && viewport.followingLatest || undefined} aria-live={active ? 'polite' : 'off'}
+  return <div ref={attach} className={active ? 'local-agent__body' : undefined} hidden={!active} inert={!active || !!view.covered}
+    data-following-tail={active && viewport.followingLatest || undefined} aria-live={active && !view.covered ? 'polite' : 'off'}
     {...(active ? viewport.bodyHandlers : undefined)}>
     <ReadingBodyActive.Provider value={active}>
       <AgentNavigation.Provider value={view.agentNavigation}>

@@ -117,7 +117,7 @@ window.fetch = async (input, init) => {
   if ((scenario==='reading-rail' || scenario==='navigation') && path.endsWith('/collaboration')) {
     const {action,projectId,scopeSessionId,afterRevision,...identity}=JSON.parse(String(init?.body));
     const member={id:'helper',name:'花名顾问',enabled:true,registrationId:'dsh',contacts:[],subscriptions:[],revision:1};
-    const members=query.has('member-reading')?[{...member,id:'center',name:'项目统筹',sessionId:scopeSessionId,plannerMandate:true},member]:[];
+    const members=query.has('member-reading')?[{...member,id:'center',name:'中心Agent',sessionId:scopeSessionId,plannerMandate:true},member]:[];
     if(memberBenchmark) {
       const makeTask=(n:number) => {
         const rich=n===benchmarkSize-1, t=epoch;

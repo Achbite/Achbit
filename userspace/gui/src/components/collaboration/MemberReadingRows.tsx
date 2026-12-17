@@ -108,7 +108,7 @@ export function MemberMail({row,language,initiallyOpen=false,onDisclosureChange}
   const contacts=sent ? mail.recipients : [mail.sender];
   const other=contacts.map(person=>{
     if (person.name && person.name!==person.id) return person.name;
-    if (person.id.startsWith('coordinator-session:')) return zh?'项目统筹':'Coordinator';
+    if (person.id.startsWith('coordinator-session:')) return zh?'中心Agent':'Center agent';
     return zh?'项目成员':'Team member';
   }).join(zh?'、':', ');
   const label=mail.type==='question' ? (sent ? (zh?'发出问题':'Question sent') : (zh?'收到问题':'Question received')) :

@@ -32,7 +32,7 @@ export async function checkCollaborationEditors({ navigate, evaluate, until, cli
     ['dispatch', 'textarea', 'Review the draft', 'task.create'],
     ['review', 'input[type="number"]', '420', 'reviewRoute.save'],
     ['template', 'input[data-editor-focus]', 'Revised team', 'template.save'],
-    ['apply', 'select[data-editor-focus]', 'template', 'template.apply'],
+    ['apply', 'select[data-editor-focus]', 'team:template', 'template.apply'],
     ['registration', 'input[data-editor-focus]', 'Revised runner', 'registry.save'],
     ['duty', 'input[data-editor-focus]', 'Revised duty', 'rule.save'],
   ];
@@ -68,6 +68,7 @@ export async function checkCollaborationEditors({ navigate, evaluate, until, cli
     }
     await submit(); await waitGuard('saving');
     if (['review','duty'].includes(editor)) assert.equal(await evaluate('window.editorFixture.requests.at(-1).rememberAsDefault'), true);
+    if (editor === 'apply') assert.equal(await evaluate('window.editorFixture.requests.at(-1).rememberAsDefault'),false);
     await finish(true); await waitSaved();
     await record('reload-guard-' + editor, { command, unchanged: true, reverted: true, blockedDuringSave: true, failedDraftRetained: true }, true);
   }
@@ -114,6 +115,24 @@ export async function checkCollaborationEditors({ navigate, evaluate, until, cli
   assert.equal(modelSave.rememberAsDefault,false);
   assert.equal(modelSave.entity.model,'sample');
   await finish(true);
+
+  for (const [lang, prompt] of [['zh-CN','按需求和验收标准独立审查'], ['en-US','Review independently against the request']]) {
+    await view('bus', lang);
+    await until("document.querySelector('.project-classic-entry')");
+    await click('.project-classic-entry');
+    await until(visibleForm);
+    await click(form + ' .project-member-section > summary');
+    const reviewer = '.project-member-fields label:last-child textarea';
+    const value = await valueOf(reviewer);
+    assert.ok(value.startsWith(prompt));
+    await until("document.querySelector('dialog[open] .project-member-fields label:last-child textarea')?.getClientRects().length");
+    await click(form + ' ' + reviewer);
+    await record('classic-reviewer-prompt-' + lang, {visible:true,prompt:value}, true);
+    for (const edit of ['Review the interface only', '']) {
+      await write(reviewer, edit);
+      assert.equal(await valueOf(reviewer),edit);
+    }
+  }
 
   await view('bus');
   await until("document.querySelector('.project-bus-heading')");

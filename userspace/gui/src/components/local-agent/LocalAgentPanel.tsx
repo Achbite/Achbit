@@ -16,6 +16,7 @@ import { useConversationViewport } from './useConversationViewport';
 import { useConversationUpdates, useProfilesUpdated } from './useConversationUpdates';
 import { DismissibleError } from './DismissibleError';
 import { ProjectQuestions } from '../collaboration/ProjectQuestions';
+import { ActiveGraphSession, TeamGraphOutlet } from '../collaboration/TeamGraphRegion';
 import { usesProjectQuestionCards } from '../collaboration/projectView';
 import { CollaborationControl } from '../collaboration/CollaborationControl';
 import { useAgentComposer } from './useAgentComposer';
@@ -189,11 +190,12 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
   );
 
   // The transcript still owns following and the action, even if a layout plugin replaces the editor.
-  const jump = showJumpToLatest && hasConversationContent && (!resourcePreview.expanded || memberView) &&
+  const graphOpen = React.useContext(ActiveGraphSession) === sessionId && !!sessionId;
+  const jump = !graphOpen && showJumpToLatest && hasConversationContent && (!resourcePreview.expanded || memberView) &&
     <JumpToLatest language={language} onClick={scrollToLatest}/>;
 
   return (
-    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section onContextMenuCapture={review.capture} className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
+    <AgentNavigationScope sessionId={sessionId} activeAgent={activeAgent} onCloseAgent={() => { if (activeAgent) requestAgentOverview(activeAgent.parentSessionId); }} tasks={current?.agentTasks} activities={current?.activities} pendingDecisions={current?.pendingAgentDecisions}><section onContextMenuCapture={review.capture} className={`local-agent local-agent--${mode}${headerTarget ? ' local-agent--external-header' : ''}${graphOpen || hasConversationContent || (sessionId && (loading || !projection)) ? '' : ' local-agent--empty'}${resourcePreview.pane.displayed ? ' local-agent--reading' : ''}${resourcePreview.pane.displayed === 'expanded' ? ' local-agent--expanded' : ''}`} style={readerLayout}>
       {review.layer}
       {headerTarget ? createPortal(header, headerTarget) : header}
       <ConversationSurface floatingFor={floatingFor} title={title || t(language, 'agent.conversation.main')} language={language}
@@ -205,7 +207,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           || (projectQuestions && hasQuestionDraft) || current?.pendingAgentDecisions?.length)}
         modelRequest={composer.modelPanelRequest?.sequence}>
       <div className="local-agent__viewport">
-      <ConversationBodies sessionId={sessionId} createdAt={activeSummary?.createdAt} projection={projection} viewport={viewport} draftCommand={localInputs[0]?.commandId}>
+      <ConversationBodies covered={graphOpen} sessionId={sessionId} createdAt={activeSummary?.createdAt} projection={projection} viewport={viewport} draftCommand={localInputs[0]?.commandId}>
         <ConversationTranscript
           layoutCache={conversationLayouts.current}
           displaySettledRunIds={display.displaySettledRunIds}
@@ -239,6 +241,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
         {mode !== 'panel' && !!display.artifacts.length && <ArtifactShortcuts location="shortcuts"
           title={t(language, 'achbitGui.outputs.title')} artifacts={display.artifacts} />}
       </ConversationBodies>
+      {sessionId && <TeamGraphOutlet sessionId={sessionId}/>}
       {jump && (accessoryDock?.isConnected ? createPortal(jump, accessoryDock) : jump)}
       </div>
 

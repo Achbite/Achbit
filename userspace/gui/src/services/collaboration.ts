@@ -22,6 +22,11 @@ export const collaboration = {
   },
   setFailureReviewer: (projectId:string, scopeSessionId:string, reviewerId:string|null) =>
     call({action:'team.setFailureReviewer',projectId,scopeSessionId,reviewerId,requestId:crypto.randomUUID()}),
+  setClassic: (projectId: string, scopeSessionId: string, requestId: string, choices: {
+    enabled: boolean; plannerId?: string; workerIds?: string[]; reviewerId?: string; templateId?: string; templateRevision?: number;
+    bindings?: import('@achbit/protocol').RoleBinding[];
+    roleModels?: import('@achbit/protocol').ClassicRoleModels;
+  }) => call({ action:'team.setClassic', projectId, scopeSessionId, requestId, ...choices }),
   setCustomizationPolicy: (projectId: string, scopeSessionId: string, enabled: boolean) =>
     call({action:'team.setCustomizationPolicy', projectId, scopeSessionId, enabled, requestId:crypto.randomUUID()}),
   async busPage(projectId: string, scopeSessionId: string, filters: CollaborationBusFilter | undefined, signal: AbortSignal, beforeSequence?: number) {
@@ -45,9 +50,10 @@ export const collaboration = {
   templates: (signal?: AbortSignal) => call<{ templates: CollaborationTemplate[] }>({ action: 'template.list' }, signal),
   deleteTemplate: (template:CollaborationTemplate, requestId:string) =>
     call({action:'template.delete', templateId:template.id, expectedRevision:template.revision, requestId}),
-  saveTemplate: (entity: CollaborationTemplate) => call({ action: 'template.save', entity, expectedRevision: entity.revision }),
-  applyTemplate: (projectId: string, templateId: string, templateRevision: number, requestId: string, managerId?: string, scopeSessionId?: string) =>
-    call({ action: 'template.apply', projectId, templateId, templateRevision, requestId, managerId, scopeSessionId }),
+  saveTemplate: (entity: CollaborationTemplate) => call<CollaborationTemplate>({ action: 'template.save', entity, expectedRevision: entity.revision }),
+  applyTemplate: (projectId: string, templateId: string, templateRevision: number, requestId: string, managerId?: string, scopeSessionId?: string, rememberAsDefault?:boolean,
+    bindings?:import('@achbit/protocol').RoleBinding[]) =>
+    call({ action: 'template.apply', projectId, templateId, templateRevision, requestId, managerId, scopeSessionId, rememberAsDefault, bindings }),
   registrations: (signal?: AbortSignal) => call<{ registrations: CollaborationRegistration[] }>({ action: 'registry.list' }, signal),
   saveRegistration: (entity: CollaborationRegistration) => call<CollaborationRegistration>({ action: 'registry.save', entity, expectedRevision: entity.revision }),
   account: async (id:string, action:ExternalAccountAction, signal:AbortSignal, attemptId?:string, target?:ExternalMemberAccountTarget) => {
@@ -66,8 +72,9 @@ export const collaboration = {
   removeRegistration: (entry: CollaborationRegistration, instanceId: string) => call<RegistrationRemovalReceipt>({
     action: 'registry.remove', id: entry.id, expectedRevision: entry.revision, instanceId,
   }),
-  saveMember: (projectId: string, entity: CollaborationMember, adoptRegistration = false, scopeSessionId?: string, rememberAsDefault?: boolean) =>
-    call({ action: 'member.save', projectId, entity, expectedRevision: entity.revision, adoptRegistration, scopeSessionId, rememberAsDefault }),
+  saveMember: (projectId: string, entity: CollaborationMember, adoptRegistration = false, scopeSessionId?: string, rememberAsDefault?: boolean,
+    reciprocalContacts?: Array<{id:string;revision:number}>) =>
+    call({ action: 'member.save', projectId, entity, expectedRevision: entity.revision, adoptRegistration, scopeSessionId, rememberAsDefault, reciprocalContacts }),
   retireMember: (projectId:string, scopeSessionId:string, member:CollaborationMember, policy:MemberRetirementPolicy, requestId:string, replacementMemberId?:string, rememberAsDefault=false) =>
     call<MemberRetirementReceipt>({action:'member.retire', projectId,scopeSessionId,memberId:member.id,expectedRevision:member.revision,requestId,policy,replacementMemberId,rememberAsDefault}),
   decideEvidence: (projectId: string, approvalId: string, decision: 'allow' | 'deny', scopeSessionId?:string) =>
@@ -80,8 +87,8 @@ export const collaboration = {
     call<{ eligible: boolean; targetId: string; reason: string }>({ action: 'rule.preview', projectId, scopeSessionId, ruleId }),
   changeTask: (action: 'retry' | 'cancel', projectId: string, taskId: string, requestId: string, scopeSessionId?:string, attemptId?:string) =>
     call({ action: action === 'retry' ? 'task.retry' : 'task.cancel', projectId, scopeSessionId, taskId, attemptId, requestId }),
-  dispatch: (projectId: string, memberId: string, title: string, dependsOn: string[], requestId: string, scopeSessionId?: string) =>
-    call({ action: 'task.create', projectId, memberId, title, dependsOn, requestId, scopeSessionId }),
+  dispatch: (projectId: string, memberId: string, title: string, dependsOn: string[], requestId: string, scopeSessionId?: string, deliverTo?:string) =>
+    call({ action: 'task.create', projectId, memberId, title, dependsOn, requestId, scopeSessionId, deliverTo }),
   memberHistory: (target: MemberHistoryTarget, signal: AbortSignal, options: MemberHistoryOptions = {}) =>
     call<CollaborationMemberHistory>({ action: 'member.history', ...target, ...options, limit:20 }, signal),
   snapshot: (projectId: string, signal?: AbortSignal, scopeSessionId?: string, afterRevision?: string) =>

@@ -2,16 +2,17 @@ import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import { useEffect, useState } from 'react';
 import type { CollaborationSnapshot, CollaborationTemplate } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
-import { Button, NativeSelect, PanelHeader, ToggleSwitch } from '../../ui-components';
+import { TemplateGraph } from './TemplateGraph';
+import { Button, DisclosureSummary, NativeSelect, PanelHeader, ToggleSwitch } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
-import { projectText } from './projectView';
+import { projectRoster, projectText } from './projectView';
 import { useRegistrations, useRegistryChoice } from './useRegistrations';
 import { Editor } from './Editor';
 
 type TemplateRole = CollaborationTemplate['members'][number];
-const blankRole = (): TemplateRole => ({ id: crypto.randomUUID(), name: '', registrationId: 'native', contacts: [], subscriptions: [] });
+export const blankRole = (): TemplateRole => ({ id: crypto.randomUUID(), name: '', contacts: [], subscriptions: [] });
 
-function useTemplates(active: boolean) {
+export function useTemplates(active: boolean) {
   const [templates, setTemplates] = useState<CollaborationTemplate[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -61,7 +62,7 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
       {current ? <section className="project-panel"><PanelHeader><h3>{current.name}</h3></PanelHeader>
         <p className="project-hint">{tr('templateScope')}</p>
         {current.members.map(m => <div key={m.id} className="project-item"><strong>{m.name}</strong>
-          {m.roleDescription && <small>{m.roleDescription}</small>}<small>{m.registrationId} · {m.model || tr('runtimeDefault')} · {m.effort || tr('runtimeDefault')}</small></div>)}
+          {m.roleDescription && <small>{m.roleDescription}</small>}<small>{m.registrationId ? [m.registrationId,m.model,m.effort].filter(Boolean).join(' · ') : tr('bindLater')}</small></div>)}
         <div className="project-actions"><Button size="compact" onClick={() => setEditing(current)}>{tr('edit')}</Button>
           <Button size="compact" onClick={() => setEditing({ ...current, id: crypto.randomUUID(), name: tr('copyName',{ name: current.name }), revision: 0 })}>{tr('duplicate')}</Button>
           <Button size="compact" disabled={removalBusy} onClick={()=>{setRemovalError('');setRemoving(current.id);}}>{tr('removeTemplate')}</Button></div>
@@ -75,8 +76,27 @@ export function TemplateLibrary({ language, active, adding, endAdding, initialSe
   </>;
 }
 
-function TemplateEditor({ initial, language, onClose, onSave }: {
+// Receiving reports does not confer authority to delegate work.
+export function reportingCandidates<T extends { id: string; managerId?: string }>(members: T[], currentId?: string) {
+  if (!currentId) return members;
+  const children = new Map<string, string[]>();
+  for (const row of members) {
+    if (!row.managerId) continue;
+    if (!children.has(row.managerId)) children.set(row.managerId, []);
+    children.get(row.managerId)!.push(row.id);
+  }
+  const excluded = new Set([currentId]);
+  for (const parent of excluded) for (const child of children.get(parent) ?? []) excluded.add(child);
+  return members.filter(row => !excluded.has(row.id));
+}
+
+function parseTags(text:string) {
+  return [...new Set(text.split(/[,，]/).map(tag=>tag.trim()).filter(Boolean))];
+}
+
+export function TemplateEditor({ initial, language, onClose, onSave, onCreated, showGraph }: {
   initial: CollaborationTemplate; language: UiLanguage; onClose(): void; onSave(): void;
+  onCreated?(saved:CollaborationTemplate):void; showGraph?:boolean;
 }) {
   const tr = projectText(language);
   const registry = useRegistrations(true);
@@ -84,10 +104,22 @@ function TemplateEditor({ initial, language, onClose, onSave }: {
   const [roleId, setRoleId] = useState(initial.members[0]?.id ?? '');
   const member = draft.members.find(r => r.id === roleId);
   const others = draft.members.filter(r => r.id !== roleId);
+  const managers = reportingCandidates(others, roleId);
+  const reviewers = draft.members.filter(role=>!role.registrationId || registry.entries.some(registration=>
+    registration.id===role.registrationId && registration.enabled && !registration.pendingRemoval &&
+    registration.launchMode!=='manual' && ['native','pi','dsh','codex'].includes(registration.kind)));
   const [types, setTypes] = useState<Record<string,string>>({});
   const [subscriptions, setSubscriptions] = useState<Record<string,string>>({});
   function edit(patch: Partial<TemplateRole>) {
     setDraft({ ...draft, members: draft.members.map(m => m.id === roleId ? { ...m, ...patch } : m) });
+  }
+  function connect(peer:string, enabled:boolean) {
+    setDraft({...draft, members:draft.members.map(role=>{
+      const other=role.id===roleId ? peer : role.id===peer ? roleId : undefined;
+      if(!other) return role;
+      const contacts=(role.contacts ?? []).filter(id=>id!==other);
+      return {...role, contacts:enabled ? [...contacts,other] : contacts};
+    })});
   }
   function add() {
     const item = blankRole();
@@ -103,62 +135,125 @@ function TemplateEditor({ initial, language, onClose, onSave }: {
     types[role.id + ':receiveTypes'] ?? role.receiveTypes?.join(', ') ?? '',
     subscriptions[role.id] ?? role.subscriptions?.join(', ') ?? '',
   ]);
-  return <Editor draft={[draft, roleInputs]} title={tr('template')} language={language} onClose={onClose} onSave={onSave} submit={() => collaboration.saveTemplate(draft)}>
+  return <Editor draft={[draft, roleInputs]} title={tr(showGraph ? 'customTeam' : 'template')} language={language} onClose={onClose} onSave={onSave} submitLabel={tr('saveStructure')} submit={async () => {
+    if (draft.members.some(role=>!role.name.trim())) throw new Error(tr('missingRoleName'));
+    const saved = await collaboration.saveTemplate(draft);
+    onCreated?.(saved);
+  }}>
     <label>{tr('templateName')}<input data-editor-focus required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <PanelHeader><h3>{tr('roles')}</h3><Button size="compact" onClick={add}>{tr('addMember')}</Button></PanelHeader>
     <NativeSelect aria-label={tr('roles')} value={roleId} onChange={e => setRoleId(e.target.value)}>
       {draft.members.map((m, i) => <option key={m.id} value={m.id}>{m.name || tr('newRole',{ n: i + 1 })}</option>)}</NativeSelect>
-    <label>{tr('problem.reviewer')}<NativeSelect value={draft.failureReviewerRoleId ?? ''} onChange={e=>setDraft({...draft,failureReviewerRoleId:e.target.value||undefined})}>
-      <option value="">{tr('problem.automaticReviewer')}</option>
-      {draft.members.filter(role=>registry.entries.some(r=>r.id===role.registrationId && r.enabled && !r.pendingRemoval && r.launchMode!=='manual' && ['native','pi','dsh','codex'].includes(r.kind))).map(role=><option key={role.id} value={role.id}>{role.name}</option>)}
-    </NativeSelect></label>
+    {member && <details className="project-member-section" open={showGraph}>
+      <DisclosureSummary>{tr('graph.title')}</DisclosureSummary>
+      <TemplateGraph roles={draft.members} selected={member} managers={managers} tr={tr} select={setRoleId}
+        reportTo={managerId=>edit({managerId})} connect={connect}/>
+    </details>}
     {member && <>
-      <label>{tr('name')}<input value={member.name} required onChange={e => edit({ name: e.target.value })} /></label>
-      <label>{tr('roleDescription')}<textarea value={member.roleDescription ?? ''} onChange={e => edit({ roleDescription: e.target.value })} /></label>
-      <label>{tr('binding')}<NativeSelect required value={member.registrationId} onChange={e => edit({ registrationId: e.target.value })}>
-        {registry.entries.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</NativeSelect></label>
-      {registry.error && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
-      <div className="project-pair">{(['model','effort'] as const).map(key => <label key={key}>{tr(key)}<input value={member[key] ?? ''}
-        placeholder={registry.entries.find(r => r.id === member.registrationId)?.[key] || tr('runtimeDefault')} onChange={e => edit({ [key]: e.target.value })}/></label>)}</div>
-      <label>{tr('manager')}<NativeSelect value={member.managerId ?? ''} onChange={e => edit({ managerId: e.target.value || undefined })}>
-        <option value="">{tr('lead')}</option>{others.filter(r => r.canDelegate).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</NativeSelect></label>
-      {others.length > 0 && <fieldset className="project-choice-set"><legend>{tr('contacts')}</legend>{others.map(r => <label className="project-check" key={r.id}><input type="checkbox"
-        checked={member.contacts?.includes(r.id) ?? false} onChange={e => edit({ contacts: e.target.checked ? [...member.contacts ?? [],r.id] : member.contacts?.filter(id => id !== r.id) })} />{r.name}</label>)}</fieldset>}
-      <div className="project-pair">{(['sendTypes','receiveTypes'] as const).map(key => {
-        const textKey = member.id + ':' + key;
-        return <label key={key}>{tr(key)}<input placeholder={tr('allTypes')} value={types[textKey] ?? member[key]?.join(', ') ?? ''}
-          onChange={e => { const text = e.target.value; setTypes({ ...types, [textKey]: text });
-            edit({ [key]: text.trim() ? [...new Set(text.split(/[,，]/).map(s => s.trim()).filter(Boolean))] : undefined }); }}/></label>;
-      })}</div>
-      <label>{tr('subscriptions')}<input value={subscriptions[member.id] ?? member.subscriptions?.join(', ') ?? ''} onChange={e => {
-        setSubscriptions({ ...subscriptions, [member.id]: e.target.value }); edit({ subscriptions: [...new Set(e.target.value.split(/[,，]/).map(v => v.trim()).filter(Boolean))] });
-      }} /></label>
-      {(['canDelegate','canBroadcast'] as const).map(key => <label className="project-check" key={key}><ToggleSwitch checked={member[key] ?? false}
-        onChange={e => edit({ [key]: e.target.checked })} />{tr(key)}</label>)}
+      <div className="project-pair">
+        <label>{tr('name')}<input value={member.name} required onChange={e => edit({ name: e.target.value })} /></label>
+        <label>{tr('reportsTo')}<NativeSelect value={member.managerId ?? ''} onChange={e => edit({managerId:e.target.value || undefined})}>
+          <option value="">{tr('graph.lead')}</option>{managers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+        </NativeSelect></label>
+      </div>
+      <label>{tr('rolePrompt')}<textarea value={member.roleDescription ?? ''} onChange={e => edit({ roleDescription: e.target.value })} /></label>
+      <details className="project-member-section">
+        <DisclosureSummary>{tr('bindingDefault')}<small>{member.registrationId || tr('bindLater')}</small></DisclosureSummary>
+        <div className="project-member-fields">
+          <label>{tr('executorName')}<NativeSelect value={member.registrationId ?? ''}
+            onChange={e=>edit({registrationId:e.target.value || undefined,model:undefined,effort:undefined})}>
+            <option value="">{tr('bindLater')}</option>
+            {registry.entries.filter(r=>r.enabled && !r.pendingRemoval).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+          </NativeSelect></label>
+          {member.registrationId && <div className="project-pair">{(['model','effort'] as const).map(key => <label key={key}>{tr(key)}<input value={member[key] ?? ''}
+            placeholder={registry.entries.find(r => r.id === member.registrationId)?.[key] || tr('runtimeDefault')} onChange={e => edit({ [key]: e.target.value })}/></label>)}</div>}
+          {registry.error && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
+        </div>
+      </details>
+      <details className="project-member-section">
+        <DisclosureSummary>{tr('memberCoordination')}</DisclosureSummary>
+        <div className="project-member-fields">
+          <label>{tr('problem.reviewer')}
+            <NativeSelect value={draft.failureReviewerRoleId ?? ''}
+              onChange={e=>setDraft({...draft,failureReviewerRoleId:e.target.value || undefined})}>
+              <option value="">{tr('problem.automaticReviewer')}</option>
+              {reviewers.map(role=><option key={role.id} value={role.id}>{role.name}</option>)}
+            </NativeSelect>
+          </label>
+          {others.length > 0 && <fieldset className="project-choice-set">
+            <legend>{tr('mutualContacts')}</legend>
+            {others.map(peer=><label className="project-check" key={peer.id}>
+              <input type="checkbox" checked={!!member.contacts?.includes(peer.id) && !!peer.contacts?.includes(member.id)}
+                onChange={e=>connect(peer.id,e.target.checked)}/>
+              {peer.name}
+            </label>)}
+          </fieldset>}
+          <div className="project-pair">
+            {(['sendTypes','receiveTypes'] as const).map(key=>{
+              const textKey = member.id + ':' + key;
+              return <label key={key}>{tr(key)}
+                <input placeholder={tr('allTypes')} value={types[textKey] ?? member[key]?.join(', ') ?? ''}
+                  onChange={e=>{
+                    const text = e.target.value;
+                    setTypes({...types, [textKey]:text});
+                    edit({[key]:text.trim() ? parseTags(text) : undefined});
+                  }}/>
+              </label>;
+            })}
+          </div>
+          <label>{tr('subscriptions')}
+            <input value={subscriptions[member.id] ?? member.subscriptions?.join(', ') ?? ''}
+              onChange={e=>{
+                setSubscriptions({...subscriptions, [member.id]:e.target.value});
+                edit({subscriptions:parseTags(e.target.value)});
+              }}/>
+          </label>
+          {(['canDelegate','canBroadcast'] as const).map(key=><label className="project-check" key={key}>
+            <ToggleSwitch checked={member[key] ?? false} onChange={e=>edit({[key]:e.target.checked})}/>{tr(key)}
+          </label>)}
+        </div>
+      </details>
       {others.length > 0 && <Button size="compact" onClick={remove}>{tr('removeRole')}</Button>}
     </>}
   </Editor>;
 }
 
-export function ApplyTemplate({ language, snapshot, onClose, onSave }: { language: UiLanguage; snapshot: CollaborationSnapshot; onClose(): void; onSave(): void }) {
+export function ManagerSelect({ snapshot, language, memberId, value, onChange, label }: {
+  snapshot: CollaborationSnapshot; language: UiLanguage; memberId?: string; value?: string; label?: string;
+  onChange(value?: string): void;
+}) {
+  const { lead, members } = projectRoster(snapshot);
+  if (lead && memberId === lead.id) return null;
   const tr = projectText(language);
-  const library = useTemplates(true);
-  const [templateId, setTemplateId] = useState('');
-  const [managerId, setManagerId] = useState('');
-  const [request, setRequest] = useState({ key: '', id: crypto.randomUUID() });
-  const template = library.templates.find(t => t.id === templateId);
-  return <Editor draft={[templateId, managerId]} title={tr('applyTemplate')} language={language} onClose={onClose} onSave={onSave} submit={() => {
-    if (!template) throw new Error(tr('choose'));
-    const key = JSON.stringify([template.id, template.revision, managerId]);
-    const id = request.key === key ? request.id : crypto.randomUUID(); setRequest({ key, id });
-    return collaboration.applyTemplate(snapshot.projectId, template.id, template.revision, id, managerId || undefined, snapshot.scopeSessionId);
-  }}>
-    <label>{tr('template')}<NativeSelect data-editor-focus value={templateId} required onChange={e => setTemplateId(e.target.value)}>
-      <option value="">{tr('choose')}</option>{library.templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</NativeSelect></label>
-    {library.error && <CollaborationErrorNotice language={language} error={library.error} onRetry={library.refresh}/>}
-    {template && <p>{template.members.map(m => m.name).join(', ')}</p>}
-    <label>{tr('manager')}<NativeSelect value={managerId} onChange={e => setManagerId(e.target.value)}><option value="">{tr('lead')}</option>
-      {snapshot.members.filter(m => m.enabled && m.canDelegate).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</NativeSelect></label>
-    <p className="project-hint">{tr('templateScope')}</p>
-  </Editor>;
+  const managers = reportingCandidates(members, memberId).filter(m => m.id === value || (m.enabled && (!m.lifecycle || m.lifecycle === 'active')));
+  return <label>{label ?? tr('reportsTo')}
+    <NativeSelect value={value || lead?.id || ''} onChange={event => onChange(event.target.value || undefined)}>
+      <option value={lead?.id ?? ''}>{lead?.name ?? tr('mainConversation')}</option>
+      {managers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+    </NativeSelect>
+  </label>;
+}
+
+export function TeamPreview({template, snapshot, language, managerId, onManagerChange}: {
+  template:CollaborationTemplate; snapshot:CollaborationSnapshot; language:UiLanguage;
+  managerId:string; onManagerChange(id?:string):void;
+}) {
+  const tr=projectText(language);
+  const {lead}=projectRoster(snapshot);
+  const parent=snapshot.members.find(m=>m.id===managerId) ?? lead;
+  return <>
+    <ManagerSelect snapshot={snapshot} language={language} label={tr('topReportsTo')} value={managerId} onChange={onManagerChange}/>
+    <ul className="project-team-preview">
+      {template.members.map(role=>{
+        const existing=snapshot.members.some(m=>m.templateId===template.id && m.templateMemberKey===role.id);
+        const manager=template.members.find(m=>m.id===role.managerId) ?? parent;
+        return <li key={role.id}>
+          <strong>{role.name}</strong>
+          <small>{tr('reportsToName',{name:manager?.name ?? tr('graph.lead')})}</small>
+          <small>{tr(existing?'teamUpdate':'teamInsert')}</small>
+        </li>;
+      })}
+    </ul>
+    <small>{tr('teamLinksHint')}</small>
+  </>;
 }

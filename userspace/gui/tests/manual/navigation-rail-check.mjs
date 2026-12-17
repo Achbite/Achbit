@@ -293,8 +293,8 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
               await click(group + ' input[value=' + role + ']');
               await until(currentSelection(role));
               if (role === 'planner') {
-                await until("document.querySelector('#project-work-open')");
-                assert.equal(await evaluate("!!document.querySelector('.project-rail-expanded')"), false);
+                await until("document.querySelector('.project-rail-expanded .project-rail-heading')");
+                assert.equal(await evaluate("!!document.querySelector('#project-work-open, [data-project-manage]')"), false);
               }
             }
             const commands = await evaluate("window.echoFixture.attempts().slice(-2).map(c=>[c.sessionId,c.type,c.role])");

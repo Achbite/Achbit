@@ -9,7 +9,7 @@ import { Button, RadioSegment, SegmentedControl, UiIcon } from '../../ui-compone
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { requestReader } from '../local-agent/readerState';
 import { EvidenceRequests } from './ProjectGovernance';
-import { projectAttention, projectText, useCollaborationMode, useProject } from './projectView';
+import { projectAttention, projectRoster, projectText, useCollaborationMode, useProject } from './projectView';
 import './collaboration.css';
 
 export function CollaborationControl({ language, disabled }: { language: UiLanguage; disabled: boolean }) {
@@ -55,6 +55,7 @@ export function ProjectWorkSummary({ active, language, onOpen }: { active: boole
   const { snapshot, error, refresh } = useProject(projectId, active, sessionId);
   if (!projectId) return null;
   const attention = snapshot ? projectAttention(snapshot) : null;
+  const roster = snapshot && projectRoster(snapshot, sessionId);
   return <section className="achbit-gui-task-list-card project-work-summary">
     <header className="project-work-summary__heading">
       <h2>{tr('project')}</h2>
@@ -74,13 +75,14 @@ export function ProjectWorkSummary({ active, language, onOpen }: { active: boole
         if (task) requestReader(sessionId,{kind:'agent',parentSessionId:sessionId,project:{projectId,memberId:task.memberId,attempt}});
       }}/>
     </>}
-    {snapshot ? <>
-      <p>{tr('summary', { members: snapshot.members.filter(member => member.enabled).length,
+    {snapshot && roster ? <>
+      {roster.lead && <p>{tr('mainConversation')} · {roster.lead.name}</p>}
+      <p>{tr('summary', { members: roster.members.length,
         running: snapshot.tasks.filter(task => task.status === 'running').length, queued: snapshot.tasks.filter(task => task.status === 'queued').length })}</p>
       {attention && (attention.reviews.length > 0 || attention.waiting.length + attention.memberWaits.length > 0) && <p className="project-summary-status">
         {attention.reviews.length > 0 && <span>{tr('review.pending')} {attention.reviews.length}</span>}
         {attention.waiting.length + attention.memberWaits.length > 0 && <span>{tr('waiting')} {attention.waiting.length + attention.memberWaits.length}</span>}</p>}
-      {!snapshot.members.some(member => member.enabled) && <p>{tr('noEligibleMember')}</p>}
+      {!roster.members.some(member => member.enabled) && <p>{tr('noEligibleMember')}</p>}
     </> : sessionId && !error && <p role="status">{tr('loading')}</p>}
     {error && <CollaborationErrorNotice language={language} error={error} onRetry={refresh}/>}
   </section>;

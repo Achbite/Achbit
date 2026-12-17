@@ -26,8 +26,7 @@ export async function checkMemberRichScale({navigate,evaluate,click,until,cmd,fr
     await cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-benchmark':'1',size:String(size),delay:'150'});
     await evaluate('window.echoFixture.readingContent("project")');
-    await until('document.querySelector("#project-work-open")');
-    await click('#project-work-open');
+    await until('document.querySelector(".project-rail-expanded [data-project-dispatch]")');
     const cold=await entry();
     await until('window.echoFixture.readerBenchmark().attemptReads>=10');
     const mounted=await evaluate('document.querySelectorAll(".project-member-history [data-attempt-id]").length');

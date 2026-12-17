@@ -82,7 +82,7 @@ test('selecting the collaboration radio from minimal restores full through the S
 });
 
 for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'project' : 'independent'} drafts reveal team setup before a message and resume a single scoped session after a lost receipt`, async t => {
-  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }, {CollaborationControl, ProjectWorkSummary}] =
+  const [{ useLocalAgentStore: store }, { useCollaborationMode }, { default: TaskPanel }, { ConversationDisplayProvider }, {CollaborationControl}] =
     await loadGuiModules(t, ['/src/state/localAgentStore.ts', views, '/src/achbit-gui/layout/AchbitTaskPanel.tsx',
       '/src/components/local-agent/ConversationDisplayProvider.tsx','/src/components/collaboration/CollaborationControl.tsx']);
   const service = new SessionService(new InMemoryCommandJournal(), { async create() {
@@ -116,12 +116,11 @@ for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'projec
     if (url.pathname.endsWith('/projection')) return ok(await service.snapshot(created.sessionId));
     assert.fail(url.pathname);
   });
-  function renderRail(open = false) {
+  function renderRail() {
     Object.assign(store.getInitialState(), store.getState());
     function Rail() {
       const { collaborationProjectId } = useCollaborationMode();
       const rail = TaskPanel({ active: true, language: 'en-US', collaborationProjectId, projection: store.getState().projection });
-      if (open && rail.type === 'aside') findReactElement(rail, node => node.type === ProjectWorkSummary).props.onOpen(collaborationProjectId);
       return rail;
     }
     return renderToStaticMarkup(createElement(ConversationDisplayProvider, null, createElement(Rail)));
@@ -131,12 +130,12 @@ for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'projec
   assert.match(mode,/value="planner"/);
   assert.equal(store.getState().sessionId,null);assert.deepEqual(creates,[]);
   await store.getState().setCollaborationRole('planner');
-  assert.match(renderRail(), /id="project-work-open"/);
-  assert.doesNotMatch(renderRail(), /project-rail-expanded|data-project-manage/);
-  assert.match(renderRail(true), /data-project-manage/);
-  assert.match(renderRail(true), /Add member/i);
-  assert.match(renderRail(true), /Apply template/i);
-  assert.doesNotMatch(renderRail(true), /achbit-gui-task-list-card/);
+  assert.match(renderRail(), /project-rail-expanded/);
+  assert.doesNotMatch(renderRail(), /id="project-work-open"|data-project-manage|data-project-overview-back/);
+  assert.match(renderRail(), /project-session-members/);
+  assert.match(renderRail(), /Add member/i);
+  assert.match(renderRail(), /Apply template/i);
+  assert.doesNotMatch(renderRail(), /achbit-gui-task-list-card/);
   await store.getState().setCollaborationRole('standard');
   assert.match(renderRail(), /achbit-gui-task-list-card/);
   assert.deepEqual(creates, []);
@@ -152,9 +151,9 @@ for (const projectId of ['project:team-setup',null]) test(`${projectId ? 'projec
   assert.deepEqual(commands.map(cmd => cmd.type), ['session.collaboration.set']);
   assert.equal(store.getState().projection.collaborationRole, 'planner');
   assert.equal(store.getState().projection.run, null);
-  assert.match(renderRail(), /id="project-work-open"/);
-  assert.doesNotMatch(renderRail(), /project-rail-expanded/);
-  assert.match(renderRail(true), /project-rail-expanded/);
+  assert.match(renderRail(), /project-rail-expanded/);
+  assert.match(renderRail(), /project-rail-heading/);
+  assert.doesNotMatch(renderRail(), /id="project-work-open"|data-project-manage/);
   await store.getState().sendMessage('First team message');
   assert.equal(creates.length, 2);
   assert.deepEqual(commands.map(cmd => [cmd.type, cmd.sessionId]),
@@ -1320,4 +1319,239 @@ test('a read-only observer cannot activate an empty team, even after a planner d
   assert.equal(pending[5].afterRevision,'v4');
   planner.unsubscribe(); readOnly.unsubscribe();
   assert.equal(pending[5].signal.aborted,true);
+});
+
+
+test('a portable copy keeps selected roles, restricted reporting and prompts without local executors', async t=>{
+  const [{classicStructure}]=await loadGuiModules(t,['/src/components/collaboration/RoleBindings.tsx']);
+  const identity=(id,contacts=[],managerId='owner')=>({id,name:id,registrationId:'local',contacts,managerId,
+    subscriptions:['tag'],sendTypes:['question'],canDelegate:true});
+  const rows=[{id:'planner',member:identity('design',['code','omitted'])},
+    {id:'worker',member:identity('code',['design'])},
+    {id:'worker-2',member:identity('docs',[],'code')},
+    {id:'reviewer',member:identity('audit')}];
+  const copy=classicStructure(rows,{worker:{roleDescription:'Write tests'}},'audit');
+  assert.deepEqual(copy.members.map(m=>m.contacts),[['worker'],['planner'],[],[]]);
+  assert.equal(copy.members[2].managerId,'worker');
+  assert.equal(copy.members[1].roleDescription,'Write tests');
+  assert.deepEqual(copy.members[0].sendTypes,['question']);
+  assert.equal(copy.failureReviewerRoleId,'reviewer');
+  assert.ok(copy.members.every(m=>!m.registrationId));
+  assert.equal(classicStructure([{id:'planner',center:true},...rows.slice(1)],{}).members.length,3);
+  const basic=classicStructure([{id:'planner'},{id:'worker'},{id:'reviewer'}],{});
+  assert.deepEqual(basic.members[0].contacts,['worker','reviewer']);
+});
+
+test('forwarding uses ordinary message permissions and only changes the targeted role', async t=>{
+  const [{deliveryTargets},{selectedBindings,changeExecutor,templateRows}]=await loadGuiModules(t,[
+    '/src/components/collaboration/ProjectEditors.tsx','/src/components/collaboration/RoleBindings.tsx']);
+  const members=['a','b','c','d','e'].map(id=>({id,enabled:id!=='e'}));
+  const teamRoutes=members.map(({id})=>({from:'b',to:id,message:id!=='c',question:true,delegate:true}));
+  assert.deepEqual(deliveryTargets({members,teamRoutes},'b').map(m=>m.id),['a','d']);
+  assert.deepEqual(deliveryTargets({members,teamRoutes},'a'),[]);
+  const roles=[{id:'plan',name:'Planner'},{id:'do',name:'Worker',registrationId:'registered',model:'m'}];
+  const rows=templateRows(roles);
+  assert.equal(rows[0].registrationId,'');
+  const patch={plan:changeExecutor(rows[0],'native')};
+  assert.deepEqual(selectedBindings(rows,patch),[{id:'plan',registrationId:'native',model:'',effort:''}]);
+  assert.equal(roles[0].registrationId,undefined);
+  assert.equal(rows[1].model,'m');
+});
+
+test('direct dispatch uses a live non-coordinator and task dependencies keep their scope', async t => {
+  const [{dispatchTargets, DispatchEditor},{ProjectTasks}] = await loadGuiModules(t, [
+    '/src/components/collaboration/ProjectEditors.tsx', '/src/components/collaboration/ProjectTasks.tsx',
+  ]);
+  const info={registrationDefaults:{name:'Local',model:'alpha',effort:'max'},enabled:true,contacts:[]};
+  const member={...info,id:'actor',name:'Writer'};
+  const snapshot = {projectId:'p',scopeSessionId:'s',members:[
+    member,{...info,id:'root',sessionId:'s'}, {...info,id:'off',enabled:false},
+    {...info,id:'leaving',lifecycle:'draining'}, {...info,id:'c',plannerMandate:true},
+  ], tasks:[
+    {id:'first',title:'Prepare',memberId:'actor',status:'succeeded',dependsOn:[],attempts:[]},
+    {id:'second',title:'Verify',memberId:'actor',status:'queued',dependsOn:['first'],attempts:[]},
+  ]};
+  assert.deepEqual(dispatchTargets(snapshot,'s'),[member]);
+  const render = (component, props) => renderToStaticMarkup(createElement(component,{language:'en-US',snapshot,...props}));
+  const tasks=render(ProjectTasks,{open(){}});
+  assert.match(tasks,/Team tasks/);
+  assert.match(tasks,/Verify/);
+  assert.match(tasks,/Prepare/);
+  assert.ok(tasks.indexOf('Prepare') < tasks.indexOf('Finished'), 'the dependency is visible before the history section');
+  assert.match(tasks,/Finished/);
+  // Render the actual form fields without mounting the native dialog portal in Node.
+  function DispatchFields(props) { return DispatchEditor(props).props.children; }
+  const form=render(DispatchFields,{scopeSessionId:'s',initialMemberId:'actor'});
+  assert.match(form,/value="actor" selected=""/);
+  assert.match(form,/Local · alpha · max/);
+  assert.doesNotMatch(form,/value="(?:root|off|leaving)"/);
+  assert.match(render(DispatchFields,{scopeSessionId:'s',initialMemberId:'off'}), /member is unavailable/i);
+});
+
+test('the main conversation has one manager identity and the tree keeps every conversation member once', async t => {
+  const [{ projectRoster, reportingTree }, { ManagerSelect }, { MemberEditor, memberFromRole }] =
+    await loadGuiModules(t,[views, '/src/components/collaboration/TemplateLibrary.tsx','/src/components/collaboration/ProjectEditors.tsx']);
+  const shared = { enabled:true,canDelegate:true,registrationId:'native',contacts:[],subscriptions:[],revision:1 };
+  const lead = { ...shared, sessionId:'s',id:'owner',name:'项目统筹',plannerMandate:true };
+  const planner = { ...shared,id:'plan',name:'规划',managerId:lead.id };
+  const worker = { ...shared,id:'do',name:'执行',managerId:planner.id,canDelegate:false };
+  const reviewer = { ...shared,id:'review',name:'Reviewer',managerId:lead.id };
+  const snapshot = {projectId:'p',scopeSessionId:'s',members:[lead,worker,planner,reviewer]};
+  const roster = projectRoster(snapshot);
+  assert.equal(roster.lead,lead);
+  assert.equal(roster.members.length,3);
+  assert.deepEqual(reportingTree(roster.members), [
+    {member:planner,children:[{member:worker,children:[]}]},{member:reviewer,children:[]},
+  ]);
+  const stale = [ {id:'a',managerId:'b'}, {id:'b',managerId:'a'}, {id:'c',managerId:'gone'} ];
+  const ids = nodes => nodes.flatMap(node => [node.member.id,...ids(node.children)]);
+  assert.deepEqual(ids(reportingTree(stale)).sort(),['a','b','c']);
+  const render = (component, props = {}) => renderToStaticMarkup(createElement(component,{language:'zh-CN',snapshot,...props}));
+  const select = render(ManagerSelect, {memberId:'do'});
+  assert.equal((select.match(/项目统筹/g) ?? []).length, 1);
+  assert.match(select,/value="owner" selected=""/);
+  assert.doesNotMatch(select,/主 Agent|value="do"/);
+  assert.equal(render(ManagerSelect,{memberId:'owner'}),'');
+  assert.match(render(ManagerSelect), /value="do"/);
+  assert.match(render(ManagerSelect,{memberId:'review'}), /value="do"/);
+  assert.doesNotMatch(render(ManagerSelect,{memberId:'plan'}), /value="(?:do|plan)"/);
+  assert.match(render(ManagerSelect,{memberId:'plan'}), /value="review"/);
+  const role = {...worker,registrationId:'cli',roleDescription:'Inspect',model:'alpha',effort:'max',
+    contacts:['other-role'],subscriptions:['done'],canBroadcast:true,sendTypes:['question'],receiveTypes:['reply']};
+  const member = memberFromRole('new',role,'owner');
+  assert.deepEqual([member.id,member.revision,member.managerId,member.contacts,member.templateId],['new',0,'owner',[],undefined]);
+  for (const key of ['name','registrationId','roleDescription','model','effort','canDelegate','canBroadcast','sendTypes','receiveTypes','subscriptions']) {
+    assert.deepEqual(member[key],role[key]);
+  }
+  member.name = 'New role'; member.subscriptions.push('review');
+  assert.equal(role.name,'执行');
+  assert.deepEqual(role.subscriptions,['done']);
+  function Fields(props) { return MemberEditor(props).props.children; }
+  const form = render(Fields,{initial:member});
+  assert.match(form,/成员模板/);
+  assert.match(form,/自定义/);
+  assert.match(form,/value="session" selected=""/);
+  assert.match(form,/alpha · max/);
+  assert.doesNotMatch(render(Fields,{initial:lead}),/成员模板|汇报给/);
+});
+
+test('classic assignments show the real handoff, pending automatic review needs no human action', async t => {
+  const [{projectAttention},{ProjectTasks},{ClassicTeamEditor},{AttemptControls}]=await loadGuiModules(t,[views,
+    '/src/components/collaboration/ProjectTasks.tsx','/src/components/collaboration/ClassicTeamEditor.tsx',
+    '/src/components/collaboration/AttemptControls.tsx']);
+  const members=['项目统筹','方案策划者','执行者','Reviewer'].map((name,i)=>({id:String(i),name,enabled:true,
+    managerId:'0',contacts:[],...(i===0?{sessionId:'s',plannerMandate:true}:{registrationDefaults:{name:i===2?'DeepSeek Harness':'Codex CLI'}})}));
+  const tasks=['plan','execute','review'].map((stage,i)=>({id:'t'+i,memberId:String(i+1),title:i?'generated':'Plan',
+    dependsOn:[],classic:{orderId:'t0',stage},status:i<2?'succeeded':'running',
+    attempts:[{id:'a'+i,registration:{kind:'native'},status:i<2?'succeeded':'running',
+      ...(i<2?{review:{status:'pending',classicWaiting:true}}:{})}]}));
+  const snapshot={projectId:'p',scopeSessionId:'s',members,tasks};
+  assert.equal(projectAttention(snapshot).reviews.length,0);
+  const render = language=>renderToStaticMarkup(createElement(ProjectTasks,{language,snapshot}));
+  assert.match(render('zh-CN'),/等待执行和复核/);
+  assert.match(render('zh-CN'),/等待 Reviewer 复核/);
+  assert.match(render('en-US'),/Check the delivery/);
+  assert.doesNotMatch(render('en-US'),/generated/);
+  const controls = ()=>renderToStaticMarkup(createElement(AttemptControls,{projectId:'p',scopeSessionId:'s',language:'zh-CN',task:tasks[1],attempt:tasks[1].attempts[0],snapshot}));
+  assert.doesNotMatch(controls(),/project-manual-review/);
+  tasks[1].attempts[0].review.classicReport={ownerId:'0',workerId:'2',taskId:'t2',attemptId:'a2',reviewerId:'3'};
+  assert.match(render('en-US'),/Report ready, waiting for other deliveries/);
+  assert.doesNotMatch(render('en-US'),/Passed/);
+  assert.match(controls(),/审查报告/);
+  assert.match(controls(),/Reviewer/);
+  delete tasks[1].attempts[0].review.classicWaiting;
+  assert.match(controls(),/project-manual-review/);
+  assert.equal(projectAttention(snapshot).reviews.length,1);
+  function Fields(props) {return ClassicTeamEditor(props).props.children;}
+  const setup=renderToStaticMarkup(createElement(Fields,{language:'zh-CN',snapshot}));
+  assert.match(setup,/value="1" selected=""/);
+  assert.match(setup,/value="3" selected=""/);
+  assert.match(setup,/执行者 · DeepSeek Harness/);
+  assert.match(setup,/仅当前对话/);
+  assert.match(setup,/aria-label="执行"[^>]*>[\s\S]*?value="2" selected=""/);
+  const base=renderToStaticMarkup(createElement(Fields,{language:'zh-CN',snapshot:{...snapshot,members:[members[0]]}}));
+  assert.equal(base.match(/value="@new" selected=""/g)?.length,3);
+  assert.match(base,/身份提示词（可选）[\s\S]*?<textarea[^>]*>按需求和验收标准独立审查。涉及代码时，遵循项目 Skill 和代码风格。/);
+  const english=renderToStaticMarkup(createElement(Fields,{language:'en-US',snapshot:{...snapshot,members:[members[0]]}}));
+  assert.match(english,/Role prompt \(optional\)[\s\S]*?<textarea[^>]*>Review independently against the request/);
+  for(const title of ['中心Agent','策划','执行','审查']){
+    assert.ok(base.includes('aria-label="'+title+' · 请求模型"'));
+  }
+  assert.equal(base.match(/aria-label="执行"/g)?.length,1);
+  const bound={...members[0],classicTeam:{plannerId:'1',workerIds:['2'],reviewerId:'3'}};
+  const active=renderToStaticMarkup(createElement(Fields,{language:'zh-CN',snapshot:{...snapshot,members:[bound,...members.slice(1)]}}));
+  assert.doesNotMatch(active,/value="@new"|type="checkbox"[^>]*value="2"/);
+  assert.match(active,/value="2" selected=""/);
+});
+
+test('the map separates configured contacts, directional Host permissions, and actual bus events', async t=>{
+  const [{teamNodes,teamLinks,smallMap}]=await loadGuiModules(t,['/src/components/collaboration/teamRelations.ts']);
+  const lead={id:'a',name:'renamed',plannerMandate:true,contacts:[],classicTeam:{plannerId:'b',workerIds:['c'],reviewerId:'d'}};
+  const make=(id,contacts)=>({id,managerId:'a',name:id,contacts});
+  const snapshot={members:[make('d',['c']),make('c',['b','d']),lead,make('b',['c','d'])],
+    teamRoutes:[{from:'b',to:'c',question:true,delegate:false},{from:'c',to:'b',question:false,delegate:true}],
+    tasks:[],events:[]};
+  const nodes=teamNodes(snapshot);
+  assert.deepEqual(nodes.map(n=>[n.label,n.member.id]),[['A','a'],['B','b'],['C','c'],['D','d']]);
+  const org=teamLinks(nodes,snapshot,'reporting');
+  assert.deepEqual(org.filter(e=>!e.contact).map(e=>[e.from,e.to]),[[1,0],[2,0],[3,0]]);
+  assert.deepEqual(org.filter(e=>e.both).map(e=>[e.from,e.to]),[[1,2],[2,3]]);
+  assert.deepEqual(teamLinks(nodes,snapshot,'direct'),[{from:1,to:2,both:false,contact:false}]);
+  assert.deepEqual(teamLinks(nodes,snapshot,'delegation'),[{from:2,to:1,both:false,contact:false}]);
+  assert.deepEqual(teamLinks(nodes,{...snapshot,teamRoutes:undefined},'direct'),[]);
+  for(const width of [260,330,640,720]){
+    const map=smallMap(width,4);
+    assert.equal(Object.keys(map.paths).length,6);
+    for(const [x,y] of map.nodes)assert.ok(x>=map.half && x+map.half<=map.width && y>28 && y+28<=map.height);
+    assert.ok(map.nodes[2][0]-map.nodes[1][0]>map.half*2+24);
+  }
+  snapshot.members.push({...make('e',[]),managerId:'c'});
+  assert.ok(teamLinks(teamNodes(snapshot),snapshot,'reporting').some(e=>e.from===4 && e.to===2));
+});
+
+test('the graph uses Host relationships, keeps parallel links and previews only the selected changes', async t=>{
+  const [{teamNodes,teamLinks,teamLayout,edgePath,changedMember,previewLinks},{reportingCandidates}]=await loadGuiModules(t,[
+    '/src/components/collaboration/teamRelations.ts','/src/components/collaboration/TemplateLibrary.tsx']);
+  const members=Array.from({length:28},(_,i)=>({id:String(i).padStart(2,'0'),name:'same',contacts:[],enabled:true,
+    ...(i ? {managerId:String(Math.floor((i-1)/3)).padStart(2,'0')} : {plannerMandate:true})}));
+  const snapshot={members, teamRelations:[
+    ...members.slice(1).map(m=>({kind:'report',from:m.id,to:m.managerId})),
+    {kind:'contact',from:'01',to:'00',mutual:true},
+    {kind:'contact',from:'07',to:'21',mutual:false},
+    {kind:'contact',from:'18',to:'03',mutual:true},
+    {kind:'contact',from:'00',to:'unknown',mutual:true}
+  ]};
+  const nodes=teamNodes(snapshot);
+  const edges=teamLinks(nodes,snapshot,'reporting');
+  assert.equal(edges.length,30);
+  assert.equal(edges.filter(e=>e.from===1 && e.to===0).length,2);
+  assert.ok(edges.some(e=>e.contact && !e.both && e.from===7 && e.to===21));
+  assert.equal(teamLinks(nodes,snapshot,'direct').length,0);
+  assert.equal(teamLinks(nodes,{...snapshot,teamRelations:[]},'reporting').length,0);
+  const draft={base:members[1],managerId:'02',contacts:new Map([['21',{revision:1,enabled:true}]])};
+  const preview=previewLinks(nodes,edges,draft);
+  assert.ok(preview.some(e=>!e.contact && e.from===1 && e.to===2));
+  assert.ok(preview.some(e=>e.contact && e.both && e.from===1 && e.to===21));
+  assert.ok(preview.some(e=>e.contact && e.from===1 && e.to===0));
+  assert.deepEqual(changedMember(draft).contacts,['21']);
+  assert.deepEqual(members[1].contacts,[]);
+  assert.equal(members[1].managerId,'00');
+  assert.ok(!reportingCandidates(members,'01').some(m=>['01','04','13'].includes(m.id)));
+  for(const width of [265,320,480,700]) {
+    const layout=teamLayout(width,nodes.length,edges);
+    assert.equal(layout.nodes.length,nodes.length);
+    for(const [i,[x,y]] of layout.nodes.entries()) {
+      assert.ok(x>=layout.half && x+layout.half<=layout.width && y>=29 && y+29<=layout.height);
+      for(const [u,v] of layout.nodes.slice(i+1)) assert.ok(Math.abs(x-u)>=layout.half*2 || Math.abs(y-v)>=58);
+    }
+    for(const link of preview) assert.doesNotMatch(edgePath(layout,link),/NaN|undefined/);
+    assert.notEqual(edgePath(layout,edges[0]),edgePath(layout,edges[27]));
+  }
+  const branches=[1,2,3,4,5,6].map(from=>({from,to:from<4?0:1,contact:false,both:false}));
+  const graph=teamLayout(632,7,branches);
+  const peer=(from,to)=>edgePath(graph,{from,to,contact:true,both:true});
+  // Each manager arrow has a separate port. Only neighbors have a clear horizontal path.
+  assert.equal(new Set(branches.slice(3).map(e=>edgePath(graph,e).split(' ')[0])).size,3);
+  assert.match(peer(4,5),/^M[\d.]+ [\d.]+ H[\d.]+$/);
+  assert.match(peer(4,6),/V[\d.]+ H[\d.]+ V/);
 });

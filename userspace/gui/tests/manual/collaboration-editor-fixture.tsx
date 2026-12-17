@@ -8,7 +8,7 @@ import { DispatchEditor, DutyEditor, MemberEditor } from '../../src/components/c
 import { MessageReviewRules } from '../../src/components/collaboration/ProjectGovernance';
 import { ProjectWorkspace } from '../../src/components/collaboration/ProjectWorkspace';
 import { MemberModelControl } from '../../src/components/collaboration/MemberModelControl';
-import { ApplyTemplate, TemplateLibrary } from '../../src/components/collaboration/TemplateLibrary';
+import { TemplateLibrary } from '../../src/components/collaboration/TemplateLibrary';
 import InterfaceReloadDialog from '../../src/components/shared/InterfaceReloadDialog';
 import { interfaceReloadGuards, refreshInterface, requestInterfaceReload } from '../../src/services/interfaceReload';
 import ReasoningControlSettings from '../../src/components/settings-center/ReasoningControlSettings';
@@ -22,7 +22,8 @@ export function mountEditorFixture(root: Root, query: URLSearchParams) {
     throughSequence: 0, members: [member], tasks: [], waiting: [], events: [], rules: [],
     reviewRoutes: [{ messageType: 'sample.review', reviewerId: member.id, revision: 1, enabled: true, timeoutSeconds: 300 }] };
   const template: CollaborationTemplate = { id: 'template', name: 'Team', revision: 1,
-    members: [{ id: 'role', name: member.name, registrationId: member.registrationId }] };
+    members: [{ id: 'role', name: member.name, registrationId: member.registrationId },
+      { id: 'role2', name: 'Assistant', registrationId: member.registrationId, managerId:'role' }] };
   const registration = { id: 'native', name: 'Achbit', kind: 'native', revision: 1, enabled: true,
     executable: '', model: '', effort: '', networkAccess: false };
   const requests: Array<{action: string; entity?: {eventType?: string}}> = [];
@@ -93,7 +94,7 @@ export function mountEditorFixture(root: Root, query: URLSearchParams) {
       case 'dispatch': return <DispatchEditor {...props}/>;
       case 'review': return <MessageReviewRules {...props} refresh={close}/>;
       case 'template': return <TemplateLibrary language={language} active adding={false} endAdding={() => {}}/>;
-      case 'apply': return <ApplyTemplate {...props}/>;
+      case 'apply': return <MemberEditor {...props} initial={{...member,id:'new',revision:0}}/>;
       case 'registration': return <AgentRegistry language={language} active/>;
       case 'policy': return <CollaborationSettings language={language} active team={{projectId:'project',scopeSessionId:'session'}} onBack={close}/>;
       case 'reasoning': return <><button id="before">Before</button><ReasoningControlSettings language={language}/><button id="after">After</button></>;

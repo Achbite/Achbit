@@ -32,7 +32,10 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
   const childDeliveries = useAgentDeliveries(active ? projection : null);
   const sessionId = useLocalAgentStore(s => s.sessionId);
-  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(null);
+  // The workbench keys this panel by conversation and collaboration project.
+  // Closing the workspace returns to this conversation's ordinary context rail.
+  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(() =>
+    collaborationProjectId ? { projectId: collaborationProjectId } : null);
   const [setupAction, setSetupAction] = useState<ProjectSetupAction>();
   const inspected = expanded?.attempt?.attemptId;
   useEffect(() => { onInspect?.(inspected); return () => onInspect?.(undefined); }, [inspected, onInspect]);

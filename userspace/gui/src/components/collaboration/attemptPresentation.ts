@@ -4,6 +4,8 @@ import type { ProjectAttemptAnchor, ProjectAttemptTarget } from '../local-agent/
 import { projectAttention, taskHeading } from './projectView';
 
 const systemAssignments = {
+  execute: ['按计划执行', 'Carry out the plan', '完成分配的工作，提交结果和验证依据。', 'Complete the assigned work and submit the result and verification evidence.'],
+  review: ['复核执行结果', 'Check the delivery', '对照计划和验收标准检查本次交付。', 'Check this delivery against the plan and acceptance criteria.'],
   investigation: ['故障排查', 'Investigate a failed attempt', '检查原任务的执行记录并决定如何处理。', 'Inspect the original attempt and determine a response.'],
   deliveryReview: ['交付复核', 'Review a delivery', '核对交付结果并记录复核决定。', 'Check the delivery against the request and record a decision.'],
   inbox: ['处理成员来信', 'Respond to member messages', '读取发给该成员的消息并回复。', 'Read and respond to messages addressed to this member.'],
@@ -11,9 +13,19 @@ const systemAssignments = {
   messageReview: ['消息复核', 'Review a message', '检查这条消息并给出复核意见。', 'Review the referenced message and give an opinion.'],
 } as const;
 
+export function reviewLabel(task: CollaborationTask, receipt: NonNullable<CollaborationAttempt['review']>) {
+  if (receipt.status === 'pending' && receipt.classicHandoffFailed) return 'classicHandoffFailed';
+  if (!receipt.classicWaiting) return 'review.' + receipt.status;
+  if (task.classic?.stage === 'plan') return 'classicAwaitDelivery';
+  if (receipt.classicReport) return 'classicAwaitPeers';
+  return 'classicAwaitReviewer';
+}
+
 export function presentAssignment(task: CollaborationTask, language: UiLanguage) {
   const kind = task.supervises ? 'investigation' : task.reviewWake ? 'deliveryReview' : task.inboxWake ? 'inbox'
-    : task.opinionFor ? 'messageId' in task.opinionFor ? 'messageReview' : 'opinion' : undefined;
+    : task.classic?.stage === 'review' ? 'review'
+    : task.opinionFor ? 'messageId' in task.opinionFor ? 'messageReview' : 'opinion'
+    : task.classic?.stage === 'execute' && task.classic.orderId !== task.id ? 'execute' : undefined;
   if (!kind) return { heading: taskHeading(task.title), generated: false, description: undefined };
   const [zh, en, zhDescription, enDescription] = systemAssignments[kind];
   return { heading: language === 'zh-CN' ? zh : en, description: language === 'zh-CN' ? zhDescription : enDescription, generated: true };
