@@ -22,7 +22,7 @@ export function pendingCapacityApprovals(facts: readonly NewSessionEvent[]): New
     const usage = quote.needs.map(n => `${n.resource}: ${n.used}/${n.limit} → ${n.requested}`).join('; ');
     return [{ type:'approval.requested', sessionId:fact.sessionId, runId:fact.runId, callId:fact.callId,
       payload:{ approvalId, preview:{ approvalReviewer:ticket.reviewRequestId ? 'agent' : 'user', effects:[],
-        logicalTargets:[String(op.name ?? op.agentId)], summary:`Subagent capacity / 子代理临时额度 · ${usage}\n${op.requestCapacity}`,
+        logicalTargets:[String(op.name ?? op.agentId)], summary:`Subagent capacity · ${usage}\n${op.requestCapacity}`,
         operation:{toolName:'agent',arguments:op}, reviewPolicy:{ subject:'subagentCapacity', reviewGrant:'thisDispatchOnly', capacity:quote } } } }];
   });
 }
@@ -74,11 +74,11 @@ async function review(call: CapacityCall, ticket: CapacityTicket, s: LoopSnapsho
       const current=await deps.readSnapshot();
       if (composed && !current.state.providerTurns[requestId]) await deps.commit(failedProviderTurnFacts(call.sessionId, call.runId,
         {providerRequestId:requestId, purpose:'approvalReview'}, providerRuntimeForPurpose(runtime,'approvalReview'), cause, error));
-      verdict={decision:'ask',reason:`子代理额度审批未能形成可执行决定，请人工确认。${error.code}：${error.message}`};
+      verdict={decision:'ask',reason:`Subagent capacity review was inconclusive. Confirm manually. ${error.code}: ${error.message}`};
     }
     await deps.commit(current=>{
       if (!current.state.pendingApprovals.some(a=>a.approvalId===ticket.approvalId && a.callId===call.callId)) return [];
-      if (!delegatedCapacity(runRuntimeSnapshot(current,call.runId).permissions) || JSON.stringify(current.state.publishedPermissions ?? current.state.permissionOverrides)!==baseline) verdict={decision:'ask',reason:'审批期间权限配置发生变化，需要人工确认。'};
+      if (!delegatedCapacity(runRuntimeSnapshot(current,call.runId).permissions) || JSON.stringify(current.state.publishedPermissions ?? current.state.permissionOverrides)!==baseline) verdict={decision:'ask',reason:'Permission settings changed during review. Manual confirmation is required.'};
       const facts:NewSessionEvent[]=[{type:'approval.reviewed',sessionId:call.sessionId,runId:call.runId,callId:call.callId,
         payload:{approvalId:ticket.approvalId,providerRequestId:requestId,...verdict,...(error?{error}:{})}}];
       if (verdict.decision!=='ask') facts.push({type:'approval.resolved',sessionId:call.sessionId,runId:call.runId,callId:call.callId,
@@ -146,7 +146,7 @@ export async function advanceCapacity(initial: LoopSnapshot,deps: AgentLoopDeps,
     if (!blocked) return s;
     const callId=blocked.callId;
     if (s.state.run?.status!=='waiting') {
-      s=await deps.commit(current=>current.state.revision!==s.state.revision ? [] : [{type:'run.waiting',sessionId:s.state.sessionId,runId,payload:{reason:'approval',detail:'等待子代理临时额度审批。'}}]); continue;
+      s=await deps.commit(current=>current.state.revision!==s.state.revision ? [] : [{type:'run.waiting',sessionId:s.state.sessionId,runId,payload:{reason:'approval',detail:'Waiting for temporary subagent capacity approval.'}}]); continue;
     }
     if (!deps.waitForChange) return {status:'waiting',runId,reason:'approval',callId};
     await deps.waitForChange(s.state.revision,signal,s.state.publishedPermissions); s=await deps.readSnapshot();

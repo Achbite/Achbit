@@ -361,7 +361,7 @@ test('Plan title schema advertises the same single-line boundary enforced during
   for (const title of ['计划\n\n', '计划\n第二行', ' 计划', '计划 ', '\u0000']) {
     assert.equal(pattern.test(title), false, 'the advertised schema must reject the actual failing input');
     assert.throws(() => decodeSessionControlCall('call:title', 'plan.publish', { ...input, title }),
-      (error) => error.code === 'session_control_display_text_invalid' && /单行/.test(error.message));
+      (error) => error.code === 'session_control_display_text_invalid' && /single-line title of at most 240 characters.*summary\/details/.test(error.message));
   }
   assert.equal(schema.properties.steps.items.properties.title.pattern, schema.properties.title.pattern);
 });

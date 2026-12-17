@@ -39,14 +39,14 @@ export async function handleHostRebind(
   const snapshot = await port.loadSnapshot();
   const run = snapshot.state.run;
   if (port.active || run?.runId !== command.runId || run.status !== 'waiting') {
-    return port.recordRejection(command, 'host_rebind_not_waiting', '仅可为已暂停等待用户的任务重新选择窗口。');
+    return port.recordRejection(command, 'host_rebind_not_waiting', 'Only tasks paused for user input can switch windows.');
   }
   const same = (a: typeof run.hostBinding, b: typeof run.hostBinding) => a?.hostInstanceId === b?.hostInstanceId && a?.windowLabel === b?.windowLabel;
   if (!run.hostBinding || !same(run.hostBinding, command.expectedHostBinding)) {
-    return port.recordRejection(command, 'host_rebind_target_changed', '任务绑定已变化，请查看当前状态后再选择窗口。');
+    return port.recordRejection(command, 'host_rebind_target_changed', 'The task binding changed. Check the current state before choosing a window.');
   }
   if (same(run.hostBinding, command.hostBinding)) {
-    return port.recordRejection(command, 'host_rebind_unchanged', '任务已经使用当前窗口。');
+    return port.recordRejection(command, 'host_rebind_unchanged', 'The task already uses this window.');
   }
   const runtime = snapshot.state.runRuntimeSnapshots[command.runId];
   let prepared;
@@ -69,7 +69,7 @@ export async function handleHostRebind(
   }
   const preparedBinding = prepared.runtimeSnapshot.environment.hostBinding as typeof command.hostBinding | undefined;
   if (!same(preparedBinding, command.hostBinding)) {
-    return port.recordRejection(command, 'host_rebind_preparation_mismatch', '准备的工具目录未绑定到所选窗口。');
+    return port.recordRejection(command, 'host_rebind_preparation_mismatch', 'The prepared tool catalog is not bound to the selected window.');
   }
   return port.commitCommand(command, [{ type: 'run.host.rebound', sessionId: port.sessionId, runId: command.runId,
     payload: { commandId: command.commandId, previousBinding: command.expectedHostBinding, hostBinding: command.hostBinding,

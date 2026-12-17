@@ -38,7 +38,7 @@ export function validateFilesystemReferences(
 ): string | null {
   if (references === undefined) return null;
   if (!Array.isArray(references) || references.length > MAX_FILESYSTEM_REFERENCE_COUNT) {
-    return `单次消息最多附加 ${MAX_FILESYSTEM_REFERENCE_COUNT} 个文件系统引用。`;
+    return `A message can include at most ${MAX_FILESYSTEM_REFERENCE_COUNT} filesystem references.`;
   }
   const referenceIds = new Set<string>();
   const targets = new Set<string>();
@@ -57,7 +57,7 @@ export function validateFilesystemReferences(
       || !validLogicalPath(reference.logicalPath)
       || targets.has(`${reference.workspaceId}\0${reference.logicalPath}`)
     ) {
-      return '文件系统引用的 identity、workspace 或逻辑路径无效或重复。';
+      return 'A filesystem reference has an invalid or duplicate identity, workspace or logical path.';
     }
     if (reference.kind === 'file') {
       if (
@@ -67,15 +67,15 @@ export function validateFilesystemReferences(
         || reference.mediaType.length > 128
         || !Number.isSafeInteger(reference.byteLength)
         || reference.byteLength < 0
-      ) return '文件引用的 kind、mediaType 或 byteLength 无效。';
+      ) return 'Invalid file reference kind, mediaType or byteLength.';
     } else if (reference.kind === 'directory') {
       if (
         reference.logicalPath !== '.'
         || Object.hasOwn(reference, 'mediaType')
         || Object.hasOwn(reference, 'byteLength')
-      ) return '目录引用必须指向 workspace 根且不能携带文件元数据。';
+      ) return 'Directory references must point to a workspace root and carry no file metadata.';
     } else {
-      return '文件系统引用 kind 无效。';
+      return 'Invalid filesystem reference kind.';
     }
     referenceIds.add(reference.referenceId);
     targets.add(`${reference.workspaceId}\0${reference.logicalPath}`);

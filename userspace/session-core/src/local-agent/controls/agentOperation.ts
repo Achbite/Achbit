@@ -192,10 +192,10 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         throw new SessionControlError('agent_capabilities_invalid', 'continuation/delegation accept booleans; messaging accepts false, parent or true.');
       }
       if (input.delivery !== 'wait' && input.delivery !== 'async') {
-        throw new SessionControlError('agent_delivery_invalid', 'delivery 必须是 wait 或 async。', '$.delivery');
+        throw new SessionControlError('agent_delivery_invalid', 'delivery must be wait or async.', '$.delivery');
       }
       if (input.reasoningEffort !== undefined && !isLlmReasoningEffort(input.reasoningEffort)) {
-        throw new SessionControlError('agent_reasoning_effort_invalid', 'reasoningEffort 必须是有效推理强度。');
+        throw new SessionControlError('agent_reasoning_effort_invalid', 'Invalid reasoningEffort.');
       }
       let loop: Extract<AgentOperation, { action: 'spawn' }>['loop'];
       if (input.loop !== undefined) {
@@ -233,10 +233,10 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       assertExactKeys(input, ['action', 'taskIds'], ['taskIds']);
       if (input.taskIds === undefined) return { action: 'wait' };
       if (!Array.isArray(input.taskIds) || !input.taskIds.length) {
-        throw new SessionControlError('agent_tasks_invalid', 'taskIds 必须是非空任务标识数组，或省略以等待当前任务。');
+        throw new SessionControlError('agent_tasks_invalid', 'Provide a nonempty taskIds array or omit it to wait for the current tasks.');
       }
       const taskIds = input.taskIds.map(value => requiredIdentifier(value, 'taskIds'));
-      if (new Set(taskIds).size !== taskIds.length) throw new SessionControlError('agent_tasks_invalid', 'taskIds 不得重复。');
+      if (new Set(taskIds).size !== taskIds.length) throw new SessionControlError('agent_tasks_invalid', 'Duplicate taskIds are not allowed.');
       return { action: 'wait', taskIds };
     }
     case 'cancel':
@@ -245,6 +245,6 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
     case 'close':
       assertExactKeys(input, ['action', 'agentId']);
       return { action: 'close', agentId: requiredIdentifier(input.agentId, 'agentId') };
-    default: throw new SessionControlError('agent_action_invalid', '不支持的 agent action。使用 action=models 查看当前可用操作及其参数。', '$.action');
+    default: throw new SessionControlError('agent_action_invalid', 'Unsupported agent action. Use action=models to see available actions and parameters.', '$.action');
   }
 }

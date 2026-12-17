@@ -105,7 +105,7 @@ export function emptySessionState(sessionId: string): SessionState {
     collaborationRole: 'standard',
     sessionId,
     revision: 0,
-    display: { creationTitle: '新对话' },
+    display: { creationTitle: '' },
     creationWorkspaceBindings: [],
     sessionDirectoryIndexes: [],
     workspaceBindings: [],

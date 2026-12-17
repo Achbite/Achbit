@@ -35,7 +35,7 @@ export function projectProcess(state: SessionState, job: ManagedProcessSnapshot)
       activity.tool!.process!.result = { exitCode: result.exitCode as number | null,
         durationMs: result.durationMs, timedOut: result.timedOut };
     } else if (!host && !(job.status !== 'completed' && sandbox && isRecord(result) && result.stage === 'execution' && !('exitCode' in result))) {
-      activity.tool!.projectionError = {code: 'process_result_projection_invalid', message: '进程结果详情无法显示；原始记录已保留。'};
+      activity.tool!.projectionError = {code: 'process_result_projection_invalid', message: 'Cannot display process details. The original record is intact.'};
     }
   }
   writableRecord(state, 'activities')[id] = activity;
@@ -103,7 +103,7 @@ export function projectToolRecord(record: ToolExecutionRecord, activities: Sessi
     if (computer) tool.computer = computer;
   } catch (error) {
     if (!(error instanceof ToolDetailProjectionError)) throw error;
-    tool.projectionError = { code: error.message, message: '工具详情无法显示；原始执行记录已保留。' };
+    tool.projectionError = { code: error.message, message: 'Cannot display tool details. The original execution record is intact.' };
   }
   return { tool, artifacts };
 }

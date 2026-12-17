@@ -46,7 +46,7 @@ test('oversized mandatory review material has an approval-specific code and budg
   catch (error) { failure = errorFact(error); }
   assert.equal(failure.code, 'approval_review_context_too_large');
   assert.equal(failure.diagnostics.phase, 'approvalReview');
-  assert.match(failure.message, /模型尚未调用/);
+  assert.match(failure.message, /The model did not run\. All evidence was preserved for manual confirmation\./);
   assert.match(failure.diagnostics.causes[0].message, /contextWindowTokens=4096; maxOutputTokens=512/);
 });
 

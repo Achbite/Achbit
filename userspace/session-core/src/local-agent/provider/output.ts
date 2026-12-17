@@ -40,14 +40,14 @@ export function controlBatchConflict(blocks: readonly CallBlock[], controlWires:
 /** Enforce the independent review's read scope before creating any executable call fact. */
 export function reviewOutputBlock(block: DecodedProviderOutputBlock, request: ProviderRequest): DecodedProviderOutputBlock {
   if (request.purpose !== 'approvalReview') return block;
-  if (block.kind === 'providerHosted') throw new LoopFailure('approval_review_read_scope', '审批不能调用网络搜索。');
+  if (block.kind === 'providerHosted') throw new LoopFailure('approval_review_read_scope', 'Approval review cannot use web search.');
   if (block.kind !== 'toolCall') return block;
   const allowed = block.name === 'session.read'
     ? block.input.sessionId === request.sessionId && APPROVAL_HISTORY_VIEWS.includes(String(block.input.view ?? 'summary'))
     : block.name === 'fs.read' && request.workspaceBindings.some(binding => binding.workspaceId === block.input.workspaceId);
   if (allowed) return block;
   return { ...block, kind: 'toolCallRejected', error: { code: 'approval_review_read_scope',
-    message: '审批只可读取当前会话的任务历史或绑定工作区的关联材料，不能访问其他会话、修改状态或扩大权限。',
+    message: 'Approval may read only this session\'s task history or relevant material from bound workspaces. It cannot access other sessions, change state or expand permissions.',
     issues: [{ path: '$', rule: 'approval_read_scope', message: 'Use session.read for this session (summary/messages/tools/plans) or fs.read in a bound workspace.' }] } };
 }
 
@@ -68,7 +68,7 @@ export function decodeProviderOutputBlock(
       if (item.role !== 'assistant') {
         throw new LoopFailure(
           'provider_output_message_invalid',
-          'Provider output message 不是 assistant 消息。',
+          'Provider output message must have the assistant role.',
         );
       }
       return {
@@ -85,7 +85,7 @@ export function decodeProviderOutputBlock(
       if (!providerCallId || !wireName || typeof item.arguments !== 'string') {
         throw new LoopFailure(
           'provider_tool_call_invalid',
-          'Provider function_call 终态事实无效。',
+          'Invalid final state for function_call.',
         );
       }
       if (!canonicalName) {
@@ -119,10 +119,10 @@ export function decodeProviderOutputBlock(
       try {
         input = JSON.parse(item.arguments);
       } catch {
-        return rejectInput('Provider function_call arguments 不是有效 JSON。');
+        return rejectInput('Provider function_call arguments are not valid JSON.');
       }
       if (!isRecord(input)) {
-        return rejectInput('Provider function_call arguments 必须是 JSON 对象。');
+        return rejectInput('Provider function_call arguments must be a JSON object.');
       }
       if (canonicalName === 'session.read' && toolCodec.sessionReadScope && !sessionReadAllowed(toolCodec.sessionReadScope, input)) {
         const message = 'The requested session and view are outside this tool declaration.';
@@ -167,7 +167,7 @@ export function decodeProviderOutputBlock(
       ) {
         throw new LoopFailure(
           'provider_hosted_search_item_invalid',
-          'Provider hosted search 终态事实无效。',
+          'Invalid hosted search final state.',
         );
       }
       return {
@@ -180,7 +180,7 @@ export function decodeProviderOutputBlock(
     default:
       throw new LoopFailure(
         'provider_output_item_type_unsupported',
-        `Provider 返回了当前合同未支持的 output item 类型：${String(item.type)}`,
+        `Unsupported provider output item type: ${String(item.type)}`,
       );
   }
 }
@@ -195,7 +195,7 @@ export function providerOutputItemText(
     if (!required && parts === undefined) return '';
     throw new LoopFailure(
       'provider_output_item_content_invalid',
-      'Provider output item content 不是数组。',
+      'Provider output item content must be an array.',
     );
   }
   let text = '';
@@ -204,7 +204,7 @@ export function providerOutputItemText(
     if (typeof part.text !== 'string') {
       throw new LoopFailure(
         'provider_output_item_content_invalid',
-        'Provider output item 文本 part 缺少 text。',
+        'Missing text in provider output item text part.',
       );
     }
     text += part.text;
@@ -212,7 +212,7 @@ export function providerOutputItemText(
   if (required && !text.trim()) {
     throw new LoopFailure(
       'provider_output_item_content_invalid',
-      'Provider output message 没有可显示正文。',
+      'Provider output message has no displayable text.',
     );
   }
   return text;

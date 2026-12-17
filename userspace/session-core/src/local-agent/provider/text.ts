@@ -42,7 +42,7 @@ async function consumeTextAttempt(
     if (completed) {
       throw new LoopFailure(
         'provider_event_after_completion',
-        'Provider 在 completed 之后继续发送文本事件。',
+        'The provider sent another event after completing the text response.',
       );
     }
     onEvent(event);
@@ -60,19 +60,19 @@ async function consumeTextAttempt(
         ) {
           throw new LoopFailure(
             'provider_output_item_order_invalid',
-            '文本决策请求 output item 没有按原生 output_index 递增返回。',
+            'Text decision output items are not in increasing output_index order.',
           );
         }
         if (event.data.item.type === 'function_call') {
           throw new LoopFailure(
             'context_compaction_tool_call_invalid',
-            '文本决策请求请求不能调用工具或 Session control。',
+            'A text decision cannot call tools or session controls.',
           );
         }
         if (event.data.item.type === 'web_search_call') {
           throw new LoopFailure(
             'context_compaction_hosted_tool_invalid',
-            '文本决策请求请求不能调用 Provider hosted search。',
+            'A text decision cannot use provider-hosted search.',
           );
         }
         orderedOutputItems.push({
@@ -84,7 +84,7 @@ async function consumeTextAttempt(
         if (completeMessage !== undefined) {
           throw new LoopFailure(
             'provider_message_duplicate',
-            '文本决策请求返回了多个最终消息。',
+            'A text decision produced multiple final messages.',
           );
         }
         completeMessage = event.data;
@@ -92,12 +92,12 @@ async function consumeTextAttempt(
       case 'tool.call':
         throw new LoopFailure(
           'context_compaction_tool_call_invalid',
-          '文本决策请求请求不能调用工具或 Session control。',
+          'A text decision cannot call tools or session controls.',
         );
       case 'hosted.web-search.completed':
         throw new LoopFailure(
           'context_compaction_hosted_tool_invalid',
-          '文本决策请求请求不能调用 Provider hosted search。',
+          'A text decision cannot use provider-hosted search.',
         );
       case 'completed':
         completed = true;
@@ -110,16 +110,16 @@ async function consumeTextAttempt(
   }
   throwIfAborted(signal);
   if (!completed) {
-    throw new LoopFailure('provider_stream_incomplete', '文本决策请求 Provider 流未产生完成事件。');
+    throw new LoopFailure('provider_stream_incomplete', 'The text decision stream ended without a completion event.');
   }
   if (orderedOutputItems.length > 0 && completeMessage !== undefined) {
     throw new LoopFailure(
       'provider_output_contract_mixed',
-      '文本决策请求同一 turn 混用了有序 output item 与聚合完成事件。',
+      'The text decision mixed ordered output items and aggregate completion.',
     );
   }
   if (completeMessage !== undefined && deltas && completeMessage.content !== deltas) {
-    throw new LoopFailure('provider_message_mismatch', '文本决策请求最终消息与流式文本不一致。');
+    throw new LoopFailure('provider_message_mismatch', 'The final text decision differs from the streamed text.');
   }
   const orderedMessages = orderedOutputItems.flatMap((output) => (
     output.item.type === 'message'
@@ -129,19 +129,19 @@ async function consumeTextAttempt(
   if (orderedMessages.length > 1) {
     throw new LoopFailure(
       'context_compaction_message_count_invalid',
-      '文本决策请求必须只产生一个最终消息。',
+      'A text decision must produce exactly one final message.',
     );
   }
   const orderedSummary = orderedMessages[0];
   if (orderedSummary !== undefined && deltas && orderedSummary !== deltas) {
     throw new LoopFailure(
       'provider_output_text_mismatch',
-      '文本决策请求有序 message item 与流式文本不一致。',
+      'Ordered text decision messages differ from streamed text.',
     );
   }
   const summary = (orderedSummary ?? completeMessage?.content ?? deltas).trim();
   if (!summary) {
-    throw new LoopFailure('context_compaction_empty', '文本决策请求没有产生结果。');
+    throw new LoopFailure('context_compaction_empty', 'The text decision produced no result.');
   }
   return {
     summary,

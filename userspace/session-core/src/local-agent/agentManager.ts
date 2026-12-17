@@ -534,7 +534,7 @@ export class AgentManager {
     const activeTask = (await this.family(owner)).some(item => item.agentTasks.some(task => ids.has(task.agentSessionId) && task.status === 'running'));
     // Check the whole archival subtree before closing any member. Close never implies cancellation.
     if (activeTask || subtree.some(item => item.run && !terminal(item.run.status))) {
-      throw new LoopFailure('agent_child_not_idle', '成员或其后代仍有活动任务，未关闭或取消任何任务。请先等待最终任务结果；需要停止工作时显式 cancel。若成员正在等回复，请先 send 回复。');
+      throw new LoopFailure('agent_child_not_idle', 'The member or a descendant still has active tasks. Nothing was closed or cancelled. Wait for final results, use cancel to stop work or send to answer a pending question.');
     }
     for (const child of target.agentChildren ?? []) {
       if (!child.closed) await this.close(target, child.agentSessionId);

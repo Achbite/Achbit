@@ -147,11 +147,11 @@ export function prepareApprovalReview(snapshot: LoopSnapshot, runtime: RunRuntim
   const compose = () => {
     const content = JSON.stringify(packet);
     const contributions: ContextMessageContribution[] = [
-      { contributionId: `approval-review:${requestId}:instructions`, contributionKind: 'instructions', label: '执行权限审查',
+      { contributionId: `approval-review:${requestId}:instructions`, contributionKind: 'instructions', label: 'Execution permission review',
         message: { role: 'system', content: instructions + (readsEnabled
           ? '\nRead task-related evidence only to resolve a fact that could change this decision. Decide once the evidence is sufficient.'
           : '\nDecide from the supplied evidence or ask for the missing fact.') } },
-      { contributionId: `approval-review:${requestId}:operation`, contributionKind: 'instructions', label: '请求与执行范围',
+      { contributionId: `approval-review:${requestId}:operation`, contributionKind: 'instructions', label: 'Request and execution scope',
         message: { role: 'user', content } },
       ...replay.map(item => ({ ...item, message: encodeProviderMessage(item.message, toolCodec, journalCodecs) })),
     ];
@@ -185,7 +185,7 @@ export function prepareApprovalReview(snapshot: LoopSnapshot, runtime: RunRuntim
     prepared = compose();
   }
   if (!fits()) throw new LoopFailure('approval_review_context_too_large',
-    'approval_review_context_too_large: 审批材料超过当前审批模型的上下文预算；本轮模型尚未调用，完整授权依据未截断，需要确认本次操作。', {
+    'approval_review_context_too_large: The approval evidence exceeds the review model context budget. The model did not run. All evidence was preserved for manual confirmation.', {
       source: 'session', phase: 'approvalReview', category: 'configuration', retryable: false,
       causes: [{ kind: 'budget', message: `estimatedInputTokens=${estimateContextInput(snapshot, prepared.receipt, { ...runtime, provider: reviewer })}; contextWindowTokens=${reviewer.contextWindowTokens}; maxOutputTokens=${reviewer.maxOutputTokens}` }],
     });

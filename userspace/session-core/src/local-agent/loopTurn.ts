@@ -65,7 +65,7 @@ export async function settleProviderTurn(
   }
   if (snapshot.state.contextHandoff?.status === 'reading' && turn.kind === 'answer') {
     await commit([providerTurnSettledEvent(snapshot.state.sessionId, runId, turn.completion), ...completionDerivedFacts]);
-    throw new LoopFailure('model_handoff_read_required', '模型未读取此前工作，接手未完成。');
+    throw new LoopFailure('model_handoff_read_required', 'The model did not read the previous work. Takeover is incomplete.');
   }
   switch (turn.kind) {
     case 'session': {
@@ -204,7 +204,7 @@ export async function settleProviderTurn(
       ];
       if (capabilities.controls && preparingRequestedPlan(snapshot, runId)) {
         await commit(answerFacts);
-        throw new LoopFailure('requested_plan_missing', '本次任务缺少可供确认的计划。');
+        throw new LoopFailure('requested_plan_missing', 'No plan to confirm for this task.');
       }
       if (deps.activity) {
         await deps.activity.sync();
@@ -251,7 +251,7 @@ export async function settleProviderTurn(
       if (deferForAgents) {
         await lease.release();
         if (snapshot.state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')) {
-          if (!deps.agents) throw new LoopFailure('agent_manager_missing', '正在运行的子任务缺少管理入口。');
+          if (!deps.agents) throw new LoopFailure('agent_manager_missing', 'No manager for the running subtask.');
           await deps.agents.wait(runId, signal);
         }
         return;
@@ -271,7 +271,7 @@ export async function settleProviderTurn(
       }
       for (const call of turn.calls) {
         if (seenCalls.has(call.callId)) {
-          throw new LoopFailure('provider_tool_call_duplicate', 'Provider 重复了工具调用标识。');
+          throw new LoopFailure('provider_tool_call_duplicate', 'The provider reused a tool call ID.');
         }
         seenCalls.add(call.callId);
         if (call.owner === 'rejected') {
@@ -400,7 +400,7 @@ async function agentControlFact(
   try {
     if (!deps.agents || !runtime.agentToolsEnabled
       || !(runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation)) {
-      throw new LoopFailure('agent_unavailable', '当前任务未启用子代理能力。');
+      throw new LoopFailure('agent_unavailable', 'Subagents are disabled for this task.');
     }
     // Keep the exact proposed task in the existing one-dispatch capacity approval.
     const op = call.operation;

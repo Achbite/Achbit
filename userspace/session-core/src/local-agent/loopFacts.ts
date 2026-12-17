@@ -52,7 +52,7 @@ export function uncompletedProviderComposition(
 
 export function runRuntimeSnapshot(snapshot: LoopSnapshot, runId: string): RunRuntimeSnapshot {
   const runtime = snapshot.state.runRuntimeSnapshots[runId];
-  if (!runtime) throw new LoopFailure('run_runtime_snapshot_missing', '当前 run 缺少运行时快照。');
+  if (!runtime) throw new LoopFailure('run_runtime_snapshot_missing', 'Missing runtime snapshot for this run.');
   const view = { ...runtime, ...snapshot.state.runToolViews[runId] };
   if (snapshot.state.run?.runId === runId && snapshot.state.run.hostBinding) {
     view.environment = { ...view.environment, hostBinding: { ...snapshot.state.run.hostBinding } };
@@ -148,7 +148,7 @@ export function orderedProviderCallFacts(
     if (!('callId' in fact) || !fact.callId || byCallId.has(fact.callId)) {
       throw new LoopFailure(
         'provider_turn_call_fact_invalid',
-        'Provider turn 的调用事实缺少或重复 LogicalCallId。',
+        'Provider turn calls have missing or duplicate LogicalCallIds.',
       );
     }
     byCallId.set(fact.callId, fact);
@@ -159,7 +159,7 @@ export function orderedProviderCallFacts(
   ) {
     throw new LoopFailure(
       'provider_turn_call_fact_mismatch',
-      'Provider turn 完成事实与本 turn 的调用事实集合不一致。',
+      'Provider turn completion does not match its recorded calls.',
     );
   }
   return completion.orderedCallIds.map((callId) => byCallId.get(callId)!);
@@ -198,7 +198,7 @@ export function preparingRequestedPlan(snapshot: LoopSnapshot, runId: string): b
 export function runWorkspaceContext(snapshot: LoopSnapshot, runId: string) {
   const run = snapshot.state.run;
   if (!run || run.runId !== runId) {
-    throw new LoopFailure('run_workspace_snapshot_missing', '当前 run 缺少已记录的工作区绑定。');
+    throw new LoopFailure('run_workspace_snapshot_missing', 'Missing recorded workspace bindings for this run.');
   }
   return { directoryBindings: run.workspaceBindings,
     workspaceBindings: requestResourceBindings(run.workspaceBindings, snapshot.events) };

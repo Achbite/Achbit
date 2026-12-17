@@ -67,7 +67,7 @@ export function appendToolUpdate(
     messages.push({
       contributionId: `tool-result:${event.callId}`,
       contributionKind: 'journalMessages',
-      label: `${event.payload.record.preparedEffect.operation} 结果`,
+      label: `${event.payload.record.preparedEffect.operation} result`,
       message: {
         role: 'tool',
         toolCallId: event.callId,

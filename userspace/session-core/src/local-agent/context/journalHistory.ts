@@ -37,7 +37,7 @@ export function retainJournalHistory(replay: JournalReplay): void {
       const contribution = frozen ?? {
         contributionId,
         contributionKind: contextFormat ? 'contextProviders' as const : 'journalMessages' as const,
-        label: '上下文压缩摘要',
+        label: 'Context compaction summary',
         sourceSequence: item.sequence,
         message: {role: contextFormat ? 'user' as const : 'system' as const, content},
       };
@@ -81,7 +81,7 @@ export function finishJournalMessages(replay: JournalReplay): ContextMessageCont
   if (completionResults.size > 0) {
     throw new LoopFailure(
       'provider_call_result_completion_missing',
-      'Session control 结果缺少对应的 Provider turn 完成事实。',
+      'Missing provider turn completion for session control result.',
     );
   }
   applyProviderTurnCompletions(messages, events);

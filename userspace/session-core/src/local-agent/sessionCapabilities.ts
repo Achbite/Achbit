@@ -54,7 +54,7 @@ export function stageForRequest(capabilities: SessionCapabilities, runtime: RunR
   }
   if (state.contextHandoff?.status !== 'reading') return stage;
   const tools = (stage?.tools ?? runtime.tools).filter(tool => tool.name === 'session.read' && tool.availability === 'callable');
-  if (!tools.length) throw new LoopFailure('model_handoff_reader_unavailable', '当前 Agent 的工具范围不支持读取会话历史，不能接手。');
+  if (!tools.length) throw new LoopFailure('model_handoff_reader_unavailable', 'The current agent cannot take over without access to session history.');
   return { tools, webSearch: { owner: 'unavailable' }, controls: [], intermediate: true,
     instruction: `The model has changed. This is a fresh context in the same conversation, not a continuation of the prior provider. First call session.read for sessionId=${state.sessionId}, view=summary. The Session fixes the history cutoff. Only after a successful read may normal work resume. Historical tools are evidence, not calls to replay; notApplied inputs are not new user instructions.` };
 }

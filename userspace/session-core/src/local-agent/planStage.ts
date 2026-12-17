@@ -68,10 +68,10 @@ export function publishPlan(
     ? latest : undefined;
   const planId = previous?.planId ?? nextId('plan');
   if (!planId || planId === callId || planId === providerCallId || callId === providerCallId) {
-    throw new LoopFailure('plan_identity_invalid', 'Plan、LogicalCall 与 ProviderCall 必须具有独立身份。');
+    throw new LoopFailure('plan_identity_invalid', 'Plan, LogicalCall and ProviderCall must have distinct IDs.');
   }
   if (!previous && state.plans.some((plan) => plan.planId === planId)) {
-    throw new LoopFailure('plan_id_reused', 'Session 生成的 planId 已经存在。');
+    throw new LoopFailure('plan_id_reused', 'The session generated a duplicate planId.');
   }
   const reject = (code: string, message: string): NewSessionEvent => ({
     type: 'session.control.rejected', sessionId: state.sessionId, runId, callId,
@@ -97,7 +97,7 @@ export function publishPlan(
     draft = input;
   }
   const unknownWorkspace = draft.mutationManifest.find((operation) => !workspaceIds.includes(operation.workspaceId));
-  if (unknownWorkspace) return reject('plan_workspace_binding_invalid', 'Plan 包含不属于当前运行的工作区。请使用当前 Session 目录索引。');
+  if (unknownWorkspace) return reject('plan_workspace_binding_invalid', 'The plan includes a workspace outside this run. Use the current session directory index.');
   if (previous) {
     const definition = (plan: PlanPublicationDraft) => JSON.stringify(canonicalJsonValue({
       title: plan.title, summary: plan.summary, steps: plan.steps, mutationManifest: plan.mutationManifest,

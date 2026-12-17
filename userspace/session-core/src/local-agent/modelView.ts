@@ -6,7 +6,9 @@ import type {
 
 import { modelContextEvents } from './modelContext.js';
 
-export const projectInputLabel = '项目协作输入';
+export const projectInputLabel = 'Project mailbox input';
+// Older receipts used a localized label to mark an already wrapped mailbox message.
+const previousProjectInputLabel = '项目协作输入';
 
 // Mail carries task data at user-message priority. Only the Host assigns its origin.
 export function projectInputForModel(text: string, resources: readonly unknown[] = []): ContextModelViewContribution['message'] {
@@ -26,7 +28,8 @@ export function journalModelViews(events: readonly SessionEvent[]): {
     if (event.type !== 'context.composed' || !event.payload.modelView) continue;
     throughSequence = Math.max(throughSequence, event.payload.modelView.throughSequence);
     for (const contribution of event.payload.modelView.additions) {
-      const legacy = projectInputs.has(contribution.contributionId) && contribution.label !== projectInputLabel;
+      const legacy = projectInputs.has(contribution.contributionId) && contribution.label !== projectInputLabel
+        && contribution.label !== previousProjectInputLabel;
       contributions.set(contribution.contributionId, legacy ? { ...contribution, label: projectInputLabel,
         message: projectInputForModel(contribution.message.content) } : contribution);
     }
