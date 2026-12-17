@@ -17,6 +17,12 @@ For an independent review, inspect only the authorized change and its callers. U
 
 Lead with findings ordered by impact. For each, cite a file and line, the triggering condition, the observed or likely effect and a focused remedy. Identify assumptions, unverified paths and test gaps. If no issue is demonstrated, state what you checked and what remains unverified.
 
+## Check language at the display boundary
+
+- Keep GUI and TUI labels, accessibility text and error summaries in the product's locale catalogs. Reuse existing keys with the same meaning. Check both locales, matching placeholders and fallback behavior.
+- Keep machine-facing diagnostics and default Shell messages in English. Route on stable codes and structured fields. Preserve the original error, command output, user text, saved identifiers and input aliases.
+- Look for inline language branches, concatenated translations and decisions based on display text. Verify a real success and failure in each supported language.
+
 ## Follow a real action
 
 Choose a user action, its first useful result and what must still work next. Compare with a named working baseline. Find who produces the result, who stores it, which consumers rely on it and who handles an interruption. Keep review requests read-only. For a broad review map the full scope, then follow the largest changed paths and the callers they affect.
