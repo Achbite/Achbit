@@ -2,6 +2,90 @@
 
 When a user says “帮我配置 Codex CLI”, “帮我接入这个本地 Agent 仓库” or “set up an external agent”, follow the steps below on the Host that runs the executor. A new installation lists Achbit as its bundled executor. External recommendations help choose a setup path. The program comes from the user's installation, their source checkout or the publisher.
 
+## Settings and collaboration from a conversation
+
+First read the installed [operations guide](operations.md) using the built-in file reader. The **Achbit product resources** on the result identify this run's `achbitCli` and `hostDataDirectory`. Use both paths on every call, even for readback. Run on that Host with `requestHostPermission` and the reason. Use the following commands after `"<achbitCli>" --host-data-dir "<hostDataDirectory>"`. Use `--help` for the command index. No Achbit source, storage edits, private routes or UI automation are needed. If administration is unavailable, report the missing access.
+
+| User intent | Operation and scope |
+| --- | --- |
+| Add temporary members here | Use the coordinator's `projectMembers`, `projectCreateMember` and contact controls when enabled. A conversation-private executor cannot be used in a shared template. |
+| Settings → Agent management → Executors | `executors list`, `executors register --input -`, `executors verify ID`. Find existing programs first. Follow the registration steps below. |
+| Settings → Agent management → Templates | `templates list`, then `templates save --input -` once per reusable template. For three independent role templates save three single-member definitions. |
+| Collaboration settings for one conversation | `collaboration show --input -` with `{"projectId":"PROJECT","scopeSessionId":"SESSION"}`. Use the actual parent conversation and project. For independent chats use the session ID for both. |
+
+For a request limited to Settings, stop after readback. Do not apply a template, change the default team, dispatch work, sign in or enable autonomous configuration without a separate request. Existing conversation members retain their bindings.
+
+### Create and check a reusable template
+
+Pass one UTF-8 JSON object on stdin with `--input -`, or give `--input FILE`. Look up the shared **registration ID** in `executors list` and choose a stable template ID after checking `templates list`. External executors use provider model IDs. The built-in executor resolves an enabled profile ID or a unique model or display name. See [team templates](team-setup.md). For example:
+
+```json
+{"expectedRevision":0,"entity":{"id":"planner","name":"方案策划者","members":[{"id":"plan","name":"方案策划者","registrationId":"codex-local","roleDescription":"分析需求并制定方案","model":"gpt-6.3-astra","effort":"max"}]}}
+```
+
+For Codex CLI use `kind:"codex"` with the installed codex executable. DeepSeek Harness uses `kind:"dsh"` with dsh. For DeepSeek Flash use `deepseek-flash` and omit effort for the default. Include `enabled:true` during registration if the user requests ready-to-use executors. A template may have multiple roles, using local role IDs for contacts, managerId and failureReviewerRoleId. Keep optional roleDescription, model, effort, contacts, subscriptions, sendTypes, receiveTypes, canDelegate and canBroadcast only where supported.
+
+Read back `templates list`. Compare name, roles, registration IDs, models and effort. If already correct, reuse it. To update, supply the complete desired definition, omitting the returned entity revision, with its current revision in expectedRevision. On a conflict or interrupted reply, re-read first. Do not overwrite a concurrent change. Verify executor protocol results separately from model access.
+
+- `templates delete --input -` needs templateId, expectedRevision and requestId. Removed IDs cannot be reused.
+- `templates apply --input -` needs projectId, scopeSessionId, templateId, templateRevision and requestId, with optional managerId. Pass `rememberAsDefault:false` to apply just to this conversation. Omitting it retains the legacy behavior of also publishing the project default. Reapplying updates roles bound to this template.
+- `collaboration set-classic --input -` is opt-in for one active coordinator conversation. With explicit authorization send `{"projectId":"PROJECT","scopeSessionId":"SESSION","requestId":"UNIQUE","enabled":true}`. Use `collaboration show` first. Provide `plannerId`, `workerIds` (an array) and `reviewerId` to reuse members. Choose the main member ID to plan in the main conversation. Missing roles create native Achbit members, including one executor by default. An existing worker can use an installed external CLI. Reuse the same request ID for an exact retry. Enablement allows the coordinator to customize members. For a particular plan, the coordinator can pass `classicWorkerIds` on `projectAssign` to use other eligible conversation members without changing the preset. When planning in the main conversation, assign each part separately. It saves no project default and starts no tasks. Disabling keeps the members and previously dispatched work. Optional `roleModels` overrides the selected members in this conversation only, e.g. `{"planner":"profile-id","workers":["model-id"],"reviewer":"profile-id"}`. Match the worker order exactly. Use null for an unchanged worker and an empty string to inherit. Native members use a profile ID. The center model belongs to the main conversation. Inspect `teamRelations` for configured reporting and contacts, and `teamRoutes` for current directed permissions. A one-sided contact alone does not grant messaging.
+- `collaboration set-customization --input -` and `collaboration set-reviewer --input -` take the same two scope fields as show, plus requestId and respectively enabled (boolean) or reviewerId (a candidate member ID, or null for automatic selection). These change conversation policy. Use only with explicit user authorization. Confirm with show.
+
+Use a fresh requestId per operation that accepts it. Reuse it only to retry that exact request. Never include credentials in command JSON.
+
+### Bind a team to local executors
+
+A template can contain only roles, reporting lines, contacts and optional role descriptions. Omit `registrationId`, `model` and `effort` for roles whose executor will be chosen later. The center is the current conversation, so leave it out of the member list. Example input for `templates save --input -` follows.
+
+```json
+{"expectedRevision":0,"entity":{"id":"pair","name":"Design and build","members":[{"id":"design","name":"Planner","roleDescription":"Define acceptance criteria","contacts":["code"]},{"id":"code","name":"Builder","contacts":["design"]}]}}
+```
+
+Supply `bindings` to `templates apply --input -` or `collaboration set-classic --input -` using the saved role keys. Look up shared executor IDs on this Host. All roles must resolve before installation. This example keeps the project default unchanged.
+
+```json
+{"projectId":"PROJECT","scopeSessionId":"SESSION","templateId":"pair","templateRevision":1,"requestId":"UNIQUE","rememberAsDefault":false,"bindings":[{"id":"design","registrationId":"native"},{"id":"code","registrationId":"dsh","model":"deepseek-flash"}]}
+```
+
+Bindings can override a default executor, model, effort or roleDescription for this installation. An empty string clears an optional override. Switching executor clears the previous model and effort. A binding cannot change permissions or relationships. For the built-in classic team, use the keys `planner`, `worker`, `worker-2` and so on, and `reviewer`. Pick either bindings or roleModels in one request. The main conversation owns its model selection. Queued or waiting attempts, active native claims and pending process cleanup keep their original executor. Replacing an already running external driver revokes its mailbox access at the next handshake. Model and prompt edits apply to later assignments. An explicitly configured review focus stays advisory. The task owner makes the acceptance decision.
+
+The optional Reviewer prompt is visible and editable under **Configure team → Role prompt**. Clear it to omit extra guidance. Reviewers only report. The task owner decides whether to accept or request changes.
+
+### Forward one result to a teammate
+
+In a coordinator run, use `projectAssign` with member, task and deliverTo. Use `projectWait` for pending work. Inspect the original attempt with `projectInspect`. Its directDelivery separates the send status, acknowledgement and authorized inbox work. Receipt alone does not establish a recipient response. The assignment stays independent of classic team routing.
+
+Use `collaboration resolve --input -` to look up a member and an optional recipient by exact name or ID in the current conversation. Resolve from the assignee's permitted contacts. Use IDs for ambiguous names. An executor registration can run many members, so identify the member who should receive the result.
+
+```json
+{"projectId":"PROJECT","scopeSessionId":"SESSION","member":"Planner","deliverTo":"Builder"}
+```
+
+For `collaboration dispatch --input -` add a task title and a fresh request ID. Retry only the identical request with that ID.
+
+```json
+{"projectId":"PROJECT","scopeSessionId":"SESSION","member":"Planner","deliverTo":"Builder","title":"Compare both approaches and recommend one.","requestId":"UNIQUE"}
+```
+
+A coordinator can use `projectAssign` with `member`, `task` and `deliverTo`. The Host pins the recipient ID at dispatch, checks permission again on completion and sends one ordinary message tagged `direct-result` on success. The recipient follows normal inbox and wake rules. The owner gets the usual task receipt. This direct assignment skips automatic classic stages. Omit reviewerId and classicWorkerIds. Failed or cancelled tasks forward nothing. A delivery failure such as withdrawn permission leaves the successful result available and records `task.delivery.failed` on the scoped bus. Renaming a member keeps its appointment. Replacing its executor revokes the earlier appointment, even if the original executor is selected again. Where ordinary messages need approval, the source stays linked to the pending review. A refusal or expired approval records a failed delivery. Query the source task ID to distinguish delivery from completion.
+
+### Use saved relationships in one conversation
+
+Start with `templates list` and `collaboration show --input -`. A template defines each role once. Set `managerId` to the parent role key or omit it for a direct report to the coordinator. For peers, add each role key to the other's `contacts`. Delegation also requires `canDelegate`. Filters on sent and received message types can make permission directional. Keep the saved relationships when assigning workflow responsibilities.
+
+For an existing multi-role template, send the following body to `collaboration set-classic --input -` with the real scope, revision and template keys.
+
+```json
+{"projectId":"PROJECT","scopeSessionId":"SESSION","requestId":"UNIQUE","enabled":true,"templateId":"TEAM","templateRevision":1,"plannerId":"spec","workerIds":["writer"],"reviewerId":"audit"}
+```
+
+This applies the selected template in the current conversation. Existing installations of the same template in that conversation can be updated. It preserves the project default. Read back the resulting member IDs, classicTeam and teamRoutes with `collaboration show`. The planner can instead be the coordinator's actual member ID. Only assignable roles can be bound to stages. To configure an arbitrary hierarchy without automatic stages, use the team template editor.
+
+### Trace only the relevant events
+
+Use `collaboration bus --input -` for an authorized retrospective. Supply `projectId` and `scopeSessionId`. Add `objectId` for an order, task, attempt or message. Use `category` equal to `communication` or `state`, optional `terms` as an array of strings, and `limit` from 1 to 256. Use `beforeSequence` or `afterSequence` for paging. This read never acknowledges mail or schedules an executor. Prefer targeted reads to copying the journal into a model context.
+
 ## Choose the source and destination
 
 1. Identify the target Host and operating system. Inspect existing registrations in **Settings → Agent management** and look for the requested CLI on that Host using `command -v` or PowerShell `Get-Command`. Reuse a suitable installation at its resolved path. A program inside WSL, a container or an SSH client machine requires a compatible execution environment on the target Host.
@@ -31,6 +115,7 @@ Use the installed `achbit-cli` on the Host when the user's task and the current 
 
 1. Run `executors list` and check the ID, driver kind, name and executable path of existing registrations. Reuse a matching installation. A matching display name alone can refer to a different installation. For a new registration, choose an unused stable ID and keep it for registration, retries and verification.
 2. Run `executors register --input FILE` with a UTF-8 JSON object, or `executors register --input -` with the same JSON on stdin. Use `expectedRevision: 0` for creation. New external registrations in the GUI and operator CLI default to disabled when `enabled` is omitted. The example sets `enabled: false` explicitly. For an authorized update of the same ID, take its exact nonzero revision from the latest list or registration receipt. Send only the fields the user wants to change. The CLI preserves omitted configuration and the Host atomically checks the revision. For example, to enable the verified Pi registration at revision 1, send `{"expectedRevision":1,"entity":{"id":"pi-workstation","enabled":true}}` and verify the saved revision. A list summary can omit arguments or account details. If saving conflicts or the reply is interrupted, list again. If the intended values are already present, continue from that record. If another edit changed the target, resolve that change before writing again.
+   For Codex CLI and DeepSeek Harness only, a requested change to the shared registration may set `officialSubagents` to `"allowed"`, `"disabled"` or `null` (driver default). Omit it to retain the existing policy. The GUI exposes the same choice in **Settings → Agent management → Edit executor**. Confirm the current setting with `executors list`. This switch controls availability. The classic team's three-helper budget and per-dispatch approvals are enforced for Achbit-managed helpers. Vendor-internal counts and approval prompts depend on the driver. Never enable vendor helpers implicitly.
 3. Read back the saved registration and run `executors verify ID` for that ID. Record its current revision and probe result, or the actual error. Registration, verification, sign-in and a successful member dispatch have separate outcomes.
 
 For example, this is a new Pi registration after locating its launcher. Replace the ID and absolute path with the values established on the actual Host. For a Windows launcher in a JSON file, use forward slashes or JSON-escaped backslashes. For a custom program, set `kind` to `custom`, include `"transport": "oneshot-stdio"`, supply the adapter's absolute executable path and encode fixed arguments as an `args` array. Keep credential material in the vendor profile.

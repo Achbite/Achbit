@@ -80,8 +80,9 @@ fn language() -> i18n::Language {
 
 fn print_help() {
     println!(
-        "{}\n\n{}",
+        "{}\n\n{}\n\n{}",
         language().text("cli.help"),
+        language().text("cli.collaborationUsage"),
         language().text("terminal.launchHelp")
     );
 }
@@ -445,6 +446,7 @@ impl Args {
         } else {
             match positional.first().map(String::as_str) {
                 None => Command::Chat,
+                Some("settings") if positional.len() == 1 => Command::Help,
                 Some("help") => Command::Help,
                 Some("status") => Command::Status,
                 Some("connections" | "models") if positional.len() == 1 => Command::Connections,
@@ -609,6 +611,7 @@ impl Args {
             command,
             Command::Configure(
                 model_services::ConfigCommand::Executors
+                    | model_services::ConfigCommand::Collaboration { .. }
                     | model_services::ConfigCommand::RegisterExecutor { .. }
                     | model_services::ConfigCommand::VerifyExecutor(_)
             )
@@ -620,7 +623,15 @@ impl Args {
             || !plugins.is_empty()
             || plain)
         {
-            return Err(language().text("cli.executorUsage").into());
+            let usage = if matches!(
+                command,
+                Command::Configure(model_services::ConfigCommand::Collaboration { .. })
+            ) {
+                "cli.collaborationUsage"
+            } else {
+                "cli.executorUsage"
+            };
+            return Err(language().text(usage).into());
         }
         if minimal
             && (session_id.is_some()

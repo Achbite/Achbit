@@ -11,6 +11,8 @@ use std::time::Duration;
 use thiserror::Error;
 
 mod bootstrap;
+mod collaboration_settings;
+pub use collaboration_settings::CollaborationSetting;
 mod conversation;
 mod executors;
 pub use executors::{ExecutorEdit, ExecutorInventory, ExecutorSummary, ExecutorVerification};
