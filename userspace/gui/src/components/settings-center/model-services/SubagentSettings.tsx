@@ -1,3 +1,4 @@
+import { ModelServiceFailure } from './ModelServiceFailure';
 import { useId } from 'react';
 import { useState } from 'react';
 import { connectedModelReasoningEfforts, type AgentSettings, type LlmProviderProfile, type ModelConnection } from '@achbit/protocol';
@@ -8,7 +9,7 @@ import { useLocalAgentStore } from '../../../state/localAgentStore';
 import { t } from '../../../i18n';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
 import { useConversationSubagents } from '../../shared/useConversationSubagents';
-import { serviceErrorMessage, useModelLanguage } from './modelServiceSettings';
+import { asServiceError, useModelLanguage } from './modelServiceSettings';
 import { SettingsDescription } from '../SettingsDescription';
 
 const numericSettings = ['maxConcurrent', 'maxCallsPerRun', 'maxMembersPerSession'] as const;
@@ -21,7 +22,7 @@ export default function SubagentSettings({ profiles, connections }: {
   const helpId = useId();
   const subagents = useConversationSubagents();
   const settings = subagents.settings;
-  const [error, setError] = useState('');
+  const [error, setError] = useState<Error | string>('');
   useInterfaceReloadGuard(false, t(language, 'settings.subagents.title'), subagents.saving);
   const mainProfileId = useLocalAgentStore(state => state.selectedProfileId);
   if (!settings) return <p role="status">{t(language, 'settings.subagents.unavailable')}</p>;
@@ -51,7 +52,7 @@ export default function SubagentSettings({ profiles, connections }: {
     }
     setError('');
     try { await subagents.save(patches); return true; }
-    catch (failure) { setError(serviceErrorMessage(failure)); return false; }
+    catch (failure) { setError(asServiceError(failure)); return false; }
   };
   return <details className="model-editor model-divider">
     <DisclosureSummary aria-describedby={helpId}>
@@ -81,7 +82,7 @@ export default function SubagentSettings({ profiles, connections }: {
               onChange={event => void save({ allowFullConfiguration: event.target.checked })} /></label>
           {!configured && <p className="model-wide">{t(language, 'settings.subagents.profileRequired')}</p>}
           {unsupportedEffort && <p className="settings-error model-wide" role="alert">{t(language, 'settings.subagents.effortUnavailable')}</p>}
-          {error && <div className="settings-error model-wide" role="alert">{error}</div>}
+          {error && <ModelServiceFailure error={error} language={language} wide />}
         </div>
       </fieldset>
     </div>

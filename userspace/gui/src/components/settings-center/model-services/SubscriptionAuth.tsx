@@ -1,22 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AuthFlow, ConnectionSummary, QuotaSnapshot } from '@achbit/protocol';
-import { cancelModelAuth, getModelAuth, getModelQuota, logoutModelConnection, startModelAuth } from '../../../services/apiClient';
+import { cancelModelAuth, getModelAuth, getModelConnections, getModelQuota, logoutModelConnection, startModelAuth } from '../../../services/apiClient';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
 import { Button } from '../../../ui-components';
-import { requireServiceData, serviceErrorMessage, useModelLanguage } from './modelServiceSettings';
+import { t, type UiLanguage } from '../../../i18n';
+import { requireServiceData, useModelLanguage } from './modelServiceSettings';
+import { ModelServiceFailure } from './ModelServiceFailure';
 import { ModelSettingsHelp } from './ModelSettingsHelp';
 
-export function subscriptionLoginLabel(connection: ConnectionSummary, text: (zh: string, en: string) => string) {
-  if (connection.authStatus !== 'ready') return text('未登录', 'Signed out');
-  return connection.account?.label || text('已配置订阅登录', 'Subscription sign-in configured');
+export function subscriptionLoginLabel(connection: ConnectionSummary, language: UiLanguage) {
+  if (connection.authStatus === 'needsLogin' && connection.credentialRef) return t(language, 'model.auth.again');
+  if (connection.authStatus !== 'ready') return t(language, 'model.auth.out');
+  return connection.account?.label || t(language, 'model.auth.configured');
 }
 
 export default function SubscriptionAuth({ connection, onChanged }: { connection: ConnectionSummary; onChanged(): Promise<void> }) {
-  const { text, language } = useModelLanguage();
+  const { language } = useModelLanguage();
   const [flow, setFlow] = useState<AuthFlow | null>(null);
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
-  const [error, setError] = useState('');
-  const [quotaError, setQuotaError] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [quotaError, setQuotaError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
   const [quotaRevision, setQuotaRevision] = useState(0);
   const pending = useRef<string | null>(null);
@@ -24,13 +27,23 @@ export default function SubscriptionAuth({ connection, onChanged }: { connection
   const onChangedRef = useRef(onChanged); onChangedRef.current = onChanged;
   useEffect(() => { alive.current = true; return () => { alive.current = false; if (pending.current) void cancelModelAuth(pending.current); }; }, []);
   useEffect(() => {
-    setQuota(null); setQuotaError('');
+    setQuota(null); setQuotaError(null);
     if (connection.authStatus !== 'ready') return;
     const controller = new AbortController();
-    void getModelQuota(connection.id, controller.signal).then(result => {
+    void getModelQuota(connection.id, controller.signal).then(async result => {
       if (controller.signal.aborted) return;
-      try { setQuota(requireServiceData(result)); } catch (e) { setQuotaError(serviceErrorMessage(e)); }
-    });
+      try {
+        setQuota(requireServiceData(result));
+        return;
+      } catch (failure) {
+        setQuotaError(failure);
+      }
+      // Quota can be the first request to discover a rejected refresh grant.
+      const catalog = await getModelConnections(controller.signal);
+      if (!controller.signal.aborted && catalog.data?.connections.some(c => c.id === connection.id && c.authStatus === 'needsLogin')) {
+        await onChangedRef.current();
+      }
+    }).catch(e => { if (!controller.signal.aborted) setQuotaError(e); });
     return () => controller.abort();
   }, [connection.id, connection.authStatus, connection.account?.label, quotaRevision]);
   useEffect(() => {
@@ -45,42 +58,84 @@ export default function SubscriptionAuth({ connection, onChanged }: { connection
         if (result.status === 'pending') timer = setTimeout(poll, 1500);
         else {
           pending.current = null;
-          if (result.status === 'complete') { await onChangedRef.current(); setQuotaRevision(n => n + 1); }
-          if (result.status === 'failed') setError(result.error ?? text('登录失败', 'Sign-in failed'));
+          if (result.status === 'complete') await onChangedRef.current();
+          if (result.status === 'failed') setError(new Error(result.error ?? ''));
         }
-      } catch (e) { if (!controller.signal.aborted) setError(serviceErrorMessage(e)); }
+      } catch (e) { if (!controller.signal.aborted) setError(e); }
     };
     timer = setTimeout(poll, 1500);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [flow?.id, flow?.status]);
   const login = async (method: 'browser' | 'deviceCode') => {
-    setLoading(true); setError('');
+    setLoading(true); setError(null);
     try {
       const next = requireServiceData(await startModelAuth(connection.id, method));
       if (!alive.current) { await cancelModelAuth(next.id); return; }
       pending.current = next.id; setFlow(next);
       if (method === 'browser' && next.verificationUrl) await openExternalUrl(next.verificationUrl);
-    } catch (e) { if (alive.current) setError(serviceErrorMessage(e)); }
+    } catch (e) { if (alive.current) setError(e); }
     finally { if (alive.current) setLoading(false); }
   };
+  const logout = async () => {
+    setError(null);
+    try {
+      requireServiceData(await logoutModelConnection(connection.id));
+      setFlow(null);
+      pending.current = null;
+      await onChanged();
+    } catch (failure) { setError(failure); }
+  };
+  const cancel = async () => {
+    if (!flow) return;
+    try {
+      setFlow(requireServiceData(await cancelModelAuth(flow.id)));
+      pending.current = null;
+    } catch (failure) { setError(failure); }
+  };
   return <section className="model-subscription">
-    <div className="model-heading"><h3>{text('账号', 'Account')}</h3>{connection.authStatus === 'ready' && <button onClick={async () => {
-      setError(''); try { requireServiceData(await logoutModelConnection(connection.id)); setFlow(null); pending.current = null; await onChanged(); } catch (e) { setError(serviceErrorMessage(e)); }
-    }}>{text('退出登录', 'Sign out')}</button>}</div>
-    {connection.authStatus === 'ready' ? <div className="model-account"><strong>{subscriptionLoginLabel(connection, text)}</strong><span>{connection.account?.plan}</span></div> : flow?.status === 'pending' ? <div className="model-auth-pending">
-      <span>{text('等待授权', 'Waiting for authorization')}</span>
-      {flow.userCode && <code>{flow.userCode}</code>}
-      <div className="model-actions"><button onClick={() => flow.verificationUrl && void openExternalUrl(flow.verificationUrl).catch(e => setError(serviceErrorMessage(e)))}>{text('打开登录页面', 'Open sign-in page')}</button>
-        <button onClick={async () => { try { setFlow(requireServiceData(await cancelModelAuth(flow.id))); pending.current = null; } catch (e) { setError(serviceErrorMessage(e)); } }}>{text('取消', 'Cancel')}</button></div>
-    </div> : <div className="model-actions"><Button variant="primary" disabled={loading} onClick={() => void login('browser')}>{text('浏览器登录', 'Sign in with browser')}</Button><Button variant="secondary" disabled={loading} onClick={() => void login('deviceCode')}>{text('设备码登录', 'Use device code')}</Button><ModelSettingsHelp>{text('直接在 Achbit 中完成授权即可', 'Authorize directly in Achbit')}</ModelSettingsHelp></div>}
-    {error && <div className="settings-error" role="alert">{error}</div>}
+    <div className="model-heading">
+      <h3>{t(language, 'model.auth.account')}</h3>
+      {(connection.authStatus === 'ready' || connection.credentialRef) && flow?.status !== 'pending'
+        && <Button onClick={logout}>{t(language, 'model.auth.signOut')}</Button>}
+    </div>
+    {connection.authStatus === 'needsLogin' && connection.credentialRef && flow?.status !== 'pending' &&
+      <small role="status">{t(language, 'model.auth.expired')}</small>}
+    {connection.authStatus === 'ready'
+      ? <div className="model-account"><strong>{subscriptionLoginLabel(connection, language)}</strong><span>{connection.account?.plan}</span></div>
+      : flow?.status === 'pending' ? <div className="model-auth-pending">
+        <span>{t(language, 'model.auth.waiting')}</span>
+        {flow.userCode && <code>{flow.userCode}</code>}
+        <div className="model-actions">
+          <Button onClick={() => flow.verificationUrl && void openExternalUrl(flow.verificationUrl).catch(reason => setError(reason))}>{t(language, 'model.auth.open')}</Button>
+          <Button onClick={cancel}>{t(language, 'model.auth.cancel')}</Button>
+        </div>
+      </div> : <div className="model-actions">
+        <Button variant="primary" disabled={loading} onClick={() => void login('browser')}>{t(language, 'model.auth.browser')}</Button>
+        <Button variant="secondary" disabled={loading} onClick={() => void login('deviceCode')}>{t(language, 'model.auth.device')}</Button>
+        <ModelSettingsHelp>{t(language, 'model.auth.help')}</ModelSettingsHelp>
+      </div>}
+    {error != null && <ModelServiceFailure error={error} language={language} fallback="model.auth.failure" />}
     {connection.authStatus === 'ready' && <>
-      <div className="model-heading"><h3>{text('套餐额度', 'Plan limits')}</h3><button onClick={() => setQuotaRevision(n => n + 1)}>{text('刷新', 'Refresh')}</button></div>
-      {quotaError ? <div className="settings-error" role="alert">{quotaError}</div> : quota ? <div className="model-quota-grid">{quota.windows.map(window => <div key={window.id} className="model-quota">
-        <div><strong>{window.label}</strong><ModelSettingsHelp>{`${text('统计窗口', 'Window')}: ${window.windowDurationSeconds / 3600} h · ${text('读取于', 'Retrieved')} ${new Date(quota.capturedAt).toLocaleString(language)}`}</ModelSettingsHelp><span className="model-push">{(100 - window.usedPercent).toFixed(0)}% {text('剩余', 'left')}</span></div>
-        <meter min={0} max={100} value={100 - window.usedPercent} aria-label={window.label} />
-        {window.resetsAt && <small>{text('重置于', 'Resets')} {new Date(window.resetsAt).toLocaleString(language)}</small>}
-      </div>)}{quota.credits && <div>{quota.credits.unlimited ? text('额度不限', 'Unlimited credits') : `${text('额外额度', 'Additional credits')}: ${quota.credits.balance ?? '—'}`}</div>}</div> : <div role="status">{text('正在读取额度…', 'Loading limits…')}</div>}
+      <div className="model-heading">
+        <h3>{t(language, 'model.auth.limits')}</h3>
+        <Button onClick={() => setQuotaRevision(n => n + 1)}>{t(language, 'model.auth.refresh')}</Button>
+      </div>
+      {quotaError != null ? <ModelServiceFailure error={quotaError} language={language} fallback="error.quota_read_failed" />
+        : quota ? <div className="model-quota-grid">
+          {quota.windows.map(window => <div key={window.id} className="model-quota">
+            <div>
+              <strong>{window.label}</strong>
+              <ModelSettingsHelp>{t(language, 'model.auth.window', {
+                hours: window.windowDurationSeconds / 3600, time: new Date(quota.capturedAt).toLocaleString(language),
+              })}</ModelSettingsHelp>
+              <span className="model-push">{t(language, 'model.auth.remaining', { percent: (100 - window.usedPercent).toFixed(0) })}</span>
+            </div>
+            <meter min={0} max={100} value={100 - window.usedPercent} aria-label={window.label} />
+            {window.resetsAt && <small>{t(language, 'model.auth.resets', { time: new Date(window.resetsAt).toLocaleString(language) })}</small>}
+          </div>)}
+          {quota.credits && <div>{quota.credits.unlimited ? t(language, 'model.auth.unlimited')
+            : t(language, 'model.auth.extra', { balance: quota.credits.balance ?? '—' })}</div>}
+        </div> : <div role="status">{t(language, 'model.auth.loading')}</div>}
     </>}
   </section>;
 }

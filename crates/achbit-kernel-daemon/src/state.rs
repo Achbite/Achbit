@@ -126,6 +126,8 @@ pub(crate) struct GuiState {
     pub(crate) service_plugins: crate::service_plugins::ServicePlugins,
     pub(crate) github_login: crate::github_plugin_account::Login,
     pub(crate) llm_profiles: LlmProfileStore,
+    // Only confirmed refresh denials for the currently installed grants. Never persisted.
+    pub(crate) rejected_subscriptions: HashMap<String, String>,
     pub(crate) conversation_catalog: crate::conversation_catalog::ConversationCatalog,
     pub(crate) conversation_catalog_error: Option<String>,
     pub(crate) conversation_title_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
@@ -149,7 +151,7 @@ impl GuiState {
         let preparation = crate::config_setup::prepare_locked(&paths)?;
         if let Some(backup) = preparation.backup_directory {
             eprintln!(
-                "Achbit 已清理冲突配置；原始文件及错误备份：{}",
+                "Achbit cleared conflicting settings. Original file and error backup: {}",
                 backup.display()
             );
         }
@@ -161,7 +163,7 @@ impl GuiState {
                 merge_object(&mut effective, &value);
                 effective
             }
-            Some(_) => return Err("本地用户设置文件必须是 JSON 对象。".to_string()),
+            Some(_) => return Err("Local user settings file must be a JSON object.".to_string()),
             None => default_user_settings(),
         };
         achbit_host_connection::startup::timing("kernel.settings");
@@ -186,6 +188,7 @@ impl GuiState {
             service_plugins: crate::service_plugins::ServicePlugins::default(),
             github_login: Default::default(),
             llm_profiles,
+            rejected_subscriptions: HashMap::new(),
             conversation_catalog,
             conversation_catalog_error,
             conversation_title_tasks: HashMap::new(),

@@ -197,8 +197,58 @@ test('a fixed-effort model can send with its service default without inventing a
 
 test('subscription metadata shows configured login even when the Host omits the account label', async t => {
   const { subscriptionLoginLabel } = await loadGuiModule(t, '/src/components/settings-center/model-services/SubscriptionAuth.tsx');
-  const en = (_zh, value) => value;
+  const en = 'en-US';
   assert.equal(subscriptionLoginLabel({ authStatus: 'ready' }, en), 'Subscription sign-in configured');
   assert.equal(subscriptionLoginLabel({ authStatus: 'ready', account: { label: 'Demo account' } }, en), 'Demo account');
   assert.equal(subscriptionLoginLabel({ authStatus: 'needsLogin', account: { label: 'Old label' } }, en), 'Signed out');
+});
+
+test('a rejected subscription offers sign-in again without deleting the saved connection first', async t => {
+  const { default: SubscriptionAuth, subscriptionLoginLabel } = await loadGuiModule(t, '/src/components/settings-center/model-services/SubscriptionAuth.tsx');
+  const connection = { id: 'test', credentialKind: 'oauth', credentialRef: 'local-secret:fixture', authStatus: 'needsLogin' };
+  assert.equal(subscriptionLoginLabel(connection, 'en-US'), 'Sign in again');
+  const html = renderToStaticMarkup(createElement(SubscriptionAuth, { connection, onChanged: async () => {} }));
+  assert.match(html, /浏览器登录|Sign in with browser/);
+  assert.match(html, /设备码登录|Use device code/);
+  assert.match(html, /退出登录|Sign out/);
+  assert.doesNotMatch(html, /local-secret:fixture|读取额度|Loading limits/);
+});
+
+test('OAuth callback errors use the structured reason, preserve diagnostics and follow the UI language', async t => {
+  const [{ requireServiceData, ModelServiceError }, { localizedError }] = await loadGuiModules(t, [
+    '/src/components/settings-center/model-services/modelServiceSettings.ts', '/src/i18n.ts',
+  ]);
+  const message = 'Could not bind OAuth callback port 1455: Address already in use';
+  const response = { ok: false, error: 'authentication_start_failed', message };
+  assert.throws(() => requireServiceData({ ...response, data: { reason: 'oauth_callback_bind_failed' } }), error => {
+    assert.ok(error instanceof ModelServiceError);
+    assert.equal(error.message, message);
+    assert.match(localizedError('zh-CN', message, error.code), /无法监听 OAuth 回调端口 1455/);
+    assert.match(localizedError('en-US', message, error.code), /OAuth callback port 1455/);
+    return true;
+  });
+  assert.throws(() => requireServiceData(response), { code: 'authentication_start_failed', message });
+  assert.throws(() => requireServiceData({ ...response, error: 'other', data: { reason: 'oauth_callback_bind_failed' } }),
+    { code: 'other', message });
+});
+
+test('model settings failures keep server details and translate the same receipt when the language changes', async t => {
+  const [{ requireServiceData, asServiceError }, { ModelServiceFailure }] = await loadGuiModules(t, [
+    '/src/components/settings-center/model-services/modelServiceSettings.ts',
+    '/src/components/settings-center/model-services/ModelServiceFailure.tsx',
+  ]);
+  const detail = 'Remove models from this connection first.';
+  let error;
+  try {
+    requireServiceData({ ok: false, error: 'connection_save_failed', message: detail });
+  } catch (reason) {
+    error = asServiceError(reason);
+  }
+  assert.equal(error.code, 'connection_save_failed');
+  for (const [language, label] of [['zh-CN', '无法保存连接更改。'], ['en-US', 'Could not save connection changes.']]) {
+    const html = renderToStaticMarkup(createElement(ModelServiceFailure, { error, language }));
+    assert.ok(html.includes(label));
+    assert.match(html, /<details>.*Remove models from this connection first\.<\/details>/s);
+    assert.equal(error.message, detail);
+  }
 });

@@ -18,24 +18,24 @@ impl ModelConnection {
     pub(crate) fn validate(&self) -> Result<(), String> {
         for value in [&self.id, &self.name, &self.adapter_id] {
             if value.is_empty() || value.trim() != value {
-                return Err("连接标识和名称不能为空。".into());
+                return Err("Connection ID and name cannot be empty.".into());
             }
         }
         if !matches!(self.billing_mode.as_str(), "metered" | "subscription")
             || !matches!(self.credential_kind.as_str(), "apiKey" | "oauth" | "none")
         {
-            return Err("连接的计费或认证类型无效。".into());
+            return Err("Invalid billing or authentication type for connection.".into());
         }
         let url = reqwest::Url::parse(&self.base_url).map_err(|e| e.to_string())?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err("连接地址必须是 HTTP 或 HTTPS 地址。".into());
+            return Err("Connection URL must use HTTP or HTTPS.".into());
         }
         if self
             .credential_ref
             .as_deref()
             .is_some_and(|r| local_secret_ref_key(r).is_none())
         {
-            return Err("连接凭据引用无效。".into());
+            return Err("Invalid connection credential reference.".into());
         }
         let adapters = adapter_descriptors();
         let descriptor = adapters
@@ -43,7 +43,7 @@ impl ModelConnection {
             .unwrap()
             .iter()
             .find(|a| a["id"] == self.adapter_id)
-            .ok_or("服务扩展未注册。")?;
+            .ok_or("Service extension is not registered.")?;
         if !descriptor["billingModes"]
             .as_array()
             .unwrap()
@@ -58,12 +58,16 @@ impl ModelConnection {
                     kind => method == kind,
                 })
         {
-            return Err("认证或计费方式与服务扩展不匹配。".into());
+            return Err(
+                "Authentication or billing method differs from the service extension.".into(),
+            );
         }
         if self.adapter_id == "openai-codex"
             && self.base_url != descriptor["defaultBaseUrl"].as_str().unwrap()
         {
-            return Err("订阅连接必须使用该服务的授权端点。".into());
+            return Err(
+                "Subscription connections must use the service authorization endpoint.".into(),
+            );
         }
         Ok(())
     }
@@ -82,19 +86,21 @@ pub(crate) fn separate_connection_fields(
     let profiles = document
         .get_mut("profiles")
         .and_then(Value::as_array_mut)
-        .ok_or("profiles 必须是数组。")?;
+        .ok_or("profiles must be an array.")?;
     let mut connections = Vec::new();
     for profile in profiles {
-        let p = profile.as_object_mut().ok_or("模型配置必须是对象。")?;
+        let p = profile
+            .as_object_mut()
+            .ok_or("Model settings must be an object.")?;
         let id = p
             .get("id")
             .and_then(Value::as_str)
-            .ok_or("模型缺少 ID。")?
+            .ok_or("Missing model ID.")?
             .to_owned();
         let kind = p
             .get("kind")
             .and_then(Value::as_str)
-            .ok_or("模型缺少协议。")?;
+            .ok_or("Missing model protocol.")?;
         let flavor = p
             .get("providerFlavor")
             .and_then(Value::as_str)
@@ -168,7 +174,7 @@ pub(crate) fn connection(gui: &GuiState, id: &str) -> Result<ModelConnection, St
     connections(gui)?
         .into_iter()
         .find(|c| c.id == id)
-        .ok_or_else(|| format!("连接不存在：{id}"))
+        .ok_or_else(|| format!("Connection not found: {id}"))
 }
 
 pub(crate) fn read_secret(
@@ -177,7 +183,7 @@ pub(crate) fn read_secret(
 ) -> Result<Option<String>, String> {
     match connection.credential_ref.as_deref() {
         Some(reference) => {
-            let key = local_secret_ref_key(reference).ok_or("凭据引用无效。")?;
+            let key = local_secret_ref_key(reference).ok_or("Invalid credential reference.")?;
             credential_vault::read(&gui.paths, key)
         }
         None => Ok(None),
@@ -190,7 +196,17 @@ pub(crate) fn store(
     changes: Option<credential_vault::Changes>,
 ) -> Result<(), String> {
     validate_llm_profile_store(&next)?;
-    credential_vault::update(&gui.paths, &next, changes.unwrap_or_default())?;
+    let changes = changes.unwrap_or_default();
+    let replaced: Vec<_> = gui
+        .rejected_subscriptions
+        .keys()
+        .filter(|key| changes.contains_key(*key))
+        .cloned()
+        .collect();
+    credential_vault::update(&gui.paths, &next, changes)?;
+    for key in replaced {
+        gui.rejected_subscriptions.remove(&key);
+    }
     gui.llm_profiles = LlmProfileStore::Ready(next);
     Ok(())
 }
@@ -348,7 +364,7 @@ pub(crate) fn adapter_descriptors() -> Value {
         {"id":"zhipu","name":"GLM API","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://open.bigmodel.cn/api/paas/v4","models":glm_models(false),"pricing":false,"quota":false,"source":"builtin"},
         {"id":"moonshot","name":"Kimi · Global","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://api.moonshot.ai/v1","models":kimi_api_models,"pricing":false,"quota":false,"source":"builtin"},
         {"id":"moonshot-cn","name":"Kimi · CN","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["openaiCompatible"],"defaultBaseUrl":"https://api.moonshot.cn/v1","models":kimi_api_models,"pricing":false,"quota":false,"source":"builtin"},
-        {"id":"custom","name":"自定义 API","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["responses","openaiCompatible","anthropic"],"defaultBaseUrl":"https://api.openai.com/v1","models":[custom_astra],"pricing":false,"quota":false,"source":"builtin"},
+        {"id":"custom","name":"Custom API","billingModes":["metered"],"authMethods":["apiKey"],"protocols":["responses","openaiCompatible","anthropic"],"defaultBaseUrl":"https://api.openai.com/v1","models":[custom_astra],"pricing":false,"quota":false,"source":"builtin"},
         {"id":"ollama","name":"Ollama","billingModes":["metered"],"authMethods":["none"],"protocols":["ollama"],"defaultBaseUrl":"http://127.0.0.1:11434","models":[],"pricing":false,"quota":false,"source":"builtin"}
     ]);
     // Separate entries keep plan-specific keys and endpoints distinct from metered APIs.
@@ -638,14 +654,17 @@ pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
         .iter()
         .map(|connection| {
             let mut value = serde_json::to_value(connection).map_err(|e| e.to_string())?;
-            let configured = connection
+            let key = connection
                 .credential_ref
                 .as_deref()
-                .and_then(local_secret_ref_key)
-                .is_some_and(|key| keys.contains(key));
+                .and_then(local_secret_ref_key);
+            let configured = key.is_some_and(|key| keys.contains(key));
             value["authStatus"] = json!(match connection.credential_kind.as_str() {
                 "none" => "ready",
-                "oauth" if !configured => "needsLogin",
+                "oauth"
+                    if !configured
+                        || key.is_some_and(|key| gui.rejected_subscriptions.contains_key(key)) =>
+                    "needsLogin",
                 _ if configured => "ready",
                 "apiKey"
                     if connection.credential_ref.is_none()
@@ -740,7 +759,7 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
     .count()
         != 1
     {
-        return Err("每次只能执行一种连接操作。".into());
+        return Err("Only one connection operation is allowed at a time.".into());
     }
     let mut next = document(gui)?;
     let mut list = connections(gui)?;
@@ -751,7 +770,7 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
             if previous.adapter_id != item.adapter_id
                 || previous.credential_kind != item.credential_kind
             {
-                return Err("请为不同服务或认证方式新建连接。".into());
+                return Err("Create a separate connection for a different service or authentication method.".into());
             }
             item.credential_ref = previous.credential_ref.clone();
         } else {
@@ -759,7 +778,7 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
         }
         if let Some(key) = edit.api_key {
             if item.credential_kind != "apiKey" {
-                return Err("此连接不使用 API Key。".into());
+                return Err("This connection does not use an API key.".into());
             }
             let old_key = item
                 .credential_ref
@@ -777,7 +796,7 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
                 let key = key
                     .as_str()
                     .filter(|key| !key.trim().is_empty())
-                    .ok_or("API Key 不能为空。")?;
+                    .ok_or("API key cannot be empty.")?;
                 let key_id = if shared_secret(gui, &list, &item.id, &item.id) {
                     new_runtime_ref("key")?
                 } else {
@@ -790,11 +809,11 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
         if let Some(profile) = edit.profile {
             validate_llm_profile(&profile)?;
             if profile["connectionId"] != item.id {
-                return Err("模型引用的连接不匹配。".into());
+                return Err("Model connection reference mismatch.".into());
             }
             let profiles = next["profiles"].as_array_mut().unwrap();
             if profiles.iter().any(|p| p["id"] == profile["id"]) {
-                return Err("模型 ID 已存在。".into());
+                return Err("Model ID already exists.".into());
             }
             profiles.push(profile);
         }
@@ -810,9 +829,12 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
             .iter()
             .any(|p| p["connectionId"] == id)
         {
-            return Err("请先移除此连接下的模型。".into());
+            return Err("Remove models from this connection first.".into());
         }
-        let item = list.iter().find(|c| c.id == id).ok_or("连接不存在。")?;
+        let item = list
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("Connection not found.")?;
         if let Some(key) = item
             .credential_ref
             .as_deref()
@@ -830,11 +852,11 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
             .map(|id| {
                 remaining
                     .remove(id)
-                    .ok_or_else(|| "连接顺序包含缺失或重复 ID。".into())
+                    .ok_or_else(|| "Missing or duplicate IDs in connection order.".into())
             })
             .collect::<Result<_, String>>()?;
         if !remaining.is_empty() {
-            return Err("连接顺序必须包含全部连接。".into());
+            return Err("Connection order must include every connection.".into());
         }
     }
     next["connections"] = serde_json::to_value(list).map_err(|e| e.to_string())?;
