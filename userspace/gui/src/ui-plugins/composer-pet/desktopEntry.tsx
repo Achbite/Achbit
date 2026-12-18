@@ -30,7 +30,7 @@ function desktopMotion(rail: HTMLElement) {
   let pending = 0;
   const move = async (grab: Grab, dropped: boolean) => {
     try {
-      const position = await invoke<number[]>('achbit_pet_drag', { grab });
+      const position = await invoke<number[]>('achbit_pet_drag', { grab, dropped });
       if (dropped) localStorage.setItem(positionKey, JSON.stringify(position));
     } catch (error) { console.error('Pet position', error); }
   };

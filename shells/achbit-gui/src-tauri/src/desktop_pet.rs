@@ -13,7 +13,7 @@ use tauri::{
 
 pub(crate) const LABEL: &str = "desktop-pet";
 mod geometry;
-use geometry::{Frame, ScreenAnchor};
+use geometry::{Bounds, Frame, ScreenAnchor};
 const MENU: &str = "desktop-pet/";
 
 #[cfg(target_os = "macos")]
@@ -304,33 +304,73 @@ fn axis(origin: f64, extent: f64, size: f64, saved: f64, dragged: Option<f64>) -
     ((origin + range * fraction).round(), fraction)
 }
 
+#[derive(Clone, Copy)]
+struct Drag {
+    top_left: [f64; 2],
+    dropped: bool,
+}
+
+fn work_bounds(screen: &Monitor, cursor_scale: f64) -> Bounds {
+    let area = screen.work_area();
+    // Cocoa uses global points but reports each work area at its own scale.
+    let factor = if cfg!(target_os = "macos") {
+        cursor_scale / screen.scale_factor()
+    } else {
+        1.
+    };
+    Bounds::new(
+        (area.position.x as f64 * factor).round(),
+        (area.position.y as f64 * factor).round(),
+        (area.size.width as f64 * factor).round(),
+        (area.size.height as f64 * factor).round(),
+    )
+}
+
 fn place(
     window: &WebviewWindow,
     monitor: &Monitor,
     frame: Frame,
     saved: [f64; 2],
-    dragged: Option<[f64; 2]>,
+    drag: Option<Drag>,
 ) -> Result<[f64; 2], String> {
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let (x, fx) = axis(
+    let width = (frame.width * scale).ceil();
+    let height = (frame.height * scale).ceil();
+    let (mut x, fx) = axis(
         area.position.x.into(),
         area.size.width.into(),
-        (frame.width * scale).ceil(),
+        width,
         saved[0],
-        dragged.map(|p| p[0]),
+        drag.map(|d| d.top_left[0]),
     );
-    let (y, fy) = axis(
+    let (mut y, fy) = axis(
         area.position.y.into(),
         area.size.height.into(),
-        (frame.height * scale).ceil(),
+        height,
         saved[1],
-        dragged.map(|p| p[1]),
+        drag.map(|d| d.top_left[1]),
     );
+    // Keep the grab under the pointer across a shared edge. A drop, resize
+    // or restore still belongs entirely to one display's work area.
+    if let Some(held) = drag.filter(|d| !d.dropped) {
+        let [left, top] = held.top_left.map(f64::round);
+        if [left, top] != [x, y] {
+            let pet = Bounds::new(left, top, width, height);
+            let current = work_bounds(monitor, scale);
+            let screens = window.available_monitors().map_err(|e| e.to_string())?;
+            if screens
+                .iter()
+                .any(|s| pet.fits_across(current, work_bounds(s, scale)))
+            {
+                (x, y) = (left, top);
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
     panel::place(window, x / scale, y / scale, frame)?;
     #[cfg(not(target_os = "macos"))]
-    if dragged.is_none() {
+    if drag.is_none() {
         window
             .set_size(tauri::LogicalSize::new(frame.width, frame.height))
             .map_err(|e| e.to_string())?;
@@ -403,7 +443,11 @@ pub(crate) fn achbit_pet_hover(host: State<'_, PetHost>, instance: String, insid
 }
 
 #[tauri::command]
-pub(crate) fn achbit_pet_drag(window: WebviewWindow, grab: [f64; 2]) -> Result<[f64; 2], String> {
+pub(crate) fn achbit_pet_drag(
+    window: WebviewWindow,
+    grab: [f64; 2],
+    dropped: bool,
+) -> Result<[f64; 2], String> {
     let size = window
         .state::<PetHost>()
         .0
@@ -437,7 +481,13 @@ pub(crate) fn achbit_pet_drag(window: WebviewWindow, grab: [f64; 2]) -> Result<[
     #[cfg(target_os = "macos")]
     let cursor = cursor.to_physical::<f64>(scale);
     let top_left = [cursor.x - grab[0] * scale, cursor.y - grab[1] * scale];
-    place(&window, &monitor, frame, [0., 0.], Some(top_left))
+    place(
+        &window,
+        &monitor,
+        frame,
+        [0., 0.],
+        Some(Drag { top_left, dropped }),
+    )
 }
 
 #[tauri::command]
