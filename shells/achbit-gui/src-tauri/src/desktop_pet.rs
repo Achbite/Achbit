@@ -234,7 +234,7 @@ fn configure(
         };
         if let Some((anchor, position)) = resize {
             let window = app.get_webview_window(LABEL).ok_or("pet_window_replaced")?;
-            monitor_for_resize(&window, &anchor)
+            placement_monitor(&window, &anchor)
                 .and_then(|screen| place(&window, &screen, frame, position, None))
                 .map_err(|error| report_failure(app, &instance, error))?;
         }
@@ -285,7 +285,7 @@ fn main_monitor(window: &WebviewWindow) -> Result<Monitor, String> {
 
 // The hidden Tauri window on macOS does not follow the visible panel. Resolve
 // the last visible display again: its work area and scale may have changed.
-fn monitor_for_resize(window: &WebviewWindow, anchor: &ScreenAnchor) -> Result<Monitor, String> {
+fn placement_monitor(window: &WebviewWindow, anchor: &ScreenAnchor) -> Result<Monitor, String> {
     let screens = window.available_monitors().map_err(|e| e.to_string())?;
     let anchors: Vec<_> = screens.iter().map(ScreenAnchor::from).collect();
     match anchor.index_in(&anchors) {
@@ -456,19 +456,21 @@ pub(crate) fn achbit_pet_hover(host: State<'_, PetHost>, instance: String, insid
 #[tauri::command]
 pub(crate) fn achbit_pet_drag(
     window: WebviewWindow,
-    grab: [f64; 2],
+    grab: Option<[f64; 2]>,
     dropped: bool,
 ) -> Result<[f64; 2], String> {
-    let size = window
-        .state::<PetHost>()
-        .0
-        .lock()
-        .unwrap()
-        .appearance
-        .as_ref()
-        .ok_or("pet_disabled")?
-        .size;
-    let frame = Frame::new(size)?;
+    let host = window.state::<PetHost>();
+    let pet = host.0.lock().unwrap();
+    let frame = Frame::new(pet.appearance.as_ref().ok_or("pet_disabled")?.size)?;
+    let Some(grab) = grab else {
+        // Capture was lost. Use the last clamped placement even if the cursor
+        // has already moved to another display.
+        let (anchor, position) = pet.placement.clone().ok_or("pet_monitor_unavailable")?;
+        drop(pet);
+        let screen = placement_monitor(&window, &anchor)?;
+        return place(&window, &screen, frame, position, None);
+    };
+    drop(pet);
     if !frame.contains(grab) {
         return Err("pet_grab_out_of_bounds".into());
     }

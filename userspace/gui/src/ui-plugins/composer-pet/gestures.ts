@@ -6,6 +6,39 @@ export type DesktopMotion = {
   react(reaction: Reaction): void;
 };
 
+// Only a dispatched move can leave the native window straddling two displays.
+// A null grab parks that window without sampling a new pointer or saving a drop.
+export function desktopDrag(
+  send: (grab: Grab | null, dropped: boolean) => void,
+  frames: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> = window,
+): Pick<DesktopMotion, 'move' | 'cancelMove'> {
+  let pending: number | undefined;
+  let moved = false;
+  function finish() {
+    if (pending !== undefined) frames.cancelAnimationFrame(pending);
+    pending = undefined;
+    moved = false;
+  }
+  return {
+    cancelMove() {
+      if (moved) send(null, false);
+      finish();
+    },
+    move(grab, dropped) {
+      if (dropped) {
+        finish();
+        send(grab, true);
+      } else if (pending === undefined) {
+        pending = frames.requestAnimationFrame(() => {
+          pending = undefined;
+          moved = true;
+          send(grab, false);
+        });
+      }
+    },
+  };
+}
+
 type Actions = {
   scratch(holding: boolean): void;
   travel(direction: number): void;
