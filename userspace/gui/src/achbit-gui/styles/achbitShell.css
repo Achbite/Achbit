@@ -928,14 +928,14 @@
 .achbit-session-model .achbit-session-model__context {
   display: grid;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   place-items: center;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: color-mix(in srgb, var(--ac-foreground) 56%, var(--ac-surface-raised));
+  color: color-mix(in srgb, var(--ac-foreground) 75%, var(--ac-surface-raised));
   font-size: var(--ac-font-caption);
   cursor: pointer;
 }
@@ -946,14 +946,32 @@
 
 .achbit-session-model__context > span {
   color: var(--ac-muted);
+  font-size: calc(11px * var(--ac-ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
 }
 
-.achbit-session-model .achbit-session-model__context:hover:not(:disabled),
+.achbit-session-model .achbit-session-model__context:is(:hover, :focus, :active, [aria-expanded="true"]) {
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-product='achbit-gui'] .achbit-session-model .achbit-session-model__context:enabled:focus-visible {
+  background-color: transparent;
+  outline: 1px solid var(--ac-focus-ring);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .achbit-session-model__context > svg { transition: transform 160ms cubic-bezier(.2, .8, .22, 1); }
+  .achbit-session-model__context circle + circle { transition: stroke-dashoffset 450ms cubic-bezier(.2, .8, .22, 1); }
+  .achbit-session-model__context:enabled:is(:hover, :focus-visible, [aria-expanded="true"]) > svg { transform: scale(1.14); }
+  .achbit-session-model__context:enabled:active > svg { transform: scale(1.02); }
+}
+
 .achbit-session-model .achbit-session-model__selector:hover:not(:disabled) {
   background: var(--ac-surface-hover);
 }
 
-.achbit-session-model .achbit-session-model__context[aria-expanded="true"],
 .achbit-session-model .achbit-session-model__selector[aria-expanded="true"] {
   background: var(--ac-selection);
 }
@@ -1368,19 +1386,19 @@
 .achbit-session-model__selector {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   min-height: 29px;
   height: auto;
   width: max-content;
   flex: 0 1 auto;
   line-height: 1.4;
-  padding: 0 6px;
+  padding: 0 8px 0 6px;
   min-width: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 10px;
   background: transparent;
   color: var(--ac-foreground);
-  font-size: var(--ac-font-caption);
+  font-size: var(--ac-font-label);
   cursor: pointer;
 }
 
@@ -1391,16 +1409,11 @@
   text-align: start;
 }
 
-.achbit-session-model__selector > svg { flex: none; }
-
 .achbit-session-model__selector-effort {
   flex-shrink: 0;
   color: var(--ac-muted);
+  font-weight: var(--ac-weight-medium);
   white-space: nowrap;
-}
-
-.achbit-session-model__selector > span:last-child {
-  flex-shrink: 0;
 }
 
 .achbit-session-model__selector:disabled {

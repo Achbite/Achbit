@@ -116,7 +116,12 @@
   background: transparent;
 }
 
-.achbit-gui-usage-boundary { position: absolute; inset: 0 auto auto 0; z-index: var(--ac-workbench-layer-feedback); pointer-events: none; }
+/* Lift the conversation pane while its composer owns a popup. Raising the popup
+   alone cannot escape the Reader's isolated stacking context. */
+.achbit-gui-session-main:has(.local-agent__composer-shell :is([data-native-overlay], [role="menu"], [role="listbox"])) {
+  z-index: var(--ac-workbench-layer-content);
+}
+.achbit-gui-usage-boundary { position: absolute; inset: 0 auto auto 0; z-index: calc(var(--ac-workbench-layer-content) - 1); pointer-events: none; }
 .achbit-gui-usage-boundary > .ui-plugin-view { position: absolute; inset: 0; pointer-events: none; }
 
 .achbit-gui-shell--no-context,

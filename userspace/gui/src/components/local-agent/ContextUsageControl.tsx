@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextCompositionProjection, ContextUsageProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
+import { useSettingsHelp } from '../settings-center/SettingsHelp';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useViewportBounds } from '../shared/useViewportBounds';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
@@ -68,7 +69,11 @@ export function ContextUsageControl({
         capacity: formatTokens(displayedUsage.contextWindowTokens, language),
       })
     : undefined;
-  const reading = [measuredLabel, contextLabel].filter(Boolean).join(' · ');
+  const triggerPercent = contextPercent !== null && contextPercent > 0 && contextPercent < 1 ? '<1%'
+    : contextPercent !== null && contextPercent > 99 && contextPercent < 100 ? '>99%' : contextLabel;
+  const reading = [measuredLabel, triggerPercent].filter(Boolean).join(' · ');
+  const hint = useSettingsHelp(!contextOpen && contextTitle ? [reading, contextTitle].filter(Boolean).join(' · ') : null,
+    { compact: true, above: true });
   const contextReceipt = retained ? retained.receipt
     : contextCompositions.find(receipt => receipt.providerRequestId === contextUsage?.providerRequestId) ?? null;
   const capacityMetrics = useMemo(
@@ -176,21 +181,24 @@ export function ContextUsageControl({
         className="achbit-session-model__context"
         aria-label={[t(language, 'agent.context.window'), reading].filter(Boolean).join(' · ')}
         aria-expanded={contextOpen}
+        aria-haspopup="dialog"
+        aria-describedby={hint.helpId}
         disabled={!hasContextFacts}
-        title={reading ? `${reading} · ${contextTitle}` : contextTitle}
+        {...hint.helpEvents}
         onClick={onToggle}
       >
         {/* A measured zero must stay distinguishable from the unmeasured empty ring. */}
         {contextPercent === 0 ? <span>{contextLabel}</span> : (
-          <svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="6" cy="6" r="5" opacity={contextPercent === null ? 0.32 : 0.15} />
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="3.05">
+            <circle cx="10" cy="10" r="8" opacity={contextPercent === null ? 0.28 : 0.2} />
             {contextPercent !== null && (
-              <circle cx="6" cy="6" r="5" pathLength="100" strokeDasharray={`${contextPercent} 100`}
-                strokeLinecap="round" transform="rotate(-90 6 6)" />
+              <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray="100 100" strokeDashoffset={100 - contextPercent}
+                strokeLinecap="round" transform="rotate(-90 10 10)" />
             )}
           </svg>
         )}
       </button>
+      {hint.help}
       {contextOpen && hasContextFacts && (
         <section
           {...identity.part('panel')}
