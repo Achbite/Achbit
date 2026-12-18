@@ -231,7 +231,7 @@ export class SessionActor {
       if (requiresPlanner && state.collaborationRole !== 'planner') {
         return this.recordRejection(command, 'project_planner_mandate_changed', 'The resumed planning session no longer has its planner mandate.');
       }
-      return handleRunInput(this.commandPort(), command, { projectRunId: runId, dutyReadOnly, projectOpinion, projectWorkspaceBindings, classicWorker });
+      return handleRunInput(this.commandPort(), command, { projectRunId: runId, requiresPlanner, dutyReadOnly, projectOpinion, projectWorkspaceBindings, classicWorker });
     });
   }
 

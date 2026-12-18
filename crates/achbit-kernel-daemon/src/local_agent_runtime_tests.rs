@@ -758,14 +758,21 @@ fn user_system_prompt_is_frozen_across_plugin_refresh_and_scoped_to_top_level_ru
             .unwrap();
     };
     let original = "  User preference\n保持原文。\n";
+    let set_style = |value: &str| {
+        fixture.gui.lock().unwrap().user_settings["agent.responseStyle.emoji"] = json!(value);
+    };
     set(original);
+    set_style("less");
     let initial = prepare("run:parent");
     assert_eq!(initial["userSystemPrompt"], original);
+    assert_eq!(initial["responseStyle"], json!({"emoji": "less"}));
     let child = fixture.prepare("child", false).unwrap();
     assert!(child.get("userSystemPrompt").is_none());
+    assert!(child.get("responseStyle").is_none());
     release(&child);
 
     set("Updated for the next task.");
+    set_style("off");
     let mut request = Fixture::request("parent", false);
     request.refresh_plugins = true;
     request.plugin_selections = serde_json::from_value(json!([{
@@ -781,15 +788,19 @@ fn user_system_prompt_is_frozen_across_plugin_refresh_and_scoped_to_top_level_ru
         refreshed["kernelCatalogSnapshotRef"]
     );
     assert_eq!(refreshed["userSystemPrompt"], original);
+    assert_eq!(refreshed["responseStyle"], initial["responseStyle"]);
     release(&refreshed);
 
     let next = prepare("run:next");
     assert_eq!(next["userSystemPrompt"], "Updated for the next task.");
+    assert_eq!(next["responseStyle"], json!({"emoji": "off"}));
     release(&next);
+    set_style("default");
     for (run_id, text) in [("run:cleared", ""), ("run:blank", "  \n")] {
         set(text);
         let cleared = prepare(run_id);
         assert!(cleared.get("userSystemPrompt").is_none());
+        assert!(cleared.get("responseStyle").is_none());
         release(&cleared);
     }
 }

@@ -1,5 +1,6 @@
 import type {
   PreparedToolDescriptor,
+  ContextCompositionReceipt,
   ContextCompositionPartitionKind,
   PreparedRunRuntime,
   ContextManagementSettings,
@@ -19,6 +20,7 @@ import type { todoUpdateFact } from './todoState.js';
 import type { AgentLoopDriver } from './loopRegistry.js';
 import type { ToolGuidanceContributor } from './toolPromptContributions.js';
 import type { LoopSnapshot } from './loop.js';
+import type { SessionProductComponent } from './sessionConfiguration.js';
 
 export interface ContextMessageContribution {
   contributionId: string;
@@ -87,11 +89,22 @@ export interface SessionCapabilities {
 export type InstructionSurface = {
   readonly runtime: RunRuntimeSnapshot;
   readonly userReply: boolean;
+  readonly child?: boolean;
+  readonly outputAudience?: ContextCompositionReceipt['outputAudience'];
   /** Retain an already presented conversation header without opening the user-reply stage. */
   readonly replayConversationFormat?: boolean;
   readonly tools: readonly PreparedToolDescriptor[];
 };
 export type InstructionProjector = (text: string, surface: InstructionSurface) => string | undefined;
+
+export function productProjectors(products: readonly SessionProductComponent[]) {
+  const projectors = new Map<string, InstructionProjector>();
+  for (const product of products) {
+    if (product.project) projectors.set(product.id, product.project);
+    for (const [id, project] of Object.entries(product.additionalProjectors ?? {})) projectors.set(id, project);
+  }
+  return projectors;
+}
 
 export interface PromptContributions {
   instructionProjectors?: ReadonlyMap<string, InstructionProjector>;

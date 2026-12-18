@@ -9,6 +9,7 @@ Use this manual to find out how to use the running copy of Achbit, which limits 
 | Install or update Achbit, open a terminal client, or locate my data | [English](../distribution.md#english) · [简体中文](../distribution.md#简体中文) |
 | Check whether a change needs a new request, a GUI reload or a rebuilt Host | [Updates and source builds](operations.md#updates) |
 | Use tools, review permissions, follow a Plan or coordinate agents | [Product operations](operations.md) |
+| Adjust tone, emoji, headings or detail in future replies | [Reply preferences](model-services.md#reply-preferences) |
 | Choose a connection or model, check its context settings or read usage | [Connections, models and usage](model-services.md) · [Set up DeepSeek](deepseek.md) |
 | Build and apply a team using installed executors | [Team templates](team-setup.md) |
 | Configure Settings → Agent management, shared executors, reusable role templates or an external CLI | [External Agent setup and registration](external-agent-setup.md) |

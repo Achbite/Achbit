@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   DEFAULT_USER_SETTINGS,
+  RESPONSE_STYLE_OPTIONS,
   agentSettingsIndex,
   shellPreferenceSettingsIndex,
   type SettingCatalogEntry,
@@ -153,6 +154,12 @@ const SETTING_DEFINITION_SCHEMAS: SettingDefinitionSchema[] = [
     control: 'select',
     options: ['auto', 'zh-CN', 'en-US'],
   },
+  ...Object.entries(RESPONSE_STYLE_OPTIONS).map(([field, choices]): SettingDefinitionSchema => ({
+    key: `agent.responseStyle.${field}`,
+    group: 'agent',
+    control: 'select',
+    options: ['default', ...choices],
+  })),
   {
     key: 'agent.systemPrompt',
     group: 'agent',

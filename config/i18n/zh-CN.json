@@ -4311,6 +4311,80 @@
       "label": "自动压缩阈值（token）",
       "description": "按当前上下文估算，含已缓存的输入。默认 500,000。"
     },
+    "agent.responseStyle.tone": {
+      "label": "基础风格和语气",
+      "description": "选择回复的整体语气",
+      "options": {
+        "default": "默认",
+        "professional": "专业可靠",
+        "conversational": "自然随和",
+        "direct": "直截了当"
+      }
+    },
+    "agent.responseStyle.warmth": {
+      "label": "亲切程度",
+      "description": "调整称呼和回应方式",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.enthusiasm": {
+      "label": "热情程度",
+      "description": "调整表达的情绪强度",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.emoji": {
+      "label": "表情符号",
+      "description": "调整表情符号和装饰性图标的使用频率",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "off": "不主动使用",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.visuals": {
+      "label": "可视化回答",
+      "description": "调整图示和交互预览的使用倾向",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.structure": {
+      "label": "标题和列表",
+      "description": "调整标题、编号及列表的使用频率",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.detail": {
+      "label": "篇幅与举例",
+      "description": "调整解释深度和例子的数量",
+      "options": {
+        "default": "默认",
+        "less": "精简",
+        "more": "详细"
+      }
+    },
+    "agent.responseStyle.emphasis": {
+      "label": "加粗与分隔线",
+      "description": "调整重点标记和章节分隔",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
     "agent.responseLanguage": {
       "label": "回答语言",
       "description": "应用于新对话",

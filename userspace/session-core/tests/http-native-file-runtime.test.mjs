@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { isLocalAgentErrorValue, KERNEL_REPLY_VERSION, LOCAL_AGENT_PROTOCOL_VERSION } from '../../protocol/dist/index.js';
-import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
+import { buildAgentProviderRequest, buildConversationProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { corePromptInstructions } from '../dist/local-agent/coreInstructions.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -27,7 +27,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
   const seed = runtimeSnapshot('run:http-native');
   let provider = structuredClone(seed.provider);
   let reviewer = structuredClone(seed.provider);
-  let projectInstructions, userSystemPrompt, tools = [];
+  let projectInstructions, userSystemPrompt, responseStyle, tools = [];
   const requests = [], releases = [];
   const server = createServer(async (request, response) => {
     try {
@@ -43,6 +43,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
           sessionId: input.sessionId, runId: input.runId, mode: codingTools ? 'minimal' : 'full', provider, approvalReviewer: reviewer,
           ...(projectInstructions === undefined ? {} : { projectInstructions }),
           ...(userSystemPrompt === undefined ? {} : { userSystemPrompt }),
+          ...(responseStyle === undefined ? {} : { responseStyle }),
           webSearch: seed.webSearch, extensionGenerationRef: seed.extensionGenerationRef,
           kernelCatalogSnapshotRef: seed.kernelCatalogSnapshotRef, tools, toolPromptProviders: [],
           toolSelection: { kernel: tools.map(tool => tool.name), controls: [], plugins: seed.selectedPlugins.plugins.length > 0 },
@@ -79,6 +80,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
     useShell(name) { seed.environment.shell = {tool:name, dialect:name, executable:name}; },
     useProjectInstructions(value) { projectInstructions = value; },
     useUserSystemPrompt(value) { userSystemPrompt = value; },
+    useResponseStyle(value) { responseStyle = value; },
     useGeneration(name) { seed.kernelCatalogSnapshotRef = `catalog:${name}`; seed.extensionGenerationRef = `extension:${name}`; },
     usePlugins(uris) { seed.selectedPlugins.plugins = uris.map(uri => ({ uri,
       pluginArtifactRef: `artifact:${uri}`, pluginInstanceRef: `instance:${uri}`,
@@ -538,6 +540,105 @@ for (const mode of ['full', 'minimal']) test(`HTTP user system prompt enters onl
     assert.deepEqual((await compose(await prepare())).request.messages, empty.request.messages);
   }
   assert.deepEqual((await compose(saved)).request.messages, request.messages, 'replaying a captured snapshot does not consult live settings');
+});
+
+test('HTTP response style freezes only selected English lines and never changes tools or stored user instructions', async t => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const recipe = registry.promptRecipe({}, false);
+  const fixture = await httpPreparation(t, registry.productInstructions(recipe));
+  const { sessionId, runId } = fixture.request;
+  const id = 'achbit.response-style';
+  assert.ok(!registry.productComponents().some(component => component.id === id));
+  fixture.useUserSystemPrompt('Keep this user instruction.');
+  fixture.useProjectInstructions([{ path: '/project/AGENTS.md', text: 'Keep this project instruction.' }]);
+  const prepare = async (extra = {}) => (await fixture.port.prepare({ ...fixture.request, ...extra })).runtimeSnapshot;
+  const compose = runtime => buildAgentProviderRequest({ sessionId, runId, runtime, events: [], workspaceBindings: [],
+    responseConstraint: 'normal', providerRequestId: 'request:style', instructionProjectors: registry.instructionProjectors(recipe) });
+  const baseline = await prepare();
+  const empty = await compose(baseline);
+  assert.ok(!baseline.instructions.some(item => item.id === id));
+  assert.ok(!empty.receipt.messages.some(m => m.contributionId === 'instruction:' + id));
+  fixture.useResponseStyle({ structure: 'more', emoji: 'less', tone: 'professional', enthusiasm: 'less', warmth: 'less' });
+  const saved = await prepare();
+  const text = [
+    '<response_style>',
+    '- Apply these preferences only to prose for the user. Follow explicit requests first. Preserve quotes, code, commands and errors verbatim.',
+    '- Use precise language. Distinguish facts, inferences and recommendations.',
+    '- Stay courteous and limit greetings and pleasantries.',
+    '- Keep the tone measured. Limit exclamations and effusive praise.',
+    '- Use emoji sparingly. Avoid decorative icons in headings and repeated checkmarks in lists or tables.',
+    '- Group long answers under short headings. Use lists for parallel items and numbers for steps. Answer simple questions directly.',
+    '</response_style>',
+  ].join('\n');
+  assertRuntimeContract('RunRuntimeSnapshot', JSON.parse(JSON.stringify(saved)));
+  assert.deepEqual(saved.instructions.filter(item => item.id === id), [{ id, text }]);
+  const { request, receipt } = await compose(saved);
+  const position = receipt.messages.findIndex(item => item.contributionId === 'instruction:' + id);
+  assert.ok(position > 0 && position < request.messages.findIndex(m => m.content.includes('Keep this user instruction.')));
+  assert.deepEqual(request.messages[position], { role: 'system', content: text });
+  assert.deepEqual(request.messages.toSpliced(position, 1), empty.request.messages);
+  assert.deepEqual(request.tools, empty.request.tools);
+  fixture.useResponseStyle({ emoji: 'off' });
+  for (const operation of [{ refreshPlugins: true }, { restoreEnvironment: true }]) {
+    const refreshed = await prepare({ ...operation, existingPresentation: saved });
+    assert.deepEqual(refreshed.instructions, saved.instructions);
+    assert.deepEqual((await prepare({ ...operation, existingPresentation: baseline })).instructions, baseline.instructions);
+  }
+  const next = await prepare({ runId: 'run:next' });
+  assert.deepEqual(next.instructions.filter(item => item.id === id), [{ id, text: [
+    '<response_style>', text.split('\n')[1], '- Omit added emoji and decorative icons unless requested.', '</response_style>',
+  ].join('\n') }]);
+  fixture.useResponseStyle(undefined);
+  assert.deepEqual((await compose(await prepare())).request, empty.request);
+});
+
+test('response style requires the selected presentation owner and an eligible audience on each request', async t => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const recipe = { productComponents: ['achbit.conversation-format'] };
+  const fixture = await httpPreparation(t, registry.productInstructions(recipe));
+  fixture.useResponseStyle({ visuals: 'more', detail: 'less', emphasis: 'less' });
+  const { runtimeSnapshot: saved } = await fixture.port.prepare(fixture.request);
+  const id = 'achbit.response-style';
+  const planner = { collaborationRole: 'planner', projectAssignment: true };
+  function check(expected, patch = {}, extra = {}) {
+    const { request, receipt } = buildConversationProviderRequest({ ...fixture.request, runtime: { ...saved, ...patch },
+      purpose: 'agent', responseConstraint: 'normal', providerRequestId: 'request:style', events: [], workspaceBindings: [],
+      instructionProjectors: registry.instructionProjectors(recipe), ...extra });
+    assert.equal(receipt.messages.filter(m => m.contributionId === 'instruction:' + id).length, Number(expected));
+    assert.equal(request.messages.filter(m => m.content.includes('<response_style>')).length, Number(expected));
+    return request;
+  }
+  check(true);
+  for (const outputAudience of ['user', 'acceptance']) check(true, planner, { outputAudience });
+  for (const outputAudience of ['progress', 'internal', undefined]) check(false, planner, { outputAudience });
+  check(false, { collaborationRole: 'planner' });
+  check(false, { ...planner, dutyReadOnly: true }, { outputAudience: 'user' });
+  check(false, { ...planner, projectOpinion: true }, { outputAudience: 'acceptance' });
+  check(false, { projectAssignment: true });
+  check(false, { mode: 'minimal' });
+  check(false, {}, { child: true });
+  check(false, {}, { toolStage: { tools: [], webSearch: { owner: 'unavailable' }, intermediate: true } });
+  const summary = check(false, {}, { purpose: 'contextCompaction', responseConstraint: 'answerOnly',
+    summaryInstruction: 'Summarize.', replayConversationFormat: true });
+  assert.ok(summary.messages.some(m => m.content.includes('<presentation>')));
+  check(false, {}, { instructionProjectors: new Map() });
+  check(false, { instructions: saved.instructions.filter(item => item.id !== 'achbit.conversation-format') });
+  for (const [config, minimal] of [[{ productComponents: [] }, false], [recipe, true]]) {
+    const excluded = await httpPreparation(t, registry.productInstructions(config), minimal);
+    excluded.useResponseStyle({ emoji: 'less' });
+    const { runtimeSnapshot } = await excluded.port.prepare(excluded.request);
+    assert.ok(!runtimeSnapshot.instructions.some(item => item.id === id));
+  }
+});
+
+test('invalid HTTP response style preferences release the prepared runtime', async t => {
+  const fixture = await httpPreparation(t);
+  const invalid = [null, [], 'direct', { emoji: 'default' }, { tone: 'less' }, { emoji: false }, { extra: 'direct' }];
+  for (const value of invalid) {
+    fixture.useResponseStyle(value);
+    await assert.rejects(fixture.port.prepare(fixture.request), /run_runtime_response_style_invalid/);
+  }
+  assert.equal(fixture.releases.length, invalid.length);
 });
 
 test('invalid HTTP user system prompt preserves the decoder error and releases the acquired runtime', async t => {

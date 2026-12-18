@@ -18,6 +18,8 @@ import { createProviderToolAliases, aliasesForNewCoreInterface } from '../provid
 import { sessionControlToolDefinitions } from '../sessionControls.js';
 import { decodeSessionEnvironment } from '../sessionEnvironment.js';
 import { USER_SYSTEM_PROMPT_ID } from '../coreInstructions.js';
+import { conversationFormat } from '../productInstructions.js';
+import { decodeResponseStyle, responseStyleInstruction } from '../responseStyle.js';
 
 
 interface HttpRunPreparationPortOptions extends HttpPortOptions {
@@ -79,7 +81,8 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       'environment',
       'agentCapabilities',
       'contextManagement',
-    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt', 'collaborationRole', 'mode', 'subagentSettings', 'skillReferences'])) throw new Error('run_runtime_prepared_invalid');
+    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt',
+      'responseStyle', 'collaborationRole', 'mode', 'subagentSettings', 'skillReferences'])) throw new Error('run_runtime_prepared_invalid');
     if (
       value.schemaVersion !== LOCAL_AGENT_PROTOCOL_VERSION
       || value.type !== 'run.runtime.prepared'
@@ -141,10 +144,14 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
         shared ? 'shared' : coding);
       const { data: environment } = decodeSessionEnvironment(value.environment);
       const userPrompt = userSystemPromptContribution(value.userSystemPrompt);
+      const style = decodeResponseStyle(value.responseStyle);
       // Validate Kernel sources on every response. Only a new run composes their wording.
       const project = projectInstructionContributions(value.projectInstructions, coding);
       const instructions = existingPresentation?.instructions
-        ?? [...this.#instructions, ...userPrompt, ...(this.#environmentInstructions?.(environment) ?? []), ...project];
+        ?? [...this.#instructions,
+          ...(style && value.mode === 'full' && this.#instructions.some(item => item.id === conversationFormat.id)
+            ? responseStyleInstruction(style) : []),
+          ...userPrompt, ...(this.#environmentInstructions?.(environment) ?? []), ...project];
       return {
         runtimeSnapshot: Object.freeze({
           ...(value.collaborationRole ? { collaborationRole: value.collaborationRole } : {}),

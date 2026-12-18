@@ -67,6 +67,7 @@ export function stageForRequest(capabilities: SessionCapabilities, runtime: RunR
     const readers = ['fs.read', 'session.read', 'skill.read'];
     const controls = runtime.dutyReadOnly ? ['interaction.request', 'todo.update', 'artifact.present'] : ['interaction.request', 'agent', 'plan.publish', 'todo.update', 'artifact.present', 'session'];
     stage = {
+      intermediate: stage?.intermediate,
       tools: (stage?.tools ?? runtime.tools).filter(tool => readers.includes(tool.name)),
       webSearch: { owner: 'unavailable' },
       controls: stage?.controls?.filter(name => controls.includes(name)) ?? controls,

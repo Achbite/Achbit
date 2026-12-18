@@ -13,6 +13,7 @@ import { linkedReaderUris, legacySkillEntries, continuingPluginSelection } from 
 import { skillScopeInputs } from '../skillDiscovery.js';
 import { savedSessionEnvironment } from '../sessionEnvironment.js';
 import { sameModelContext } from '../modelContext.js';
+import { responseStyleForRun } from '../responseStyle.js';
 
 
 export async function handleProviderContinuation(
@@ -87,6 +88,7 @@ interface RunInputOptions {
   assignment?: AgentAssignmentStart;
   continuation?: { command: Extract<ConversationCommand, { type: 'provider.continue' }>; messageId: string; continuation: ProviderContinuation };
   projectRunId?: string;
+  requiresPlanner?: boolean;
   dutyReadOnly?: boolean;
   projectOpinion?: boolean;
   classicWorker?: boolean;
@@ -277,6 +279,8 @@ export async function handleRunInput(
     ...(manualPlan ? { planMode: 'manual' as const } : {}),
     ...(!port.agentsEnabled && prepared.runtimeSnapshot.agentToolsEnabled ? { agentToolsEnabled: false } : {}),
   };
+  runtimeSnapshot.instructions = responseStyleForRun(runtimeSnapshot, Boolean(before.state.agentContext),
+    options.requiresPlanner, continuedAssignment);
   const previousProvider = previousRun ? before.state.runRuntimeSnapshots[previousRun]?.provider : undefined;
   const contextStart = previousProvider && !sameModelContext(previousProvider, runtimeSnapshot.provider)
     ? { historyThroughSequence: before.state.revision, previousProfileId: previousProvider.profileId } : undefined;

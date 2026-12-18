@@ -48,6 +48,8 @@ User images and GUI observations supply pixels for one successful request. Later
 
 ## Settings and extensions
 
+For tone and formatting, use [reply preferences](model-services.md#reply-preferences) in **Settings → Agent behavior**. These are stored separately from the system prompt saved under **Custom instructions**. Fonts and text size are display preferences and can also change how earlier messages look.
+
 For **Settings → Agent management** (设置 → Agent 管理), follow [executor and role template setup](external-agent-setup.md). Read this installed guide with the built-in file reader, then use the supplied `achbitCli --host-data-dir <hostDataDirectory>` with Host permission for that instance. Start with `executors list` and `templates list`. `templates save` stores reusable definitions. `collaboration show` reads one conversation’s settings. For temporary conversation members use the coordinator controls. Do not inspect the Achbit source, write storage, call private endpoints or operate the GUI to configure supported settings.
 
 In Achbit, **global prompt** (全局提示词) means the user's saved **Settings → Agent behavior → System prompt** (设置 → Agent 行为 → 系统提示词), key `agent.systemPrompt`, unless the user specifies otherwise. To review or shorten it, run `achbit-cli --host-data-dir <hostDataDirectory> instance` and read just that field from the returned `settingsPath`. The saved text is appended to the built-in instructions of the next main-agent task in full or minimal mode. Editing or clearing it does not change a run already in progress. It is not copied into delegated agents or used for permission decisions. Project `AGENTS.md` and Skills remain separate.

@@ -1,5 +1,6 @@
 import type { JsonObject, RunRuntimeSnapshot, SessionEvent } from '@achbit/protocol';
-import type { InstructionProjector, InstructionSurface } from './plugins.js';
+import { productProjectors, type InstructionProjector, type InstructionSurface } from './plugins.js';
+import { projectResponseStyle, RESPONSE_STYLE_ID } from './responseStyle.js';
 import type { SessionProductComponent } from './sessionConfiguration.js';
 
 import { decodeSessionEnvironment, environmentInstruction } from './sessionEnvironment.js';
@@ -138,6 +139,7 @@ const richReplies = {
 
 export const conversationFormat = {
   id: 'achbit.conversation-format',
+  additionalProjectors: { [RESPONSE_STYLE_ID]: projectResponseStyle },
   toolGuidance: previewHandoff,
   defaultForConversation: true,
   text: [
@@ -187,13 +189,13 @@ Keep simple explanations inline. Routine source references can be file links wit
 
 // Direct composition of a captured run uses the built-in owners. A live
 // session supplies its own recipe-scoped map, including an explicit empty map.
-const defaultProjectors = new Map(achbitProductComponents.flatMap(component =>
-  component.project ? [[component.id, component.project] as const] : []));
+const defaultProjectors = productProjectors(achbitProductComponents);
 
 export function replyInstructions(instructions: RunRuntimeSnapshot['instructions'], surface: InstructionSurface,
   projectors: ReadonlyMap<string, InstructionProjector> = defaultProjectors) {
   return instructions.flatMap(item => {
     const project = projectors.get(item.id);
+    if (item.id === RESPONSE_STYLE_ID && (!project || !instructions.some(source => source.id === conversationFormat.id))) return [];
     if (!project) return [item];
     const text = project(item.text, surface);
     return text ? [{ id: item.id, text }] : [];

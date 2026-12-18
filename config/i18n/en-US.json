@@ -4311,6 +4311,80 @@
       "label": "Automatic compaction threshold (tokens)",
       "description": "Based on current context, including cached input. Defaults to 500,000."
     },
+    "agent.responseStyle.tone": {
+      "label": "Base style and tone",
+      "description": "Choose the overall tone of replies.",
+      "options": {
+        "default": "Default",
+        "professional": "Professional",
+        "conversational": "Conversational",
+        "direct": "Direct"
+      }
+    },
+    "agent.responseStyle.warmth": {
+      "label": "Warmth",
+      "description": "Adjust how personally the assistant addresses you.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.enthusiasm": {
+      "label": "Enthusiasm",
+      "description": "Adjust the energy of the wording.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.emoji": {
+      "label": "Emoji",
+      "description": "Adjust the frequency of emoji and decorative symbols.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "off": "None by default",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.visuals": {
+      "label": "Visual answers",
+      "description": "Set how often to favor diagrams and interactive previews.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.structure": {
+      "label": "Headings and lists",
+      "description": "Adjust how often headings and lists appear.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.detail": {
+      "label": "Detail and examples",
+      "description": "Adjust the depth of explanations and the number of examples.",
+      "options": {
+        "default": "Default",
+        "less": "Brief",
+        "more": "Detailed"
+      }
+    },
+    "agent.responseStyle.emphasis": {
+      "label": "Emphasis and dividers",
+      "description": "Adjust how key points and sections stand out.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
     "agent.responseLanguage": {
       "label": "Response language",
       "description": "Applies to new conversations",

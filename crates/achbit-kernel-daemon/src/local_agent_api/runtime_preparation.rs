@@ -170,6 +170,12 @@ impl LocalAgentRuntime {
         } else {
             None
         };
+        let response_style = if agent_context.is_none() && mode == "full" {
+            crate::settings_api::response_style(settings)
+                .map_err(|message| RunPreparationError::new("response_style_invalid", message))?
+        } else {
+            None
+        };
         let mut environment_settings = settings.clone();
         if let Some(project_id) = gui
             .conversation_catalog
@@ -721,6 +727,9 @@ impl LocalAgentRuntime {
         });
         if let Some(prompt) = user_system_prompt {
             response["userSystemPrompt"] = json!(prompt);
+        }
+        if let Some(style) = response_style {
+            response["responseStyle"] = style;
         }
         if let Some(instructions) = project_instructions {
             response["projectInstructions"] = instructions;

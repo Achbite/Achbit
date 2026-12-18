@@ -20,6 +20,21 @@ export interface SettingCatalogEntry {
   shellSurface: SettingsSurface[];
 }
 
+export const RESPONSE_STYLE_OPTIONS = {
+  tone: ['professional', 'conversational', 'direct'],
+  warmth: ['less', 'more'],
+  enthusiasm: ['less', 'more'],
+  emoji: ['less', 'off', 'more'],
+  visuals: ['less', 'more'],
+  structure: ['less', 'more'],
+  detail: ['less', 'more'],
+  emphasis: ['less', 'more'],
+} as const;
+
+export type ResponseStyle = {
+  [K in keyof typeof RESPONSE_STYLE_OPTIONS]?: (typeof RESPONSE_STYLE_OPTIONS)[K][number];
+};
+
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   'workbench.language': 'zh-CN',
   'workbench.preventIdleSleep': true,
@@ -66,6 +81,9 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   'agent.contextManagement.enabled': false,
   'agent.contextManagement.thresholdTokens': 500_000,
   'agent.responseLanguage': 'auto',
+  ...Object.fromEntries(Object.keys(RESPONSE_STYLE_OPTIONS).map((field) => [
+    `agent.responseStyle.${field}`, 'default',
+  ])),
   'agent.windows.shell': 'auto',
   'agent.windows.gitBashPath': '',
   'agent.environmentRevision': 0,
