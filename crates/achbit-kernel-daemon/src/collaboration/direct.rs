@@ -37,8 +37,8 @@ pub(super) fn configure(
     command: &Value,
     task: &mut Value,
 ) -> R<()> {
-    if command.get("deliverTo").is_none() {
-        return Ok(());
+    if let Some(mode) = mail::delivery_mode(command)? {
+        task["deliveryMode"] = json!(mode);
     }
     if actor.is_some_and(|m| m["plannerMandate"] != true)
         || (actor.is_none() && command.get("scopeSessionId").is_none())
@@ -115,13 +115,12 @@ pub(super) fn deliver(
         if !entities::may_send(&from, &to, "message") {
             return fail("The assignee can no longer message the selected recipient");
         }
-        mail::send(
-            db,
-            p,
-            &from,
-            &json!({"to":[target],"type":"message","tags":["direct-result"],"text":result}),
-            Some(attempt),
-        )
+        let mut letter =
+            json!({"to":[target],"type":"message","tags":["direct-result"],"text":result});
+        if let Some(mode) = task.get("deliveryMode") {
+            letter["deliveryMode"] = mode.clone();
+        }
+        mail::send(db, p, &from, &letter, Some(attempt))
     };
     match send() {
         // A gated message can still be pending or invalidated. The gate owns

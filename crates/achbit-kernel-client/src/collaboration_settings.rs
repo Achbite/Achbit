@@ -156,7 +156,7 @@ impl CollaborationSetting {
                     "member",
                     "title",
                 ],
-                &["deliverTo", "dependsOn"],
+                &["deliverTo", "deliveryMode", "dependsOn"],
             ),
             QueryBus => (
                 "bus.query",
@@ -307,10 +307,12 @@ impl HttpKernelClient {
                 .as_array()
                 .and_then(|rows| rows.first())
                 .ok_or_else(|| invalid("attempts"))?;
-            return Ok(
-                json!({"taskId":result["id"],"attemptId":first["id"],"memberId":result["memberId"],
-                "deliverTo":result["deliverTo"],"status":result["status"]}),
-            );
+            let mut receipt = json!({"taskId":result["id"],"attemptId":first["id"],"memberId":result["memberId"],
+                "deliverTo":result["deliverTo"],"status":result["status"]});
+            if let Some(mode) = result.get("deliveryMode") {
+                receipt["deliveryMode"] = mode.clone();
+            }
+            return Ok(receipt);
         }
         if operation == CollaborationSetting::ShowTeam {
             if result["projectId"] != body["projectId"]

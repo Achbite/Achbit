@@ -1956,3 +1956,46 @@ fn cluster_order_handoff_continues_the_unique_formal_work_without_answering_its_
     finish_external(&st.c, &st.s, &next, "succeeded", "Checked the manuscript").unwrap();
     assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
 }
+
+#[test]
+fn notifications_stay_unread_until_the_recipient_has_work() {
+    let st = Store::new();
+    st.save("lead", "native", None, Some("a"));
+    st.save("member", "native", Some("lead"), Some("b"));
+    let send_mode = |mode: &str, kind: &str| {
+        st.cmd(json!({"action":"message.send","projectId":"p","sessionId":"a","requestId":format!("{mode}-{kind}"),
+            "to":["member"],"text":"same body","type":kind,"deliveryMode":mode}),true)
+    };
+    assert!(send_mode("notify", "question").is_err());
+    assert!(send_mode("unknown", "message").is_err());
+    let note = send_mode("notify", "message").unwrap();
+    let waiting = st.cmd(
+        json!({"action":"message.await","projectId":"p","sessionId":"a",
+        "requestId":"wait","runId":"run-a","replyTo":note["messageId"]}),
+        true,
+    );
+    assert!(waiting.unwrap_err().to_string().contains("notification"));
+    let waits: i64 = Connection::open(&st.c)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM collab_waits", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(waits, 0);
+    assert!(next(&st).is_null());
+    let text = send_mode("text", "message").unwrap();
+    let job = next(&st);
+    assert_eq!(job["memberId"], "member");
+    let inbox = st
+        .cmd(
+            json!({"action":"message.recv","projectId":"p","sessionId":"b"}),
+            true,
+        )
+        .unwrap();
+    let items = inbox["deliveries"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for (item, receipt, mode) in [(&items[0], note, "notify"), (&items[1], text, "text")] {
+        assert_eq!(item["deliveryId"], receipt["deliveries"][0]["deliveryId"]);
+        assert_eq!(mail::model_message(item)["deliveryMode"], mode);
+        ack(&st, "b", item["deliveryId"].as_str().unwrap());
+    }
+    assert!(next(&st).is_null());
+}

@@ -787,12 +787,17 @@ pub(super) fn context(db: &Connection, s: &str, run: Option<&str>) -> R<Value> {
     // Only the run owning a dependency can re-arm it after answering a question.
     // No observation of the team bus or another member's inbox is needed.
     if let Some(run) = run {
-        let stage: Option<String> = db.query_row(
-            "SELECT t.data->>'$.classic.stage' FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+        let active = db.query_row(
+            "SELECT t.data->>'$.classic.stage',t.data->>'$.inboxWake' FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
              WHERE a.project=? AND a.session=? AND a.run=? AND a.status='running' AND t.member=?",
-            params![p,s,run,actor_id], |row|row.get(0)).optional()?.flatten();
-        if let Some(stage) = stage {
-            out["activeClassicStage"] = json!(stage);
+            params![p,s,run,actor_id], |row| Ok((row.get::<_,Option<String>>(0)?, row.get::<_,Option<bool>>(1)?))).optional()?;
+        if let Some((stage, inbox)) = active {
+            if let Some(stage) = stage {
+                out["activeClassicStage"] = json!(stage);
+            }
+            if inbox == Some(true) {
+                out["inboxWake"] = json!(true);
+            }
         }
         if me["plannerMandate"] == true {
             let ticket: Option<String> = db.query_row(

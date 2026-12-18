@@ -112,6 +112,7 @@ pub(super) fn projection(mut event: Value, kind: &str, raw: &Value) -> Value {
     for key in [
         "messageId",
         "deliveryId",
+        "deliveryMode",
         "replyTo",
         "replyMessageId",
         "tags",
@@ -202,7 +203,7 @@ pub(super) fn projection(mut event: Value, kind: &str, raw: &Value) -> Value {
 pub(super) fn attach_cause(db: &Connection, p: &str, payload: &Value, entry: &mut Value) -> R<()> {
     if let Some(delivery) = opt(payload, "deliveryId") {
         if let Some(cause)=read_json(db,"SELECT e.payload FROM collab_deliveries d JOIN collab_events e ON d.project=e.project AND d.seq=e.seq WHERE d.project=? AND d.id=?",params![p,delivery])? {
-            for key in ["messageId","replyTo","tags"] {
+            for key in ["messageId","replyTo","tags","deliveryMode"] {
                 if let Some(value)=cause.get(key){entry[key]=value.clone();entry["payload"][key]=value.clone();}
             }
             if let Some(ty)=opt(&cause,"type"){entry["payload"]["originalMessageType"]=json!(ty);}

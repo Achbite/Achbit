@@ -256,3 +256,41 @@ test('a project wake runs without creating an editable human turn, including rep
     sessionId, commandId: 'edit-wake', messageId: wake, expectedRevision: facts.at(-1).sequence, text: 'replacement' });
   assert.equal(rejected.error?.code, 'message_edit_target_invalid');
 });
+
+test('an explicit text inbox narrows only the current receipt turn, including a mixed delivery batch', async () => {
+  const { openProjectInbox } = await import('../dist/local-agent/projectMailbox.js');
+  const { stageForRequest } = await import('../dist/local-agent/sessionCapabilities.js');
+  const runtime = { projectAssignment:true, tools:[{name:'fs.read'}, {name:'bash'}], webSearch:{owner:'providerHosted'} };
+  const runId = 'run:inbox';
+  const state = {run:{runId}};
+  const events = [{type:'run.started', runId}];
+  const stage = () => stageForRequest({}, runtime, state, events);
+  const deliver = async (inboxWake, deliveryMode) => {
+    const id = String(events.length);
+    const rpc = async action => {
+      if (action === 'project.context') return {projectId:'p',memberId:'worker',inboxWake};
+      if (action === 'message.ack') return {acknowledged:true};
+      assert.equal(action, 'message.recv');
+      return {throughSequence:1, deliveries:[{sequence:1, deliveryId:id, messageId:id, from:'peer', type:'message', text:'same body', deliveryMode}]};
+    };
+    const inbox = openProjectInbox(rpc, 's', runId, false, async payload => {
+      events.push({type:'agent.message.received',runId,payload});
+    }, new AbortController().signal);
+    await inbox.drain();
+    assert.equal(events.at(-1).payload.deliveryMode, deliveryMode);
+  };
+  assert.deepEqual(stage().tools, runtime.tools);
+  await deliver(true, 'notify');
+  await deliver(true, 'text');
+  assert.deepEqual(stage().tools, []);
+  assert.equal(stage().webSearch.owner, 'unavailable');
+  events.push({type:'message.committed', runId, payload:{role:'user', content:'Read the file now.'}});
+  assert.deepEqual(stage().tools, runtime.tools);
+  events.pop();
+  for (const [wake, mode] of [[true,'work'], [true,undefined], [false,'text']]) {
+    await deliver(wake, mode);
+    assert.deepEqual(stage().tools, runtime.tools);
+    assert.equal(stage().webSearch.owner, 'providerHosted');
+    events.pop();
+  }
+});

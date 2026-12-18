@@ -279,6 +279,16 @@ pub(super) fn subscribed_to(member: &Value, kind: &str, tags: &[String]) -> R<bo
         .any(|key| key == kind || tags.contains(key)))
 }
 
+pub(super) fn delivery_mode(input: &Value) -> R<Option<&str>> {
+    match input.get("deliveryMode") {
+        None => Ok(None),
+        Some(value) => match value.as_str() {
+            Some(mode @ ("notify" | "text" | "work")) => Ok(Some(mode)),
+            _ => fail("Unknown deliveryMode"),
+        },
+    }
+}
+
 pub(super) fn send(
     db: &Connection,
     p: &str,
@@ -420,6 +430,12 @@ pub(super) fn send(
     check_reply(db, p, sender, opt(v, "replyTo"))?;
     let message = random_id(db)?;
     let mut payload = json!({"messageId":message,"from":sender,"to":targets,"type":kind,"text":req(v,"text")?,"tags":tags});
+    if let Some(mode) = delivery_mode(v)? {
+        if kind != "message" || v.get("replyTo").is_some() || broadcast || subscribed {
+            return fail("deliveryMode applies only to a directed message");
+        }
+        payload["deliveryMode"] = json!(mode);
+    }
     if let Some(origin) = failure_source {
         payload["failureSource"] = origin;
     }
@@ -1024,16 +1040,18 @@ fn matches_reply(payload: &Value, reply: &str, current: Option<&str>) -> bool {
         || (payload["type"] == "task.result" && reference["attemptId"] == reply)
 }
 fn validate_dependency(db: &Connection, p: &str, m: &str, reply: &str) -> R<()> {
-    let exists:bool=db.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM collab_tasks WHERE project=?1 AND id=?2 AND json_extract(data,'$.requestedBy')=?3
+    let waitable: Option<bool> = db.query_row(
+        "SELECT 1 FROM collab_tasks WHERE project=?1 AND id=?2 AND json_extract(data,'$.requestedBy')=?3
              UNION ALL SELECT 1 FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
                  WHERE a.project=?1 AND (a.id=?2 OR a.task=?2) AND (json_extract(a.data,'$.supervisedRetryBy')=?3
                  OR json_extract(t.data,'$.requestedBy')=?3 OR json_extract(a.data,'$.review.ownerId')=?3)
-             UNION ALL SELECT 1 FROM collab_events
+             UNION ALL SELECT payload->>'$.deliveryMode' IS NOT 'notify' FROM collab_events
              WHERE project=?1 AND member=?3 AND type='message.sent' AND json_extract(payload,'$.messageId')=?2
-         )",params![p,reply,m],|r|r.get(0))?;
-    if !exists {
+             LIMIT 1",params![p,reply,m],|r|r.get(0)).optional()?;
+    if waitable == Some(false) {
+        return fail("A notification does not request a reply.");
+    }
+    if waitable.is_none() {
         let attached: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM collab_message_contents c JOIN collab_events e
              ON e.project=c.project AND e.seq=c.owner_seq
@@ -1103,7 +1121,7 @@ pub(super) fn unconsumed_recovery_inputs(
          JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
            AND e.payload->>'$.messageId'=j.payload_json->>'$.messageId'
          WHERE j.session_id=?3 AND j.run_id=?4 AND j.event_type='agent.message.received'
-           AND e.payload->>'$.type'!='ready'
+           AND e.payload->>'$.type'!='ready' AND e.payload->>'$.deliveryMode' IS NOT 'notify'
            AND (j.payload_json->>'$.senderAwaitingReply'=1 OR e.payload->>'$.type' NOT IN ('answer','task.result','note','update'))
            AND j.sequence>(SELECT w.payload_json->>'$.result.wait.afterSequence'
                FROM journal.session_events w WHERE w.session_id=?3 AND w.run_id=?4
@@ -1179,7 +1197,13 @@ pub(super) fn resolve_waits(db: &Connection, p: &str) -> R<()> {
 
 pub(crate) fn model_message(mail: &Value) -> Value {
     let mut message = serde_json::json!({"type":mail["type"],"text":mail["text"]});
-    for field in ["replyTo", "resultRef", "outcome", "replyMessageId"] {
+    for field in [
+        "replyTo",
+        "resultRef",
+        "outcome",
+        "replyMessageId",
+        "deliveryMode",
+    ] {
         if let Some(value) = mail.get(field) {
             message[field] = value.clone();
         }

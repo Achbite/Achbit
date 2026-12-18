@@ -264,7 +264,8 @@ export function appendAgentUpdate(
     pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
       sourceSequence: event.sequence,
       message: { role: 'user', content: JSON.stringify(event.payload.sourceMemberId ? {
-        messageType: event.payload.messageType, text: event.payload.text, replyTo: event.payload.replyTo,
+        messageType: event.payload.messageType, deliveryMode: event.payload.deliveryMode,
+        text: event.payload.text, replyTo: event.payload.replyTo,
         resultRef: event.payload.resultRef, outcome: event.payload.outcome, replyMessageId: event.payload.replyMessageId,
         ...(event.payload.messageType === 'question' && event.payload.messageId ? {
           replyInstruction: 'To answer this question, call agent with replyWith and add your answer in text.',

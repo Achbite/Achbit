@@ -1,5 +1,12 @@
 import type { InteractionProjection } from './localAgent.js';
 
+export const PROJECT_DELIVERY_MODES = ['notify', 'text', 'work'] as const;
+export type ProjectDeliveryMode = typeof PROJECT_DELIVERY_MODES[number];
+
+export function isProjectDeliveryMode(value: unknown): value is ProjectDeliveryMode {
+  return PROJECT_DELIVERY_MODES.some(mode => mode === value);
+}
+
 /** Durable project collaboration on the authenticated conversation Host. */
 export type MemberRetirementPolicy = 'whenIdle' | 'afterCurrent' | 'stop';
 export interface MemberRetirementReceipt {
@@ -259,6 +266,7 @@ export interface CollaborationAttempt {
 
 export interface CollaborationTask {
   deliverTo?: string;
+  deliveryMode?: ProjectDeliveryMode;
   classic?: ClassicTeam & {stage:'plan'|'execute'|'review'; orderId:string; coordinatorId:string};
   /** From task.created in scoped member history; absent on unverified legacy records. */
   inputOrigin?: CollaborationInputOrigin;
@@ -318,6 +326,7 @@ export interface CollaborationBusDetail {
   result?: {taskId: string; attemptId: string; text: string};
 }
 export interface CollaborationEvent {
+  deliveryMode?: ProjectDeliveryMode;
   eventRef?: string;
   scopeSessionId?: string;
   category?: 'communication' | 'state';
@@ -443,6 +452,7 @@ export interface CollaborationSnapshot {
 }
 
 export interface CollaborationDelivery {
+  deliveryMode?: ProjectDeliveryMode;
   deliveryId: string;
   messageId: string;
   sequence: number;
@@ -496,7 +506,7 @@ export type CollaborationUserCommand =
   | ({action: 'member.save'; adoptRegistration?: boolean; rememberAsDefault?: boolean; reciprocalContacts?:Array<{id:string;revision:number}>} & Project & Save<CollaborationMember>)
   | ({action: 'rule.save'; rememberAsDefault?: boolean} & Project & Save<CollaborationRule>)
   | ({action: 'rule.preview'; ruleId: string} & Project)
-  | ({action: 'task.create'; deliverTo?: string; requiredForAcceptance?: boolean; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
+  | ({action: 'task.create'; deliverTo?: string; deliveryMode?: ProjectDeliveryMode; requiredForAcceptance?: boolean; memberId: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]; scopeSessionId?: string} & Project)
   | ({action: 'task.retry' | 'task.cancel'; requestId: string; attemptId?: string} & Task)
   | ({action: 'vendor.input.respond'; scopeSessionId: string; memberId: string; interactionId: string; vendorSessionId: string; vendorTurnId: string; vendorRequestId: string | number; response: string; requestId: string} & Attempt)
   | ({action: 'file.decide'; scopeSessionId: string; memberId: string; approvalId: string; decision: 'allow' | 'deny'; requestId: string} & Attempt)
@@ -513,7 +523,7 @@ export type CollaborationUserCommand =
 /** Session transport binds the acting member to its actual session and run. */
 export type CollaborationSessionCommand =
   | ({action:'project.accept'; requestId:string} & Session)
-  | ({action: 'task.create'; deliverTo?: string; requiredForAcceptance?: boolean; member: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]} & Session)
+  | ({action: 'task.create'; deliverTo?: string; deliveryMode?: ProjectDeliveryMode; requiredForAcceptance?: boolean; member: string; title: string; requestId: string; referenceIds?: string[]; dependsOn?: string[]} & Session)
   | {action: 'project.context'; sessionId: string; runId: string}
   | ({action: 'coordinator.bind'} & Session)
   | ({action: 'member.bind'; memberId: string; sessionId: string} & Project)
@@ -526,7 +536,7 @@ export type CollaborationSessionCommand =
   | ({action: 'task.opinion'; reviewerId: string; question?: string; requestId: string} & Session & (
     {taskId: string; attemptId: string; proposal?: string} | {taskId?: never; attemptId?: never; proposal: string}))
   | ({action: 'native.fail'; result: string} & Attempt)
-  | ({action: 'message.send'; to: string[]; text: string; requestId: string; replyTo?: string;
+  | ({action: 'message.send'; deliveryMode?: ProjectDeliveryMode; to: string[]; text: string; requestId: string; replyTo?: string;
       type?: string; tags?: string[]; broadcast?: boolean; subscribers?: boolean} & Session)
   | ({action: 'message.wait' | 'message.recv'; from?: string; replyTo?: string; waitMs?: number} & Session)
   | ({action: 'message.ack'; deliveryId: string} & Session)

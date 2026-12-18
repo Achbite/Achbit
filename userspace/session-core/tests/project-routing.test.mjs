@@ -133,6 +133,25 @@ test('project tools accept member names without choosing queue or request identi
   const direct=decodeAgentOperation({...assign,deliverTo:'开发 B'});
   assert.throws(()=>decodeAgentOperation({...direct,reviewerId:'critic'}));
   assert.throws(()=>decodeAgentOperation({...direct,classicWorkerIds:['worker']}));
+  for (const deliveryMode of ['notify', 'text', 'work']) {
+    const forward = decodeAgentOperation({ ...direct, deliveryMode });
+    assertRuntimeContract('AgentOperation', forward);
+    await run(forward, async (action, args) => {
+      assert.equal(action, 'task.create');
+      assert.equal(args.deliveryMode, deliveryMode);
+      return {id:'routed', attempts:[{id:'a1'}], status:'queued', deliverTo:'worker-id'};
+    });
+    const message = decodeAgentOperation({ action:'projectSend', to:['writer'], text:'Draft', deliveryMode });
+    assertRuntimeContract('AgentOperation', message);
+    await run(message, async (action, args) => {
+      assert.equal(action, 'message.send');
+      assert.equal(args.deliveryMode, deliveryMode);
+      return {messageId:'m'};
+    });
+  }
+  assert.throws(() => decodeAgentOperation({...direct, deliveryMode:'unknown'}));
+  assert.throws(() => decodeAgentOperation({...assign, deliveryMode:'text'}));
+  assert.throws(() => decodeAgentOperation({...send, type:'question', deliveryMode:'notify'}));
   const routed=await run(direct,async(action,args)=>{
     assert.equal(action,'task.create');
     assert.equal(args.deliverTo,'开发 B');

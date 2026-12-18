@@ -1,3 +1,4 @@
+import type { ProjectDeliveryMode } from '../collaboration.js';
 import { SESSION_EVENT_VERSION, type JsonObject } from './versions.js';
 import type { CollaborationRole, SessionMode, HostWindowBinding, MessageFeedback, ExecutionPlan } from './commands.js';
 import type { AgentCapabilities, AgentTaskResult, AgentSettings, AgentContext } from './agents.js';
@@ -32,6 +33,8 @@ interface ProjectMailDelivery {
   messageId: string;
   replyTo?: string;
   senderAwaitingReply?: true;
+  inboxWake?: true;
+  deliveryMode?: ProjectDeliveryMode;
   messageType?: string;
   resultRef?: { taskId: string; attemptId: string };
   outcome?: string;

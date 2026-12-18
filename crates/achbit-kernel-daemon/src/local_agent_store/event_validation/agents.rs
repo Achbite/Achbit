@@ -99,6 +99,8 @@ pub(super) fn agent_message_received(payload: &Value) -> Result<(), LocalAgentSt
             &[
                 "sourceMemberName",
                 "senderAwaitingReply",
+                "inboxWake",
+                "deliveryMode",
                 "replyTo",
                 "messageType",
                 "resultRef",
@@ -114,6 +116,16 @@ pub(super) fn agent_message_received(payload: &Value) -> Result<(), LocalAgentSt
             return Err(LocalAgentStoreError::new(
                 "project_message_wait_invalid",
                 "A project delivery can only mark a waiting sender with true.",
+            ));
+        }
+        if payload.get("inboxWake").is_some_and(|value| value != true)
+            || payload
+                .get("deliveryMode")
+                .is_some_and(|value| !matches!(value.as_str(), Some("notify" | "text" | "work")))
+        {
+            return Err(LocalAgentStoreError::new(
+                "project_delivery_invalid",
+                "Invalid inbox wake or delivery mode.",
             ));
         }
         if let Some(reference) = payload.get("resultRef") {

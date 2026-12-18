@@ -601,7 +601,7 @@ export class AgentManager {
       return events.some(item => item.sequence > wait.afterSequence && 'runId' in item && item.runId === runId &&
         (item.type === 'process.updated' && item.payload.job.status !== 'active' || item.type === 'agent.task.completed' || item.type === 'wake.triggered'))
         || mail.some(item => matchesProjectReply(item.payload, replyTo) || item.sequence > wait.afterSequence
-        && actionableProjectMessage(item.payload.messageType, item.payload.senderAwaitingReply));
+        && item.payload.deliveryMode !== 'notify' && actionableProjectMessage(item.payload.messageType, item.payload.senderAwaitingReply));
     };
     await this.sessions.withActor(sessionId, actor => actor.waitForInput(runId, signal, undefined, undefined, wait, hasInput));
     return confirmed;

@@ -209,7 +209,7 @@ export async function runAgentLoop(
           responseConstraint: 'normal',
           instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
-          toolStage: stageForRequest(capabilities, runtime, snapshot.state),
+          toolStage: stageForRequest(capabilities, runtime, snapshot.state, snapshot.events),
           ...workspaceContext,
           providerRequestId: deps.nextId('provider-request'),
         }, signal);

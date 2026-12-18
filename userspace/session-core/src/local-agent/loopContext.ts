@@ -91,7 +91,7 @@ export async function performContextCompaction(
       // Cache alignment must not consume the space needed to finish the handoff.
       canReplayPrefix: receipt => outputLimit(receipt, runtime.provider.maxOutputTokens)
         >= Math.min(budget.reserveTokens, runtime.provider.maxOutputTokens),
-      toolStage: stageForRequest(lease.implementation, runtime, snapshot.state),
+      toolStage: stageForRequest(lease.implementation, runtime, snapshot.state, snapshot.events),
       instructionProjectors: deps.composition.instructionProjectors,
       toolGuidance: deps.composition.toolGuidance,
       sessionId: snapshot.state.sessionId,

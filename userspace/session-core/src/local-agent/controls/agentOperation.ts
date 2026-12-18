@@ -1,9 +1,19 @@
 import { SessionControlError, requiredIdentifier, isRecord, assertExactKeys, requiredText } from './validation.js';
 import {
-  type JsonObject, type AgentOperation, isLlmReasoningEffort, decodeAgentContribution,
+  type JsonObject, type AgentOperation, isProjectDeliveryMode, isLlmReasoningEffort, decodeAgentContribution,
   validatePermissionPatches, decodeAgentRecipe, teamKey, decodeAgentHelpers, type AgentCapabilities,
 } from '@achbit/protocol';
 
+
+function deliveryOptions(input: Record<string, unknown>) {
+  const { deliveryMode } = input;
+  if (deliveryMode === undefined) return {};
+  const direct = input.action === 'projectAssign' ? input.deliverTo !== undefined
+    : (input.type === undefined || input.type === 'message') && input.replyTo === undefined && !input.broadcast && !input.subscribers;
+  if (!direct || !isProjectDeliveryMode(deliveryMode))
+    throw new SessionControlError('project_delivery_mode_invalid', 'Choose notify, text or work for a direct message.', '$.deliveryMode');
+  return { deliveryMode };
+}
 
 function selectedReferenceIds(input: Record<string, unknown>): { referenceIds?: string[] } {
   if (input.referenceIds === undefined) return {};
@@ -101,7 +111,7 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         return member;
       }
       const address=input.member===undefined?'memberId':'member';
-      const assignmentFields=['requiredForAcceptance','deliverTo','classicWorkerIds','consult','reviewerId','failureReviewerId','referenceIds',...optional];
+      const assignmentFields=['requiredForAcceptance','deliverTo','deliveryMode','classicWorkerIds','consult','reviewerId','failureReviewerId','referenceIds',...optional];
       assertExactKeys(input,['action',address,'task',...assignmentFields],assignmentFields);
       if(input.deliverTo!==undefined && (input.classicWorkerIds!==undefined || input.reviewerId!==undefined))
         throw new SessionControlError('project_direct_route_invalid','Choose a direct delivery or an automatic workflow.');
@@ -119,13 +129,14 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         return {member:requiredText(item.member,'member'), topic:requiredText(item.topic,'topic')};
       }) : undefined;
       return {action:input.action,task:requiredText(input.task,'task'),
+        ...deliveryOptions(input),
         ...(input.deliverTo!==undefined ? {deliverTo:requiredText(input.deliverTo,'deliverTo')} : {}),
         ...(Array.isArray(workers) ? {classicWorkerIds:workers.map(key=>requiredIdentifier(key,'classicWorkerIds'))} : {}),
         ...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
         ...(address==='member'?{member:requiredText(input.member,'member')}:{memberId:requiredIdentifier(input.memberId,'memberId')})};
     }
     case 'projectSend': {
-      const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast'];
+      const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast', 'deliveryMode'];
       assertExactKeys(input, ['action', 'to', 'text', ...optional], optional);
       if (!Array.isArray(input.to) || input.to.length > 32 || !(input.to.length || input.subscribers === true || input.broadcast === true || (input.type === 'answer' && typeof input.replyTo === 'string'))) {
         throw new SessionControlError('agent_contacts_invalid', 'Choose authorized recipients, a subscription or a broadcast route.');
@@ -136,7 +147,7 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       for (const flag of ['subscribers', 'broadcast']) {
         if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw new SessionControlError('agent_message_route_invalid', flag + ' must be boolean.');
       }
-      return { action: input.action, to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
+      return { action: input.action, ...deliveryOptions(input), to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
         ...(input.replyTo === undefined ? {} : { replyTo: requiredIdentifier(input.replyTo, 'replyTo') }),
         ...(input.type === undefined ? {} : { type: requiredIdentifier(input.type, 'type', 128) }),
         ...(Array.isArray(input.tags) ? { tags: input.tags.map(tag => requiredIdentifier(tag, 'tags', 128)) } : {}),

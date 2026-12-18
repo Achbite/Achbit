@@ -190,7 +190,7 @@ fn create_from(
     }
     let task_id = random_id(db)?;
     let mut data = json!({"id":task_id,"title":title,"memberId":assignee_id,"status":"queued","dependsOn":dependencies});
-    if command.get("deliverTo").is_some() {
+    if command.get("deliverTo").is_some() || command.get("deliveryMode").is_some() {
         let actor = from
             .map(|key| enabled_member(db, project_id, key))
             .transpose()?;

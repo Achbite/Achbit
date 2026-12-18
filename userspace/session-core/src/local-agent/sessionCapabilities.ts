@@ -8,7 +8,7 @@ import { preparePluginActivation } from './pluginActivation.js';
 import { decodeSessionControlCall } from './sessionControls.js';
 import { todoUpdateFact } from './todoState.js';
 import type { SessionCapabilities, SessionToolStage } from './plugins.js';
-import type { RunRuntimeSnapshot } from '@achbit/protocol';
+import type { RunRuntimeSnapshot, SessionEvent } from '@achbit/protocol';
 import type { SessionState } from './reducer.js';
 
 export function createSessionCapabilities(): Required<SessionCapabilities> {
@@ -34,7 +34,28 @@ export function createControlCapability(): NonNullable<SessionCapabilities['cont
     toolStage: requestedPlanToolStage, publishPlan, presentArtifacts, updateTodo: todoUpdateFact };
 }
 
-export function stageForRequest(capabilities: SessionCapabilities, runtime: RunRuntimeSnapshot, state: SessionState): SessionToolStage | undefined {
+// An inbox can receive more mail while running. Any ordinary assignment or
+// actionable input keeps its original tools, even after an earlier text request.
+function textInbox(events: readonly SessionEvent[], runId: string): boolean {
+  let text = false;
+  for (let i = events.length - 1; i >= 0; --i) {
+    const event = events[i]!;
+    if (!('runId' in event) || event.runId !== runId) continue;
+    if (event.type === 'run.started') return text;
+    if (event.type === 'wake.triggered' || event.type === 'agent.task.completed'
+      || (event.type === 'message.committed' && event.payload.role === 'user')) return false;
+    if (event.type !== 'agent.message.received') continue;
+    const mail = event.payload;
+    if (!mail.inboxWake || mail.replyTo || mail.senderAwaitingReply) return false;
+    if (mail.deliveryMode === 'notify') continue;
+    if (mail.deliveryMode !== 'text') return false;
+    text = true;
+  }
+  return false;
+}
+
+export function stageForRequest(capabilities: SessionCapabilities, runtime: RunRuntimeSnapshot, state: SessionState,
+  events: readonly SessionEvent[] = []): SessionToolStage | undefined {
   let stage = capabilities.controls ? capabilities.controls.toolStage?.(runtime, state)
     : { tools: runtime.tools, webSearch: runtime.webSearch, controls: [] };
   if (runtime.projectOpinion) {
@@ -52,7 +73,13 @@ export function stageForRequest(capabilities: SessionCapabilities, runtime: RunR
       instruction: [stage?.instruction, runtime.dutyReadOnly ? 'Read and report evidence for this unattended duty assignment.' : 'Handle this project notification using the available evidence and project operations.'].filter(Boolean).join(' '),
     };
   }
-  if (state.contextHandoff?.status !== 'reading') return stage;
+  if (state.contextHandoff?.status !== 'reading') {
+    if (!coordinator && !stage?.intermediate && runtime.projectAssignment && state.run && textInbox(events, state.run.runId)) {
+      return { tools: [], webSearch: { owner: 'unavailable' },
+        controls: stage?.controls?.filter(name => name === 'agent') ?? ['agent'] };
+    }
+    return stage;
+  }
   const tools = (stage?.tools ?? runtime.tools).filter(tool => tool.name === 'session.read' && tool.availability === 'callable');
   if (!tools.length) throw new LoopFailure('model_handoff_reader_unavailable', 'The current agent cannot take over without access to session history.');
   return { tools, webSearch: { owner: 'unavailable' }, controls: [], intermediate: true,

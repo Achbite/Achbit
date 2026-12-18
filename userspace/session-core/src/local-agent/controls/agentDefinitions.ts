@@ -1,5 +1,8 @@
-import { type AgentOperation, type AgentCapabilities, type JsonObject, LLM_REASONING_EFFORTS, teamKeyPattern } from '@achbit/protocol';
+import { type AgentOperation, type AgentCapabilities, type JsonObject, LLM_REASONING_EFFORTS, PROJECT_DELIVERY_MODES, teamKeyPattern } from '@achbit/protocol';
 
+
+const deliveryMode = { type: 'string', enum: [...PROJECT_DELIVERY_MODES],
+  description: 'Direct mail only. notify queues without waking an idle recipient, text is for text-only inbox work, work keeps normal tools (default).' };
 
 const agentTurnPolicies = {
   models: 'tools',
@@ -71,13 +74,13 @@ export function agentOperationDefinitions({ messaging, delegation, continuation 
         { taskId: id, attemptId: id, decisionId: id, decision: { type: 'string', enum: ['accept', 'revise'] }, note: id },
         ['taskId', 'attemptId', 'decisionId', 'decision', 'note'])] : []),
       ...(delegation ? [operation('projectRetry', 'Dispatch a revision of returned work with its recorded feedback, or retry a failed attempt after inspecting its cause.', { taskId: id, attemptId: id }, ['taskId', 'attemptId']), operation('projectAssign', 'Assign project work to an authorized member by display name. The project routes the assignment and returns its receipt.', { member: id, task: id, ...selection,
-        ...(options.projectCoordinator ? {deliverTo:{...id,description:'For a direct assignment only, name the teammate (display name or ID) the user wants to receive the successful conclusion. The Host sends it once as ordinary mail instead of starting the classic workflow. Do not also request a review or a separate send.'}} : {}),
+        ...(options.projectCoordinator ? {deliveryMode, deliverTo:{...id,description:'For a direct assignment only, name the teammate (display name or ID) the user wants to receive the successful conclusion. The Host sends it once as ordinary mail instead of starting the classic workflow. Do not also request a review or a separate send.'}} : {}),
         ...(options.projectCoordinator && options.allowCustomMembers ? {classicWorkerIds:{type:'array',items:id,minItems:1,maxItems:512,uniqueItems:true,description:'For one classic order only. Optionally select eligible executor member IDs instead of the preset when assigning a plan.'}} : {}),
         requiredForAcceptance:{type:'boolean',description:'Defaults to true. Use false only for optional work whose result is outside the acceptance criteria.'}, referenceIds:delegatedReferenceIdsSchema, reviewerId:{...id,description:'Optional registered native reviewer for this delivery.'}, failureReviewerId:{...id,description:'Optional specialist for failures on this task. The user’s team assignment takes precedence.'}, consult:{type:'array',maxItems:8,
           items:{type:'object',additionalProperties:false,required:['member','topic'],properties:{member:id,topic:id}},
           description:'Optional authorized contacts and the specific question each can answer.'} }, ['member', 'task'])] : []),
       ...(messaging ? [
-        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. For a reply, set replyTo to the original message ID. To return a decision across a failure.escalated route, send type "answer" to its reporting member.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] to reply to a delivered question by replyTo, or for authorized subscription or broadcast delivery.' }, text: id, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
+        operation('projectSend', 'Name the recipients, write the message and choose its business type and optional tags. The project routes it to each authorized inbox. For a reply, set replyTo to the original message ID. To return a decision across a failure.escalated route, send type "answer" to its reporting member.', { to: { type: 'array', items: id, maxItems: 32, description: 'Project member display names or existing IDs. Use [] to reply to a delivered question by replyTo, or for authorized subscription or broadcast delivery.' }, text: id, deliveryMode, replyTo: id, type: id, tags: { type: 'array', items: id, maxItems: 32 }, subscribers: { type: 'boolean' }, broadcast: { type: 'boolean' } }, ['to', 'text']),
         operation('projectWait', 'Wait for one replyTo returned by send, assignment or retry. After the ticket resolves, use session action=wait for later independent mail. Independent tool calls in the same turn run before the wait.', { replyTo: id }, ['replyTo']),
       ] : []),
     ] : []),

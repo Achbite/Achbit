@@ -3036,3 +3036,28 @@ fn concurrent_bus_roundtrip(n: usize) {
         pct(&reads,50), pct(&reads,95), pct(&reads,99), reads.last().unwrap(),
     );
 }
+
+#[test]
+fn direct_delivery_mode_survives_forwarding_and_requires_a_recipient() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init","enabled":true}),false);
+    let mut send = json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
+        "member":"方案策划者","requestId":"direct","title":"Evaluate","deliveryMode":"text"});
+    assert!(st.rejected(send.clone()));
+    send["deliverTo"] = json!("执行者");
+    let task = st.run_command(send, false);
+    assert_eq!(task["deliveryMode"], "text");
+    finish_direct(&st, &task, "succeeded", "Use option B");
+    transaction(&st.c, &st.s, |db| {
+        let recipient = member(db, "p", id(&task, "deliverTo")?)?;
+        let inbox = mail::inbox(db, "p", &recipient, &json!({}))?;
+        let result = &inbox["deliveries"][0];
+        assert_eq!(result["deliveryMode"], "text");
+        assert_eq!(result["tags"], json!(["direct-result"]));
+        assert_eq!(result["type"], "message");
+        Ok(())
+    })
+    .unwrap();
+}

@@ -228,7 +228,7 @@ export async function settleProviderTurn(
           responseConstraint: 'normal', ...runWorkspaceContext(snapshot, runId),
           instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
-          toolStage: stageForRequest(capabilities, runtime, snapshot.state),
+          toolStage: stageForRequest(capabilities, runtime, snapshot.state, snapshot.events),
           providerRequestId: deps.nextId('provider-request'),
         }, signal);
         const boundaryCompaction = boundaryCompactionEvent(snapshot, runId, runtime, completedContext.receipt,

@@ -11,6 +11,7 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
         JOIN collab_members m ON m.project=d.project AND m.id=d.recipient
         JOIN collab_registry r ON r.id=json_extract(m.data,'$.registrationId')
         WHERE d.ack=0 AND d.sender!=d.recipient AND json_extract(e.payload,'$.type') NOT IN ('task.result','ready')
+        AND e.payload->>'$.deliveryMode' IS NOT 'notify'
         AND json_extract(r.data,'$.kind') IN ('native','pi','dsh','codex') AND json_extract(r.data,'$.enabled')=1
         AND coalesce(json_extract(m.data,'$.registrationDefaults.launchMode'),json_extract(r.data,'$.launchMode'),'managed')='managed'
         AND json_extract(m.data,'$.enabled')=1 AND coalesce(m.data->>'$.lifecycle','active')='active'

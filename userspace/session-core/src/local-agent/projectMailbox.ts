@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { AgentHostPort, AgentOperation, JsonObject, SessionEvent } from '@achbit/protocol';
+import { isProjectDeliveryMode, type AgentHostPort, type AgentOperation, type JsonObject, type SessionEvent } from '@achbit/protocol';
 
 type Rpc = NonNullable<AgentHostPort['collaboration']>;
 type Mail = Extract<SessionEvent, { type: 'agent.message.received' }>['payload'];
@@ -129,10 +129,10 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       if (receipt.directDelivery) {
         // The selected attempt carries the evidence. Keep the order identity and
         // current status without replaying every launch snapshot or the prompt.
-        const {id, memberId, deliverTo, status, requiredForAcceptance} = task as JsonObject;
+        const {id, memberId, deliverTo, deliveryMode, status, requiredForAcceptance} = task as JsonObject;
         const {userRequest, ...inspection} = receipt;
         const source = (userRequest as JsonObject | undefined)?.source as JsonObject | undefined;
-        return {...inspection, task:{id, memberId, deliverTo, status, requiredForAcceptance},
+        return {...inspection, task:{id, memberId, deliverTo, status, requiredForAcceptance, ...(deliveryMode ? {deliveryMode} : {})},
           ...(source?.sessionId === sessionId && source.runId === runId ? {} : {userRequest})};
       }
       const attempts = task.attempts.map((attempt: unknown) => {
@@ -193,6 +193,7 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
     case 'projectAssign': {
       const recipient = operation.member !== undefined ? { member: operation.member } : { memberId: operation.memberId };
       const task = await rpc('task.create', { ...address, ...recipient, title: operation.task,
+        ...(operation.deliveryMode ? {deliveryMode:operation.deliveryMode} : {}),
         ...(operation.deliverTo ? {deliverTo:operation.deliverTo} : {}),
         ...(operation.classicWorkerIds ? {classicWorkerIds:operation.classicWorkerIds} : {}),
         ...(operation.requiredForAcceptance === undefined ? {} : {requiredForAcceptance:operation.requiredForAcceptance}),
@@ -203,6 +204,7 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       const attempt = task.attempts.at(-1);
       if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt) || typeof attempt.id !== 'string') throw new Error('project_attempt_receipt_invalid');
       const receipt = { taskId: task.id, attemptId: attempt.id, status: task.status, replyTo: task.id,
+        ...(isProjectDeliveryMode(task.deliveryMode) ? {deliveryMode:task.deliveryMode} : {}),
         ...(operation.deliverTo && typeof task.deliverTo==='string' ? {deliverTo:task.deliverTo} : {}) };
       const classic = task.classic;
       if (classic === undefined) return receipt;
@@ -277,13 +279,13 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
     try {
       const response = wait ? await rpc('message.wait', { ...target, waitMs: 25000 }, signal)
         : await rpc('message.recv', target, signal);
-      return await acceptPage(target, response, confirmed, boundary);
+      return await acceptPage(target, response, confirmed, context.inboxWake === true, boundary);
     } finally {
       snapshots.delete(confirmed);
     }
   }
 
-  async function acceptPage(target: JsonObject, response: JsonObject, confirmed: Set<string>, boundary?: number) {
+  async function acceptPage(target: JsonObject, response: JsonObject, confirmed: Set<string>, inboxWake: boolean, boundary?: number) {
     if (!Array.isArray(response.deliveries) || typeof response.throughSequence !== 'number') throw new Error('project_inbox_invalid');
     const through = boundary ?? response.throughSequence;
     let last = 0;
@@ -300,6 +302,8 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
       signal.throwIfAborted();
       if (confirmed.has(item.deliveryId)) continue;
       await accept(target, { sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
+        ...(isProjectDeliveryMode(item.deliveryMode) ? { deliveryMode: item.deliveryMode } : {}),
+        ...(inboxWake ? { inboxWake: true } : {}),
         ...(senderAwaitsProjectReply(item) ? { senderAwaitingReply: true } : {}),
         ...(typeof item.fromName === 'string' && item.fromName ? { sourceMemberName: item.fromName } : {}),
         text: item.text, ...(typeof item.type === 'string' ? { messageType: item.type } : {}),

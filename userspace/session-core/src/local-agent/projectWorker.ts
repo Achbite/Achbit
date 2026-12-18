@@ -21,8 +21,8 @@ function continuationText(recovery: JsonObject): string {
       'Continue coordinating the existing task after the Host restart. These member messages arrived while the result was outstanding. Handle them and keep the original dependency pending until its answer arrives.',
       JSON.stringify({checkpoint:recovery.checkpoint, replyTo:recovery.replyTo, messages:inputs.map(input => {
         const delivery = input as JsonObject;
-        const {type, text, messageId} = delivery;
-        return {type, text, messageId, ...(type === 'question' ? {replyWith:{action:'projectSend',to:[],type:'answer',replyTo:messageId}}
+        const {type, text, messageId, deliveryMode} = delivery;
+        return {type, text, messageId, deliveryMode, ...(type === 'question' ? {replyWith:{action:'projectSend',to:[],type:'answer',replyTo:messageId}}
           : senderAwaitsProjectReply(delivery) ? {replyWith:{replyTo:messageId}} : {})};
       })}),
     ].join('\n');
