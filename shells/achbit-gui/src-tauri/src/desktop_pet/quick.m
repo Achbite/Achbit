@@ -58,11 +58,11 @@ static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDispla
     NSRect box=NSInsetRect(self.bounds,17,10);
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.lineBreakMode=NSLineBreakByTruncatingTail;
-    [activity[@"title"] drawInRect:NSMakeRect(box.origin.x,NSMidY(box),box.size.width,18)
+    [activity[@"title"] drawInRect:NSMakeRect(box.origin.x,NSMinY(box),box.size.width,18)
         withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],
             NSForegroundColorAttributeName:self.highlighted?NSColor.systemBlueColor:NSColor.labelColor,
             NSParagraphStyleAttributeName:style}];
-    [activity[@"status"] drawInRect:NSMakeRect(box.origin.x,box.origin.y,box.size.width,18)
+    [activity[@"status"] drawInRect:NSMakeRect(box.origin.x,NSMidY(box),box.size.width,18)
         withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13],
             NSForegroundColorAttributeName:NSColor.secondaryLabelColor, NSParagraphStyleAttributeName:style}];
 }
@@ -71,13 +71,17 @@ static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDispla
 @interface PetEditor : NSTextView
 @property(copy) void (^sendBlock)(void);
 @property(copy) void (^escapeBlock)(void);
-@property(copy) void (^unmarkBlock)(void);
+@property(copy) void (^compositionChanged)(void);
 @end
 @implementation PetEditor
+// Marking and unmarking can leave the text unchanged.
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
+    [super setMarkedText:text selectedRange:selection replacementRange:replacement];
+    if (self.compositionChanged) self.compositionChanged();
+}
 - (void)unmarkText {
     [super unmarkText];
-    // Removing the mark can leave the text unchanged.
-    if (self.unmarkBlock) self.unmarkBlock();
+    if (self.compositionChanged) self.compositionChanged();
 }
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
@@ -221,7 +225,7 @@ static BOOL preparingUpdate;
     self.notice.font=[NSFont systemFontOfSize:11]; [p.contentView addSubview:self.notice];
     __weak PetQuick *weak=self;
     edit.sendBlock=^{ [weak submit]; }; edit.escapeBlock=^{ [weak collapse]; };
-    edit.unmarkBlock=^{ [weak syncSend]; };
+    edit.compositionChanged=^{ [weak syncSend]; };
     for (NSNotificationName n in @[NSWindowDidMoveNotification,NSWindowDidResizeNotification,NSWindowDidChangeScreenNotification])
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(follow:) name:n object:pet];
     return self;
@@ -358,6 +362,11 @@ static BOOL preparingUpdate;
 }
 - (void)collapse {
     self.panel.writing=NO;
+    // An interrupted input method may never send the final unmark. Keep the draft.
+    if (self.input.hasMarkedText) {
+        [self.input unmarkText];
+        [self.input.inputContext discardMarkedText];
+    }
     [self hide];
 }
 - (void)textDidChange:(NSNotification *)notification {
@@ -397,8 +406,8 @@ static BOOL preparingUpdate;
         return;
     }
     self.input.string=@""; [self.input.undoManager removeAllActionsWithTarget:self.input];
-    self.state=PetAccepted; self.panel.writing=NO;
-    [self.panel resignKeyWindow]; [self showTrigger];
+    self.state=PetAccepted;
+    [self collapse]; [self showTrigger];
     [self performSelector:@selector(endReceipt) withObject:nil afterDelay:3.2];
 }
 - (void)discard {

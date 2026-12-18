@@ -4,6 +4,12 @@ use crate::desktop_pet::{self as pet, ActiveSession};
 use std::cell::RefCell;
 use tauri::Manager;
 
+mod controls;
+#[cfg(windows)]
+pub(super) use controls::ac_quick_can_send;
+#[cfg(any(windows, test))]
+pub(super) use controls::ac_quick_layout;
+
 #[derive(Clone, Default, PartialEq, serde::Serialize)]
 pub(super) struct Activity {
     #[serde(skip)]
@@ -74,79 +80,21 @@ pub(super) extern "C" fn ac_quick_list() {
     let Some(window) = app.get_webview_window(pet::LABEL) else {
         return;
     };
-    let Ok(size) = window.inner_size() else {
+    // The visible macOS panel resizes independently of its hidden Tauri window.
+    let host = app.state::<pet::PetHost>();
+    let Some(size) = host.0.lock().unwrap().appearance.as_ref().map(|a| a.size) else {
         return;
     };
-    let Ok(scale) = window.scale_factor() else {
+    let Ok(frame) = pet::Frame::new(size) else {
         return;
     };
-    let size = size.to_logical::<f64>(scale);
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = pet::achbit_pet_menu(
-            window,
-            app.state::<pet::PetHost>(),
-            false,
-            [size.width / 2., size.height],
-            true,
-        )
-        .await
+        if let Err(error) =
+            pet::achbit_pet_menu(window, host, false, [frame.width / 2., frame.height], true).await
         {
             eprintln!("pet_activity_menu: {error}");
         }
     });
-}
-
-// The button and the submit action must agree, including while text is marked.
-#[cfg_attr(target_os = "macos", no_mangle)]
-pub(super) extern "C" fn ac_quick_can_send(
-    writing: bool,
-    editable: bool,
-    composing: bool,
-    has_text: bool,
-) -> bool {
-    writing && editable && !composing && has_text
-}
-
-// Logical dimensions. Keep the toolbar and the editor centred on the same axis.
-#[repr(C)]
-pub(super) struct Layout {
-    pub width: f64,
-    pub height: f64,
-    pub bar_width: f64,
-    pub bar_height: f64,
-    pub card_top: f64,
-    pub card_height: f64,
-}
-
-#[cfg_attr(target_os = "macos", no_mangle)]
-pub(super) extern "C" fn ac_quick_layout(
-    available: f64,
-    open: bool,
-    text: f64,
-    notice: bool,
-    expanded: bool,
-) -> Layout {
-    let full = available.clamp(1., 332.);
-    let bar_width = if open { full } else { full.min(120.) };
-    let bar_height = if open {
-        text.clamp(24., 104.) + 20. + if notice { 22. } else { 0. }
-    } else {
-        40.
-    };
-    let card_top = bar_height + 12.;
-    let card_height = if expanded { 56. } else { 0. };
-    Layout {
-        width: if expanded { full } else { bar_width },
-        height: if expanded {
-            card_top + card_height
-        } else {
-            bar_height
-        },
-        bar_width,
-        bar_height,
-        card_top,
-        card_height,
-    }
 }
 
 #[cfg(test)]
