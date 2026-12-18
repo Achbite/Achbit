@@ -24,6 +24,8 @@ struct Navigation {
 }
 
 // Read each selected payload by its journal primary key, including sparse prior inputs.
+// Materialize the page's terminal jobs once. Inlining this CTE rescans the page
+// for each legacy context message, even when only one job has completed.
 const TRANSCRIPT_EVENTS_SQL: &str = "WITH selected AS (
     SELECT sequence FROM session_events WHERE session_id=?1 AND sequence BETWEEN ?2 AND ?3
     UNION ALL SELECT value FROM json_each(?4)
@@ -40,7 +42,7 @@ const TRANSCRIPT_EVENTS_SQL: &str = "WITH selected AS (
     WHERE session_id=?1 AND sequence BETWEEN ?2 AND ?3 AND event_type='provider.turn.settled'
       AND json_extract(payload_json,'$.purpose')='agent' AND json_extract(payload_json,'$.outcome')='completed'
       AND json_type(payload_json,'$.processResults') IS NULL),
- job_sources AS (
+ job_sources AS MATERIALIZED (
     SELECT run_id,sequence,CASE event_type WHEN 'process.updated' THEN 'process-update:'||event_id
            ELSE 'tool-result:'||call_id END AS id FROM session_events
     WHERE session_id=?1 AND sequence BETWEEN ?2 AND ?3 AND
@@ -507,6 +509,78 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(prior[0].payload.get()).unwrap()["commandId"],
             "send:second"
+        );
+    }
+
+    #[test]
+    fn legacy_turns_share_job_sources_without_losing_run_or_sequence_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite");
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let steps = |count: i64| {
+            let id = format!("session:legacy-{count}");
+            journal
+                .create_session(&id, "History", &json!([]), None, None)
+                .unwrap();
+            let insert = |seq: i64, kind: &str, run: &str, payload: Value| {
+                conn.execute("INSERT INTO session_events(session_id,sequence,event_id,event_type,occurred_at,run_id,call_id,payload_json)
+                    VALUES(?1,?2,?3,?4,'now',?5,?6,?7)",
+                    params![id, seq, format!("{id}:{seq}"), kind, run, format!("c{seq}"), payload.to_string()]).unwrap();
+            };
+            let job = json!({"record":{"output":{"job":{"status":"completed"}}}});
+            insert(2, "tool.completed", "run", job.clone());
+            insert(3, "tool.completed", "other", job.clone());
+            insert(4, "tool.completed", "run", job.clone());
+            let last = 5 + 2 * count;
+            for n in 0..count {
+                insert(
+                    5 + 2 * n,
+                    "context.composed",
+                    "run",
+                    json!({
+                        "purpose":"agent", "providerRequestId":n.to_string(), "messages":[
+                            {"contributionId":"tool-result:c2"}, {"contributionId":"tool-result:c3"},
+                            {"contributionId":"process-resume:tool-result:c4"},
+                            {"contributionId":format!("tool-result:c{last}")}
+                        ]
+                    }),
+                );
+                insert(
+                    6 + 2 * n,
+                    "provider.turn.settled",
+                    "run",
+                    json!({
+                        "purpose":"agent", "providerRequestId":n.to_string(), "outcome":"completed"
+                    }),
+                );
+            }
+            insert(last, "tool.completed", "run", job);
+            let mut query = conn.prepare(TRANSCRIPT_EVENTS_SQL).unwrap();
+            {
+                let mut rows = query.query(params![id, 3, last, "[]", "[]"]).unwrap();
+                for seq in std::iter::once(1).chain(3..=last) {
+                    let row = rows.next().unwrap().unwrap();
+                    assert_eq!(row.get::<_, i64>(0).unwrap(), seq);
+                    if seq >= 5 && seq < last && seq % 2 == 1 {
+                        let payload: Value =
+                            serde_json::from_str(row.get_ref(6).unwrap().as_str().unwrap())
+                                .unwrap();
+                        assert_eq!(
+                            payload["processResultContributionIds"],
+                            json!(["process-resume:tool-result:c4"])
+                        );
+                    }
+                }
+                assert!(rows.next().unwrap().is_none());
+            }
+            query.get_status(rusqlite::StatementStatus::VmStep)
+        };
+        let small = steps(32);
+        let large = steps(128);
+        assert!(
+            large < small * 6,
+            "four times the legacy turns took {large} VM steps versus {small}"
         );
     }
 
