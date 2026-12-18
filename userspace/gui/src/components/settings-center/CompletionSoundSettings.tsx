@@ -3,9 +3,12 @@ import { t, type UiLanguage } from '../../i18n';
 import { getCompletionSound, hasDesktopNotifications, previewCompletionSound, setCompletionSound,
   type CompletionSoundInfo } from '../../services/runtimeAdapter';
 import { Button } from '../../ui-components';
+import { useUiOwner } from '../../ui-ownership/useUiOwner';
+import { AppearancePicker } from './ThemePicker';
 import { useSettingsSearchTarget } from './settingsSearch';
 
 export default function CompletionSoundSettings({ language }: { language: UiLanguage }) {
+  const identity = useUiOwner('settings.completionSound');
   const [info, setInfo] = useState<CompletionSoundInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,16 +28,22 @@ export default function CompletionSoundSettings({ language }: { language: UiLang
     try { await action(); } catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
   };
+  const title = t(language, 'settings.completion.title');
+  const choices = [{ id: 'default', name: t(language, 'settings.completion.default') }];
+  if (info?.custom) choices.push({ id: 'custom', name: t(language, 'settings.completion.custom') });
+  choices.push({ id: 'choose', name: t(language, 'settings.completion.choose') });
   return <div className="settings-field" ref={target} tabIndex={-1}>
-    <span className="settings-field__label">{t(language, 'settings.completion.title')}</span>
+    <div className="settings-field__main"><span className="settings-field__label">{title}</span></div>
     <div className="settings-field__control">
-      <span>{t(language, info?.custom ? 'settings.completion.custom' : 'settings.completion.default')}</span>
-      <Button variant="secondary" disabled={busy || !info}
+      <Button variant="secondary" disabled={busy || !info} {...identity.action('preview', 'click')}
         onClick={() => void perform(previewCompletionSound)}>{t(language, 'settings.completion.preview')}</Button>
-      <Button variant="secondary" disabled={busy || !info}
-        onClick={() => input.current?.click()}>{t(language, 'settings.completion.choose')}</Button>
-      {info?.custom && <Button disabled={busy}
-        onClick={() => void perform(async () => { setInfo(await setCompletionSound(null)); })}>{t(language, 'settings.completion.reset')}</Button>}
+      <AppearancePicker label={title} choices={choices} selected={info?.custom ? 'custom' : 'default'} disabled={busy || !info}
+        actions={{ open: identity.action('open', 'click'), select: choice => identity.action('select', 'click', { choice }) }}
+        onSelect={choice => {
+          // WebKit requires the file picker to open directly from the option's activation.
+          if (choice === 'choose') input.current?.click();
+          if (choice === 'default' && info?.custom) void perform(async () => { setInfo(await setCompletionSound(null)); });
+        }} />
       <input ref={input} type="file" accept=".wav,audio/wav,audio/x-wav" hidden onChange={event => {
         const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
         if (file) void perform(async () => {

@@ -31,7 +31,8 @@ function fixture(t, store, language) {
 const generalKeys = ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning',
   'gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground', 'gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'];
 const fileKeys = ['gui.defaultFileOpen', 'gui.showRuntimeFiles', 'gui.diffLayout'];
-const agentKeys = ['agent.responseLanguage', 'agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens', 'agent.systemPrompt',
+const styleKeys = ['tone', 'warmth', 'enthusiasm', 'emoji', 'visuals', 'structure', 'detail', 'emphasis'].map(field => 'agent.responseStyle.' + field);
+const agentKeys = ['agent.responseLanguage', ...styleKeys, 'agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens', 'agent.systemPrompt',
   'agent.minimalMode', 'agent.permissions.workspaceMutation', 'agent.permissions.engineeringDecisions'];
 const accessKeys = ['agent.permissions.shell', 'agent.permissions.shellAccess', 'agent.permissions.networkRead', 'agent.permissions.external'];
 
@@ -44,7 +45,21 @@ test('completion sound controls and their search entry are available only in the
   ]);
   globalThis.window = { __TAURI__: { core: { invoke() {} } } };
   const desktop = capture(CompletionSoundSettings, { language: 'zh-CN' });
-  assert.match(desktop.html, /试听/); assert.match(desktop.html, /选择音频/);
+  assert.match(desktop.html, /试听/);
+  for (const [language, name, current, choose] of [
+    ['zh-CN', '任务完成提醒', '柔和叮咚', '选择音频'],
+    ['en-US', 'Task completion reminders', 'Soft ding-dong', 'Choose audio'],
+  ]) {
+    const { html, tree } = capture(CompletionSoundSettings, { language });
+    assert.equal(html.match(/<button\b/g)?.length, 2, 'only preview and the sound menu are visible');
+    assert.match(html, /data-ui-action="settings.completionSound.preview"/);
+    assert.match(html, /aria-haspopup="listbox"/);
+    const picker = findReactElement(tree, node => node.props.actions?.open?.['data-ui-action'] === 'settings.completionSound.open').props;
+    assert.equal(picker.label, name);
+    assert.equal(picker.selected, 'default');
+    assert.deepEqual(picker.choices, [{ id: 'default', name: current }, { id: 'choose', name: choose + '…' }]);
+    assert.deepEqual(JSON.parse(picker.actions.select('choose')['data-ui-target']), { choice: 'choose' });
+  }
   assert.match(desktop.html, /type="file"/);
   assert.equal(settingsSearchDefinitions('zh-CN', 'macos').filter(x => x.id === 'gui.completionSound').length, 1);
   window.__ACHBIT_BROWSER_PREVIEW__ = true;
@@ -91,12 +106,46 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   assert.equal(findReactElement(legacy.tree, node => node.props.data?.kind === 'settingsNavigation').props.data.activePage, 'permissions');
   assert.match(legacy.html, /<details[^>]*id="setting-page-environment"[^>]*open=""/);
   assert.deepEqual(fieldKeys(agent.tree), agentKeys);
+  const instructions = findReactElement(agent.tree, node => node.props.definition?.key === 'agent.systemPrompt');
+  const savedPrompt = 'a private saved instruction';
+  const row = capture(instructions.type, { ...instructions.props, value: savedPrompt });
+  const label = language === 'zh-CN' ? '自定义指令' : 'Custom instructions';
+  assert.ok(row.html.includes(label));
+  assert.match(row.html, language === 'zh-CN' ? />编辑<\/button>/ : />Edit<\/button>/);
+  assert.doesNotMatch(row.html, /<textarea|a private saved instruction/);
+  const search = settingsSearchDefinitions(language, 'macos').find(item => item.id === 'agent.systemPrompt');
+  assert.equal(search.title, label);
+  assert.match(search.keywords, language === 'zh-CN' ? /系统提示词/ : /system prompt/i);
+  const advanced = findReactElement(agent.tree, node => node.type === 'details');
+  assert.deepEqual(fieldKeys(advanced), styleKeys.slice(6));
+  assert.equal(Boolean(advanced.props.open), false);
+  for (const key of styleKeys) {
+    const field = findReactElement(agent.tree, node => node.props.definition?.key === key);
+    assert.equal(field.props.value, 'default');
+    assert.equal(field.props.definition.options[0].value, 'default');
+    assert.ok(field.props.definition.options.every(option => option.value !== option.label));
+    assert.ok(!field.props.definition.label.includes('agent.'));
+  }
+  assert.match(agent.html, language === 'zh-CN' ? /表情符号.*不主动使用.*更多选项.*加粗与分隔线/s : /Emoji.*None by default.*More options.*Emphasis and dividers/s);
+  assert.doesNotMatch(agent.html, /试用截图组合|仅预览|Try reference|Preview only/);
+  initial.effectiveSettings['agent.responseStyle.emoji'] = 'less';
+  const customized = capture(AgentSettingsSection, { category: 'agent' });
+  assert.equal(findReactElement(customized.tree, node => node.props.definition?.key === 'agent.responseStyle.emoji').props.value, 'less');
+  assert.deepEqual(fieldKeys(customized.tree), agentKeys);
+  assert.doesNotMatch(customized.html, /恢复默认回复风格|Restore default reply style/);
+  initial.effectiveSettings['agent.responseStyle.emoji'] = 'default';
   for (const page of [general, files, agent]) {
     assert.doesNotMatch(page.html, />(重置|Reset|保存|Save)<\/button>/,
       'shared settings apply without a second confirmation or reset action');
   }
   const appearance = capture(GuiSettingsSection, { category: 'appearance', apiStatus: 'connected' });
   assert.deepEqual(fieldKeys(appearance.tree), [], 'appearance does not render general or Agent controls');
+  for (const [page, count] of [[general, 4], [appearance, 3]]) {
+    const groups = page.html.match(/<section class="settings-group settings-preferences[^"]*"[^>]*>/g) ?? [];
+    assert.equal(groups.length, count);
+    for (const group of groups) assert.match(group, /aria-label="[^"]+"/);
+    assert.doesNotMatch(page.html, /<section class="settings-group settings-preferences[^"]*"[^>]*><h3/);
+  }
   assert.match(appearance.html, /data-theme-choice=/);
   assert.match(appearance.html, /id="ui-font-heading"/);
   assert.match(appearance.html, /settings-palette__summary/);
@@ -111,6 +160,7 @@ for (const language of ['zh-CN', 'en-US']) test(`settings include Agent manageme
   assert.equal(DEFAULT_USER_SETTINGS['gui.composerPet'], 'off');
   assert.equal(DEFAULT_USER_SETTINGS['gui.composerPetSize'], 100);
   assert.match(appearance.html, language === 'zh-CN' ? /桌宠大小/ : /Pet size/);
+  assert.match(appearance.html, /<button(?=[^>]*settings-pet-size__trigger)(?=[^>]*aria-expanded="false")[^>]*><span[^>]*>100%<\/span>/);
   assert.match(appearance.html, /type="range"[^>]*min="75"[^>]*max="200"[^>]*step="5"[^>]*value="100"/);
   assert.match(appearance.html, language === 'zh-CN' ? /恢复 100%/ : /Reset to 100%/);
   assert.match(appearance.html, language === 'zh-CN' ? /输入框桌宠/ : /Composer pet/);

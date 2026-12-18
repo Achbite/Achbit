@@ -611,6 +611,7 @@ pub(crate) fn default_user_settings() -> Value {
         "plugins.services": "[]",
         "plugins.disabled": "[]",
         "gui.colorTheme": "light",
+        "gui.fontFamily": "system",
         "gui.composerPet": "off",
         "gui.composerPetSize": 100,
         "gui.accentColor": "blue",

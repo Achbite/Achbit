@@ -183,14 +183,26 @@ export async function checkCollaborationEditors({ navigate, evaluate, until, cli
 
   await view('reasoning'); await until("document.querySelector('#before')");
   await evaluate("document.querySelector('#before').focus()"); await key('Tab');
-  const active = () => evaluate("document.activeElement.matches('input[type=radio]:checked') && document.activeElement.value");
-  assert.equal(await active(), 'segments');
-  for (const [name, keyCode, expected] of [['ArrowDown',40,'slider'], ['ArrowUp',38,'segments'], ['ArrowLeft',37,'slider'],
-    ['ArrowRight',39,'segments'], ['End',35,'slider'], ['Home',36,'segments']]) {
+  const atTrigger = "document.activeElement.matches('[data-ui-action=\"settings.reasoningControl.open-style\"]')";
+  const active = "document.activeElement.matches('[role=option]') && document.activeElement.dataset.choice";
+  assert.ok(await evaluate(atTrigger + " && document.activeElement.textContent === 'Slider'"));
+  await key('Enter');
+  await until(`${active} === 'slider' && document.activeElement.getAttribute('aria-selected') === 'true'`);
+  for (const [name, keyCode, expected] of [['ArrowDown',40,'segments'], ['ArrowUp',38,'slider'], ['ArrowLeft',37,'segments'],
+    ['ArrowRight',39,'slider'], ['End',35,'segments'], ['Home',36,'slider']]) {
     for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent',{type,key:name,code:name,windowsVirtualKeyCode:keyCode});
-    await until(`document.activeElement.matches('input:checked') && document.activeElement.value === ${JSON.stringify(expected)}`);
+    await until(`${active} === ${JSON.stringify(expected)}`);
+    assert.equal(await evaluate("document.querySelector('[role=option][aria-selected=true]').dataset.choice"), 'slider');
   }
+  await key('End'); await key('Escape');
+  await until(atTrigger + " && document.activeElement.textContent === 'Slider'");
+  await key('Enter'); await key('End'); await key('Enter');
+  await until(atTrigger + " && document.activeElement.textContent === 'Segmented buttons'");
+  await key('Enter');
+  await until(`${active} === 'segments' && document.activeElement.getAttribute('aria-selected') === 'true'`);
+  await key('Home'); await key('Enter');
+  await until(atTrigger + " && document.activeElement.textContent === 'Slider'");
   await key('Tab'); assert.equal(await evaluate('document.activeElement.id'), 'after');
-  await key('Tab', 'Tab', 8); assert.equal(await active(), 'segments');
-  await record('reasoning-radio-keyboard', {oneTabStop:true,bothAxes:true,homeEnd:true}, true);
+  await key('Tab', 'Tab', 8); assert.ok(await evaluate(atTrigger));
+  await record('reasoning-picker-keyboard', {oneTabStop:true,bothAxes:true,homeEnd:true,escape:true,committed:true}, true);
 }

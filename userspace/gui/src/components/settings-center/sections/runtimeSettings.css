@@ -1,6 +1,7 @@
+.settings-replies__options > summary { width: fit-content; }
+
 .settings-environment {
   margin-bottom: 20px;
-  padding-inline: 18px;
   font-size: var(--ac-font-body);
   line-height: var(--ac-line-body);
 }
@@ -20,14 +21,6 @@
 .settings-environment > summary span,
 .settings-environment__facts dt {
   color: var(--ac-muted);
-}
-
-.settings-environment > .settings-group {
-  margin: 0 -18px;
-}
-
-.settings-environment > .settings-group > .settings-card {
-  margin-bottom: 6px;
 }
 
 .settings-environment__facts {

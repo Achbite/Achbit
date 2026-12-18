@@ -6,7 +6,7 @@ import CommandRuleSettings from './CommandRuleSettings';
 import { requestInterfaceReload } from '../../../services/interfaceReload';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { productUpdateSnapshot, subscribeProductUpdates, requestProductUpdate, productUpdateConfirmation } from '../../../services/productUpdates';
-import type { UserSettingValue } from '@achbit/protocol';
+import { RESPONSE_STYLE_OPTIONS, type UserSettingValue } from '@achbit/protocol';
 import { normalizeUiLanguage, t } from '../../../i18n';
 import { localizeSettingDefinition } from '../../../settingsLocalization';
 import {
@@ -22,6 +22,7 @@ import { supportsDesktopPet } from '../../../services/hostTarget';
 import { PET_SETTING, PET_SIZE_SETTING } from '../../../ui-plugins/composer-pet/catalog';
 import QuitAchbitAction from '../QuitAchbitAction';
 import SettingsField from '../SettingsField';
+import SettingsGroup from '../SettingsGroup';
 import WorkspaceSandboxSettings from './WorkspaceSandboxSettings';
 import CommandDenylistSettings from './CommandDenylistSettings';
 import { windowsShellOptions } from './windowsShellOptions';
@@ -37,19 +38,24 @@ const APPEARANCE_KEYS = ['gui.colorTheme', 'gui.accentColor', PET_SETTING, PET_S
 const PREFERENCES = {
   general: [
     { name: 'workspace', keys: ['workbench.language', 'gui.navigationDensity', 'gui.showContextRail', 'gui.showReasoning'] },
-    { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep', 'gui.completionSound.foreground'] },
+    { name: 'background', keys: ['gui.autoUpdate', 'workbench.preventIdleSleep'] },
+    { name: 'notifications', keys: ['gui.completionSound.foreground'] },
     { name: 'usage', keys: ['gui.usageWidget.enabled', 'gui.usageWidget.visibility', 'gui.usageWidget.currency'] },
   ],
   files: [{ name: 'files', keys: ['gui.defaultFileOpen', 'gui.showRuntimeFiles', 'gui.diffLayout'] }],
 };
 const CONTEXT_MANAGEMENT_KEYS = ['agent.contextManagement.enabled', 'agent.contextManagement.thresholdTokens'] as const;
 const AGENT_INSTRUCTION_KEYS = ['agent.systemPrompt'] as const;
-const AGENT_RESPONSE_KEYS = ['agent.responseLanguage'] as const;
+const STYLE_KEYS = Object.keys(RESPONSE_STYLE_OPTIONS).map(field => `agent.responseStyle.${field}`);
+const ADVANCED_STYLE_KEYS = ['agent.responseStyle.detail', 'agent.responseStyle.emphasis'];
+const AGENT_RESPONSE_KEYS = ['agent.responseLanguage', ...STYLE_KEYS.filter(key => !ADVANCED_STYLE_KEYS.includes(key))];
 const AGENT_SHELL_KEYS = ['agent.windows.shell', 'agent.windows.gitBashPath'] as const;
 const AGENT_WORKFLOW_KEYS = ['agent.minimalMode', 'agent.permissions.workspaceMutation', 'agent.permissions.engineeringDecisions'] as const;
-const AGENT_PERMISSION_KEYS = [
+const EXECUTION_KEYS = [
   'agent.permissions.shell',
   'agent.permissions.shellAccess',
+] as const;
+const RESOURCE_KEYS = [
   'agent.permissions.networkRead',
   'agent.permissions.external',
 ] as const;
@@ -86,8 +92,8 @@ export function settingsSearchDefinitions(language: ReturnType<typeof normalizeU
     general: PREFERENCES.general.flatMap(group => group.keys),
     files: PREFERENCES.files.flatMap(group => group.keys),
     gui: APPEARANCE_KEYS,
-    agent: [...AGENT_RESPONSE_KEYS, ...CONTEXT_MANAGEMENT_KEYS, ...AGENT_INSTRUCTION_KEYS, ...AGENT_WORKFLOW_KEYS],
-    permissions: os === 'windows' ? [...AGENT_SHELL_KEYS, ...AGENT_PERMISSION_KEYS] : AGENT_PERMISSION_KEYS,
+    agent: [...AGENT_RESPONSE_KEYS, ...ADVANCED_STYLE_KEYS, ...CONTEXT_MANAGEMENT_KEYS, ...AGENT_INSTRUCTION_KEYS, ...AGENT_WORKFLOW_KEYS],
+    permissions: [...(os === 'windows' ? AGENT_SHELL_KEYS : []), ...EXECUTION_KEYS, ...RESOURCE_KEYS],
     llm: AGENT_WEB_KEYS,
   };
   return [
@@ -156,23 +162,20 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
       <h2 className="settings-title">{category === 'files' ? t(language, 'settings.nav.files') : category === 'general' ? (t(language, 'settings.categorizedSettingsSections.general')) : category === 'about' ? (t(language, 'settings.categorizedSettingsSections.aboutAchbit')) : t(language, 'settings.gui.title')}</h2>
       {category === 'appearance' && <GuiAppearanceSettings definitions={appearance} language={language} />}
       {preferences.map(group => (
-        <section key={group.name} className="settings-group">
-          {category === 'general' && <h3 className="settings-card__title">{t(language, `settings.group.${group.name}`)}</h3>}
-          <div className="settings-card settings-card__body">
-            {group.fields.map((definition) => (
-              <SettingsField
-                key={definition.key}
-                definition={definition}
-                value={effectiveSettings[definition.key]}
-                language={language}
-                disabled={loading}
-                compact
-                onChange={onChange}
-              />
-            ))}
-            {group.name === 'background' && <CompletionSoundSettings language={language} />}
-          </div>
-        </section>
+        <SettingsGroup key={group.name} label={category === 'general' ? t(language, `settings.group.${group.name}`) : undefined}>
+          {group.fields.map((definition) => (
+            <SettingsField
+              key={definition.key}
+              definition={definition}
+              value={effectiveSettings[definition.key]}
+              language={language}
+              disabled={loading}
+              compact
+              onChange={onChange}
+            />
+          ))}
+          {group.name === 'notifications' && <CompletionSoundSettings language={language} />}
+        </SettingsGroup>
       ))}
       {category === 'about' && (
         <div className="settings-card settings-runtime-card">
@@ -260,6 +263,10 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
     () => definitionsFor(AGENT_RESPONSE_KEYS, available, language),
     [available, language],
   );
+  const advancedStyle = useMemo(
+    () => definitionsFor(ADVANCED_STYLE_KEYS, available, language),
+    [available, language],
+  );
   const contextManagement = useMemo(
     () => definitionsFor(CONTEXT_MANAGEMENT_KEYS, available, language),
     [available, language],
@@ -269,10 +276,8 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
     [available, language],
   );
   const workflow = useMemo(() => definitionsFor(AGENT_WORKFLOW_KEYS, available, language), [available, language]);
-  const permissions = useMemo(
-    () => definitionsFor(AGENT_PERMISSION_KEYS, available, language),
-    [available, language],
-  );
+  const execution = useMemo(() => definitionsFor(EXECUTION_KEYS, available, language), [available, language]);
+  const resources = useMemo(() => definitionsFor(RESOURCE_KEYS, available, language), [available, language]);
   const web = useMemo(
     () => definitionsFor(AGENT_WEB_KEYS, available, language),
     [available, language],
@@ -280,42 +285,41 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
   const onChange = (key: string, value: UserSettingValue) => {
     return patchUserSetting(key, value);
   };
-  const renderCard = (title: string | null, definitions: readonly SettingDefinition[], extra?: React.ReactNode) => {
-    if (definitions.length === 0 && !extra) return null;
-    return (
-      <section className="settings-group">
-        {title && <h3 className="settings-card__title">{title}</h3>}
-        <div className="settings-card settings-card__body">
-          {definitions.map((definition) => (
-            <SettingsField
-              key={definition.key}
-              definition={definition}
-              value={effectiveSettings[definition.key]}
-              language={language}
-              disabled={loading}
-              compact
-              onChange={onChange}
-            />
-          ))}
-          {extra}
-        </div>
-      </section>
-    );
-  };
-
+  const renderField = (definition: SettingDefinition) => (
+    <SettingsField
+      key={definition.key}
+      definition={definition}
+      value={effectiveSettings[definition.key]}
+      language={language}
+      disabled={loading}
+      compact
+      onChange={onChange}
+    />
+  );
   return (
     <div>
       <h2 className="settings-title">{t(language, category === 'services' ? 'settings.agent.webTools' : `settings.nav.${category}`)}</h2>
-      {category === 'agent' && renderCard(null, response)}
-      {category === 'agent' && renderCard(t(language, 'settings.group.context'), [...contextManagement, ...instructions])}
-      {category === 'agent' && renderCard(t(language, 'agent.permission.workflow'), workflow)}
+      {category === 'agent' && <>
+        <SettingsGroup className="settings-replies" title={t(language, 'settings.group.replies')}>
+          {response.map(renderField)}
+          <details className="settings-disclosure settings-replies__options">
+            <DisclosureSummary chevronPosition="leading">{t(language, 'settings.responseStyle.more')}</DisclosureSummary>
+            <div>{advancedStyle.map(renderField)}</div>
+          </details>
+        </SettingsGroup>
+        <SettingsGroup title={t(language, 'settings.group.context')}>
+          {contextManagement.map(renderField)}
+          {instructions.map(renderField)}
+        </SettingsGroup>
+        <SettingsGroup title={t(language, 'agent.permission.workflow')}>{workflow.map(renderField)}</SettingsGroup>
+      </>}
       {category === 'permissions' && <details className="settings-environment" id="setting-page-environment"
         open={initialEnvironmentOpen || unavailable || undefined}>
         <DisclosureSummary>
           <strong>{t(language, 'settings.nav.environment')}</strong>
           <span>{environmentLabel}</span>
         </DisclosureSummary>
-        {environment?.os === 'windows' && renderCard(null, shellSettings)}
+        {environment?.os === 'windows' && shellSettings.map(renderField)}
         <dl className="settings-environment__facts">
           {unavailable && platform && <><dt>{t(language, 'settings.categorizedSettingsSections.localEnvironment')}</dt><dd>{platform}</dd></>}
           <WorkspaceSandboxSettings chinese={chinese} executable={shell?.executable} />
@@ -328,12 +332,18 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
         </Button>
       </details>}
 
-      {category === 'permissions' && renderCard(null, permissions, <>
-        <CommandDenylistSettings language={language} />
-        <CommandRuleSettings language={language} />
-        <CommandDenylistSettings language={language} setting="runtimeReadRoots" />
-      </>)}
-      {category === 'services' && renderCard(null, web)}
+      {category === 'permissions' && <>
+        <SettingsGroup title={t(language, 'settings.group.execution')}>
+          {execution.map(renderField)}
+          <CommandDenylistSettings language={language} />
+          <CommandRuleSettings language={language} />
+        </SettingsGroup>
+        <SettingsGroup title={t(language, 'settings.group.resources')}>
+          {resources.map(renderField)}
+          <CommandDenylistSettings language={language} setting="runtimeReadRoots" />
+        </SettingsGroup>
+      </>}
+      {category === 'services' && web.length > 0 && <SettingsGroup>{web.map(renderField)}</SettingsGroup>}
       {errorMessage && <div className="settings-error">{errorMessage}</div>}
     </div>
   );
