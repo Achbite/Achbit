@@ -40,8 +40,8 @@
   --settings-scale: 1.2;
   --settings-diameter: calc(32px * var(--settings-scale));
   display: inline-grid; grid-template-columns: var(--settings-diameter) auto; align-items: center;
-  justify-content: start; gap: 0; flex: none; box-sizing: border-box;
-  width: fit-content; min-width: var(--settings-diameter); height: var(--settings-diameter); min-height: var(--settings-diameter);
+  justify-content: start; gap: 0; flex: 1; box-sizing: border-box;
+  min-width: var(--settings-diameter); height: var(--settings-diameter); min-height: var(--settings-diameter);
   margin: 0; margin-inline-start: calc((32px - var(--settings-diameter)) / 2); padding: 0;
   border: 0; border-radius: 999px; background: transparent;
   color: var(--sidebar-ink); font-size: calc(var(--ac-font-label) * var(--settings-scale)); font-weight: var(--ac-weight-medium);
