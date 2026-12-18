@@ -199,8 +199,14 @@ mod tests {
         // A connected client's local port stays reserved but never listens.
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let client_port = client.local_addr().unwrap().port().to_string();
-        let error =
-            connect_loopback("127.0.0.1", &client_port, Duration::from_millis(180)).unwrap_err();
+        // Winsock can take about two seconds to report a refusal. The short
+        // startup probe would time out before this test sees the OS error.
+        let refusal_timeout = if cfg!(windows) {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(180)
+        };
+        let error = connect_loopback("127.0.0.1", &client_port, refusal_timeout).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
     }
 
