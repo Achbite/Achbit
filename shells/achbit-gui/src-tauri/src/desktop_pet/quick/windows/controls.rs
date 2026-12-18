@@ -133,13 +133,6 @@ impl Controls {
         String::from_utf16_lossy(&text[..len as usize]).replace("\r\n", "\n")
     }
 
-    pub unsafe fn enable_send(&self, editable: bool) {
-        EnableWindow(
-            self.send,
-            (editable && !self.text().trim().is_empty()).into(),
-        );
-    }
-
     pub unsafe fn placeholder(&self, zh: bool) {
         if GetWindowTextLengthW(self.editor) != 0 {
             return;
@@ -168,14 +161,7 @@ impl Controls {
         ReleaseDC(self.editor, dc);
     }
 
-    pub unsafe fn layout(
-        &self,
-        open: bool,
-        submission: Submission,
-        zh: bool,
-        preparing: bool,
-        composing: bool,
-    ) {
+    pub unsafe fn layout(&self, open: bool, submission: Submission, zh: bool, preparing: bool) {
         let activity = surface::activity();
         let mut pet = RECT::default();
         let mut monitor = MONITORINFO {
@@ -270,7 +256,6 @@ impl Controls {
         if (GetWindowLongW(self.editor, GWL_STYLE) & ES_READONLY != 0) == editable {
             SendMessageW(self.editor, EM_SETREADONLY, (!editable) as usize, 0);
         }
-        self.enable_send(open && editable && !composing);
         let notice = match submission.phase {
             Phase::Unconfirmed => Some(localized(zh, "native.pet.quick.pending")),
             Phase::Rejected => Some(localized(zh, "native.pet.quick.rejected")),

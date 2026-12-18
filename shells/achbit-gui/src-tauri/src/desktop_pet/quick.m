@@ -11,6 +11,7 @@ extern bool ac_quick_toggle(void);
 extern void ac_quick_hide_card(void);
 extern void ac_quick_open_card(void);
 extern void ac_quick_list(void);
+extern bool ac_quick_can_send(bool writing, bool editable, bool composing, bool hasText);
 // Logical dimensions are owned by quick/surface.rs.
 typedef struct { double width, height, barWidth, barHeight, cardTop, cardHeight; } PetLayout;
 extern PetLayout ac_quick_layout(double available, bool open, double text, bool notice, bool expanded);
@@ -70,8 +71,14 @@ static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDispla
 @interface PetEditor : NSTextView
 @property(copy) void (^sendBlock)(void);
 @property(copy) void (^escapeBlock)(void);
+@property(copy) void (^unmarkBlock)(void);
 @end
 @implementation PetEditor
+- (void)unmarkText {
+    [super unmarkText];
+    // Removing the mark can leave the text unchanged.
+    if (self.unmarkBlock) self.unmarkBlock();
+}
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
     if (!self.string.length && !self.hasMarkedText) {
@@ -145,6 +152,7 @@ static BOOL preparingUpdate;
 - (void)showTrigger;
 - (void)collapse;
 - (void)submit;
+- (void)syncSend;
 - (void)layout;
 @end
 
@@ -213,6 +221,7 @@ static BOOL preparingUpdate;
     self.notice.font=[NSFont systemFontOfSize:11]; [p.contentView addSubview:self.notice];
     __weak PetQuick *weak=self;
     edit.sendBlock=^{ [weak submit]; }; edit.escapeBlock=^{ [weak collapse]; };
+    edit.unmarkBlock=^{ [weak syncSend]; };
     for (NSNotificationName n in @[NSWindowDidMoveNotification,NSWindowDidResizeNotification,NSWindowDidChangeScreenNotification])
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(follow:) name:n object:pet];
     return self;
@@ -246,6 +255,13 @@ static BOOL preparingUpdate;
 }
 - (BOOL)hasText {
     return [self.input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length>0;
+}
+- (BOOL)canSend {
+    return ac_quick_can_send(self.panel.writing,!preparingUpdate&&!self.pending,self.input.hasMarkedText,self.hasText);
+}
+- (void)syncSend {
+    self.send.enabled=self.canSend;
+    self.send.alphaValue=self.send.enabled?1:.42;
 }
 - (void)layout {
     QuickPanel *p=self.panel;
@@ -311,8 +327,7 @@ static BOOL preparingUpdate;
     }
     self.trigger.enabled=!preparingUpdate;
     self.input.editable=!preparingUpdate&&!self.pending;
-    self.send.enabled=self.hasText&&self.input.editable;
-    self.send.alphaValue=self.send.enabled?1:.42;
+    [self syncSend];
     self.close.layer.backgroundColor=NSColor.quaternaryLabelColor.CGColor;
     self.send.layer.backgroundColor=NSColor.systemBlueColor.CGColor;
     self.send.contentTintColor=NSColor.whiteColor;
@@ -352,7 +367,7 @@ static BOOL preparingUpdate;
     ac_quick_stroke();
 }
 - (void)submit {
-    if (preparingUpdate || self.pending || !self.panel.writing || !self.hasText || self.input.hasMarkedText) return;
+    if (!self.canSend) return;
     self.state=PetOffered;
     self.request=++nextRequest;
     self.claimDeadline=NSProcessInfo.processInfo.systemUptime+submissionTimeout;

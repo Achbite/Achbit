@@ -96,6 +96,17 @@ pub(super) extern "C" fn ac_quick_list() {
     });
 }
 
+// The button and the submit action must agree, including while text is marked.
+#[cfg_attr(target_os = "macos", no_mangle)]
+pub(super) extern "C" fn ac_quick_can_send(
+    writing: bool,
+    editable: bool,
+    composing: bool,
+    has_text: bool,
+) -> bool {
+    writing && editable && !composing && has_text
+}
+
 // Logical dimensions. Keep the toolbar and the editor centred on the same axis.
 #[repr(C)]
 pub(super) struct Layout {

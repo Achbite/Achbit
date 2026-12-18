@@ -167,9 +167,22 @@ impl Panel {
                 self.submission.get(),
                 CHINESE.get(),
                 PREPARING.get(),
-                self.composing.get(),
             );
+            self.sync_send();
         }
+    }
+
+    fn can_send(&self, text: &str) -> bool {
+        surface::ac_quick_can_send(
+            self.writing.get(),
+            !PREPARING.get() && !self.submission.get().pending(),
+            self.composing.get(),
+            !text.trim().is_empty(),
+        )
+    }
+
+    unsafe fn sync_send(&self) {
+        EnableWindow(self.ui.send, self.can_send(&self.ui.text()).into());
     }
 
     fn accepted(&self) -> bool {
@@ -201,6 +214,9 @@ impl Panel {
     unsafe fn collapse(&self) {
         surface::ac_quick_hide_card();
         self.writing.set(false);
+        // A cancelled composition may never deliver WM_IME_ENDCOMPOSITION.
+        // Keep the editor's draft, but never carry its old IME guard into a new edit.
+        self.composing.set(false);
         self.inside_button.set(false);
         KillTimer(self.ui.popup, LEAVE);
         ShowWindow(self.ui.popup, SW_HIDE);
@@ -231,15 +247,8 @@ impl Panel {
     }
 
     unsafe fn send(&self) {
-        if !self.writing.get()
-            || PREPARING.get()
-            || self.composing.get()
-            || self.submission.get().pending()
-        {
-            return;
-        }
         let text = self.ui.text();
-        if text.trim().is_empty() {
+        if !self.can_send(&text) {
             return;
         }
         let request = NEXT_REQUEST.get().wrapping_add(1);
@@ -343,24 +352,24 @@ unsafe extern "system" fn event(
         }
     } else if hwnd == ui.editor {
         match msg {
-            WM_SETTEXT => {
-                // Multiline EDIT skips EN_CHANGE for programmatic replacement.
-                // Reflect the new buffer without treating it as a keystroke.
+            WM_SETTEXT
+            | WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_IME_STARTCOMPOSITION
+            | WM_IME_ENDCOMPOSITION => {
+                if msg == WM_KILLFOCUS || msg == WM_IME_ENDCOMPOSITION {
+                    p.composing.set(false);
+                } else if msg == WM_IME_STARTCOMPOSITION && p.writing.get() && GetFocus() == hwnd {
+                    p.composing.set(true);
+                }
+                if matches!(msg, WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION) {
+                    p.change(|s| s.edited(Instant::now()));
+                }
+                // Read the final buffer after EDIT processes the message. Multiline
+                // WM_SETTEXT and IME cancellation need not emit EN_CHANGE.
                 let result = DefSubclassProc(hwnd, msg, w, l);
-                ui.enable_send(
-                    p.writing.get()
-                        && !PREPARING.get()
-                        && !p.submission.get().pending()
-                        && !p.composing.get(),
-                );
+                p.sync_send();
                 return result;
-            }
-            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION => {
-                p.composing.set(msg == WM_IME_STARTCOMPOSITION);
-                p.change(|s| s.edited(Instant::now()));
-                ui.enable_send(
-                    !PREPARING.get() && !p.submission.get().pending() && !p.composing.get(),
-                );
             }
             WM_KEYDOWN | WM_SYSKEYDOWN if !p.composing.get() && w == VK_ESCAPE as usize => {
                 p.collapse();
