@@ -92,12 +92,27 @@ for (const [shape, order] of [['aggregate', ['p', 'a', 'b']], ['ordered', ['a', 
       ...(shape === 'aggregate' ? { thoughtSignature: `sig:${call.providerCallId}` } : {}) })));
     for (const [i, key] of order.entries()) {
       if (key === 'p') assert.deepEqual(JSON.parse(results[i].content), { activated: [uri], tools: [{ name: 'inspect.report' }],
-        skillEntries: [{ uri, path: plugin.skillEntryPath }], guidance: 'Published usage.' });
+        skillEntries: [{ uri, path: plugin.skillEntryPath, readTool: 'fs_read' }], guidance: 'Published usage.' });
       else assert.equal(results[i].content, `content:${key}`);
     }
     assert.deepEqual(h.events, saved, 'presentation order must not reorder the journal or rewrite raw blocks');
   });
 }
+
+test('an activation names the declared file reader and omits unavailable aliases', () => {
+  const h = history(['p']);
+  h.publish();
+  const runtime = structuredClone(h.runtime);
+  runtime.providerToolAliases.find(alias => alias.canonicalName === 'fs.read').wireName = 'read_current';
+  for (const bindings of [workspaceBindings, []]) {
+    const { request } = h.compose({ runtime, workspaceBindings: bindings });
+    const [, result] = batchMessages(request);
+    const entry = JSON.parse(result.content).skillEntries[0];
+    assert.equal(entry.path, plugin.skillEntryPath);
+    assert.equal(request.tools.some(tool => tool.name === 'read_current'), bindings.length > 0);
+    assert.equal(entry.readTool, bindings.length ? 'read_current' : undefined);
+  }
+});
 
 test('call-fact-only input rejection occupies its source position even without an activation request', () => {
   const h = history(['a', 'p', 'b'], 'facts', { rejected: true });

@@ -1,11 +1,16 @@
 import { permissionSettings, validatePermissionPatches } from '@achbit/protocol';
 import type { UserSettings, RunRuntimeSnapshot } from '@achbit/protocol';
 
-/** A selected entry is a location, not a file grant. Advertise it only with a callable reader. */
-export function mountedSkillEntries(plugins: RunRuntimeSnapshot['selectedPlugins']['plugins'], tools: RunRuntimeSnapshot['tools']) {
-  if (!plugins.length || !tools.some(tool => tool.origin === 'coreBuiltin' && tool.availability === 'callable'
-    && (tool.name === 'fs.read' || tool.name === 'bash' || tool.name === 'powershell'))) return [];
-  return plugins.flatMap(plugin => plugin.skillEntryPath ? [{ uri: plugin.uri, path: plugin.skillEntryPath }] : []);
+/** The prepared view owns the location. Only the current request can name a reader. */
+export function mountedSkillEntries(
+  plugins: RunRuntimeSnapshot['selectedPlugins']['plugins'], tools: RunRuntimeSnapshot['tools'], readTool?: string,
+) {
+  if (!plugins.length) return [];
+  const callable = (name: string) => tools.some(tool => tool.origin === 'coreBuiltin' && tool.availability === 'callable' && tool.name === name);
+  const fileReader = callable('fs.read');
+  if (!fileReader && !callable('bash') && !callable('powershell')) return [];
+  return plugins.flatMap(({ uri, skillEntryPath: path }) => path
+    ? [{ uri, path, ...(fileReader && readTool ? { readTool } : {}) }] : []);
 }
 
 export type InstructionContribution = RunRuntimeSnapshot['instructions'][number];

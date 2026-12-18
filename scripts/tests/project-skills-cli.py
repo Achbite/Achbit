@@ -60,7 +60,7 @@ class Provider(h.MockProviderHandler):
                 self._send_tool_calls([('activate', 'plugin_activate', {'pluginUris': [URI]}),
                                        ('old-read', 'read', {'path': 'AGENTS.md'})])
             elif s.turn == 5:
-                require(results['activate'].get('skillEntries') == [{'uri': URI, 'path': str(s.entry)}], results['activate'])
+                require(results['activate'].get('skillEntries') == [{'uri': URI, 'path': str(s.entry), 'readTool': 'read'}], results['activate'])
                 require(results['old-read'] == CHANGED, results['old-read'])
                 require(list(results)[-2:] == ['activate', 'old-read'], 'mixed results did not retain native call order')
                 self._send_tool_calls([('entry', 'read', {'path': str(s.entry)}),
@@ -90,7 +90,7 @@ class Provider(h.MockProviderHandler):
             self._send_tool_calls([(call, 'plugin_activate', {'pluginUris': [s.uris[name]]})])
 
         def check_entry(call, name):
-            require(results[call]['skillEntries'] == [{'uri': s.uris[name], 'path': str(s.entries[name])}], results[call])
+            require(results[call]['skillEntries'] == [{'uri': s.uris[name], 'path': str(s.entries[name]), 'readTool': 'read'}], results[call])
 
         if s.turn == 10:
             self._send_tool_calls([('discover', 'plugin_search', {'query': 'orchid-localization-fixture'})])

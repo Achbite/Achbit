@@ -96,12 +96,12 @@ test('Skill reads, activation and subsequent Loops retain core tool definitions 
     assert.match(document.content, /# Documents/);
     assert.ok(!document.content.includes('/fixture/cli'));
     const activated = JSON.parse(requests[2].messages.at(-1).content);
-    assert.deepEqual(activated.skillEntries, [{ uri: frontend, path: '/fixture/frontend/SKILL.md' }]);
+    assert.deepEqual(activated.skillEntries, [{ uri: frontend, path: '/fixture/frontend/SKILL.md', readTool: 'fs_read' }]);
     const selected = requests[5].messages.at(-1);
     assert.equal(selected.role, 'user');
     assert.ok(selected.content.startsWith('Use the selected Skills.'));
-    for (const path of ['/fixture/frontend/SKILL.md', '/fixture/review/SKILL.md']) {
-      assert.ok(selected.content.includes(path));
+    for (const [uri, path] of [[frontend, '/fixture/frontend/SKILL.md'], [localSkill, '/fixture/review/SKILL.md']]) {
+      assert.ok(selected.content.includes(JSON.stringify({ uri, path, readTool: 'fs_read' })));
     }
     assert.ok(!selected.content.includes('/fixture/cli'));
     const events = await readEvents(journal, sessionId);
@@ -129,6 +129,7 @@ const extension = 'plugin://custom@cli';
 for (const [scenario, readers, disclose] of [
   ['bash-only', [bash], true],
   ['powershell-only', [powershell], true],
+  ['bash-and-extension-reader', [bash, { ...fileReaders[0], origin: 'extension', pluginUri: extension }], true],
   ['no-file-reader', [], false],
   ['blocked-core-readers', fileReaders.map(tool => ({ ...tool, availability: 'blocked',
     availabilityReason: { code: 'fixture_blocked', message: 'Not callable.' } })), false],
@@ -172,6 +173,7 @@ for (const [scenario, readers, disclose] of [
     assert.equal(declared, readers.some(tool => tool.name === reader.name && tool.availability === 'callable'));
   }
   assert.equal(user.content.includes(paths.get(first)), disclose);
+  assert.ok(!user.content.includes('"readTool"'), 'only a callable core file reader can supply a read alias');
   assert.ok(!user.content.includes(paths.get(next)), 'the second Skill was not selected in the initial request');
   const reply = activated.messages.findLast(message => message.role === 'tool');
   assert.equal(reply.providerCallId, 'native:select-next');

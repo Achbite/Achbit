@@ -132,6 +132,9 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     const previous = resourceGuidance.get(usage.contributionId);
     resourceGuidance.set(usage.contributionId, [...new Set([previous, usage.text].filter(Boolean))].join('\n\n'));
   }
+  const readAlias = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'fs.read')?.wireName;
+  const readTool = readAlias && toolCodec.kernelDefinitions.find(t => t.name === readAlias);
+  const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const inputRuntimes = new Map(input.events.flatMap(event => event.type === 'run.started'
     ? [[event.payload.inputMessageId, event.payload.runtimeSnapshot] as const] : []));
   for (const event of input.events) {
@@ -141,7 +144,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       event.payload.pluginSelections?.some(selection => selection.uri === plugin.uri));
     // Freeze selected locations with their input even when handoff temporarily
     // exposes only session.read. The active stage still owns callable tools.
-    const entries = mountedSkillEntries(selected, initial?.tools ?? input.runtime.tools);
+    const entries = mountedSkillEntries(selected, initial?.tools ?? input.runtime.tools, readAlias);
     if (!entries.length) continue;
     const contributionId = `message:${event.payload.messageId}`;
     resourceGuidance.set(contributionId, [
@@ -149,8 +152,6 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       resourceGuidance.get(contributionId),
     ].filter(Boolean).join('\n\n'));
   }
-  const readTool = toolCodec.kernelDefinitions.find(t => toolCodec.canonicalByWire.get(t.name) === 'fs.read');
-  const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const discovery = skillSurface(input.runtime, runtimeTools, controlTools, input.workspaceBindings);
   const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
     journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply,
