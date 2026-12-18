@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, Once,
     },
 };
 use tauri::Manager;
@@ -74,6 +74,7 @@ pub struct WindowState {
     path: PathBuf,
     geometry: Mutex<Geometry>,
     restoring: AtomicBool,
+    final_save: Once,
 }
 impl WindowState {
     pub fn load(path: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
@@ -93,6 +94,7 @@ impl WindowState {
             path,
             geometry: Mutex::new(geometry),
             restoring: AtomicBool::new(true),
+            final_save: Once::new(),
         })
     }
     pub fn geometry(&self) -> Geometry {
@@ -235,9 +237,13 @@ fn persist(path: &Path, geometry: &Geometry) -> Result<(), Box<dyn std::error::E
 }
 pub fn save_main(app: &tauri::AppHandle) {
     if let (Some(window), Some(state)) = (app.get_window("main"), app.try_state::<WindowState>()) {
-        if let Err(error) = state.save(&window) {
-            eprintln!("[window-state] {error}");
-        }
+        // Closing the main window also requests app exit. Its native handle may
+        // already be gone by the time the second event reaches us.
+        state.final_save.call_once(|| {
+            if let Err(error) = state.save(&window) {
+                eprintln!("[window-state] {error}");
+            }
+        });
     }
 }
 #[cfg(test)]
