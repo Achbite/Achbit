@@ -6,7 +6,8 @@ import vm from 'node:vm';
 const script = await readFile(new URL('../../../shells/shared/native_browser/debug_dom.js', import.meta.url), 'utf8');
 function bridge({ text = '', list = () => [], call = async () => ({ dispatched: true }), callAction, querySelectorAll = () => [], readText = () => text, documentProps = {}, globals = {} } = {}) {
   const document = { body: { get innerText() { return readText(); } }, readyState: 'complete', title: 'Debug fixture',
-    querySelector: () => null, querySelectorAll, ...documentProps };
+    addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll };
+  Object.defineProperties(document, Object.getOwnPropertyDescriptors(documentProps));
   const window = { addEventListener() {}, __ACHBIT_DEBUG_UI__: { list, call, callAction } };
   const context = vm.createContext({ document, window, location: { href: 'fixture:' },
     innerWidth: 800, innerHeight: 600, scrollX: 0, scrollY: 0, performance,
@@ -49,6 +50,25 @@ test('bounded text inspection declares truncation and makes the action observati
   assert.equal(result.after.coverage.text, 'truncated');
   assert.equal(result.after.coverage.elements, 'complete');
   assert.equal(result.completion, 'observation-incomplete');
+});
+
+test('page and control text samples stop before a split UTF-16 pair', async () => {
+  const control = { id: 'label', nodeType: 1, localName: 'button', innerText: '',
+    getAttribute: () => null, closest: () => null, matches: () => false,
+    getBoundingClientRect: () => ({ width: 32, height: 16 }) };
+  for (const fits of [false, true]) {
+    const prefix = limit => '文'.repeat(limit - (fits ? 2 : 1));
+    const input = limit => prefix(limit) + '👩🏽‍💻';
+    const expected = limit => prefix(limit) + (fits ? '👩' : '');
+    control.innerText = input(1000);
+    const dom = bridge({ text: input(64000), querySelectorAll: selector => selector.startsWith('a,button') ? [control] : [],
+      globals: { HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {},
+        CSS: { escape: value => value }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) } });
+    const snapshot = await dom.dispatch({ name: 'inspect' });
+    assert.equal(snapshot.coverage.text, 'truncated');
+    assert.equal(snapshot.elements[0].text, expected(1000));
+    assert.equal(snapshot.text, expected(64000));
+  }
 });
 
 test('ambiguous selectors fail before dispatch instead of choosing the first matching element', async () => {
@@ -136,4 +156,107 @@ test('semantic callback actions use declared availability and keep callback exec
   assert.equal(result.action.execution, 'component.callback');
   assert.equal(result.businessCompletion, 'session-loaded');
   assert.equal(calls, 1);
+});
+
+function frameProbe(hidden) {
+  const visibility = new EventTarget();
+  const frames = new Map();
+  const alarms = new Map();
+  let sequence = 0, calls = 0;
+  const dom = bridge({
+    call: async () => { calls++; return { result: 'done' }; },
+    documentProps: {
+      get visibilityState() { return hidden ? 'hidden' : 'visible'; },
+      addEventListener: visibility.addEventListener.bind(visibility),
+      removeEventListener: visibility.removeEventListener.bind(visibility),
+    },
+    globals: {
+      requestAnimationFrame(fn) { frames.set(++sequence, fn); return sequence; },
+      cancelAnimationFrame(id) { frames.delete(id); },
+      setTimeout(fn, ms) { alarms.set(++sequence, { fn, ms }); return sequence; },
+      clearTimeout(id) { alarms.delete(id); },
+    },
+  });
+  return {
+    async action() {
+      const reply = dom.dispatch({ name: 'plugin.action', args: { componentId: 'editor', action: 'save' } });
+      await new Promise(resolve => setImmediate(resolve));
+      return { reply };
+    },
+    setHidden(value) { hidden = value; visibility.dispatchEvent(new Event('visibilitychange')); },
+    frame() {
+      assert.equal(frames.size, 1);
+      const [[id, fn]] = frames;
+      frames.delete(id);
+      fn();
+    },
+    timeout() {
+      assert.equal(alarms.size, 1);
+      const [[id, alarm]] = alarms;
+      alarms.delete(id);
+      alarm.fn();
+      return alarm.ms;
+    },
+    checkReleased() {
+      this.setHidden(true); this.setHidden(false);
+      assert.equal(calls, 1);
+      assert.equal(frames.size, 0);
+      assert.equal(alarms.size, 0);
+    },
+    get timerId() { return alarms.keys().next().value; },
+    frames,
+  };
+}
+
+test('a covered Debug action waits for two fresh visible frames without replaying the action', async () => {
+  const probe = frameProbe(false);
+  const { reply } = await probe.action();
+  probe.frame();
+  probe.setHidden(true);
+  assert.equal(probe.frames.size, 0);
+  probe.setHidden(false);
+  probe.frame();
+  probe.frame();
+  const { timing, result } = await reply;
+  assert.equal(timing.rendered, true);
+  assert.equal(timing.boundary, 'two-animation-frames');
+  assert.equal(result.result, 'done');
+  probe.checkReleased();
+});
+
+for (const hidden of [true, false]) {
+  test(`a stalled ${hidden ? 'hidden' : 'visible'} WebView never reports a timer as a frame`, async () => {
+    const probe = frameProbe(hidden);
+    const { reply } = await probe.action();
+    const timeout = probe.timeout();
+    const { completion, timing } = await reply;
+    assert.equal(completion, 'observation-incomplete');
+    assert.equal(timing.rendered, false);
+    assert.equal(timing.reason, 'frame-not-observed');
+    assert.equal(timing.coveredDuringObservation, hidden);
+    assert.equal(timing.visibilityState, hidden ? 'hidden' : 'visible');
+    assert.ok(hidden ? timeout > 1000 && timeout < 3000 : timeout === 1000);
+    probe.checkReleased();
+  });
+}
+
+test('repeated visibility changes keep a single bounded observation for the original action', async () => {
+  const probe = frameProbe(true);
+  const { reply } = await probe.action();
+  const timerId = probe.timerId;
+  for (let i = 0; i < 12; i++) {
+    probe.setHidden(false);
+    probe.frame();
+    probe.setHidden(true);
+    assert.equal(probe.timerId, timerId);
+    assert.equal(probe.frames.size, 0);
+  }
+  probe.setHidden(false);
+  probe.timeout();
+  const { completion, timing } = await reply;
+  assert.equal(completion, 'observation-incomplete');
+  assert.equal(timing.coveredDuringObservation, true);
+  assert.equal(timing.visibilityState, 'visible');
+  assert.equal(timing.rendered, false);
+  probe.checkReleased();
 });
