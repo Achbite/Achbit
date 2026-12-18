@@ -209,6 +209,8 @@ try {
     await checkReaderTreeReplay(controls);
   } else if (process.argv.includes('--reader-details')) {
     await checkReaderLocationAndSize(controls);
+  } else if (process.argv.includes('--reader-split')) {
+    await checkReaderSplit(controls);
   } else if (process.argv.includes('--display-plugins')) {
     await checkDisplayPlugins(controls);
   } else if (process.argv.includes('--workbench-edges')) {

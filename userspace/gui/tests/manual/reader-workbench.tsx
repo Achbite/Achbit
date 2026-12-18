@@ -24,6 +24,7 @@ import { UiPluginsProvider } from '../../src/ui-plugins/UiPlugins';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/achbit-gui/achbitGui.css';
+import '../../src/components/shared/focus.css';
 
 const cards = new URLSearchParams(location.search).get('attachmentCards');
 const sessionId = cards ? `session:attachment-workbench:${cards}` : 'session:reader-workbench';
