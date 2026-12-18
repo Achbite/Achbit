@@ -19,6 +19,9 @@ use std::{
 struct Control {
     id: String,
     workspace: String,
+    // A crashed GUI may leave a stale native registration. Keep only one
+    // spare receive allocation for the lifetime of this control session.
+    metrics: crate::browser_tools::MetricBuffer,
 }
 #[derive(Clone)]
 struct Subscription {
@@ -105,7 +108,34 @@ fn task_scope(state: &AppState, session_id: &str, workspace: &str) -> Result<(),
     Ok(())
 }
 
-async fn gui_command(action: &str, mut params: Value) -> Result<Value, String> {
+fn success(value: Value) -> Response {
+    ApiResponse::ok(value).into_response()
+}
+
+fn metrics_response(data: bytes::Bytes) -> Response {
+    // Keep the existing ApiResponse wire format and length without copying the
+    // full validated payload into a second contiguous buffer.
+    use axum::{body::Body, http::header};
+    use bytes::Bytes;
+    let prefix = Bytes::from_static(br#"{"ok":true,"data":"#);
+    let suffix = Bytes::from_static(br#","error":null,"message":null}"#);
+    let len = prefix.len() + data.len() + suffix.len();
+    let body = Body::from_stream(async_stream::stream! {
+        for part in [prefix,data,suffix] {
+            yield Ok::<_,std::convert::Infallible>(part);
+        }
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn gui_binding(params: &Value) -> Result<Value, String> {
     let hosts = crate::browser_tools::debug_hosts()?;
     let host = match params["guiHostId"].as_str() {
         Some(id) if hosts.iter().any(|host| host == id) => id.to_string(),
@@ -114,10 +144,16 @@ async fn gui_command(action: &str, mut params: Value) -> Result<Value, String> {
         None if hosts.is_empty() => return Err("debug_gui_not_connected".into()),
         None => return Err("debug_gui_host_required".into()),
     };
+    Ok(json!({"hostInstanceId":host,"windowLabel":"main"}))
+}
+
+async fn gui_command(action: &str, mut params: Value) -> Result<Response, String> {
+    let binding = gui_binding(&params)?;
     params["action"] = json!(action);
-    let binding = json!({"hostInstanceId":host,"windowLabel":"main"});
     tokio::task::spawn_blocking(move || {
-        crate::browser_tools::call(&binding, &params).map_err(String::from)
+        crate::browser_tools::call(&binding, &params)
+            .map(success)
+            .map_err(String::from)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -126,14 +162,13 @@ async fn gui_command(action: &str, mut params: Value) -> Result<Value, String> {
 pub(crate) async fn command(
     ReadyState(state): ReadyState,
     Json(command): Json<Command>,
-) -> Json<ApiResponse> {
-    match dispatch(state, &command.method, command.params).await {
-        Ok(value) => ApiResponse::ok(value),
-        Err(error) => ApiResponse::error("debug_command_failed", error),
-    }
+) -> Response {
+    dispatch(state, &command.method, command.params)
+        .await
+        .unwrap_or_else(|error| ApiResponse::error("debug_command_failed", error).into_response())
 }
 
-async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Value, String> {
+async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Response, String> {
     if !params.is_object() && !params.is_null() {
         return Err("debug_params_must_be_object".into());
     }
@@ -153,11 +188,11 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
             .map_err(|_| "debug_control_lock_failed")?
             .as_ref()
             .map(|c| json!({"controlId":c.id,"workspace":c.workspace}));
-        return Ok(
+        return Ok(success(
             json!({"schemaVersion":"achbit.debug.v1", "buildKind":"debug", "identity":crate::host_process_identity(),
             "directories":dirs,"control":attached,"guiHosts":crate::browser_tools::debug_hosts()?,
             "capabilities":["tools", "operations", "surfaces", "tasks", "observations", "metrics"]}),
-        );
+        ));
     }
     if method == "attach" {
         if text(&params, "instanceId")? != crate::host_process_identity().instance_id {
@@ -176,10 +211,11 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
         let next = Control {
             id: id("control")?,
             workspace: path.to_string_lossy().into_owned(),
+            metrics: Default::default(),
         };
         let reply = json!({"controlId":next.id,"workspace":next.workspace,"instanceId":crate::host_process_identity().instance_id});
         *attached = Some(next);
-        return Ok(reply);
+        return Ok(success(reply));
     }
     if method == "gui.stop" {
         if params["expectedIdentity"] != json!(crate::host_process_identity()) {
@@ -209,7 +245,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
                 .map_err(service_error)?;
         }
         *CONTROL.lock().map_err(|_| "debug_control_lock_failed")? = None;
-        return Ok(json!({"detached":true,"controlId":selected.id}));
+        return Ok(success(json!({"detached":true,"controlId":selected.id})));
     }
     if let Some(workspace) = params.get("workspace") {
         if workspace.as_str() != Some(&selected.workspace) {
@@ -217,6 +253,43 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
         }
     }
     params["workspace"] = json!(selected.workspace);
+    if method.starts_with("surfaces.")
+        || method == "gui.ready"
+        || method == "action"
+        || (method.starts_with("metrics.")
+            && matches!(params["kind"].as_str(), Some("component" | "ui" | "event")))
+    {
+        let action = match method {
+            "surfaces.list" => "debug:surfaces",
+            "surfaces.inspect" => "debug:inspect",
+            "surfaces.actions" => "debug:actions",
+            "gui.ready" => "debug:ready",
+            "action" => "debug:action",
+            _ => {
+                let binding = gui_binding(&params)?;
+                params["action"] = json!("debug:metrics");
+                return tokio::task::spawn_blocking(move || {
+                    crate::browser_tools::debug_metrics(&binding, &params, &selected.metrics)
+                        .map(metrics_response)
+                        .map_err(String::from)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        };
+        return gui_command(action, params).await;
+    }
+    dispatch_controlled(state, method, params, selected)
+        .await
+        .map(success)
+}
+
+async fn dispatch_controlled(
+    state: AppState,
+    method: &str,
+    params: Value,
+    selected: Control,
+) -> Result<Value, String> {
     if method == "result.read" && params["sessionId"].is_string() {
         task_scope(&state, text(&params, "sessionId")?, &selected.workspace)?;
         let service = state.session_service.clone();
@@ -232,22 +305,6 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
         || method == "result.read"
     {
         return crate::debug_tools::dispatch(&state, method, params).await;
-    }
-    if method.starts_with("surfaces.")
-        || method == "gui.ready"
-        || method == "action"
-        || (method.starts_with("metrics.")
-            && matches!(params["kind"].as_str(), Some("component" | "ui" | "event")))
-    {
-        let action = match method {
-            "surfaces.list" => "debug:surfaces",
-            "surfaces.inspect" => "debug:inspect",
-            "surfaces.actions" => "debug:actions",
-            "gui.ready" => "debug:ready",
-            "action" => "debug:action",
-            _ => "debug:metrics",
-        };
-        return gui_command(action, params).await;
     }
     if method == "observe.subscribe" {
         let session = text(&params, "sessionId")?.to_string();
@@ -527,4 +584,29 @@ pub(crate) async fn observe(
         axum::body::Body::from_stream(stream),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn debug_metric_response_matches_api_envelope() {
+        let data = json!({"records":[{"extension":"a\n中文","ok":false}],"coverage":{"droppedComponentMeasurements":12}});
+        let payload = serde_json::to_vec(&data).unwrap();
+        let response = metrics_response(payload.into());
+        let expected = serde_json::to_vec(&ApiResponse::ok(data).0).unwrap();
+        assert_eq!(response.headers()["content-type"], "application/json");
+        assert_eq!(
+            response.headers()["content-length"],
+            expected.len().to_string()
+        );
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), expected.len())
+                .await
+                .unwrap()
+                .as_ref(),
+            expected
+        );
+    }
 }

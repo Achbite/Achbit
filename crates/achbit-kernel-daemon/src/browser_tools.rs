@@ -1,3 +1,8 @@
+#[cfg(feature = "debug-control")]
+mod metric_buffer;
+#[cfg(feature = "debug-control")]
+pub(crate) use metric_buffer::MetricBuffer;
+
 use achbit_kernel_runtime::executors::{
     KernelToolExecutionContext, KernelToolExecutionFailure, KernelToolExecutionOutcome,
     KernelToolExecutionResult,
@@ -106,6 +111,10 @@ pub(crate) async fn register(
 }
 
 pub(crate) fn call(binding: &Value, input: &Value) -> Result<Value, NativeError> {
+    exchange(&endpoint_for(binding)?, binding, input)
+}
+
+fn endpoint_for(binding: &Value) -> Result<NativeEndpoint, NativeError> {
     let id = binding["hostInstanceId"]
         .as_str()
         .ok_or("native_browser_host_binding_missing")?;
@@ -115,7 +124,7 @@ pub(crate) fn call(binding: &Value, input: &Value) -> Result<Value, NativeError>
         .get(id)
         .cloned()
         .ok_or("native_browser_host_unavailable")?;
-    exchange(&endpoint, binding, input)
+    Ok(endpoint)
 }
 
 pub(crate) fn check_session_services(
@@ -202,6 +211,17 @@ fn exchange(
     binding: &Value,
     input: &Value,
 ) -> Result<Value, NativeError> {
+    let mut response = String::new();
+    exchange_frame(endpoint, binding, input, &mut response)?;
+    decode_response(response.as_bytes())
+}
+
+fn exchange_frame(
+    endpoint: &NativeEndpoint,
+    binding: &Value,
+    input: &Value,
+    response: &mut String,
+) -> Result<(), NativeError> {
     let token = &endpoint.token;
     let address = endpoint
         .address
@@ -221,12 +241,15 @@ fn exchange(
     stream
         .write_all(&request)
         .map_err(|error| error.to_string())?;
-    let mut response = String::new();
     // A response is one JSON line; retain the complete frame, including dispatch facts.
     BufReader::new(stream)
-        .read_line(&mut response)
-        .map_err(|error| error.to_string())?;
-    let mut response: Value = serde_json::from_str(&response)
+        .read_line(response)
+        .map(|_| ())
+        .map_err(|error| error.to_string().into())
+}
+
+fn decode_response(response: &[u8]) -> Result<Value, NativeError> {
+    let mut response: Value = serde_json::from_slice(response)
         .map_err(|error| format!("native_browser_response_invalid: {error}"))?;
     if response["ok"] != true {
         return Err(NativeError {
@@ -238,6 +261,42 @@ fn exchange(
         });
     }
     Ok(response["data"].take())
+}
+
+// Metrics may carry entire workbench snapshots. Validate the native envelope and
+// forward its JSON payload without rebuilding the GUI's object graph in the Host.
+#[cfg(feature = "debug-control")]
+pub(crate) fn debug_metrics(
+    binding: &Value,
+    input: &Value,
+    buffer: &MetricBuffer,
+) -> Result<bytes::Bytes, NativeError> {
+    let endpoint = endpoint_for(binding)?;
+    let mut frame = buffer.take();
+    exchange_frame(&endpoint, binding, input, &mut frame.text)?;
+    metric_payload(bytes::Bytes::from_owner(frame))
+}
+
+#[cfg(feature = "debug-control")]
+fn metric_payload(bytes: bytes::Bytes) -> Result<bytes::Bytes, NativeError> {
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        ok: bool,
+        #[serde(borrow)]
+        data: Option<&'a serde_json::value::RawValue>,
+    }
+    if let Ok(Envelope {
+        ok: true,
+        data: Some(data),
+    }) = serde_json::from_slice(&bytes)
+    {
+        return Ok(bytes.slice_ref(data.get().as_bytes()));
+    }
+    // Unusual frames and failures keep the ordinary native decoder's behavior.
+    let value = decode_response(&bytes)?;
+    serde_json::to_vec(&value)
+        .map(bytes::Bytes::from)
+        .map_err(|e| e.to_string().into())
 }
 
 pub(crate) fn attach_observation(result: &mut Value, invocation_id: &str) {
@@ -900,5 +959,35 @@ mod tests {
         let error = record.error.unwrap();
         assert_eq!(error.code, "computer_value_not_applied");
         assert_eq!(error.message, "AX value remained empty");
+    }
+}
+
+#[cfg(all(test, feature = "debug-control"))]
+#[test]
+fn debug_metric_payload_accepts_complete_frames_and_preserves_native_errors() {
+    let data = r#"{"records":[{"a":"line\n𐐀","extension":10.10}]}"#;
+    for frame in [
+        format!(r#"{{"data":{data},"ok":true}}"#),
+        format!("{{ \"ok\":true, \"data\": {data} }}\n"),
+    ] {
+        assert_eq!(
+            metric_payload(frame.into()).unwrap().as_ref(),
+            data.as_bytes()
+        );
+    }
+    let failure =
+        metric_payload(r#"{"ok":false,"message":"not ready","diagnostics":{"code":17}}"#.into())
+            .unwrap_err();
+    assert_eq!(failure.message, "not ready");
+    assert_eq!(failure.diagnostics, json!({"code":17}));
+    for bad in [
+        "",
+        r#"{"ok":true,"data":{"records":["#,
+        r#"{"data":{},"ok":true} junk"#,
+    ] {
+        assert!(metric_payload(bad.into())
+            .unwrap_err()
+            .message
+            .starts_with("native_browser_response_invalid:"));
     }
 }

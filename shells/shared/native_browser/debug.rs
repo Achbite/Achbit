@@ -3,7 +3,6 @@
 //! browser connection owns transport, lifetime and the product binding.
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     fs,
     io::Write,
     sync::atomic::{AtomicU64, Ordering},
@@ -11,6 +10,34 @@ use std::{
 };
 use tauri::Manager;
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+// Scope App Nap suppression to the authenticated operator's query, including
+// the reply write. A hidden workbench should be free to nap between requests.
+#[cfg(target_os = "macos")]
+pub(super) struct MetricsActivity(
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>,
+);
+
+#[cfg(target_os = "macos")]
+impl MetricsActivity {
+    pub(super) fn begin() -> Self {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+        Self(
+            NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                &NSString::from_str("Query Achbit Debug measurements"),
+            ),
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for MetricsActivity {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns the token returned by the matching begin call.
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
+}
 
 pub fn initialization_script() -> &'static str {
     include_str!("debug_dom.js")
@@ -72,184 +99,6 @@ fn store_receipt(app: &tauri::AppHandle, id: &str, receipt: &Value) -> Result<()
         let _ = fs::remove_file(pending);
     }
     result
-}
-
-// Query derives samples from the GUI-owned receipts. A component measurement
-// collected with an operation is not evidence that the operation caused it.
-fn query_metrics(records: Vec<Value>, input: &Value) -> Result<Value, String> {
-    let bound = |field: &str| -> Result<Option<f64>, String> {
-        match input.get(field) {
-            None => Ok(None),
-            Some(value) => value
-                .as_f64()
-                .or_else(|| value.as_str()?.parse().ok())
-                .filter(|number| number.is_finite() && *number >= 0.0)
-                .map(Some)
-                .ok_or_else(|| format!("debug_invalid_metric_{field}")),
-        }
-    };
-    let from = bound("fromMs")?;
-    let to = bound("toMs")?;
-    if from.zip(to).is_some_and(|(from, to)| from > to) {
-        return Err("debug_invalid_metric_time_range".into());
-    }
-    let groups: Vec<&str> = input["groupBy"]
-        .as_str()
-        .unwrap_or("event,status")
-        .split(',')
-        .filter(|field| !field.is_empty())
-        .collect();
-    if groups
-        .iter()
-        .any(|field| !matches!(*field, "component" | "event" | "status" | "surface"))
-    {
-        return Err("debug_invalid_metric_group_by".into());
-    }
-    let matches = |sample: &Value| {
-        [
-            ("operationId", "operationId"),
-            ("component", "componentId"),
-            ("event", "event"),
-            ("status", "status"),
-            ("surface", "surface"),
-            ("phase", "phase"),
-        ]
-        .iter()
-        .all(|(filter, field)| {
-            input
-                .get(*filter)
-                .is_none_or(|value| *value == sample[*field])
-        }) && from.is_none_or(|bound| {
-            sample["occurredAtMs"]
-                .as_f64()
-                .is_some_and(|time| time >= bound)
-        }) && to.is_none_or(|bound| {
-            sample["occurredAtMs"]
-                .as_f64()
-                .is_some_and(|time| time <= bound)
-        })
-    };
-    let mut sources = Vec::new();
-    let mut samples = Vec::new();
-    let mut collection_failures = Vec::new();
-    let mut dropped = 0;
-    for record in records {
-        if record["coverage"] == "unavailable" {
-            collection_failures.push(record);
-            continue;
-        }
-        dropped += record["components"]["dropped"].as_u64().unwrap_or(0);
-        let first = samples.len();
-        if input["kind"] != "component" && record["kind"] == "ui" {
-            for (phase, duration, clock, pointer) in [
-                (
-                    "response-observed",
-                    &record["responseDurationMs"],
-                    "gui.monotonic",
-                    "/responseDurationMs",
-                ),
-                (
-                    "observation-total",
-                    &record["totalDurationMs"],
-                    "gui.monotonic",
-                    "/totalDurationMs",
-                ),
-                (
-                    "screenshot",
-                    &record["screenshot"]["durationMs"],
-                    "gui.monotonic",
-                    "/screenshot/durationMs",
-                ),
-                (
-                    "dom-handler",
-                    &record["result"]["timing"]["handlerDurationMs"],
-                    "webview.performance",
-                    "/result/timing/handlerDurationMs",
-                ),
-                (
-                    "dom-observed",
-                    &record["result"]["timing"]["observedDurationMs"],
-                    "webview.performance",
-                    "/result/timing/observedDurationMs",
-                ),
-            ] {
-                // Native actions do not contain DOM stages; they are inapplicable.
-                if phase.starts_with("dom-") && record["result"]["timing"].is_null() {
-                    continue;
-                }
-                if phase == "screenshot" && record["screenshot"]["status"] == "not-requested" {
-                    continue;
-                }
-                let sample = json!({"owner":"gui","operationId":record["operationId"],"recordRef":record["recordRef"],"sourcePointer":pointer,"surface":record["target"],"event":record["name"],"phase":phase,"status":record["status"],"occurredAtMs":record["acceptedAtMs"],"clockDomain":clock,"durationMs":duration,"association":"operation"});
-                if matches(&sample) {
-                    samples.push(sample);
-                }
-            }
-        }
-        for (index, span) in record["components"]["records"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let observation = span.get("observation");
-            if input["kind"] == "ui" && observation.is_none() {
-                continue;
-            }
-            let phase = if observation.is_some() {
-                "interaction-observation"
-            } else if matches!(
-                span["event"].as_str(),
-                Some("plugin.mount" | "plugin.update")
-            ) {
-                "plugin-renderer"
-            } else {
-                "component-handler"
-            };
-            let mut sample = json!({"owner":"gui","operationId":record["operationId"],"recordRef":record["recordRef"],"sourcePointer":format!("/components/records/{index}"),"surface":record["target"],"componentId":span["componentId"],"event":span["event"],"phase":phase,"status":span["outcome"],"occurredAtMs":span["occurredAtMs"],"clockDomain":span["clockDomain"],"durationMs":span["durationMs"],"association":"collection-receipt"});
-            if let Some(fields) = observation {
-                sample["observation"] = fields.clone();
-                sample["webviewTimeMs"] = span["startedAt"].clone();
-            }
-            if matches(&sample) {
-                samples.push(sample);
-            }
-        }
-        if samples.len() > first {
-            sources.push(record);
-        }
-    }
-    let mut grouped: BTreeMap<String, (Value, Vec<&Value>)> = BTreeMap::new();
-    for sample in &samples {
-        // Always split phase and clock domain, even if callers omit them.
-        let mut key = json!({"phase":sample["phase"],"clockDomain":sample["clockDomain"]});
-        for group in &groups {
-            key[*group] = sample[if *group == "component" {
-                "componentId"
-            } else {
-                *group
-            }]
-            .clone();
-        }
-        grouped
-            .entry(key.to_string())
-            .or_insert_with(|| (key, Vec::new()))
-            .1
-            .push(sample);
-    }
-    let summaries: Vec<Value> = grouped.into_values().map(|(group, rows)| {
-        let mut values: Vec<f64> = rows.iter().filter_map(|row| row["durationMs"].as_f64())
-            .filter(|duration| duration.is_finite() && *duration >= 0.0).collect();
-        values.sort_by(f64::total_cmp);
-        let mut statuses: BTreeMap<String, usize> = BTreeMap::new();
-        for row in &rows { *statuses.entry(row["status"].as_str().unwrap_or("unrecorded").into()).or_default() += 1; }
-        let total = (!values.is_empty()).then(|| values.iter().sum::<f64>());
-        let percentile = |fraction: f64| (!values.is_empty()).then(|| values[((values.len() as f64 * fraction).ceil() as usize).saturating_sub(1)]);
-        json!({"group":group,"requestSamples":rows.len(),"validDurationSamples":values.len(),"missingDurationSamples":rows.len()-values.len(),"statuses":statuses,"totalDurationMs":total,"minDurationMs":values.first(),"maxDurationMs":values.last(),"meanDurationMs":total.map(|sum|sum/values.len() as f64),"p50DurationMs":percentile(0.5),"p95DurationMs":percentile(0.95),"percentileMethod":"nearest-rank","sampleRefs":rows.iter().map(|row|json!({"recordRef":row["recordRef"],"sourcePointer":row["sourcePointer"]})).collect::<Vec<_>>()})
-    }).collect();
-    Ok(
-        json!({"records":sources,"samples":samples,"summaries":summaries,"filters":input,"coverage":{"scope":"selected samples; records retain complete source receipts","collectionFailures":collection_failures,"droppedComponentMeasurements":dropped,"inFlight":"not-collected","durationMeaning":"measured stages; sums are not task wall time"}}),
-    )
 }
 
 #[cfg(target_os = "macos")]
@@ -524,8 +373,7 @@ pub async fn execute(app: tauri::AppHandle, input: Value) -> Result<Value, Strin
             json!({"guiPid":std::process::id(),"guiHostId":app.state::<super::NativeBrowser>().binding.host_instance_id,"surfaces":surfaces,"nativeDialogs":native,"nativeMenus":menus}),
         )
     } else if action == "debug:metrics" {
-        let mut records = Vec::new();
-        let path = directory(&app);
+        let mut collection_failures = Vec::new();
         for (id, view) in app.webviews() {
             if id == "ssh-auth" {
                 continue;
@@ -537,33 +385,10 @@ pub async fn execute(app: tauri::AppHandle, input: Value) -> Result<Value, Strin
                     store_receipt(&app, &record_id, &record)?;
                 }
                 Ok(_) => {},
-                Err(error) => records.push(json!({"kind":"component-measurements","target":id,"coverage":"unavailable","error":error})),
+                Err(error) => collection_failures.push(json!({"kind":"component-measurements","target":id,"coverage":"unavailable","error":error})),
             }
         }
-        if path.exists() {
-            for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
-                let entry = entry.map_err(|error| error.to_string())?;
-                if entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-                {
-                    let mut record: Value = serde_json::from_slice(
-                        &fs::read(entry.path()).map_err(|error| error.to_string())?,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    record["recordRef"] = json!(entry.path());
-                    if input
-                        .get("operationId")
-                        .is_none_or(|id| record["operationId"] == *id)
-                    {
-                        records.push(record);
-                    }
-                }
-            }
-        }
-        records.sort_by(|a, b| a["acceptedAtMs"].as_u64().cmp(&b["acceptedAtMs"].as_u64()));
-        query_metrics(records, &input)
+        super::debug_metrics::query(&directory(&app), &input, collection_failures)
     } else if action == "debug:inspect"
         || action == "debug:components"
         || action == "debug:ready"

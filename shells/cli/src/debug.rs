@@ -373,11 +373,11 @@ fn configure(root: &Path, resources: &Path, kernel: &Path) {
     std::env::set_var("ACHBIT_KERNEL_BIN", kernel);
 }
 fn output(value: &Value) -> Result<(), String> {
-    println!(
-        "{}",
-        serde_json::to_string(value).map_err(|e| e.to_string())?
-    );
-    Ok(())
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    serde_json::to_writer(&mut out, value).map_err(|error| error.to_string())?;
+    out.write_all(b"\n")
+        .and_then(|()| out.flush())
+        .map_err(|error| error.to_string())
 }
 
 pub(super) async fn run(values: &[String]) -> Result<(), String> {
@@ -487,11 +487,13 @@ pub(super) async fn run(values: &[String]) -> Result<(), String> {
                 output(record)?;
             }
         }
-        let mut metadata = result.clone();
-        if let Some(object) = metadata.as_object_mut() {
+        if let Some(object) = result.as_object_mut() {
             object.remove("records");
         }
-        output(&json!({"type":"metrics.summary","data":metadata}))?;
+        let mut summary = json!({"type":"metrics.summary"});
+        summary["data"] = result;
+        output(&summary)?;
+        result = summary["data"].take();
     } else {
         output(&result)?;
     }

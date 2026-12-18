@@ -16,6 +16,8 @@ mod chat_overlay_windows;
 mod control_indicator;
 #[cfg(feature = "debug-control")]
 pub mod debug;
+#[cfg(feature = "debug-control")]
+mod debug_metrics;
 mod navigation;
 #[cfg(any(windows, test))]
 mod preview_image;
@@ -264,6 +266,25 @@ pub fn start(
                     std::thread::spawn(move || serve_connection(app, stream, &token));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    #[cfg(all(feature = "debug-control", target_os = "macos"))]
+                    {
+                        // Timer coalescing during App Nap can delay even accepting
+                        // a Debug query. Wake on socket readiness or recheck stop.
+                        use std::os::fd::AsRawFd;
+                        let mut event = libc::pollfd {
+                            fd: listener.as_raw_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        // SAFETY: the listener and the single pollfd outlive poll.
+                        if unsafe { libc::poll(&mut event, 1, 250) } < 0
+                            && std::io::Error::last_os_error().kind()
+                                != std::io::ErrorKind::Interrupted
+                        {
+                            break;
+                        }
+                    }
+                    #[cfg(not(all(feature = "debug-control", target_os = "macos")))]
                     std::thread::sleep(Duration::from_millis(40))
                 }
                 Err(_) => break,
@@ -277,6 +298,8 @@ fn serve_connection(app: tauri::AppHandle, mut stream: TcpStream, token: &str) {
     let mut line = String::new();
     #[cfg(feature = "debug-control")]
     let mut debug_shutdown = false;
+    #[cfg(all(feature = "debug-control", target_os = "macos"))]
+    let mut _metrics_activity = None;
     // Darwin can inherit the listener's nonblocking flag. Framed worker reads
     // use blocking I/O with deadlines, independently of the accept loop.
     let read = stream
@@ -292,21 +315,31 @@ fn serve_connection(app: tauri::AppHandle, mut stream: TcpStream, token: &str) {
         #[cfg(feature = "debug-control")]
         {
             debug_shutdown = request["input"]["action"] == "debug:shutdown";
+            #[cfg(target_os = "macos")]
+            if request["input"]["action"] == "debug:metrics" {
+                _metrics_activity = Some(debug::MetricsActivity::begin());
+            }
         }
         tauri::async_runtime::block_on(execute(
             app.clone(),
             request["binding"].clone(),
             request["input"].clone(),
         ))
-        .map(|data| json!({"ok":true,"data":data}))
+        .map(|data| {
+            let mut envelope = json!({"ok":true});
+            envelope["data"] = data;
+            envelope
+        })
     });
     let envelope = match response {
         Ok(envelope) => envelope,
         Err(message) => json!({"ok":false,"message":message}),
     };
-    if let Ok(mut encoded) = serde_json::to_vec(&envelope) {
-        encoded.push(b'\n');
-        let _ = stream.write_all(&encoded);
+    {
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut stream);
+        if serde_json::to_writer(&mut writer, &envelope).is_ok() {
+            let _ = writer.write_all(b"\n").and_then(|()| writer.flush());
+        }
     }
     #[cfg(feature = "debug-control")]
     if debug_shutdown && envelope["ok"] == true {
