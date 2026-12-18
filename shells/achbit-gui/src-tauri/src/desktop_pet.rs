@@ -307,7 +307,18 @@ fn axis(origin: f64, extent: f64, size: f64, saved: f64, dragged: Option<f64>) -
 #[derive(Clone, Copy)]
 struct Drag {
     top_left: [f64; 2],
+    scale: f64,
     dropped: bool,
+}
+
+impl Drag {
+    fn new(cursor: [f64; 2], grab: [f64; 2], scale: f64, dropped: bool) -> Self {
+        Self {
+            top_left: [cursor[0] - grab[0] * scale, cursor[1] - grab[1] * scale],
+            scale,
+            dropped,
+        }
+    }
 }
 
 fn work_bounds(screen: &Monitor, cursor_scale: f64) -> Bounds {
@@ -334,7 +345,7 @@ fn place(
     drag: Option<Drag>,
 ) -> Result<[f64; 2], String> {
     let area = monitor.work_area();
-    let scale = monitor.scale_factor();
+    let scale = drag.map_or(monitor.scale_factor(), |d| d.scale);
     let width = (frame.width * scale).ceil();
     let height = (frame.height * scale).ceil();
     let (mut x, fx) = axis(
@@ -480,14 +491,24 @@ pub(crate) fn achbit_pet_drag(
     let scale = monitor.scale_factor();
     #[cfg(target_os = "macos")]
     let cursor = cursor.to_physical::<f64>(scale);
-    let top_left = [cursor.x - grab[0] * scale, cursor.y - grab[1] * scale];
-    place(
-        &window,
-        &monitor,
-        frame,
-        [0., 0.],
-        Some(Drag { top_left, dropped }),
-    )
+    let move_at = |factor| {
+        let drag = Drag::new([cursor.x, cursor.y], grab, factor, dropped);
+        place(&window, &monitor, frame, [0., 0.], Some(drag))
+    };
+    // Drops are parked on the pointer's display. Cocoa moves the panel in
+    // global points, so its conversion uses that display's scale throughout.
+    if dropped || cfg!(target_os = "macos") {
+        return move_at(scale);
+    }
+    // An off-center grab can cross the seam before or after the window does.
+    // Re-anchor the same sample if moving it changed the window's actual DPI.
+    let before = window.scale_factor().map_err(|e| e.to_string())?;
+    let position = move_at(before)?;
+    let after = window.scale_factor().map_err(|e| e.to_string())?;
+    if after != before {
+        return move_at(after);
+    }
+    Ok(position)
 }
 
 #[tauri::command]
@@ -654,6 +675,25 @@ mod tests {
         assert_eq!(failed.appearance.unwrap().id, "ahuang");
         assert!(pet.appearance.is_none());
         assert!(pet.take_current("new").is_none());
+    }
+
+    #[test]
+    fn off_center_grab_tracks_the_window_scale_until_the_pet_is_parked() {
+        // The pointer is on the 100% screen while the pet is still at 150%.
+        let cursor = [3850., 1050.];
+        let grab = [60., 52.];
+        let held = Drag::new(cursor, grab, 1.5, false);
+        assert_eq!(held.top_left, [3760., 972.]);
+
+        let resized = Drag::new(cursor, grab, 1., false);
+        assert_eq!(resized.top_left, [3790., 998.]);
+        assert_eq!(
+            axis(3840., 3840., 85., 0., Some(resized.top_left[0])),
+            (3840., 0.)
+        );
+
+        let returning = Drag::new([3830., 1080.], [26., 53.], 1., false);
+        assert_eq!(returning.top_left, [3804., 1027.]);
     }
 
     #[test]
