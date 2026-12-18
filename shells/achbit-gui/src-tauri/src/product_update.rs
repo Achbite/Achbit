@@ -1,7 +1,7 @@
 //! Native product updates. Session remains the authority for task activity.
 mod download;
 mod feed;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos;
 
 use super::{host_control::local_host, runtime_locations, HostProcessGroup};

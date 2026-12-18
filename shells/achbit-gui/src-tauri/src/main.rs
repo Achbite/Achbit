@@ -45,7 +45,7 @@ use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use achbit_host_connection::process::{spawn_owned_host_process, terminate_owned_process_tree};
 use achbit_host_connection::process::{terminate_owned_process_tree_until, OwnedHostProcess};
 use achbit_host_connection::shell_lifecycle::OwnedHostChildren;

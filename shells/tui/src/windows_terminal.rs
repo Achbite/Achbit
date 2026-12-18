@@ -298,7 +298,7 @@ mod tests {
             )?;
             Ok(json!({"ok":true,"fonts":applied,"systemFont":"Consolas"}))
         })();
-        finish(0);
+        finish(0, crate::i18n::Language::EnUs);
         let result = outcome.unwrap_or_else(|error| json!({"ok":false,"error":error}));
         assert!(LOADED_FONTS.lock().unwrap().is_empty());
         std::fs::write(receipt, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
