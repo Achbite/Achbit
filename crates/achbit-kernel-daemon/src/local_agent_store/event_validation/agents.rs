@@ -101,6 +101,7 @@ pub(super) fn agent_message_received(payload: &Value) -> Result<(), LocalAgentSt
                 "senderAwaitingReply",
                 "inboxWake",
                 "deliveryMode",
+                "reviewStatus",
                 "replyTo",
                 "messageType",
                 "resultRef",
@@ -134,7 +135,7 @@ pub(super) fn agent_message_received(payload: &Value) -> Result<(), LocalAgentSt
                 validate_id(field, required_string(reference, field)?)?;
             }
         }
-        for field in ["sourceMemberName", "messageType", "outcome"] {
+        for field in ["sourceMemberName", "messageType", "outcome", "reviewStatus"] {
             if payload.get(field).is_some() {
                 required_string(payload, field)?;
             }

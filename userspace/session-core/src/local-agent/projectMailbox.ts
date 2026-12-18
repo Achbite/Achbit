@@ -303,6 +303,7 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
       if (confirmed.has(item.deliveryId)) continue;
       await accept(target, { sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
         ...(isProjectDeliveryMode(item.deliveryMode) ? { deliveryMode: item.deliveryMode } : {}),
+        ...(typeof item.reviewStatus === 'string' ? { reviewStatus: item.reviewStatus } : {}),
         ...(inboxWake ? { inboxWake: true } : {}),
         ...(senderAwaitsProjectReply(item) ? { senderAwaitingReply: true } : {}),
         ...(typeof item.fromName === 'string' && item.fromName ? { sourceMemberName: item.fromName } : {}),

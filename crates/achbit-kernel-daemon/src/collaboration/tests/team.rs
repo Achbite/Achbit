@@ -3057,6 +3057,163 @@ fn direct_delivery_mode_survives_forwarding_and_requires_a_recipient() {
         assert_eq!(result["deliveryMode"], "text");
         assert_eq!(result["tags"], json!(["direct-result"]));
         assert_eq!(result["type"], "message");
+        assert_eq!(result["reviewStatus"], "pending");
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn unread_conclusions_keep_the_review_status_of_their_own_attempt() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"init","enabled":true}),false);
+    let task = st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
+        "member":"方案策划者","requestId":"first","title":"Evaluate","deliveryMode":"notify","deliverTo":"执行者"}), false);
+    let decide = |completed: &Value, decision: &str| {
+        transaction(&st.c, &st.s, |db| {
+            let attempt = work::current_attempt(completed)?;
+            work::review(
+                db,
+                "p",
+                &json!({"taskId":task["id"],"attemptId":attempt["id"],
+                "decisionId":attempt["review"]["decisionId"],"decision":decision}),
+                None,
+            )
+        })
+        .unwrap()
+    };
+    let next = decide(&finish_direct(&st, &task, "succeeded", "First"), "revise");
+    decide(&finish_direct(&st, &next, "succeeded", "Second"), "accept");
+    transaction(&st.c, &st.s, |db| {
+        let recipient = member(db, "p", id(&task, "deliverTo")?)?;
+        let inbox = mail::inbox(db, "p", &recipient, &json!({}))?;
+        let items = inbox["deliveries"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["text"], "First");
+        assert_eq!(items[0]["reviewStatus"], "revisionRequested");
+        assert_eq!(items[1]["text"], "Second");
+        assert_eq!(mail::model_message(&items[1])["reviewStatus"], "accepted");
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn submit_draft_and_finish(st: &Store, task: &Value) -> Value {
+    transaction(&st.c, &st.s, |db| {
+        let key = json!({"taskId":task["id"],"attemptId":work::current_attempt(task)?["id"]});
+        let running = work::task_action(db, "p", "task.claim", &key, None)?;
+        let attempt = work::current_attempt(&running)?;
+        let sender = member(db, "p", id(task, "memberId")?)?;
+        let draft = mail::send(db, "p", &sender,
+            &json!({"to":[task["deliverTo"]],"type":"message","tags":["direct-result"],"text":"Draft"}),
+            opt(attempt, "id"))?;
+        work::settle(db, "p", &running, attempt.clone(), "succeeded", "Final")?;
+        Ok(draft)
+    }).unwrap()
+}
+
+#[test]
+fn a_member_tag_does_not_make_an_ordinary_letter_a_reviewed_conclusion() {
+    let (st, _) = direct_fixture();
+    let task = direct_order(&st);
+    submit_draft_and_finish(&st, &task);
+    transaction(&st.c, &st.s, |db| {
+        let recipient = member(db, "p", id(&task, "deliverTo")?)?;
+        let items = &mail::inbox(db, "p", &recipient, &json!({}))?["deliveries"];
+        assert_eq!(items[0]["text"], "Draft");
+        assert!(items[0].get("reviewStatus").is_none());
+        assert_eq!(items[1]["text"], "Final");
+        assert_eq!(items[1]["reviewStatus"], "pending");
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn delayed_draft_approval_cannot_confirm_the_forwarded_conclusion() {
+    let (st, roles) = direct_fixture();
+    st.run_command(json!({"action":"reviewRoute.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,
+        "entity":{"messageType":"message","enabled":true,"reviewerId":roles["reviewerId"]}}), false);
+    let task = direct_order(&st);
+    let draft = submit_draft_and_finish(&st, &task);
+    let receipt = || {
+        transaction(&st.c, &st.s, |db| {
+            direct::receipt(db, "p", &task, work::current_attempt(&task)?)
+        })
+        .unwrap()
+    };
+    let pending = receipt();
+    assert_eq!(pending["status"], "pendingReview");
+    let approve = |job: &Value| {
+        opinion_tests::finish(&st, job, r#"{"decision":"pass","reason":"Ready to share"}"#);
+        st.run_command(
+            json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+            false,
+        );
+    };
+    let job = opinion_tests::isolated(&st);
+    assert_eq!(job["taskId"], draft["reviewTaskId"]);
+    approve(&job);
+    assert_eq!(receipt(), pending);
+    approve(&opinion_tests::isolated(&st));
+    let delivered = receipt();
+    assert_eq!(delivered["status"], "delivered");
+    assert_eq!(delivered["messageId"], pending["messageId"]);
+}
+
+#[test]
+fn managed_inbox_receives_the_same_review_as_an_explicit_read() {
+    let (st, _) = direct_fixture();
+    st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","requestId":"external",
+        "enabled":true,"bindings":[{"id":"worker","registrationId":"pi","model":"updated"}]}), false);
+    let task = direct_order(&st);
+    finish_direct(&st, &task, "succeeded", "Final");
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    let inbox = transaction(&st.c, &st.s, |db| {
+        let recipient = member(db, "p", id(&task, "deliverTo")?)?;
+        mail::inbox(db, "p", &recipient, &json!({}))
+    })
+    .unwrap();
+    let offered = external_inbox::offer_external_mail(&st.c, &st.s, &job).unwrap();
+    assert_eq!(offered.len(), 1);
+    let item = &inbox["deliveries"][0];
+    assert_eq!(item["reviewStatus"], "pending");
+    assert_eq!(offered[0]["deliveryId"], item["deliveryId"]);
+    assert_eq!(mail::model_message(&offered[0]), mail::model_message(item));
+}
+
+#[test]
+fn recovery_keeps_the_review_seen_at_delivery() {
+    let (st, _) = direct_fixture();
+    let task = direct_order(&st);
+    let finished = finish_direct(&st, &task, "succeeded", "Original");
+    let received = transaction(&st.c, &st.s, |db| {
+        let who = id(&task, "deliverTo")?;
+        let inbox = mail::command(db, "p", who, "message.recv", &json!({}))?;
+        let letter = &inbox["deliveries"][0];
+        mail::command(db, "p", who, "message.ack", letter)?;
+        Ok(mail::model_delivery(letter))
+    })
+    .unwrap();
+    assert_eq!(received["reviewStatus"], "pending");
+    st.fact("b", 1, "agent.control.completed", "old",
+        json!({"operation":{"action":"projectWait","replyTo":"other"},"result":{"wait":{"afterSequence":1}}}));
+    st.fact("b", 2, "agent.message.received", "old", received);
+    transaction(&st.c, &st.s, |db| {
+        let attempt = work::current_attempt(&finished)?;
+        work::review(
+            db,
+            "p",
+            &json!({"taskId":task["id"],"attemptId":attempt["id"],
+            "decisionId":attempt["review"]["decisionId"],"decision":"accept"}),
+            None,
+        )?;
+        let recipient = member(db, "p", id(&task, "deliverTo")?)?;
+        let pending = mail::unconsumed_recovery_inputs(db, "p", &recipient, "b", "old", "other")?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["reviewStatus"], "pending");
         Ok(())
     })
     .unwrap();

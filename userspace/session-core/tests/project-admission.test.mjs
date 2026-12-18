@@ -71,3 +71,26 @@ test('an immediate projectWait receipt and its mailbox event contribute one body
   assert.equal(read([mail,inspect]).attempt.result,'unique-plan');
   assert.equal(delivery.text,'unique-plan');
 });
+
+test('restarted worker passes on the mode and review seen when each letter arrived', async () => {
+  const controller = new AbortController();
+  const delivery = {deliveryId:'d', messageId:'m', text:'Original', type:'message', deliveryMode:'work', reviewStatus:'pending'};
+  const recovery = {delivery, pendingInputs:[delivery], replyTo:'other', previousRunId:'old', checkpoint:'Waiting'};
+  const host = {
+    async collaboration(action) {
+      if (action === 'native.recover') return {runs:[]};
+      if (action === 'native.next') return {job:{...job, recovery}};
+      if (action !== 'native.bind') controller.abort();
+      return {};
+    },
+    async json() { return {sessionId:'b'}; },
+  };
+  let submitted;
+  await runProjectWorker(host, async command => {
+    submitted = command;
+    controller.abort();
+    return {status:'accepted'};
+  }, assert.fail, assert.fail, controller.signal);
+  const {messages} = JSON.parse(submitted.text.split('\n').at(-1));
+  assert.deepEqual(messages, [{messageId:'m', text:'Original', type:'message', deliveryMode:'work', reviewStatus:'pending'}]);
+});

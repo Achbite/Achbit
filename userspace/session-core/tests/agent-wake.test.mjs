@@ -271,13 +271,14 @@ test('an explicit text inbox narrows only the current receipt turn, including a 
       if (action === 'project.context') return {projectId:'p',memberId:'worker',inboxWake};
       if (action === 'message.ack') return {acknowledged:true};
       assert.equal(action, 'message.recv');
-      return {throughSequence:1, deliveries:[{sequence:1, deliveryId:id, messageId:id, from:'peer', type:'message', text:'same body', deliveryMode}]};
+      return {throughSequence:1, deliveries:[{sequence:1, deliveryId:id, messageId:id, from:'peer', type:'message', text:'same body', deliveryMode, reviewStatus:'revisionRequested'}]};
     };
     const inbox = openProjectInbox(rpc, 's', runId, false, async payload => {
       events.push({type:'agent.message.received',runId,payload});
     }, new AbortController().signal);
     await inbox.drain();
     assert.equal(events.at(-1).payload.deliveryMode, deliveryMode);
+    assert.equal(events.at(-1).payload.reviewStatus, 'revisionRequested');
   };
   assert.deepEqual(stage().tools, runtime.tools);
   await deliver(true, 'notify');

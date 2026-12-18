@@ -35,6 +35,7 @@ interface ProjectMailDelivery {
   senderAwaitingReply?: true;
   inboxWake?: true;
   deliveryMode?: ProjectDeliveryMode;
+  reviewStatus?: string;
   messageType?: string;
   resultRef?: { taskId: string; attemptId: string };
   outcome?: string;

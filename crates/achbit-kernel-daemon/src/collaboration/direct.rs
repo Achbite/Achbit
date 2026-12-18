@@ -62,7 +62,7 @@ pub(super) fn configure(
 pub(super) fn receipt(db: &Connection, p: &str, task: &Value, attempt: &Value) -> R<Value> {
     let target = id(task, "deliverTo")?;
     let row = read_json(db,
-        "SELECT json_object(
+        concat!("SELECT json_object(
            'recipientId',?4,'messageId',coalesce(e.payload->>'$.messageId',e.payload->>'$.message.messageId'),
            'deliveryId',d.id,'wakeTaskId',i.wake_task,'reason',coalesce(w.reason,e.payload->>'$.reason'),
            'status',CASE WHEN e.type='task.delivery.failed' THEN 'failed'
@@ -76,11 +76,11 @@ pub(super) fn receipt(db: &Connection, p: &str, task: &Value, attempt: &Value) -
          WHERE e.project=?1 AND e.task=?2 AND e.attempt=?3
            AND e.seq > (SELECT seq FROM collab_events WHERE project=?1 AND task=?2 AND attempt=?3
                          AND type='attempt.succeeded' ORDER BY seq DESC LIMIT 1)
-           AND ((e.type='message.sent' AND d.sender=?5 AND e.payload->>'$.tags'='[\"direct-result\"]')
+           AND ((d.sender=?5 AND EXISTS(", include_str!("direct_result.sql"), "))
              OR (e.type='message.review.submitted' AND e.payload->>'$.message.tags'='[\"direct-result\"]'
                  AND e.payload->>'$.message.to[0]'=?4)
              OR (e.type='task.delivery.failed' AND e.payload->>'$.recipientId'=?4))
-         ORDER BY e.seq DESC LIMIT 1",
+         ORDER BY e.seq DESC LIMIT 1"),
          params![p,id(task,"id")?,id(attempt,"id")?,target,id(task,"memberId")?])?;
     let mut result = row.unwrap_or_else(|| json!({"status":"notSent","recipientId":target}));
     result

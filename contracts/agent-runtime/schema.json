@@ -2730,6 +2730,7 @@
                   "deliveryId": {"$ref": "#/$defs/Id"},
                   "inboxWake": {"const":true},
                   "deliveryMode": {"$ref":"#/$defs/ProjectDeliveryMode"},
+                  "reviewStatus": {"type":"string","minLength":1},
                   "messageType": {"type": "string", "minLength": 1},
                   "resultRef": {"type": "object", "additionalProperties": false, "required":["taskId","attemptId"], "properties":{"taskId":{"$ref":"#/$defs/Id"},"attemptId":{"$ref":"#/$defs/Id"}}},
                   "outcome": {"type": "string", "minLength": 1},

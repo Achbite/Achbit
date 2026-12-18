@@ -264,7 +264,7 @@ export function appendAgentUpdate(
     pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
       sourceSequence: event.sequence,
       message: { role: 'user', content: JSON.stringify(event.payload.sourceMemberId ? {
-        messageType: event.payload.messageType, deliveryMode: event.payload.deliveryMode,
+        messageType: event.payload.messageType, deliveryMode: event.payload.deliveryMode, reviewStatus: event.payload.reviewStatus,
         text: event.payload.text, replyTo: event.payload.replyTo,
         resultRef: event.payload.resultRef, outcome: event.payload.outcome, replyMessageId: event.payload.replyMessageId,
         ...(event.payload.messageType === 'question' && event.payload.messageId ? {

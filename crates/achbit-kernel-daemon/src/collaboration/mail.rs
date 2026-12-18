@@ -137,6 +137,13 @@ fn delivery_payload(db: &Connection, p: &str, row: &rusqlite::Row<'_>) -> R<Valu
     bus_reader::hydrate_message(db, p, &mut payload)?;
     Ok(payload)
 }
+pub(super) fn attach_review(row: &rusqlite::Row<'_>, message: &mut Value) -> R<()> {
+    if let Some(status) = row.get::<_, Option<String>>("review_status")? {
+        message["reviewStatus"] = json!(status);
+    }
+    Ok(())
+}
+
 pub(super) fn add_reply_address(db: &Connection, p: &str, message: &mut Value) -> R<()> {
     let (Some(sender), Some(message_id)) = (opt(message, "from"), opt(message, "messageId")) else {
         return Ok(());
@@ -192,7 +199,9 @@ fn inbox_page(
     checkpoint: bool,
     attempt: Option<&str>,
 ) -> R<Vec<Value>> {
-    let mut st=db.prepare(concat!("WITH reserved AS (", include_str!("reserved_external_deliveries.sql"), ") SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,coalesce(json_extract(sender.data,'$.name'),d.sender)
+    let mut st=db.prepare(concat!("WITH reserved AS (", include_str!("reserved_external_deliveries.sql"), ")
+        SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,coalesce(sender.data->>'$.name',d.sender),
+            (", include_str!("direct_result.sql"), ") AS review_status
         FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
         LEFT JOIN collab_members sender ON sender.project=d.project AND sender.id=d.sender WHERE d.project=? AND d.recipient=? AND d.ack=0
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals x WHERE x.project=d.project AND x.delivery=d.id)
@@ -234,6 +243,7 @@ fn inbox_page(
         }
         payload["deliveryId"] = json!(row.get::<_, String>(0)?);
         payload["sequence"] = json!(team_bus::delivery_seq(db, p, row.get::<_, i64>(1)?)?);
+        attach_review(row, &mut payload)?;
         payload["to"] = json!(recipient);
         payload["fromName"] = json!(row.get::<_, String>(6)?);
         payload.as_object_mut().unwrap().remove("consultAttempts");
@@ -1114,7 +1124,8 @@ pub(super) fn unconsumed_recovery_inputs(
     reply: &str,
 ) -> R<Vec<Value>> {
     let mut st = db.prepare(
-        "SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,coalesce(j.payload_json->>'$.senderAwaitingReply',0)
+        "SELECT d.id,d.seq,d.sender,e.payload,e.task,e.attempt,coalesce(j.payload_json->>'$.senderAwaitingReply',0),
+                j.payload_json->>'$.reviewStatus' AS review_status
          FROM journal.session_events j
          JOIN collab_deliveries d ON d.project=?1 AND d.recipient=?2 AND d.ack=1
            AND d.id=j.payload_json->>'$.deliveryId'
@@ -1146,6 +1157,7 @@ pub(super) fn unconsumed_recovery_inputs(
             if row.get::<_, bool>(6)? {
                 message["replyWith"] = json!({"replyTo":message["messageId"]});
             }
+            attach_review(row, &mut message)?;
             inputs.push(model_delivery(&message));
         }
     }
@@ -1203,6 +1215,7 @@ pub(crate) fn model_message(mail: &Value) -> Value {
         "outcome",
         "replyMessageId",
         "deliveryMode",
+        "reviewStatus",
     ] {
         if let Some(value) = mail.get(field) {
             message[field] = value.clone();

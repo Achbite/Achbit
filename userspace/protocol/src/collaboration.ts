@@ -453,6 +453,7 @@ export interface CollaborationSnapshot {
 
 export interface CollaborationDelivery {
   deliveryMode?: ProjectDeliveryMode;
+  reviewStatus?: string;
   deliveryId: string;
   messageId: string;
   sequence: number;
