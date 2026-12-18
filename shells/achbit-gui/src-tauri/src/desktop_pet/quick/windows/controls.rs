@@ -1,5 +1,8 @@
 //! Native child controls and physical-pixel placement for the quick composer.
-use super::{Phase, Submission};
+use super::{surface, Phase, Submission};
+mod paint;
+mod shadow;
+use shadow::Shadow;
 use std::{cell::Cell, ptr::null_mut};
 use windows_sys::{
     w,
@@ -20,12 +23,16 @@ pub(super) struct Controls {
     pub owner: HWND,
     pub popup: HWND,
     pub trigger: HWND,
+    pub list: HWND,
+    pub bell: HWND,
+    pub card: HWND,
     pub editor: HWND,
     pub close: HWND,
     pub send: HWND,
     notice: HWND,
     font: Cell<HFONT>,
     dpi: Cell<u32>,
+    shadow: Shadow,
 }
 
 impl Drop for Controls {
@@ -83,8 +90,11 @@ impl Controls {
                 null_mut(),
             )
         };
-        let button = || child(w!("BUTTON"), BS_FLAT as u32);
+        let button = || child(w!("BUTTON"), BS_OWNERDRAW as u32);
         let trigger = button();
+        let list = button();
+        let bell = button();
+        let card = button();
         let editor = child(
             w!("EDIT"),
             (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
@@ -92,7 +102,7 @@ impl Controls {
         let close = button();
         let send = button();
         let notice = child(w!("STATIC"), SS_LEFT);
-        if [trigger, editor, close, send, notice]
+        if [trigger, list, bell, card, editor, close, send, notice]
             .iter()
             .any(|h| h.is_null())
         {
@@ -104,12 +114,16 @@ impl Controls {
             owner,
             popup,
             trigger,
+            list,
+            bell,
+            card,
             editor,
             close,
             send,
             notice,
             font: Cell::default(),
             dpi: Cell::default(),
+            shadow: Shadow::new(owner),
         })
     }
 
@@ -139,9 +153,9 @@ impl Controls {
         let old = SelectObject(dc, self.font.get());
         let mut rect = RECT::default();
         GetClientRect(self.editor, &mut rect);
-        rect.left += 3;
+        rect.left += 2;
         let mut hint = localized(zh, "native.pet.quick.newChat");
-        SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+        SetTextColor(dc, paint::HINT);
         SetBkMode(dc, TRANSPARENT as i32);
         DrawTextW(
             dc,
@@ -162,6 +176,7 @@ impl Controls {
         preparing: bool,
         composing: bool,
     ) {
+        let activity = surface::activity();
         let mut pet = RECT::default();
         let mut monitor = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -191,7 +206,7 @@ impl Controls {
                 DEFAULT_CHARSET as u32,
                 0,
                 0,
-                0,
+                ANTIALIASED_QUALITY as u32,
                 0,
                 w!("Segoe UI"),
             );
@@ -221,11 +236,37 @@ impl Controls {
                 localized(zh, "native.pet.quick.message")
             };
             SetWindowTextW(self.trigger, label.as_ptr());
+            SetWindowTextW(
+                self.list,
+                localized(zh, "native.pet.quick.activities").as_ptr(),
+            );
+            let bell = if activity.expanded {
+                "native.pet.quick.collapseActivity"
+            } else {
+                "native.pet.quick.showActivity"
+            };
+            SetWindowTextW(self.bell, localized(zh, bell).as_ptr());
         }
+        let caption = if activity.expanded {
+            format!("{} · {}", activity.title, activity.status)
+        } else {
+            String::new()
+        };
+        SetWindowTextW(
+            self.card,
+            caption
+                .encode_utf16()
+                .chain([0])
+                .collect::<Vec<_>>()
+                .as_ptr(),
+        );
         SetWindowTextW(self.close, localized(zh, "native.pet.quick.close").as_ptr());
         SetWindowTextW(self.send, localized(zh, "native.pet.quick.send").as_ptr());
         let editable = !preparing && !submission.pending();
         EnableWindow(self.trigger, (!preparing).into());
+        for button in [self.list, self.bell, self.card] {
+            EnableWindow(button, (!preparing && !activity.badge.is_empty()).into());
+        }
         if (GetWindowLongW(self.editor, GWL_STYLE) & ES_READONLY != 0) == editable {
             SendMessageW(self.editor, EM_SETREADONLY, (!editable) as usize, 0);
         }
@@ -235,38 +276,80 @@ impl Controls {
             Phase::Rejected => Some(localized(zh, "native.pet.quick.rejected")),
             _ => None,
         };
-        let width = px(if open { 352 } else { 106 }).min(area.right - area.left - px(14));
-        let extra = if notice.is_some() { px(22) } else { 0 };
+        let available = f64::from(area.right - area.left - px(14)) * 96. / f64::from(dpi);
+        let layout = |text| {
+            surface::ac_quick_layout(available, open, text, notice.is_some(), activity.expanded)
+        };
         let show = |h, yes| {
             ShowWindow(h, if yes { SW_SHOWNA } else { SW_HIDE });
         };
-        show(self.trigger, !open);
+        for child in [self.trigger, self.list, self.bell] {
+            show(child, !open);
+        }
+        show(self.card, activity.expanded);
         for child in [self.editor, self.close, self.send] {
             show(child, open);
         }
         show(self.notice, open && notice.is_some());
-        let height = if open {
+        let text_height = if open {
             let mut rect = RECT::default();
             GetClientRect(self.editor, &mut rect);
-            let inner = (width - px(126)).max(1);
+            let inner = (px(layout(24.).width as i32) - px(78)).max(1);
             if rect.right != inner {
-                MoveWindow(self.editor, px(63), px(12), inner, px(24), 1);
+                MoveWindow(self.editor, px(39), px(10), inner, px(24), 1);
             }
             let lines = SendMessageW(self.editor, EM_GETLINECOUNT, 0, 0).clamp(1, 5) as i32;
-            let text = px(20 * lines + 4);
-            MoveWindow(self.editor, px(63), px(12), inner, text, 1);
-            MoveWindow(self.close, px(6), text - px(16), px(52), px(32), 1);
-            MoveWindow(self.send, width - px(58), text - px(16), px(52), px(32), 1);
+            20 * lines + 4
+        } else {
+            0
+        };
+        let metrics = layout(f64::from(text_height));
+        let width = px(metrics.width as i32);
+        let height = px(metrics.height as i32);
+        let bar_width = px(metrics.bar_width as i32);
+        let bar_height = px(metrics.bar_height as i32);
+        let bar_left = (width - bar_width) / 2;
+        let card_top = px(metrics.card_top as i32);
+        if open {
+            let text = px(text_height);
+            MoveWindow(
+                self.editor,
+                px(39),
+                px(11),
+                (width - px(78)).max(1),
+                text,
+                1,
+            );
+            MoveWindow(self.close, px(6), text - px(18), px(32), px(32), 1);
+            MoveWindow(self.send, width - px(38), text - px(18), px(32), px(32), 1);
             if let Some(label) = notice {
                 SetWindowTextW(self.notice, label.as_ptr());
-                MoveWindow(self.notice, px(12), text + px(20), width - px(24), extra, 1);
+                MoveWindow(
+                    self.notice,
+                    px(20),
+                    text + px(18),
+                    width - px(40),
+                    px(20),
+                    1,
+                );
             }
             SendMessageW(self.editor, EM_SCROLLCARET, 0, 0);
-            text + px(24) + extra
         } else {
-            MoveWindow(self.trigger, 0, 0, width, px(38), 1);
-            px(38)
-        };
+            let cell = bar_width / 3;
+            MoveWindow(self.trigger, bar_left, 0, cell, bar_height, 1);
+            MoveWindow(self.list, bar_left + cell, 0, cell, bar_height, 1);
+            MoveWindow(
+                self.bell,
+                bar_left + 2 * cell,
+                0,
+                bar_width - 2 * cell,
+                bar_height,
+                1,
+            );
+        }
+        if activity.expanded {
+            MoveWindow(self.card, 0, card_top, width, height - card_top, 1);
+        }
         let x = ((pet.left + pet.right - width) / 2)
             .min(area.right - width - px(7))
             .max(area.left + px(7));
@@ -287,11 +370,60 @@ impl Controls {
                 height,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
-            let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(24), px(24));
+        }
+        let shape_key = shadow::Shape {
+            width,
+            height,
+            bar_width,
+            bar_height,
+            dpi,
+            card_top,
+            stacked: activity.expanded && activity.badge != "1",
+        };
+        if self.shadow.layout(self.popup, x, y, shape_key) {
+            let corner = bar_height.min(px(44));
+            let shape = CreateRoundRectRgn(
+                bar_left,
+                0,
+                bar_left + bar_width + 1,
+                bar_height + 1,
+                corner,
+                corner,
+            );
+            if !shape.is_null() && activity.expanded {
+                let card = CreateRoundRectRgn(
+                    0,
+                    card_top,
+                    width + 1,
+                    height + 1,
+                    height - card_top,
+                    height - card_top,
+                );
+                if !card.is_null() {
+                    CombineRgn(shape, shape, card, RGN_OR);
+                    DeleteObject(card);
+                }
+            }
             if !shape.is_null() && SetWindowRgn(self.popup, shape, 1) == 0 {
                 DeleteObject(shape);
             }
         }
-        InvalidateRect(self.editor, null_mut(), 1);
+        for h in [
+            self.editor,
+            self.trigger,
+            self.bell,
+            self.card,
+            self.send,
+            self.close,
+            self.list,
+        ] {
+            if IsWindowVisible(h) != 0 {
+                InvalidateRect(h, null_mut(), 0);
+            }
+        }
+    }
+
+    pub(in crate::desktop_pet::quick::windows) unsafe fn show_shadow(&self, shown: bool) {
+        self.shadow.show(self.popup, shown);
     }
 }

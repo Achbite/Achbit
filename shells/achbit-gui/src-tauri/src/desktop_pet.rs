@@ -50,7 +50,7 @@ fn original_size() -> u16 {
 }
 
 impl Appearance {
-    // The badge gets a count. Titles and navigation IDs stay in the native menu.
+    // The badge gets a count. Titles and navigation IDs stay in native controls.
     fn view(&self) -> Update {
         Update::Appearance {
             id: self.id.clone(),
@@ -202,7 +202,7 @@ fn configure(
         return destroy(app);
     };
     #[cfg(any(windows, target_os = "macos"))]
-    quick::locale(appearance.language.starts_with("zh"));
+    quick::update(&appearance);
     let frame = Frame::new(appearance.size)?;
     let exists = app.get_webview_window(LABEL).is_some();
     if !exists || host.0.lock().unwrap().appearance.is_none() {
