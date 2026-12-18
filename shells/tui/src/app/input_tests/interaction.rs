@@ -756,3 +756,38 @@ fn assert_passage_after_reflow(mut app: TuiApp) {
     app.scroll_lines(true, u16::MAX);
     assert!(screen_rows(&app, 46, 23).join("\n").contains("T0079"));
 }
+
+#[tokio::test]
+async fn decision_without_a_session_shows_local_feedback() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    for language in [Language::ZhCn, Language::EnUs] {
+        let mut app = test_app();
+        app.host.language = language;
+        app.initialized = true;
+        app.push_input_text("/decision");
+        assert!(
+            app.terminal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 80)
+                .await
+        );
+        assert!(app.projection().is_none());
+        assert!(app.input().is_empty());
+        assert!(screen_rows(&app, 100, 22)
+            .join("\n")
+            .contains(language.text("tui.sessionNotInitialized")));
+    }
+}
+
+#[test]
+fn both_help_pages_cover_the_completion_catalog() {
+    for language in [Language::ZhCn, Language::EnUs] {
+        let help = language.text("tui.commandHelp");
+        for (name, _, _) in COMMANDS {
+            assert!(
+                help.match_indices(name)
+                    .any(|(i, _)| !help[i + name.len()..]
+                        .starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '-')),
+                "Missing {name}"
+            );
+        }
+    }
+}
