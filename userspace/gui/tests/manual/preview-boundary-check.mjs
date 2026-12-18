@@ -91,7 +91,17 @@ export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,
   await until(state('partial'));
   await record('preview-bounded-check', await box(), true);
   await open('responsive');const warm=await converged('responsive idle');assert(warm.w>650,'must not settle in its narrow breakpoint');
-  await child(`(()=>{const e=document.querySelector('#draft');e.focus();e.value='保留草稿 abc';e.setSelectionRange(1,3);return e.value;})()`);
+  // The sandboxed frame can reject a scripted focus() before a user gesture.
+  const draft = await child(`(() => {
+    const r = document.querySelector('#draft').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await cmd('Input.dispatchMouseEvent', { type, x: warm.left + draft.x, y: warm.top + draft.y, button: 'left', clickCount: 1 });
+  }
+  await frame();
+  assert.equal(await child("document.activeElement === document.querySelector('#draft')"), true, 'draft must be focused before resize');
+  await child(`(()=>{const e=document.querySelector('#draft');e.value='保留草稿 abc';e.setSelectionRange(1,3);return e.value;})()`);
   for(const w of [365,820,250,1100,460,1050])await pane(w);
   const back=await converged('rapid split');assert(back.w>650,'reopening a wide pane must not preserve the narrow breakpoint: '+JSON.stringify(back));const edit=await child(`(()=>{const e=document.querySelector('#draft');return [e.value,e.selectionStart,e.selectionEnd,document.activeElement===e]})()`);assert.deepEqual(edit,['保留草稿 abc',1,3,true]);await record('preview-reflow-without-reload',{warm,back,edit},true);
   await open('dynamic');const a=await converged('initial natural');await child(`document.querySelector('#block').style.width='640px'`);await wait(170);const b=await box();await child(`document.querySelector('#block').style.width='110px'`);const c=await converged('width-only replacement');assert(b.w>a.w+300&&c.w<a.w-8,JSON.stringify([a,b,c]));
