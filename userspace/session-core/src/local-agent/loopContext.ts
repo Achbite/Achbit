@@ -15,7 +15,7 @@ import { consumeTextProvider } from './loopProvider.js';
 function effectiveBudget(runtime: RunRuntimeSnapshot, capabilities: SessionCapabilities) {
   const budget = Math.min(capabilities.context.windowTokens(runtime), runtime.provider.contextWindowTokens);
   if (!Number.isSafeInteger(budget) || budget <= runtime.provider.maxOutputTokens) {
-    throw new LoopFailure('context_budget_invalid', '上下文预算必须为正整数，并为模型输出保留空间。');
+    throw new LoopFailure('context_budget_invalid', 'The context budget must be a positive integer with room for model output.');
   }
   return conversationBudget(runtime.provider, budget);
 }
@@ -40,8 +40,8 @@ export function prepareTurnBudget(
   const maxOutputTokens = requestOutputLimit(budget, runtime.provider.maxOutputTokens, estimateInput(snapshot, receipt, runtime));
   if (maxOutputTokens <= 0) {
     throw new LoopFailure('context_input_budget_exceeded', compaction
-      ? '当前输入与工具定义加上输出预留已达到上下文预算；没有可继续压缩的历史。原始输入与资源保持完整。'
-      : '当前输入与工具定义加上输出预留已达到上下文预算；当前组合未启用压缩。原始输入与资源保持完整。');
+      ? 'Input, tool definitions and reserved output exhaust the context budget. No history remains to compact. Original inputs and resources are intact.'
+      : 'Input, tool definitions and reserved output exhaust the context budget. Compaction is disabled. Original inputs and resources are intact.');
   }
   return { maxOutputTokens };
 }
@@ -91,7 +91,7 @@ export async function performContextCompaction(
       // Cache alignment must not consume the space needed to finish the handoff.
       canReplayPrefix: receipt => outputLimit(receipt, runtime.provider.maxOutputTokens)
         >= Math.min(budget.reserveTokens, runtime.provider.maxOutputTokens),
-      toolStage: stageForRequest(lease.implementation, runtime, snapshot.state),
+      toolStage: stageForRequest(lease.implementation, runtime, snapshot.state, snapshot.events),
       instructionProjectors: deps.composition.instructionProjectors,
       toolGuidance: deps.composition.toolGuidance,
       sessionId: snapshot.state.sessionId,
@@ -106,7 +106,7 @@ export async function performContextCompaction(
     throwIfAborted(signal);
     const maxOutputTokens = outputLimit(prepared.receipt, prepared.request.maxOutputTokens);
     if (maxOutputTokens <= 0) {
-      throw new LoopFailure('context_input_budget_exceeded', '历史摘要请求已超出可用窗口，原始历史保持完整。');
+      throw new LoopFailure('context_input_budget_exceeded', 'The summary request exceeds the context window. Original history is intact.');
     }
     await commit({
       type: 'context.composed',

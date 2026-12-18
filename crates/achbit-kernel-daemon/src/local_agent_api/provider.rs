@@ -69,7 +69,7 @@ async fn provider_stream(
                 .and_then(Value::as_str)
                 .unwrap_or("unknown"),
             "session_service_unauthorized",
-            "Session Service transport token 无效。",
+            "Invalid session service transport token.",
         );
     }
     let rejected_request_id = body
@@ -84,7 +84,7 @@ async fn provider_stream(
             return local_provider_error(
                 &rejected_request_id,
                 "provider_request_shape_invalid",
-                "Provider 请求字段与当前闭合协议不一致。",
+                "Provider request fields differ from the closed protocol.",
             )
         }
     };
@@ -92,7 +92,7 @@ async fn provider_stream(
         return local_provider_error(
             &body.request_id,
             "provider_request_version_invalid",
-            "Provider 请求版本无效。",
+            "Invalid provider request version.",
         );
     }
     if let Err(message) = validate_local_provider_request(&body) {
@@ -108,7 +108,7 @@ async fn provider_stream(
             return local_provider_error(
                 &request_id,
                 "provider_run_settled",
-                "Provider 请求引用的运行已经结束。",
+                "Provider request references a finished run.",
             );
         }
         Ok(false) => {}
@@ -137,7 +137,7 @@ async fn provider_stream(
         return local_provider_error(
             &request_id,
             "provider_runtime_snapshot_mismatch",
-            "Provider 请求与 run.started 固定的 runtime snapshot 不一致。",
+            "Provider request differs from the runtime snapshot pinned at run.started.",
         );
     }
     if frozen_provider_runtime.api_surface != "responses"
@@ -155,7 +155,7 @@ async fn provider_stream(
         return local_provider_error(
             &request_id,
             "provider_item_api_surface_mismatch",
-            "Provider 原生响应项只能回放到 Responses API surface。",
+            "Native provider response items can only be replayed on the Responses API surface.",
         );
     }
     if let Err((code, message)) = validate_provider_search_binding(
@@ -186,7 +186,7 @@ async fn provider_stream(
             return local_provider_error(
                 &request_id,
                 "provider_workspace_snapshot_mismatch",
-                "Provider 请求的资源集合与该请求已提交的资源视图不一致。",
+                "Provider request resources differ from its committed resource view.",
             );
         }
     }
@@ -207,7 +207,7 @@ async fn provider_stream(
         return local_provider_error(
             &request_id,
             "provider_output_budget_mismatch",
-            "Provider 运行时的输出上限与 run.started 固定的上限不一致。",
+            "Provider runtime output limit differs from the limit pinned at run.started.",
         );
     }
     if runtime
@@ -218,14 +218,14 @@ async fn provider_stream(
         return local_provider_error(
             &request_id,
             "provider_output_budget_mismatch",
-            "请求的输出上限低于当前 Provider 路由支持的下限。",
+            "Requested output limit below the minimum for this provider route.",
         );
     }
     if runtime.snapshot().file_input_media_types != frozen_provider_runtime.file_input_media_types {
         return local_provider_error(
             &request_id,
             "provider_file_capability_mismatch",
-            "Provider 文件输入能力与 run.started 固定的 runtime 不一致。",
+            "Provider file input capabilities differ from the runtime pinned at run.started.",
         );
     }
     let mut request_envelope = ProviderRequestInput {
@@ -336,7 +336,7 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
             .is_some_and(|id| !valid_provider_text(id))
         || body.attempt.is_some_and(|n| n == 0)
     {
-        return Err("Provider 尝试身份或序号无效。".into());
+        return Err("Invalid provider attempt identity or sequence number.".into());
     }
 
     for (name, value) in [
@@ -345,14 +345,14 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
         ("runId", body.run_id.as_str()),
     ] {
         if !valid_provider_text(value) {
-            return Err(format!("Provider 请求的 {name} 无效。"));
+            return Err(format!("Invalid provider request field {name}."));
         }
     }
     if !valid_provider_text(&body.profile_id) || !valid_provider_text(&body.provider_runtime_ref) {
-        return Err("Provider 请求的 profileId 无效。".to_string());
+        return Err("Invalid provider request profileId.".to_string());
     }
     if !matches!(body.response_constraint.as_str(), "normal" | "answerOnly") {
-        return Err("Provider 请求的 responseConstraint 无效。".to_string());
+        return Err("Invalid provider request responseConstraint.".to_string());
     }
     if body.response_format.as_ref().is_some_and(|format| {
         !valid_provider_text(&format.name)
@@ -361,17 +361,25 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
             || !body.tools.is_empty()
             || !body.hosted_tools.is_empty()
     }) {
-        return Err("结构化输出必须指定名称与对象 schema，并使用无工具的 answerOnly 请求。".into());
+        return Err(
+            "Structured output requires a name, object schema and a tool-free answerOnly request."
+                .into(),
+        );
     }
     match body.purpose.as_str() {
         "agent" => {
             if body.response_constraint != "normal" || body.max_output_tokens == 0 {
-                return Err("普通 Agent 请求必须使用 normal 和正数输出预算。".to_string());
+                return Err(
+                    "Agent requests require normal and a positive output budget.".to_string(),
+                );
             }
         }
         "contextCompaction" => {
             if body.response_constraint != "answerOnly" || body.max_output_tokens == 0 {
-                return Err("上下文压缩必须使用 answerOnly 和正数输出预算。".to_string());
+                return Err(
+                    "Context compaction requires answerOnly and a positive output budget."
+                        .to_string(),
+                );
             }
         }
         "approvalReview" => {
@@ -387,10 +395,10 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                 || !body.hosted_tools.is_empty()
                 || body.max_output_tokens == 0
             {
-                return Err("自动审批取证必须使用 normal 和读取工具；最终裁决必须使用无工具的 answerOnly 及结构化决策格式。".into());
+                return Err("Approval evidence collection requires normal and read tools. Final decisions require tool-free answerOnly and a structured decision format.".into());
             }
         }
-        _ => return Err("Provider 请求的 purpose 无效。".to_string()),
+        _ => return Err("Invalid provider request purpose.".to_string()),
     }
     let mut workspace_ids = std::collections::HashSet::new();
     for binding in &body.workspace_bindings {
@@ -399,7 +407,7 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
             || binding.display_name.chars().count() > 120
             || !workspace_ids.insert(binding.workspace_id.as_str())
         {
-            return Err("Provider 请求的 workspaceBindings 无效或重复。".to_string());
+            return Err("Invalid or duplicate provider request workspaceBindings.".to_string());
         }
     }
     let mut call_ids = std::collections::HashSet::new();
@@ -417,7 +425,9 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                         || file.media_type != "application/pdf"
                 }))
         {
-            return Err("文件必须引用当前目录集合中的用户 PDF 附件。".into());
+            return Err(
+                "Files must reference user PDF attachments in the current directory set.".into(),
+            );
         }
         if !message.images.is_empty()
             && (message.role != "user"
@@ -434,13 +444,15 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                         )
                 }))
         {
-            return Err("图片必须引用当前目录集合中的用户图片附件。".into());
+            return Err(
+                "Images must reference user image attachments in the current directory set.".into(),
+            );
         }
         if !matches!(
             message.role.as_str(),
             "system" | "user" | "assistant" | "tool"
         ) {
-            return Err("Provider 请求包含无效消息角色。".to_string());
+            return Err("Invalid provider request message role.".to_string());
         }
         if matches!(message.role.as_str(), "system" | "user")
             && (message.content.trim().is_empty()
@@ -452,7 +464,7 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                 || message.provider_items.is_some()
                 || message.provider_output_blocks.is_some())
         {
-            return Err("Provider 请求的 system/user 消息结构无效。".to_string());
+            return Err("Invalid provider system or user message structure.".to_string());
         }
         if message.role == "tool" {
             if message.reasoning_content.is_some()
@@ -469,13 +481,13 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                     .as_deref()
                     .is_none_or(|call_id| !valid_provider_text(call_id))
             {
-                return Err("Provider 请求的 tool 消息结构无效。".to_string());
+                return Err("Invalid provider tool message structure.".to_string());
             }
         } else if message.tool_call_id.is_some() || message.provider_call_id.is_some() {
-            return Err("只有 tool 消息可以携带 toolCallId 与 providerCallId。".to_string());
+            return Err("Only tool messages may carry toolCallId and providerCallId.".to_string());
         }
         if message.role != "tool" && message.tool_outcome.is_some() {
-            return Err("只有 tool 消息可以携带 toolOutcome。".into());
+            return Err("Only tool messages may carry toolOutcome.".into());
         }
         if let Some(replay) = &message.provider_replay {
             replay.validate()?;
@@ -505,36 +517,36 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
             }
         }
         if message.role != "assistant" && message.reasoning_content.is_some() {
-            return Err("只有 assistant 消息可以携带 reasoningContent。".to_string());
+            return Err("Only assistant messages may carry reasoningContent.".to_string());
         }
         if message.role != "assistant" && message.reasoning_signature.is_some() {
-            return Err("只有 assistant 消息可以携带 reasoningSignature。".to_string());
+            return Err("Only assistant messages may carry reasoningSignature.".to_string());
         }
         if message
             .reasoning_content
             .as_deref()
             .is_some_and(|reasoning| reasoning.trim().is_empty())
         {
-            return Err("Provider 请求的 reasoningContent 不能为空。".to_string());
+            return Err("Provider reasoningContent cannot be empty.".to_string());
         }
         if message
             .reasoning_signature
             .as_deref()
             .is_some_and(|signature| signature.trim().is_empty())
         {
-            return Err("Provider 请求的 reasoningSignature 不能为空。".to_string());
+            return Err("Provider reasoningSignature cannot be empty.".to_string());
         }
         if message.reasoning_signature.is_some() && message.reasoning_content.is_none() {
-            return Err("reasoningSignature 必须与 reasoningContent 一起提供。".to_string());
+            return Err("reasoningSignature requires reasoningContent.".to_string());
         }
         if message.role != "assistant" && message.tool_calls.is_some() {
-            return Err("只有 assistant 消息可以携带 toolCalls。".to_string());
+            return Err("Only assistant messages may carry toolCalls.".to_string());
         }
         if message.role != "assistant" && message.provider_items.is_some() {
-            return Err("只有 assistant 消息可以携带 providerItems。".to_string());
+            return Err("Only assistant messages may carry providerItems.".to_string());
         }
         if message.role != "assistant" && message.provider_output_blocks.is_some() {
-            return Err("只有 assistant 消息可以携带 providerOutputBlocks。".to_string());
+            return Err("Only assistant messages may carry providerOutputBlocks.".to_string());
         }
         let provider_items = message.provider_items.as_deref().unwrap_or_default();
         if body.purpose == "approvalReview"
@@ -546,7 +558,7 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                         blocks.iter().any(|block| block["kind"] == "providerHosted")
                     }))
         {
-            return Err("自动审批不能回放 Provider hosted search。".into());
+            return Err("Automatic approval cannot replay provider-hosted search.".into());
         }
         let mut provider_item_ids = std::collections::HashSet::new();
         for item in provider_items {
@@ -555,7 +567,7 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                 || !valid_provider_text(item_id)
                 || !provider_item_ids.insert(item_id)
             {
-                return Err("Provider 请求的 providerItems 无效或重复。".to_string());
+                return Err("Invalid or duplicate providerItems in provider request.".to_string());
             }
         }
         for call in message.tool_calls.as_deref().unwrap_or_default() {
@@ -569,7 +581,7 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                     .is_some_and(|value| value.trim().is_empty())
                 || !call_ids.insert(call.call_id.as_str())
             {
-                return Err("Provider 请求的 toolCalls 无效或重复。".to_string());
+                return Err("Invalid or duplicate toolCalls in provider request.".to_string());
             }
         }
         if let Some(blocks) = message.provider_output_blocks.as_deref() {
@@ -580,7 +592,10 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                 || message.tool_calls.is_some()
                 || message.provider_items.is_some()
             {
-                return Err("providerOutputBlocks 不能与聚合 assistant 字段混用。".to_string());
+                return Err(
+                    "providerOutputBlocks cannot be combined with aggregate assistant fields."
+                        .to_string(),
+                );
             }
         }
         if message.role == "assistant"
@@ -594,7 +609,10 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
                 .as_ref()
                 .is_none_or(Vec::is_empty)
         {
-            return Err("Provider 请求的 assistant 消息没有正文或工具调用。".to_string());
+            return Err(
+                "Provider request assistant message has neither content nor tool calls."
+                    .to_string(),
+            );
         }
     }
     let mut tool_names = std::collections::HashSet::new();
@@ -604,7 +622,9 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
             || !tool.input_schema.is_object()
             || !tool_names.insert(tool.name.as_str())
         {
-            return Err("Provider 请求的工具目录无效或重复。".to_string());
+            return Err(
+                "Invalid or duplicate tool catalog entries in provider request.".to_string(),
+            );
         }
     }
     if body.hosted_tools.len() > 1
@@ -613,14 +633,14 @@ pub(super) fn validate_local_provider_request(body: &LocalProviderRequest) -> Re
             .iter()
             .any(|tool| tool.tool_type != "webSearch" || tool.provider_tool_type != "web_search")
     {
-        return Err("Provider 请求的 hostedTools 无效。".to_string());
+        return Err("Invalid hostedTools in provider request.".to_string());
     }
     Ok(())
 }
 
 fn validate_provider_output_blocks(blocks: &[Value]) -> Result<(), String> {
     if blocks.is_empty() {
-        return Err("providerOutputBlocks 不能为空。".to_string());
+        return Err("providerOutputBlocks cannot be empty.".to_string());
     }
     let mut previous_output_index = None;
     let mut reference_ids = std::collections::HashSet::new();
@@ -628,19 +648,21 @@ fn validate_provider_output_blocks(blocks: &[Value]) -> Result<(), String> {
         let output_index = block
             .get("outputIndex")
             .and_then(Value::as_u64)
-            .ok_or_else(|| "providerOutputBlock 缺少 outputIndex。".to_string())?;
+            .ok_or_else(|| "providerOutputBlock lacks outputIndex.".to_string())?;
         if previous_output_index.is_some_and(|previous| output_index <= previous) {
-            return Err("providerOutputBlocks 没有按 outputIndex 递增。".to_string());
+            return Err(
+                "providerOutputBlocks are not in increasing outputIndex order.".to_string(),
+            );
         }
         previous_output_index = Some(output_index);
         let kind = block
             .get("kind")
             .and_then(Value::as_str)
-            .ok_or_else(|| "providerOutputBlock 缺少 kind。".to_string())?;
+            .ok_or_else(|| "providerOutputBlock lacks kind.".to_string())?;
         let item = block
             .get("item")
             .filter(|item| item.is_object())
-            .ok_or_else(|| "providerOutputBlock 缺少原生 item。".to_string())?;
+            .ok_or_else(|| "providerOutputBlock lacks a native item.".to_string())?;
         let valid = match kind {
             "reasoning" => item.get("type").and_then(Value::as_str) == Some("reasoning"),
             "narrative" => {
@@ -681,7 +703,7 @@ fn validate_provider_output_blocks(blocks: &[Value]) -> Result<(), String> {
             _ => false,
         };
         if !valid {
-            return Err("providerOutputBlock 合同无效。".to_string());
+            return Err("Invalid providerOutputBlock contract.".to_string());
         }
     }
     Ok(())
@@ -711,7 +733,7 @@ pub(super) fn validate_provider_search_binding(
             {
                 return Err((
                     "provider_hosted_search_binding_mismatch",
-                    "Provider 请求与 run.started 固定的 hosted search binding 不一致。",
+                    "Provider request differs from the hosted search binding pinned at run.started.",
                 ));
             }
             Ok(())
@@ -719,11 +741,11 @@ pub(super) fn validate_provider_search_binding(
         "kernelAdapter" | "unavailable" if hosted_tools.is_empty() => Ok(()),
         "kernelAdapter" | "unavailable" => Err((
             "provider_hosted_search_binding_mismatch",
-            "当前 run 的搜索执行 owner 不是 Provider。",
+            "The provider does not own search execution in this run.",
         )),
         _ => Err((
             "provider_hosted_search_binding_invalid",
-            "run.started 的搜索执行 owner 无效。",
+            "Invalid search execution owner at run.started.",
         )),
     }
 }

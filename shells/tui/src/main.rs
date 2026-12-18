@@ -46,17 +46,17 @@ const EXIT_ACTION_REQUIRED: i32 = 5;
 
 #[tokio::main]
 async fn main() {
-    let _installation = achbit_host_connection::installation::Installation::current()
-        .expect("The installed program is being updated or its directory is not writable");
     let values: Vec<String> = env::args().skip(1).collect();
     // Language used before connecting only affects startup diagnostics.
     let mut language = startup_language(&values);
+    let _installation = achbit_host_connection::installation::Installation::current()
+        .expect(language.text("tui.window.installation"));
     let args = match Args::parse(values.clone()) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("{error}");
             print_help(language);
-            exit(2);
+            exit(2, language);
         }
     };
     if args.help {
@@ -70,16 +70,19 @@ async fn main() {
     #[cfg(windows)]
     if interactive && !args.in_place && !windows_terminal::is_owned() {
         match windows_terminal::launch(&values) {
-            Ok(status) => exit(status.code().unwrap_or(1)),
+            Ok(status) => exit(status.code().unwrap_or(1), language),
             Err(error) => {
-                eprintln!("AC TUI window: {error}");
-                exit(1);
+                eprintln!(
+                    "{}",
+                    language.format("tui.window.failed", &[error.to_string()])
+                );
+                exit(1, language);
             }
         }
     }
     if args.font != "follow" && (!interactive || args.in_place || !cfg!(windows)) {
         eprintln!("{}", language.text("tui.font.requiresWindow"));
-        exit(2);
+        exit(2, language);
     }
     let local_startup_root = args.api.is_none()
         && env::var_os("ACHBIT_API_URL").is_none()
@@ -95,7 +98,7 @@ async fn main() {
                 "{}",
                 language.format("tui.connectionFailed", &[error.to_string()])
             );
-            exit(1);
+            exit(1, language);
         }
     };
     if args.font_settings {
@@ -118,14 +121,14 @@ async fn main() {
                     }) {
                         eprintln!("{error}");
                         drop(bootstrap);
-                        exit(1);
+                        exit(1, language);
                     }
                 }
             }
             Err(error) => {
                 eprintln!("{}", language.format("tui.settingsReadFailed", &[error]));
                 drop(bootstrap);
-                exit(1);
+                exit(1, language);
             }
         }
         return;
@@ -134,14 +137,14 @@ async fn main() {
         Ok(language) => language,
         Err(error) => {
             eprintln!("{}", language.format("tui.settingsReadFailed", &[error]));
-            exit(1);
+            exit(1, language);
         }
     };
     #[cfg(windows)]
     if interactive && windows_terminal::is_owned() {
         if let Err(error) = fonts::apply(&args.font, language, bootstrap.client()).await {
             eprintln!("{}", language.format("tui.font.failed", &[error]));
-            exit(1);
+            exit(1, language);
         }
     }
     let mut app = TuiApp::new(
@@ -159,7 +162,7 @@ async fn main() {
     if !interactive {
         if let Err(error) = app.bootstrap().await {
             eprintln!("{}", language.format("tui.initializationFailed", &[error]));
-            exit(1);
+            exit(1, language);
         }
     }
 
@@ -176,21 +179,21 @@ async fn main() {
     match result {
         Ok(Some(message)) => {
             eprintln!("{message}");
-            exit(EXIT_ACTION_REQUIRED);
+            exit(EXIT_ACTION_REQUIRED, language);
         }
         Ok(None) => {}
         Err(error) => {
             eprintln!("{}", language.format("tui.failed", &[error.to_string()]));
-            exit(1);
+            exit(1, language);
         }
     }
     #[cfg(windows)]
-    windows_terminal::finish(0);
+    windows_terminal::finish(0, language);
 }
 
-fn exit(code: i32) -> ! {
+fn exit(code: i32, _language: Language) -> ! {
     #[cfg(windows)]
-    windows_terminal::finish(code);
+    windows_terminal::finish(code, _language);
     std::process::exit(code)
 }
 

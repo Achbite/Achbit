@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { resourceKey, type ResourceEntry } from '../../services/conversationResources';
 
 export type ResourceTreeNode = { name: string; parentId?: string; entry?: ResourceEntry; children?: ResourceEntry[]; childIds?: string[]; error?: string };
@@ -36,9 +37,10 @@ export async function loadTreeChildren(id: string, { chinese, currentSignal, rea
 }
 
 function treeChildren(id: string, children: ResourceEntry[], chinese: boolean): Child[] {
+  const language = chinese ? 'zh-CN' : 'en-US';
   const result: Child[] = [];
   const add = (entry: ResourceEntry) => {
-    const name = entry.category === 'session' ? (chinese ? '会话文件' : 'Session files') : entry.name;
+    const name = entry.category === 'session' ? (t(language, 'conversation.resourceTreeLoader.sessionFiles')) : entry.name;
     result.push({ id: resourceKey(entry.resource), data: { entry, parentId: id, name, error: entry.error } });
   };
   if (id !== 'root') {
@@ -47,10 +49,10 @@ function treeChildren(id: string, children: ResourceEntry[], chinese: boolean): 
   }
   children.filter(child => child.category === 'project').forEach(add);
   const groups = [
-    ['reference', chinese ? '引用目录' : 'Referenced folders'],
-    ['attachment', chinese ? '会话附件' : 'Attachments'],
-    ['resource', chinese ? '已授权资源' : 'Granted resources'],
-    ['agent', chinese ? '子代理文件' : 'Agent files'],
+    ['reference', t(language, 'conversation.resourceTreeLoader.referencedFolders')],
+    ['attachment', t(language, 'conversation.resourceTreeLoader.attachments')],
+    ['resource', t(language, 'conversation.resourceTreeLoader.grantedResources')],
+    ['agent', t(language, 'conversation.resourceTreeLoader.agentFiles')],
   ] as const;
   for (const [category, name] of groups) {
     const entries = children.filter(child => child.category === category);

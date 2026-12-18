@@ -70,6 +70,6 @@ Keep reusable conditions, recommendations and expected behavior in the Skill. Ke
 
 ## Package and hand off
 
-Use the front matter supported by the target system in `SKILL.md`. Achbit uses `name` and `description`. Keep supporting references in the same package and link them relatively. Author with the existing file tools, and use the product's plugin-management workflow when installation or update is requested.
+Use the target system's front matter in `SKILL.md`, including the Skill's name and description. Keep supporting references in the same package and link them relatively. Use the target system's installation tools when the user requests installation or an update.
 
 Follow the language and bilingual delivery guidance above. Explain the chosen purpose and scope, and highlight any remaining product decisions. Report source authoring and installed availability separately. For a review-only request, deliver the draft for review.

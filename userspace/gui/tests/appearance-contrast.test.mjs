@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-// TCR and real-browser focus/foreground checks: T-044-Floating_Motion-20261128/delivery.
 const readingInks = { 'reading-link-tint': 'muted', 'reading-link-hover-tint': 'foreground', 'reading-link-visited-tint': 'muted' };
 
 function luminance(color) {

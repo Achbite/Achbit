@@ -1,4 +1,5 @@
 use super::*;
+use achbit_kernel_client::CollaborationSetting;
 use achbit_kernel_client::{ModelConnection, ModelProfile};
 
 pub async fn connections(client: &HttpKernelClient) -> Result<Outcome, String> {
@@ -172,6 +173,10 @@ pub async fn usage(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigCommand {
     Plugins(crate::plugins::PluginCommand),
+    Collaboration {
+        operation: CollaborationSetting,
+        input: Option<String>,
+    },
     Executors,
     RegisterExecutor {
         input: String,
@@ -206,6 +211,30 @@ impl ConfigCommand {
                 Some(Self::Plugins(crate::plugins::PluginCommand::parse(rest)?))
             }
             ["instance"] => Some(Self::Instance),
+            ["templates" | "collaboration", ..] => {
+                use CollaborationSetting::*;
+                let operation = match words.as_slice() {
+                    ["templates", "list"] => ListTemplates,
+                    ["templates", "save"] => SaveTemplate,
+                    ["templates", "delete"] => DeleteTemplate,
+                    ["templates", "apply"] => ApplyTemplate,
+                    ["collaboration", "show"] => ShowTeam,
+                    ["collaboration", "resolve"] => ResolveMember,
+                    ["collaboration", "dispatch"] => Dispatch,
+                    ["collaboration", "bus"] => QueryBus,
+                    ["collaboration", "set-customization"] => SetCustomization,
+                    ["collaboration", "set-reviewer"] => SetReviewer,
+                    ["collaboration", "set-classic"] => SetClassic,
+                    _ => return Err(crate::language().text("cli.collaborationUsage").into()),
+                };
+                if (operation == ListTemplates) == input.is_some() {
+                    return Err(crate::language().text("cli.collaborationUsage").into());
+                }
+                Some(Self::Collaboration {
+                    operation,
+                    input: input.clone(),
+                })
+            }
             ["executors", "list"] => Some(Self::Executors),
             ["executors", "register"] => Some(Self::RegisterExecutor {
                 input: input
@@ -243,6 +272,7 @@ impl ConfigCommand {
                     Self::ConnectionSet { .. }
                         | Self::ProfileSet { .. }
                         | Self::RegisterExecutor { .. }
+                        | Self::Collaboration { .. }
                 )
             )
         {
@@ -303,6 +333,14 @@ pub async fn configure(
     );
     let result = match command {
         ConfigCommand::Plugins(_) => unreachable!("handled above"),
+        ConfigCommand::Collaboration { operation, input } => {
+            let input = input
+                .as_deref()
+                .map(read_config_json)
+                .transpose()?
+                .unwrap_or_else(|| json!({}));
+            client.collaboration_setting(operation, input).await
+        }
         ConfigCommand::Executors => client.executors().await.map(|inventory| json!(inventory)),
         ConfigCommand::RegisterExecutor { input } => {
             let edit = serde_json::from_value::<achbit_kernel_client::ExecutorEdit>(
@@ -380,6 +418,79 @@ pub async fn configure(
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn collaboration_commands_require_scoped_input_and_no_ambient_chat_target() {
+        let parse = |words: &[&str]| Args::parse(words.iter().map(|s| (*s).into()).collect());
+        for (words, expected) in [
+            (
+                vec!["templates", "list"],
+                CollaborationSetting::ListTemplates,
+            ),
+            (
+                vec!["collaboration", "resolve", "--input", "-"],
+                CollaborationSetting::ResolveMember,
+            ),
+            (
+                vec!["collaboration", "dispatch", "--input", "-"],
+                CollaborationSetting::Dispatch,
+            ),
+            (
+                vec!["templates", "save", "--input", "-"],
+                CollaborationSetting::SaveTemplate,
+            ),
+            (
+                vec!["templates", "delete", "--input", "file.json"],
+                CollaborationSetting::DeleteTemplate,
+            ),
+            (
+                vec!["templates", "apply", "--input", "-"],
+                CollaborationSetting::ApplyTemplate,
+            ),
+            (
+                vec!["collaboration", "show", "--input", "-"],
+                CollaborationSetting::ShowTeam,
+            ),
+            (
+                vec!["collaboration", "bus", "--input", "-"],
+                CollaborationSetting::QueryBus,
+            ),
+            (
+                vec!["collaboration", "set-customization", "--input", "-"],
+                CollaborationSetting::SetCustomization,
+            ),
+            (
+                vec!["collaboration", "set-classic", "--input", "-"],
+                CollaborationSetting::SetClassic,
+            ),
+            (
+                vec!["collaboration", "set-reviewer", "--input", "-"],
+                CollaborationSetting::SetReviewer,
+            ),
+        ] {
+            assert!(
+                matches!(parse(&words).unwrap().command, Command::Configure(ConfigCommand::Collaboration {operation,..}) if operation == expected)
+            );
+        }
+        for words in [
+            vec!["templates", "list", "--session", "foreign"],
+            vec!["templates", "list", "--input", "-"],
+            vec!["templates", "delete"],
+            vec![
+                "templates",
+                "apply",
+                "--input",
+                "-",
+                "--api-key-file",
+                "key",
+            ],
+            vec!["templates", "save"],
+            vec!["collaboration", "show"],
+            vec!["collaboration", "call", "--input", "-"],
+        ] {
+            assert!(parse(&words).is_err(), "{words:?}");
+        }
+    }
 
     #[test]
     fn executor_commands_accept_only_the_catalog_operations_and_scoped_options() {

@@ -138,6 +138,7 @@ function eventRow({scope,event,members,task,inspect,tr,name,open,language}:RowPr
   let summary=eventTitle;
   if (fileTitle) summary=tr(fileTitle)+(fileState && !state ? ' · '+statusName(fileState) : '');
   else if (event.type==='task.created' && task) summary=assignment!.heading;
+  else if (event.type==='task.delivery.failed') summary=tr('event.task.delivery.failed');
   else if (f.type==='task.result') summary=tr('bus.delivery');
   else if (event.type==='attempt.failed') summary=failureSummary(event.summary===event.type ? undefined : event.summary,language ?? 'en-US');
   else if ((event.type==='message.sent' || event.type==='message.review.submitted' || event.type==='source.received') && event.summary && event.summary!==event.type) summary=event.summary;

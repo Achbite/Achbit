@@ -6,7 +6,10 @@ pub(crate) async fn conversation_command_submit(
     Json(mut command): Json<Value>,
 ) -> Json<ApiResponse> {
     if command.get("sessionId").and_then(Value::as_str) != Some(&session_id) {
-        return ApiResponse::error("session_identity_mismatch", "命令 sessionId 与路径不一致。");
+        return ApiResponse::error(
+            "session_identity_mismatch",
+            "Command sessionId differs from the request path.",
+        );
     }
     if let Err(error) = check_session_write(&state.gui.lock().expect("gui state lock"), &session_id)
     {
@@ -32,7 +35,7 @@ pub(crate) async fn conversation_command_submit(
         {
             return ApiResponse::error(
                 "filesystem_reference_invalid",
-                "filesystemReferences 必须是数组。",
+                "filesystemReferences must be an array.",
             );
         }
         if let Some(content) = command[field]
@@ -41,7 +44,9 @@ pub(crate) async fn conversation_command_submit(
         {
             let input_id = match command["commandId"].as_str() {
                 Some(id) => id,
-                None => return ApiResponse::error("command_identity_missing", "缺少 commandId。"),
+                None => {
+                    return ApiResponse::error("command_identity_missing", "Missing commandId.")
+                }
             };
             let saved = match save_input_resource(&state, &session_id, input_id, content) {
                 Ok(value) => value,
@@ -133,7 +138,7 @@ pub(crate) async fn conversation_command_submit(
     if command["type"] == "session.workspaces.set" {
         return ApiResponse::error(
             "project_workspace_management_required",
-            "请通过项目工作区管理修改基础目录。",
+            "Use project workspace management to change base directories.",
         );
     }
     if command["type"] == "plan.respond" && command["response"]["kind"] == "confirm" {
@@ -141,10 +146,9 @@ pub(crate) async fn conversation_command_submit(
             return session_service_error(error);
         }
     }
-    let settings_edit = matches!(
-        command["type"].as_str(),
-        Some("session.model-settings.set" | "session.subagent-settings.set")
-    );
+    let settings_edit = command["type"] == "session.subagent-settings.set"
+        || (command["type"] == "session.model-settings.set"
+            && command["rememberAsDefault"] != false);
     let _preferences = if settings_edit {
         Some(state.local_agent.conversation_preferences.lock().await)
     } else {
@@ -189,7 +193,7 @@ pub(crate) async fn conversation_command_submit(
             if let Err(error) = saved {
                 return ApiResponse::error_with_data(
                     "conversation_defaults_save_failed",
-                    format!("会话设置已保存，但新会话默认值未能确认保存：{error}"),
+                    format!("Session settings saved. Could not confirm the defaults for new sessions: {error}"),
                     json!({"sessionCommitted":true,"defaultsSaved":false,"commandReply":reply}),
                 );
             }
@@ -236,7 +240,7 @@ pub(crate) async fn conversation_command_submit(
         let mut gui = state.gui.lock().expect("gui state lock");
         if gui.conversation_catalog_error.is_none() {
             if let Some(mut session) = gui.conversation_catalog.session(&session_id).cloned() {
-                if session.title == "新对话"
+                if crate::host_labels::is_initial_title(&session.title)
                     && session.title_source == Some(ConversationTitleSource::Initial)
                 {
                     if let Some(title) = automatic_title.filter(|title| !title.is_empty()) {
@@ -282,7 +286,7 @@ async fn confirm_plan_workspaces(
     {
         return Err(SessionServiceError::new(
             "conversation_command_invalid",
-            "计划确认命令无效。",
+            "Invalid plan confirmation command.",
         ));
     }
     if plan["planId"] != command["planId"]
@@ -291,7 +295,7 @@ async fn confirm_plan_workspaces(
     {
         return Err(SessionServiceError::new(
             "plan_response_stale",
-            "该计划已关闭或发生变化。",
+            "The plan was closed or changed.",
         ));
     }
     let (project_id, mut roots, bindings) = {
@@ -300,7 +304,7 @@ async fn confirm_plan_workspaces(
             .conversation_catalog
             .session(session_id)
             .ok_or_else(|| {
-                SessionServiceError::new("conversation_session_not_found", "会话不存在。")
+                SessionServiceError::new("conversation_session_not_found", "Session not found.")
             })?;
         let mut bindings = Vec::new();
         for request in requests {
@@ -314,7 +318,7 @@ async fn confirm_plan_workspaces(
                 .ok_or_else(|| {
                     SessionServiceError::new(
                         "plan_workspace_request_changed",
-                        "待加入目录已变化，请重新提交计划。",
+                        "The proposed directories changed. Resubmit the plan.",
                     )
                 })?;
             bindings.push((
@@ -330,7 +334,7 @@ async fn confirm_plan_workspaces(
                 .conversation_catalog
                 .project(project_id)
                 .ok_or_else(|| {
-                    SessionServiceError::new("conversation_project_not_found", "项目不存在。")
+                    SessionServiceError::new("conversation_project_not_found", "Project not found.")
                 })?;
             project
                 .workspace_ids
@@ -342,7 +346,7 @@ async fn confirm_plan_workspaces(
                         .ok_or_else(|| {
                             SessionServiceError::new(
                                 "conversation_workspace_not_found",
-                                "工作区目录不存在。",
+                                "Workspace directory not found.",
                             )
                         })
                 })

@@ -192,7 +192,12 @@ async fn run_job(
             // Standalone legacy members have no owner Session. Their vendor state
             // is attempt-local and disappears when the process is reaped.
             let ephemeral;
-            let home = if let Some(owner) = &job.owner_session {
+            // Keep the order's identity for history, but never resume a previous review.
+            let home = if let Some(owner) = job
+                .owner_session
+                .as_ref()
+                .filter(|_| !job.independent_report)
+            {
                 let runtime = catalog
                     .parent()
                     .ok_or("external_agent_runtime_directory_invalid")?;

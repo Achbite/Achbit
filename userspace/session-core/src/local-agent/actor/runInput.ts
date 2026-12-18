@@ -29,7 +29,7 @@ export async function handleProviderContinuation(
   if (run?.runId !== command.runId || run.status !== 'failed' || !failure || failure.pendingCallIds.length
     || !providerNeedsContinuation(failure.error) || !turn || turn.purpose === 'approvalReview' || turn.outcome !== 'failed'
     || started?.type !== 'run.started') {
-    return port.recordRejection(command, 'provider_continuation_unavailable', '这次模型请求没有可继续的失败回执。');
+    return port.recordRejection(command, 'provider_continuation_unavailable', 'There is no resumable failure receipt for this model request.');
   }
   const runtime = state.runRuntimeSnapshots[command.runId]!;
   const messageId = started.payload.inputMessageId;
@@ -51,10 +51,10 @@ export async function handleMessageEdit(
 ): Promise<CommandReply> {
   const snapshot = await port.loadSnapshot();
   if (snapshot.state.run && !isTerminal(snapshot.state.run.status)) {
-    return await port.recordRejection(command, 'message_edit_run_active', '请等待当前任务结束后再编辑重跑。');
+    return await port.recordRejection(command, 'message_edit_run_active', 'Wait for the current task to end before editing and rerunning.');
   }
   if (command.expectedRevision !== snapshot.state.revision) {
-    return await port.recordRejection(command, 'message_edit_stale', '会话内容已变化，请重新选择要编辑的消息。');
+    return await port.recordRejection(command, 'message_edit_stale', 'The conversation changed. Select the message to edit again.');
   }
   const original = snapshot.state.messages.find((message) => message.messageId === command.messageId);
   const accepted = snapshot.events.find((event) => event.type === 'input.accepted'
@@ -62,7 +62,7 @@ export async function handleMessageEdit(
   const started = snapshot.events.find((event) => event.type === 'run.started'
     && event.payload.inputMessageId === command.messageId);
   if (!original || original.role !== 'user' || original.replyToInteraction || !accepted || !started) {
-    return await port.recordRejection(command, 'message_edit_target_invalid', '只能编辑已结束任务的起始用户消息。');
+    return await port.recordRejection(command, 'message_edit_target_invalid', 'Only the initial user message of a finished task can be edited.');
   }
   const revised: Extract<NewSessionEvent, { type: 'conversation.revised' }> = {
     type: 'conversation.revised', sessionId: port.sessionId,
@@ -89,6 +89,7 @@ interface RunInputOptions {
   projectRunId?: string;
   dutyReadOnly?: boolean;
   projectOpinion?: boolean;
+  classicWorker?: boolean;
   projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[];
 }
 
@@ -104,7 +105,7 @@ async function queueInputIfActive(
       && (!run || run.runId !== command.runId || !['running', 'waiting'].includes(run.status))) {
       return await port.commitCommandWithinWrite(command, [], {
         ...acceptedReply(command), status: 'rejected',
-        error: { code: 'queued_input_run_unavailable', message: '该消息所属的运行已结束或不再接收输入；消息未进入其他运行。' },
+        error: { code: 'queued_input_run_unavailable', message: 'The run ended or stopped accepting input. No other run received this message.' },
       });
     }
     if (!run || !['running', 'waiting'].includes(run.status)) return null;
@@ -115,13 +116,13 @@ async function queueInputIfActive(
     if (command.type === 'message.submit' && command.planMode === 'manual') {
       return await port.commitCommandWithinWrite(command, [], {
         ...acceptedReply(command), status: 'rejected',
-        error: { code: 'plan_run_active', message: '本轮仍在进行；如需先制定计划，请在本轮结束后使用 /plan。' },
+        error: { code: 'plan_run_active', message: 'This turn is active. Use /plan after it ends to start planning.' },
       });
     }
     if (command.type === 'context.focus') {
       return await port.commitCommandWithinWrite(command, [], {
         ...acceptedReply(command), status: 'rejected',
-        error: { code: 'context_focus_run_active', message: '本轮仍在进行；普通消息可以排队。如需压缩上下文，请在本轮结束后使用 /focus。' },
+        error: { code: 'context_focus_run_active', message: 'This turn is active. Regular messages can queue. Use /focus after it ends to compact context.' },
       });
     }
     const runtime = current.state.runRuntimeSnapshots[run.runId];
@@ -132,7 +133,7 @@ async function queueInputIfActive(
       || command.reasoningEffortOverride !== undefined
         && command.reasoningEffortOverride !== (runtime.provider.reasoningEffortOverride ?? null)
     ) {
-      incompatible = '当前运行的模型设置已固定，排队消息不能替换本轮模型或推理设置。';
+      incompatible = 'A queued message cannot override the active run\'s model or reasoning settings.';
     }
     if (incompatible) {
       return await port.commitCommandWithinWrite(command, [], {
@@ -162,23 +163,23 @@ export async function handleRunInput(
   const journalCommand = continuation?.command ?? edit?.command ?? command;
   const manualPlan = command.type === 'message.submit' && command.planMode === 'manual';
   if (manualPlan && !submittedText.trim()) {
-    return await port.recordRejection(journalCommand, 'plan_task_empty', '/plan 后请说明需要制定计划的工作。');
+    return await port.recordRejection(journalCommand, 'plan_task_empty', 'Describe the work to plan after /plan.');
   }
   if (!continuation && !submittedText.trim() && (command.type === 'context.focus' || !command.filesystemReferences?.length)) {
     if (command.type === 'context.focus') {
       return await port.recordRejection(
         command,
         'context_focus_task_empty',
-        '/focus 后请说明接下来要关注什么。',
+        'Specify what to focus on after /focus.',
       );
     }
-    return await port.recordRejection(journalCommand, 'message_empty', '用户消息不能为空。');
+    return await port.recordRejection(journalCommand, 'message_empty', 'A user message cannot be empty.');
   }
   if (command.profileId !== undefined && !validProfileId(command.profileId)) {
-    return await port.recordRejection(command, 'llm_profile_invalid', '模型 Profile 标识无效。');
+    return await port.recordRejection(command, 'llm_profile_invalid', 'Invalid model profile ID.');
   }
   if (command.reasoningEffortOverride !== undefined && !validReasoningOverride(command.reasoningEffortOverride)) {
-    return await port.recordRejection(command, 'session_model_settings_invalid', '推理强度无效。');
+    return await port.recordRejection(command, 'session_model_settings_invalid', 'Invalid reasoning effort.');
   }
   const filesystemReferenceError = validateFilesystemReferences(command.filesystemReferences);
   if (filesystemReferenceError) {
@@ -199,13 +200,13 @@ export async function handleRunInput(
     sequence: current.state.revision + 1, occurredAt: '1970-01-01T00:00:00.000Z',
   }]) : current;
   if (before.state.run && !isTerminal(before.state.run.status)) {
-    return await port.recordRejection(command, 'run_release_pending', '当前运行尚未完成资源释放。');
+    return await port.recordRejection(command, 'run_release_pending', 'Resource release for the current run is still pending.');
   }
   const recipe = recipeForMode(before.state.recipe, before.state.mode);
   const controls = recipe.tools?.controls;
   if (manualPlan && ((controls && !controls.includes('plan.publish'))
     || (recipe.configuration ?? before.state.agentContext?.configuration)?.controls.id === 'none')) {
-    return await port.recordRejection(journalCommand, 'plan_tool_unavailable', '当前 Agent 的工具范围不包含提交计划。');
+    return await port.recordRejection(journalCommand, 'plan_tool_unavailable', 'The current agent cannot submit plans.');
   }
   await port.configureMode(before.state.mode);
   const messageId = continuation?.messageId ?? port.nextId('message');
@@ -260,9 +261,15 @@ export async function handleRunInput(
   if (prepared.runtimeSnapshot.mode !== undefined && prepared.runtimeSnapshot.mode !== before.state.mode) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: prepared.runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'session_mode_preparation_mismatch', '运行模式与已保存的会话选择不一致。');
+    return port.recordRejection(journalCommand, 'session_mode_preparation_mismatch', 'The run mode differs from the saved session mode.');
   }
+  const worker = (options.classicWorker && projectRunId || continuedAssignment?.classicWorker) && !dutyReadOnly;
+  const settings = prepared.runtimeSnapshot.subagentSettings;
   const runtimeSnapshot = { ...prepared.runtimeSnapshot, mode: before.state.mode,
+    ...(worker && settings ? { classicWorker: true as const, subagentSettings: {
+      ...settings, enabled: true, maxConcurrent: Math.min(3, settings.maxConcurrent),
+      maxMembersPerSession: Math.min(3, settings.maxMembersPerSession),
+    } } : {}),
     collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,
     ...(projectRunId || continuedAssignment ? { projectAssignment: true as const } : {}),
     ...(dutyReadOnly || continuedAssignment?.dutyReadOnly ? { dutyReadOnly: true as const } : {}),
@@ -276,13 +283,13 @@ export async function handleRunInput(
   if (continuation && contextStart) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'provider_continuation_model_changed', '模型连接已变更，请选择当前模型后继续对话。');
+    return port.recordRejection(journalCommand, 'provider_continuation_model_changed', 'The model connection changed. Select a current model to continue.');
   }
   if ((contextStart || before.state.contextHandoff?.status === 'reading')
     && !runtimeSnapshot.tools.some(tool => tool.name === 'session.read' && tool.availability === 'callable')) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'model_handoff_reader_unavailable', '当前 Agent 的工具范围不支持读取会话历史，不能接手。');
+    return port.recordRejection(journalCommand, 'model_handoff_reader_unavailable', 'The current agent cannot take over without access to session history.');
   }
   const events = runStartEvents(port, command, options, before, {
     runId, messageId, runtimeSnapshot, reasoningEffortOverride, runWorkspaceBindings, directoryReferences, contextStart,

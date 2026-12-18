@@ -134,7 +134,9 @@ pub(super) fn push_activity_summary(
         activity_summary(language, activity),
         Style::default().fg(Color::DarkGray),
     )));
-    for error in tool_error_lines(activity) {
+    for error in tool_error_lines(activity, |code, message| {
+        language.error_summary(code, message)
+    }) {
         lines.push(Line::from(Span::styled(
             error,
             Style::default().fg(Color::Red),
@@ -188,11 +190,10 @@ pub(super) fn push_activity_summary(
         if activity.status == "active"
             && output.is_none_or(|output| output.stdout.is_empty() && output.stderr.is_empty())
         {
-            lines.push(Line::from(if language == Language::ZhCn {
-                "  尚无输出"
-            } else {
-                "  No output yet"
-            }));
+            lines.push(Line::from(format!(
+                "  {}",
+                language.text("agent.tool.shell.noOutputYet")
+            )));
         }
     }
     lines.push(Line::from(Span::styled(

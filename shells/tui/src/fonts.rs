@@ -46,7 +46,7 @@ pub async fn apply(
     let resources = achbit_host_connection::runtime_root(
         executable
             .parent()
-            .ok_or("TUI executable directory unavailable")?,
+            .ok_or(language.text("tui.font.directory"))?,
     )
     .map_err(|error| error.to_string())?;
     let choice = choice.to_string();
@@ -72,7 +72,7 @@ pub async fn apply(
             let write = child
                 .stdin
                 .take()
-                .ok_or("Font helper input unavailable")?
+                .ok_or(language.text("tui.font.input"))?
                 .write_all(settings.to_string().as_bytes());
             let output = child
                 .wait_with_output()
@@ -83,7 +83,7 @@ pub async fn apply(
             }
             let font: Value =
                 serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-            crate::windows_terminal::apply(&font)
+            crate::windows_terminal::apply(&font, language)
         })
         .await
         .map_err(|error| error.to_string())?;

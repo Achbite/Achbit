@@ -53,7 +53,7 @@ pub(in crate::collaboration) fn settle(
     db: &Connection,
     project_id: &str,
     task_data: &Value,
-    mut attempt_data: Value,
+    attempt_data: Value,
     outcome: &str,
     result: &str,
 ) -> R<Value> {
@@ -69,11 +69,41 @@ pub(in crate::collaboration) fn settle(
     if attempt_data["status"] != "running" && !cancellable {
         return fail("Attempt is not running");
     }
+    finish(db, project_id, task_data, attempt_data, outcome, result)
+}
+
+/// A rejected launch has no running session. Only the Host scheduler can settle it here.
+pub(in crate::collaboration) fn reject_launch(
+    db: &Connection,
+    project_id: &str,
+    task: &Value,
+    reason: &str,
+) -> R<Value> {
+    let attempt = current_attempt(task)?;
+    if !matches!(
+        opt(attempt, "status"),
+        Some("queued" | "running" | "waiting")
+    ) || attempt["registration"]["kind"] != "native"
+    {
+        return fail("No pending native launch");
+    }
+    finish(db, project_id, task, attempt.clone(), "failed", reason)
+}
+
+fn finish(
+    db: &Connection,
+    project_id: &str,
+    task_data: &Value,
+    mut attempt_data: Value,
+    outcome: &str,
+    result: &str,
+) -> R<Value> {
     if outcome == "succeeded"
         && task_data.get("supervises").is_none()
         && task_data.get("reviewWake").is_none()
         && task_data.get("opinionFor").is_none()
         && task_data.get("inboxWake").is_none()
+        && task_data["classic"]["stage"] != "review"
     {
         attempt_data["review"] =
             json!({"decisionId":random_id(db)?,"status":"pending","ownerId":null});
@@ -92,8 +122,12 @@ pub(in crate::collaboration) fn settle(
         &json!({"result":result}),
     )?;
     terminal::freeze(db, project_id, &finished, &attempt_id)?;
-    let hold =
-        if outcome == "succeeded" && current_attempt(&finished)?["review"]["status"] == "pending" {
+    if outcome == "succeeded" && task_data["cancelRequested"] != true {
+        direct::deliver(db, project_id, &finished, &attempt_id, result)?;
+    }
+    let hold = workflow::advance(db, project_id, &finished, outcome)?
+        || if outcome == "succeeded" && current_attempt(&finished)?["review"]["status"] == "pending"
+        {
             opinion::start_configured(db, project_id, &finished)?
         } else {
             false

@@ -45,7 +45,7 @@ use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use achbit_host_connection::process::{spawn_owned_host_process, terminate_owned_process_tree};
 use achbit_host_connection::process::{terminate_owned_process_tree_until, OwnedHostProcess};
 use achbit_host_connection::shell_lifecycle::OwnedHostChildren;
@@ -700,7 +700,7 @@ impl HostConnectionTokens {
         if daemon == proxy {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "Host UI 与 daemon 必须使用不同的本地连接令牌",
+                "Host UI and daemon must use distinct local connection tokens.",
             ));
         }
         let instance_id =
@@ -762,7 +762,9 @@ fn generate_local_identity(
     if validator(&value) {
         Ok(value)
     } else {
-        Err(std::io::Error::other("生成的 Host 本地连接令牌格式无效"))
+        Err(std::io::Error::other(
+            "Generated Host connection token has an invalid format.",
+        ))
     }
 }
 

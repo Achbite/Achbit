@@ -24,7 +24,17 @@ export function activeSessionControls(
   const supportsAgent = runtime.agentToolsEnabled === true && (!selected || selected.includes(SESSION_CONTROL_AGENT))
     && (!stage?.controls || stage.controls.includes(SESSION_CONTROL_AGENT));
   const { hasAgent, canDelegate } = supportsAgent ? agentControlAccess(runtime, events) : { hasAgent: false, canDelegate: false };
-  return sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate, runtime.collaborationRole === 'planner').filter(({ name }) => {
+  const throughCoordinator = runtime.classicWorker === true && usesProjectInbox(runtime)
+    && hasAgent && runtime.agentCapabilities.messaging === true;
+  const definitions = sessionControlToolDefinitions(runtime.agentCapabilities, canDelegate, runtime.collaborationRole === 'planner');
+  if (throughCoordinator) {
+    const agent = definitions.find(definition => definition.name === SESSION_CONTROL_AGENT);
+    if (agent) agent.description = 'Send questions to the coordinator with action=projectSend, type=question, to=[coordinatorId] and text. '
+      + 'A direct question is managed by the Host. Only use projectWait on its messageId if another event interrupts the wait. The coordinator can involve the user. '
+      + 'Deliver work in your final response. Do not send a separate result. ' + agent.description;
+  }
+  return definitions.filter(({ name }) => {
+    if (throughCoordinator && name === SESSION_CONTROL_INTERACTION_REQUEST) return false;
     if (selected && !selected.includes(name) || stage?.controls && !stage.controls.includes(name)) return false;
     if (optional && optionalControlNames.has(name) && !optional.includes(name)) return false;
     if (name === SESSION_CONTROL_AGENT) return hasAgent;
@@ -85,7 +95,7 @@ export function sessionControlToolDefinitions(capabilities?: AgentCapabilities, 
     },
     {
       name: SESSION_CONTROL_ARTIFACT_PRESENT,
-      description: 'Register requested results and review materials in the outputs table by returned artifactId. Use returned references as clickable Markdown links in the reply. For a self-contained HTML demo, show the primary result inline in an achbit-preview fence containing its returned artifact URI. Writing or archiving a file alone does not deliver it. Re-prepare changed files and reuse deliveryId. Keep scripts, logs and images intermediate unless selected for review. Presentation does not load pixels into model context.',
+      description: 'Register requested results and review materials in the outputs table by returned artifactId. Use returned references as clickable Markdown links in the reply. To preview a UI iteration or other self-contained HTML demo, show it inline in an achbit-preview fence containing only its returned artifact URI. Writing or archiving a file alone does not deliver it. Re-prepare changed files to reuse deliveryId. Presentation does not load pixels into model context.',
       inputSchema: { type: 'object', additionalProperties: false, required: ['items'], properties: {
         items: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
           required: ['artifactId', 'label'], properties: {
@@ -188,7 +198,7 @@ export function decodeSessionControlCall(
     if (!Array.isArray(input.pluginUris) || input.pluginUris.length < 1
       || input.pluginUris.some(uri => typeof uri !== 'string' || !/^plugin:\/\/[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(uri))
       || new Set(input.pluginUris).size !== input.pluginUris.length) {
-      throw new SessionControlError('plugin_selection_invalid', 'pluginUris 必须包含至少一个不重复的已发现插件 URI。', '$.pluginUris');
+      throw new SessionControlError('plugin_selection_invalid', 'pluginUris must be a nonempty array of discovered plugin URIs without duplicates.', '$.pluginUris');
     }
     return { kind: 'pluginActivate', callId: canonicalCallId, pluginUris: input.pluginUris as string[] };
   }

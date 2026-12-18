@@ -66,7 +66,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
   const property = '--conversation-composer-overlap';
   const dock = shell.querySelector<HTMLElement>(':scope > .conversation-change-dock');
   const setInset = (name: string, height: number) => {
-    const value = height > 0 ? `${Math.ceil(height)}px` : '';
+    const value = height > 0 ? `${height}px` : '';
     if (viewport.style.getPropertyValue(name) === value) return;
     if (value) viewport.style.setProperty(name, value);
     else viewport.style.removeProperty(name);
@@ -83,7 +83,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
     }
     let overlap = 0;
     let clearance = 0;
-    let controlsInset = 0;
+    let editorOverlap = 0;
     if (ready) {
       const bottom = viewport.getBoundingClientRect().bottom;
       const box = surface.getBoundingClientRect();
@@ -102,13 +102,10 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
         const rect = row.getBoundingClientRect();
         if (rect.height > 0 && rect.width > 0) overlap = Math.min(overlap, rect.top - bottom);
       }
-      // In split view the disclosure floats above the editor. Move the fade, not the scroll range.
-      if (dock && shell.matches('.local-agent__composer-shell--reader') && getComputedStyle(dock).position === 'absolute') {
-        controlsInset = bottom + overlap - dock.getBoundingClientRect().top;
-      }
+      if (readingBehindEditor) editorOverlap = bottom + overlap - box.top;
     }
-    setInset('--reading-clearance', clearance);
-    setInset('--reader-controls-inset', controlsInset);
+    setInset('--reading-clearance', Math.ceil(clearance));
+    setInset('--selection-scroll-inset', editorOverlap);
     const value = `${overlap}px`;
     if (viewport.style.getPropertyValue(property) !== value) viewport.style.setProperty(property, value);
   };
@@ -120,10 +117,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
   // An empty dock and a populated one can have exactly the same outer dimensions.
   const children = new MutationObserver(update);
   children.observe(shell, { childList: true });
-  if (dock) {
-    resize.observe(dock);
-    children.observe(dock, { childList: true, attributeFilter: ['style'] });
-  }
+  if (dock) children.observe(dock, { childList: true });
   update();
   return () => {
     children.disconnect();
@@ -132,7 +126,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
       boundaries.delete(viewport);
       viewport.style.removeProperty(property);
       viewport.style.removeProperty('--reading-clearance');
-      viewport.style.removeProperty('--reader-controls-inset');
+      viewport.style.removeProperty('--selection-scroll-inset');
     }
   };
 }

@@ -81,7 +81,7 @@ export function useConversationBodyLinks(source: SessionProjection | ReaderLinkS
       if (id !== requestId.current) return;
       if (local) {
         if (!local.absolute && 'absoluteOnly' in source && source.absoluteOnly) {
-          throw new Error(language === 'zh-CN' ? '此消息没有可确认的相对路径起点。' : 'The original folder for this relative path is unavailable.');
+          throw new Error(t(language, 'conversation.useConversationBodyLinks.missingSourceFolder'));
         }
         const reference = document?.reference;
         let target = local;

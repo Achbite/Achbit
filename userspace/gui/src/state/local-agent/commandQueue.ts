@@ -1,6 +1,6 @@
 import type { CommandReply, ConversationCommand } from '@achbit/protocol';
 import { useSettingsStore } from '../settingsStore';
-import { normalizeUiLanguage } from '../../i18n';
+import { t, normalizeUiLanguage } from '../../i18n';
 import { uiEvents } from '../uiEvents';
 import { dismissUnappliedInputs } from '../unappliedInputReminders';
 import { ConversationRequestError, submitLocalAgentCommand } from '../../services/localAgentApi';
@@ -103,9 +103,9 @@ export function createCommandQueue(context: CommandView, cache: ProjectionCache)
         dismissUnappliedInputs(command.sessionId, previousReminders);
       } catch (error) {
         // The message is already accepted; a UI receipt failure must never turn it into a failed send.
-        const zh = normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']) === 'zh-CN';
+        const language = normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']);
         uiEvents.publish({ key: `unapplied-dismissal:${command.commandId}`, sessionId: command.sessionId, tone: 'warning',
-          text: `${zh ? '消息已提交，但未能保存旧提醒的关闭状态' : 'Message submitted, but the previous reminders could not be dismissed'}: ${errorMessage(error)}` });
+          text: `${t(language, 'conversation.commandQueue.reminderPending')}: ${errorMessage(error)}` });
       }
     }
     const rejection = reply.status === 'rejected' ? commandRejectionMessage(reply) : null;

@@ -1,0 +1,222 @@
+use super::*;
+
+#[test]
+fn only_callback_bind_failure_reports_the_listener_reason() {
+    let response = StartFailure::Callback(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+        .response()
+        .0;
+    assert_eq!(
+        response.error.as_deref(),
+        Some("authentication_start_failed")
+    );
+    assert_eq!(
+        response.data.unwrap()["reason"],
+        "oauth_callback_bind_failed"
+    );
+    let detail = response.message.unwrap();
+    assert!(detail.contains("1455") && detail.is_ascii(), "{detail}");
+    let other = StartFailure::from("Invalid sign-in method.").response().0;
+    assert_eq!(other.error.as_deref(), Some("authentication_start_failed"));
+    assert!(other.data.is_none());
+}
+
+fn refresh_response(status: u16, body: Value) -> reqwest::Response {
+    axum::http::Response::builder()
+        .status(status)
+        .body(body.to_string())
+        .unwrap()
+        .into()
+}
+
+#[tokio::test]
+async fn refresh_rejection_is_actionable_and_does_not_echo_server_details() {
+    let failure = checked_refresh(refresh_response(
+        401,
+        json!({"error":{"code":"refresh_token_reused", "message":"private response"}}),
+    ))
+    .await
+    .unwrap_err();
+    assert!(failure.needs_login);
+    let result = failure.message;
+    assert!(result.contains("401"), "{result}");
+    assert!(result.contains("sign in again"), "{result}");
+    assert!(result.contains("refresh_token_reused"), "{result}");
+    assert!(!result.contains("private response"));
+}
+
+#[tokio::test]
+async fn transient_or_unrecognized_failures_do_not_invalidate_login() {
+    for (status, body) in [
+        (401, json!({"error":{"code":"private response"}})),
+        (429, json!({"error":"invalid_grant"})),
+        (503, json!({"error":{"code":"refresh_token_expired"}})),
+        (403, json!({"error":"access_denied"})),
+    ] {
+        let failure = checked_refresh(refresh_response(status, body))
+            .await
+            .unwrap_err();
+        assert!(!failure.needs_login);
+        assert!(failure.message.contains(&status.to_string()));
+        assert!(!failure.message.contains("private response"));
+    }
+    assert!(
+        checked_refresh(refresh_response(400, json!({"error":"invalid_grant"})))
+            .await
+            .unwrap_err()
+            .needs_login
+    );
+}
+
+fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
+    let root = tempfile::tempdir().unwrap();
+    let mut gui = GuiState::open_at(root.path()).unwrap();
+    let mut profiles = crate::llm_profiles::fixture_profiles();
+    profiles["connections"][0] = json!({
+        "id":"connection:fixture", "name":"Codex","adapterId":"openai-codex",
+        "billingMode":"subscription","baseUrl":"https://chatgpt.com/backend-api/codex",
+        "credentialKind":"oauth"
+    });
+    profiles["profiles"][0]["model"] = json!("gpt-6.3-astra");
+    model_connections::store(&mut gui, profiles, None).unwrap();
+    let previous = Credential {
+        access_token: "test-old".into(),
+        refresh_token: "test-before".into(),
+        account_id: "example".into(),
+        expires_at: 0,
+        label: "fixture".into(),
+        plan: None,
+    };
+    write_credential(&mut gui, "connection:fixture", &previous).unwrap();
+    let bound = model_connections::connection(&gui, "connection:fixture").unwrap();
+    (root, gui, bound, previous)
+}
+
+#[tokio::test]
+async fn a_rejected_subscription_is_recoverable_without_deleting_the_saved_login() {
+    let (_root, mut gui, bound, previous) = fixture();
+    let failure = checked_refresh(refresh_response(
+        401,
+        json!({"error":{"code":"refresh_token_expired"}}),
+    ))
+    .await;
+    assert!(finish_refresh(&mut gui, &bound, &previous, failure).is_err());
+    assert_eq!(
+        model_connections::summary(&gui).unwrap()["connections"][0]["authStatus"],
+        "needsLogin"
+    );
+    assert!(model_connections::read_secret(&gui, &bound)
+        .unwrap()
+        .is_some());
+    assert!(current_grant(&gui, &bound)
+        .err()
+        .unwrap()
+        .contains("refresh_token_expired"));
+    let same = model_connections::document(&gui).unwrap();
+    model_connections::store(&mut gui, same, None).unwrap();
+    assert!(current_grant(&gui, &bound).is_err());
+
+    let new = Credential {
+        refresh_token: "test-after".into(),
+        expires_at: now_ms() + 600_000,
+        ..previous.clone()
+    };
+    write_credential(&mut gui, &bound.id, &new).unwrap();
+    assert_eq!(
+        model_connections::summary(&gui).unwrap()["connections"][0]["authStatus"],
+        "ready"
+    );
+    let gui = Arc::new(Mutex::new(gui));
+    assert!(AuthService::default()
+        .credential(&gui, &bound, Some("example"), &reqwest::Client::new())
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn a_rotated_grant_is_saved_for_the_next_host_and_a_late_failure_cannot_reject_it() {
+    let (root, mut gui, bound, previous) = fixture();
+    let claims = json!({"https://api.openai.com/auth": {"chatgpt_account_id":"example"}});
+    let access = format!(
+        "fixture.{}.fixture",
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let result = checked_refresh(refresh_response(
+        200,
+        json!({
+            "access_token": access, "refresh_token": "test-rotated", "expires_in": 3600
+        }),
+    ))
+    .await;
+    let next = finish_refresh(&mut gui, &bound, &previous, result).unwrap();
+    assert_eq!(next.refresh_token, "test-rotated");
+    assert_eq!(next.label, previous.label);
+    drop(gui);
+    let mut gui = GuiState::open_at(root.path()).unwrap();
+    let late = checked_refresh(refresh_response(
+        401,
+        json!({"error":{"code":"refresh_token_reused"}}),
+    ))
+    .await;
+    let selected = finish_refresh(&mut gui, &bound, &previous, late).unwrap();
+    assert_eq!(selected.access_token, access);
+    assert_eq!(
+        current_grant(&gui, &bound).unwrap().refresh_token,
+        "test-rotated"
+    );
+}
+
+#[tokio::test]
+async fn late_refresh_cannot_replace_or_reject_a_new_sign_in() {
+    let (_root, mut gui, bound, previous) = fixture();
+    let mut new = Credential {
+        refresh_token: "test-after".into(),
+        expires_at: now_ms() + 600_000,
+        ..previous.clone()
+    };
+    write_credential(&mut gui, &bound.id, &new).unwrap();
+    let rejected = checked_refresh(refresh_response(401, json!({"error":"invalid_grant"}))).await;
+    let result = finish_refresh(&mut gui, &bound, &previous, rejected).unwrap();
+    assert_eq!(result.refresh_token, "test-after");
+    assert!(gui.rejected_subscriptions.is_empty());
+    new.account_id = "other".into();
+    write_credential(&mut gui, &bound.id, &new).unwrap();
+    assert!(finish_refresh(&mut gui, &bound, &previous, Ok(json!({})))
+        .err()
+        .unwrap()
+        .contains("account binding"));
+    assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "other");
+}
+
+#[tokio::test]
+async fn browser_callback_uses_the_selected_locale_without_claiming_login_success() {
+    for lang in ["zh-CN", "en-US"] {
+        let labels = host_labels::for_settings(&json!({"workbench.language":lang}));
+        let (sender, receiver) = oneshot::channel();
+        let state = CallbackState {
+            labels,
+            state: "expected".into(),
+            sender: Arc::new(Mutex::new(Some(sender))),
+        };
+        let wrong = callback(State(state.clone()), Query(HashMap::new())).await;
+        assert_eq!(
+            wrong,
+            (StatusCode::BAD_REQUEST, labels.callback_mismatch.as_str())
+        );
+        let input = HashMap::from([
+            ("state".into(), "expected".into()),
+            ("code".into(), "fixture".into()),
+        ]);
+        let accepted = callback(State(state.clone()), Query(input.clone())).await;
+        assert_eq!(accepted.1, labels.callback_received);
+        assert!(accepted.1.contains(if lang == "en-US" {
+            "check sign-in status"
+        } else {
+            "查看登录结果"
+        }));
+        assert_eq!(receiver.await.unwrap().unwrap(), "fixture");
+        assert_eq!(
+            callback(State(state), Query(input)).await.1,
+            labels.callback_incomplete
+        );
+    }
+}

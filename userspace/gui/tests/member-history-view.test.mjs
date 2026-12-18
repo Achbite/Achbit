@@ -85,7 +85,6 @@ test('loading, legitimate final-only history and failed vendor history are disti
   assert.doesNotMatch(view({ ...unavailable, detail: { attempt: { ...failed, historySource: { ...failed.historySource, reason: 'unsupported' } } } }), /重新读取/);
 });
 
-// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/三层复审-20261211/release-stabilization/GUI-TCR.md
 test('attempt paging retains a requested stream across overlapping and disjoint live windows', async t => {
   const [{ updateAttemptReading, retainAttemptPage, appendAttemptPage }] = await loadGuiModules(t, [path + 'memberAttemptHistory.ts']);
   const receipt = (first, last, before, driver = 'codex') => {

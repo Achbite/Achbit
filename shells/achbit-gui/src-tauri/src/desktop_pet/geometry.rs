@@ -23,6 +23,40 @@ impl Frame {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Bounds {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl Bounds {
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
+        }
+    }
+
+    // Only the part of a shared edge covered by both work areas is traversable.
+    pub fn fits_across(self, a: Self, b: Self) -> bool {
+        let horizontal = (a.right == b.left || b.right == a.left)
+            && self.top >= a.top.max(b.top)
+            && self.bottom <= a.bottom.min(b.bottom)
+            && self.left >= a.left.min(b.left)
+            && self.right <= a.right.max(b.right);
+        let vertical = (a.bottom == b.top || b.bottom == a.top)
+            && self.left >= a.left.max(b.left)
+            && self.right <= a.right.min(b.right)
+            && self.top >= a.top.min(b.top)
+            && self.bottom <= a.bottom.max(b.bottom);
+        horizontal || vertical
+    }
+}
+
 // Remember no dimensions. A name can survive a resolution or layout change,
 // but identical models can share one name and are distinguished by origin.
 #[derive(Clone, PartialEq)]
@@ -49,6 +83,23 @@ impl ScreenAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_pet_can_straddle_only_a_continuous_work_area() {
+        let main = Bounds::new(0., 0., 3840., 2088.);
+        let right = Bounds::new(3840., 0., 3840., 2088.);
+        for x in [3835., 3845.] {
+            let pet = Bounds::new(x - 64., 1361., 128., 128.);
+            assert!(pet.fits_across(main, right));
+            assert!(pet.fits_across(right, main));
+            assert!(!pet.fits_across(main, Bounds::new(3880., 0., 3840., 2088.)));
+            assert!(!pet.fits_across(main, Bounds::new(3840., 1400., 3840., 2088.)));
+        }
+        let above = Bounds::new(-100., -1080., 1920., 1080.);
+        assert!(Bounds::new(64., -40., 128., 128.).fits_across(main, above));
+        assert!(!Bounds::new(-20., -40., 128., 128.).fits_across(main, above));
+        assert!(!Bounds::new(-20., 300., 128., 128.).fits_across(main, right));
+    }
 
     #[test]
     fn resize_finds_the_live_display_or_returns_to_the_workbench() {

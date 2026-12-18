@@ -1,3 +1,4 @@
+import type { ProjectDeliveryMode } from '../collaboration.js';
 import { type AgentHelperSpec, teamKey, decodeAgentHelpers } from '../agentTeam.js';
 import type { JsonObject } from './versions.js';
 import { type LlmReasoningEffort, type LlmThinkingMode, isLlmReasoningEffort } from '../llm.js';
@@ -184,8 +185,8 @@ export type AgentOperation =
       roleDescription?:string; canDelegate?:boolean; canBroadcast?:boolean; contacts?:string[];
       subscriptions?:string[]; sendTypes?:string[]; receiveTypes?:string[] }
       & ({registrationId:string; executor?:never} | {executor:ProjectCustomExecutor | ProjectVendorExecutor; registrationId?:never}))
-  | ({ action: 'projectAssign'; requiredForAcceptance?:boolean; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
-  | { action: 'projectSend'; to: string[]; text: string; replyTo?: string; type?: string; tags?: string[]; subscribers?: boolean; broadcast?: boolean }
+  | ({ action: 'projectAssign'; deliverTo?:string; deliveryMode?: ProjectDeliveryMode; classicWorkerIds?:string[]; requiredForAcceptance?:boolean; task: string; referenceIds?:string[]; reviewerId?:string; failureReviewerId?:string; consult?: {member:string;topic:string}[]; model?:string; effort?:string } & ({ member: string; memberId?: never } | { memberId: string; member?: never }))
+  | { action: 'projectSend'; deliveryMode?: ProjectDeliveryMode; to: string[]; text: string; replyTo?: string; type?: string; tags?: string[]; subscribers?: boolean; broadcast?: boolean }
   | { action: 'projectInspect' | 'projectRetry'; taskId: string; attemptId: string }
   | ({action:'projectSetFailureReviewer'} & ({reviewerId:string}|{templateId:string;roleId:string}))
   | { action: 'projectConfigureModel'; member: string; model?: string; effort?: LlmReasoningEffort | 'inherit' }

@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExternalJob {
+    pub(crate) independent_report: bool,
     pub(crate) inbox_wake: bool,
     pub(crate) owner_session: Option<String>,
     pub(crate) project_id: String,
@@ -137,22 +138,30 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
         };
         let root = opt(&workspace, "cwd").map(String::from);
         let base = id(reg, "id")?;
+        let independent_report = workflow::independent(&task_data);
         let mut prompt = String::new();
-        if let Some(role) = opt(&attempt_data, "roleDescription") {
+        if let Some(role) = opt(&attempt_data, "roleDescription").filter(|_| !independent_report) {
             prompt.push_str(role);
             prompt.push_str("\n\n");
         }
-        prompt.push_str(&assignment(&task_data, &attempt_data)?);
-        let choices = vendor_inputs::confirmed_choices(db, &project_id, &task_data, reg)?;
-        if !choices.is_empty() {
-            prompt.push_str("\n\nYour confirmed user choices for this order, in chronological order. Use them in this task unless the user requests a change:\n");
-            prompt.push_str(&json!(choices).to_string());
-        }
-        prompt.push_str(&supervision::external_experience(
+        prompt.push_str(&workflow::assignment(
             db,
             &project_id,
             &task_data,
+            &attempt_data,
         )?);
+        if !independent_report {
+            let choices = vendor_inputs::confirmed_choices(db, &project_id, &task_data, reg)?;
+            if !choices.is_empty() {
+                prompt.push_str("\n\nYour confirmed user choices for this order, in chronological order. Use them in this task unless the user requests a change:\n");
+                prompt.push_str(&json!(choices).to_string());
+            }
+            prompt.push_str(&supervision::external_experience(
+                db,
+                &project_id,
+                &task_data,
+            )?);
+        }
         let materials = task_materials::external_paths(db, &project_id, &task_data);
         let materials = match materials {
             Ok(items) => items,
@@ -175,7 +184,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             prompt.push_str("\n\nRead the resources selected for this assignment: ");
             prompt.push_str(&json!(manifest).to_string());
         }
-        if let Some(checkpoint) = opt(&attempt_data, "checkpoint") {
+        if let Some(checkpoint) = opt(&attempt_data, "checkpoint").filter(|_| !independent_report) {
             prompt.push_str("\n\nResume this task from its saved checkpoint:\n");
             prompt.push_str(checkpoint);
             if attempt_data["handoffDeliveryId"].is_string() {
@@ -214,9 +223,13 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
         };
         let owner_session = opt(&task_data, "ownerSessionId").map(str::to_owned);
         let vendor_execution = cfg!(target_os = "macos")
+            && !independent_report
             && owner_session.is_some()
             && reg["executionMode"] == "vendor";
-        if owner_session.is_some() && req(reg, "kind")? != "custom" {
+        if independent_report {
+            prompt.push_str("\n\nRead-only project workspace: ");
+            prompt.push_str(&root);
+        } else if owner_session.is_some() && req(reg, "kind")? != "custom" {
             prompt.push_str(concat!(
                 "\n\nFor text and mailbox assignments, the assignment, incoming messages and checkpoint supply your working materials. ",
                 "Use project_mailbox with member.contacts to find teammates, message.send for handoffs and message.wait for a needed reply. ",
@@ -231,6 +244,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             prompt.push_str(&root);
         }
         return Ok(Some(ExternalJob {
+            independent_report,
             inbox_wake: task_data["inboxWake"] == true,
             owner_session,
             project_id: project_id,
@@ -244,8 +258,11 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             kind: req(reg, "kind")?.into(),
             provider_profile: opt(reg, "providerProfile").map(str::to_owned),
             expected_endpoint: opt(reg, "expectedEndpoint").map(str::to_owned),
-            official_subagents: opt(reg, "officialSubagents")
-                .map(|journal_path| journal_path == "allowed"),
+            official_subagents: if independent_report {
+                Some(false)
+            } else {
+                opt(reg, "officialSubagents").map(|policy| policy == "allowed")
+            },
             transport: opt(reg, "transport").unwrap_or("native-protocol").into(),
             args: reg["args"]
                 .as_array()
@@ -261,7 +278,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             prompt,
             workspace: PathBuf::from(root),
             reference_paths: materials.into_iter().map(|(_, path)| path).collect(),
-            network_access: reg["networkAccess"] == true,
+            network_access: !independent_report && reg["networkAccess"] == true,
             vendor_execution,
             revision: reg["revision"].as_i64().unwrap_or(1),
         }));

@@ -6,6 +6,7 @@ import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { Button, DisclosureSummary, NativeSelect, ToggleSwitch, UiIcon } from '../../ui-components';
 import { CollaborationErrorNotice } from './CollaborationErrorNotice';
+import { ClassicTeamEditor } from './ClassicTeamEditor';
 import { DutyEditor } from './ProjectEditors';
 import { MessageReviewRules } from './ProjectGovernance';
 import type { TeamSettingsTarget } from './TeamSettingsButton';
@@ -29,6 +30,7 @@ function TeamSettings({ team, language, active, onBack }: SettingsProps) {
   const { snapshot, error, refresh } = useProject(team?.projectId ?? null, active, team?.scopeSessionId ?? null);
   const title = useLocalAgentStore(state => state.catalog.sessions.find(s => s.id === team?.scopeSessionId)?.title);
   const [rule, setRule] = useState<CollaborationRule | null>(null);
+  const [classic, setClassic] = useState(false);
   const [busy, setBusy] = useState(false);
   const preview = useRef(0);
   const [result, setResult] = useState<{ field: string; message: string; error?: boolean } | null>(null);
@@ -65,6 +67,14 @@ function TeamSettings({ team, language, active, onBack }: SettingsProps) {
     {team && !snapshot && !error && <p role="status">{tr('loading')}</p>}
     {team && snapshot && <>
       <section className="settings-group">
+        {coordinator && <div className="settings-field settings-field--compact">
+          <span><strong>{tr('classicSource')}</strong><small className="settings-field__description">
+            {coordinator.classicTeam ? tr('classicTeam') : tr('customTeam')}
+          </small></span>
+          <Button size="compact" disabled={busy} onClick={() => setClassic(true)}>{tr('classicSetup')}</Button>
+        </div>}
+        {classic && <ClassicTeamEditor language={language} snapshot={snapshot}
+          onClose={()=>setClassic(false)} onSave={()=>{setClassic(false);refresh();}}/>}
         <label className="settings-field settings-field--compact">
           <span><strong>{tr('fullConfiguration')}</strong><small id={permissionHintId} className="settings-field__description">{tr('allowCustomMembers')}</small></span>
           <ToggleSwitch aria-label={tr('fullConfiguration')} aria-describedby={`${scopeId} ${permissionHintId}`} disabled={busy} checked={snapshot.allowCustomMembers === true}

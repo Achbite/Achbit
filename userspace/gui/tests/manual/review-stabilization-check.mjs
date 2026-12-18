@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/三层复审-20261211/release-stabilization/GUI-TCR.md
 export async function checkReviewStabilization({ navigate, evaluate, until, click, frame, record }) {
   const path = '/fixture/lifecycle-composer', theme = '/fixture/lifecycle-theme';
   const status = id => `displayFixture.statuses[${JSON.stringify(id)}]`;
@@ -49,8 +48,7 @@ export async function checkReviewStabilization({ navigate, evaluate, until, clic
 
   await navigate('send-echo',{scene:'reading-rail','member-reading':'1','member-live':'1','member-pages':'1'});
   await evaluate('echoFixture.readingContent("project")');
-  await until('document.querySelector("#project-work-open")');
-  await click('#project-work-open');
+  await until('document.querySelector(".project-rail-expanded [data-project-dispatch]")');
   const member='.project-session-members [data-history-member="helper"]';await until(`document.querySelector('${member}')`);await click(member);
   const attempt='.project-member-history .member-flow-attempt[data-attempt-id="A"]';
   const activity='[data-source-item="paged-199"]';

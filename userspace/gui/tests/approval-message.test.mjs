@@ -19,3 +19,20 @@ test('writing a message is a separate view of a specific approval; it never disp
     if(text.pendingInteraction) assert.equal(composerDecisionView(c,offered.concurrentDecisionKey).foregroundInteractionId,'q');
   }
 });
+
+test('approval summaries localize the wrapper and retain commands, host reasons and custom warnings', async t => {
+  const { approvalSummary } = await loadGuiModule(t, '/src/components/local-agent/ApprovalOperationDetails.tsx');
+  const command = 'echo "{1} 测试"\necho done';
+  const reason = 'Need {0}';
+  const preview = {
+    operation: { toolName: 'bash', executionScope: 'host', arguments: { command, requestHostPermission: reason } },
+    logicalTargets: ['.'], summary: 'With host user permissions: Run bash: ' + command + '\n' + reason,
+  };
+  const chinese = '以宿主用户权限执行 bash：' + command + '\n' + reason;
+  assert.equal(approvalSummary(preview, 'zh-CN'), chinese);
+  assert.equal(approvalSummary({ ...preview, summary: chinese }, 'en-US'), preview.summary);
+  assert.equal(approvalSummary({ ...preview, summary: 'custom' }, 'zh-CN'), 'custom');
+  assert.equal(approvalSummary({ summary: chinese }, 'en-US'), chinese);
+  const read = { logicalTargets: ['a', 'b'], summary: 'Run fs.read: a, b', operation: { toolName: 'fs.read', arguments: {} } };
+  assert.equal(approvalSummary(read, 'zh-CN'), '执行 fs.read：a, b');
+});

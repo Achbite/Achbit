@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/frontend-fixes-20261113/TCR.md.
 // Real browser/remote picker, with explicit failure and out-of-order read fixtures.
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';

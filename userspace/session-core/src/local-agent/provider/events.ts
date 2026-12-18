@@ -7,13 +7,13 @@ export function decodeProviderUsage(data: Record<string, unknown>, hasHostedStep
   const value = data.usage;
   if (value === undefined) return undefined;
   if (!isRecord(value)) {
-    throw new LoopFailure('provider_usage_invalid', 'Provider 完成事件中的 usage 不是对象。');
+    throw new LoopFailure('provider_usage_invalid', 'Provider completion usage is not an object.');
   }
   const count = (field: string, minimum = 0): number => {
     const raw = value[field];
     if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < minimum) {
       const actual = typeof raw === 'number' || raw == null ? String(raw) : typeof raw;
-      throw new LoopFailure('provider_usage_invalid', `${field}=${actual}，需要不小于 ${minimum} 的安全整数。`);
+      throw new LoopFailure('provider_usage_invalid', `${field}=${actual} must be a safe integer of at least ${minimum}.`);
     }
     return raw;
   };
@@ -24,15 +24,15 @@ export function decodeProviderUsage(data: Record<string, unknown>, hasHostedStep
   const cacheReadInputTokens = Object.hasOwn(value, 'cacheReadInputTokens') ? count('cacheReadInputTokens') : undefined;
   const cacheMissInputTokens = Object.hasOwn(value, 'cacheMissInputTokens') ? count('cacheMissInputTokens') : undefined;
   if (reasoningOutputTokens !== undefined && reasoningOutputTokens > outputTokens) {
-    throw new LoopFailure('provider_usage_invalid', `reasoningOutputTokens=${reasoningOutputTokens} 超过 outputTokens=${outputTokens}。`);
+    throw new LoopFailure('provider_usage_invalid', `reasoningOutputTokens=${reasoningOutputTokens} exceeds outputTokens=${outputTokens}.`);
   }
   const total = inputTokens + outputTokens;
   if (!Number.isSafeInteger(total)) {
-    throw new LoopFailure('provider_usage_invalid', `inputTokens=${inputTokens} 与 outputTokens=${outputTokens} 之和超出安全整数范围。`);
+    throw new LoopFailure('provider_usage_invalid', `The sum of inputTokens=${inputTokens} and outputTokens=${outputTokens} exceeds the safe integer range.`);
   }
   if (cacheReadInputTokens !== undefined || cacheMissInputTokens !== undefined) {
     if (cacheReadInputTokens === undefined || cacheMissInputTokens === undefined || cacheReadInputTokens + cacheMissInputTokens !== inputTokens) {
-      throw new LoopFailure('provider_usage_invalid', `cacheReadInputTokens=${cacheReadInputTokens ?? '缺失'} 和 cacheMissInputTokens=${cacheMissInputTokens ?? '缺失'} 应完整划分 inputTokens=${inputTokens}。`);
+      throw new LoopFailure('provider_usage_invalid', `cacheReadInputTokens=${cacheReadInputTokens ?? 'missing'} and cacheMissInputTokens=${cacheMissInputTokens ?? 'missing'} must completely partition inputTokens=${inputTokens}.`);
     }
   }
   const usage = {
@@ -50,6 +50,6 @@ export function decodeProviderUsage(data: Record<string, unknown>, hasHostedStep
 
 export function assertProviderEvent(event: ProviderEvent, requestId: string): void {
   if (event.requestId !== requestId) {
-    throw new LoopFailure('provider_request_identity_mismatch', 'Provider 事件属于其他请求。');
+    throw new LoopFailure('provider_request_identity_mismatch', 'The provider event belongs to another request.');
   }
 }

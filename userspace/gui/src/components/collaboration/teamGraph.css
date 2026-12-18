@@ -1,0 +1,86 @@
+.team-graph-outlet:empty { display: none; }
+.local-agent__viewport > .team-graph-outlet:not(:empty) {
+  position: absolute;
+  inset: 0;
+  padding: 20px clamp(14px, 3vw, 26px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+/* Keep the reading position. A nested toolbar can opt into visibility, but not out of opacity. */
+.local-agent__viewport > .local-agent__body[inert] { visibility: hidden; opacity: 0; }
+.team-graph-outlet .team-graph { min-height: 0; }
+.team-graph-outlet .team-graph-scroll { max-block-size: none; }
+.team-graph-outlet .team-graph-toolbar {
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  margin-block: -6px;
+  padding-block: 6px;
+  background: var(--ac-surface);
+}
+.team-graph-outlet .team-map-node { scroll-margin-block: 100px 15px; }
+@media (max-height: 780px) {
+  .local-agent__viewport > .team-graph-outlet:not(:empty) { padding-block: 12px; }
+  .team-graph-outlet .team-graph { row-gap: 7px; }
+  .team-graph-outlet .team-graph-toolbar { top: -12px; }
+}
+.team-graph {
+  margin-inline: auto;
+  max-inline-size: 760px;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-body);
+  line-height: 1.5;
+  scroll-margin-block: 18px;
+}
+.team-graph:focus { outline: none; }
+.team-graph:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: 3px; }
+.team-graph > small, .team-graph-events small, .team-graph .team-map-node small { color: var(--ac-muted); }
+.team-graph > .ac-panel-header { justify-content: space-between; }
+.team-graph > .ac-panel-header + small { margin-top: -7px; font-variant-numeric: tabular-nums; }
+.team-graph-tabs, .team-graph-pairs, .team-graph-legend { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+.team-graph-tabs { gap: 4px; }
+.team-graph-tabs .ac-button[aria-pressed=true] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
+.team-graph-legend span, .team-graph-pairs span { display: inline-flex; align-items: center; gap: 8px; }
+.team-graph-pairs strong { min-width: 7em; }
+.team-graph-pairs span { overflow-wrap: anywhere; }
+.team-graph-legend b { color: var(--ac-accent); font-size: 1.3em; }
+.team-graph-legend span + span b { color: var(--ac-warning); }
+.team-graph-toolbar { display:flex; flex-wrap:wrap; gap:5px 10px; align-items:center; min-height:28px; }
+.team-graph-toolbar strong { margin-inline-end:auto; overflow-wrap:anywhere; }
+.team-graph-toolbar small { color:var(--ac-muted); }
+.team-graph-toolbar > .team-graph-tabs ~ small { flex-basis:100%; }
+.team-graph-scroll { overflow:auto; padding-block: 4px; max-block-size: min(55dvh,580px); }
+.team-graph-frame { min-width: 310px; position: relative; margin: 0 auto; max-width: 720px; }
+.team-line { stroke: var(--ac-accent); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.team-line.contact { stroke: var(--ac-warning); }
+.team-graph-frame .team-map-node.ac-button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 0;
+  height: 58px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid var(--ac-border);
+  background: var(--ac-sidebar);
+  border-radius: var(--ac-radius-control);
+}
+.team-graph-frame .team-map-node[data-main] { border-color: var(--ac-accent); background: color-mix(in srgb,var(--ac-accent) 9%,var(--ac-surface)); }
+.team-graph-frame .team-map-node:is(:hover,[aria-pressed=true]) { background: var(--ac-selection); }
+.team-graph-frame .team-map-node[aria-pressed=true] { border-color:var(--ac-accent); }
+.team-graph-frame .team-map-node[data-focus=true] { outline:2px solid var(--ac-accent); opacity:1; }
+.team-graph-frame .team-map-node :is(strong,small) { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
+.team-graph-events { margin: 0; padding: 0; list-style: none; }
+.team-graph-events li { display: flex; gap: 8px 16px; flex-wrap: wrap; padding-block: 5px; }
+.team-graph-events small { min-width: 10em; font-variant-numeric: tabular-nums; }
+.project-session-members > .team-graph { margin-block: 10px; }
+@container (max-width: 420px) {
+  .team-graph-pairs strong { min-width: 5em; }
+  .team-graph-tabs .ac-button { padding-inline: 6px; }
+}

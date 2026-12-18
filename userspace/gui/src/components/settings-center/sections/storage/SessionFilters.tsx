@@ -1,3 +1,4 @@
+import { t } from '../../../../i18n';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, IconButton, RadioSegment, SegmentedControl } from '../../../../ui-components';
 import type { StorageFilter, StorageQuery, StorageSort } from '../../../../services/storageManagement';
@@ -5,13 +6,13 @@ import type { useUiOwner } from '../../../../ui-ownership/useUiOwner';
 import { focusOpenedPanel, returnFocusTo, useInteractionFocus } from '../../../shared/interactionFocus';
 import { useDismissibleLayer } from '../../../shared/useDismissibleLayer';
 
-export const storageSortLabels: Record<StorageSort, [string, string]> = {
-  recent: ['最近更新', 'Newest first'], oldest: ['最早更新', 'Oldest first'],
-  largest: ['占用最大', 'Largest first'], smallest: ['占用最小', 'Smallest first'],
+export const storageSortLabels: Record<StorageSort, string> = {
+  recent: 'settings.sessionFilters.newestFirst', oldest: 'settings.sessionFilters.oldestFirst',
+  largest: 'settings.sessionFilters.largestFirst', smallest: 'settings.sessionFilters.smallestFirst',
 };
-export const storageFilterLabels: Record<StorageFilter, [string, string]> = {
-  all: ['全部对话', 'All chats'], archived: ['已归档', 'Archived'],
-  inactive: ['不活跃', 'Inactive'], pending: ['待清理', 'Pending cleanup'],
+export const storageFilterLabels: Record<StorageFilter, string> = {
+  all: 'settings.sessionFilters.allChats', archived: 'settings.sessionFilters.archived',
+  inactive: 'settings.sessionFilters.inactive', pending: 'settings.sessionFilters.pendingCleanup',
 };
 
 export type StorageIdentity = ReturnType<typeof useUiOwner>;
@@ -20,13 +21,13 @@ export type StorageScan = { start(): void; busy: boolean; error: string };
 export function SessionFilters({ identity, zh, view, update, busy, scan }: {
   identity: StorageIdentity; zh: boolean; view: StorageQuery; update(patch: Partial<StorageQuery>): void; busy: boolean; scan?: StorageScan;
 }) {
+  const language = zh ? 'zh-CN' : 'en-US';
   const id = useId();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const interaction = useInteractionFocus();
-  const title = zh ? '排序和筛选' : 'Sort and filter';
-  const locale = zh ? 0 : 1;
+  const title = t(language, 'settings.sessionFilters.sortAndFilter');
   useDismissibleLayer({ open, roots: [panel, trigger], trigger, escapeCapture: true, onDismiss: () => setOpen(false) });
   useLayoutEffect(() => {
     if (open && panel.current) focusOpenedPanel(panel.current, panel.current.querySelector('input:checked'), interaction);
@@ -42,21 +43,21 @@ export function SessionFilters({ identity, zh, view, update, busy, scan }: {
         setOpen(false);
       }}>
       {(['sort', 'filter'] as const).map(key => {
-        const heading = key === 'sort' ? (zh ? '排序' : 'Sort by') : (zh ? '筛选' : 'Filter');
+        const heading = key === 'sort' ? (t(language, 'settings.sessionFilters.sortBy')) : (t(language, 'settings.sessionFilters.filter'));
         return <div key={key}><strong>{heading}</strong>
           <SegmentedControl role="radiogroup" aria-label={heading}>
             {Object.entries(key === 'sort' ? storageSortLabels : storageFilterLabels).map(([value, labels]) =>
               <RadioSegment key={value} value={value} name={id + key} checked={view[key] === value}
                 disabled={!!scan && (value === 'largest' || value === 'smallest' || value === 'inactive')}
                 onChange={() => update({ [key]: value })}
-                onClick={e => { if (e.detail > 0) setOpen(false); }}>{labels[locale]}</RadioSegment>)}
+                onClick={e => { if (e.detail > 0) setOpen(false); }}>{t(language, labels)}</RadioSegment>)}
           </SegmentedControl>
         </div>;
       })}
-      {scan && <p>{zh ? '扫描后可按占用排序或查看不活跃的对话。' : 'Scan to sort by size or review inactive chats.'}
+      {scan && <p>{t(language, 'settings.sessionFilters.scanToSortBySizeOr')}
         <Button size="compact" variant="secondary" {...identity.action('scan.open', 'click')} disabled={scan.busy}
           onClick={() => { update({}); scan.start(); }}>
-          {scan.busy ? (zh ? '扫描中…' : 'Scanning…') : (zh ? '扫描空间' : 'Scan storage')}
+          {scan.busy ? (t(language, 'settings.sessionFilters.scanning')) : (t(language, 'settings.sessionFilters.scanStorage'))}
         </Button>
       </p>}
       {scan?.error && <p role="alert">{scan.error}</p>}

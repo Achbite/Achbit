@@ -306,7 +306,7 @@ pub(crate) async fn conversation_project_update(
     if body.title.is_none() && body.workspace_paths.is_none() {
         return ApiResponse::error(
             "conversation_project_update_empty",
-            "项目更新至少需要 title 或 workspacePaths。",
+            "Project updates require title or workspacePaths.",
         );
     }
     let title = match body.title.as_deref() {
@@ -333,7 +333,7 @@ pub(crate) async fn conversation_project_update(
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
         let Some(mut project) = gui.conversation_catalog.project(&project_id).cloned() else {
-            return ApiResponse::error("conversation_project_not_found", "项目不存在。");
+            return ApiResponse::error("conversation_project_not_found", "Project not found.");
         };
         let mut workspaces = Vec::new();
         if let Some(title) = title {
@@ -401,12 +401,15 @@ pub(super) async fn sync_project_workspaces(
             .session(&session_id)
             .cloned()
             .ok_or_else(|| {
-                SessionServiceError::new("conversation_session_not_found", "同步期间会话已移除。")
+                SessionServiceError::new(
+                    "conversation_session_not_found",
+                    "The session was removed during synchronization.",
+                )
             })?;
         if session.project_id.as_deref() != Some(project_id) {
             return Err(SessionServiceError::new(
                 "project_workspace_sync_conflict",
-                "同步期间会话所属项目已变化。",
+                "The session changed projects during synchronization.",
             ));
         }
         session.workspace_bindings = bindings.clone();
@@ -428,7 +431,7 @@ pub(super) fn require_workspace_command(reply: &Value) -> Result<(), SessionServ
             .unwrap_or("workspace_update_rejected"),
         reply["error"]["message"]
             .as_str()
-            .unwrap_or("工作区修改未被接纳。"),
+            .unwrap_or("Workspace changes were not accepted."),
     ))
 }
 
@@ -444,7 +447,7 @@ pub(crate) async fn conversation_project_delete(
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
         if gui.conversation_catalog.project(&project_id).is_none() {
-            return ApiResponse::error("conversation_project_not_found", "项目不存在。");
+            return ApiResponse::error("conversation_project_not_found", "Project not found.");
         }
         let path = gui.paths.catalog_store_path.clone();
         if let Err(error) = gui.conversation_catalog.remove_project(

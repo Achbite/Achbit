@@ -259,20 +259,20 @@ pub(crate) fn validate_settings(settings: &Value) -> Result<(), String> {
         )
     }) {
         return Err(
-            "agent.windows.shell 必须为 auto、powershell7、windowsPowerShell 或 gitBash。".into(),
+            "agent.windows.shell must be auto, powershell7, windowsPowerShell, or gitBash.".into(),
         );
     }
     if settings
         .get("agent.windows.gitBashPath")
         .is_some_and(|value| value.as_str().is_none_or(|s| s.contains('\0')))
     {
-        return Err("Git Bash 路径必须是有效字符串。".into());
+        return Err("Git Bash path must be a valid string.".into());
     }
     if settings
         .get("agent.environmentRevision")
         .is_some_and(|value| value.as_u64().is_none())
     {
-        return Err("环境刷新版本必须是非负整数。".into());
+        return Err("Environment refresh version must be a non-negative integer.".into());
     }
     Ok(())
 }
@@ -341,7 +341,7 @@ pub(crate) fn response_language_setting(settings: &Value) -> Result<&str, String
         Some(Value::String(value)) if matches!(value.as_str(), "auto" | "zh-CN" | "en-US") => {
             Ok(value)
         }
-        Some(_) => Err("agent.responseLanguage 必须为 auto、zh-CN 或 en-US。".into()),
+        Some(_) => Err("agent.responseLanguage must be auto, zh-CN or en-US.".into()),
     }
 }
 

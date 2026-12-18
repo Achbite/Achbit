@@ -271,7 +271,7 @@ export default function ProjectFolderDialog(props: ProjectFolderDialogProps) {
   const kind = props.selectionMode === 'messageAttachment' ? 'path' : props.selectionMode ?? 'directory';
   return <NativePathDialog language={props.language} kind={kind} filters={props.filters} multiple={props.selectionMode === 'messageAttachment'}
     selectLabel={props.selectionMode === 'messageAttachment'
-      ? t(props.language, 'agent.attachment.attachSelected') : (props.language === 'zh-CN' ? '选择' : 'Select')}
+      ? t(props.language, 'agent.attachment.attachSelected') : (t(props.language, 'conversation.projectFolderDialog.select'))}
     cancelLabel={t(props.language, 'workspaceDialog.cancel')}
     title={props.title ?? t(props.language, kind === 'directory'
       ? 'achbitGui.project.folderDialogTitle' : 'agent.attachment.pickerTitle')}

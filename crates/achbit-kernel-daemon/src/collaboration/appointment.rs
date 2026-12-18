@@ -68,6 +68,9 @@ pub(super) fn policy(db: &Connection, p: &str, v: &Value) -> R<Value> {
     let enabled = v["enabled"]
         .as_bool()
         .ok_or_else(|| Failure("Choose a customization policy".into()))?;
+    if owner["classicTeam"].is_object() {
+        owner["classicPreviousCustomization"] = json!(enabled);
+    }
     owner["allowCustomMembers"] = json!(enabled);
     db.execute(
         "UPDATE collab_members SET data=? WHERE project=? AND id=?",
@@ -88,6 +91,12 @@ pub(super) fn policy(db: &Connection, p: &str, v: &Value) -> R<Value> {
 pub(super) fn capabilities(db: &Connection, owner: &Value, out: &mut Value) -> R<()> {
     if owner["plannerMandate"] != true {
         return Ok(());
+    }
+    if let Some(team) = owner.get("classicTeam") {
+        out["classicTeam"] = team.clone();
+    }
+    if let Some(session) = opt(owner, "sessionId") {
+        out["scopeSessionId"] = json!(session);
     }
     out["allowCustomMembers"] = json!(owner["allowCustomMembers"] == true);
     if let Some(reviewer) = opt(owner, "failureReviewerId") {
@@ -152,15 +161,25 @@ fn appointed_by(db: &Connection, p: &str, owner: &Value, target: &Value) -> R<bo
     )?)
 }
 
-fn add_contact(db: &Connection, p: &str, mut member: Value, peer: &str) -> R<()> {
+pub(super) fn set_contact(
+    db: &Connection,
+    p: &str,
+    mut member: Value,
+    peer: &str,
+    connected: bool,
+) -> R<()> {
     let mut contacts = strings(&member, "contacts")?;
-    if contacts.iter().any(|id| id == peer) {
+    if contacts.iter().any(|id| id == peer) == connected {
         return Ok(());
     }
-    if contacts.len() >= 512 {
-        return fail("Too many contacts");
+    if connected {
+        if contacts.len() >= 512 {
+            return fail("Too many contacts");
+        }
+        contacts.push(peer.to_owned());
+    } else {
+        contacts.retain(|id| id != peer);
     }
-    contacts.push(peer.to_owned());
     member["contacts"] = json!(contacts);
     member["revision"] = json!(member["revision"].as_i64().unwrap_or(0) + 1);
     entities::add_member(db, p, &member)?;
@@ -184,8 +203,8 @@ pub(super) fn connect(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<V
         return fail("Choose two different members");
     }
     let receipt = json!({"memberId":left["id"],"peerId":right["id"]});
-    add_contact(db, p, left, member_id(&right)?)?;
-    add_contact(db, p, right, id(&receipt, "memberId")?)?;
+    set_contact(db, p, left, member_id(&right)?, true)?;
+    set_contact(db, p, right, id(&receipt, "memberId")?, true)?;
     Ok(receipt)
 }
 
@@ -271,7 +290,7 @@ pub(super) fn create(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Va
         &json!({"scopeSessionId":owner["ownerSessionId"],"rememberAsDefault":false,"expectedRevision":0,"entity":entity}),
     )?;
     for peer in appointees {
-        add_contact(db, p, peer, member_id(&saved)?)?;
+        set_contact(db, p, peer, member_id(&saved)?, true)?;
     }
     Ok(saved)
 }

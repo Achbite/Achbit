@@ -1,3 +1,4 @@
+import { TeamGraphRegion } from '../../components/collaboration/TeamGraphRegion';
 import { onConversationNavigation, type Destination } from '../openConversationMessage';
 import { findArchivedSession } from '../../services/storageManagement';
 import { RestoreConversationDialog } from './RestoreConversationDialog';
@@ -510,13 +511,13 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           </div>
         ) : <Suspense fallback={openingStatus}>
           {preparing && openingStatus}
-          <div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
+          <TeamGraphRegion><div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
             <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout} readerNavigation={{
               request: readerRequest, onChange: setReaderLocation,
               onTabClosed: (sessionId, tabId) => setHistory(current => forgetClosedBrowser(current, sessionId, tabId)),
             }} />
             {contextVisible && <AchbitTaskPanel key={JSON.stringify([contextOwner, collaborationProjectId])} collaborationProjectId={collaborationProjectId} showContextRail={showContextRail} active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
-          </div>
+          </div></TeamGraphRegion>
         </Suspense>}</InterfaceLoadBoundary>
         <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} onSettings={() => openSettings(null, null, { initialGeneralSetting: 'gui.usageWidget.enabled' })} />
         <ComputerTargetPreview readerLayout={readerLayout} language={language} hidden={settingsOpen || preparing} />
@@ -643,7 +644,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             <CloseButton aria-label={t(language, 'agent.session.cancel')} disabled={catalogBusy} onClick={() => setRemoval(null)} /></PanelHeader>
           <p className="achbit-gui-text-dialog__message">{t(language, 'achbitGui.project.deleteConfirm', { title: removal.title })}</p>
           <label><input type="checkbox" checked={allowSharing} disabled={catalogBusy} onChange={e => setAllowSharing(e.target.checked)} />
-            {language === 'zh-CN' ? '允许这些对话与其他普通对话相互检索' : 'Allow these chats and other independent chats to search one another'}</label>
+            {t(language, 'workbench.achbitWorkbenchLayout.allowHistoryLookup')}</label>
           {removalError && <p className="achbit-gui-text-dialog__error" role="alert">{removalError}</p>}
           <footer><Button disabled={catalogBusy} onClick={() => setRemoval(null)}>{t(language, 'agent.session.cancel')}</Button>
             <Button variant="danger" disabled={catalogBusy} onClick={() => {
@@ -701,7 +702,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <CloseButton aria-label={t(language, 'window.close')} disabled={workspaceManager.loading}
                 onClick={() => setWorkspaceManager(null)} />
             </PanelHeader>
-            <h3 className="achbit-gui-workspace-manager__heading">{language === 'zh-CN' ? '源文件夹' : 'Source folders'}</h3>
+            <h3 className="achbit-gui-workspace-manager__heading">{t(language, 'workbench.achbitWorkbenchLayout.sourceFolders')}</h3>
             <div className="achbit-gui-workspace-manager__list" onMouseDown={(event) => event.stopPropagation()}>
               {!workspaceManager.loading && workspaceManager.records.length === 0 && (
                 <div className="achbit-gui-workspace-manager__empty">

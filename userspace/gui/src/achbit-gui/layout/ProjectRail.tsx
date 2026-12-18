@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
+import { SideBySide } from '../../components/collaboration/TeamGraphRegion';
 import { ResizeHandle } from '../../ui-components';
 import { boundedPaneWidth } from '../../components/shared/paneGeometry';
 
@@ -53,7 +54,7 @@ export function ProjectRail({ language, children }: { language: UiLanguage; chil
     style={resized ? { '--ac-project-rail-width': `${geometry.width}px` } as CSSProperties : undefined}>
     {geometry && <ResizeHandle className="project-rail-resize" direction={-1} value={geometry.width}
       min={geometry.min} max={geometry.max} step={16} onResize={resize}
-      label={language === 'zh-CN' ? '调整项目协作面板宽度' : 'Resize project collaboration panel'} />}
-    {children}
+      label={t(language, 'workbench.projectRail.resizeRail')} />}
+    <SideBySide.Provider value={!!geometry}>{children}</SideBySide.Provider>
   </aside>;
 }

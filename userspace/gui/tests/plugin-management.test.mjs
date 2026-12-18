@@ -172,7 +172,6 @@ test('32 and 33 display sources preserve order, unaffected batches and independe
   assert.equal(watches[3].closed, true);
 });
 
-// TCR: .task-artifacts/T-069-GUI_Design_Audit-20261210/plugin-architecture/三层复审-20261211/release-stabilization/GUI-TCR.md
 test('retry revalidates remaining raw registrations when a competing source was removed', async t => {
   const {UiPluginRuntime}=await loadGuiModule(t,'/src/ui-plugins/runtime.ts');
   const applied=[];

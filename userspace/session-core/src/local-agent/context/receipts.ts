@@ -94,19 +94,19 @@ export function assertContextContributions(
     if (!contribution.contributionId || seen.has(contribution.contributionId)) {
       throw new LoopFailure(
         'context_contribution_identity_invalid',
-        'Memory provider 返回了空或重复的上下文贡献标识。',
+        'The memory provider returned an empty or duplicate context contribution ID.',
       );
     }
     if (!CONTEXT_MESSAGE_KINDS.includes(contribution.contributionKind)) {
       throw new LoopFailure(
         'context_contribution_kind_invalid',
-        `Memory provider 返回了未知的上下文贡献类型：${contribution.contributionKind}`,
+        `The memory provider returned an unknown context contribution kind: ${contribution.contributionKind}`,
       );
     }
     if (!contribution.label || !contribution.message) {
       throw new LoopFailure(
         'context_contribution_shape_invalid',
-        'Memory provider 返回的上下文贡献缺少标签或消息。',
+        'A memory contribution lacks a label or message.',
       );
     }
     seen.add(contribution.contributionId);
@@ -216,7 +216,7 @@ export function contextCompositionBlocks(message: ModelMessage): ContextComposit
       else if (block.type === 'thinking' || block.type === 'redacted_thinking') append({ kind: 'reasoning' });
       else if (block.type === 'tool_use') {
         const call = message.toolCalls?.find(call => call.providerCallId === block.id);
-        if (!call) throw new LoopFailure('provider_native_replay_calls_mismatch', '原生工具块缺少对应调用事实。');
+        if (!call) throw new LoopFailure('provider_native_replay_calls_mismatch', 'No matching call for the native tool block.');
         append({ kind: 'toolCall', callId: call.callId, toolName: call.name });
       }
     }

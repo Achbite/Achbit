@@ -1,3 +1,5 @@
+import { activeT } from '../i18n';
+
 export interface PastedTextInput {
   inputId: string;
   text: string;
@@ -13,5 +15,5 @@ export function isLongPastedText(text: string): boolean {
 }
 
 export function pastedTextTitle(text: string): string {
-  return (text.split(/\r?\n/u).find((line) => line.trim())?.trim() ?? '粘贴的文本').slice(0, 80);
+  return (text.split(/\r?\n/u).find((line) => line.trim())?.trim() ?? activeT('conversation.pastedText.fallback')).slice(0, 80);
 }

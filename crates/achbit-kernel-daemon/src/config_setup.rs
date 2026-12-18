@@ -69,7 +69,7 @@ pub(crate) fn prepare_locked(paths: &HostPaths) -> Result<PreparationReport, Str
             if let Err(reason) = crate::llm_profiles::validate_profile_document(&profiles) {
                 let defaults: Value =
                     serde_json::from_str(crate::llm_profiles::DEFAULT_PROFILES)
-                        .map_err(|error| format!("内置 LLM 默认配置无法解析：{error}"))?;
+                        .map_err(|error| format!("Cannot parse built-in LLM defaults: {error}"))?;
                 crate::validate_llm_profile_store(&defaults)?;
                 replacements.push((paths.llm_profiles_path.clone(), reason, defaults));
             }

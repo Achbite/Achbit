@@ -141,37 +141,41 @@ fn quoted_argument(argument: &OsStr) -> io::Result<Vec<u16>> {
     Ok(quoted)
 }
 
-pub fn apply(font: &Value) -> Result<(), String> {
+pub fn apply(font: &Value, language: crate::i18n::Language) -> Result<(), String> {
     if !is_owned() {
-        return Err("Font changes require the dedicated Achbit console.".into());
+        return Err(language.text("tui.font.requiresWindow").into());
     }
     // Legacy CJK code pages can force a system font even when SetCurrentConsoleFontEx
     // succeeds. Only our own UTF-8 console changes its output code page.
     if unsafe { SetConsoleOutputCP(65001) } == 0 {
         return Err(io::Error::last_os_error().to_string());
     }
-    let name = font["name"].as_str().ok_or("Missing console font name")?;
+    let name = font["name"]
+        .as_str()
+        .ok_or(language.text("tui.font.nameMissing"))?;
     let face: Vec<u16> = name.encode_utf16().collect();
     if face.is_empty() || face.len() >= 32 || face.contains(&0) {
-        return Err("Windows console font names must fit in 31 UTF-16 units.".into());
+        return Err(language.text("tui.font.nameInvalid").into());
     }
     let size = font["size"]
         .as_i64()
         .filter(|size| (10..=18).contains(size))
-        .ok_or("Invalid console font size")?;
+        .ok_or(language.text("tui.font.size"))?;
     if let Some(path) = font["file"].as_str() {
         let path = PathBuf::from(path);
         let mut fonts = LOADED_FONTS
             .lock()
-            .map_err(|_| "Console font state unavailable")?;
+            .map_err(|_| language.text("tui.font.state"))?;
         if !fonts.contains(&path) {
             if unsafe { AddFontResourceExW(wide(path.as_os_str()).as_ptr(), 0, std::ptr::null()) }
                 == 0
             {
-                return Err(format!(
-                    "Cannot load console font {}: {}",
-                    path.display(),
-                    io::Error::last_os_error()
+                return Err(language.format(
+                    "tui.font.load",
+                    &[
+                        path.display().to_string(),
+                        io::Error::last_os_error().to_string(),
+                    ],
                 ));
             }
             fonts.push(path);
@@ -183,7 +187,7 @@ pub fn apply(font: &Value) -> Result<(), String> {
     unsafe {
         let output = GetStdHandle(STD_OUTPUT_HANDLE);
         if output.is_null() || output == INVALID_HANDLE_VALUE {
-            return Err("Console output is unavailable".into());
+            return Err(language.text("tui.font.output").into());
         }
         let mut previous = CONSOLE_FONT_INFOEX {
             cbSize: std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32,
@@ -216,15 +220,18 @@ pub fn apply(font: &Value) -> Result<(), String> {
         );
         if !actual_name.eq_ignore_ascii_case(name) {
             SetCurrentConsoleFontEx(output, 0, &previous);
-            return Err(format!("Windows substituted {actual_name} for {name}. Choose an installed fixed-width console font."));
+            return Err(language.format("tui.font.substituted", &[actual_name, name.to_owned()]));
         }
     }
     Ok(())
 }
 
-pub fn finish(code: i32) {
+pub fn finish(code: i32, language: crate::i18n::Language) {
     if code != 0 && is_owned() {
-        eprintln!("Achbit TUI exited with code {code}. Press Enter to close this window.");
+        eprintln!(
+            "{}",
+            language.format("tui.window.exited", &[code.to_string()])
+        );
         let mut line = String::new();
         let _ = io::stdin().read_line(&mut line);
     }
@@ -278,14 +285,20 @@ mod tests {
                 ("Mono", "Mono"),
             ] {
                 let name = format!("Achbit TUI {label} SC");
-                apply(&json!({"name":name,"size":12,
-                    "file":fonts.join(format!("AchbitQuietTerminal{style}SC-Regular.ttf")).to_string_lossy()}))?;
+                apply(
+                    &json!({"name":name,"size":12,
+                    "file":fonts.join(format!("AchbitQuietTerminal{style}SC-Regular.ttf")).to_string_lossy()}),
+                    crate::i18n::Language::EnUs,
+                )?;
                 applied.push(name);
             }
-            apply(&json!({"name":"Consolas","size":12,"file":null}))?;
+            apply(
+                &json!({"name":"Consolas","size":12,"file":null}),
+                crate::i18n::Language::EnUs,
+            )?;
             Ok(json!({"ok":true,"fonts":applied,"systemFont":"Consolas"}))
         })();
-        finish(0);
+        finish(0, crate::i18n::Language::EnUs);
         let result = outcome.unwrap_or_else(|error| json!({"ok":false,"error":error}));
         assert!(LOADED_FONTS.lock().unwrap().is_empty());
         std::fs::write(receipt, serde_json::to_vec_pretty(&result).unwrap()).unwrap();

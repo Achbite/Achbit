@@ -79,7 +79,7 @@ export function createProviderToolAliases(
     .sort((left, right) => left.localeCompare(right, 'en'));
   for (const name of names) {
     if (!CANONICAL_TOOL_NAME_PATTERN.test(name)) {
-      throw new LoopFailure('provider_tool_name_invalid', `Canonical 工具名称无效：${name}`);
+      throw new LoopFailure('provider_tool_name_invalid', `Invalid canonical tool name: ${name}`);
     }
   }
 
@@ -115,14 +115,14 @@ export function createProviderToolAliases(
     if (!PROVIDER_TOOL_NAME_PATTERN.test(wireName)) {
       throw new LoopFailure(
         'provider_tool_alias_invalid',
-        `Provider tool alias 无效：${canonicalName} -> ${wireName}`,
+        `Invalid provider tool alias: ${canonicalName} -> ${wireName}`,
       );
     }
     const existing = seenWireNames.get(wireName);
     if (existing !== undefined) {
       throw new LoopFailure(
         'provider_tool_alias_conflict',
-        `Provider tool alias 冲突：${existing} / ${canonicalName}`,
+        `Provider tool alias collision: ${existing} / ${canonicalName}`,
       );
     }
     seenWireNames.set(wireName, canonicalName);
@@ -140,7 +140,7 @@ export function providerWireName(
   if (!alias) {
     throw new LoopFailure(
       'provider_tool_alias_missing',
-      `当前 run 缺少 Provider tool alias：${canonicalName}`,
+      `Missing provider tool alias in this run: ${canonicalName}`,
     );
   }
   return alias.wireName;
@@ -240,7 +240,7 @@ export function createProviderToolCodec(
     .filter((tool) => tool.origin === 'extension')
     .map((tool) => {
       if (tool.origin !== 'extension' || !tool.pluginUri) {
-        throw new LoopFailure('plugin_tool_origin_invalid', `插件工具来源无效：${tool.name}`);
+        throw new LoopFailure('plugin_tool_origin_invalid', `Invalid plugin tool origin: ${tool.name}`);
       }
       return tool;
     })
@@ -264,7 +264,7 @@ export function createProviderToolCodec(
   const callableNames = new Set<string>();
   for (const tool of canonical) {
     if (callableNames.has(tool.name)) {
-      throw new LoopFailure('provider_tool_name_conflict', `Provider 工具名称冲突：${tool.name}`);
+      throw new LoopFailure('provider_tool_name_conflict', `Provider tool name collision: ${tool.name}`);
     }
     callableNames.add(tool.name);
   }
@@ -280,7 +280,7 @@ export function createProviderToolCodec(
     ) {
       throw new LoopFailure(
         'provider_tool_alias_snapshot_invalid',
-        'Run 固定的 Provider tool alias 映射无效。',
+        'Invalid provider tool alias map pinned to the run.',
       );
     }
     wireByCanonical.set(alias.canonicalName, alias.wireName);
@@ -292,7 +292,7 @@ export function createProviderToolCodec(
     if (!wireByCanonical.has(name)) {
       throw new LoopFailure(
         'provider_tool_alias_missing',
-        `当前 run 固定的 Provider tool alias 映射缺少：${name}`,
+        `The pinned provider tool alias map is missing: ${name}`,
       );
     }
   }
@@ -424,7 +424,7 @@ export function encodeProviderMessage(
     if (!wire) {
       throw new LoopFailure(
         'provider_tool_continuation_unknown',
-        `工具调用缺少所属 run 的固定 Provider alias：${call.name}`,
+        `The tool call has no pinned provider alias for its run: ${call.name}`,
       );
     }
     return {
@@ -453,7 +453,7 @@ export function providerMessageCodecsByCallId(
     }
     if (event.type === 'run.tools.prepared' || event.type === 'run.host.rebound') {
       const base = runtimes.get(event.runId);
-      if (!base) throw new LoopFailure('provider_tool_call_runtime_missing', '工具视图缺少所属 run。');
+      if (!base) throw new LoopFailure('provider_tool_call_runtime_missing', 'Missing run for tool view.');
       views.set(event.payload.toolView.kernelCatalogSnapshotRef, { ...base.runtimeSnapshot, ...event.payload.toolView });
       continue;
     }
@@ -461,7 +461,7 @@ export function providerMessageCodecsByCallId(
       const base = runtimes.get(event.runId);
       const runtime = event.payload.kernelCatalogSnapshotRef
         ? views.get(event.payload.kernelCatalogSnapshotRef) : base?.runtimeSnapshot;
-      if (!base || !runtime) throw new LoopFailure('provider_tool_call_runtime_missing', 'Provider 请求缺少工具视图。');
+      if (!base || !runtime) throw new LoopFailure('provider_tool_call_runtime_missing', 'Missing tool view for provider request.');
       const workspaceIdByHandle = new Map<string, string>();
       const workspaceHandleById = new Map<string, string>();
       event.payload.workspaceBindings.forEach((binding, index) => {
@@ -491,7 +491,7 @@ export function providerMessageCodecsByCallId(
     const codec = completion ? requests.get(completion.providerRequestId) : currentRequests.get(event.runId);
     for (const callId of callIds) {
       if (result.has(callId)) continue;
-      if (!codec) throw new LoopFailure('provider_tool_call_runtime_missing', `调用缺少请求工具视图：${callId}`);
+      if (!codec) throw new LoopFailure('provider_tool_call_runtime_missing', `Missing request tool view for call: ${callId}`);
       const rejected = inputs.find((call) => call.callId === callId && call.error?.code === 'provider_tool_alias_unknown');
       result.set(callId, rejected ? { ...codec, rejectedWireName: rejected.toolName } : codec);
     }
@@ -550,7 +550,7 @@ function providerWorkspaceSchema(toolName: string, schema: JsonObject): JsonObje
   ) {
     throw new LoopFailure(
       'provider_workspace_schema_invalid',
-      `Workspace 工具 schema 无法加入逻辑 handle：${toolName}`,
+      `Cannot add a logical handle to the workspace schema for ${toolName}.`,
     );
   }
   copy.properties.workspace = {
@@ -564,7 +564,7 @@ function providerWorkspaceSchema(toolName: string, schema: JsonObject): JsonObje
 /** Lists the logical handles the current run bound; the model needs them to correct its input. */
 function availableWorkspaceHandles(codec: ProviderToolCodec): string {
   const handles = [...codec.workspaceIdByHandle.keys()];
-  return handles.length > 0 ? handles.join('、') : '(当前 run 没有可用的 workspace 绑定)';
+  return handles.length > 0 ? handles.join('、') : '(no workspace bindings available for this run)';
 }
 
 function decodeWorkspaceHandle(
@@ -574,21 +574,21 @@ function decodeWorkspaceHandle(
   if ('workspaceId' in input) {
     throw new LoopFailure(
       'provider_workspace_identity_forbidden',
-      'Provider 工具输入不能直接携带 canonical workspaceId。',
+      'Provider tool input cannot include a canonical workspaceId directly.',
     );
   }
   const handle = input.workspace === undefined ? 'primary' : input.workspace;
   if (typeof handle !== 'string' || !handle) {
     throw new LoopFailure(
       'provider_workspace_handle_required',
-      `Workspace 工具必须携带当前 Session 的逻辑 workspace handle。可用句柄：${availableWorkspaceHandles(codec)}。`,
+      `Workspace tools require a logical workspace handle from this session. Available handles: ${availableWorkspaceHandles(codec)}.`,
     );
   }
   const workspaceId = codec.workspaceIdByHandle.get(handle);
   if (!workspaceId) {
     throw new LoopFailure(
       'provider_workspace_handle_not_bound',
-      `逻辑 workspace handle 不属于当前 run：${handle}。可用句柄：${availableWorkspaceHandles(codec)}。`,
+      `Workspace handle ${handle} does not belong to this run. Available handles: ${availableWorkspaceHandles(codec)}.`,
     );
   }
   delete input.workspace;

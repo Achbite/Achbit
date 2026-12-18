@@ -82,8 +82,9 @@ export function sessionReadTool(tool: PreparedToolDescriptor, scope: SessionRead
     const schema = structuredClone(tool.inputSchema);
     const properties = schema.properties as JsonObject;
     delete properties.throughSequence;
+    const current = ` For this conversation use sessionId=${JSON.stringify(currentId)}.`;
     const guidance = currentViews.includes('images') ? ' ' + visualContextInstruction(currentId) : '';
-    return [{ ...tool, description: tool.description + guidance, inputSchema: schema }];
+    return [{ ...tool, description: tool.description + current + guidance, inputSchema: schema }];
   }
   const targets = [...history, ...childWorkdirs, ...(currentViews.length ? [currentId] : [])];
   if (!targets.length) return [];

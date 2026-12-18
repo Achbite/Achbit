@@ -1,4 +1,3 @@
-// TCR: T-020-GUI_Startup-20261121/locality-fix/revision-window/reading-first-02/0.7.88-fix/integration/TCR.md
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { emptySessionState, projectSession, SessionService } from '../../session-core/dist/index.js';

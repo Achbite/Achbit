@@ -699,6 +699,6 @@ fn bash_effect_summary_preserves_the_complete_canonical_command() {
     let command = "docker image inspect cpp-dev:latest >/dev/null 2>&1 && {\n  docker build -t cpp-dev:latest .\n}";
     assert_eq!(
         effect_summary("bash", &[".".to_string()], &json!({ "command": command })),
-        format!("执行 bash：{command}"),
+        format!("Run bash: {command}"),
     );
 }

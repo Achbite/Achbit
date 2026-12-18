@@ -2,20 +2,23 @@ use super::*;
 
 pub(crate) fn validate_permission_patches(value: &Value) -> Result<(), LocalAgentStoreError> {
     let settings = value.as_object().ok_or_else(|| {
-        LocalAgentStoreError::new("permission_settings_invalid", "权限设置必须是对象。")
+        LocalAgentStoreError::new(
+            "permission_settings_invalid",
+            "Permission settings must be an object.",
+        )
     })?;
     let allowed = crate::settings_api::permission_settings(&json!({}));
     if settings.keys().any(|key| allowed.get(key).is_none()) {
         return Err(LocalAgentStoreError::new(
             "permission_setting_unknown",
-            "未知权限设置。",
+            "Unknown permission setting.",
         ));
     }
     if let Some(value) = settings.get("agent.permissions.engineeringDecisions") {
         if !matches!(value.as_str(), Some("ask" | "delegate")) {
             return Err(LocalAgentStoreError::new(
                 "permission_settings_invalid",
-                "工程路线委托无效。",
+                "Invalid engineering delegation.",
             ));
         }
     }
@@ -41,7 +44,7 @@ pub(crate) fn validate_subagent_settings(value: &Value) -> Result<(), LocalAgent
         &[],
     )?;
     let profile_id = value["profileId"].as_str().ok_or_else(|| {
-        LocalAgentStoreError::new("agent_settings_invalid", "profileId 必须是字符串。")
+        LocalAgentStoreError::new("agent_settings_invalid", "profileId must be a string.")
     })?;
     if profile_id.trim() != profile_id
         || profile_id.chars().any(char::is_control)
@@ -64,7 +67,7 @@ pub(crate) fn validate_subagent_settings(value: &Value) -> Result<(), LocalAgent
     {
         return Err(LocalAgentStoreError::new(
             "agent_settings_invalid",
-            "子代理设置无效。",
+            "Invalid subagent settings.",
         ));
     }
     Ok(())
@@ -94,13 +97,13 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
     let object = command.as_object().ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_command_invalid",
-            "Conversation command 必须是对象。",
+            "Conversation command must be an object.",
         )
     })?;
     if object.get("schemaVersion").and_then(Value::as_str) != Some(COMMAND_VERSION) {
         return Err(LocalAgentStoreError::new(
             "session_command_version_invalid",
-            "只接受 achbit.command.v3。",
+            "Expected achbit.command.v3.",
         ));
     }
     validate_id("sessionId", required_string(command, "sessionId")?)?;
@@ -132,7 +135,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
     {
         return Err(LocalAgentStoreError::new(
             "session_command_type_invalid",
-            format!("当前 Session 合同不接受命令：{command_type}"),
+            format!("Unsupported session command: {command_type}"),
         ));
     }
     if command_type == "session.collaboration.set" {
@@ -235,11 +238,24 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
                 "sessionId",
                 "settings",
             ],
-            &[],
+            if command_type == "session.model-settings.set" {
+                &["rememberAsDefault"]
+            } else {
+                &[]
+            },
         )?;
         if command_type == "session.subagent-settings.set" {
             validate_subagent_settings(&command["settings"])?;
         } else {
+            if command
+                .get("rememberAsDefault")
+                .is_some_and(|v| !v.is_boolean())
+            {
+                return Err(LocalAgentStoreError::new(
+                    "session_model_settings_invalid",
+                    "Invalid model save scope.",
+                ));
+            }
             validate_model_settings(&command["settings"])?;
         }
     }
@@ -265,7 +281,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
         {
             return Err(LocalAgentStoreError::new(
                 "session_command_invalid",
-                "编辑正文或会话 revision 无效。",
+                "Invalid edited text or session revision.",
             ));
         }
         if let Some(binding) = command.get("hostBinding") {
@@ -323,7 +339,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
             if command_type != "message.submit" || mode != "manual" {
                 return Err(LocalAgentStoreError::new(
                     "run_plan_mode_invalid",
-                    "单次计划模式只接受新任务的人工确认请求。",
+                    "One-time plan mode only accepts manual confirmation requests for new tasks.",
                 ));
             }
         }
@@ -366,13 +382,13 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
             if command_type != "message.submit" {
                 return Err(LocalAgentStoreError::new(
                     "session_command_invalid",
-                    "只有普通消息可指定排队目标 runId。",
+                    "Only ordinary messages can specify a queue target runId.",
                 ));
             }
             validate_id(
                 "runId",
                 run_id.as_str().ok_or_else(|| {
-                    LocalAgentStoreError::new("session_command_invalid", "runId 无效。")
+                    LocalAgentStoreError::new("session_command_invalid", "Invalid runId.")
                 })?,
             )?;
         }
@@ -380,7 +396,10 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
             .get(text_field)
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                LocalAgentStoreError::new("session_command_invalid", "消息正文必须是字符串。")
+                LocalAgentStoreError::new(
+                    "session_command_invalid",
+                    "Message content must be a string.",
+                )
             })?;
         let has_references = command
             .get("filesystemReferences")
@@ -389,7 +408,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
         if text.trim().is_empty() && (command_type == "context.focus" || !has_references) {
             return Err(LocalAgentStoreError::new(
                 "session_command_invalid",
-                format!("{command_type} {text_field} 不能为空。"),
+                format!("{command_type} {text_field} cannot be empty."),
             ));
         }
         if let Some(profile_id) = command.get("profileId") {
@@ -398,7 +417,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
                 profile_id.as_str().ok_or_else(|| {
                     LocalAgentStoreError::new(
                         "session_command_invalid",
-                        "message.submit profileId 无效。",
+                        "Invalid message.submit profileId.",
                     )
                 })?,
             )?;
@@ -432,7 +451,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
         validate_id("planId", required_string(command, "planId")?)?;
         required_positive_revision(command, "revision")?;
         let response = command.get("response").ok_or_else(|| {
-            LocalAgentStoreError::new("session_command_invalid", "plan.respond 缺少 response。")
+            LocalAgentStoreError::new("session_command_invalid", "Missing plan.respond response.")
         })?;
         match required_string(response, "kind")? {
             "confirm" | "cancel" => {
@@ -443,14 +462,14 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
                 if required_string(response, "text")?.trim().is_empty() {
                     return Err(LocalAgentStoreError::new(
                         "session_command_invalid",
-                        "Plan revision text 不能为空。",
+                        "Plan revision text cannot be empty.",
                     ));
                 }
             }
             _ => {
                 return Err(LocalAgentStoreError::new(
                     "session_command_invalid",
-                    "plan.respond response kind 无效。",
+                    "Invalid plan.respond response kind.",
                 ))
             }
         }
@@ -464,7 +483,7 @@ pub(super) fn validate_feedback(value: &Value) -> Result<(), LocalAgentStoreErro
     }
     Err(LocalAgentStoreError::new(
         "local_agent_message_invalid",
-        "feedback 必须是 up、down 或 null。",
+        "feedback must be up, down or null.",
     ))
 }
 
@@ -479,7 +498,7 @@ pub(super) fn validate_reasoning_override(value: &Value) -> Result<(), LocalAgen
     }
     Err(LocalAgentStoreError::new(
         "session_model_settings_invalid",
-        "推理强度必须是 low、medium、high、xhigh、max 或 null。",
+        "Reasoning effort must be low, medium, high, xhigh, max or null.",
     ))
 }
 
@@ -493,14 +512,14 @@ pub(super) fn validate_reply(reply: &Value) -> Result<(), LocalAgentStoreError> 
     if reply.get("schemaVersion").and_then(Value::as_str) != Some(REPLY_VERSION) {
         return Err(LocalAgentStoreError::new(
             "session_reply_version_invalid",
-            "只接受 achbit.command-reply.v3。",
+            "Expected achbit.command-reply.v3.",
         ));
     }
     let status = required_string(reply, "status")?;
     if !["accepted", "rejected"].contains(&status) {
         return Err(LocalAgentStoreError::new(
             "session_reply_status_invalid",
-            "持久化回复必须是 accepted 或 rejected。",
+            "Persisted reply must be accepted or rejected.",
         ));
     }
     Ok(())

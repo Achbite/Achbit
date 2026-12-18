@@ -1,4 +1,3 @@
-// TCR: T-020-GUI_Startup-20261121/paged-transcript-debug-20261124/TCR.md
 import { history, reader } from './complete-reading-fixture.mjs';
 import { transcriptFixture, okFixture, installGuiFetch, loadGuiModelStore } from './gui-projection-contract.mjs';
 import assert from 'node:assert/strict';

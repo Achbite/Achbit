@@ -32,7 +32,10 @@ export default function AchbitTaskPanel({ active, language, projection, collabor
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
   const childDeliveries = useAgentDeliveries(active ? projection : null);
   const sessionId = useLocalAgentStore(s => s.sessionId);
-  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(null);
+  // The workbench keys this panel by conversation and collaboration project.
+  // Closing the workspace returns to this conversation's ordinary context rail.
+  const [expanded, setExpanded] = useState<ProjectWorkTarget | null>(() =>
+    collaborationProjectId ? { projectId: collaborationProjectId } : null);
   const [setupAction, setSetupAction] = useState<ProjectSetupAction>();
   const inspected = expanded?.attempt?.attemptId;
   useEffect(() => { onInspect?.(inspected); return () => onInspect?.(undefined); }, [inspected, onInspect]);
@@ -70,7 +73,7 @@ export function ConversationOutputs({ artifacts, language, expanded, onExpandedC
   onOpen?(workspaceId: string, logicalPath: string): Promise<void>;
 }) {
   return <OutputListCard language={language} expanded={expanded} canExpand={!loading && artifacts.length > 3} onExpandedChange={onExpandedChange}>
-    {loading ? <p role="status" className="achbit-gui-task-list-card__empty">{language === 'zh-CN' ? '正在读取产出…' : 'Loading outputs…'}</p>
+    {loading ? <p role="status" className="achbit-gui-task-list-card__empty">{t(language, 'workbench.achbitTaskPanel.loadingOutputs')}</p>
       : artifacts.length === 0 ? <p className="achbit-gui-task-list-card__empty">{t(language, 'achbitGui.outputs.empty')}</p>
       : <ArtifactLinks location="outputs" artifacts={expanded ? artifacts : artifacts.slice(0, 3)} onOpen={onOpen} />}
   </OutputListCard>;

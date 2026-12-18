@@ -1,5 +1,5 @@
 import type { SessionProjection } from '@achbit/protocol';
-import type { UiLanguage } from '../i18n';
+import { t, type UiLanguage } from '../i18n';
 import type { UiEventInput } from './uiEvents';
 
 /**
@@ -22,6 +22,6 @@ export function runHandoffNotice(
     key: `handoff:${projection.sessionId}:${runId}`,
     sessionId: projection.sessionId,
     tone: 'success',
-    text: language === 'zh-CN' ? `已切换至 ${name}` : `Switched to ${name}`,
+    text: t(language, 'conversation.handoffNotice.switchedTo', { name }),
   };
 }

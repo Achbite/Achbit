@@ -520,11 +520,12 @@ export function createLocalAgentStore() {
         sessionId, commandId: nextId('command'), mode,
       });
     },
-    selectModel: async (profileId, reasoningEffortOverride) => {
+    selectModel: async (profileId, reasoningEffortOverride, onlyFor) => {
+      if (onlyFor && (!onlyFor.sessionId || onlyFor.sessionId !== get().sessionId)) return false;
       const profile = get().profiles.find(profile => profile.id === profileId && profile.enabled);
       if (!profile || (profile.thinking !== 'disabled' && connectedModelReasoningEfforts(profile, get().connections).length > 0
         && !(reasoningEffortOverride ?? profile.reasoningEffort))) return false;
-      return saveModelSettings(set, get, { profileId, reasoningEffortOverride });
+      return saveModelSettings(set, get, { profileId, reasoningEffortOverride }, !onlyFor);
     },
     setSubagentSettings: async patches => {
       const { sessionId, draftSubagentSettings, subagentSettingsBusy, submitting } = get();
@@ -702,7 +703,7 @@ export function createLocalAgentStore() {
     if (error) throw new Error(error);
   }
 
-  async function saveModelSettings(set: StoreSet, get: StoreGet, settings: SessionModelSettings): Promise<boolean> {
+  async function saveModelSettings(set: StoreSet, get: StoreGet, settings: SessionModelSettings, remember = true): Promise<boolean> {
     if (get().modelSettingsBusy) return false;
     const sessionId = get().sessionId;
     const settingsGeneration = generation;
@@ -712,8 +713,9 @@ export function createLocalAgentStore() {
         await submitCommandAndReconcile({
           schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'session.model-settings.set',
           sessionId, commandId: nextId('command'), settings,
+          ...(!remember && {rememberAsDefault:false}),
         });
-        await readNewConversationDefaults(set);
+        if (remember) await readNewConversationDefaults(set);
         return generation === settingsGeneration;
       }
       const profile = get().profiles.find(item => item.id === settings.profileId);

@@ -104,7 +104,7 @@ impl LocalAgentRuntime {
     pub(crate) fn runtime_transition(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
         self.runtime_transition
             .lock()
-            .map_err(|_| "Agent runtime transition 锁已损坏。".to_string())
+            .map_err(|_| "Agent runtime transition lock poisoned.".to_string())
     }
 
     // Wait for a run only before acquiring shared state. Independent runs must not
@@ -113,7 +113,7 @@ impl LocalAgentRuntime {
         let mut transitions = self.run_transitions.lock().map_err(|_| {
             RunPreparationError::new(
                 "run_transition_lock_failed",
-                "Run transition registry 锁已损坏。",
+                "Run transition registry lock poisoned.",
             )
         })?;
         transitions.retain(|_, transition| transition.strong_count() > 0);
@@ -129,7 +129,7 @@ impl LocalAgentRuntime {
         self.active_runtime_settings
             .lock()
             .map(|settings| settings.clone())
-            .map_err(|_| "Agent active runtime settings 锁已损坏。".to_string())
+            .map_err(|_| "Active agent runtime settings lock poisoned.".to_string())
     }
 
     /// Acquire all fallible resources before persisting. Once persistence succeeds,
@@ -142,7 +142,7 @@ impl LocalAgentRuntime {
         let mut settings = self
             .active_runtime_settings
             .lock()
-            .map_err(|_| "Agent active runtime settings 锁已损坏。".to_string())?;
+            .map_err(|_| "Active agent runtime settings lock poisoned.".to_string())?;
         let mut next = settings.clone();
         merge_object(&mut next, patch);
         persist()?;
@@ -507,7 +507,7 @@ pub(crate) fn subagent_defaults(
         let value = settings.get(&key).ok_or_else(|| {
             LocalAgentStoreError::new(
                 "agent_settings_missing",
-                format!("缺少子 Agent 设置：{key}"),
+                format!("Missing subagent setting: {key}"),
             )
         })?;
         result.insert(field.into(), value.clone());
@@ -921,7 +921,7 @@ pub(crate) fn require_session_service(
         .ok_or_else(|| {
             ApiResponse::error(
                 "session_service_unauthorized",
-                "Session Service transport token 无效。",
+                "Invalid session service transport token.",
             )
         })
 }

@@ -35,7 +35,7 @@ fn snapshot(st: &Store) -> Value {
         .unwrap()
 }
 
-fn isolated(st: &Store) -> Value {
+pub(super) fn isolated(st: &Store) -> Value {
     let job = st.cmd(json!({"action":"native.next"}), true).unwrap()["job"].clone();
     assert_eq!(job["dutyReadOnly"], true);
     assert_eq!(job["projectOpinion"], true);
@@ -58,7 +58,7 @@ fn isolated(st: &Store) -> Value {
     job
 }
 
-fn finish(st: &Store, job: &Value, result: &str) {
+pub(super) fn finish(st: &Store, job: &Value, result: &str) {
     let (s, r) = (
         job["proposedSessionId"].as_str().unwrap(),
         job["runId"].as_str().unwrap(),

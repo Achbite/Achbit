@@ -2,17 +2,40 @@ import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import {failureSummary} from './attemptPresentation';
 import {projectText} from './projectView';
 import { useCallback, useEffect, useState } from 'react';
-import type { UiLanguage } from '../../i18n';
+import { t as translate, type UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary } from '../../ui-components';
 import { readMemberRequest, type RequestDetail, type RequestInput, type RequestList, type RequestTarget } from '../../services/collaboration';
 
 type Props={target:RequestTarget;run:string;session:string;status:string;language:UiLanguage};
 type Query=Parameters<typeof readMemberRequest>[0];
-const labels={
-  'zh-CN':{requests:'模型请求',empty:'此尝试暂无模型请求记录。',loading:'正在读取…',previous:'较早请求',latest:'最新请求',id:'请求 ID',model:'请求模型',profile:'模型配置',missing:'未留存',source:'来源分区',input:'输入消息',tools:'输出工具调用',older:'上一页',more:'下一页',body:'消息正文',noBody:'仅留存消息结构。',refresh:'刷新',retry:'重试',awaitingSettlement:'尚无结算记录',completed:'完成',failed:'失败',cancelled:'已取消',indeterminate:'执行结果待确认'},
-  'en-US':{requests:'Model requests',empty:'No model requests recorded for this attempt.',loading:'Loading…',previous:'Earlier requests',latest:'Latest requests',id:'Request ID',model:'Requested model',profile:'Model profile',missing:'Not recorded',source:'Source partitions',input:'Input messages',tools:'Output tool calls',older:'Previous page',more:'Next page',body:'Message body',noBody:'Only the message structure was recorded.',refresh:'Refresh',retry:'Retry',awaitingSettlement:'Settlement not recorded',completed:'Completed',failed:'Failed',cancelled:'Cancelled',indeterminate:'Outcome indeterminate'},
-} as const;
-type Labels=typeof labels[UiLanguage];
+function requestLabels(language: UiLanguage) {
+  return {
+    requests: translate(language, 'collaboration.memberRequests.requests'),
+    empty: translate(language, 'collaboration.memberRequests.empty'),
+    loading: translate(language, 'collaboration.memberRequests.loading'),
+    previous: translate(language, 'collaboration.memberRequests.previous'),
+    latest: translate(language, 'collaboration.memberRequests.latest'),
+    id: translate(language, 'collaboration.memberRequests.id'),
+    model: translate(language, 'collaboration.memberRequests.model'),
+    profile: translate(language, 'collaboration.memberRequests.profile'),
+    missing: translate(language, 'collaboration.memberRequests.missing'),
+    source: translate(language, 'collaboration.memberRequests.source'),
+    input: translate(language, 'collaboration.memberRequests.input'),
+    tools: translate(language, 'collaboration.memberRequests.tools'),
+    older: translate(language, 'collaboration.memberRequests.older'),
+    more: translate(language, 'collaboration.memberRequests.more'),
+    body: translate(language, 'collaboration.memberRequests.body'),
+    noBody: translate(language, 'collaboration.memberRequests.noBody'),
+    refresh: translate(language, 'collaboration.memberRequests.refresh'),
+    retry: translate(language, 'collaboration.memberRequests.retry'),
+    awaitingSettlement: translate(language, 'collaboration.memberRequests.awaitingSettlement'),
+    completed: translate(language, 'collaboration.memberRequests.completed'),
+    failed: translate(language, 'collaboration.memberRequests.failed'),
+    cancelled: translate(language, 'collaboration.memberRequests.cancelled'),
+    indeterminate: translate(language, 'collaboration.memberRequests.indeterminate'),
+  };
+}
+type Labels = ReturnType<typeof requestLabels>;
 type Identity={language:UiLanguage;target:RequestTarget;run:string;session:string};
 function useRead<T extends RequestList|RequestDetail|RequestInput>(query:Query|null,identity:Identity,revision:number|string){
   const key=JSON.stringify(query);
@@ -76,7 +99,7 @@ function RequestRow({identity,id,title,t,revision}:{identity:Identity;id:string;
     </>)}</details>;
 }
 export function MemberRequests(props:Props){
-  const t=labels[props.language];
+  const t = requestLabels(props.language);
   const [open,setOpen]=useState(false);
   const [before,setBefore]=useState<number>();
   const [retry,setRetry]=useState(0);

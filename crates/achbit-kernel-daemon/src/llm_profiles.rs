@@ -31,7 +31,9 @@ impl LlmProfileStore {
             Ok(None) => match serde_json::from_str(DEFAULT_PROFILES) {
                 Ok(value) => value,
                 Err(error) => {
-                    return Self::Unavailable(format!("内置 LLM 默认配置无法解析：{error}"))
+                    return Self::Unavailable(format!(
+                        "Cannot parse built-in LLM defaults: {error}"
+                    ))
                 }
             },
             Err(error) => return Self::Unavailable(error),
@@ -78,7 +80,7 @@ impl LlmProfileStore {
                     && profile["enabled"].as_bool() == Some(true)
             })
         {
-            return Err(format!("模型 Profile 不存在或未启用：{profile_id}"));
+            return Err(format!("Missing or disabled model profile: {profile_id}"));
         }
         if current["defaultProfileId"].as_str() == Some(profile_id) {
             return Ok(());
@@ -141,12 +143,14 @@ pub(crate) fn validate_llm_profile(profile: &Value) -> Result<(), String> {
         "imageInput",
         "fileInputMediaTypes",
     ];
-    let profile = profile.as_object().ok_or("Profile 必须是 JSON 对象。")?;
+    let profile = profile
+        .as_object()
+        .ok_or("Profile must be a JSON object.")?;
     if let Some(field) = profile
         .keys()
         .find(|field| !FIELDS.contains(&field.as_str()))
     {
-        return Err(format!("未知字段 {field}。"));
+        return Err(format!("Unknown field {field}."));
     }
     let text = |field: &str| {
         profile
@@ -156,23 +160,25 @@ pub(crate) fn validate_llm_profile(profile: &Value) -> Result<(), String> {
     };
     for field in ["id", "name", "model", "connectionId"] {
         if !text(field) {
-            return Err(format!("{field} 必须是无首尾空白的非空字符串。"));
+            return Err(format!(
+                "{field} must be a nonempty string without surrounding whitespace."
+            ));
         }
     }
     if !profile.get("enabled").is_some_and(Value::is_boolean) {
-        return Err("enabled 必须是布尔值。".into());
+        return Err("enabled must be a boolean.".into());
     }
     if profile
         .get("imageInput")
         .is_some_and(|value| !value.is_boolean())
     {
-        return Err("imageInput 必须是布尔值。".into());
+        return Err("imageInput must be a boolean.".into());
     }
     if !matches!(
         profile.get("kind").and_then(Value::as_str),
         Some("openaiCompatible" | "responses" | "anthropic" | "ollama")
     ) {
-        return Err("kind 必须是 openaiCompatible、responses、anthropic 或 ollama。".into());
+        return Err("kind must be openaiCompatible, responses, anthropic or ollama.".into());
     }
     resolve_file_input_media_types(
         profile["kind"].as_str().unwrap(),
@@ -182,7 +188,7 @@ pub(crate) fn validate_llm_profile(profile: &Value) -> Result<(), String> {
         profile.get("providerFlavor").and_then(Value::as_str),
         Some("openai" | "deepseek" | "zhipu" | "moonshot")
     ) {
-        return Err("providerFlavor 必须是 openai、deepseek、zhipu 或 moonshot。".into());
+        return Err("providerFlavor must be openai, deepseek, zhipu or moonshot.".into());
     }
     for field in ["contextWindowTokens", "maxOutputTokens"] {
         if profile.get(field).is_some_and(|value| {
@@ -190,14 +196,16 @@ pub(crate) fn validate_llm_profile(profile: &Value) -> Result<(), String> {
                 .as_u64()
                 .is_some_and(|number| number > 0 && number <= 1_000_000_000)
         }) {
-            return Err(format!("{field} 必须是 1 到 1000000000 之间的整数。"));
+            return Err(format!(
+                "{field} must be an integer between 1 and 1000000000."
+            ));
         }
     }
     if profile
         .get("temperature")
         .is_some_and(|value| !value.as_f64().is_some_and(f64::is_finite))
     {
-        return Err("temperature 必须是有限数值。".into());
+        return Err("temperature must be finite.".into());
     }
     if profile.get("reasoningEffort").is_some_and(|value| {
         !matches!(
@@ -205,26 +213,26 @@ pub(crate) fn validate_llm_profile(profile: &Value) -> Result<(), String> {
             Some("low" | "medium" | "high" | "xhigh" | "max")
         )
     }) {
-        return Err("reasoningEffort 必须是 low、medium、high、xhigh 或 max。".into());
+        return Err("reasoningEffort must be low, medium, high, xhigh or max.".into());
     }
     if profile
         .get("thinking")
         .is_some_and(|value| !matches!(value.as_str(), Some("enabled" | "disabled")))
     {
-        return Err("thinking 必须是 enabled 或 disabled。".into());
+        return Err("thinking must be enabled or disabled.".into());
     }
     if profile.get("hostedWebSearch").is_some_and(|value| {
         value.as_str() != Some("web_search")
             || profile.get("kind").and_then(Value::as_str) != Some("responses")
     }) {
-        return Err("hostedWebSearch 仅支持 responses Profile 的 web_search。".into());
+        return Err("hostedWebSearch supports only web_search on responses profiles.".into());
     }
     if let (Some(context), Some(output)) = (
         profile.get("contextWindowTokens").and_then(Value::as_u64),
         profile.get("maxOutputTokens").and_then(Value::as_u64),
     ) {
         if output >= context {
-            return Err("maxOutputTokens 必须小于 contextWindowTokens。".into());
+            return Err("maxOutputTokens must be less than contextWindowTokens.".into());
         }
     }
     Ok(())
@@ -235,14 +243,14 @@ pub(crate) fn validate_file_input_media_types(
     media_types: &[String],
 ) -> Result<(), String> {
     if !media_types.is_empty() && kind != "openaiCompatible" {
-        return Err("fileInputMediaTypes 目前仅支持 Chat Compatible 模型。".into());
+        return Err("fileInputMediaTypes is only supported for Chat Compatible models.".into());
     }
     let mut seen = HashSet::new();
     if media_types
         .iter()
         .any(|media| media != "application/pdf" || !seen.insert(media))
     {
-        return Err("fileInputMediaTypes 目前仅支持不重复的 application/pdf。".into());
+        return Err("fileInputMediaTypes supports only application/pdf without duplicates.".into());
     }
     Ok(())
 }
@@ -254,7 +262,7 @@ pub(crate) fn resolve_file_input_media_types(
     let media_types: Vec<String> = match value {
         None => Vec::new(),
         Some(value) => serde_json::from_value(value.clone())
-            .map_err(|_| "fileInputMediaTypes 必须是字符串数组。".to_string())?,
+            .map_err(|_| "fileInputMediaTypes must be an array of strings.".to_string())?,
     };
     validate_file_input_media_types(kind, &media_types)?;
     Ok(media_types)
@@ -263,7 +271,7 @@ pub(crate) fn resolve_file_input_media_types(
 pub(crate) fn validate_profile_document(config: &Value) -> Result<(), String> {
     let config = config
         .as_object()
-        .ok_or("LLM Profile 文件必须是 JSON 对象。")?;
+        .ok_or("The LLM profile file must be a JSON object.")?;
     if config.len() != 3
         || config.keys().any(|field| {
             !matches!(
@@ -272,35 +280,39 @@ pub(crate) fn validate_profile_document(config: &Value) -> Result<(), String> {
             )
         })
     {
-        return Err("LLM 配置必须包含 profiles、connections 和 defaultProfileId。".into());
+        return Err(
+            "LLM configuration requires profiles, connections and defaultProfileId.".into(),
+        );
     }
     let profiles = config
         .get("profiles")
         .and_then(Value::as_array)
-        .ok_or("profiles 必须是数组。")?;
+        .ok_or("profiles must be an array.")?;
     let connections: Vec<crate::model_connections::ModelConnection> = serde_json::from_value(
         config
             .get("connections")
             .cloned()
-            .ok_or("connections 必須存在。")?,
+            .ok_or("connections is required.")?,
     )
     .map_err(|error| error.to_string())?;
     let mut connection_ids = HashSet::new();
     for connection in &connections {
         connection.validate()?;
         if !connection_ids.insert(connection.id.as_str()) {
-            return Err("连接 ID 重复。".into());
+            return Err("Duplicate connection ID.".into());
         }
     }
     let mut ids = HashSet::with_capacity(profiles.len());
     for (index, profile) in profiles.iter().enumerate() {
         validate_llm_profile(profile).map_err(|error| format!("profiles[{index}].{error}"))?;
         if !connection_ids.contains(profile["connectionId"].as_str().unwrap()) {
-            return Err(format!("profiles[{index}] 引用的连接不存在。"));
+            return Err(format!(
+                "profiles[{index}] references a missing connection."
+            ));
         }
         let id = profile["id"].as_str().expect("validated profile id");
         if !ids.insert(id) {
-            return Err(format!("profiles[{index}].id 重复：{id}"));
+            return Err(format!("Duplicate profiles[{index}].id: {id}"));
         }
     }
     if !matches!(config.get("defaultProfileId"), Some(Value::Null))
@@ -309,7 +321,10 @@ pub(crate) fn validate_profile_document(config: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty() && id.trim() == id)
     {
-        return Err("defaultProfileId 必须是无首尾空白的非空字符串或 null。".into());
+        return Err(
+            "defaultProfileId must be null or a nonempty string without surrounding whitespace."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -322,7 +337,9 @@ fn validate_default_profile(config: &Value) -> Result<(), String> {
             .iter()
             .any(|profile| profile["id"].as_str() == Some(id))
         {
-            return Err(format!("defaultProfileId 指向不存在的 Profile：{id}"));
+            return Err(format!(
+                "defaultProfileId references a missing profile: {id}"
+            ));
         }
     }
     Ok(())
@@ -340,7 +357,7 @@ pub(crate) fn expand_profile_edit(store: &LlmProfileStore, body: Value) -> Resul
         .filter(|field| body.get(**field).is_some())
         .count();
     if operations != 1 {
-        return Err("每次只能更新模型列表、保存一个模型或移除一个模型。".into());
+        return Err("Choose one operation per update: replace the model list, save a model or remove a model.".into());
     }
     if body.get("profiles").is_some() {
         return Ok(body);
@@ -365,12 +382,12 @@ pub(crate) fn expand_profile_edit(store: &LlmProfileStore, body: Value) -> Resul
     } else {
         let id = body["removeProfileId"]
             .as_str()
-            .ok_or("removeProfileId 必须是模型 ID。")?;
+            .ok_or("removeProfileId must be a model ID.")?;
         let Some(index) = profiles
             .iter()
             .position(|profile| profile["id"].as_str() == Some(id))
         else {
-            return Err(format!("模型 Profile 不存在：{id}"));
+            return Err(format!("Model profile not found: {id}"));
         };
         profiles.remove(index);
     }

@@ -18,7 +18,7 @@ pub(super) fn run_failure_recorded(payload: &Value) -> Result<(), LocalAgentStor
     if !payload["revision"].is_u64() {
         return Err(LocalAgentStoreError::new(
             "failure_snapshot_invalid",
-            "失败快照 revision 无效。",
+            "Invalid failure snapshot revision.",
         ));
     }
     required_string(payload, "phase")?;
@@ -45,7 +45,7 @@ pub(super) fn run_failure_recorded(payload: &Value) -> Result<(), LocalAgentStor
         {
             return Err(LocalAgentStoreError::new(
                 "failure_snapshot_invalid",
-                "计划 revision 无效。",
+                "Invalid plan revision.",
             ));
         }
     }
@@ -160,7 +160,7 @@ pub(super) fn run_started(payload: &Value) -> Result<(), LocalAgentStoreError> {
         if required_u64(source, "retryAt")? > 8_640_000_000_000_000 {
             return Err(LocalAgentStoreError::new(
                 "provider_retry_time_invalid",
-                "模型等待时间无效。",
+                "Invalid model wait duration.",
             ));
         }
     }
@@ -169,7 +169,7 @@ pub(super) fn run_started(payload: &Value) -> Result<(), LocalAgentStoreError> {
         if required_u64(start, "historyThroughSequence")? == 0 {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "历史截止点必须为正整数。",
+                "History cutoff must be a positive integer.",
             ));
         }
         validate_id(
@@ -184,7 +184,7 @@ pub(super) fn run_started(payload: &Value) -> Result<(), LocalAgentStoreError> {
     validate_workspace_bindings(payload.get("workspaceBindings").ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_event_invalid",
-            "run.started 缺少 workspaceBindings。",
+            "run.started lacks workspaceBindings.",
         )
     })?)?;
     validate_run_runtime_snapshot(
@@ -233,7 +233,7 @@ pub(super) fn run_runtime_released(payload: &Value) -> Result<(), LocalAgentStor
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "run.runtime.released alreadyReleased 必须是布尔值。",
+            "run.runtime.released alreadyReleased must be a boolean.",
         ));
     }
 

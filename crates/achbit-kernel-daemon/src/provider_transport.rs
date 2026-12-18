@@ -108,7 +108,7 @@ pub(crate) fn network_failure(error: reqwest::Error, phase: &str, secret: Option
     }
     json!({
         "code": if phase == "send" { "provider_transport_failed" } else { "provider_stream_read_failed" },
-        "message": if phase == "send" { "Provider 连接失败。" } else { "读取 Provider 流失败。" },
+        "message": if phase == "send" { "Provider connection failed." } else { "Provider stream read failed." },
         "diagnostics": {"source":"providerTransport", "phase":phase,
             "category":if retryable {"network"} else {"transport"}, "retryable":retryable,
             "isConnect":is_connect, "isTimeout":is_timeout, "isBody":is_body, "causes":causes}

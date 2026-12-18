@@ -24,15 +24,26 @@
   pointer-events: auto;
 }
 
-/* The change count is an accessory, not another editor row. Decisions and expanded Reader controls retain their space. */
-.local-agent:not(.local-agent--expanded) .local-agent__composer-shell:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
+/* Only decision cards reserve a row. All chat surfaces float the buttons over the transcript. */
+.local-agent__composer-shell:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
   position: absolute; inset: auto auto 100% 50%; transform: translateX(-50%);
   width: min(760px, 100cqi); min-height: 0; padding-block-end: 6px; margin: 0;
 }
 /* The existing 16px call strip already separates the controls from the editor. */
-.local-agent:not(.local-agent--expanded) .local-agent__composer-shell:has(.composer-pet) > .conversation-change-dock { padding-block-end: 0; }
-/* A native expanded Reader ends above the footer. Keep a raised control within that footer. */
-.local-agent--expanded .conversation-change-dock { margin-block-start: var(--accessory-rise, 0px); }
+.local-agent__composer-shell:has(.composer-pet) > .conversation-change-dock { padding-block-end: 0; }
+.local-agent--expanded .local-agent__composer-shell--decision > .conversation-change-dock { margin-block-start: var(--accessory-rise, 0px); }
+
+/* Keep transcript glyphs out of the transparent disclosure's footprint. */
+.local-agent__disclosure-slot {
+  display: flex;
+  flex: none;
+  border-radius: var(--ac-radius-control, 8px);
+  background: var(--conversation-paper, var(--ac-surface));
+}
+
+.local-agent__chat-surface--floating .local-agent__disclosure-slot {
+  background: var(--ac-surface-raised);
+}
 
 .local-agent__composer-content {
   display: flex;

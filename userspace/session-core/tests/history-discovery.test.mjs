@@ -19,11 +19,14 @@ test('a bound reader offers optional search without adding history or model gran
   const {request,toolCodec}=await buildAgentProviderRequest(input);
   const descriptor=request.tools.find(tool=>tool.name==='session_read');
   assert.ok(descriptor.inputSchema.properties.query);
+  assert.match(descriptor.description, /sessionId="session:current"/);
   assert.equal(descriptor.inputSchema.properties.throughSequence,undefined);
   assert.deepEqual(toolCodec.sessionReadScope.history,[]);
   assert.ok(!JSON.stringify(request.messages).includes('session:other'));
   assert.ok(!JSON.stringify(request.messages).includes('Scoped history'));
   const scope=toolCodec.sessionReadScope;
+  assert.ok(sessionReadAllowed(scope,{view:'tools',sessionId:input.sessionId}));
+  assert.ok(!sessionReadAllowed(scope,{view:'tools'}));
   assert.ok(sessionReadAllowed(scope,{view:'search',query:'缓存'}));
   assert.ok(!sessionReadAllowed(scope,{view:'search',query:'缓存',sessionId:'session:forced'}));
   assert.ok(!sessionReadAllowed(scope,{view:'search',query:'   '}));

@@ -91,6 +91,7 @@ export type ConversationCommand =
   | {
       schemaVersion: typeof CONVERSATION_COMMAND_VERSION;
       type: 'session.model-settings.set';
+      rememberAsDefault?: boolean;
       commandId: string;
       sessionId: string;
       settings: SessionModelSettings;

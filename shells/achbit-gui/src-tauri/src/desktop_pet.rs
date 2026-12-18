@@ -13,7 +13,7 @@ use tauri::{
 
 pub(crate) const LABEL: &str = "desktop-pet";
 mod geometry;
-use geometry::{Frame, ScreenAnchor};
+use geometry::{Bounds, Frame, ScreenAnchor};
 const MENU: &str = "desktop-pet/";
 
 #[cfg(target_os = "macos")]
@@ -50,7 +50,7 @@ fn original_size() -> u16 {
 }
 
 impl Appearance {
-    // The badge gets a count. Titles and navigation IDs stay in the native menu.
+    // The badge gets a count. Titles and navigation IDs stay in native controls.
     fn view(&self) -> Update {
         Update::Appearance {
             id: self.id.clone(),
@@ -202,7 +202,7 @@ fn configure(
         return destroy(app);
     };
     #[cfg(any(windows, target_os = "macos"))]
-    quick::locale(appearance.language.starts_with("zh"));
+    quick::update(&appearance);
     let frame = Frame::new(appearance.size)?;
     let exists = app.get_webview_window(LABEL).is_some();
     if !exists || host.0.lock().unwrap().appearance.is_none() {
@@ -234,7 +234,7 @@ fn configure(
         };
         if let Some((anchor, position)) = resize {
             let window = app.get_webview_window(LABEL).ok_or("pet_window_replaced")?;
-            monitor_for_resize(&window, &anchor)
+            placement_monitor(&window, &anchor)
                 .and_then(|screen| place(&window, &screen, frame, position, None))
                 .map_err(|error| report_failure(app, &instance, error))?;
         }
@@ -285,7 +285,7 @@ fn main_monitor(window: &WebviewWindow) -> Result<Monitor, String> {
 
 // The hidden Tauri window on macOS does not follow the visible panel. Resolve
 // the last visible display again: its work area and scale may have changed.
-fn monitor_for_resize(window: &WebviewWindow, anchor: &ScreenAnchor) -> Result<Monitor, String> {
+fn placement_monitor(window: &WebviewWindow, anchor: &ScreenAnchor) -> Result<Monitor, String> {
     let screens = window.available_monitors().map_err(|e| e.to_string())?;
     let anchors: Vec<_> = screens.iter().map(ScreenAnchor::from).collect();
     match anchor.index_in(&anchors) {
@@ -304,33 +304,84 @@ fn axis(origin: f64, extent: f64, size: f64, saved: f64, dragged: Option<f64>) -
     ((origin + range * fraction).round(), fraction)
 }
 
+#[derive(Clone, Copy)]
+struct Drag {
+    top_left: [f64; 2],
+    scale: f64,
+    dropped: bool,
+}
+
+impl Drag {
+    fn new(cursor: [f64; 2], grab: [f64; 2], scale: f64, dropped: bool) -> Self {
+        Self {
+            top_left: [cursor[0] - grab[0] * scale, cursor[1] - grab[1] * scale],
+            scale,
+            dropped,
+        }
+    }
+}
+
+fn work_bounds(screen: &Monitor, cursor_scale: f64) -> Bounds {
+    let area = screen.work_area();
+    // Cocoa uses global points but reports each work area at its own scale.
+    let factor = if cfg!(target_os = "macos") {
+        cursor_scale / screen.scale_factor()
+    } else {
+        1.
+    };
+    Bounds::new(
+        (area.position.x as f64 * factor).round(),
+        (area.position.y as f64 * factor).round(),
+        (area.size.width as f64 * factor).round(),
+        (area.size.height as f64 * factor).round(),
+    )
+}
+
 fn place(
     window: &WebviewWindow,
     monitor: &Monitor,
     frame: Frame,
     saved: [f64; 2],
-    dragged: Option<[f64; 2]>,
+    drag: Option<Drag>,
 ) -> Result<[f64; 2], String> {
     let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let (x, fx) = axis(
+    let scale = drag.map_or(monitor.scale_factor(), |d| d.scale);
+    let width = (frame.width * scale).ceil();
+    let height = (frame.height * scale).ceil();
+    let (mut x, fx) = axis(
         area.position.x.into(),
         area.size.width.into(),
-        (frame.width * scale).ceil(),
+        width,
         saved[0],
-        dragged.map(|p| p[0]),
+        drag.map(|d| d.top_left[0]),
     );
-    let (y, fy) = axis(
+    let (mut y, fy) = axis(
         area.position.y.into(),
         area.size.height.into(),
-        (frame.height * scale).ceil(),
+        height,
         saved[1],
-        dragged.map(|p| p[1]),
+        drag.map(|d| d.top_left[1]),
     );
+    // Keep the grab under the pointer across a shared edge. A drop, resize
+    // or restore still belongs entirely to one display's work area.
+    if let Some(held) = drag.filter(|d| !d.dropped) {
+        let [left, top] = held.top_left.map(f64::round);
+        if [left, top] != [x, y] {
+            let pet = Bounds::new(left, top, width, height);
+            let current = work_bounds(monitor, scale);
+            let screens = window.available_monitors().map_err(|e| e.to_string())?;
+            if screens
+                .iter()
+                .any(|s| pet.fits_across(current, work_bounds(s, scale)))
+            {
+                (x, y) = (left, top);
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
     panel::place(window, x / scale, y / scale, frame)?;
     #[cfg(not(target_os = "macos"))]
-    if dragged.is_none() {
+    if drag.is_none() {
         window
             .set_size(tauri::LogicalSize::new(frame.width, frame.height))
             .map_err(|e| e.to_string())?;
@@ -403,17 +454,23 @@ pub(crate) fn achbit_pet_hover(host: State<'_, PetHost>, instance: String, insid
 }
 
 #[tauri::command]
-pub(crate) fn achbit_pet_drag(window: WebviewWindow, grab: [f64; 2]) -> Result<[f64; 2], String> {
-    let size = window
-        .state::<PetHost>()
-        .0
-        .lock()
-        .unwrap()
-        .appearance
-        .as_ref()
-        .ok_or("pet_disabled")?
-        .size;
-    let frame = Frame::new(size)?;
+pub(crate) fn achbit_pet_drag(
+    window: WebviewWindow,
+    grab: Option<[f64; 2]>,
+    dropped: bool,
+) -> Result<[f64; 2], String> {
+    let host = window.state::<PetHost>();
+    let pet = host.0.lock().unwrap();
+    let frame = Frame::new(pet.appearance.as_ref().ok_or("pet_disabled")?.size)?;
+    let Some(grab) = grab else {
+        // Capture was lost. Use the last clamped placement even if the cursor
+        // has already moved to another display.
+        let (anchor, position) = pet.placement.clone().ok_or("pet_monitor_unavailable")?;
+        drop(pet);
+        let screen = placement_monitor(&window, &anchor)?;
+        return place(&window, &screen, frame, position, None);
+    };
+    drop(pet);
     if !frame.contains(grab) {
         return Err("pet_grab_out_of_bounds".into());
     }
@@ -436,8 +493,24 @@ pub(crate) fn achbit_pet_drag(window: WebviewWindow, grab: [f64; 2]) -> Result<[
     let scale = monitor.scale_factor();
     #[cfg(target_os = "macos")]
     let cursor = cursor.to_physical::<f64>(scale);
-    let top_left = [cursor.x - grab[0] * scale, cursor.y - grab[1] * scale];
-    place(&window, &monitor, frame, [0., 0.], Some(top_left))
+    let move_at = |factor| {
+        let drag = Drag::new([cursor.x, cursor.y], grab, factor, dropped);
+        place(&window, &monitor, frame, [0., 0.], Some(drag))
+    };
+    // Drops are parked on the pointer's display. Cocoa moves the panel in
+    // global points, so its conversion uses that display's scale throughout.
+    if dropped || cfg!(target_os = "macos") {
+        return move_at(scale);
+    }
+    // An off-center grab can cross the seam before or after the window does.
+    // Re-anchor the same sample if moving it changed the window's actual DPI.
+    let before = window.scale_factor().map_err(|e| e.to_string())?;
+    let position = move_at(before)?;
+    let after = window.scale_factor().map_err(|e| e.to_string())?;
+    if after != before {
+        return move_at(after);
+    }
+    Ok(position)
 }
 
 #[tauri::command]
@@ -604,6 +677,25 @@ mod tests {
         assert_eq!(failed.appearance.unwrap().id, "ahuang");
         assert!(pet.appearance.is_none());
         assert!(pet.take_current("new").is_none());
+    }
+
+    #[test]
+    fn off_center_grab_tracks_the_window_scale_until_the_pet_is_parked() {
+        // The pointer is on the 100% screen while the pet is still at 150%.
+        let cursor = [3850., 1050.];
+        let grab = [60., 52.];
+        let held = Drag::new(cursor, grab, 1.5, false);
+        assert_eq!(held.top_left, [3760., 972.]);
+
+        let resized = Drag::new(cursor, grab, 1., false);
+        assert_eq!(resized.top_left, [3790., 998.]);
+        assert_eq!(
+            axis(3840., 3840., 85., 0., Some(resized.top_left[0])),
+            (3840., 0.)
+        );
+
+        let returning = Drag::new([3830., 1080.], [26., 53.], 1., false);
+        assert_eq!(returning.top_left, [3804., 1027.]);
     }
 
     #[test]

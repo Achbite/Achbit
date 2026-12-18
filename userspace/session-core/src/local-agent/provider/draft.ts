@@ -13,12 +13,12 @@ export function providerMessagePhase(item: JsonObject): 'commentary' | 'final_an
   const phase = item.phase;
   if (phase === undefined || phase === null) return undefined;
   if (typeof phase !== 'string') {
-    throw new LoopFailure('provider_output_message_phase_invalid', 'Provider output message 的 phase 不是字符串。');
+    throw new LoopFailure('provider_output_message_phase_invalid', 'Provider output message phase is not a string.');
   }
   if (phase !== 'commentary' && phase !== 'final_answer') {
     throw new LoopFailure(
       'provider_output_message_phase_unsupported',
-      `Provider output message 返回了当前合同未支持的 phase：${phase}`,
+      `Unsupported provider output message phase: ${phase}`,
     );
   }
   return phase;
@@ -74,7 +74,7 @@ export function completedAssistantDraftBlock(
       ) {
         throw new LoopFailure(
           'provider_hosted_search_item_invalid',
-          'Provider hosted search 终态事实无效。',
+          'Invalid hosted search final state.',
         );
       }
       return {

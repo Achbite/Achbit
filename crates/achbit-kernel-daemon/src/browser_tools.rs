@@ -124,8 +124,9 @@ pub(crate) fn check_session_services(
 ) -> Result<(), String> {
     let directory = output.join("development-services");
     let busy = || {
-        achbit_host_connection::development_service::busy(&directory)
-            .map_err(|error| format!("读取 {session_id} 的开发服务状态失败：{error}"))
+        achbit_host_connection::development_service::busy(&directory).map_err(|error| {
+            format!("Cannot read development service status for {session_id}: {error}")
+        })
     };
     if !busy()? {
         return Ok(());
@@ -149,13 +150,13 @@ pub(crate) fn check_session_services(
         {
             let id = service["serviceId"].as_str().unwrap_or_default();
             return Err(format!(
-                "请先停止会话 {session_id} 的开发服务 {id}，再删除会话。"
+                "Before deleting session {session_id}, stop its development service {id}."
             ));
         }
     }
     if busy()? {
         return Err(format!(
-            "会话 {session_id} 的开发服务尚未退出，请先停止服务再删除。"
+            "Development services in session {session_id} are still running. Stop them before deletion."
         ));
     }
     Ok(())

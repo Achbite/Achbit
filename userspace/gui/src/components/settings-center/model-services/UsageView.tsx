@@ -1,10 +1,12 @@
+import { ModelServiceFailure } from './ModelServiceFailure';
+import { t } from '../../../i18n';
 import { Button, DisclosureSummary, NativeSelect, UiIcon } from '../../../ui-components';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import type { ConnectionSummary, UsageQuery, UsageReport, UsageBucket } from '@achbit/protocol';
 import { captureFocusReturn, returnInteractionFocus, useInteractionFocus, type FocusReturn } from '../../shared/interactionFocus';
 import { queryModelUsage } from '../../../services/apiClient';
 import { UiSettingsContributions, useDisplayTheme } from '../../../ui-plugins/UiPlugins';
-import { requireServiceData, serviceErrorMessage, useModelLanguage } from './modelServiceSettings';
+import { requireServiceData, asServiceError, useModelLanguage } from './modelServiceSettings';
 import { useUsageCostDisplay } from '../../../ui-plugins/usageCost';
 import { cacheHitRate, formatUsageTokens, periodQuery } from './usageFormatting';
 import { UsageCost } from './UsageCost';
@@ -26,7 +28,7 @@ export async function loadUsageViewReport(query: UsageQuery, signal: AbortSignal
 export default function UsageView({ connections, initialConnection, backToPeriodRef }: {
   connections: ConnectionSummary[]; initialConnection?: string; backToPeriodRef?: Ref<() => boolean>;
 }) {
-  const { text, language } = useModelLanguage();
+  const { language } = useModelLanguage();
   const theme = useDisplayTheme();
   const [connectionId, setConnectionId] = useState(initialConnection ?? '');
   const [days, setDays] = useState(30);
@@ -48,7 +50,7 @@ export default function UsageView({ connections, initialConnection, backToPeriod
   const [groupBy, setGroupBy] = useState<NonNullable<UsageQuery['groupBy']> | 'tokenType'>('requestedModel');
   const legacyHost = useRef(false);
   const [report, setReport] = useState<UsageReport | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<Error | string>('');
   const [revision, setRevision] = useState(0);
   const isSubscription = connections.find(c => c.id === connectionId)?.billingMode === 'subscription';
   const showTokens = isSubscription || metric === 'tokens';
@@ -63,7 +65,7 @@ export default function UsageView({ connections, initialConnection, backToPeriod
       if (controller.signal.aborted) return;
       if (query.groupBy && !data.series) legacyHost.current = true;
       setReport(data);
-    }).catch(e => { if (!controller.signal.aborted) setError(serviceErrorMessage(e)); });
+    }).catch(e => { if (!controller.signal.aborted) setError(asServiceError(e)); });
     return () => controller.abort();
   }, [query]);
   // Restore the selected date only after its replacement plot is mounted.
@@ -81,53 +83,53 @@ export default function UsageView({ connections, initialConnection, backToPeriod
   const exact = (n: number) => n.toLocaleString(language);
   return <div ref={view} className="model-usage-view">
     <div className="model-heading usage-title">
-      <h2>{text('用量统计', 'Usage')}</h2>
-      <Button size="compact" variant="secondary" onClick={() => setRevision(n => n + 1)}>{text('刷新', 'Refresh')}</Button>
+      <h2>{t(language, 'settings.usageView.usage')}</h2>
+      <Button size="compact" variant="secondary" onClick={() => setRevision(n => n + 1)}>{t(language, 'settings.usageView.refresh')}</Button>
     </div>
     <div className="model-filters">
       <UsageFilters connections={connections} connection={connectionId} setConnection={id => { pending.current = null; setConnectionId(id); setDay(null); }}
         group={groupBy} setGroup={setGroupBy} showGroups={showTokens} report={report} query={query} />
-      {day ? <button className="model-push" onClick={backToPeriod}>{text('返回按日统计', 'Back to daily usage')} · {new Date(day.start).toLocaleDateString(language)}</button> : <NativeSelect className="model-push" aria-label={text('统计周期', 'Period')} value={days} onChange={e => { setDays(Number(e.target.value)); setPeriodsBack(0); }}>
-        <option value={1}>{periodsBack ? text('单日', 'One day') : text('今日', 'Today')}</option>
-        <option value={7}>{periodsBack ? text('7 天', '7 days') : text('近 7 天', 'Last 7 days')}</option>
-        <option value={30}>{periodsBack ? text('30 天', '30 days') : text('近 30 天', 'Last 30 days')}</option>
+      {day ? <button className="model-push" onClick={backToPeriod}>{t(language, 'settings.usageView.backToDailyUsage')} · {new Date(day.start).toLocaleDateString(language)}</button> : <NativeSelect className="model-push" aria-label={t(language, 'settings.usageView.period')} value={days} onChange={e => { setDays(Number(e.target.value)); setPeriodsBack(0); }}>
+        <option value={1}>{periodsBack ? t(language, 'settings.usageView.oneDay') : t(language, 'settings.usageView.today')}</option>
+        <option value={7}>{periodsBack ? t(language, 'settings.usageView.7Days') : t(language, 'settings.usageView.last7Days')}</option>
+        <option value={30}>{periodsBack ? t(language, 'settings.usageView.30Days') : t(language, 'settings.usageView.last30Days')}</option>
       </NativeSelect>}
       {!day && <div className="model-period-nav">
-        <Button size="compact" aria-label={text('上一周期', 'Previous period')} disabled={report != null && query.from <= report.coverageFrom}
+        <Button size="compact" aria-label={t(language, 'settings.usageView.previousPeriod')} disabled={report != null && query.from <= report.coverageFrom}
           onClick={() => setPeriodsBack(value => value + 1)}><UiIcon name="chevronLeft" /></Button>
         <span>{new Date(query.from).toLocaleDateString(language)}{days > 1 && ` – ${new Date(query.to - 1).toLocaleDateString(language)}`}</span>
-        <Button size="compact" aria-label={text('下一周期', 'Next period')} disabled={periodsBack === 0}
+        <Button size="compact" aria-label={t(language, 'settings.usageView.nextPeriod')} disabled={periodsBack === 0}
           onClick={() => setPeriodsBack(value => Math.max(0, value - 1))}><UiIcon name="chevronRight" /></Button>
       </div>}
     </div>
-    {error ? <div className="settings-error" role="alert">{error}</div> : !report ? <div role="status">{text('正在读取…', 'Loading…')}</div> : <>
+    {error ? <ModelServiceFailure error={error} language={language} /> : !report ? <div role="status">{t(language, 'settings.usageView.loading')}</div> : <>
       <div className="model-usage-totals" data-subscription={isSubscription}>
-        {!isSubscription && <div><small>{text('API 费用估算', 'Estimated API cost')}</small><strong><UsageCost totals={totals} /></strong></div>}
-        <div><small>{text('输入 tokens', 'Input tokens')}</small><strong title={totals?.reportedCalls ? exact(totals.inputTokens) : undefined}>{totals?.reportedCalls ? formatUsageTokens(totals.inputTokens) : '—'}</strong></div>
-        <div><small>{text('输出 tokens', 'Output tokens')}</small><strong title={totals?.reportedCalls ? exact(totals.outputTokens) : undefined}>{totals?.reportedCalls ? formatUsageTokens(totals.outputTokens) : '—'}</strong></div>
-        <div><small>{text('调用次数', 'Calls')}</small><strong>{exact(report.totals.calls)}</strong></div>
-        <div><small>{text('缓存命中率', 'Cache hit rate')}</small><strong>{cacheHitRate(report.totals) ?? '—'}</strong></div>
+        {!isSubscription && <div><small>{t(language, 'settings.usageView.estimatedAPICost')}</small><strong><UsageCost totals={totals} /></strong></div>}
+        <div><small>{t(language, 'settings.usageView.inputTokens')}</small><strong title={totals?.reportedCalls ? exact(totals.inputTokens) : undefined}>{totals?.reportedCalls ? formatUsageTokens(totals.inputTokens) : '—'}</strong></div>
+        <div><small>{t(language, 'settings.usageView.outputTokens')}</small><strong title={totals?.reportedCalls ? exact(totals.outputTokens) : undefined}>{totals?.reportedCalls ? formatUsageTokens(totals.outputTokens) : '—'}</strong></div>
+        <div><small>{t(language, 'settings.usageView.calls')}</small><strong>{exact(report.totals.calls)}</strong></div>
+        <div><small>{t(language, 'settings.usageView.cacheHitRate')}</small><strong>{cacheHitRate(report.totals) ?? '—'}</strong></div>
       </div>
       <details className="usage-method">
-        <DisclosureSummary>{text('统计口径', 'How usage is counted')}</DisclosureSummary>
+        <DisclosureSummary>{t(language, 'settings.usageView.howUsageIsCounted')}</DisclosureSummary>
         <div className="usage-explainer">
-          <p>{text('每次请求（含重试）分别计数，Token 仅包含已报告的用量', 'Each request counts, including retries. Token totals include reported usage only')}</p>
-          {!isSubscription && <p>{text('按请求时的 API 单价估算，可能仅计入部分费用，不含订阅费和额外工具费，金额以服务商账单为准','Estimates use available API rates at request time and may be partial. Plan and extra tool fees are excluded. Refer to your provider for the final bill')}
-            {display.currency === 'CNY' && text(` · 1 美元按 ${display.usdRate} 元换算`, ` · CNY uses a fixed rate of ${display.usdRate} per USD`)}</p>}
-          <p>{text('缓存命中率取命中量与输入量的比值，仅计报告了缓存用量的请求', 'Cache hit rate is cached input divided by total input for requests reporting cache usage')}
-            {report.totals.cacheReportedCalls > 0 && <span> · {exact(report.totals.cacheReadTokens)} {text('个命中 tokens','cached tokens')}</span>}</p>
-          <p>{text('记录始于', 'Records since')} {new Date(report.coverageFrom).toLocaleString(language)}
-            {query.granularity === 'day' && text(' · 点击某天可查看小时分布', ' · Select a day for hourly usage')}</p>
-          {showTokens && query.groupBy && report.series && <p>{text('点击表中名称可隐藏或显示曲线，占比按全部已报告的 Token 计算', 'Select a name to toggle its line. Shares include all reported tokens')}
-            {query.groupBy === 'requestedModel' && !query.connectionId && text(' · 同名请求模型跨连接合并', ' · Identical requested model IDs are combined across connections')}</p>}
+          <p>{t(language, 'settings.usageView.callAccounting')}</p>
+          {!isSubscription && <p>{t(language, 'settings.usageView.estimationBasis')}
+            {display.currency === 'CNY' && t(language, 'settings.usageView.conversionRate', { usdRate: display.usdRate })}</p>}
+          <p>{t(language, 'settings.usageView.cacheHitDefinition')}
+            {report.totals.cacheReportedCalls > 0 && <span> · {exact(report.totals.cacheReadTokens)} {t(language, 'settings.usageView.cachedTokens')}</span>}</p>
+          <p>{t(language, 'settings.usageView.recordsSince')} {new Date(report.coverageFrom).toLocaleString(language)}
+            {query.granularity === 'day' && t(language, 'settings.usageView.hourlyHint')}</p>
+          {showTokens && query.groupBy && report.series && <p>{t(language, 'settings.usageView.selectANameToToggleIts')}
+            {query.groupBy === 'requestedModel' && !query.connectionId && t(language, 'settings.usageView.modelGrouping')}</p>}
         </div>
       </details>
       <div className="model-coverage">
-        <span>{text('已报告用量', 'Reported')} {exact(report.totals.reportedCalls)} / {exact(report.totals.calls)}</span>
-        {!isSubscription && <span>{text('完整计价', 'Fully priced')} {exact(report.totals.pricedCalls)}{connectionId ? ` / ${exact(report.totals.calls)}` : text(' 次 API 调用', ' API calls')}</span>}
+        <span>{t(language, 'settings.usageView.reported')} {exact(report.totals.reportedCalls)} / {exact(report.totals.calls)}</span>
+        {!isSubscription && <span>{t(language, 'settings.usageView.fullyPriced')} {exact(report.totals.pricedCalls)}{connectionId ? ` / ${exact(report.totals.calls)}` : t(language, 'settings.usageView.apiCalls')}</span>}
       </div>
 
-      {showTokens && query.groupBy && !report.series && <p role="status">{text('当前 Host 仅支持按 Token 类型显示用量', 'This Host supports the token-type breakdown only')}</p>}
+      {showTokens && query.groupBy && !report.series && <p role="status">{t(language, 'settings.usageView.tokenTypeOnly')}</p>}
       <UsageChart report={report} metric={isSubscription ? 'tokens' : metric} connections={connections} showCost={!isSubscription} onMetricChange={setMetric} onSelectDay={switchGranularity} />
       <UiSettingsContributions slot="settings.usage.panel" input={{ kind: 'settings.usage', query: report.query, report, locale: language, theme }} />
     </>}

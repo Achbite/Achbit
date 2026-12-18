@@ -143,7 +143,7 @@ impl LocalAgentJournal {
                         Ok(false) => {
                             return Err(LocalAgentStoreError::new(
                                 "session_not_found",
-                                "Session 不存在。",
+                                "Session not found.",
                             ))
                         }
                         Ok(true) => {}

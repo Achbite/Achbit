@@ -264,3 +264,100 @@ for (const assigned of [[], [{workspaceId:'workspace:assigned',displayName:'Assi
     assert.ok(starts.every(e => e.payload.runtimeSnapshot.projectAssignment && e.payload.runtimeSnapshot.dutyReadOnly));
   });
 }
+
+test('a coordinator cannot sleep indefinitely on the order whose worker is awaiting its answer', {timeout:10000}, async t=>{
+  const sessionId='session:classic-question-cycle';
+  let answered=false;
+  const rpc=async(action,params,signal)=>{
+    if(action==='project.context') return {projectId:'p',memberId:'A',waitingClassicOrder:'order',
+      ...(!answered?{blockingClassicQuestion:'second-question'}:{})};
+    if(action==='message.send') {
+      assert.equal(params.replyTo,'second-question');
+      answered=true;
+      return {status:'received',messageId:'a2'};
+    }
+    if(action==='message.await') return {replyTo:'order',ready:true,delivery:{messageId:'done'}};
+    if(action==='message.wait')await new Promise(resolve=>signal.aborted?resolve():signal.addEventListener('abort',resolve,{once:true}));
+    return {throughSequence:0,deliveries:[]};
+  };
+  const f=await serviceFixture(t,sessionId,async function*({turn,request}) {
+    if(turn===1)yield call(request,'bounded','session',{action:'wait',timeoutSeconds:.01});
+    if(turn===2)yield call(request,'cycle','session',{action:'wait'});
+    if(turn===3) {
+      assert.match(textOf(request),/second-question/);
+      yield call(request,'reply','agent',{action:'projectSend',type:'answer',to:[],text:'Use the agreed style.',replyTo:'second-question'});
+    }
+    if(turn===4)yield answer(request,'Done.');
+    yield done(request);
+  },{collaboration:rpc});
+  await f.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'planner',role:'planner'});
+  await f.service.submit(messageCommand(sessionId,'begin','Continue the classic order.'));
+  const controls=async()=>(await readEvents(f.journal,sessionId)).filter(e=>e.type.startsWith('session.control.'));
+  await waitUntil(async()=>(await controls()).length>=2,'both wait decisions');
+  assert.deepEqual((await controls()).map(e=>e.type),['session.control.completed','session.control.rejected']);
+  await completed(f.service,sessionId);
+  assert.equal(answered,true);
+  assert.equal(f.requests.get(sessionId).length,4);
+});
+
+test('a background build finishes during a managed classic order without resolving it or polling the model', {timeout:12000}, async t=>{
+  const {emptyKernel,completedExecutionReply}=await import('./local-agent-fixtures.mjs');
+  const sessionId='session:classic-with-managed-build';
+  const processTool={name:'process',toolBindingRef:'binding:process',origin:'coreBuiltin',description:'Managed process',
+    availability:'callable',possibleEffects:[],inputSchema:{type:'object',additionalProperties:true,properties:{}}};
+  let job,letter,acked=false,dispatches=0;
+  const signalProcess=Promise.withResolvers(), signalLetter=Promise.withResolvers();
+  const block=(promise,signal)=>signal.aborted ? undefined : Promise.race([promise,new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))]);
+  const kernel=emptyKernel({
+    async execute(req) {
+      assert.equal(req.toolName,'process');
+      job={jobId:'job:build',sessionId,runId:req.runId,callId:req.callId,revision:1,toolName:'bash',command:'compile',
+        targets:['.'],status:'active',startedAt:String(Date.now()),output:{stdout:'',stderr:'',stdoutBytes:0,stderrBytes:0,truncated:false}};
+      return completedExecutionReply(req,{job});
+    },
+    async readProcesses(req,signal) {
+      const pending=()=>job && job.runId===req.runId && req.revisions?.[job.jobId]!==job.revision;
+      if(req.waitMs && !pending())await block(job?.status==='completed'?new Promise(()=>{}):signalProcess.promise,signal);
+      return pending()?[structuredClone(job)]:[];
+    }
+  });
+  const rpc=async(action,args,signal)=>{
+    if(action==='project.context') return {projectId:'p',memberId:'coordinator'};
+    if(action==='task.create') {
+      dispatches++;
+      return {id:'order',attempts:[{id:'attempt'}],status:'queued',classic:{stage:'plan',orderId:'order',workerIds:['worker']}};
+    }
+    if(action==='message.await')return {replyTo:'order',ready:!!letter,...(letter?{delivery:{messageId:letter.messageId}}:{})};
+    if(action==='message.ack') {acked=true;return {};}
+    if(action==='message.wait' && (!letter || acked))await block(acked?new Promise(()=>{}):signalLetter.promise,signal);
+    return {throughSequence:letter?1:0,deliveries:letter&&!acked?[letter]:[]};
+  };
+  const f=await serviceFixture(t,sessionId,async function*({turn,request}){
+    if(turn===1)yield call(request,'build','process',{action:'start',tool:'bash',input:{command:'compile'}});
+    if(turn===2)yield call(request,'plan','agent',{action:'projectAssign',member:'planner',task:'Check build plan'});
+    if(turn===3) {
+      assert.match(textOf(request),/job:build/);
+      const receipt=request.messages.find(m=>m.providerCallId==='plan'&&m.role==='tool');
+      assert.equal(JSON.parse(receipt.content).ready,false);
+      yield call(request,'pending-order','agent',{action:'projectWait',replyTo:'order'});
+    }
+    if(turn===4)yield answer(request,'Received both results.');
+    yield done(request);
+  },{collaboration:rpc,preparation:{tools:[processTool]},kernel:()=>kernel});
+  await f.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'planner',role:'planner'});
+  await f.service.submit(messageCommand(sessionId,'begin','Start the build and a classic assignment.'));
+  const registered=action=>waitUntil(async ()=>(await readEvents(f.journal,sessionId)).some(e=>e.type==='agent.control.completed'
+    && e.payload.operation.action===action && e.payload.result.wait),action+' was parked');
+  await registered('projectAssign');
+  assert.equal(f.requests.get(sessionId).length,2);
+  job={...job,revision:2,status:'completed',completedAt:String(Date.now()),result:{exitCode:0,durationMs:100,timedOut:false}};
+  signalProcess.resolve();
+  await registered('projectWait');
+  assert.equal(f.requests.get(sessionId).length,3);
+  letter={sequence:1,deliveryId:'d',messageId:'m',from:'worker',type:'task.result',replyTo:'order',resultRef:{taskId:'order',attemptId:'attempt'},text:'Reviewed'};
+  signalLetter.resolve();
+  await completed(f.service,sessionId);
+  assert.equal(dispatches,1);
+  assert.equal(f.requests.get(sessionId).length,4);
+  assert.equal(acked,true);
+});

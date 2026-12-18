@@ -1,4 +1,3 @@
-// TCR: T-031-UI_System-20261126/message-send-implementation/TCR.md
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptySessionState, projectSession } from '../../session-core/dist/index.js';

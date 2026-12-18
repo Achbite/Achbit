@@ -309,13 +309,13 @@ export function ConversationComposer({
         : uiActionError}</DismissibleError>}
       {composer.unappliedRecovery?.canUndo && <div className="local-agent__continuity-line">
         <Button size="compact" {...identity.action('undo-recovery', 'click')} onClick={() => composer.unappliedRecovery.undo()}>
-          {language === 'zh-CN' ? '撤销恢复' : 'Undo recovery'}
+          {t(language, 'conversation.conversationComposer.undoRecovery')}
         </Button>
       </div>}
       {projectQuestions}
       <HostRebind run={current?.run ?? null} />
       {composer.failedDrafts.map((failed, index) => <details className="local-agent__failed-draft" key={index}>
-        <DisclosureSummary>{language === 'zh-CN' ? '未发送草稿已保留' : 'Unsent draft saved'}</DisclosureSummary>
+        <DisclosureSummary>{t(language, 'conversation.conversationComposer.unsentDraftSaved')}</DisclosureSummary>
         <pre>{[failed.draft, ...failed.pastedTexts.map((item) => item.text)].filter(Boolean).join('\n\n')}</pre>
         {failed.pastedImages.map((image) => <div key={image.inputId}>{image.name}</div>)}
         {failed.filesystemPaths.map((item) => <div key={item.path}>{item.path}</div>)}
@@ -323,31 +323,33 @@ export function ConversationComposer({
         {failed.guidanceReferences?.map(item => <div key={item.referenceId}>{item.label}</div>)}
         {failed.pluginSelections.map((item) => <div key={item.selectionId}>@{item.label}</div>)}
         <button type="button" disabled={!composer.canRestoreFailedDraft} onClick={() => composer.restoreFailedDraft(index)}>
-          {language === 'zh-CN' ? '恢复到输入框' : 'Restore draft'}
+          {t(language, 'conversation.conversationComposer.restoreDraft')}
         </button>
-        {!composer.canRestoreFailedDraft && <small>{language === 'zh-CN' ? '发送或清空当前草稿后可恢复。' : 'Send or clear the current draft to restore this one.'}</small>}
+        {!composer.canRestoreFailedDraft && <small>{t(language, 'conversation.conversationComposer.pendingDraft')}</small>}
       </details>)}
       <div className="conversation-change-dock" ref={mountAccessories} aria-live="polite">
         {changeBar}
-        {canCollapseInput && <IconButton
-          {...identity.action('toggle-expanded', 'click')}
-          className="local-agent__composer-disclosure"
-          icon="chevronDown"
-          size="compact"
-          aria-label={t(language, readerInputCollapsed ? 'agent.composer.expandInput' : 'agent.composer.collapseInput')}
-          aria-expanded={!readerInputCollapsed}
-          aria-controls={inputId}
-          onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
-          onClick={() => {
-            setAttachmentMenuOpen(false);
-            setPermissionMenuOpen(false);
-            if (inspection) setExpandedInspection(value => value === inspection ? undefined : inspection);
-            else {
-              setReaderInputExpanded(!readerInputExpanded);
-              if (floating) saveViewState(floatingInputKey, !readerInputExpanded);
-            }
-          }}
-        />}
+        {canCollapseInput && <span className="local-agent__disclosure-slot">
+          <IconButton
+            {...identity.action('toggle-expanded', 'click')}
+            className="local-agent__composer-disclosure"
+            icon="chevronDown"
+            size="compact"
+            aria-label={t(language, readerInputCollapsed ? 'agent.composer.expandInput' : 'agent.composer.collapseInput')}
+            aria-expanded={!readerInputCollapsed}
+            aria-controls={inputId}
+            onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
+            onClick={() => {
+              setAttachmentMenuOpen(false);
+              setPermissionMenuOpen(false);
+              if (inspection) setExpandedInspection(value => value === inspection ? undefined : inspection);
+              else {
+                setReaderInputExpanded(!readerInputExpanded);
+                if (floating) saveViewState(floatingInputKey, !readerInputExpanded);
+              }
+            }}
+          />
+        </span>}
       </div>
       {current?.queuedInputs.filter(input => input.status === 'queued').map(input => <QueuedInputPreview
         key={input.commandId} sessionId={current!.sessionId} input={input} language={language} />)}
@@ -447,9 +449,9 @@ export function ConversationComposer({
                   <small>{plugin.shortDescription}</small>
                   {(!plugin.enabled || !plugin.available) && <small>{plugin.error
                     ? `${plugin.error.code}: ${plugin.error.message}`
-                    : language === 'zh-CN' ? '插件未启用' : 'Plugin disabled'}</small>}
+                    : t(language, 'conversation.conversationComposer.pluginDisabled')}</small>}
                 </span>
-                <span className="plugin-selection-mark" title={readyPlugins.has(plugin.uri) ? (language==='zh-CN'?'当前任务已就绪':'Ready in this task') : pluginSelections.some(selection=>selection.uri===plugin.uri) ? (language==='zh-CN'?'已选择，发送后加入任务':'Selected; prepared on send') : undefined}>{pluginSelections.some(selection=>selection.uri===plugin.uri)||readyPlugins.has(plugin.uri)? <AchbitShellIcon name="check" size={14} /> : null}</span>
+                <span className="plugin-selection-mark" title={readyPlugins.has(plugin.uri) ? (t(language, 'conversation.conversationComposer.readyInThisTask')) : pluginSelections.some(selection=>selection.uri===plugin.uri) ? (t(language, 'conversation.conversationComposer.selectedPreparedOnSend')) : undefined}>{pluginSelections.some(selection=>selection.uri===plugin.uri)||readyPlugins.has(plugin.uri)? <AchbitShellIcon name="check" size={14} /> : null}</span>
               </button>
             )) : (
               <div className="local-agent__plugin-picker-empty">
@@ -494,11 +496,10 @@ export function ConversationComposer({
           {...identity.action('attachment-summary', 'click')}
           className="local-agent__attachment-summary" aria-expanded={onlyAnnotations ? annotationsOpen : readerAttachmentsOpen}
           aria-controls={onlyAnnotations ? annotationId : attachmentListId}
-          aria-label={language === 'zh-CN' ? `查看 ${visibleAttachmentCount} 个附件` : `View ${visibleAttachmentCount} attachments`}
+          aria-label={t(language, 'conversation.conversationComposer.viewAttachments', { visibleAttachmentCount })}
           onClick={() => onlyAnnotations ? showAnnotations(value => !value) : setReaderAttachmentsOpen(value => !value)}>
           <AchbitShellIcon name={annotations.length === visibleAttachmentCount ? 'compose' : 'paperclip'} size={14} />
-          {language === 'zh-CN' ? (annotations.length === visibleAttachmentCount ? '标注' : '附件')
-            : (annotations.length === visibleAttachmentCount ? 'Annotations' : 'Attachments')} {visibleAttachmentCount}
+          {t(language, annotations.length === visibleAttachmentCount ? 'conversation.attachments.annotations' : 'conversation.attachments.files')} {visibleAttachmentCount}
         </Button>}
         {annotationsOpen && annotations.length > 0 && <AnnotationList id={annotationId}
           list={annotationList} notes={annotations} chinese={language === 'zh-CN'} trigger={onlyAnnotations ? attachmentSummary : annotationButton}
@@ -513,15 +514,15 @@ export function ConversationComposer({
           <div id={attachmentListId} ref={attachmentRail} className="local-agent__draft-attachments" role="group" tabIndex={0}
             data-reader-open={readerInputCollapsed && readerAttachmentsOpen || undefined}
             data-native-overlay={readerInputCollapsed && readerAttachmentsOpen || undefined}
-            aria-label={language === 'zh-CN' ? '消息附件，可左右滚动查看' : 'Message attachments, scroll horizontally to browse'}>
+            aria-label={t(language, 'conversation.conversationComposer.attachmentScroller')}>
             {annotations.length > 0 && <div className="annotation-count" data-attachment-id={annotations.at(-1)!.inputId}>
               <Button ref={annotationButton} size="compact" aria-expanded={annotationsOpen} aria-controls={annotationId}
                 onClick={() => showAnnotations(value => !value)}>
                 <AchbitShellIcon name="message" size={14} />
-                {language === 'zh-CN' ? `${annotations.length} 条批注` : `${annotations.length} annotation${annotations.length === 1 ? '' : 's'}`}
+                {t(language, annotations.length === 1 ? 'conversation.attachments.single' : 'conversation.attachments.multiple', { count: annotations.length })}
               </Button>
               {annotations.length === 1 && <IconButton size="compact" icon="close"
-                aria-label={language === 'zh-CN' ? '移除批注' : 'Remove annotation'}
+                aria-label={t(language, 'conversation.conversationComposer.removeAnnotation')}
                 onClick={() => removeAnnotation(annotations[0].inputId)} />}
             </div>}
             {composer.pastedTexts.filter(paste => !paste.browserReview && !paste.textReview).map(paste => (
@@ -724,7 +725,7 @@ export function ConversationComposer({
                 className={`local-agent__send${composer.textDecision || composer.editingMessage ? ' local-agent__send--decision' : ''}`}
                 aria-label={submitting
                     ? t(language, 'agent.composer.sending')
-                    : pendingPlan ? (language === 'zh-CN' ? '提交修改意见' : 'Request changes')
+                    : pendingPlan ? (t(language, 'conversation.conversationComposer.requestChanges'))
                       : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
                 title={t(language, 'agent.composer.sendEnter')}
                 disabled={!canSend}

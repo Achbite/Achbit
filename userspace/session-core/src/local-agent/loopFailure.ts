@@ -17,7 +17,7 @@ export class ProviderReportedFailure extends LoopFailure {
 /** The provider reported valid counters for a completed response outside the configured single-step window. */
 export class ProviderUsageWindowFailure extends LoopFailure {
   constructor(readonly usage: ProviderTokenUsage) {
-    super('provider_usage_invalid', `单步 inputTokens=${usage.inputTokens} 与 outputTokens=${usage.outputTokens} 之和超过 contextWindowTokens=${usage.contextWindowTokens}。`);
+    super('provider_usage_invalid', `The sum of inputTokens=${usage.inputTokens} and outputTokens=${usage.outputTokens} exceeds contextWindowTokens=${usage.contextWindowTokens} for one step.`);
   }
 }
 

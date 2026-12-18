@@ -15,11 +15,12 @@ import { useConversationSessionId } from './ConversationSessionScope';
 
 /** Answers identify the journal question, even while another Provider turn runs. */
 export function InteractionCard({ interaction, language, onRespond, disabled = false,
-  answerInComposer = false, onFocusComposer, draft, onDraftChange, renderError }: {
+  answerInComposer = false, onFocusComposer, scrollablePrompt = false, draft, onDraftChange, renderError }: {
   interaction: InteractionProjection; language: UiLanguage;
   onRespond?: (response: string, interactionId: string) => Promise<unknown>;
   disabled?: boolean;
   answerInComposer?: boolean;
+  scrollablePrompt?: boolean;
   renderError?(error: string): ReactNode;
   onFocusComposer?: () => void;
   draft?: string;
@@ -64,7 +65,9 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       {pending && interaction.allowFreeform && <Button size="compact" {...identity.action('skip', 'click')} className="local-agent__question-skip" type="button" disabled={sending || disabled}
         onClick={() => { void answer(t(language, 'agent.interaction.skip')); }}>{t(language, 'agent.interaction.skip')}</Button>}
     </header>}
-    {!foreground && <div className="local-agent__question-details">
+    {!foreground && <div className="local-agent__question-details"
+      tabIndex={scrollablePrompt ? 0 : undefined} role={scrollablePrompt ? 'region' : undefined}
+      aria-label={scrollablePrompt ? t(language, 'agent.interaction.details') : undefined}>
       <MarkdownContent decisionProse>{interaction.prompt}</MarkdownContent>
     </div>}
     {pending && !foreground && <>

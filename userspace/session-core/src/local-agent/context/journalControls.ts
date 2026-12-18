@@ -44,12 +44,12 @@ export function appendInteraction(
     if (interactions.get(event.payload.interactionId)?.payload.mode === 'continue') return;
     const callId = interactionCallIds.get(event.payload.interactionId);
     if (!callId) {
-      throw new LoopFailure('interaction_call_identity_missing', '交互请求缺少 LogicalCallId。');
+      throw new LoopFailure('interaction_call_identity_missing', 'Missing LogicalCallId for the interaction.');
     }
     messages.push({
       contributionId: `interaction-result:${event.payload.interactionId}`,
       contributionKind: 'journalMessages',
-      label: '用户交互答复',
+      label: 'User response',
       message: {
         role: 'tool',
         toolCallId: callId,
@@ -86,7 +86,7 @@ export function appendPlanUpdate(
     messages.push({
       contributionId: `plan-result:${event.payload.planId}:${event.payload.revision}`,
       contributionKind: 'journalMessages',
-      label: '用户确认 Plan',
+      label: 'Plan confirmed by user',
       message: {
         role: 'tool',
         toolCallId: event.callId,
@@ -98,7 +98,7 @@ export function appendPlanUpdate(
     messages.push({
       contributionId: `plan-revision-result:${event.payload.planId}:${event.payload.revision}`,
       contributionKind: 'journalMessages',
-      label: '用户请求修改 Plan',
+      label: 'Plan revision requested by user',
       message: {
         role: 'tool',
         toolCallId: event.callId,
@@ -115,7 +115,7 @@ export function appendPlanUpdate(
     messages.push({
       contributionId: `plan-cancel-result:${event.payload.planId}:${event.payload.revision}`,
       contributionKind: 'journalMessages',
-      label: result.status === 'disabled' ? 'Plan 模式已关闭' : 'Plan 已取消',
+      label: result.status === 'disabled' ? 'Plan mode disabled' : 'Plan cancelled',
       message: {
         role: 'tool',
         toolCallId: event.callId,
@@ -127,7 +127,7 @@ export function appendPlanUpdate(
     messages.push({
       contributionId: `plan-invalidated:${event.payload.planId}:${event.payload.revision}:${event.eventId}`,
       contributionKind: 'journalMessages',
-      label: 'Plan 已失效',
+      label: 'Plan expired',
       message: {
         role: 'system',
         content: 'The previously confirmed Plan scope has been withdrawn.',
@@ -164,6 +164,7 @@ export function appendSessionUpdate(
       },
     });
   } else if (event.type === 'artifacts.presented') {
+    const guidance = resourceGuidance.get(`artifact-presentation:${event.callId}`);
     if (!orderedProviderCallIds.has(event.callId)) attachToolCall(messages, {
       callId: event.callId, providerCallId: event.payload.providerCallId,
       name: SESSION_CONTROL_ARTIFACT_PRESENT, input: { items: event.payload.items },
@@ -172,17 +173,18 @@ export function appendSessionUpdate(
       contributionId: `artifact-presentation:${event.callId}`, contributionKind: 'journalMessages', label: 'Artifacts presented',
       sourceSequence: event.sequence,
       message: { role: 'tool', toolCallId: event.callId, providerCallId: event.payload.providerCallId,
-        content: JSON.stringify({ items: event.payload.items.map(item => ({ ...item, uri: `artifact://${item.artifactId}` })) }) },
+        content: JSON.stringify({ items: event.payload.items.map(item => ({ ...item, uri: `artifact://${item.artifactId}` })),
+          ...(guidance ? { guidance } : {}) }) },
     });
   } else if (event.type === 'session.plugins.requested') {
     if (!completedTurns.get(event.payload.providerRequestId)?.payload.orderedCallIds.includes(event.callId)) {
-      throw new LoopFailure('provider_call_result_completion_missing', '插件激活缺少所属 Provider turn 的完成事实。');
+      throw new LoopFailure('provider_call_result_completion_missing', 'Missing provider turn completion for plugin activation.');
     }
     if (!orderedProviderCallIds.has(event.callId)) attachToolCall(messages, { callId: event.callId,
       providerCallId: event.payload.providerCallId, name: SESSION_CONTROL_PLUGIN_ACTIVATE, input: { pluginUris: event.payload.pluginUris } });
   } else if (event.type === 'session.plugins.failed') {
     const { outcome, error } = event.payload;
-    messages.push({ contributionId: `plugin-activation:${event.callId}`, contributionKind: 'journalMessages', label: '插件激活结果',
+    messages.push({ contributionId: `plugin-activation:${event.callId}`, contributionKind: 'journalMessages', label: 'Plugin activation result',
       message: { role: 'tool', toolCallId: event.callId, providerCallId: requiredProviderCallId(providerCallIdByLogicalCallId, event.callId),
         toolOutcome: outcome, content: JSON.stringify({ status: outcome, ...(outcome === 'notExecuted' ? { executed: false } : {}),
           error: toolError(error, resultHandles(event.callId)) }) },
@@ -194,7 +196,8 @@ export function appendSessionUpdate(
     if (prepared?.type !== 'run.tools.prepared') throw new LoopFailure('plugin_activation_tool_view_missing', 'Plugin activation has no matching execution tool view.');
     const view = prepared.payload.toolView;
     const activatedTools = view.tools.filter(tool => tool.pluginUri && event.payload.pluginUris.includes(tool.pluginUri));
-    const skillEntries = mountedSkillEntries(view.selectedPlugins.plugins.filter(plugin => event.payload.pluginUris.includes(plugin.uri)), view.tools);
+    const skillEntries = mountedSkillEntries(view.selectedPlugins.plugins.filter(plugin => event.payload.pluginUris.includes(plugin.uri)),
+      view.tools, replay.reader?.tool.name);
     const guidance = resourceGuidance.get(`plugin-activation:${event.callId}`);
 
     // Previously a standalone success registered the call before its Provider turn settled.
@@ -204,7 +207,7 @@ export function appendSessionUpdate(
         name: SESSION_CONTROL_PLUGIN_ACTIVATE, input: { pluginUris: event.payload.pluginUris } });
     }
     const result: ContextMessageContribution = {
-      contributionId: `plugin-activation:${event.callId}`, contributionKind: 'journalMessages', label: '插件已加载',
+      contributionId: `plugin-activation:${event.callId}`, contributionKind: 'journalMessages', label: 'Plugin loaded',
       sourceSequence: event.sequence,
       message: { role: 'tool', toolCallId: event.callId, providerCallId: event.payload.providerCallId,
         ...(registered ? { toolOutcome: 'completed' } : {}),
@@ -246,7 +249,7 @@ export function appendAgentUpdate(
     });
   } else if (event.type === 'agent.task.completed') {
     const task = agentTasks.get(event.payload.taskId);
-    if (!task) throw new LoopFailure('agent_task_source_missing', '子任务结果缺少已登记任务来源。');
+    if (!task) throw new LoopFailure('agent_task_source_missing', 'Missing registered task source for subtask result.');
     if (!returnedAgentResults.has(event.payload.taskId)) pendingRunEvidence.push({
       contributionId: `agent-result:${event.payload.taskId}`, contributionKind: 'journalMessages', label: 'Subtask result',
       sourceSequence: event.sequence,
@@ -257,10 +260,12 @@ export function appendAgentUpdate(
     pendingRunEvidence.push({ contributionId: `scheduled-input:${event.eventId}`, contributionKind: 'journalMessages', label: 'Scheduled follow-up',
       sourceSequence: event.sequence, message: { role: 'user', content: event.payload.text } });
   } else if (event.type === 'agent.message.received') {
+    if (replay.deliveredByWait.has(event.eventId)) return;
     pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
       sourceSequence: event.sequence,
       message: { role: 'user', content: JSON.stringify(event.payload.sourceMemberId ? {
-        messageType: event.payload.messageType, text: event.payload.text, replyTo: event.payload.replyTo,
+        messageType: event.payload.messageType, deliveryMode: event.payload.deliveryMode, reviewStatus: event.payload.reviewStatus,
+        text: event.payload.text, replyTo: event.payload.replyTo,
         resultRef: event.payload.resultRef, outcome: event.payload.outcome, replyMessageId: event.payload.replyMessageId,
         ...(event.payload.messageType === 'question' && event.payload.messageId ? {
           replyInstruction: 'To answer this question, call agent with replyWith and add your answer in text.',
@@ -284,7 +289,7 @@ export function appendAgentUpdate(
       contributionId: `session-control-rejection:${event.callId}`,
       sourceSequence: event.sequence,
       contributionKind: 'journalMessages',
-      label: 'Session control 拒绝结果',
+      label: 'Session control rejection',
       message: {
         role: 'tool',
         toolCallId: event.callId,

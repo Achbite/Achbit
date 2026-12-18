@@ -311,6 +311,14 @@ fn serve_connection(app: tauri::AppHandle, mut stream: TcpStream, token: &str) {
     #[cfg(feature = "debug-control")]
     if debug_shutdown && envelope["ok"] == true {
         let _ = stream.flush();
+        // Follow the workbench's normal close path. Requesting event-loop exit
+        // alone can leave the main window alive after the Host has detached.
+        if let Some(main) = app.get_window("main") {
+            match main.close() {
+                Ok(()) => return,
+                Err(error) => eprintln!("debug_main_close: {error}"),
+            }
+        }
         app.exit(0);
     }
 }

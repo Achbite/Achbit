@@ -1,17 +1,18 @@
 import {CollaborationErrorNotice} from './CollaborationErrorNotice';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type Ref } from 'react';
 import type { CollaborationMember, CollaborationSnapshot } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { activeTaskAttempt, collaboration } from '../../services/collaboration';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { ExternalAccount } from './ExternalAccount';
-import { Button, NativeSelect } from '../../ui-components';
+import { Button, NativeSelect, UiIcon } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { effectiveAttemptModel, projectText } from './projectView';
 import { useRegistrations } from './useRegistrations';
 import './memberModelControl.css';
 
-export function MemberModelControl({ member, snapshot, language, onSave }: {
+export function MemberModelControl({ member, snapshot, language, onSave, summary }: {
+  summary?: { manager?: string; contacts: string; open: boolean; toggle(): void; trigger: Ref<HTMLButtonElement> };
   member: CollaborationMember; snapshot: CollaborationSnapshot; language: UiLanguage; onSave(): void;
 }) {
   const tr = projectText(language);
@@ -27,7 +28,23 @@ export function MemberModelControl({ member, snapshot, language, onSave }: {
     [snapshot.projectId,snapshot.scopeSessionId,member.id,binding?.instanceId]);
   const native = binding?.kind === 'native';
   const modelName = (id?: string) => (native ? profiles.find(profile => profile.id === id)?.name : undefined) || id || tr('runtimeDefault');
+  const inheritedEffort = member.templateEffort || binding?.effort;
   const inherited = member.templateModel || binding?.model;
+  if (summary) {
+    const effort = member.effort || inheritedEffort;
+    const model = binding?.kind === 'custom' ? tr('modelManagedByCommand') : modelName(member.model || inherited);
+    return <dl className="project-member-facts">
+      <dt>{tr('executorName')}</dt><dd>{binding?.name || tr(registry.loaded || registry.error ? 'bindingUnavailable' : 'loading')}</dd>
+      <dt>{tr('newTaskModel')}</dt><dd>
+        <Button className="project-model-quick" size="compact" ref={summary.trigger} aria-expanded={summary.open}
+          onClick={summary.toggle}><span>{model}{effort && ' · ' + effort}</span>
+          <UiIcon name={summary.open ? 'chevronDown' : 'chevronRight'} size={12}/>
+        </Button>
+      </dd>
+      {summary.manager && <><dt>{tr('reportsTo')}</dt><dd>{summary.manager}</dd></>}
+      {summary.contacts && <><dt>{tr('canContact')}</dt><dd>{summary.contacts}</dd></>}
+    </dl>;
+  }
   const source = member.model ? 'member' : member.templateModel ? 'template' : binding?.model ? 'registration' : 'runtime';
   const tasks = snapshot.tasks.filter(task => task.memberId === member.id);
   const attempts = tasks.flatMap(task => task.attempts);
@@ -38,11 +55,11 @@ export function MemberModelControl({ member, snapshot, language, onSave }: {
     [...new Set([binding?.model, member.templateModel, member.model, ...attempts.filter(a => a.registration.id === member.registrationId)
       .map(effectiveAttemptModel)].filter((id): id is string => !!id))].map(id => ({ id, name: id }));
 
-  async function save(model: string, base = member) {
+  async function save(model: string, base = member, effort = base.effort) {
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await collaboration.saveMember(snapshot.projectId, { ...base, model: model || undefined }, false, snapshot.scopeSessionId, false);
+      await collaboration.saveMember(snapshot.projectId, { ...base, model: model || undefined, effort: effort || undefined }, false, snapshot.scopeSessionId, false);
       setEditing(null); onSave();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -51,6 +68,7 @@ export function MemberModelControl({ member, snapshot, language, onSave }: {
   }
 
   return <><div className="project-member-model" {...identity.part('root')}>
+    {binding && <small>{tr('binding')} · {binding.name}</small>}
     <label>
       <span className="project-member-model__label">{tr('dispatchModel')}{binding && <small>{tr('from.' + source)}</small>}</span>
       {!binding ? <small>{tr(registry.error || registry.loaded ? 'bindingUnavailable' : 'loading')}</small> :
@@ -70,6 +88,15 @@ export function MemberModelControl({ member, snapshot, language, onSave }: {
           {!native && <option value="other">{tr('enterModelId')}</option>}
         </NativeSelect>}
     </label>
+    {binding?.kind === 'codex' ? <label>
+      <span className="project-member-model__label">{tr('effort')}</span>
+      <NativeSelect disabled={busy || !!editing} value={member.effort || ''}
+        onChange={event => void save(member.model || '', member, event.target.value)}>
+        <option value="">{tr('inheritModel', { name: inheritedEffort || tr('runtimeDefault') })}</option>
+        {[...new Set(['low', 'medium', 'high', 'xhigh', 'max', ...(member.effort ? [member.effort] : [])])].map(effort =>
+          <option key={effort} value={effort}>{effort}</option>)}
+      </NativeSelect>
+    </label> : binding && binding.kind !== 'custom' && <small>{tr('effort')} · {member.effort || inheritedEffort || tr('runtimeDefault')}</small>}
     {registry.error && !binding && <CollaborationErrorNotice language={language} error={registry.error} onRetry={registry.refresh}/>}
     {!binding && !member.registrationDefaults && registry.loaded && !registry.error &&
       <Button size="compact" onClick={registry.refresh}>{tr('retry')}</Button>}

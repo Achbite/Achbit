@@ -1,0 +1,16 @@
+{
+  "zh-CN": {
+    "initial": "新对话",
+    "branch": "分支",
+    "callback_received": "已收到授权回调，请返回 Achbit 查看登录结果。",
+    "callback_mismatch": "授权请求不匹配。请返回 Achbit 重新登录。",
+    "callback_incomplete": "未完成授权，请返回 Achbit 重试。"
+  },
+  "en-US": {
+    "initial": "New chat",
+    "branch": "Branch",
+    "callback_received": "Authorization callback received. Return to Achbit to check sign-in status.",
+    "callback_mismatch": "Authorization request mismatch. Return to Achbit and sign in again.",
+    "callback_incomplete": "Authorization did not complete. Return to Achbit and try again."
+  }
+}

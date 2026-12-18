@@ -132,7 +132,7 @@ impl LocalAgentJournal {
         if !exists {
             return Err(LocalAgentStoreError::new(
                 "session_not_found",
-                "Session 不存在。",
+                "Session not found.",
             ));
         }
         let mut statement = connection
@@ -167,7 +167,7 @@ impl LocalAgentJournal {
                     .unwrap_or_else(|| {
                         LocalAgentStoreError::new(
                             "session_event_corrupt",
-                            format!("JSON 解码失败：{error}"),
+                            format!("JSON decoding failed: {error}"),
                         )
                     })
             };

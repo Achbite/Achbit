@@ -38,7 +38,7 @@ pub fn check_access(
     screen: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     if (input_action || kind != Kind::Pixels) && !ax() {
-        return Err("macOS 辅助功能授权未被当前 Computer Use 辅助 App识别。请先使用 computer.control status 核对进程和应用身份；系统设置中的同名开关不能确认当前实例的状态。".into());
+        return Err("This Computer Use helper cannot detect macOS Accessibility permission. Use computer.control status to check the process and application identity. The system toggle alone cannot identify this instance.".into());
     }
     if kind != Kind::Ax && !picker_grant && !screen() {
         return Err("macOS screen recording access is not granted to the executing Computer Use App; inspect computer.control status for its identity".into());

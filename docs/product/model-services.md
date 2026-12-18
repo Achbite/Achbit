@@ -10,6 +10,8 @@ In a project planning conversation, the coordinator can update a member’s defa
 
 Codex Coding Plan supports browser or device authentication through the Host, without requiring an installed Codex CLI. Credentials stay in the local secret store. Login is a user action; do not copy credentials between ordinary and Debug instances without authorization.
 
+If a subscription reports `refresh_token_reused` or another rejected grant, open **Models & services → OpenAI · Codex** and sign in again on that connection. The models and their defaults stay in place. The Host stops retrying a confirmed rejection until the credential changes or the Host restarts. Temporary network and service errors leave the login in place. Give isolated Debug runs their own sign-in so two instances cannot rotate the same grant.
+
 ```sh
 achbit-cli connections
 achbit-cli auth login openai-codex browser

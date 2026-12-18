@@ -6,15 +6,22 @@ pub(super) fn render_approval(
     approval: &ApprovalProjection,
     reply_prefix: Option<&str>,
 ) -> io::Result<()> {
+    let language = crate::language();
+    let label = if reply_prefix.is_none() {
+        "cli.permissionReview"
+    } else {
+        "cli.permissionRequired"
+    };
     writeln!(
         out,
-        "{}：{}",
-        if reply_prefix.is_none() {
-            crate::language().text("cli.permissionReview")
-        } else {
-            crate::language().text("cli.permissionRequired")
-        },
-        approval.preview.summary
+        "{}",
+        language.format(
+            "shell.labelValue",
+            &[
+                language.text(label).to_owned(),
+                approval.preview.summary.to_string(),
+            ]
+        )
     )?;
     if let Some(operation) = &approval.preview.operation {
         writeln!(

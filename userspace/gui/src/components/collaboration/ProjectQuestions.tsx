@@ -56,7 +56,7 @@ function ProjectQuestion({sessionId,question,names,subject,language,drafts,busy,
     <DisclosureSummary><span>{t(language,'agent.interaction.question')} · {names.join(' › ')}</span>
       {!open && <strong>{memberReadingPreview(question.prompt)}</strong>}</DisclosureSummary>
     {open && <>{subject && <p className="project-question-subject">{subject}</p>}
-      <InteractionCard language={language} interaction={question} disabled={busy} onRespond={respond} draft={drafts.read(key)}
+      <InteractionCard language={language} interaction={question} scrollablePrompt disabled={busy} onRespond={respond} draft={drafts.read(key)}
         onDraftChange={(_,value)=>drafts.write(key,value)} renderError={error=><CollaborationErrorNotice language={language} error={error}/>}/></>}
   </details>;
 }
@@ -89,7 +89,7 @@ export function ProjectQuestions({source,language,drafts}:{source:SessionProject
   }) ?? [];
   const own=duties.find(d=>d.sessionId===source.sessionId && d.runId===source.run?.runId);
   return <div className="project-questions" aria-label={t(language,'agent.question.title')}>
-    <ProjectQuestionCards sessionId={source.sessionId} questions={questions} names={own?.names ?? [center?.name ?? (language==='zh-CN'?'中心':'Coordinator')]}
+    <ProjectQuestionCards sessionId={source.sessionId} questions={questions} names={own?.names ?? [center?.name ?? (t(language, 'collaboration.projectQuestions.coordinator'))]}
       subject={own?.subject} language={language} drafts={drafts} busy={false} respond={respond}/>
     {snapshot?.pendingVendorInputs?.map(question=><ProjectQuestionCards key={question.interactionId}
       sessionId={question.vendorSessionId} questions={[question]} names={[snapshot.members.find(member=>member.id===question.memberId)?.name ?? question.memberId]}

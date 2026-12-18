@@ -60,7 +60,7 @@ class Provider(h.MockProviderHandler):
                 self._send_tool_calls([('activate', 'plugin_activate', {'pluginUris': [URI]}),
                                        ('old-read', 'read', {'path': 'AGENTS.md'})])
             elif s.turn == 5:
-                require(results['activate'].get('skillEntries') == [{'uri': URI, 'path': str(s.entry)}], results['activate'])
+                require(results['activate'].get('skillEntries') == [{'uri': URI, 'path': str(s.entry), 'readTool': 'read'}], results['activate'])
                 require(results['old-read'] == CHANGED, results['old-read'])
                 require(list(results)[-2:] == ['activate', 'old-read'], 'mixed results did not retain native call order')
                 self._send_tool_calls([('entry', 'read', {'path': str(s.entry)}),
@@ -90,7 +90,7 @@ class Provider(h.MockProviderHandler):
             self._send_tool_calls([(call, 'plugin_activate', {'pluginUris': [s.uris[name]]})])
 
         def check_entry(call, name):
-            require(results[call]['skillEntries'] == [{'uri': s.uris[name], 'path': str(s.entries[name])}], results[call])
+            require(results[call]['skillEntries'] == [{'uri': s.uris[name], 'path': str(s.entries[name]), 'readTool': 'read'}], results[call])
 
         if s.turn == 10:
             self._send_tool_calls([('discover', 'plugin_search', {'query': 'orchid-localization-fixture'})])
@@ -127,7 +127,9 @@ def main():
         outer = added.parent / '.agents/skills/outside/SKILL.md'; outer.parent.mkdir(parents=True)
         outer.write_text(ENTRY.replace('saffron-added', 'saffron-added-outside'))
         entry = added / '.agents/skills/saffron/SKILL.md'; entry.parent.mkdir(parents=True)
-        entry.write_text(ENTRY); (entry.parent / 'reference.txt').write_text('saffron reference')
+        # The read receipt below checks the exact UTF-8 bytes, including line endings.
+        entry.write_bytes(ENTRY.encode('utf-8'))
+        (entry.parent / 'reference.txt').write_text('saffron reference')
         (project / 'AGENTS.md').write_text(ORIGINAL)
         daemon = h.OwnedDaemon(root / 'host')
         state = h.ProviderState(project); state.daemon = daemon; state.turn = 0; state.added = added; state.entry = entry

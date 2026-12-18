@@ -31,7 +31,7 @@ impl LocalAgentJournal {
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_run_workspace_snapshot_missing",
-                    "run.started 缺少初始 workspace bindings。",
+                    "Missing initial workspace bindings in run.started.",
                 )
             })?;
         drop(connection);
@@ -44,7 +44,7 @@ impl LocalAgentJournal {
             validate_workspace_bindings(payload.get("workspaceBindings").ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_run_workspace_snapshot_corrupt",
-                    "run.started 没有 workspaceBindings。",
+                    "No workspaceBindings in run.started.",
                 )
             })?)?;
         Ok((
@@ -217,7 +217,7 @@ impl LocalAgentJournal {
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_request_workspace_missing",
-                    "Provider 请求缺少已提交的资源视图。",
+                    "Missing committed resource view for provider request.",
                 )
             })?;
         drop(connection);
@@ -289,7 +289,10 @@ impl LocalAgentJournal {
             "session_request_workspace_invalid",
         )?;
         let bindings = receipt["workspaceBindings"].as_array().ok_or_else(|| {
-            LocalAgentStoreError::new("session_request_workspace_invalid", "请求资源视图无效。")
+            LocalAgentStoreError::new(
+                "session_request_workspace_invalid",
+                "Invalid request resource view.",
+            )
         })?;
         let actual = bindings
             .iter()
@@ -298,7 +301,7 @@ impl LocalAgentJournal {
         if actual != expected {
             return Err(LocalAgentStoreError::new(
                 "session_request_workspace_mismatch",
-                "请求资源视图与项目目录及已接纳的资源引用不一致。",
+                "Request resource view differs from project directories and accepted resource references.",
             ));
         }
         Ok(actual)

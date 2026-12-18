@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { ConnectionSummary, UsageBucket, UsageReport, UsageSeries } from '@achbit/protocol';
 import { Button } from '../../../ui-components';
@@ -16,7 +17,7 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
   report: UsageReport; groupBy: UsageSeries['groupBy']; connections?: ConnectionSummary[]; asOf: number;
   onSelectDay(bucket: UsageBucket): void;
 }) {
-  const { language, text } = useModelLanguage();
+  const { language } = useModelLanguage();
   const exact = useMemo(() => new Intl.NumberFormat(language).format, [language]);
   const day = useMemo(() => new Intl.DateTimeFormat(language, { timeZone: report.query.timeZone }), [language, report.query.timeZone]);
   const shortDay = useMemo(() => new Intl.DateTimeFormat(language, { month:'numeric', day:'numeric', timeZone:report.query.timeZone }), [language, report.query.timeZone]);
@@ -42,10 +43,10 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
   const selected = bucket ?? totals;
   const tokens = reportedTokens(selected);
   const displayedRows = index === null ? rows : rows.map(row => ({ ...row, totals: row.buckets[index] }));
-  const availability = (b: UsageBucket) => b.end <= report.coverageFrom ? text('未开始记录', 'Not yet recorded')
-    : b.start >= asOf && !b.calls ? text('尚未发生', 'Upcoming') : '';
+  const availability = (b: UsageBucket) => b.end <= report.coverageFrom ? t(language, 'settings.usageTrendChart.notYetRecorded')
+    : b.start >= asOf && !b.calls ? t(language, 'settings.usageTrendChart.upcoming') : '';
   const unavailable = bucket && availability(bucket);
-  const missing = text('用量未报告', 'Usage not reported');
+  const missing = t(language, 'settings.usageTrendChart.usageNotReported');
   const date = bucket
     ? daily ? day.format(bucket.start) : `${shortDay.format(bucket.start)} ${hour.format(bucket.start)}–${hour.format(bucket.end)}`
     : daily ? `${shortDay.format(buckets[0]?.start ?? query.from)} – ${shortDay.format((buckets.at(-1)?.end ?? query.to) - 1)}` : day.format(buckets[0]?.start ?? query.from);
@@ -90,7 +91,7 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
   return <div className="focus-plot" ref={area}>
     <div className="model-chart-region focus-graph" onPointerMove={move} onPointerLeave={() => setHovered(null)}
       onPointerDown={begin} onPointerUp={end} onPointerCancel={() => { press.current = null; setHovered(null); }}>
-      <div className="model-chart" role="group" aria-label={text('Token 用量趋势，方向键切换时间点', 'Token usage trend, use the arrow keys to change the time point')}>
+      <div className="model-chart" role="group" aria-label={t(language, 'settings.usageTrendChart.trendKeyboardHelp')}>
         <div className="model-chart-grid" aria-hidden="true"><span>{formatUsageTokens(max)}</span><span>0</span></div>
         <div className="model-bars model-bars--trend" ref={plot}>
           {index !== null && <div className="usage-time-guide" aria-hidden="true" style={{left: `${(index + .5) * 100 / buckets.length}%`}} />}
@@ -117,16 +118,16 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
         </div>
       </div>
     </div>
-    <section id={detailId} className="focus-details" aria-label={text('Token 消耗详情', 'Token usage details')} data-scope={bucket ? 'point' : 'range'}>
+    <section id={detailId} className="focus-details" aria-label={t(language, 'settings.usageTrendChart.tokenUsageDetails')} data-scope={bucket ? 'point' : 'range'}>
       <div className="focus-caption"><div>
-        <strong>{bucket ? daily ? text('当日明细','Daily details') : text('小时明细','Hourly details') : text('周期总览','Period overview')}</strong>
+        <strong>{bucket ? daily ? t(language, 'settings.usageTrendChart.dailyDetails') : t(language, 'settings.usageTrendChart.hourlyDetails') : t(language, 'settings.usageTrendChart.periodOverview')}</strong>
         <span className="focus-date" data-keyboard={focused !== null && hovered === null || undefined}>{date}</span>
       </div><div className="focus-values"><b>{unavailable || (tokens === null ? missing : exact(tokens) + ' tokens')}</b>
-        {!unavailable && <span>{exact(selected.calls)} {text('次调用','calls')}</span>}</div></div>
+        {!unavailable && <span>{exact(selected.calls)} {t(language, 'settings.usageTrendChart.calls')}</span>}</div></div>
       {unavailable ? <p className="unavailable-note">{unavailable}</p>
         : <UsageTrendLegend rows={displayedRows} totals={selected} hidden={hidden} toggle={toggle} groupBy={groupBy} />}
       {daily && pinned !== null && <div className="focus-hour-action"><Button size="compact" onClick={() => onSelectDay(buckets[pinned])}>
-        {text('查看小时','View hours')}</Button></div>}
+        {t(language, 'settings.usageTrendChart.viewHours')}</Button></div>}
     </section>
   </div>;
 }

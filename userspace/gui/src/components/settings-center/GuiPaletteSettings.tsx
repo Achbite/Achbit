@@ -32,7 +32,7 @@ export default function GuiPaletteSettings({ language }: { language: UiLanguage 
 
   const accent = normalizeGuiAccentColor(settings['gui.accentColor']);
   const dirty = draft.text !== encoded;
-  useInterfaceReloadGuard(dirty, language === 'zh-CN' ? '配色' : 'Palette', saving);
+  useInterfaceReloadGuard(dirty, t(language, 'settings.guiPaletteSettings.palette'), saving);
   const disabled = loading || saving;
   let values: PaletteOverrides | null = null;
   let configError: string | null = null;

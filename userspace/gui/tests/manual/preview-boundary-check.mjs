@@ -29,6 +29,12 @@ export async function checkPlayingPreview({ navigate, evaluate, cmd, until, fram
   await until("document.querySelector('.interactive-preview--inline[data-preview-ready=true] iframe')");
   const start = await settle();
   assert(start.limit > 200 && start.follows && start.outer > 120, JSON.stringify(start));
+  const room = await evaluate(`(() => {
+    const card = document.querySelector('.interactive-preview--inline'), body = card.closest('.local-agent__body');
+    const top = body.getBoundingClientRect().top, editor = document.querySelector('.local-agent__composer').getBoundingClientRect();
+    return { available: editor.top - top - Math.min(40, body.clientHeight * .14), height: card.getBoundingClientRect().height };
+  })()`);
+  await record('preview-above-composer', room, room.height <= room.available + 1);
   const distance = Math.round(start.limit * .85);
   const playing = await wheel(distance), held = await settle();
   await record('preview-playing-scroll', { start, playing, held }, held.tick > playing.tick && playing.tick > start.tick &&
@@ -66,8 +72,36 @@ export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,
   const child=expr=>frameContent(frameSel,expr);
   async function converged(label){await wait(300);const sample=await evaluate(`new Promise(done=>{let a=[],n=0;function f(){const r=document.querySelector('${frameSel}').getBoundingClientRect();a.push([r.width,r.height]);if(++n===25)done(a);else requestAnimationFrame(f)}requestAnimationFrame(f)})`);assert.equal(new Set(sample.map(s=>s.join(':'))).size,1,label+': repeated sizing '+JSON.stringify(sample));const b=await box();assert(b.same&&b.read===1&&!b.overflow&&b.w>0&&b.h>0,label+': '+JSON.stringify(b));return b;}
   await cmd('Emulation.setDeviceMetricsOverride',{width:1300,height:800,deviceScaleFactor:1,mobile:false});
+  await open('hitTest', 'inline', 325);
+  const state = key => `document.querySelector('${card}').dataset.previewCheck === '${key}'`;
+  await until(state('obstructed'));
+  await pane(820);
+  await until(state('outside'));
+  const resized = await box();
+  assert(resized.same && resized.read === 1);
+  await child("document.querySelector('input').style.top='60px'");
+  await until(state('measured'));
+  await record('preview-hit-test-resize', resized, true);
+  await open('scrolledOptions');
+  await until(state('outside'));
+  await child("document.querySelector('main').scrollTop=100");
+  await until(state('measured'));
+  await record('preview-nested-scroll', await box(), true);
+  await open('many');
+  await until(state('partial'));
+  await record('preview-bounded-check', await box(), true);
   await open('responsive');const warm=await converged('responsive idle');assert(warm.w>650,'must not settle in its narrow breakpoint');
-  await child(`(()=>{const e=document.querySelector('#draft');e.focus();e.value='保留草稿 abc';e.setSelectionRange(1,3);return e.value;})()`);
+  // The sandboxed frame can reject a scripted focus() before a user gesture.
+  const draft = await child(`(() => {
+    const r = document.querySelector('#draft').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await cmd('Input.dispatchMouseEvent', { type, x: warm.left + draft.x, y: warm.top + draft.y, button: 'left', clickCount: 1 });
+  }
+  await frame();
+  assert.equal(await child("document.activeElement === document.querySelector('#draft')"), true, 'draft must be focused before resize');
+  await child(`(()=>{const e=document.querySelector('#draft');e.value='保留草稿 abc';e.setSelectionRange(1,3);return e.value;})()`);
   for(const w of [365,820,250,1100,460,1050])await pane(w);
   const back=await converged('rapid split');assert(back.w>650,'reopening a wide pane must not preserve the narrow breakpoint: '+JSON.stringify(back));const edit=await child(`(()=>{const e=document.querySelector('#draft');return [e.value,e.selectionStart,e.selectionEnd,document.activeElement===e]})()`);assert.deepEqual(edit,['保留草稿 abc',1,3,true]);await record('preview-reflow-without-reload',{warm,back,edit},true);
   await open('dynamic');const a=await converged('initial natural');await child(`document.querySelector('#block').style.width='640px'`);await wait(170);const b=await box();await child(`document.querySelector('#block').style.width='110px'`);const c=await converged('width-only replacement');assert(b.w>a.w+300&&c.w<a.w-8,JSON.stringify([a,b,c]));

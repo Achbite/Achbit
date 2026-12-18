@@ -44,6 +44,17 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
   await settle(s=>s.heading==='系统指令' && !s.standalone);
   assert(await disabled(part('previous')));assert(!await disabled(part('next')));
   assert(await evaluate(`!document.querySelector('.local-agent__reader:not([hidden])') && getComputedStyle(document.querySelector('${card} .interactive-preview__controls')).visibility==='visible'`));
+  const toolbar = await evaluate(`(() => {
+    const preview = document.querySelector('${card}');
+    const bounds = selector => preview.querySelector(selector).getBoundingClientRect().toJSON();
+    return { title: bounds('.interactive-preview__name'), more: bounds('[data-ui-part="more"]'),
+      expand: bounds('[data-ui-part="open-reader"]'), frame: bounds('iframe'),
+      border: getComputedStyle(preview.querySelector('.interactive-preview__body')).borderTopWidth };
+  })()`);
+  assert.equal(toolbar.border, '0px');
+  assert.ok(toolbar.expand.width > 0 && toolbar.more.right <= toolbar.expand.left && toolbar.title.right <= toolbar.more.left);
+  assert.ok(toolbar.expand.bottom <= toolbar.frame.top && toolbar.expand.right <= toolbar.frame.right + 1);
+  assert.ok(Math.abs(toolbar.more.top - toolbar.expand.top) < 1, 'preview actions should share one row');
   await evaluate(`void(window.designFrame=document.querySelector('${card} iframe'))`);
   await record('design-inline-first',{ready:true,scene:'1/5'},true);
   await evaluate(`document.querySelector('${part('next')}').focus()`);await key('Enter');
@@ -90,4 +101,18 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
   await navigate('preview-layout',{inline:'invalid'});await until(`document.querySelector('${card}')?.dataset.previewReady==='true'`);
   assert(!await evaluate(`!!document.querySelector('${card} .preview-design')`));await inside('button');assert.equal(await child('document.querySelector("button").textContent'),'42');
   await record('design-optional-contract',{segments:true,invalidStillInteractive:true},true);
+  await navigate('preview-layout',{inline:'localForm'});
+  await until(`document.querySelector('${card}')?.dataset.previewReady==='true'`);
+  assert.equal(await evaluate(`document.querySelector('${card} iframe').sandbox.value`),'allow-scripts');
+  await inside('#answer span');
+  const submissions = () => child('document.querySelector("output").textContent');
+  assert.equal(await submissions(),'');
+  await child('document.querySelector("input").value="yes"');
+  await inside('#answer span');
+  await inside('#enter');
+  assert.equal(await submissions(),'answer enter ');
+  await inside('#skip');
+  await inside('#external');
+  assert.equal(await submissions(),'answer enter ');
+  await record('design-local-form',{submissions:await submissions()},true);
 }

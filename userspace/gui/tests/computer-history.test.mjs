@@ -8,7 +8,6 @@ import { actorWith, createSession, readEvents, workspaceBinding, fakeRunPreparat
   completedExecutionReply, failedExecutionReply, providerEvent, messageCommand, waitForProjection } from '../../session-core/tests/local-agent-fixtures.mjs';
 import { decodeGuiProjection, installGuiFetch, loadGuiModules } from './gui-projection-contract.mjs';
 
-// TCR: .task-artifacts/T-010-Plugin_Review-20261120/closeout/apps-TCR.md
 test('listApps receipts retain native application identities in expanded history; empty is not failure', async t => {
   const [{ ComputerActivity }, { ConversationVirtualRow }] = await loadGuiModules(t, [
     '/src/components/local-agent/ComputerActivity.tsx', '/src/components/local-agent/ConversationVirtualRow.tsx',

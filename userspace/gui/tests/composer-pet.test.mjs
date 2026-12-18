@@ -129,6 +129,34 @@ test('a native pet menu waits for release and never opens for a cancelled press'
   assert.deepEqual(opened, [[33, 41]], 'a menu requested after release opens immediately');
 });
 
+test('cancelling a visible cross-screen move parks the pet without saving a drop', async t => {
+  const [{ desktopDrag }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
+  const frames = new Map(), moves = [];
+  let next = 0;
+  const drag = desktopDrag((grab, dropped) => moves.push([grab, dropped]), {
+    requestAnimationFrame(callback) { frames.set(++next, callback); return next; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+  });
+  const grab = [30, 40];
+  drag.move(grab, false);
+  drag.cancelMove();
+  assert.equal(frames.size, 0);
+  assert.deepEqual(moves, []);
+  drag.move(grab, false);
+  frames.get(next)();
+  frames.clear();
+  drag.move(grab, false);
+  drag.cancelMove();
+  drag.cancelMove();
+  assert.equal(frames.size, 0);
+  assert.deepEqual(moves.splice(0), [[grab, false], [null, false]]);
+  drag.move(grab, false);
+  drag.move(grab, true);
+  drag.cancelMove();
+  assert.equal(frames.size, 0);
+  assert.deepEqual(moves, [[grab, true]]);
+});
+
 test('desktop dragging uses the initial grab, survives a long press, and cannot become a click', async t => {
   const [{ bindPetGestures }] = await loadGuiModules(t, ['/src/ui-plugins/composer-pet/gestures.ts']);
   const actor = new EventTarget(), controller = new AbortController(), calls = [];

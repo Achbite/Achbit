@@ -18,7 +18,7 @@ pub(super) fn plan_review(payload: &Value, event_type: &str) -> Result<(), Local
         if !matches!(payload["decision"].as_str(), Some("allow" | "deny" | "ask")) {
             return Err(LocalAgentStoreError::new(
                 "plan_review_invalid",
-                "计划审批结论无效。",
+                "Invalid plan approval decision.",
             ));
         }
         required_string(payload, "reason")?;
@@ -55,7 +55,10 @@ pub(super) fn plan_published(payload: &Value) -> Result<(), LocalAgentStoreError
             .as_array()
             .filter(|items| !items.is_empty())
             .ok_or_else(|| {
-                LocalAgentStoreError::new("plan_workspace_request_invalid", "待加入目录无效。")
+                LocalAgentStoreError::new(
+                    "plan_workspace_request_invalid",
+                    "Invalid directory to add.",
+                )
             })?;
         let mut ids = std::collections::HashSet::new();
         for request in requests {
@@ -65,7 +68,7 @@ pub(super) fn plan_published(payload: &Value) -> Result<(), LocalAgentStoreError
             if !ids.insert(id) || !Path::new(required_string(request, "rootPath")?).is_absolute() {
                 return Err(LocalAgentStoreError::new(
                     "plan_workspace_request_invalid",
-                    "待加入目录必须为不重复的绝对路径。",
+                    "New directories require unique absolute paths.",
                 ));
             }
         }
@@ -101,7 +104,7 @@ pub(super) fn approval_reviewed(payload: &Value) -> Result<(), LocalAgentStoreEr
     ) {
         return Err(LocalAgentStoreError::new(
             "approval_review_invalid",
-            "审查结果无效。",
+            "Invalid review result.",
         ));
     }
     required_string(payload, "reason")?;
@@ -133,7 +136,7 @@ pub(super) fn plan_confirmed(event: &Value, session_id: &str) -> Result<(), Loca
     }) {
         return Err(LocalAgentStoreError::new(
             "plan_source_invalid",
-            "Plan 确认来源无效。",
+            "Invalid plan confirmation source.",
         ));
     }
     validate_id("planId", required_string(payload, "planId")?)?;

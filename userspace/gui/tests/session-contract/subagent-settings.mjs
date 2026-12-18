@@ -24,7 +24,6 @@ const subagentFixture = () => ({ enabled: true, profileId: '', reasoningEffort: 
 const userSettingsWithSubagents = settings => ({ ...DEFAULT_USER_SETTINGS, 'workbench.language': 'en-US',
   ...Object.fromEntries(Object.entries(settings).map(([key, value]) => [`agent.subagents.${key}`, value])) });
 
-// TCR: .task-artifacts/T-010-Plugin_Review-20261120/session-settings-gui-TCR.md
 test('A/B/C/D keep independent model, effort and subagents; only an explicit edit selects future defaults', async t => {
   const journal = new InMemoryCommandJournal(), actors = new Map(), writes = [];
   const initial = subagentFixture(), a = 'session:settings-a', b = 'session:settings-b', c = 'session:settings-c', d = 'session:settings-d';
@@ -78,6 +77,10 @@ test('A/B/C/D keep independent model, effort and subagents; only an explicit edi
     const command = JSON.parse(init.body);
     if (command.type === 'session.subagent-settings.set' && failure === 'before') return Response.json({ ok: false, message: 'fixture_session_write_failed' });
     const reply = await actor.submit(command);
+    if (command.rememberAsDefault === false) {
+      assert.equal(command.type, 'session.model-settings.set');
+      return ok(reply);
+    }
     if (reply.status === 'accepted' && ['session.model-settings.set', 'session.subagent-settings.set'].includes(command.type)) {
       const projection = await actor.snapshot();
       if (failure === 'afterCommit') return Response.json({ ok: false, error: 'conversation_defaults_save_failed',
@@ -176,6 +179,22 @@ test('A/B/C/D keep independent model, effort and subagents; only an explicit edi
   assert.equal(writes.length, afterEdits, 'refreshing and opening saved Sessions do not write their settings back');
   const projection = await actors.get(b).snapshot(); assert.deepEqual((await decodeGuiProjection(projection)).subagentSettings, changed);
   await assert.rejects(decodeGuiProjection({ ...projection, subagentSettings: { ...changed, maxConcurrent: 0 } }), /conversation_projection_invalid/);
+
+  // A classic team binds the center model to its open conversation only.
+  const defaults = structuredClone({ lastModel, profiles, saved });
+  const previousWrites = writes.length;
+  assert.equal(await reopened.getState().selectModel('profile:gpt', 'low', { sessionId: a }), false);
+  assert.equal(writes.length, previousWrites, 'stale dialog cannot edit another conversation');
+  assert.equal(await reopened.getState().selectModel('profile:gpt', 'low', { sessionId: d }), true);
+  assert.equal(writes.length, previousWrites + 1);
+  assert.equal(writes.at(-1)[1].rememberAsDefault, false);
+  assertView(reopened, d, 'profile:gpt', 'low', on);
+  const fresh = createLocalAgentStore();
+  await prime(fresh);
+  assert.deepEqual({ lastModel, profiles, saved }, defaults);
+  assert.equal(fresh.getState().defaultProfileId, defaults.lastModel);
+  await fresh.getState().activateSession(d);
+  assertView(fresh, d, 'profile:gpt', 'low', on);
 });
 
 test('draft subagent edits save future defaults without starting a Session; creation carries one private copy', async t => {

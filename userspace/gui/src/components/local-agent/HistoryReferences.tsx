@@ -46,7 +46,7 @@ export function HistoryReferences({ sources, language }: {
         return <Button role="menuitem" key={sessionId} title={session?.title}
           onClick={() => { close(); openConversationMessage(sessionId, messageId); }}>
           <UiIcon name="message" className="achbit-gui-menu-icon" />
-          <span>{session?.title || (language === 'zh-CN' ? '查看原对话' : 'Open source chat')}</span>
+          <span>{session?.title || (t(language, 'conversation.historyReferences.openSourceChat'))}</span>
         </Button>;
       })}
     </ContextMenu>}

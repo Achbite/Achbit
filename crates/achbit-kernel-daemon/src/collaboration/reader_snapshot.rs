@@ -8,6 +8,7 @@ pub(super) enum Query {
     BusPage,
     BusDetail,
     Routes,
+    Resolve,
     MemberRequests,
     MemberHistory,
 }
@@ -21,6 +22,7 @@ impl Query {
             "bus.query" => Some(Self::BusPage),
             "bus.detail" => Some(Self::BusDetail),
             "bus.routes.audit" => Some(Self::Routes),
+            "team.resolve" => Some(Self::Resolve),
             "member.history" => Some(Self::MemberHistory),
             "attempt.requests.list" | "attempt.request.read" => Some(Self::MemberRequests),
             _ => None,
@@ -43,6 +45,7 @@ impl Query {
             Self::BusPage => bus_reader::query(db, project, scope, command),
             Self::BusDetail => bus_reader::detail(db, project, scope, command),
             Self::Routes => routing::audit(db, project, scope, command),
+            Self::Resolve => direct::resolve(db, project, command),
             Self::MemberHistory | Self::MemberRequests => unreachable!(),
         }
     }

@@ -11,7 +11,10 @@ impl LocalAgentRuntime {
         };
         let run_transition = self.run_transition(&key)?;
         let _run_transition = run_transition.lock().map_err(|_| {
-            RunPreparationError::new("run_transition_lock_failed", "Run transition 锁已损坏。")
+            RunPreparationError::new(
+                "run_transition_lock_failed",
+                "Run transition lock poisoned.",
+            )
         })?;
         let _transition = self.runtime_transition().map_err(|message| {
             RunPreparationError::new("runtime_transition_lock_failed", message)
@@ -19,11 +22,14 @@ impl LocalAgentRuntime {
         let mut prepared_runs = self.prepared_runs.lock().map_err(|_| {
             RunPreparationError::new(
                 "prepared_run_registry_lock_failed",
-                "Prepared run registry 锁已损坏。",
+                "Prepared run registry lock poisoned.",
             )
         })?;
         let views = prepared_runs.get_mut(&key).ok_or_else(|| {
-            RunPreparationError::new("prepared_run_missing", "当前 run 没有已准备的工具视图。")
+            RunPreparationError::new(
+                "prepared_run_missing",
+                "No prepared tool view for this run.",
+            )
         })?;
         if !views.iter().any(|view| {
             view.mcp.is_some()
@@ -31,7 +37,7 @@ impl LocalAgentRuntime {
         }) {
             return Err(RunPreparationError::new(
                 "tool_catalog_keep_binding_missing",
-                "保留的工具视图不存在或已退役。",
+                "Retained tool view missing or retired.",
             ));
         }
         let result = self.kernel.retire_tool_views(
@@ -73,14 +79,14 @@ impl LocalAgentRuntime {
             catalog_ref,
         )) {
             failure.message.push_str(&format!(
-                "；初始化回滚清理失败 {}: {}",
+                ". Initialization rollback cleanup failed {}: {}",
                 error.code, error.message
             ));
         }
         if release_provider {
             if let Err(message) = self.provider_runtimes.release(session_id, run_id) {
                 failure.message.push_str(&format!(
-                    "；初始化回滚清理失败 provider_runtime_release_failed: {message}"
+                    ". Initialization rollback cleanup failed provider_runtime_release_failed: {message}"
                 ));
             }
         }
@@ -97,7 +103,10 @@ impl LocalAgentRuntime {
         };
         let run_transition = self.run_transition(&key)?;
         let _run_transition = run_transition.lock().map_err(|_| {
-            RunPreparationError::new("run_transition_lock_failed", "Run transition 锁已损坏。")
+            RunPreparationError::new(
+                "run_transition_lock_failed",
+                "Run transition lock poisoned.",
+            )
         })?;
         let _transition = self.runtime_transition().map_err(|message| {
             RunPreparationError::new("runtime_transition_lock_failed", message)
@@ -105,7 +114,7 @@ impl LocalAgentRuntime {
         let mut prepared_runs = self.prepared_runs.lock().map_err(|_| {
             RunPreparationError::new(
                 "prepared_run_registry_lock_failed",
-                "Prepared run registry 锁已损坏。",
+                "Prepared run registry lock poisoned.",
             )
         })?;
         if let Some(prepared) = prepared_runs.get(&key) {
@@ -114,7 +123,7 @@ impl LocalAgentRuntime {
             }) {
                 return Err(RunPreparationError::new(
                     "tool_catalog_release_identity_conflict",
-                    "KernelCatalogSnapshotRef 与当前 prepared run 不一致。",
+                    "KernelCatalogSnapshotRef differs from the prepared run.",
                 ));
             }
         }
@@ -150,7 +159,7 @@ impl LocalAgentRuntime {
             for error in failures {
                 failure
                     .message
-                    .push_str(&format!("；{}: {}", error.code, error.message));
+                    .push_str(&format!("; {}: {}", error.code, error.message));
             }
             return Err(failure);
         }
@@ -177,13 +186,13 @@ impl LocalAgentRuntime {
         let prepared = self.prepared_runs.lock().map_err(|_| {
             LocalAgentStoreError::new(
                 "prepared_run_registry_lock_failed",
-                "Prepared run registry 锁已损坏。",
+                "Prepared run registry lock poisoned.",
             )
         })?;
         let admission = self.run_transitions.lock().map_err(|_| {
             LocalAgentStoreError::new(
                 "run_transition_lock_failed",
-                "Run transition registry 锁已损坏。",
+                "Run transition registry lock poisoned.",
             )
         })?;
         let retained = prepared

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton, UiIcon } from '../../ui-components';
@@ -26,10 +27,11 @@ function CaptureThumbnail({ path }: { path: string }) {
 }
 
 function annotationKind(item: Draft, zh: boolean) {
+  const language = zh ? 'zh-CN' : 'en-US';
   const page = item.browserReview?.annotation;
-  if (page?.mode === 'region') return zh ? '选区' : 'Region';
-  if (page) return page.tag || (zh ? '网页' : 'Page');
-  return item.textReview?.source === 'file' ? (zh ? '文件' : 'File') : (zh ? '文字' : 'Text');
+  if (page?.mode === 'region') return t(language, 'conversation.annotationList.region');
+  if (page) return page.tag || (t(language, 'conversation.annotationList.page'));
+  return item.textReview?.source === 'file' ? (t(language, 'conversation.annotationList.file')) : (t(language, 'conversation.annotationList.text'));
 }
 
 export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose, onEdit, onRemove }: {
@@ -42,6 +44,7 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
   onEdit(item: Draft, row: HTMLElement): void;
   onRemove(id: string): void;
 }) {
+  const language = zh ? 'zh-CN' : 'en-US';
   useDismissibleLayer({ open: true, escapeCapture: true, roots: [list, trigger], trigger, onDismiss: onClose });
   useLayoutEffect(() => {
     const panel = list.current!, button = trigger.current!;
@@ -68,7 +71,7 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
     };
   }, [trigger, list]);
   return createPortal(<ol className="annotation-list" id={id} ref={list} tabIndex={-1}
-    aria-label={zh ? '草稿批注' : 'Draft annotations'} data-native-overlay>
+    aria-label={t(language, 'conversation.annotationList.draftAnnotations')} data-native-overlay>
     {notes.map((note, i) => {
       const page = note.browserReview;
       return <li key={note.inputId}>
@@ -76,9 +79,9 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
           <span>{i + 1}</span>
           {page?.screenshot && <CaptureThumbnail key={page.screenshot} path={page.screenshot} />}
           <span className="annotation-list__kind">{annotationKind(note, zh)}</span>
-          <IconButton size="compact" icon="compose" aria-label={zh ? `编辑批注 ${i + 1}` : `Edit annotation ${i + 1}`}
+          <IconButton size="compact" icon="compose" aria-label={t(language, 'conversation.annotationList.editAnnotation', { index: i + 1 })}
             onClick={e => onEdit(note, e.currentTarget.closest<HTMLElement>('.annotation-list__heading')!)} />
-          <IconButton size="compact" icon="trash" aria-label={zh ? `移除批注 ${i + 1}` : `Remove annotation ${i + 1}`}
+          <IconButton size="compact" icon="trash" aria-label={t(language, 'conversation.annotationList.removeAnnotation', { index: i + 1 })}
             onClick={() => {
               if (notes.length > 1) list.current?.focus({ preventScroll: true });
               onRemove(note.inputId);

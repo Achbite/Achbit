@@ -274,7 +274,7 @@ export function toolResultContent(record: ToolExecutionRecord, approval: Approva
   }
   if (codingTools && !approval) {
     const text = codingToolText(record);
-    if (text !== undefined) return text;
+    if (text !== undefined) return guidance && record.outcome === 'completed' ? `${text}\n\n${guidance}` : text;
   }
   const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader) : undefined;
   const grant = approval?.decision === 'allow' && approval.authorizationScope ? { grantedScope: approval.authorizationScope } : undefined;

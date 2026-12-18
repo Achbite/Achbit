@@ -6,12 +6,15 @@ pub(crate) async fn conversation_filesystem_references_resolve(
     Json(body): Json<ResolveConversationFilesystemReferencesRequest>,
 ) -> Json<ApiResponse> {
     if !valid_id(&session_id) {
-        return ApiResponse::error("conversation_session_identity_invalid", "对话身份无效。");
+        return ApiResponse::error(
+            "conversation_session_identity_invalid",
+            "Invalid conversation ID.",
+        );
     }
     if body.references.is_empty() || body.references.len() > MAX_MESSAGE_FILESYSTEM_REFERENCES {
         return ApiResponse::error(
             "conversation_filesystem_references_invalid",
-            "单次消息必须附加一至八个文件系统引用。",
+            "A message requires one to eight filesystem references.",
         );
     }
     let references = {
@@ -20,7 +23,7 @@ pub(crate) async fn conversation_filesystem_references_resolve(
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
         if gui.conversation_catalog.session(&session_id).is_none() {
-            return ApiResponse::error("conversation_session_not_found", "对话不存在。");
+            return ApiResponse::error("conversation_session_not_found", "Conversation not found.");
         }
         let mut workspaces = Vec::new();
         if let Err(error) = check_session_write(&gui, &session_id) {
@@ -51,7 +54,10 @@ pub(crate) async fn conversation_directory_index_attach(
     Json(body): Json<AttachConversationDirectoryIndexRequest>,
 ) -> Json<ApiResponse> {
     if !valid_id(&session_id) {
-        return ApiResponse::error("conversation_session_identity_invalid", "对话身份无效。");
+        return ApiResponse::error(
+            "conversation_session_identity_invalid",
+            "Invalid conversation ID.",
+        );
     }
     let canonical_root = match canonical_folder_path(&body.path) {
         Ok(value) => value,
@@ -63,7 +69,7 @@ pub(crate) async fn conversation_directory_index_attach(
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
         if gui.conversation_catalog.session(&session_id).is_none() {
-            return ApiResponse::error("conversation_session_not_found", "对话不存在。");
+            return ApiResponse::error("conversation_session_not_found", "Conversation not found.");
         }
         let mut workspaces = Vec::new();
         if let Err(error) = check_session_write(&gui, &session_id) {
@@ -143,7 +149,7 @@ pub(crate) async fn conversation_directory_index_attach(
             reply
                 .pointer("/error/message")
                 .and_then(Value::as_str)
-                .unwrap_or("目录索引未被 Session 接受。"),
+                .unwrap_or("The session rejected the directory index."),
         );
     }
     match request_service(
@@ -165,7 +171,7 @@ pub(crate) async fn conversation_directory_index_detach(
     if !valid_id(&session_id) || !valid_id(&workspace_id) {
         return ApiResponse::error(
             "conversation_directory_index_identity_invalid",
-            "目录索引身份无效。",
+            "Invalid directory index ID.",
         );
     }
     let before = match request_service(
@@ -189,7 +195,7 @@ pub(crate) async fn conversation_directory_index_detach(
     {
         return ApiResponse::error(
             "session_directory_index_not_attached",
-            "该目录不是当前 Session 可移除的对话目录索引。",
+            "This directory is not a removable index for the current session.",
         );
     }
     let command_id = match random_id("command") {
@@ -223,7 +229,7 @@ pub(crate) async fn conversation_directory_index_detach(
             reply
                 .pointer("/error/message")
                 .and_then(Value::as_str)
-                .unwrap_or("目录索引未被 Session 接受。"),
+                .unwrap_or("The session rejected the directory index."),
         );
     }
     match request_service(
@@ -243,15 +249,16 @@ pub(super) fn validate_directory_index_attach_command(
     session_id: &str,
     command: &Value,
 ) -> Result<(), (&'static str, String)> {
-    catalog
-        .session(session_id)
-        .ok_or(("conversation_session_not_found", "对话不存在。".to_string()))?;
+    catalog.session(session_id).ok_or((
+        "conversation_session_not_found",
+        "Conversation not found.".to_string(),
+    ))?;
     let binding = command
         .get("workspaceBinding")
         .and_then(Value::as_object)
         .ok_or((
             "conversation_directory_index_binding_invalid",
-            "目录索引命令缺少 Host 登记的 workspaceBinding。".to_string(),
+            "Directory index command lacks a Host-registered workspaceBinding.".to_string(),
         ))?;
     let workspace_id = binding
         .get("workspaceId")
@@ -259,7 +266,7 @@ pub(super) fn validate_directory_index_attach_command(
         .filter(|value| valid_id(value))
         .ok_or((
             "conversation_directory_index_binding_invalid",
-            "目录索引命令 workspaceId 无效。".to_string(),
+            "Invalid directory index command workspaceId.".to_string(),
         ))?;
     let display_name = binding
         .get("displayName")
@@ -267,16 +274,16 @@ pub(super) fn validate_directory_index_attach_command(
         .filter(|value| !value.is_empty())
         .ok_or((
             "conversation_directory_index_binding_invalid",
-            "目录索引命令 displayName 无效。".to_string(),
+            "Invalid directory index command displayName.".to_string(),
         ))?;
     let workspace = catalog.workspace(workspace_id).ok_or((
         "conversation_workspace_not_found",
-        "目录索引尚未由 Host 登记。".to_string(),
+        "Host has not registered the directory index.".to_string(),
     ))?;
     if workspace.display_name != display_name {
         return Err((
             "conversation_directory_index_binding_mismatch",
-            "目录索引显示身份与 Host Catalog 不一致。".to_string(),
+            "Directory index display identity differs from the Host catalog.".to_string(),
         ));
     }
     Ok(())

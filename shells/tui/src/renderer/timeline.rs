@@ -98,7 +98,10 @@ pub(super) fn queued_input_lines(
     lines
 }
 
-pub(super) fn tool_error_lines(activity: &ActivityProjection) -> Vec<String> {
+pub(super) fn tool_error_lines(
+    activity: &ActivityProjection,
+    format_error: impl Fn(&str, &str) -> String,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for error in activity
         .interruption
@@ -111,10 +114,10 @@ pub(super) fn tool_error_lines(activity: &ActivityProjection) -> Vec<String> {
                 .and_then(|tool| tool.projection_error.as_ref()),
         )
     {
-        lines.push(format!("  {}: {}", error.code, error.message));
+        lines.push(format!("  {}", format_error(&error.code, &error.message)));
     }
     if let Some(error) = &activity.input_rejection {
-        lines.push(format!("  {}: {}", error.code, error.message));
+        lines.push(format!("  {}", format_error(&error.code, &error.message)));
         lines.extend(
             error
                 .issues
@@ -158,7 +161,9 @@ pub(super) fn render_activity_plain(
 ) {
     output.push_str(&activity_summary(language, activity));
     output.push('\n');
-    for error in tool_error_lines(activity) {
+    for error in tool_error_lines(activity, |code, message| {
+        language.error_detail(code, message)
+    }) {
         output.push_str(&error);
         output.push('\n');
     }

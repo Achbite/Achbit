@@ -333,6 +333,41 @@ fn long_timeline_checks_each_message_and_rejects_missing_or_reused_ids() {
     assert!(projection.validate().is_err());
 }
 
+#[test]
+fn collaboration_publication_has_a_typed_assistant_message() {
+    let decode = |value: &Value| crate::decode_projection(json!({"ok":true,"data":value}), None);
+    for kind in ["progress", "acceptance"] {
+        let mut value = projection_value();
+        value["messages"][1]["publicationKind"] = json!(kind);
+        assert!(decode(&value).unwrap().messages[1]
+            .publication_kind
+            .is_some());
+        value["messages"][0]["publicationKind"] = json!(kind);
+        assert!(decode(&value).is_err());
+    }
+    let mut value = projection_value();
+    value["messages"][1]["publicationKind"] = json!("internal");
+    assert!(decode(&value).is_err());
+}
+
+#[test]
+fn collaboration_output_audience_matches_agent_context_contract() {
+    for audience in ["user", "internal", "progress", "acceptance"] {
+        let mut value = projection_value();
+        value["contextCompositions"][0]["outputAudience"] = json!(audience);
+        let projection: SessionProjection = serde_json::from_value(value.clone()).unwrap();
+        projection.validate().unwrap();
+        value["contextCompositions"][0]["purpose"] = json!("approvalReview");
+        let invalid: SessionProjection = serde_json::from_value(value).unwrap();
+        assert!(invalid.validate().is_err());
+    }
+    for invalid in [Value::Null, json!("unknown")] {
+        let mut value = projection_value();
+        value["contextCompositions"][0]["outputAudience"] = invalid;
+        assert!(serde_json::from_value::<SessionProjection>(value).is_err());
+    }
+}
+
 fn projection_value() -> Value {
     let mut value = json!({
         "schemaVersion": SESSION_PROJECTION_VERSION, "permissionOverrides":{}, "effectivePermissions":null, "shellAuthorizations":[],

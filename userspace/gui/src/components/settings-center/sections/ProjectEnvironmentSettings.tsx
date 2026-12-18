@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { NativeSelect } from '../../../ui-components';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
 import '../settingsCenter.css';
@@ -9,6 +10,7 @@ import { windowsShellOptions } from './windowsShellOptions';
 type ProjectEnvironment = { kind: 'native'; shell?: 'auto' | 'powershell7' | 'windowsPowerShell' | 'gitBash'; gitBashPath?: string } | { kind: 'wsl'; distribution: string; worker: string };
 
 export default function ProjectEnvironmentSettings({ chinese, projectId }: { chinese: boolean; projectId: string }) {
+  const language = chinese ? 'zh-CN' : 'en-US';
   const encoded = useSettingsStore((state) => String(state.effectiveSettings['agent.projectEnvironments'] ?? '{}'));
   const environment = useSettingsStore((state) => state.environment);
   const patch = useSettingsStore((state) => state.patchUserSetting);
@@ -32,11 +34,11 @@ export default function ProjectEnvironmentSettings({ chinese, projectId }: { chi
   let savedTarget: ProjectEnvironment = { kind: 'native' };
   try { savedTarget = JSON.parse(encoded)[projectId] ?? savedTarget; } catch { /* The configuration error is shown below. */ }
   const dirty = JSON.stringify(target) !== JSON.stringify(savedTarget);
-  useInterfaceReloadGuard(dirty, chinese ? '工作区环境' : 'Workspace environment', saving);
+  useInterfaceReloadGuard(dirty, t(language, 'settings.projectEnvironmentSettings.workspaceEnvironment'), saving);
   const textDirty = target.kind === 'wsl' ? dirty : target.shell === 'gitBash'
     && target.gitBashPath !== (savedTarget.kind === 'native' ? savedTarget.gitBashPath : undefined);
   const shellOptions = windowsShellOptions([
-    { value: 'auto', label: chinese ? '自动' : 'Automatic' },
+    { value: 'auto', label: t(language, 'settings.projectEnvironmentSettings.automatic') },
     { value: 'powershell7', label: 'PowerShell 7' },
     { value: 'windowsPowerShell', label: 'Windows PowerShell 5.1' },
     { value: 'gitBash', label: 'Git Bash' },
@@ -53,35 +55,35 @@ export default function ProjectEnvironmentSettings({ chinese, projectId }: { chi
     finally { setSaving(false); }
   };
   return <section className="settings-group">
-    <h3 className="settings-card__title">{chinese ? '运行 Shell' : 'Execution shell'}</h3>
+    <h3 className="settings-card__title">{t(language, 'settings.projectEnvironmentSettings.executionShell')}</h3>
     <div className="settings-card settings-card__body">
       {projectId && <>
-        <label className="settings-field settings-field--compact"><span>{chinese ? '运行位置' : 'Run tools in'}</span>
+        <label className="settings-field settings-field--compact"><span>{t(language, 'settings.projectEnvironmentSettings.runToolsIn')}</span>
           <NativeSelect className="settings-field__select" value={target.kind} disabled={saving}
             onChange={event => {
               if (event.target.value === 'wsl') setTarget({ kind: 'wsl', distribution: '', worker: 'achbit-kernel' });
               else void save({ kind: 'native' });
             }}>
-            <option value="native">{chinese ? '本机' : 'Native'}</option>
+            <option value="native">{t(language, 'settings.projectEnvironmentSettings.native')}</option>
             {(environment?.os === 'windows' || target.kind === 'wsl') && <option value="wsl" disabled={environment?.os !== 'windows'}>WSL</option>}
           </NativeSelect></label>
         {target.kind === 'native' && environment?.os === 'windows' && <>
           <label className="settings-field settings-field--compact"><span>Shell</span>
             <NativeSelect className="settings-field__select" disabled={saving} value={target.shell ?? ''} onChange={event => void save({ ...(savedTarget.kind === 'native' ? savedTarget : { kind: 'native' }), shell: (event.target.value || undefined) as Extract<ProjectEnvironment, {kind: 'native'}>['shell'] }, false)}>
-              <option value="">{chinese ? '使用全局默认' : 'Global default'}</option>
+              <option value="">{t(language, 'settings.projectEnvironmentSettings.globalDefault')}</option>
               {shellOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             </NativeSelect></label>
-          {target.shell === 'gitBash' && <label className="settings-field settings-field--compact"><span>{chinese ? 'Git Bash 路径' : 'Git Bash path'}</span>
-            <input className="settings-field__input" disabled={saving} value={target.gitBashPath ?? ''} placeholder={chinese ? '留空自动检测' : 'Auto detect when empty'} onChange={event => setTarget({ ...target, gitBashPath: event.target.value })} /></label>}
+          {target.shell === 'gitBash' && <label className="settings-field settings-field--compact"><span>{t(language, 'settings.projectEnvironmentSettings.gitBashPath')}</span>
+            <input className="settings-field__input" disabled={saving} value={target.gitBashPath ?? ''} placeholder={t(language, 'settings.projectEnvironmentSettings.autoDetectWhenEmpty')} onChange={event => setTarget({ ...target, gitBashPath: event.target.value })} /></label>}
         </>}
         {target.kind === 'wsl' && <>
-          <label className="settings-field settings-field--compact"><span>{chinese ? 'WSL 发行版' : 'WSL distribution'}</span>
+          <label className="settings-field settings-field--compact"><span>{t(language, 'settings.projectEnvironmentSettings.wslDistribution')}</span>
             <input className="settings-field__input" value={target.distribution} disabled={saving} placeholder="Ubuntu" onChange={(event) => setTarget({ ...target, distribution: event.target.value })} /></label>
-          <label className="settings-field settings-field--compact"><span>{chinese ? 'Achbit 可执行文件' : 'Achbit executable'}</span>
+          <label className="settings-field settings-field--compact"><span>{t(language, 'settings.projectEnvironmentSettings.achbitExecutable')}</span>
             <input className="settings-field__input" value={target.worker} disabled={saving} placeholder="/opt/achbit/achbit-kernel" onChange={(event) => setTarget({ ...target, worker: event.target.value })} /></label>
-          <p className="settings-field__description">{chinese ? '填写所选发行版中 achbit-kernel 的路径。' : 'Enter the path to achbit-kernel in the selected distribution.'}</p>
+          <p className="settings-field__description">{t(language, 'settings.projectEnvironmentSettings.kernelPath')}</p>
         </>}
-        {textDirty && <div className="settings-actions"><button className="settings-button" disabled={saving || !!configurationError || (target.kind === 'wsl' && (!target.distribution.trim() || !target.worker.trim()))} onClick={() => void save()}>{chinese ? '保存环境' : 'Save environment'}</button></div>}
+        {textDirty && <div className="settings-actions"><button className="settings-button" disabled={saving || !!configurationError || (target.kind === 'wsl' && (!target.distribution.trim() || !target.worker.trim()))} onClick={() => void save()}>{t(language, 'settings.projectEnvironmentSettings.saveEnvironment')}</button></div>}
       </>}
       {(configurationError || error) && <p className="settings-error" role="alert">{configurationError || error}</p>}
     </div>

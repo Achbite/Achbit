@@ -81,12 +81,12 @@ impl SessionCatalogReader {
             )
             .optional()
             .map_err(&error)?
-            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session 不存在。"))?;
+            .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session not found."))?;
         let anchor = around.unwrap_or(revision);
         if anchor < 1 || anchor > revision {
             return Err(LocalAgentStoreError::new(
                 "conversation_read_anchor_not_found",
-                "阅读位置超出会话范围。",
+                "Reading position outside session bounds.",
             ));
         }
         let tip = format!("{revision}:{event_id}");
@@ -110,7 +110,7 @@ impl SessionCatalogReader {
             if *from < 2 || from > through || *through != seq - 1 {
                 return Err(LocalAgentStoreError::new(
                     "conversation_revision_range_invalid",
-                    "会话修订范围无效。",
+                    "Invalid session revision range.",
                 ));
             }
         }
@@ -199,7 +199,7 @@ impl SessionCatalogReader {
                     if seq != expected {
                         return Err(LocalAgentStoreError::new(
                             "session_event_sequence_gap",
-                            "会话事件序列不连续。",
+                            "Nonconsecutive session event sequence.",
                         ));
                     }
                     expected += 1;
@@ -220,14 +220,17 @@ impl SessionCatalogReader {
                     run_id: r.get(4).map_err(&error)?,
                     call_id: r.get(5).map_err(&error)?,
                     payload: serde_json::from_str(&payload).map_err(|_| {
-                        LocalAgentStoreError::new("session_event_corrupt", "会话事件 JSON 无效。")
+                        LocalAgentStoreError::new(
+                            "session_event_corrupt",
+                            "Invalid session event JSON.",
+                        )
                     })?,
                 });
             }
             if expected != end + 1 {
                 return Err(LocalAgentStoreError::new(
                     "session_event_sequence_gap",
-                    "会话事件序列不连续。",
+                    "Nonconsecutive session event sequence.",
                 ));
             }
         }
@@ -273,7 +276,7 @@ impl SessionCatalogReader {
                 &input.ok_or_else(|| {
                     LocalAgentStoreError::new(
                         "run_input_message_missing",
-                        "缺少这次运行的用户输入。",
+                        "Missing user input for this run.",
                     )
                 })?,
                 "session_event_corrupt",
@@ -290,7 +293,7 @@ impl SessionCatalogReader {
             let (sequence, partitions) = receipt.ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "provider_request_receipt_missing",
-                    "缺少本次用量的请求收据。",
+                    "Missing request receipt for this usage record.",
                 )
             })?;
             return Ok(
@@ -307,7 +310,7 @@ impl SessionCatalogReader {
         if revision == 0 {
             return Err(LocalAgentStoreError::new(
                 "session_not_found",
-                "Session 不存在。",
+                "Session not found.",
             ));
         }
         let mut stmt=connection.prepare("SELECT sequence,event_type,run_id,occurred_at,

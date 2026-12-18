@@ -23,6 +23,7 @@ mod github_plugin_account;
 mod history;
 mod host_connection;
 mod host_inspection;
+mod host_labels;
 mod host_lifecycle;
 mod host_power;
 mod host_runtime;
@@ -165,8 +166,8 @@ async fn run() {
         }
         return;
     }
-    let user_directories =
-        achbit_host_connection::UserDirectories::resolve().expect("解析 Achbit 用户目录");
+    let user_directories = achbit_host_connection::UserDirectories::resolve()
+        .expect("Resolve Achbit user directories");
     achbit_host_connection::startup::timing("kernel.directories");
     #[cfg(windows)]
     {
@@ -178,7 +179,7 @@ async fn run() {
                 .join("agent-runtime")
                 .join("windows-sandbox"),
         )
-        .expect("初始化 Windows 工作区沙箱状态");
+        .expect("Initialize Windows workspace sandbox state");
     }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--workspace-sandbox-init") {
@@ -319,13 +320,13 @@ async fn run() {
     let addr: SocketAddr = format!("{host}:{port}").parse().expect("valid host/port");
     assert!(
         addr.ip().is_loopback(),
-        "Achbit 本地 daemon 只监听 loopback"
+        "The local Achbit daemon only listens on loopback"
     );
 
-    let mut gui_state = GuiState::open_in(&user_directories).expect("打开当前用户目录");
+    let mut gui_state = GuiState::open_in(&user_directories).expect("Open user directories");
     achbit_host_connection::startup::timing("kernel.gui_state");
     let model_usage = Arc::new(
-        model_usage::UsageStore::open(&gui_state.paths.usage_store_path).expect("打开用量索引"),
+        model_usage::UsageStore::open(&gui_state.paths.usage_store_path).expect("Open usage index"),
     );
     achbit_host_connection::startup::timing("kernel.usage");
     let session_store_path = gui_state.paths.session_store_path.clone();
@@ -333,10 +334,10 @@ async fn run() {
     let user_settings = gui_state.user_settings.clone();
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .unwrap_or_else(|error| panic!("无法绑定 Achbit 本地 daemon：{error}"));
-    let addr = listener.local_addr().expect("读取 Host 监听地址");
+        .unwrap_or_else(|error| panic!("Could not bind the local Achbit daemon: {error}"));
+    let addr = listener.local_addr().expect("Read Host listener address");
     achbit_host_connection::startup::timing("kernel.listener");
-    configure_host_process_identity(addr).expect("初始化 Host 进程身份");
+    configure_host_process_identity(addr).expect("Initialize Host process identity");
     #[cfg(windows)]
     let _force_quit_job = achbit_host_connection::attached_process::register_current_host_job(
         &host_process_identity().instance_id,
@@ -364,12 +365,13 @@ async fn run() {
     ));
     achbit_host_connection::startup::timing("kernel.identity_desktop");
     let catalog_reader = local_agent_store::SessionCatalogReader::open(&session_store_path)
-        .expect("打开 Session 目录读取器");
+        .expect("Open Session catalog reader");
     achbit_host_connection::startup::timing("kernel.catalog_reader");
-    let host_connection =
-        HostConnection::from_environment().expect("初始化 Host Shell 本地连接凭证");
-    let service_token: Arc<str> =
-        Arc::from(local_agent_api::random_service_token().expect("初始化 Session 服务凭证"));
+    let host_connection = HostConnection::from_environment()
+        .expect("initialize local Host Shell connection credentials");
+    let service_token: Arc<str> = Arc::from(
+        local_agent_api::random_service_token().expect("Initialize Session service credentials"),
+    );
     let (publish_reader, reader_service) = tokio::sync::watch::channel(None);
     let reader_token = service_token.clone();
     let session_log_dir = user_directories.log_dir.clone();
@@ -466,7 +468,7 @@ async fn run() {
         achbit_host_connection::startup::timing("kernel.execution_finished");
     });
     achbit_host_connection::startup::timing("kernel.execution_spawned");
-    configure_host_lifetime().expect("初始化 Host 生命周期");
+    configure_host_lifetime().expect("Initialize Host lifetime");
     let app = routes::build_app(state.clone());
     achbit_host_connection::startup::timing("kernel.routes");
     let lifetime_monitor = tokio::spawn(monitor_host_lifetime(
@@ -482,7 +484,7 @@ async fn run() {
         std::env::var(HOST_SHELL_TOKEN_ENV).expect("Host shell token"),
     )
     .and_then(|connection| connection.publish(&user_directories.data_dir))
-    .expect("发布共享 Host 本地连接");
+    .expect("Publish the shared Host connection");
     achbit_host_connection::startup::timing("kernel.published");
     println!("Achbit local Agent daemon listening on http://{addr}");
     let external_workers = external_agent::start_workers(&state, &user_directories.data_dir);
@@ -501,9 +503,12 @@ async fn run() {
     power_monitor.abort();
     let _ = power_monitor.await;
     let cleanup_complete = shutdown_owned_host_resources(&state).await;
-    assert!(cleanup_complete, "Achbit 本地资源未完整回收");
+    assert!(
+        cleanup_complete,
+        "Incomplete cleanup of local Achbit resources"
+    );
     if let Err(error) = result {
-        panic!("Achbit 本地 daemon 运行失败：{error}");
+        panic!("Local Achbit daemon failed: {error}");
     }
 }
 
@@ -534,7 +539,7 @@ pub(crate) fn runtime_tool_configuration(
     let setting = |key: &str| -> Result<&str, String> {
         match settings.get(key) {
             Some(Value::String(value)) => Ok(value),
-            Some(_) => Err(format!("{key} 必须是字符串。")),
+            Some(_) => Err(format!("{key} must be a string.")),
             None => Ok(""),
         }
     };

@@ -127,7 +127,7 @@ export function prepareToolPromptContributions(
 
 function assertPromptBinding(tool: PreparedToolDescriptor, contribution: PreparedToolPromptContribution): void {
   if (tool.toolBindingRef !== contribution.preparedToolBindingRef) {
-    throw new LoopFailure('tool_prompt_binding_stale', `工具指导与当前 binding 不一致：${contribution.canonicalToolName}`);
+    throw new LoopFailure('tool_prompt_binding_stale', `Tool guidance does not match the current binding: ${contribution.canonicalToolName}`);
   }
 }
 
@@ -141,6 +141,7 @@ export interface ToolUsage {
 /** A product component can describe an active tool; it cannot add a tool or change its inputs. */
 export type ToolGuidanceContributor = (input: {
   runtime: RunRuntimeSnapshot; events: readonly SessionEvent[]; runId: string; tools: readonly PreparedToolDescriptor[];
+  controls: readonly { name: string }[];
 }) => readonly ToolUsage[];
 
 /** Attach guidance to the selected declaration, including when the Host route changes its description. */

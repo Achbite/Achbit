@@ -31,13 +31,16 @@ fn remember<T: tauri::menu::IsMenuItem<tauri::Wry>>(
     item
 }
 
-pub(crate) fn language_pack(language: &str) -> serde_json::Value {
-    serde_json::from_str(if language == "en-US" {
-        include_str!("../../../../config/i18n/en-US.json")
+pub(crate) fn language_pack(language: &str) -> &'static serde_json::Value {
+    use std::sync::OnceLock;
+    static EN: OnceLock<serde_json::Value> = OnceLock::new();
+    static ZH: OnceLock<serde_json::Value> = OnceLock::new();
+    let (cache, source) = if language == "en-US" {
+        (&EN, include_str!("../../../../config/i18n/en-US.json"))
     } else {
-        include_str!("../../../../config/i18n/zh-CN.json")
-    })
-    .expect("built-in language pack")
+        (&ZH, include_str!("../../../../config/i18n/zh-CN.json"))
+    };
+    cache.get_or_init(|| serde_json::from_str(source).expect("built-in language pack"))
 }
 
 fn label(pack: &serde_json::Value, key: &str) -> String {
@@ -51,7 +54,7 @@ fn label(pack: &serde_json::Value, key: &str) -> String {
 pub fn install_menu(app: &tauri::AppHandle, language: &str) -> tauri::Result<()> {
     use tauri::Manager;
     let pack = language_pack(language);
-    let label = |key: &str| label(&pack, key);
+    let label = |key: &str| label(pack, key);
     let mut labels = Vec::new();
     let menu = Menu::new(app)?;
     #[cfg(target_os = "macos")]
@@ -205,7 +208,7 @@ pub async fn achbit_set_ui_language(app: tauri::AppHandle, language: String) -> 
     }
     let pack = language_pack(&language);
     for (item, key) in &app.state::<NativeMenu>().labels {
-        let text = label(&pack, key);
+        let text = label(pack, key);
         match item {
             MenuItemKind::MenuItem(item) => item.set_text(&text),
             MenuItemKind::Submenu(item) => item.set_text(&text),

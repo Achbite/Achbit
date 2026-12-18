@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { CollaborationAttemptActivity } from '@achbit/protocol';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import type { AttemptIdentity } from '../../services/collaboration';
 import { DisclosureSummary, UiIcon, type UiIconName } from '../../ui-components';
 import { RecordedTool } from './AttemptActivity';
@@ -8,25 +8,23 @@ import { projectText } from './projectView';
 import { MemberMail, MemberNativeTools } from './MemberReadingRows';
 import type { MemberToolGroupRow } from './memberReadingFlow';
 
-type Copy = readonly [string, string];
-const local = (language: UiLanguage, words: Copy) => words[language === 'zh-CN' ? 0 : 1];
 
 const operations = {
-  mailbox: ['使用项目邮箱', 'Use project mailbox'],
-  send: ['发送项目消息', 'Send project message'],
-  wait: ['等待项目消息', 'Wait for a project message'],
-  read: ['读取文件', 'Read file'],
-  write: ['写入文件', 'Write file'],
-  edit: ['修改文件', 'Edit file'],
-  list: ['查看目录', 'List files'],
-  search: ['搜索', 'Search'],
-  glob: ['查找文件', 'Find files'],
-  resources: ['列出 MCP 资源', 'List MCP resources'],
-  templates: ['列出 MCP 资源模板', 'List MCP resource templates'],
-  shell: ['执行命令', 'Run command'],
-  evidence: ['读取证据', 'Read evidence'],
-  agent: ['调用子代理', 'Call subagent'],
-  tool: ['调用工具', 'Use tool'],
+  mailbox: 'collaboration.memberToolRow.useProjectMailbox',
+  send: 'collaboration.memberToolRow.sendProjectMessage',
+  wait: 'collaboration.memberToolRow.waitForAProjectMessage',
+  read: 'collaboration.memberToolRow.readFile',
+  write: 'collaboration.memberToolRow.writeFile',
+  edit: 'collaboration.memberToolRow.editFile',
+  list: 'collaboration.memberToolRow.listFiles',
+  search: 'collaboration.memberToolRow.search',
+  glob: 'collaboration.memberToolRow.findFiles',
+  resources: 'collaboration.memberToolRow.listMCPResources',
+  templates: 'collaboration.memberToolRow.listMCPResourceTemplates',
+  shell: 'collaboration.memberToolRow.runCommand',
+  evidence: 'collaboration.memberToolRow.readEvidence',
+  agent: 'collaboration.memberToolRow.callSubagent',
+  tool: 'collaboration.memberToolRow.useTool',
 } as const;
 
 type Operation = keyof typeof operations;
@@ -43,18 +41,18 @@ const toolNames = new Map<string, Operation>([
   ['evidence.read','evidence'], ['read_evidence','evidence'], ['collabAgentToolCall','agent'],
 ]);
 
-const fieldLabels: Record<string, Copy> = {
-  path: ['路径','Path'], file_path: ['路径','Path'], filePath: ['路径','Path'], cwd: ['工作目录','Working directory'],
-  command: ['命令','Command'], cmd: ['命令','Command'], query: ['查询','Query'], pattern: ['匹配式','Pattern'],
-  server: ['服务','Server'], url: ['网址','URL'], prompt: ['指令','Instructions'],
-  content: ['内容','Content'], text: ['正文','Text'], stdout: ['输出','Output'], stderr: ['错误输出','Error output'],
-  aggregatedOutput: ['输出','Output'], exitCode: ['退出码','Exit code'],
-  diff: ['变更','Diff'], patch: ['变更','Patch'], oldText: ['原文','Original'], newText: ['新文','Replacement'],
-  old_string: ['原文','Original'], new_string: ['新文','Replacement'],
-  message: ['说明','Message'], error: ['错误','Error'], reason: ['原因','Reason'],
+const fieldLabels: Record<string, string> = {
+  path: 'collaboration.memberToolRow.path', file_path: 'collaboration.memberToolRow.path', filePath: 'collaboration.memberToolRow.path', cwd: 'collaboration.memberToolRow.workingDirectory',
+  command: 'collaboration.memberToolRow.command', cmd: 'collaboration.memberToolRow.command', query: 'collaboration.memberToolRow.query', pattern: 'collaboration.memberToolRow.pattern',
+  server: 'collaboration.memberToolRow.server', url: 'collaboration.memberToolRow.url', prompt: 'collaboration.memberToolRow.instructions',
+  content: 'collaboration.memberToolRow.content', text: 'collaboration.memberToolRow.text', stdout: 'collaboration.memberToolRow.output', stderr: 'collaboration.memberToolRow.errorOutput',
+  aggregatedOutput: 'collaboration.memberToolRow.output', exitCode: 'collaboration.memberToolRow.exitCode',
+  diff: 'collaboration.memberToolRow.diff', patch: 'collaboration.memberToolRow.patch', oldText: 'collaboration.memberToolRow.original', newText: 'collaboration.memberToolRow.replacement',
+  old_string: 'collaboration.memberToolRow.original', new_string: 'collaboration.memberToolRow.replacement',
+  message: 'collaboration.memberToolRow.message', error: 'collaboration.memberToolRow.error', reason: 'collaboration.memberToolRow.reason',
 };
 const wrappers = new Set(['arguments','args','parameters','params','input','output','result','structuredContent','changes','entries','matches','files']);
-type Field = {label?: Copy; text: string};
+type Field = {label?: string; text: string};
 
 function structured(text: string): boolean {
   return /^[\s]*[\[{]/.test(text);
@@ -116,8 +114,8 @@ function McpResourceList({text, complete, language, templates}: {
     }) : [];
     return <div key={index}>{header && <small>{header[1]}</small>}
       {names.length ? <ul>{names.map((name, i) => <li key={i}>{name}</li>)}</ul>
-        : Array.isArray(entries) && !entries.length ? <p>{local(language, templates
-          ? ['没有可用的资源模板', 'No resource templates available'] : ['没有可用的资源', 'No resources available'])}</p>
+        : Array.isArray(entries) && !entries.length ? <p>{t(language, templates
+          ? 'collaboration.memberToolRow.emptyTemplates' : 'collaboration.memberToolRow.noResourcesAvailable')}</p>
         : <MemberToolBody text={body} complete={complete} language={language}/>}</div>;
   })}</>;
 }
@@ -128,13 +126,13 @@ function MemberToolBody({text, complete, language}: {text: string; complete: boo
   try {
     value = JSON.parse(text);
   } catch {
-    if (!complete) return <p>{local(language, ['加载下一段后读取结构化内容', 'Load the next part to read structured content'])}</p>;
+    if (!complete) return <p>{t(language, 'collaboration.memberToolRow.loadTheNextPartToRead')}</p>;
     return <pre>{text}</pre>;
   }
   const fields: Field[] = [];
   readableFields(value, fields);
-  if (!fields.length) return <p>{local(language, ['工具记录中没有可读正文', 'No readable text in this tool record'])}</p>;
-  return <>{fields.map((field, index) => <div key={index}>{field.label && <small>{local(language, field.label)}</small>}
+  if (!fields.length) return <p>{t(language, 'collaboration.memberToolRow.noReadableText')}</p>;
+  return <>{fields.map((field, index) => <div key={index}>{field.label && <small>{t(language, field.label)}</small>}
     <pre>{field.text}</pre></div>)}</>;
 }
 
@@ -163,12 +161,12 @@ function operation(fact: CollaborationAttemptActivity): Operation {
 }
 
 type Category = Operation | 'sent' | 'received';
-const groupActions: Partial<Record<Category, Copy>> = {
-  sent: ['发出消息', 'Send messages'], received: ['收到消息', 'Receive messages'],
-  shell: ['运行命令', 'Run command'],
-  edit: ['修改文件', 'Edit files'], write: ['写入文件', 'Write files'],
-  read: ['读取文件', 'Read files'], resources: ['查询资源', 'Look up resources'],
-  templates: ['查询资源', 'Look up resources'],
+const groupActions: Partial<Record<Category, string>> = {
+  sent: 'collaboration.memberToolRow.sendMessages', received: 'collaboration.memberToolRow.receiveMessages',
+  shell: 'collaboration.memberToolRow.shellCommand',
+  edit: 'collaboration.memberToolRow.editFiles', write: 'collaboration.memberToolRow.writeFiles',
+  read: 'collaboration.memberToolRow.readFiles', resources: 'collaboration.memberToolRow.lookUpResources',
+  templates: 'collaboration.memberToolRow.lookUpResources',
 };
 const isFile = (op: Operation) => op === 'read' || op === 'write' || op === 'edit';
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -202,29 +200,28 @@ export function MemberToolGroup({row,projectId,scopeSessionId,memberId,language,
   for (const item of row.items) {
     if (item.kind === 'mail') {
       const direction = item.mail.direction;
-      labels.add(local(language, groupActions[direction]!));
+      labels.add(t(language, groupActions[direction]!));
       continue;
     }
     const native = item.kind === 'sessionTool' ? item.item.values[0] : undefined;
     const op = item.kind === 'tool' ? operation(item.fact)
       : toolNames.get(native?.tool?.operation ?? native?.label ?? '') ?? 'tool';
     const state = item.kind === 'tool' ? item.fact.state : native?.status;
-    labels.add(local(language, groupActions[op] ?? operations[op]));
+    labels.add(t(language, groupActions[op] ?? operations[op]));
     if (state === 'running' || state === 'requested' || state === 'active' || state === 'waiting') activeCalls++;
     else if (state && state !== 'completed') {
       const status=state === 'rejected' ? 'denied' : state;
       issues.set(status,(issues.get(status) ?? 0)+1);
     }
   }
-  const zh = language === 'zh-CN';
   const tr = projectText(language);
-  const title = Array.from(labels).join(zh ? '、' : ', ');
+  const title = Array.from(labels).join(language === 'zh-CN' ? '、' : ', ');
   return <details className="member-tool-group" data-member-tool-group open={expanded} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open !== expanded) onExpanded(event.currentTarget.open);
   }}>
     <DisclosureSummary><UiIcon name="tool" size={15}/><span className="member-tool-group__summary">{title}</span>
-      {!!activeCalls && <small className="member-tool-group__status">{zh ? activeCalls+' 项进行中' : activeCalls+' in progress'}</small>}
-      {Array.from(issues, ([state, n]) => <small key={state} data-status={state} className="member-tool-group__status">{n}{zh?' 项':' '} {tr('activity.'+state)}</small>)}
+      {!!activeCalls && <small className="member-tool-group__status">{t(language, 'collaboration.memberToolRow.inProgress', { count: activeCalls })}</small>}
+      {Array.from(issues, ([state, n]) => <small key={state} data-status={state} className="member-tool-group__status">{n}{t(language, 'collaboration.memberToolRow.label')} {tr('activity.'+state)}</small>)}
     </DisclosureSummary>
     {expanded && <ul className="member-tool-group__items">{row.items.map(item =>
       <li key={item.key}>{renderItem(item)}</li>)}</ul>}
@@ -237,10 +234,10 @@ export function MemberToolRow({fact, target, language, active, initiallyOpen, on
   const op = operation(fact);
   const mailbox = op === 'mailbox' || op === 'send' || op === 'wait';
   const preview = op === 'shell' ? fact.commandPreview : ['read','write','edit','list','search','glob'].includes(op) ? fact.inputPreview : undefined;
-  const completedFile: Partial<Record<Operation, Copy>> = {
-    read: ['已读取', 'Read'], write: ['已写入', 'Wrote'], edit: ['已编辑', 'Edited'],
+  const completedFile: Partial<Record<Operation, string>> = {
+    read: 'collaboration.memberToolRow.read', write: 'collaboration.memberToolRow.wrote', edit: 'collaboration.memberToolRow.edited',
   };
-  const caption = local(language, (fact.state === 'completed' && preview && completedFile[op]) || operations[op]);
+  const caption = t(language, (fact.state === 'completed' && preview && completedFile[op]) || operations[op]);
   const heading = <span className="project-activity-line member-tool-line" data-member-tool={mailbox ? 'mailbox' : op}>
     <UiIcon name={icons[op] ?? 'tool'} size={15}/>
     {!(op === 'shell' && preview) && <span className="member-tool-line__verb">{caption}</span>}

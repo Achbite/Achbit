@@ -1,4 +1,3 @@
-// TCR T-027-Frontend_Architecture-20261125/phase4/TCR.md
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptySessionState, projectSession } from '../../session-core/dist/index.js';

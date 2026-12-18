@@ -66,7 +66,8 @@ export function AgentTasksPanel({ projection, language, visible = true, selected
   const tasks = (projection.agentTasks ?? []).filter(task => task.agentSessionId === selectedSessionId);
   const instance = projection.agentChildren?.find(child => child.agentSessionId === selectedSessionId);
   const pending = projection.pendingAgentDecisions?.find(decision => decision.agentSessionId === selectedSessionId);
-  if (!instance && !tasks.length && !pending) return <p role="alert" className="agent-tasks__error">agent_child_not_found:{selectedSessionId}</p>;
+  if (!instance && !tasks.length && !pending) return <p role="alert" className="agent-tasks__error"
+    title={'agent_child_not_found:' + selectedSessionId}>{t(language, 'error.agent_child_not_found')} <code>{selectedSessionId}</code></p>;
   return <AgentChildView key={selectedSessionId} sessionId={selectedSessionId} tasks={tasks} instance={instance}
     displayName={pending?.displayName} parentNeedsInput={Boolean(pending)} language={language} expanded={visible} entryId={entryId} onBack={onBack} />;
 }

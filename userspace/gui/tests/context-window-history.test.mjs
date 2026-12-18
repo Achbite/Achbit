@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/T-012-UI_Fix-20261121/history-TCR.md
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { emptySessionState, projectSession } from '../../session-core/dist/index.js';

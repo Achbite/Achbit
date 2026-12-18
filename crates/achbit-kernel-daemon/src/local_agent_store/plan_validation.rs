@@ -10,7 +10,7 @@ pub(super) fn validate_display_text(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            format!("{field} 不是有效的可显示文本。"),
+            format!("{field} must be valid display text."),
         ));
     }
     Ok(())
@@ -20,7 +20,7 @@ pub(super) fn validate_focus_text(text: &str) -> Result<(), LocalAgentStoreError
     if text.trim() != text || text.chars().count() > 16_384 || text.contains('\0') {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "context focus 不是有效任务文本。",
+            "Invalid task text in context focus.",
         ));
     }
     Ok(())
@@ -28,12 +28,12 @@ pub(super) fn validate_focus_text(text: &str) -> Result<(), LocalAgentStoreError
 
 pub(super) fn validate_plan_steps(value: &Value) -> Result<(), LocalAgentStoreError> {
     let steps = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "Plan steps 必须是数组。")
+        LocalAgentStoreError::new("session_event_invalid", "Plan steps must be an array.")
     })?;
     if steps.is_empty() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "Plan 必须包含至少一个阶段。",
+            "A plan requires at least one step.",
         ));
     }
     let mut step_ids = std::collections::HashSet::with_capacity(steps.len());
@@ -44,14 +44,17 @@ pub(super) fn validate_plan_steps(value: &Value) -> Result<(), LocalAgentStoreEr
         if !step_ids.insert(step_id) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Plan stepId 不能重复。",
+                "Duplicate plan stepId.",
             ));
         }
         validate_display_text(step, "title", 240)?;
         required_string(step, "details")?;
         if let Some(verification) = step.get("verification") {
             let items = verification.as_array().ok_or_else(|| {
-                LocalAgentStoreError::new("session_event_invalid", "Plan verification 必须是数组。")
+                LocalAgentStoreError::new(
+                    "session_event_invalid",
+                    "Plan verification must be an array.",
+                )
             })?;
             if items
                 .iter()
@@ -59,7 +62,7 @@ pub(super) fn validate_plan_steps(value: &Value) -> Result<(), LocalAgentStoreEr
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Plan verification 无效。",
+                    "Invalid plan verification.",
                 ));
             }
         }
@@ -71,7 +74,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
     let operations = value.as_array().ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_event_invalid",
-            "Plan mutationManifest 必须是数组。",
+            "Plan mutationManifest must be an array.",
         )
     })?;
     for operation in operations {
@@ -89,7 +92,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
                     .ok_or_else(|| {
                         LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "Shell Plan 必须声明 writablePaths。",
+                            "Shell plans must declare writablePaths.",
                         )
                     })?;
                 for target in paths {
@@ -101,7 +104,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
                     {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "Bash 可写范围必须是工作区内的文件或目录。",
+                            "Shell write scope must refer to a file or directory in the workspace.",
                         ));
                     }
                 }
@@ -114,7 +117,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
             if !valid_command {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Shell Plan command 必须是非空字符串且不超过 16384 bytes。",
+                    "Shell plan commands must be nonempty strings of at most 16384 bytes.",
                 ));
             }
             if let Some(terminal) = operation.get("terminal") {
@@ -125,13 +128,13 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
                     .ok_or_else(|| {
                         LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "bash Plan operation terminal.stdin 必须是字符串。",
+                            "Shell terminal.stdin must be a string.",
                         )
                     })?;
                 if stdin.len() > 65_536 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "bash Plan operation terminal.stdin 超过 65536 bytes。",
+                        "Shell terminal.stdin exceeds 65536 bytes.",
                     ));
                 }
             }
@@ -147,7 +150,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
             ) {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "fs.delete Plan operation 的 targetKind 无效。",
+                    "Invalid targetKind for fs.delete.",
                 ));
             }
         } else {
@@ -162,7 +165,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "文件写入范围的 targetKind 必须是 file 或 directoryTree。",
+                    "Write targetKind must be file or directoryTree.",
                 ));
             }
             if !matches!(
@@ -171,7 +174,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
             ) {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Plan operation 不属于闭合 mutation 集合。",
+                    "Unknown plan mutation operation.",
                 ));
             }
         }
@@ -188,7 +191,7 @@ pub(crate) fn validate_plan_operations(value: &Value) -> Result<(), LocalAgentSt
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Plan target 必须是 normalized workspace-relative path。",
+                    "Plan target must be a normalized workspace-relative path.",
                 ));
             }
         }
@@ -210,14 +213,14 @@ pub(super) fn validate_plan_authorities(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "plan.confirmed authorities 必须是数组。",
+                "plan.confirmed authorities must be an array.",
             )
         })?;
     let mut workspace_ids = std::collections::HashSet::with_capacity(authorities.len());
     if payload["source"] == "sessionWorkdir" && !authorities.is_empty() {
         return Err(LocalAgentStoreError::new(
             "workdir_plan_authority_invalid",
-            "SessionWorkdir 准入使用既有目录权限，不能生成 Plan authority。",
+            "SessionWorkdir uses existing directory permissions and cannot create a plan authority.",
         ));
     }
     for authority in authorities {
@@ -249,7 +252,7 @@ pub(super) fn validate_plan_authorities(
         if payload["source"] == "parent" && authority["sessionId"] == session_id {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "父 Plan 引用不能生成当前子会话的新授权。",
+                "A parent plan reference cannot grant new permissions to the child session.",
             ));
         }
         if payload["source"] != "parent"
@@ -260,20 +263,20 @@ pub(super) fn validate_plan_authorities(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Plan authority identity 与 confirmation 不一致。",
+                "Plan authority identity does not match the confirmation.",
             ));
         }
         let workspace_id = required_string(authority, "workspaceId")?;
         if !workspace_ids.insert(workspace_id) && payload["source"] != "parent" {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "每个 workspace 只能有一个 Plan authority。",
+                "Only one plan authority per workspace is allowed.",
             ));
         }
         let operations = authority.get("coveredOperations").ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Plan authority 缺少 coveredOperations。",
+                "Plan authority is missing coveredOperations.",
             )
         })?;
         validate_plan_operations(operations)?;
@@ -284,7 +287,7 @@ pub(super) fn validate_plan_authorities(
         }) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Plan authority 只能覆盖自己的 workspace。",
+                "Plan authority cannot cover another workspace.",
             ));
         }
     }
@@ -293,7 +296,7 @@ pub(super) fn validate_plan_authorities(
 
 pub(super) fn validate_todo_items(value: &Value) -> Result<(), LocalAgentStoreError> {
     let items = value.as_array().ok_or_else(|| {
-        LocalAgentStoreError::new("session_event_invalid", "Todo items 必须是数组。")
+        LocalAgentStoreError::new("session_event_invalid", "Todo items must be an array.")
     })?;
     for item in items {
         exact_object(item, &["text", "status"], &[])?;
@@ -305,7 +308,7 @@ pub(super) fn validate_todo_items(value: &Value) -> Result<(), LocalAgentStoreEr
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "Todo text 或 status 无效。",
+                "Invalid todo text or status.",
             ));
         }
     }

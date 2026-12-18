@@ -4,7 +4,7 @@
 
 - Keep the main path readable from the user action to its result. Name values for what they measure and when they apply, such as `estimatedInputTokens` and `contextWindowTokens`.
 - Give each decision one owner. Keep related state and cleanup together. Extract a function for a distinct step and a file for a responsibility that can change independently.
-- Follow the surrounding module's conventions and reuse its public interfaces. Prefer clear names and structure. A brief comment can help when a tradeoff or constraint is hard to infer. Show observable success and failure cases in tests.
+- Follow the surrounding module's conventions and reuse its public interfaces. Prefer clear names and structure. A brief comment can clarify a non-obvious tradeoff without personal details, local paths or task IDs. Show observable success and failure cases in tests.
 
 ## Review and delivery
 

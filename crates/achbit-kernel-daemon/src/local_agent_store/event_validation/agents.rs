@@ -28,7 +28,7 @@ pub(super) fn agent_task_created(payload: &Value) -> Result<(), LocalAgentStoreE
     {
         return Err(LocalAgentStoreError::new(
             "agent_task_invalid",
-            "Agent 任务创建标记或交付方式无效。",
+            "Invalid agent task creation flag or delivery mode.",
         ));
     }
 
@@ -53,7 +53,7 @@ pub(super) fn agent_task_completed(payload: &Value) -> Result<(), LocalAgentStor
     {
         return Err(LocalAgentStoreError::new(
             "agent_task_result_invalid",
-            "Agent 任务结果无效。",
+            "Invalid agent task result.",
         ));
     }
     if let Some(error) = result.get("error") {
@@ -84,7 +84,7 @@ pub(super) fn control_completion(payload: &Value) -> Result<(), LocalAgentStoreE
     if !payload["operation"].is_object() || !payload["result"].is_object() {
         return Err(LocalAgentStoreError::new(
             "agent_control_result_invalid",
-            "Agent control 的操作与结果必须是对象。",
+            "Agent control operation and result must be objects.",
         ));
     }
 
@@ -99,6 +99,9 @@ pub(super) fn agent_message_received(payload: &Value) -> Result<(), LocalAgentSt
             &[
                 "sourceMemberName",
                 "senderAwaitingReply",
+                "inboxWake",
+                "deliveryMode",
+                "reviewStatus",
                 "replyTo",
                 "messageType",
                 "resultRef",
@@ -116,13 +119,23 @@ pub(super) fn agent_message_received(payload: &Value) -> Result<(), LocalAgentSt
                 "A project delivery can only mark a waiting sender with true.",
             ));
         }
+        if payload.get("inboxWake").is_some_and(|value| value != true)
+            || payload
+                .get("deliveryMode")
+                .is_some_and(|value| !matches!(value.as_str(), Some("notify" | "text" | "work")))
+        {
+            return Err(LocalAgentStoreError::new(
+                "project_delivery_invalid",
+                "Invalid inbox wake or delivery mode.",
+            ));
+        }
         if let Some(reference) = payload.get("resultRef") {
             exact_object(reference, &["taskId", "attemptId"], &[])?;
             for field in ["taskId", "attemptId"] {
                 validate_id(field, required_string(reference, field)?)?;
             }
         }
-        for field in ["sourceMemberName", "messageType", "outcome"] {
+        for field in ["sourceMemberName", "messageType", "outcome", "reviewStatus"] {
             if payload.get(field).is_some() {
                 required_string(payload, field)?;
             }

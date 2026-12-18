@@ -18,6 +18,7 @@ import '../../src/achbit-gui/styles/achbitShell.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/theme/builtinFonts.css';
 import '../../src/components/local-agent/localAgentPanel.css';
+import '../../src/components/collaboration/projectPanel.css';
 import '../../src/components/shared/focus.css';
 
 installPaletteDefaults();
@@ -85,8 +86,9 @@ function Preview() {
   const initialized = useRef(false);
   const setDecision = (next: string) => {
     setMode(next); setResult('');
-    const interactions = next === 'project-questions' || next === 'questions' || next === 'questions-three'
-      ? Array.from({ length: next === 'project-questions' ? 2 : next === 'questions-three' ? 3 : 5 }, (_, index) => numberedQuestion(index))
+    const interactions = next === 'project-questions' ? [{ ...numberedQuestion(0), prompt: question.prompt }, numberedQuestion(1)]
+      : next === 'questions' || next === 'questions-three'
+      ? Array.from({ length: next === 'questions-three' ? 3 : 5 }, (_, index) => numberedQuestion(index))
       : next === 'interaction' ? [questionFact(question, 0)]
       : next === 'concurrent' || next === 'blocking' ? [questionFact({ ...scopeQuestion, mode: 'wait' }, 0)] : [];
     const pendingPlan = next === 'plan' ? plan : next === 'plan-reviewed' ? reviewedPlan

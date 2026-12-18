@@ -1,9 +1,19 @@
 import { SessionControlError, requiredIdentifier, isRecord, assertExactKeys, requiredText } from './validation.js';
 import {
-  type JsonObject, type AgentOperation, isLlmReasoningEffort, decodeAgentContribution,
+  type JsonObject, type AgentOperation, isProjectDeliveryMode, isLlmReasoningEffort, decodeAgentContribution,
   validatePermissionPatches, decodeAgentRecipe, teamKey, decodeAgentHelpers, type AgentCapabilities,
 } from '@achbit/protocol';
 
+
+function deliveryOptions(input: Record<string, unknown>) {
+  const { deliveryMode } = input;
+  if (deliveryMode === undefined) return {};
+  const direct = input.action === 'projectAssign' ? input.deliverTo !== undefined
+    : (input.type === undefined || input.type === 'message') && input.replyTo === undefined && !input.broadcast && !input.subscribers;
+  if (!direct || !isProjectDeliveryMode(deliveryMode))
+    throw new SessionControlError('project_delivery_mode_invalid', 'Choose notify, text or work for a direct message.', '$.deliveryMode');
+  return { deliveryMode };
+}
 
 function selectedReferenceIds(input: Record<string, unknown>): { referenceIds?: string[] } {
   if (input.referenceIds === undefined) return {};
@@ -101,9 +111,15 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         return member;
       }
       const address=input.member===undefined?'memberId':'member';
-      assertExactKeys(input,['action',address,'task','requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional],['requiredForAcceptance','consult','reviewerId','failureReviewerId','referenceIds',...optional]);
+      const assignmentFields=['requiredForAcceptance','deliverTo','deliveryMode','classicWorkerIds','consult','reviewerId','failureReviewerId','referenceIds',...optional];
+      assertExactKeys(input,['action',address,'task',...assignmentFields],assignmentFields);
+      if(input.deliverTo!==undefined && (input.classicWorkerIds!==undefined || input.reviewerId!==undefined))
+        throw new SessionControlError('project_direct_route_invalid','Choose a direct delivery or an automatic workflow.');
       if (input.requiredForAcceptance !== undefined && typeof input.requiredForAcceptance !== 'boolean')
         throw new SessionControlError('project_acceptance_requirement_invalid','requiredForAcceptance must be boolean.');
+      const workers=input.classicWorkerIds;
+      if (workers !== undefined && (!Array.isArray(workers) || !workers.length || workers.length > 512 || workers.length !== new Set(workers).size))
+        throw new SessionControlError('project_classic_workers_invalid','Select distinct classic team executors.');
       const consult=input.consult;
       if (consult!==undefined && (!Array.isArray(consult) || consult.length>8))
         throw new SessionControlError('project_consult_invalid','Supply up to eight contacts.');
@@ -112,11 +128,15 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         assertExactKeys(item,['member','topic']);
         return {member:requiredText(item.member,'member'), topic:requiredText(item.topic,'topic')};
       }) : undefined;
-      return {action:input.action,task:requiredText(input.task,'task'),...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
+      return {action:input.action,task:requiredText(input.task,'task'),
+        ...deliveryOptions(input),
+        ...(input.deliverTo!==undefined ? {deliverTo:requiredText(input.deliverTo,'deliverTo')} : {}),
+        ...(Array.isArray(workers) ? {classicWorkerIds:workers.map(key=>requiredIdentifier(key,'classicWorkerIds'))} : {}),
+        ...(input.requiredForAcceptance===undefined ? {} : {requiredForAcceptance:input.requiredForAcceptance}),...selected,...selectedReferenceIds(input),...(input.failureReviewerId === undefined ? {} : {failureReviewerId:requiredIdentifier(input.failureReviewerId,'failureReviewerId')}),...(input.reviewerId === undefined ? {} : {reviewerId:requiredIdentifier(input.reviewerId,'reviewerId')}),...(contacts ? {consult:contacts} : {}),
         ...(address==='member'?{member:requiredText(input.member,'member')}:{memberId:requiredIdentifier(input.memberId,'memberId')})};
     }
     case 'projectSend': {
-      const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast'];
+      const optional = ['replyTo', 'type', 'tags', 'subscribers', 'broadcast', 'deliveryMode'];
       assertExactKeys(input, ['action', 'to', 'text', ...optional], optional);
       if (!Array.isArray(input.to) || input.to.length > 32 || !(input.to.length || input.subscribers === true || input.broadcast === true || (input.type === 'answer' && typeof input.replyTo === 'string'))) {
         throw new SessionControlError('agent_contacts_invalid', 'Choose authorized recipients, a subscription or a broadcast route.');
@@ -127,7 +147,7 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       for (const flag of ['subscribers', 'broadcast']) {
         if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw new SessionControlError('agent_message_route_invalid', flag + ' must be boolean.');
       }
-      return { action: input.action, to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
+      return { action: input.action, ...deliveryOptions(input), to: input.to.map(name => requiredText(name, 'to')), text: requiredText(input.text, 'text'),
         ...(input.replyTo === undefined ? {} : { replyTo: requiredIdentifier(input.replyTo, 'replyTo') }),
         ...(input.type === undefined ? {} : { type: requiredIdentifier(input.type, 'type', 128) }),
         ...(Array.isArray(input.tags) ? { tags: input.tags.map(tag => requiredIdentifier(tag, 'tags', 128)) } : {}),
@@ -183,10 +203,10 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
         throw new SessionControlError('agent_capabilities_invalid', 'continuation/delegation accept booleans; messaging accepts false, parent or true.');
       }
       if (input.delivery !== 'wait' && input.delivery !== 'async') {
-        throw new SessionControlError('agent_delivery_invalid', 'delivery 必须是 wait 或 async。', '$.delivery');
+        throw new SessionControlError('agent_delivery_invalid', 'delivery must be wait or async.', '$.delivery');
       }
       if (input.reasoningEffort !== undefined && !isLlmReasoningEffort(input.reasoningEffort)) {
-        throw new SessionControlError('agent_reasoning_effort_invalid', 'reasoningEffort 必须是有效推理强度。');
+        throw new SessionControlError('agent_reasoning_effort_invalid', 'Invalid reasoningEffort.');
       }
       let loop: Extract<AgentOperation, { action: 'spawn' }>['loop'];
       if (input.loop !== undefined) {
@@ -224,10 +244,10 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
       assertExactKeys(input, ['action', 'taskIds'], ['taskIds']);
       if (input.taskIds === undefined) return { action: 'wait' };
       if (!Array.isArray(input.taskIds) || !input.taskIds.length) {
-        throw new SessionControlError('agent_tasks_invalid', 'taskIds 必须是非空任务标识数组，或省略以等待当前任务。');
+        throw new SessionControlError('agent_tasks_invalid', 'Provide a nonempty taskIds array or omit it to wait for the current tasks.');
       }
       const taskIds = input.taskIds.map(value => requiredIdentifier(value, 'taskIds'));
-      if (new Set(taskIds).size !== taskIds.length) throw new SessionControlError('agent_tasks_invalid', 'taskIds 不得重复。');
+      if (new Set(taskIds).size !== taskIds.length) throw new SessionControlError('agent_tasks_invalid', 'Duplicate taskIds are not allowed.');
       return { action: 'wait', taskIds };
     }
     case 'cancel':
@@ -236,6 +256,6 @@ export function decodeAgentOperation(input: JsonObject): AgentOperation {
     case 'close':
       assertExactKeys(input, ['action', 'agentId']);
       return { action: 'close', agentId: requiredIdentifier(input.agentId, 'agentId') };
-    default: throw new SessionControlError('agent_action_invalid', '不支持的 agent action。使用 action=models 查看当前可用操作及其参数。', '$.action');
+    default: throw new SessionControlError('agent_action_invalid', 'Unsupported agent action. Use action=models to see available actions and parameters.', '$.action');
   }
 }

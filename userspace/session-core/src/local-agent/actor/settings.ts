@@ -11,7 +11,7 @@ export async function handleRevoke(
 ): Promise<CommandReply> {
   const snapshot = await port.loadSnapshot();
   if (!snapshot.state.shellAuthorizations.some(grant => grant.runId === command.runId && grant.authorityId === command.authorityId)) {
-    return port.recordRejection(command, 'approval_grant_missing', '该授权已经结束或撤销。');
+    return port.recordRejection(command, 'approval_grant_missing', 'The authorization ended or was revoked.');
   }
   return port.commitCommand(command, [{ type: 'approval.revoked', sessionId: port.sessionId, runId: command.runId,
     payload: { commandId: command.commandId, authorityId: command.authorityId } }], acceptedReply(command));
@@ -23,7 +23,7 @@ export async function handleModelSettings(
 ): Promise<CommandReply> {
   if (!command.settings || !validProfileId(command.settings.profileId)
     || !validReasoningOverride(command.settings.reasoningEffortOverride)) {
-    return await port.recordRejection(command, 'session_model_settings_invalid', '对话模型设置无效。');
+    return await port.recordRejection(command, 'session_model_settings_invalid', 'Invalid conversation model settings.');
   }
   return await port.commitCommand(command, [{
     type: 'session.model-settings.updated', sessionId: port.sessionId,
@@ -52,7 +52,7 @@ export async function handleWorkspaceBindings(
 ): Promise<CommandReply> {
   if (!Array.isArray(command.workspaceBindings) || !command.workspaceBindings.every(validWorkspaceBinding)
     || new Set(command.workspaceBindings.map(binding => binding.workspaceId)).size !== command.workspaceBindings.length) {
-    return port.recordRejection(command, 'session_workspace_bindings_invalid', '工作区目录无效。');
+    return port.recordRejection(command, 'session_workspace_bindings_invalid', 'Invalid workspace directory.');
   }
   const snapshot = await port.loadSnapshot();
   if (JSON.stringify(command.workspaceBindings) === JSON.stringify(snapshot.state.creationWorkspaceBindings)) {
@@ -68,7 +68,7 @@ export async function handleWorkspaceBindings(
     && plan.runId === snapshot.state.run.runId
     && plan.mutationManifest.some(operation => !workspaceBindings.some(binding => binding.workspaceId === operation.workspaceId))) {
     events.push({ type: 'plan.invalidated', sessionId: port.sessionId, runId: plan.runId,
-      payload: { planId: plan.planId, revision: plan.revision, reason: '工作区目录已移除。', sourceFactRef: command.commandId } });
+      payload: { planId: plan.planId, revision: plan.revision, reason: 'The workspace directory was removed.', sourceFactRef: command.commandId } });
   }
   return port.commitCommand(command, events, acceptedReply(command));
 }
@@ -81,7 +81,7 @@ export async function handleDirectoryIndexAttach(
     return await port.recordRejection(
       command,
       'session_directory_index_invalid',
-      '目录索引的 workspace identity 无效。',
+      'Invalid workspace identity in the directory index.',
     );
   }
   const snapshot = await port.loadSnapshot();
@@ -91,7 +91,7 @@ export async function handleDirectoryIndexAttach(
     return await port.recordRejection(
       command,
       'session_directory_index_duplicate',
-      '该目录已经属于当前 Session 的有效目录集合。',
+      'This directory is already active in the current session.',
     );
   }
   const reply = await port.commitCommand(
@@ -117,7 +117,7 @@ export async function handleDirectoryIndexDetach(
     return await port.recordRejection(
       command,
       'session_directory_index_invalid',
-      '目录索引的 workspaceId 无效。',
+      'Invalid workspaceId in the directory index.',
     );
   }
   const snapshot = await port.loadSnapshot();
@@ -127,7 +127,7 @@ export async function handleDirectoryIndexDetach(
     return await port.recordRejection(
       command,
       'session_directory_index_not_attached',
-      '该目录不是当前 Session 可移除的对话目录索引。',
+      'This directory is not a removable index for the current session.',
     );
   }
   const events: NewSessionEvent[] = [{
@@ -151,7 +151,7 @@ export async function handleDirectoryIndexDetach(
       payload: {
         planId: activePlan.planId,
         revision: activePlan.revision,
-        reason: `Plan 引用的 workspace binding 已从 Session 移除：${command.workspaceId}`,
+        reason: `The session no longer includes the workspace binding referenced by the plan: ${command.workspaceId}`,
         sourceFactRef: command.commandId,
       },
     });
@@ -172,7 +172,7 @@ export async function handleMessageFeedback(
     return await port.recordRejection(
       command,
       'message_feedback_target_invalid',
-      '反馈目标消息标识无效。',
+      'Invalid feedback message ID.',
     );
   }
   const snapshot = await port.loadSnapshot();
@@ -183,7 +183,7 @@ export async function handleMessageFeedback(
     return await port.recordRejection(
       command,
       'message_feedback_target_missing',
-      '反馈只能关联当前 Session 中已有的 Assistant 消息。',
+      'Feedback must reference an existing assistant message in this session.',
     );
   }
   const reply = await port.commitCommand(

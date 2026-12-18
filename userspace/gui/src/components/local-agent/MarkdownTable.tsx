@@ -4,7 +4,7 @@ import { showContentDialog } from '../shared/interactionFocus';
 import { ContentImageSave } from './ContentImageSave';
 import { elementImage } from './contentImage';
 import React, { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { normalizeUiLanguage } from '../../i18n';
+import { t, normalizeUiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { RichContentScope } from './RichContentIdentity';
@@ -39,7 +39,6 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
   const target = useContext(RichContentScope);
   const identity = useUiOwner('conversation.table', undefined, { ...target });
   const language = useSettingsStore((state) => normalizeUiLanguage(state.effectiveSettings['workbench.language']));
-  const chinese = language === 'zh-CN';
   const titleId = useId();
   const host = useConversationHost();
   const [copyState, setCopyState] = useState<'copied' | 'error'>();
@@ -130,22 +129,22 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
   return <div className="conversation-table" data-wide={table.columns >= 4}>
     <div className="conversation-table-toolbar">
       <span className="conversation-table-hint" style={{ visibility: overflowing ? 'visible' : 'hidden' }} aria-hidden={!overflowing}>
-        {chinese ? '横向滚动查看' : 'Scroll horizontally'}
+        {t(language, 'conversation.markdownTable.scrollHorizontally')}
       </span>
-      {copyState === 'error' && <small role="alert">{chinese ? '复制失败，请重试' : 'Copy failed, please try again'}</small>}
+      {copyState === 'error' && <small role="alert">{t(language, 'conversation.markdownTable.copyFailed')}</small>}
       <div className="conversation-table-actions">
         <IconButton icon={copyState === 'copied' ? 'check' : 'copy'} size="compact" onClick={() => void copyTable()}
-          aria-label={copyState === 'copied' ? (chinese ? '已复制' : 'Copied') : (chinese ? '复制表格' : 'Copy table')} />
+          aria-label={copyState === 'copied' ? (t(language, 'conversation.markdownTable.copied')) : (t(language, 'conversation.markdownTable.copyTable'))} />
         <ContentImageSave {...(target ? identity.action('save', 'click') : {})}
           createImage={() => elementImage(viewport.current?.querySelector('table') ?? null, 'table')} />
         <button {...(target ? identity.action('expand', 'click') : {})} type="button" aria-expanded={expanded} aria-haspopup="dialog" className="conversation-table-expand"
-          title={chinese ? '放大表格' : 'Expand table'} aria-label={chinese ? '放大表格' : 'Expand table'} onClick={() => setExpanded(true)}>
+          title={t(language, 'conversation.markdownTable.expandTable')} aria-label={t(language, 'conversation.markdownTable.expandTable')} onClick={() => setExpanded(true)}>
           <AchbitShellIcon name="expand" />
         </button>
       </div>
     </div>
     <div className="conversation-table-scroll" ref={viewport} tabIndex={0} role="region"
-      aria-label={chinese ? '表格，可横向滚动' : 'Table, horizontally scrollable'} data-scrolled={scrolled}
+      aria-label={t(language, 'conversation.markdownTable.scrollableTable')} data-scrolled={scrolled}
       onScroll={(event) => setScrolled(event.currentTarget.scrollLeft > 1)}>
       <table>{table.content}</table>
     </div>
@@ -155,12 +154,12 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
       onClose={() => { setExpanded(false); setZoom(1); zoomAnchor.current = null; }} onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
       {expanded && <>
         <header className="conversation-table-dialog-header">
-          <div><strong id={titleId}>{chinese ? '表格' : 'Table'}</strong><small>{chinese ? `${table.rows} 行 · ${table.columns} 列` : `${table.rows} rows · ${table.columns} columns`}</small></div>
+          <div><strong id={titleId}>{t(language, 'conversation.markdownTable.table')}</strong><small>{t(language, 'conversation.markdownTable.rowsColumns', { rows: table.rows, columns: table.columns })}</small></div>
           <ContentImageSave {...(target ? identity.action('save-expanded', 'click') : {})}
             createImage={() => elementImage(viewport.current?.querySelector('table') ?? null, 'table')} />
-          {zoom !== 1 && <button type="button" className="conversation-table-zoom-reset" title={chinese ? '恢复 100% 缩放' : 'Reset zoom to 100%'}
+          {zoom !== 1 && <button type="button" className="conversation-table-zoom-reset" title={t(language, 'conversation.markdownTable.resetZoom')}
             onClick={() => { zoomAnchor.current = null; setZoom(1); }}>{Math.round(zoom * 100)}%</button>}
-          <button {...(target ? identity.action('close', 'click') : {})} type="button" className="conversation-table-close" aria-label={chinese ? '关闭表格' : 'Close table'} onClick={() => dialog.current?.close()}><AchbitShellIcon name="close" /></button>
+          <button {...(target ? identity.action('close', 'click') : {})} type="button" className="conversation-table-close" aria-label={t(language, 'conversation.markdownTable.closeTable')} onClick={() => dialog.current?.close()}><AchbitShellIcon name="close" /></button>
         </header>
         <div ref={dialogBody} className="conversation-table-dialog-body" tabIndex={0}><table style={{ zoom }}>{table.content}</table></div>
       </>}

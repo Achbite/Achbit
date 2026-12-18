@@ -110,7 +110,7 @@ export function decodePlan(value: Record<string, unknown>): PlanPublicationDraft
   if (!Array.isArray(value.steps) || value.steps.length < 1) {
     throw new SessionControlError(
       'session_control_plan_steps_invalid',
-      'plan.publish steps 必须包含至少一个阶段。',
+      'plan.publish requires at least one step.',
     );
   }
   const stepIds = new Set<string>();
@@ -122,7 +122,7 @@ export function decodePlan(value: Record<string, unknown>): PlanPublicationDraft
 
 function decodeManifest(value: unknown): PlanOperation[] {
   if (!Array.isArray(value)) {
-    throw new SessionControlError('session_control_plan_manifest_invalid', 'plan.publish mutationManifest 必须是数组。');
+    throw new SessionControlError('session_control_plan_manifest_invalid', 'plan.publish mutationManifest must be an array.');
   }
   const mutationManifest: PlanOperation[] = [];
   const shapeErrors: string[] = [];
@@ -141,14 +141,14 @@ function decodeManifest(value: unknown): PlanOperation[] {
 
 function decodePlanStep(value: unknown, seen: Set<string>, index: number): ExecutionPlanStep {
   if (!isRecord(value)) {
-    throw new SessionControlError('session_control_plan_step_invalid', 'Plan step 必须是对象。');
+    throw new SessionControlError('session_control_plan_step_invalid', 'Plan step must be an object.');
   }
   assertExactKeys(value, ['stepId', 'title', 'details', 'verification'], ['verification'], `steps[${index}]`);
   const stepId = requiredIdentifier(value.stepId, 'stepId');
   if (seen.has(stepId)) {
     throw new SessionControlError(
       'session_control_plan_step_duplicate',
-      'Plan stepId 不能重复。',
+      'Duplicate plan stepId.',
     );
   }
   seen.add(stepId);
@@ -158,7 +158,7 @@ function decodePlanStep(value: unknown, seen: Set<string>, index: number): Execu
   ) {
     throw new SessionControlError(
       'session_control_plan_verification_invalid',
-      'Plan step verification 必须是字符串数组。',
+      'Plan step verification must be an array of strings.',
     );
   }
   return {
@@ -179,7 +179,7 @@ function decodePlanOperation(value: unknown, index: number): PlanOperation {
   if (!isRecord(value)) {
     throw new SessionControlError(
       'session_control_plan_operation_invalid',
-      'Plan operation 必须是对象。',
+      'Plan operation must be an object.',
     );
   }
   const operation = value.operation;
@@ -193,15 +193,15 @@ function decodePlanOperation(value: unknown, index: number): PlanOperation {
     );
     const command = value.command === undefined ? undefined : requiredText(value.command, 'command');
     if (command !== undefined && command.length > 16_384) {
-      throw new SessionControlError('session_control_plan_shell_invalid', 'Shell Plan command 不得超过 16384 个字符。');
+      throw new SessionControlError('session_control_plan_shell_invalid', 'Shell plan commands must not exceed 16384 characters.');
     }
     const terminal = value.terminal === undefined ? undefined : decodeTerminalInput(value.terminal);
     if (!Array.isArray(value.writablePaths)) {
-      throw new SessionControlError('session_control_plan_shell_invalid', 'writablePaths 必须是目录列表，无项目写入时使用 []。');
+      throw new SessionControlError('session_control_plan_shell_invalid', 'writablePaths must be a list of directories. Use [] for no project writes.');
     }
     const writablePaths = value.writablePaths.map((entry) => {
       if (!isRecord(entry) || entry.kind !== 'directory') {
-        throw new SessionControlError('session_control_plan_shell_invalid', 'writablePaths 项必须包含 path 和 kind=directory；项目文件编辑使用文件工具。');
+        throw new SessionControlError('session_control_plan_shell_invalid', 'Each writablePaths entry requires path and kind=directory. Use file tools for edits to project files.');
       }
       assertExactKeys(entry, ['path', 'kind'], [], 'writablePaths');
       const path = normalizedTarget(entry.path);
@@ -220,19 +220,19 @@ function decodePlanOperation(value: unknown, index: number): PlanOperation {
     if (value.targetKind !== 'file' && value.targetKind !== 'directoryTree') {
       throw new SessionControlError(
         'session_control_plan_target_kind_invalid',
-        'fs.delete 必须明确 targetKind=file 或 directoryTree。',
+        'fs.delete requires an explicit targetKind of file or directoryTree.',
       );
     }
     return { workspaceId, operation, target, targetKind: value.targetKind };
   }
   assertExactKeys(value, ['workspaceId', 'operation', 'target', 'targetKind'], ['targetKind'], `mutationManifest[${index}]`);
   if (value.targetKind !== undefined && value.targetKind !== 'file' && value.targetKind !== 'directoryTree') {
-    throw new SessionControlError('session_control_plan_target_kind_invalid', '写入范围的 targetKind 必须是 file 或 directoryTree。');
+    throw new SessionControlError('session_control_plan_target_kind_invalid', 'Write targetKind must be file or directoryTree.');
   }
   if (!['fs.write', 'fs.edit', 'document.render', 'browser.capture'].includes(String(operation))) {
     throw new SessionControlError(
       'session_control_plan_operation_unknown',
-      'Plan operation 不属于 v2 闭合集合。',
+      'Unsupported v2 plan operation.',
     );
   }
   return {
@@ -247,7 +247,7 @@ function decodeTerminalInput(value: unknown): { stdin: string } {
   if (!isRecord(value)) {
     throw new SessionControlError(
       'session_control_plan_shell_invalid',
-      'bash terminal 必须是对象。',
+      'Shell terminal must be an object.',
     );
   }
   assertExactKeys(value, ['stdin']);
@@ -257,7 +257,7 @@ function decodeTerminalInput(value: unknown): { stdin: string } {
   ) {
     throw new SessionControlError(
       'session_control_plan_shell_invalid',
-      'bash terminal.stdin 必须是不超过 65536 bytes 的字符串。',
+      'Shell terminal.stdin must be a string of at most 65536 bytes.',
     );
   }
   return { stdin: value.stdin };

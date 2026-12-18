@@ -1,4 +1,3 @@
-// Regression TCR: .task-artifacts/frontend-fixes-20261113/TCR.md.
 // Actual GUI hooks/stores; bounded HTTP fixtures never change a real permission.
 import test from 'node:test';
 import assert from 'node:assert/strict';

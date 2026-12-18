@@ -82,7 +82,7 @@ pub(crate) async fn generate_auxiliary_text(
         if text.trim().is_empty() {
             return Err(ProviderTransportError::message(
                 "conversation_title_input_empty",
-                "标题生成需要首条用户消息。",
+                "Title generation requires the first user message.",
             ));
         }
         let mut profile = conversation_title_profile(profile);
@@ -227,9 +227,9 @@ pub(crate) async fn generate_auxiliary_text(
                     "conversation_title_invalid"
                 },
                 if task_note {
-                    "模型未返回有效的任务记录。"
+                    "The model did not return a valid task record."
                 } else {
-                    "模型未返回有效的单行短标题。"
+                    "The model did not return a valid short single-line title."
                 },
             ));
         }
@@ -245,9 +245,9 @@ pub(crate) async fn generate_auxiliary_text(
                     "conversation_title_timeout"
                 },
                 if task_note {
-                    "任务整理超过 60 秒。"
+                    "Task summarization exceeded 60 seconds."
                 } else {
-                    "会话标题生成超过 60 秒。"
+                    "Session title generation exceeded 60 seconds."
                 },
             ))
         });

@@ -1,4 +1,15 @@
 /** Optional example: the Host owns accounting; this view only queries and renders it. */
+const messages = {
+  'zh-CN': {
+    session: '会话', all: '所有会话', unavailable: '用量不可用', noPrice: '价格不可用',
+    partial: '（部分）', calls: ' 次调用', usage: (input, output) => '输入 ' + input + ' / 输出 ' + output,
+  },
+  'en-US': {
+    session: 'Session', all: 'All sessions', unavailable: 'Usage unavailable', noPrice: 'Price unavailable',
+    partial: ' (partial)', calls: ' calls', usage: (input, output) => input + ' input / ' + output + ' output',
+  },
+};
+
 export default {
   apply(context) {
     context.register('settings.usage.panel', (container, initial, scope) => {
@@ -9,23 +20,23 @@ export default {
       let input = initial, pending;
       const render = report => {
         const t = report.totals;
-        const zh = input.locale === 'zh-CN';
+        const labels = messages[input.locale] ?? messages['en-US'];
         const number = value => value.toLocaleString(input.locale);
         const usage = t.reportedCalls
-          ? (zh ? '输入 ' + number(t.inputTokens) + ' / 输出 ' + number(t.outputTokens) : number(t.inputTokens) + ' input / ' + number(t.outputTokens) + ' output')
-          : (zh ? '用量不可用' : 'Usage unavailable');
-        const price = t.estimatedCost === null ? (zh ? '价格不可用' : 'Price unavailable')
-          : '$' + t.estimatedCost.toFixed(4) + (t.pricedCalls < t.calls ? (zh ? '（部分）' : ' (partial)') : '');
-        output.textContent = [number(t.calls) + (zh ? ' 次调用' : ' calls'), usage, price].join(' · ');
+          ? labels.usage(number(t.inputTokens), number(t.outputTokens))
+          : labels.unavailable;
+        const price = t.estimatedCost === null ? labels.noPrice
+          : '$' + t.estimatedCost.toFixed(4) + (t.pricedCalls < t.calls ? labels.partial : '');
+        output.textContent = [number(t.calls) + labels.calls, usage, price].join(' · ');
       };
       const update = next => {
         pending?.abort(); input = next;
         if (input.kind !== 'settings.usage') throw new Error('Expected usage settings input');
         select.replaceChildren();
-        const zh = input.locale === 'zh-CN';
-        heading.textContent = zh ? '会话' : 'Session';
+        const labels = messages[input.locale] ?? messages['en-US'];
+        heading.textContent = labels.session;
         select.setAttribute('aria-label', heading.textContent);
-        const all = new Option(zh ? '所有会话' : 'All sessions', ''); select.append(all);
+        const all = new Option(labels.all, ''); select.append(all);
         for (const session of input.report.sessions) select.append(new Option(session.sessionId, session.sessionId));
         render(input.report);
       };

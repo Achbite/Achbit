@@ -11,6 +11,7 @@ pub(super) fn schedule_idle(db: &Connection) -> R<()> {
         JOIN collab_members m ON m.project=d.project AND m.id=d.recipient
         JOIN collab_registry r ON r.id=json_extract(m.data,'$.registrationId')
         WHERE d.ack=0 AND d.sender!=d.recipient AND json_extract(e.payload,'$.type') NOT IN ('task.result','ready')
+        AND e.payload->>'$.deliveryMode' IS NOT 'notify'
         AND json_extract(r.data,'$.kind') IN ('native','pi','dsh','codex') AND json_extract(r.data,'$.enabled')=1
         AND coalesce(json_extract(m.data,'$.registrationDefaults.launchMode'),json_extract(r.data,'$.launchMode'),'managed')='managed'
         AND json_extract(m.data,'$.enabled')=1 AND coalesce(m.data->>'$.lifecycle','active')='active'
@@ -174,6 +175,9 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
     if attempt["id"] != job.attempt_id {
         return fail("external_agent_cancelled");
     }
+    if task["classic"]["stage"] == "review" {
+        return Ok(Some(Vec::new()));
+    }
     if let Some(delivery) = opt(attempt, "acceptedReplyDeliveryId") {
         if mail::accepted_answer(db, p, &task, id(attempt, "replyTo")?, Some(delivery))?.is_none() {
             work::set_status(
@@ -209,7 +213,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
     // An independent investigation has no human order. Its failure notice is
     // bound in both directions by supervises and the failed attempt's receipt.
     let investigation = &task["supervises"];
-    let mut select = db.prepare("WITH checkpoint(delivery) AS (
+    let mut select = db.prepare(concat!("WITH checkpoint(delivery) AS (
             SELECT i.delivery FROM collab_external_inputs i JOIN collab_attempts a ON a.project=i.project AND a.id=i.attempt
             WHERE i.project=?1 AND i.attempt=?3 AND i.wake_task=a.task AND json_type(a.data,'$.checkpoint')='text')
         SELECT json_set(e.payload,'$.deliveryId',d.id,'$.sequence',d.seq,'$.to',d.recipient,
@@ -221,7 +225,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
                 AND e.payload->>'$.type'='task.result' AND e.payload->>'$.outcome'='failed'
                 AND failed.data->>'$.supervision.triageTaskId'=?8
                 AND failed.data->>'$.supervision.deliveryId'=d.id,0)
-            END
+            END, (", include_str!("direct_result.sql"), ") AS review_status
         FROM collab_deliveries d JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
         LEFT JOIN collab_tasks src ON src.project=e.project AND src.id=e.task
         LEFT JOIN collab_attempts failed ON e.payload->>'$.supervisionNotice'=1
@@ -237,7 +241,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
                 AND owner.id=i.attempt AND owner.task=i.wake_task AND owner.status IN ('queued','running','waiting')
                 AND json_type(owner.data,'$.checkpoint')='text')))))
         AND NOT EXISTS(SELECT 1 FROM collab_withdrawals w WHERE w.project=d.project AND w.delivery=d.id)
-        ORDER BY d.id IN checkpoint DESC,d.seq")?;
+        ORDER BY d.id IN checkpoint DESC,d.seq"))?;
     let mut records = select.query(params![
         p,
         m,
@@ -281,6 +285,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
         )? {
             continue;
         }
+        mail::attach_review(row, &mut data)?;
         mail::add_reply_address(db, p, &mut data)?;
         size += data.to_string().len();
         if !checkpoint && !batch.is_empty() && (size > 192 * 1024 || batch.len() >= 16) {

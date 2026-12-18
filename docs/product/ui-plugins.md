@@ -112,13 +112,15 @@ In Settings → Appearance, choose a pet under Desktop pet (Composer pet in the 
 
 In the desktop app, a built-in pet floats in its own transparent window until you turn it off or quit Achbit. Drag it by the body and release to park it. The pet remembers its relative position within the display work area. Tap its head for a heart, its body for a wave or its feet for a hop. Double-click to play ball or press and hold for a scratch. Typing makes a built-in octopus alternate its arms on a small keyboard.
 
-On **macOS or Windows**, hover over a built-in floating pet and choose **Message** to start a separate chat. This requires a ready local Host and an enabled default model. Your current conversation and draft stay in place.
+On **macOS or Windows**, hover over a built-in floating pet and select the pencil (**Message**) to start a separate chat. This requires a ready local Host and an enabled default model. Your current conversation and draft stay in place.
 
 - Press **Enter** (Return on macOS) to send. Use **Shift+Enter** for a new line. **Alt+Enter** on Windows and **Option+Return** on macOS also insert a new line.
 - Press **Esc** or click away to collapse the editor. Choose **Resume** to continue the unsent draft. A failed submission also keeps it.
 - After acceptance, **View chat** opens the new conversation. The reply may still be in progress. After 15 seconds a message still awaiting confirmation stays pending. You can collapse the editor while it waits. A delayed acceptance opens the same chat through **View chat**. If the workbench never claimed the message, the draft becomes editable again.
 
-The badge counts running, waiting and finishing chats across the workbench. Click it to see short chat titles grouped by status. Chats awaiting a reply or approval come first. Within a group, matching titles show the project name when available, then a short ID if needed. Choose a title to bring Achbit forward and open the chat. Titles stay out of the floating window. The badge disappears when the last run ends.
+The badge counts running, waiting and finishing chats across the workbench. Select the badge or the middle toolbar button to see short chat titles grouped by status. Chats awaiting a reply or approval come first. Within a group, matching titles show the project name when available, then a short ID if needed. Choose a title to bring Achbit forward and open the chat. The badge disappears when the last run ends.
+
+Select the bell to preview the first active chat's title and status. Select the card to open that chat or the chevron to hide the card. The preview stays visible while you write. It closes when you dismiss the panel or a different chat takes priority. The pet skin receives only the count and activity state.
 
 Plugin pets and the browser version stay on the composer rim. Click the narrow strip just above the composer to call the pet to the column marked by the pixel arrow. The strip preserves draft focus and selection and remembers the relative horizontal position separately. Install a skin folder under Settings → Plugins and enable it there. Multiple skins can be enabled together. Appearance remembers the selected manifest ID. Disabling or removing that plugin hides the pet and enabling the same ID restores it.
 

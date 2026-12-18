@@ -2,8 +2,8 @@
   "schemaVersion": "achbit.first-party-plugin.v1",
   "id": "pdf",
   "uri": "plugin://pdf@first-party",
-  "displayName": "PDF 阅读",
-  "shortDescription": "按页读取 PDF 文档、提取文本，支持附件和已保存到工作区的文件。",
+  "displayName": "PDF Reader",
+  "shortDescription": "Read PDF documents by page and extract text from attachments or files saved in the workspace.",
   "activationMediaTypes": [
     "application/pdf"
   ],

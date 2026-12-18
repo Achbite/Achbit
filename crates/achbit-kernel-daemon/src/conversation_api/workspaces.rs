@@ -72,7 +72,10 @@ pub(super) async fn ensure_session_workdir(
             .conversation_catalog
             .session(session_id)
             .ok_or_else(|| {
-                SessionServiceError::new("conversation_session_not_found", "对话不存在。")
+                SessionServiceError::new(
+                    "conversation_session_not_found",
+                    "Conversation not found.",
+                )
             })?;
         let expected = if let Some(p) = session.project_id.as_deref() {
             let db = crate::conversation_catalog::catalog_connection(&gui.paths.catalog_store_path)
@@ -174,7 +177,7 @@ pub(super) fn prepare_session_workdir(
     if catalog.session(session_id).is_none() {
         return Err(SessionServiceError::new(
             "conversation_session_not_found",
-            "对话不存在。",
+            "Conversation not found.",
         ));
     }
     if let Some(workspace) = catalog.session_workdir(session_id) {
@@ -221,7 +224,7 @@ pub(super) fn prepare_session_workdir(
     };
     let binding = WorkspaceBindingDisplayRecord {
         workspace_id,
-        display_name: "会话工作目录（Achbit 管理，跨轮保留）".into(),
+        display_name: "Session working directory (managed by Achbit across turns)".into(),
     };
     let workspace = ConversationWorkspaceRecord {
         workspace_id: binding.workspace_id.clone(),
@@ -246,7 +249,7 @@ pub(super) fn persist_catalog_rows(
 
 pub(super) fn canonical_roots(paths: &[String]) -> Result<Vec<String>, String> {
     if paths.len() > 32 {
-        return Err("一个项目或 Session 最多绑定 32 个工作目录。".to_string());
+        return Err("A project or session can bind at most 32 working directories.".to_string());
     }
     let mut seen = HashSet::new();
     let mut roots = Vec::with_capacity(paths.len());
@@ -272,7 +275,7 @@ pub(super) fn prepare_roots(
         if !FsPath::new(&root).is_dir() {
             return Err(SessionServiceError::new(
                 "conversation_workspace_unavailable",
-                format!("工作区已不存在：{root}"),
+                format!("Workspace no longer exists: {root}"),
             ));
         }
         if let Some(workspace) = catalog.workspace_by_root(&root).or_else(|| {

@@ -75,9 +75,13 @@ pub(super) fn plugin_unavailable_reason(plugin: &PluginCatalogItem) -> Option<St
         return None;
     }
     Some(match &plugin.error {
-        Some(error) => format!(
-            "{}：{} ({})",
-            plugin.display_name, error.message, error.code
+        Some(error) => crate::language().format(
+            "shell.pluginProblem",
+            &[
+                plugin.display_name.to_string(),
+                error.message.to_string(),
+                error.code.to_string(),
+            ],
         ),
         None => {
             crate::language().format("cli.pluginUnavailable", &[plugin.display_name.to_string()])

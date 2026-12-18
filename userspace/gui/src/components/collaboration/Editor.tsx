@@ -7,8 +7,8 @@ import { projectText } from './projectView';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import './projectEditor.css';
 
-export function Editor({ title, titleHelp, children, language, draft, submit, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
-  title: string; titleHelp?: ReactNode; children: ReactNode; draft: unknown; submit(): Promise<unknown>;
+export function Editor({ title, titleHelp, children, language, draft, submit, submitLabel, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
+  title: string; titleHelp?: ReactNode; children: ReactNode; draft: unknown; submitLabel?: string; submit(): Promise<unknown>;
 }) {
   const tr = projectText(language);
   const titleId = useId();
@@ -39,7 +39,7 @@ export function Editor({ title, titleHelp, children, language, draft, submit, on
       <footer className="project-editor-footer">
         {error && <CollaborationErrorNotice language={language} error={error}/>}
         <div className="project-actions"><Button disabled={busy} onClick={onClose}>{tr('cancel')}</Button>
-          <Button variant="primary" type="submit" disabled={busy}>{tr('save')}</Button></div>
+          <Button variant="primary" type="submit" disabled={busy}>{submitLabel ?? tr('save')}</Button></div>
       </footer>
     </form>
     {/* Custom titlebar buttons in the workbench are inert while a native dialog is open. */}

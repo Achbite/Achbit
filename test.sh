@@ -94,7 +94,8 @@ run_windows_cross_check() {
     return 0
   fi
   dev_printf '[test] Windows cross-build\n' '[test] Windows 交叉编译\n'
-  cargo check --target "$target" -p achbit-kernel-daemon -p achbit-first-party-tools \
+  # Include Windows-only tests that the Linux workspace run cannot compile.
+  cargo check --target "$target" --all-targets -p achbit-kernel-daemon -p achbit-first-party-tools \
     -p achbit-host-web -p achbit-cli -p achbit-tui
 }
 

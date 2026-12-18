@@ -1,4 +1,3 @@
-// T-082. The same documents must survive presentation and viewport changes.
 import assert from 'node:assert/strict';
 
 export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, click, record }) {
@@ -112,9 +111,10 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
     await until(`getComputedStyle(${target}).backgroundColor==='rgba(0, 0, 0, 0)'`);
     return color;
   };
-  for (const [width, mixed] of [[1240,false],[690,true]]) {
+  async function checkChangeTab(width, mixed, language, diffLabel) {
+    const scenario = width + '-' + language;
     await cmd('Emulation.setDeviceMetricsOverride',{width, height:850, deviceScaleFactor:1,mobile:false});
-    await navigate('reader-workbench', { changeOverlay:'wide', settledChanges:1, ...(mixed?{mixedChanges:1}:{}) });
+    await navigate('reader-workbench', { language, changeOverlay:'wide', settledChanges:1, ...(mixed?{mixedChanges:1}:{}) });
     await until(`document.querySelector('${card} .conversation-change-more')`);
     await evaluate(`document.querySelector('${card}').scrollIntoView({block:'center'})`);
     await until(`document.querySelectorAll('${card} .conversation-change-file .conversation-diff-counts, ${card} .conversation-change-file small').length===3`);
@@ -128,19 +128,19 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
         colors:getComputedStyle(row.firstChild).color!==getComputedStyle(row.lastChild).color, review:!!el.querySelector('.conversation-review-changes')};
     })()`);
     const start=await stats();
-    await record('change-card-'+width,start,start.unframed && start.review && start.colors && start.overflow===0 && start.shown===3 && start.labels>0
+    await record('change-card-'+scenario,start,start.unframed && start.review && start.colors && start.overflow===0 && start.shown===3 && start.labels>0
       && start.reviewBackground==='rgba(0, 0, 0, 0)');
     if (!mixed) {
-      const reference = await hover(null, 'toolbar');
-      await hover('.conversation-review-changes', 'review', reference);
-      await hover('.conversation-changes-heading', 'heading', reference);
-      await hover('.conversation-change-file', 'file', reference);
-      await hover('.conversation-change-more', 'more', reference);
+      const reference = await hover(null, 'toolbar-'+language);
+      await hover('.conversation-review-changes', 'review-'+language, reference);
+      await hover('.conversation-changes-heading', 'heading-'+language, reference);
+      await hover('.conversation-change-file', 'file-'+language, reference);
+      await hover('.conversation-change-more', 'more-'+language, reference);
     }
     await click(card+' .conversation-change-more');
     await until(`document.querySelectorAll('${card} .conversation-change-file .conversation-diff-counts, ${card} .conversation-change-file small').length===${mixed?4:7}`);
     const all=await stats();
-    await record('change-expanded-'+width,all,all.unframed && all.shown===(mixed?4:7) && all.labels===(mixed?1:0) && !all.overflow);
+    await record('change-expanded-'+scenario,all,all.unframed && all.shown===(mixed?4:7) && all.labels===(mixed?1:0) && !all.overflow);
     await click(card+' .conversation-change-more');
     assert.equal(await count(),3);
     await evaluate("readerWorkbench.setDiffLayout('split')");
@@ -153,8 +153,12 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
     await frame();
     const tabs = await evaluate(`({labels:[...document.querySelectorAll('.reader-tab [role=tab]')].map(e=>e.innerText),file:document.querySelector('${toolbar} select').title,
       path:document.querySelector('${editor} .cm-content').textContent})`);
-    await record('change-review-'+width,tabs,tabs.labels.length===2 && tabs.labels[0]==='Agent.md' && tabs.labels[1].includes('· diff') &&
+    await record('change-review-'+scenario,tabs,tabs.labels.length===2 && tabs.labels[0]==='Agent.md' && tabs.labels[1].endsWith(diffLabel) &&
       tabs.labels[1].includes(mixed?'index.html':'AchbitWorkbenchLayout.tsx') && tabs.file.endsWith(mixed?'index.html':'AchbitWorkbenchLayout.tsx') && tabs.path.includes(mixed?'index.html':'AchbitWorkbenchLayout.tsx'));
+  }
+  for (const [width, mixed] of [[1240,false],[690,true]]) {
+    await checkChangeTab(width, mixed, 'zh-CN', '· 差异');
+    await checkChangeTab(width, mixed, 'en-US', '· diff');
   }
   await navigate('reader-workbench', { language:'en-US', changeOverlay:'wide', settledChanges:1 });
   await until(review);

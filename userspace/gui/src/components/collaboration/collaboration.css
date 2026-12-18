@@ -12,9 +12,7 @@
 .project-collaboration-control { min-width: 0; flex-shrink: 1; }
 .project-collaboration-control small, .project-work [role="alert"], .project-dialog [role="alert"] { color: var(--ac-warning); }
 .project-work .project-panel { min-width: 0; padding: 12px; border: 1px solid var(--ac-border); border-radius: var(--ac-radius-inner); background: var(--ac-surface); }
-.project-tree ul { padding-inline-start: 12px; margin: 7px 0 0 4px; list-style: none; border-inline-start: 1px solid var(--ac-border); }
-.project-tree li + li, .project-item + .project-item { margin-top: 8px; }
-.project-tree p { margin: 1px 0; color: var(--ac-muted); font-size: var(--ac-font-caption); }
+.project-item + .project-item { margin-top: 8px; }
 .project-row > .ac-button { margin-inline-start: auto; }
 .project-work label, .project-form label { display: grid; gap: 3px; min-width: 0; color: var(--ac-muted); }
 .project-work select, .project-form :is(input,textarea,select):not([type="checkbox"]) { min-width: 0; max-width: 100%; width: 100%; box-sizing: border-box; padding: 5px; color: var(--ac-foreground); border: 1px solid var(--ac-border); background: var(--ac-surface); border-radius: var(--ac-radius-control); font: inherit; }

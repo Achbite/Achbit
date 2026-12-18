@@ -2,13 +2,123 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { agentOperationDefinitions, decodeAgentOperation } from '../dist/local-agent/sessionControls.js';
-import { projectOperation } from '../dist/local-agent/projectMailbox.js';
+import { openProjectInbox, projectOperation, runProjectOperation } from '../dist/local-agent/projectMailbox.js';
+import { projectTicket } from '../dist/local-agent/sessionWake.js';
+import { assertRuntimeContract } from './support/runtimeContract.mjs';
+
+for (const timing of ['concurrent', 'delayed']) test(`a ${timing} project notification shares receipts with the turn-start read`, async () => {
+  const stopped = new AbortController();
+  const notification = Promise.withResolvers();
+  const page = { throughSequence: 2, deliveries: [1, 2].map(sequence => ({
+    sequence, deliveryId: 'd' + sequence, messageId: 'm' + sequence, from: 'peer', text: 'Same body',
+  })) };
+  const received = [], acknowledgements = [];
+  let waits = 0;
+  const rpc = async (action, input) => {
+    if (action === 'project.context') return { projectId: 'p', memberId: 'worker' };
+    if (action === 'message.wait') {
+      if (++waits === 1) return notification.promise;
+      stopped.abort();
+      return { throughSequence: 2, deliveries: [] };
+    }
+    if (action === 'message.recv') {
+      if (timing === 'concurrent') notification.resolve(page);
+      return page;
+    }
+    assert.equal(action, 'message.ack');
+    acknowledgements.push(input.deliveryId);
+    return { acknowledged: true };
+  };
+  const inbox = openProjectInbox(rpc, 'session', 'run', false, async mail => {
+    received.push(mail.deliveryId);
+  }, stopped.signal);
+  const listening = inbox.listen();
+  await inbox.drain();
+  notification.resolve(page);
+  await listening;
+  assert.deepEqual(received, ['d1', 'd2']);
+  assert.deepEqual(acknowledgements, ['d1', 'd2']);
+});
+
+test('an overlapping project read retries a failed receipt without acknowledging an unjournaled message', async () => {
+  const attempts = [];
+  let acknowledgements = 0;
+  const rpc = async action => {
+    if (action === 'project.context') return { projectId: 'p', memberId: 'worker' };
+    if (action === 'message.recv') return { throughSequence: 1, deliveries: [
+      { sequence: 1, deliveryId: 'd', messageId: 'm', from: 'peer', text: 'Review' },
+    ] };
+    assert.equal(action, 'message.ack');
+    attempts.push('ack');
+    if (++acknowledgements === 1) throw new Error('receipt unavailable');
+    return { acknowledged: true };
+  };
+  const inbox = openProjectInbox(rpc, 'session', 'run', false, async () => {
+    attempts.push('journal');
+    if (attempts.length === 1) throw new Error('journal unavailable');
+  }, new AbortController().signal);
+  await assert.rejects(inbox.drain(), /journal unavailable/);
+  await Promise.all([assert.rejects(inbox.drain(), /receipt unavailable/), inbox.drain()]);
+  assert.deepEqual(attempts, ['journal', 'journal', 'ack', 'journal', 'ack']);
+});
+
+test('a host-addressed answer needs its original question id in the journal and decoder',()=>{
+  const answer={action:'projectSend',type:'answer',to:[],replyTo:'q',text:'Informal'};
+  assertRuntimeContract('AgentOperation',decodeAgentOperation(answer));
+  const {replyTo,...withoutReply}=answer;
+  for(const invalid of [withoutReply,{...answer,replyTo:''},{...answer,type:'question'}]){
+    assert.throws(()=>assertRuntimeContract('AgentOperation',invalid));
+    assert.throws(()=>decodeAgentOperation(invalid));
+  }
+});
+
+test('a classic handoff parks on its own committed receipt, never on an unrelated message or ready answer', async () => {
+  const calls=[];
+  const ask={action:'projectSend',type:'question',text:'Which style?',to:['coordinator']};
+  const delivered={status:'received',messageId:'q1',deliveries:[{id:'one'}]};
+  const ctx={projectId:'p',memberId:'writer',activeClassicStage:'execute'};
+  async function run(context,op,receipt,wait) {
+    calls.length=0;
+    return runProjectOperation(async (method,input)=>{
+      calls.push([method,input.requestId,input.replyTo]);
+      return method==='message.await' ? wait(input.replyTo) : receipt;
+    },context,'s','r','call',op,new AbortController().signal);
+  }
+  const pending=replyTo=>({replyTo,ready:false});
+  const result=await run(ctx,ask,delivered,pending);
+  assert.equal(projectTicket(ask,result),'q1');
+  assert.deepEqual(calls,[['message.send','call',undefined],['message.await','call:dependency','q1']]);
+  assert.equal(projectTicket(ask,{...result,messageId:'other'}),undefined);
+  const answered=await run(ctx,ask,delivered,replyTo=>({replyTo,ready:true}));
+  assert.equal(projectTicket(ask,answered),undefined);
+  for(const [context,op,receipt] of [[{...ctx,activeClassicStage:undefined},ask,delivered],[ctx,{...ask,type:'progress'},delivered],
+    [ctx,ask,{...delivered,deliveries:[{},{}]}],[ctx,ask,{...delivered,status:'blocked'}]]) {
+    assert.deepEqual(await run(context,op,receipt,pending),receipt);
+    assert.equal(calls.length,1);
+  }
+  const answer={...ask,type:'answer',replyTo:'q1'};
+  const restored=await run({...ctx,waitingClassicOrder:'plan'},answer,{...delivered,messageId:'a1'},pending);
+  assert.equal(projectTicket(answer,restored),'plan');
+  const op={action:'projectAssign',member:'planner',task:'plan'};
+  const receipt={id:'t',attempts:[{id:'attempt'}],status:'queued',classic:{orderId:'t',stage:'plan',workerIds:['a','b']}};
+  assert.equal(projectTicket(op,await run(ctx,op,receipt,pending)),'t');
+  const lost=await run(ctx,op,receipt,()=>{throw new Error('mailbox unavailable')});
+  assert.equal(lost.taskId,'t');
+  assert.equal(lost.dependencyError,'mailbox unavailable');
+  assert.equal(projectTicket(op,lost),undefined);
+  assert.deepEqual(calls.map(c=>c[0]),['task.create','message.await']);
+});
 
 test('project tools accept member names without choosing queue or request identities and validate the reviewed delivery', async () => {
   const definitions = agentOperationDefinitions({ messaging:true, delegation:true, continuation:false }, { project:true });
   assert.deepEqual(definitions.find(op => op.action === 'projectAssign').inputSchema.required, ['action','member','task']);
   const send = decodeAgentOperation({ action:'projectSend', to:['开发 / 审查'], text:'已生成数据', type:'evidence', tags:['csv'] });
   const assign = decodeAgentOperation({ action:'projectAssign', member:'开发 / 审查', task:'验证数据' });
+  const selection = {action:'projectAssign',member:'planner',task:'Plan',classicWorkerIds:['left','right']};
+  assert.deepEqual(decodeAgentOperation(selection),selection);
+  for (const ids of [[],['left','left'],'worker',[null]]) {
+    assert.throws(()=>decodeAgentOperation({...selection,classicWorkerIds:ids}));
+  }
   const legacy = decodeAgentOperation({ action:'projectAssign', memberId:'member-7', task:'验证数据' });
   const review = decodeAgentOperation({ action:'projectReview', taskId:'t', attemptId:'a', decisionId:'d', decision:'revise', note:'需要原始 CSV' });
   assert.throws(() => decodeAgentOperation({...review,decision:'maybe'}));
@@ -19,6 +129,44 @@ test('project tools accept member names without choosing queue or request identi
       assert.deepEqual(args,{sessionId:'session',runId:'run',projectId:'p',requestId:'tool-call',title:'验证数据',...expected});
       return {id:'t',attempts:[{id:'a'}],status:'queued'};
     });
+  }
+  const direct=decodeAgentOperation({...assign,deliverTo:'开发 B'});
+  assert.throws(()=>decodeAgentOperation({...direct,reviewerId:'critic'}));
+  assert.throws(()=>decodeAgentOperation({...direct,classicWorkerIds:['worker']}));
+  for (const deliveryMode of ['notify', 'text', 'work']) {
+    const forward = decodeAgentOperation({ ...direct, deliveryMode });
+    assertRuntimeContract('AgentOperation', forward);
+    await run(forward, async (action, args) => {
+      assert.equal(action, 'task.create');
+      assert.equal(args.deliveryMode, deliveryMode);
+      return {id:'routed', attempts:[{id:'a1'}], status:'queued', deliverTo:'worker-id'};
+    });
+    const message = decodeAgentOperation({ action:'projectSend', to:['writer'], text:'Draft', deliveryMode });
+    assertRuntimeContract('AgentOperation', message);
+    await run(message, async (action, args) => {
+      assert.equal(action, 'message.send');
+      assert.equal(args.deliveryMode, deliveryMode);
+      return {messageId:'m'};
+    });
+  }
+  assert.throws(() => decodeAgentOperation({...direct, deliveryMode:'unknown'}));
+  assert.throws(() => decodeAgentOperation({...assign, deliveryMode:'text'}));
+  assert.throws(() => decodeAgentOperation({...send, type:'question', deliveryMode:'notify'}));
+  const routed=await run(direct,async(action,args)=>{
+    assert.equal(action,'task.create');
+    assert.equal(args.deliverTo,'开发 B');
+    return {id:'routed',attempts:[{id:'a1'}],status:'queued',deliverTo:'worker-id'};
+  });
+  assert.deepEqual(routed,{taskId:'routed',attemptId:'a1',status:'queued',replyTo:'routed',deliverTo:'worker-id'});
+  const order = {id:'t',attempts:[{id:'a'}],status:'queued'};
+  assert.deepEqual(await run(assign, async () => order), {taskId:'t',attemptId:'a',status:'queued',replyTo:'t'});
+  const classic = {stage:'plan',orderId:'t',workerIds:['left','right'],reviewerId:'reviewer'};
+  const ticket = await run(selection, async () => ({...order,classic}));
+  assert.equal(ticket.replyTo,'t');
+  assert.deepEqual(ticket.classic,classic);
+  assert.match(ticket.automaticHandoff,/projectWait.*do not assign/i);
+  for (const invalid of [null, {}, {...classic,stage:'review'}, {...classic,orderId:'other'}]) {
+    await assert.rejects(run(selection, async () => ({...order,classic:invalid})), /project_dispatch_receipt_invalid/);
   }
   await run(send,async (action,args) => {
     assert.equal(action,'message.send'); assert.deepEqual(args.to,['开发 / 审查']);
@@ -38,7 +186,35 @@ test('project tools accept member names without choosing queue or request identi
   }),{taskId:'t',attemptId:'a',review:decision});
   assert.deepEqual(await run(review,async()=>({id:'t',attempts:[{id:'a',review:decision},{id:'a2',revisionOf:'a'}]})),
     {taskId:'t',attemptId:'a',review:decision,nextAttemptId:'a2',replyTo:'a2'});
+  const revision={id:'t',status:'queued',classic:{stage:'execute',orderId:'plan'},attempts:[{id:'a',review:decision},{id:'a2',revisionOf:'a'}]};
+  assert.deepEqual(await run(review,async()=>revision),
+    {taskId:'t',attemptId:'a',review:decision,nextAttemptId:'a2',replyTo:'t'});
+  const retry = {action:'projectRetry',taskId:'t',attemptId:'a'};
+  assert.equal((await run(retry,async()=>revision)).replyTo,'t');
+  assert.equal((await run(retry,async()=>({...revision,classic:undefined}))).replyTo,'a2');
   await assert.rejects(run(review,async () => ({id:'other',attempts:[{id:'a',review:decision}]})),/receipt_invalid/);
+});
+
+test('review and inspection surface the current order separately from signing a delivery', async () => {
+  const calls = [];
+  const review = { decisionId:'d', status:'accepted' };
+  const task = { id:'t', attempts:[{ id:'a', review }] };
+  const orderAcceptance = { status:'ready', requiredCount:1, pendingCount:0 };
+  const inspect = { action:'projectInspect', taskId:'t', attemptId:'a' };
+  const sign = { ...inspect, action:'projectReview', decision:'accept', decisionId:'d', note:'Verified' };
+  const run = (operation, state) => runProjectOperation(async action => {
+    calls.push(action);
+    return { ...(action === 'task.review' ? task : {task}), orderAcceptance:state };
+  }, {projectId:'p',memberId:'lead'}, 'session','run','call',operation,new AbortController().signal);
+  const waiting = { status:'pending', requiredCount:2, pendingCount:1 };
+  assert.deepEqual((await run(sign, waiting)).orderAcceptance, waiting);
+  const result = await run(sign, orderAcceptance);
+  assert.equal(result.review.status, 'accepted');
+  assert.deepEqual(result.orderAcceptance, { ...orderAcceptance, availableAction:{action:'projectPublish',kind:'acceptance'} });
+  assert.deepEqual((await run(inspect, orderAcceptance)).orderAcceptance, result.orderAcceptance);
+  const published = {status:'accepted', requiredCount:1, acceptanceSequence:12};
+  assert.deepEqual((await run(inspect, published)).orderAcceptance, published);
+  assert.deepEqual(calls, ['task.review','task.review','attempt.read','attempt.read']);
 });
 
 test('isolated reviewer is scoped to read-only evidence and returns a correlated plan or delivery receipt', async () => {

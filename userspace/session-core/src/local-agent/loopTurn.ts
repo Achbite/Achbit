@@ -25,7 +25,7 @@ import { boundaryCompactionEvent, performContextCompaction } from './loopContext
 import { dispatchPendingTools, pendingToolRequests, reviewPendingPlan } from './loopTools.js';
 import { CapacityNeeded } from './agentCapacity.js';
 import { pendingCapacityApprovals, advanceCapacity } from './capacityApproval.js';
-import { pendingControlWait, controlWait, inputAfter, pendingWakeups } from './sessionWake.js';
+import { pendingControlWait, controlWait, inputAfter, hasIndependentWake, projectTicket } from './sessionWake.js';
 
 export async function settleProviderTurn(
   initial: LoopSnapshot, turn: ProviderTurn, receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
@@ -65,7 +65,7 @@ export async function settleProviderTurn(
   }
   if (snapshot.state.contextHandoff?.status === 'reading' && turn.kind === 'answer') {
     await commit([providerTurnSettledEvent(snapshot.state.sessionId, runId, turn.completion), ...completionDerivedFacts]);
-    throw new LoopFailure('model_handoff_read_required', '模型未读取此前工作，接手未完成。');
+    throw new LoopFailure('model_handoff_read_required', 'The model did not read the previous work. Takeover is incomplete.');
   }
   switch (turn.kind) {
     case 'session': {
@@ -204,7 +204,7 @@ export async function settleProviderTurn(
       ];
       if (capabilities.controls && preparingRequestedPlan(snapshot, runId)) {
         await commit(answerFacts);
-        throw new LoopFailure('requested_plan_missing', '本次任务缺少可供确认的计划。');
+        throw new LoopFailure('requested_plan_missing', 'No plan to confirm for this task.');
       }
       if (deps.activity) {
         await deps.activity.sync();
@@ -228,7 +228,7 @@ export async function settleProviderTurn(
           responseConstraint: 'normal', ...runWorkspaceContext(snapshot, runId),
           instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
-          toolStage: stageForRequest(capabilities, runtime, snapshot.state),
+          toolStage: stageForRequest(capabilities, runtime, snapshot.state, snapshot.events),
           providerRequestId: deps.nextId('provider-request'),
         }, signal);
         const boundaryCompaction = boundaryCompactionEvent(snapshot, runId, runtime, completedContext.receipt,
@@ -251,7 +251,7 @@ export async function settleProviderTurn(
       if (deferForAgents) {
         await lease.release();
         if (snapshot.state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')) {
-          if (!deps.agents) throw new LoopFailure('agent_manager_missing', '正在运行的子任务缺少管理入口。');
+          if (!deps.agents) throw new LoopFailure('agent_manager_missing', 'No manager for the running subtask.');
           await deps.agents.wait(runId, signal);
         }
         return;
@@ -271,7 +271,7 @@ export async function settleProviderTurn(
       }
       for (const call of turn.calls) {
         if (seenCalls.has(call.callId)) {
-          throw new LoopFailure('provider_tool_call_duplicate', 'Provider 重复了工具调用标识。');
+          throw new LoopFailure('provider_tool_call_duplicate', 'The provider reused a tool call ID.');
         }
         seenCalls.add(call.callId);
         if (call.owner === 'rejected') {
@@ -359,11 +359,8 @@ export async function prepareControlTurn(
         if (wait.deadline !== undefined || state.run?.runId !== runId
           || state.run.status !== 'running'
           || !state.interactions.some(item => item.runId === runId && item.status === 'pending')
-          || state.queuedInputs.some(item => item.runId === runId && item.status === 'queued')
           || inputAfter(current.events, runId, wait.afterSequence)
-          || Object.values(state.processes).some(job => job.runId === runId && job.status === 'active')
-          || state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')
-          || pendingWakeups(current.events, runId).size) return [];
+          || hasIndependentWake(state, current.events, runId)) return [];
         return [{ type: 'run.waiting', sessionId: state.sessionId, runId,
           payload: { reason: 'userInput', detail: 'Independent work is complete; awaiting answers to open questions.' } }];
       });
@@ -375,14 +372,15 @@ export async function prepareControlTurn(
       if (!deps.agents) throw new Error('agent_manager_missing');
       // The dependency is already registered. Finish its independent sibling tools
       // (including any approvals) before parking, even after a process restart.
-      if (waiting.payload.operation.action === 'projectWait' && pendingToolRequests(snapshot.events, runId).length) {
+      const ticket = projectTicket(waiting.payload.operation, waiting.payload.result);
+      if (ticket && pendingToolRequests(snapshot.events, runId).length) {
         const toolGate = await dispatchPendingTools(snapshot, deps, runId, signal, restoreApprovals);
         if (toolGate) return toolGate;
       }
       const taskIds = waiting.payload.operation.action === 'spawn'
         ? [waiting.payload.result.taskId as string] : waiting.payload.operation.taskIds as string[] | undefined;
       projectReply = await deps.agents.wait(runId, signal, { ...wait, ...(taskIds ? { taskIds } : {}),
-        ...(waiting.payload.operation.action === 'projectWait' ? { project: {callId: waiting.callId, replyTo: waiting.payload.operation.replyTo as string} } : {}) });
+        ...(ticket ? { project: {callId: waiting.callId, replyTo: ticket, managed: waiting.payload.result.managedDependency === true} } : {}) });
     }
     snapshot = await deps.readSnapshot();
     return projectReply ? {...snapshot, projectReply} : snapshot;
@@ -402,10 +400,16 @@ async function agentControlFact(
   try {
     if (!deps.agents || !runtime.agentToolsEnabled
       || !(runtime.agentCapabilities.messaging || runtime.agentCapabilities.delegation)) {
-      throw new LoopFailure('agent_unavailable', '当前任务未启用子代理能力。');
+      throw new LoopFailure('agent_unavailable', 'Subagents are disabled for this task.');
+    }
+    // Keep the exact proposed task in the existing one-dispatch capacity approval.
+    const op = call.operation;
+    if (runtime.classicWorker && (op.action === 'spawn' || op.action === 'assign') && !op.requestCapacity) {
+      call = { ...call, operation: { ...op, requestCapacity: op.task.slice(0, 1024) } };
     }
     const result = await deps.agents.execute(runId, call.callId, call.operation, signal);
-    const waits = call.operation.action === 'wait' || call.operation.action === 'projectWait' && result.ready !== true || call.operation.action === 'spawn' && call.operation.delivery === 'wait';
+    const waits = call.operation.action === 'wait' || !!projectTicket({...call.operation},result) && result.ready !== true
+      || call.operation.action === 'spawn' && call.operation.delivery === 'wait';
     return { type: 'agent.control.completed', sessionId, runId, callId: call.callId,
       payload: { providerCallId: call.providerCallId, operation: { ...call.operation },
         result: waits ? { ...result, wait: { afterSequence } } : result } };

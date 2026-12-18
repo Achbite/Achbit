@@ -1,10 +1,12 @@
+import { ModelServiceFailure } from './ModelServiceFailure';
+import { t } from '../../../i18n';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { ConnectionSummary, UsageQuery, UsageReport } from '@achbit/protocol';
 import { Button, UiIcon } from '../../../ui-components';
 import { queryModelUsage } from '../../../services/apiClient';
 import { nextEnabledIndex } from '../../shared/keyboardNavigation';
 import { useDismissibleLayer } from '../../shared/useDismissibleLayer';
-import { requireServiceData, serviceErrorMessage, useModelLanguage } from './modelServiceSettings';
+import { requireServiceData, asServiceError, useModelLanguage } from './modelServiceSettings';
 import { reportedTokens } from './UsageTrends';
 
 type Filter = 'connection' | 'group';
@@ -13,9 +15,9 @@ interface Option<T extends string> { id: T; name: string }
 
 function UsagePicker<T extends string>({ kind, label, options, value, onSelect, open, setOpen, amounts, error }: {
   kind: Filter; label: string; options: Option<T>[]; value: T; onSelect(value: T): void;
-  open: boolean; setOpen(open: boolean): void; amounts?: Map<string, number | null>; error?: string;
+  open: boolean; setOpen(open: boolean): void; amounts?: Map<string, number | null>; error?: Error;
 }) {
-  const { language, text } = useModelLanguage();
+  const { language } = useModelLanguage();
   const id = useId(), trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const prefix = useRef({at: 0, input: ''});
@@ -102,7 +104,7 @@ function UsagePicker<T extends string>({ kind, label, options, value, onSelect, 
     </Button>
     {open && <div className="usage-filter-menu" data-menu={kind} ref={menu} popover="manual" data-native-overlay="">
       {kind === 'connection' && <div className="usage-filter-columns" aria-hidden="true">
-        <span>{text('连接','Connection')}</span><span>{text('已报告 Tokens','Reported tokens')}</span>
+        <span>{t(language, 'settings.usageFilters.connection')}</span><span>{t(language, 'settings.usageFilters.reportedTokens')}</span>
       </div>}
       <div id={id} role="listbox" aria-labelledby={id + '-label'}>
         {options.map((option, i) => {
@@ -117,7 +119,7 @@ function UsagePicker<T extends string>({ kind, label, options, value, onSelect, 
           </div>;
         })}
       </div>
-      {error && <p className="settings-error" role="alert">{error}</p>}
+      {error && <ModelServiceFailure error={error} language={language} />}
     </div>}
   </div>;
 }
@@ -132,9 +134,9 @@ export default function UsageFilters({connections, connection, setConnection, gr
   connections: ConnectionSummary[]; connection: string; setConnection(value: string): void;
   group: Group; setGroup(value: Group): void; showGroups: boolean; report: UsageReport | null; query: UsageQuery;
 }) {
-  const { text } = useModelLanguage();
+  const { language } = useModelLanguage();
   const [open, setOpen] = useState<Filter | null>(null);
-  const [otherScopes, setOtherScopes] = useState<{query: UsageQuery; report?: UsageReport; error?: string} | null>(null);
+  const [otherScopes, setOtherScopes] = useState<{query: UsageQuery; report?: UsageReport; error?: Error} | null>(null);
   useEffect(() => {
     if (open !== 'connection' || !query.connectionId) return;
     const controller = new AbortController();
@@ -142,7 +144,7 @@ export default function UsageFilters({connections, connection, setConnection, gr
     void queryModelUsage(allConnections, controller.signal).then(requireServiceData).then(data => {
       if (!controller.signal.aborted) setOtherScopes({query, report: data});
     }).catch(error => {
-      if (!controller.signal.aborted) setOtherScopes({query, error: serviceErrorMessage(error)});
+      if (!controller.signal.aborted) setOtherScopes({query, error: asServiceError(error)});
     });
     return () => controller.abort();
   }, [open, query]);
@@ -152,11 +154,11 @@ export default function UsageFilters({connections, connection, setConnection, gr
   const amounts = open === 'connection' && all ? connectionAmounts(all) : undefined;
   const setPicker = (kind: Filter, show: boolean) => setOpen(current => show ? kind : current === kind ? null : current);
   return <>
-    <UsagePicker kind="connection" label={text('连接范围','Connection scope')} open={open === 'connection'} setOpen={v => setPicker('connection', v)}
+    <UsagePicker kind="connection" label={t(language, 'settings.usageFilters.connectionScope')} open={open === 'connection'} setOpen={v => setPicker('connection', v)}
       value={connection} onSelect={setConnection} amounts={amounts} error={query.connectionId ? scoped?.error : undefined}
-      options={[{id:'',name:text('全部连接','All connections')}, ...connections.map(c => ({id:c.id, name:c.name}))]} />
-    {showGroups && <UsagePicker<Group> kind="group" label={text('分组方式','Group by')} open={open === 'group'} setOpen={v => setPicker('group', v)}
-      value={group} onSelect={setGroup} options={[{id:'requestedModel',name:text('按请求模型','By requested model')},
-        {id:'connection',name:text('按连接','By connection')}, {id:'tokenType',name:text('按 Token 类型','By token type')}]} />}
+      options={[{id:'',name:t(language, 'settings.usageFilters.allConnections')}, ...connections.map(c => ({id:c.id, name:c.name}))]} />
+    {showGroups && <UsagePicker<Group> kind="group" label={t(language, 'settings.usageFilters.groupBy')} open={open === 'group'} setOpen={v => setPicker('group', v)}
+      value={group} onSelect={setGroup} options={[{id:'requestedModel',name:t(language, 'settings.usageFilters.byRequestedModel')},
+        {id:'connection',name:t(language, 'settings.usageFilters.byConnection')}, {id:'tokenType',name:t(language, 'settings.usageFilters.byTokenType')}]} />}
   </>;
 }

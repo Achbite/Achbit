@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CollaborationAttempt, CollaborationEvent, CollaborationSnapshot, CollaborationSupervision, CollaborationTask, ConversationSessionStatus, SessionProjection } from '@achbit/protocol';
+import type { CollaborationAttempt, CollaborationEvent, CollaborationMember, CollaborationSnapshot, CollaborationSupervision, CollaborationTask, ConversationSessionStatus, SessionProjection } from '@achbit/protocol';
 import { subscribeProject } from './projectSubscription';
 import { useProjectOwner } from './useMemberHistoryView';
 import { useLocalAgentStore } from '../../state/localAgentStore';
@@ -8,6 +8,43 @@ import { t, type UiLanguage } from '../../i18n';
 export function effectiveAttemptModel(attempt: CollaborationAttempt) {
   const source = attempt.historySource;
   return (source?.kind === 'official' && source.model) || attempt.registration.model;
+}
+
+/** The parent conversation coordinates the team. Only its peers are listed as conversation members. */
+export function projectRoster(snapshot: Pick<CollaborationSnapshot, 'members' | 'scopeSessionId'>, parent?: string | null) {
+  const session = parent || snapshot.scopeSessionId;
+  const lead = (session && snapshot.members.find(member => member.sessionId === session))
+    || snapshot.members.find(member => member.plannerMandate);
+  const members = snapshot.members.filter(member => member !== lead);
+  return { lead, members };
+}
+
+export interface ReportingNode {
+  member: CollaborationMember;
+  children: ReportingNode[];
+}
+
+// Manager IDs belong to this conversation. A missing parent must not hide a member.
+export function reportingTree(members: CollaborationMember[]) {
+  const children = new Map<string | undefined, CollaborationMember[]>();
+  const ids = new Set(members.map(m => m.id));
+  for (const member of members) {
+    const parent = member.managerId && ids.has(member.managerId) ? member.managerId : undefined;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent)!.push(member);
+  }
+  const seen = new Set<string>();
+  function branch(rows: CollaborationMember[]): ReportingNode[] {
+    const nodes: ReportingNode[] = [];
+    for (const member of rows) {
+      if (seen.has(member.id)) continue;
+      seen.add(member.id);
+      nodes.push({member, children:branch(children.get(member.id) ?? [])});
+    }
+    return nodes;
+  }
+  const roots = branch(children.get(undefined) ?? []);
+  return seen.size === ids.size ? roots : [...roots, ...branch(members)];
 }
 
 export function projectText(language: UiLanguage) {
@@ -94,7 +131,7 @@ export function projectAttention(snapshot: CollaborationSnapshot) {
   });
   return {
     incidents,
-    reviews: current.filter(({ attempt }) => attempt.review?.status === 'pending'),
+    reviews: current.filter(({ attempt }) => attempt.review?.status === 'pending' && !attempt.review.classicWaiting),
     waiting: current.filter(({ attempt }) => attempt.status === 'waiting'),
     memberWaits: snapshot.waiting ?? [],
   };

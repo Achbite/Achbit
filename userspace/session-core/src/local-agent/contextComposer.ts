@@ -82,7 +82,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   )));
   for (const event of input.events) {
     if ((event.type === 'tool.requested' || event.type === 'session.plugins.requested') && !toolTerminals.has(event.callId)) {
-      throw new LoopFailure('tool_result_missing', `调用 ${event.callId} 尚无终态；不能发送不完整的 Provider 历史。`);
+      throw new LoopFailure('tool_result_missing', `Call ${event.callId} has no terminal result. Cannot send incomplete provider history.`);
     }
   }
   const hasWorkspaceBindings = input.workspaceBindings.length > 0;
@@ -107,7 +107,9 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     ? [{ type: 'webSearch', providerToolType: surface.webSearch.providerToolType }]
     : [];
   const controlTools = activeSessionControls(input.runtime, input.events, input.toolStage, input.optionalControlTools, hasWorkspaceBindings, hasPluginDiscovery);
-  const productUsage = input.toolGuidance?.flatMap(contribute => contribute({ runtime: input.runtime, runId: input.runId, events: input.events, tools: runtimeTools })) ?? [];
+  const productUsage = input.toolGuidance?.flatMap(contribute => contribute({
+    runtime: input.runtime, runId: input.runId, events: input.events, tools: runtimeTools, controls: controlTools,
+  })) ?? [];
   const toolView = providerToolView(runtimeTools, input.runtime, input.workspaceBindings, input.directoryBindings);
   const toolCodec = createProviderToolCodec(
     applyToolGuidance(toolView,
@@ -125,10 +127,14 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const journalCodecsByCallId = providerMessageCodecsByCallId(input.events);
   const resourceGuidance = new Map<string, string>();
   for (const usage of productUsage) {
-    if (!usage.contributionId || !runtimeTools.some(tool => tool.name === usage.toolName)) continue;
+    if (!usage.contributionId || !(runtimeTools.some(tool => tool.name === usage.toolName)
+      || controlTools.some(control => control.name === usage.toolName))) continue;
     const previous = resourceGuidance.get(usage.contributionId);
     resourceGuidance.set(usage.contributionId, [...new Set([previous, usage.text].filter(Boolean))].join('\n\n'));
   }
+  const readAlias = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'fs.read')?.wireName;
+  const readTool = readAlias && toolCodec.kernelDefinitions.find(t => t.name === readAlias);
+  const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const inputRuntimes = new Map(input.events.flatMap(event => event.type === 'run.started'
     ? [[event.payload.inputMessageId, event.payload.runtimeSnapshot] as const] : []));
   for (const event of input.events) {
@@ -138,7 +144,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       event.payload.pluginSelections?.some(selection => selection.uri === plugin.uri));
     // Freeze selected locations with their input even when handoff temporarily
     // exposes only session.read. The active stage still owns callable tools.
-    const entries = mountedSkillEntries(selected, initial?.tools ?? input.runtime.tools);
+    const entries = mountedSkillEntries(selected, initial?.tools ?? input.runtime.tools, readAlias);
     if (!entries.length) continue;
     const contributionId = `message:${event.payload.messageId}`;
     resourceGuidance.set(contributionId, [
@@ -146,8 +152,6 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       resourceGuidance.get(contributionId),
     ].filter(Boolean).join('\n\n'));
   }
-  const readTool = toolCodec.kernelDefinitions.find(t => toolCodec.canonicalByWire.get(t.name) === 'fs.read');
-  const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
   const discovery = skillSurface(input.runtime, runtimeTools, controlTools, input.workspaceBindings);
   const journalMessages = messagesFromJournal(input.events, input.runId, input.workspaceBindings, modelViewEvents, false,
     journalCodecsByCallId, resourceGuidance, journalView, reader, discovery, input.projectReply,
@@ -182,7 +186,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     if (stableCoreIndex < 0) {
       throw new LoopFailure(
         'stable_core_instruction_missing',
-        'Run runtime 缺少唯一稳定 Core System Prompt。',
+        'The run lacks a single stable core system prompt.',
       );
     }
     instructions.splice(stableCoreIndex + 1, 0, {
@@ -202,10 +206,14 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     },
   });
   if (input.runtime.mode !== 'minimal' && input.runtime.collaborationRole==='planner' && !input.runtime.dutyReadOnly
-      && !input.runtime.projectOpinion && controlTools.some(tool=>tool.name==='agent')) instructions.push({
-    contributionId:'instruction:'+projectCoordinatorInstruction.id, contributionKind:'instructions',
-    label:projectCoordinatorInstruction.id, message:{role:'system',content:projectCoordinatorInstruction.text},
-  });
+      && !input.runtime.projectOpinion && controlTools.some(tool => tool.name === 'agent')) {
+    const coordinator = projectCoordinatorInstruction(input.runtime.environment,
+      runtimeTools.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'fs.read'));
+    instructions.push({
+      contributionId: 'instruction:' + coordinator.id, contributionKind: 'instructions',
+      label: coordinator.id, message: { role: 'system', content: coordinator.text },
+    });
+  }
   if (input.toolStage?.instruction) instructions.push({
     contributionId: 'session:tool-stage',
     contributionKind: 'sessionControls',
@@ -216,7 +224,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   if (hasWorkspaceBindings && handles.length && (!coding || toolCodec.workspaceToolNames.size)) instructions.push({
     contributionId: 'session:workspace-bindings',
     contributionKind: 'workspaceBindings',
-    label: '当前运行的目录索引',
+    label: 'Current workspace index',
     message: {
       role: 'system',
       content: `Workspace and resource handles (primary is the default): ${JSON.stringify(handles)}`,
@@ -226,7 +234,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     ...(input.purpose === 'agent' ? visualContextMessages(input.events, input.runId, input.historyEvents) : [])];
   if (input.purpose === 'contextCompaction') selected.push({
     contributionId: `context-compaction:${input.providerRequestId}:instructions`,
-    contributionKind: 'sessionControls', label: '上下文压缩指令',
+    contributionKind: 'sessionControls', label: 'Context compaction instructions',
     message: { role: 'user', content: input.summaryInstruction },
   });
   assertContextContributions(selected);

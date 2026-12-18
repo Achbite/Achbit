@@ -1,4 +1,3 @@
-// Real-browser regressions; TCR: .task-artifacts/frontend-fixes-20261113/TCR.md.
 // The package design-test command builds and serves the fixtures in the development container.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -147,7 +146,6 @@ try {
   };
   const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record };
   async function checkReasoningSliderReopen() {
-    // TCR: .task-artifacts/T-058-Reasoning_Slider_Motion-20261201/TCR.md
     const trigger = '.achbit-session-model__selector';
     for (const effort of ['high', 'max']) {
       await navigate('model-panel', { control: 'slider' });
@@ -340,7 +338,6 @@ try {
   await click('[data-ui-action="settings.model-picker.custom"]');
   const restored = await evaluate(`document.querySelector('${customName}').value`);
   await record('model-picker-draft', { restored }, restored === '手写网关模型');
-  // TCR: T-077-Storage_Management-20261213/accepted/models/TCR.md
   // Model help is always visible. Verify the association and real keyboard traversal.
   await evaluate(`document.querySelector('dialog[open] .model-editor .model-wide select').focus()`);
   await key('Tab');

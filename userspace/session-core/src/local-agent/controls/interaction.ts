@@ -33,18 +33,18 @@ export function decodeInteraction(value: Record<string, unknown>): ModelInteract
   assertExactKeys(value, ['kind', 'prompt', 'options', 'allowFreeform', 'mode'], ['options', 'mode']);
   if (value.mode !== undefined && value.mode !== 'wait' && value.mode !== 'continue'
     || value.mode === 'continue' && value.kind !== 'question') {
-    throw new SessionControlError('session_control_interaction_mode_invalid', '只有澄清问题可以选择继续独立工作；确认必须等待。');
+    throw new SessionControlError('session_control_interaction_mode_invalid', 'Only clarification questions allow independent work to continue. Confirmations must wait.');
   }
   if (value.kind !== 'question' && value.kind !== 'confirmation') {
     throw new SessionControlError(
       'session_control_interaction_kind_invalid',
-      'interaction.request kind 必须是 question 或 confirmation。',
+      'interaction.request kind must be question or confirmation.',
     );
   }
   if (typeof value.allowFreeform !== 'boolean') {
     throw new SessionControlError(
       'session_control_interaction_freeform_invalid',
-      'interaction.request 必须明确 allowFreeform。',
+      'interaction.request must specify allowFreeform.',
     );
   }
   const request: ModelInteractionRequest = {
@@ -57,7 +57,7 @@ export function decodeInteraction(value: Record<string, unknown>): ModelInteract
   if (!request.allowFreeform && (request.options?.length ?? 0) === 0) {
     throw new SessionControlError(
       'session_control_interaction_unanswerable',
-      '不允许自由输入的 interaction.request 必须提供选项。',
+      'Provide options when interaction.request disallows freeform input.',
     );
   }
   return request;
@@ -67,7 +67,7 @@ function decodeInteractionOptions(value: unknown): InteractionOption[] {
   if (!Array.isArray(value) || value.length > 8) {
     throw new SessionControlError(
       'session_control_interaction_options_invalid',
-      'interaction.request options 必须是最多八项的数组。',
+      'interaction.request options must be an array of up to eight items.',
     );
   }
   const seen = new Set<string>();
@@ -75,7 +75,7 @@ function decodeInteractionOptions(value: unknown): InteractionOption[] {
     if (!isRecord(candidate)) {
       throw new SessionControlError(
         'session_control_interaction_option_invalid',
-        '交互选项必须是对象。',
+        'Interaction options must be objects.',
       );
     }
     assertExactKeys(candidate, ['id', 'label', 'description'], ['description']);
@@ -83,7 +83,7 @@ function decodeInteractionOptions(value: unknown): InteractionOption[] {
     if (seen.has(id)) {
       throw new SessionControlError(
         'session_control_interaction_option_duplicate',
-        '交互选项 id 不能重复。',
+        'Interaction option IDs must be unique.',
       );
     }
     seen.add(id);

@@ -27,9 +27,9 @@ function declaration(selector, property) {
 }
 
 test('the transcript tail reserves the floating composer clearance', () => {
-  assert.equal(declaration('.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__transcript',
+  assert.equal(declaration('.local-agent:not(.local-agent--empty) .local-agent__transcript',
     'padding-bottom'), 'calc(68px + var(--reading-clearance, 0px))');
-  assert.match(ruleBody('.local-agent:not(.local-agent--empty):not(.local-agent--expanded) .local-agent__body'),
+  assert.match(ruleBody('.local-agent:not(.local-agent--empty) .local-agent__body'),
     /height: calc\(100% \+ var\(--conversation-composer-overlap, 0px\)\)/);
 });
 

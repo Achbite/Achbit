@@ -91,7 +91,7 @@ export async function reviewPendingPlan(deps: AgentLoopDeps, plan: NonNullable<S
   let verdict: ReturnType<typeof decodeApprovalReview>;
   try {
     if (runtime.permissions['agent.permissions.workspaceMutation'] !== 'review') {
-      throw new LoopFailure('plan_review_policy_changed', '审批方式已变化，未发起计划审批请求。');
+      throw new LoopFailure('plan_review_policy_changed', 'Approval mode changed. Plan approval was not requested.');
     }
     review = preparePlanReview(snapshot, runtime, plan, requestId);
     snapshot = await deps.commit({ type: 'context.composed', sessionId: snapshot.state.sessionId, runId: plan.runId, payload: review.receipt });
@@ -101,7 +101,7 @@ export async function reviewPendingPlan(deps: AgentLoopDeps, plan: NonNullable<S
     verdict = decodeApprovalReview(result.summary);
     if (verdict.decision === 'allow') {
       const admitted = await deps.composition.kernel.planAdmission({ sessionId: snapshot.state.sessionId, runId: plan.runId, mutationManifest: plan.mutationManifest });
-      if (admitted.source !== 'review') verdict = { decision: 'ask', reason: '计划范围或审批方式已变化，需要人工确认。' };
+      if (admitted.source !== 'review') verdict = { decision: 'ask', reason: 'Plan scope or approval mode changed. Manual confirmation is required.' };
     }
   } catch (error) {
     if (signal.aborted) throw error;
@@ -110,12 +110,12 @@ export async function reviewPendingPlan(deps: AgentLoopDeps, plan: NonNullable<S
     if (review && !snapshot.state.providerTurns[requestId]) snapshot = await deps.commit(failedProviderTurnFacts(
       snapshot.state.sessionId, plan.runId, review.receipt, providerRuntimeForPurpose(runtime, 'approvalReview'), error, reviewError));
     verdict = { decision: reviewError.code === 'plan_workspace_binding_invalid' ? 'deny' : 'ask',
-      reason: `计划审批未完成。${reviewError.code}：${reviewError.message}` };
+      reason: `Plan review did not finish. ${reviewError.code}: ${reviewError.message}` };
   }
   await deps.commit(current => {
     if (current.state.pendingPlan?.planId !== plan.planId || current.state.pendingPlan.revision !== plan.revision) return [];
     const mode = runRuntimeSnapshot(current, plan.runId).permissions['agent.permissions.workspaceMutation'];
-    const result = mode === 'review' ? verdict : { decision: 'ask' as const, reason: '审批方式已变化，需要人工确认。' };
+    const result = mode === 'review' ? verdict : { decision: 'ask' as const, reason: 'Approval mode changed. Manual confirmation is required.' };
     const events: NewSessionEvent[] = [{ type: 'plan.reviewed', sessionId: current.state.sessionId, runId: plan.runId, callId: plan.callId,
       payload: { planId: plan.planId, revision: plan.revision, providerRequestId: requestId, ...result, ...(reviewError ? { error: reviewError } : {}) } }];
     if (result.decision === 'allow') events.push(...confirmationFacts(current.state, plan, deps.nextId('plan-review-decision'), 'agent', deps.nextId));
@@ -129,7 +129,7 @@ export async function reviewPendingPlan(deps: AgentLoopDeps, plan: NonNullable<S
 /** A manual decision or permission change retires only this execution review. */
 export function createApprovalReviewScope(deps: AgentLoopDeps, approvalId: string, permissions: string, signal: AbortSignal) {
   const controller = new AbortController(), observer = new AbortController();
-  const obsolete = new LoopFailure('approval_review_obsolete', '审批已由人工决定或权限变更替代。', {
+  const obsolete = new LoopFailure('approval_review_obsolete', 'A manual decision or permission change superseded this approval.', {
     source: 'session', phase: 'approvalReview', category: 'cancelled', retryable: false, causes: [],
   });
   const onAbort = () => controller.abort(signal.reason);
@@ -174,7 +174,7 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
     if (previous.resolved && (!reply.preview.revalidation
       || reply.preview.revalidation.authorityId !== previous.resolved.payload.authorityId)) {
       throw new LoopFailure('approval_no_progress',
-        '同一操作已有审批决定，但 Kernel 再次要求审批且未提供对应授权失效原因；未重复审查或执行。');
+        'The kernel requested approval again for a decided action without explaining why the authorization expired. The action was neither reviewed nor executed again.');
     }
     const approvalId = deps.nextId('approval');
     await commit({ type: 'approval.requested', sessionId: snapshot.state.sessionId, runId,
@@ -189,7 +189,7 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
       let reviewRequestId = '';
       let reviewRecorded = false;
       let reviewFailure: LocalAgentError | undefined;
-      let verdict: ReturnType<typeof decodeApprovalReview> = { decision: 'ask', reason: '自动审查未完成。' };
+      let verdict: ReturnType<typeof decodeApprovalReview> = { decision: 'ask', reason: 'Automatic review did not finish.' };
       const evidenceEvents: SessionEvent[] = [];
       let formatRetried = false;
       const reviewScope = createApprovalReviewScope(deps, approvalId, baseline, signal);
@@ -206,9 +206,9 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
             let summary: string;
             if (review.request.tools.length) {
               const result = await consumeProvider(review.request, review.toolCodec, runId, deps, reviewScope.signal, { decode: () => null });
-              if (result.kind !== 'tools' && result.kind !== 'answer') throw new LoopFailure('approval_review_read_scope', '审批返回了不支持的控制操作。');
+              if (result.kind !== 'tools' && result.kind !== 'answer') throw new LoopFailure('approval_review_read_scope', 'Approval returned an unsupported control action.');
               const facts: NewSessionEvent[] = result.kind === 'tools' ? result.calls.map(call => {
-                if (call.owner !== 'kernel') throw new LoopFailure('approval_review_read_scope', '审批不能调用控制操作。');
+                if (call.owner !== 'kernel') throw new LoopFailure('approval_review_read_scope', 'Approval cannot invoke control actions.');
                 return { type: 'tool.requested', sessionId: snapshot.state.sessionId, runId, callId: call.callId,
                   payload: { providerCallId: call.providerCallId, attemptId: deps.nextId('attempt'), toolName: call.name, input: call.input } };
               }) : [];
@@ -233,7 +233,7 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
                     const execution = executionRequest(snapshot, event, deps);
                     dispatched.add(event.callId);
                     const evidenceReply = await executeUntilAbort(deps, execution, reviewScope.signal);
-                    if (evidenceReply.callId !== event.callId) throw new LoopFailure('kernel_call_identity_mismatch', '审批读取返回了其他调用的结果。');
+                    if (evidenceReply.callId !== event.callId) throw new LoopFailure('kernel_call_identity_mismatch', 'The approval read returned a result for another call.');
                     if (evidenceReply.status === 'approvalRequired') {
                       // No recursive review and no authority is granted for evidence collection.
                       await commit({ type: 'tool.not-executed', sessionId: snapshot.state.sessionId, runId, callId: event.callId,
@@ -301,13 +301,13 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
             reviewFailure = fact;
             if (review && !snapshot.state.providerTurns[review.request.requestId]) await commit(failedProviderTurnFacts(
               snapshot.state.sessionId, runId, review.receipt, providerRuntimeForPurpose(runtime, 'approvalReview'), error, fact));
-            verdict = { decision: 'ask', reason: `自动审查无法完成，需要你决定是否执行。\n${fact.code}：${fact.message}` };
+            verdict = { decision: 'ask', reason: `Automatic review could not finish. Decide whether to proceed.\n${fact.code}: ${fact.message}` };
             const retryFormat = !formatRetried && error instanceof ApprovalReviewFormatFailure
               && JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides) === baseline
               && snapshot.state.pendingApprovals.some(item => item.approvalId === approvalId);
             if (error instanceof ApprovalReviewFormatFailure) {
               const response = fact.diagnostics?.causes.find(cause => cause.kind === 'response')?.message;
-              verdict = { decision: 'ask', reason: `${retryFormat ? '审批结果格式无效，正在按原请求重试一次。' : '无法读取有效的审核结果，需要你决定是否执行。'}\n${fact.message}\n原始响应：${response}` };
+              verdict = { decision: 'ask', reason: `${retryFormat ? 'Invalid approval format. Retrying the original request once.' : 'No valid review result. Decide whether to proceed.'}\n${fact.message}\nOriginal response: ${response}` };
               // Withhold authority without entering run.waiting during recovery.
               await commit({ type: 'approval.reviewed', sessionId: snapshot.state.sessionId, runId,
                 callId: requestEvent.callId, payload: { approvalId, providerRequestId: reviewRequestId, ...verdict, error: fact } });
@@ -347,7 +347,7 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
 
 /** Called in the Actor's commit transaction, after Provider and Kernel reconciliation. */
 export function interruptedApprovalReviews(snapshot: LoopSnapshot, runId: string, nextId: AgentLoopDeps['nextId']): NewSessionEvent[] {
-  const reason = '自动审查已中断，未形成最终意见。请决定是否执行原操作。';
+  const reason = 'Automatic review was interrupted before reaching a decision. Decide whether to perform the original action.';
   return snapshot.state.pendingApprovals.filter(approval => approval.runId === runId
     && approval.preview.reviewPolicy?.subject !== 'subagentCapacity' && approvalNeedsAgentReview(snapshot.events, approval))
     .map(({ approvalId, callId }) => ({ type: 'approval.reviewed', sessionId: snapshot.state.sessionId, runId, callId,
@@ -403,7 +403,7 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
         const preparation = await deps.composition.kernel.prepareFileCalls({ requests: files.map(event => executionRequest(snapshot, event, deps)) });
         if (preparation.calls.length !== files.length || preparation.calls.some((item, index) => item.callId !== files[index]!.callId
           || item.conflictsWith.some(id => !files.slice(0, index).some(event => event.callId === id)))) {
-          throw new LoopFailure('tool_preparation_identity_mismatch', 'Kernel 文件准备结果与原始调用顺序不一致。');
+          throw new LoopFailure('tool_preparation_identity_mismatch', 'Kernel file preparation results are out of call order.');
         }
         for (const item of preparation.calls) {
           dependencies.set(item.callId, item.conflictsWith);
@@ -500,7 +500,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
         const permissions = JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides);
         const grantedFiles = fileGrants(snapshot);
         active.set(event.callId, executeUntilAbort(deps, request, controller.signal).then(reply => {
-          if (reply.callId !== event.callId) throw new LoopFailure('kernel_call_identity_mismatch', 'Kernel 返回了其他工具调用的结果。');
+          if (reply.callId !== event.callId) throw new LoopFailure('kernel_call_identity_mismatch', 'The kernel returned a result for another tool call.');
           return { event, permissions, fileGrants: grantedFiles, reply };
         }).catch(error => ({ event, error })));
       }
@@ -510,7 +510,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
         if (controller.signal.aborted || !approvals.size) continue;
         if (snapshot.state.run?.status !== 'waiting') {
           await deps.commit(current => current.state.revision !== snapshot.state.revision ? [] : [{ type: 'run.waiting',
-            sessionId: current.state.sessionId, runId, payload: { reason: 'approval', detail: '等待工具执行审批。' } }]);
+            sessionId: current.state.sessionId, runId, payload: { reason: 'approval', detail: 'Waiting for tool execution approval.' } }]);
           continue;
         }
         if (!deps.waitForChange) return { status: 'waiting', runId, reason: 'approval', callId: approvals.keys().next().value! };
@@ -599,7 +599,7 @@ export async function cancelRun(
       await commit({ type: 'tool.not-executed', sessionId: snapshot.state.sessionId, runId: command.runId,
         callId: current.callId, payload: { attemptId: current.payload.attemptId, reason: 'cancelled' } });
     } else {
-      indeterminate = { code: 'tool_effect_outcome_unknown', message: '取消时 Kernel 没有该调用的确定记录。' };
+      indeterminate = { code: 'tool_effect_outcome_unknown', message: 'The kernel had no definitive call record at cancellation.' };
     }
   }
   if (cleanupFailure) throw cleanupFailure;
@@ -735,7 +735,7 @@ function assertToolRecordIdentity(
   ) {
     throw new LoopFailure(
       'kernel_record_identity_mismatch',
-      'Kernel 记录不属于当前 run 固定的工具 binding 或调用事实。',
+      'The kernel record does not match the pinned tool binding or recorded call for this run.',
     );
   }
 }
@@ -773,9 +773,9 @@ export async function terminalToolEvents(
           attemptId: request.payload.attemptId,
           error: {
             code: 'tool_result_unknown',
-            message: `Runtime 已释放；调用 ${request.callId}（attempt ${request.payload.attemptId}）没有可确认的 Kernel 结果。执行与副作用未知，请先检查实际状态，勿自动重复执行。`
-              + (cause ? ` 原始错误 ${cause.code}: ${cause.message}` : ` Run ${settlement.outcome}。`)
-              + (lookupError ? ` 结果读取失败 ${lookupError.code}: ${lookupError.message}` : ''),
+            message: `Runtime released. No confirmed kernel result for call ${request.callId} (attempt ${request.payload.attemptId}). Execution and side effects are unknown. Do not retry automatically. Verify the actual state first.`
+              + (cause ? ` Original error ${cause.code}: ${cause.message}` : ` Run ${settlement.outcome}.`)
+              + (lookupError ? ` Result lookup failed ${lookupError.code}: ${lookupError.message}` : ''),
           },
         },
       });
@@ -830,25 +830,25 @@ export function latestApproval(
 function contextForToolRequest(snapshot: LoopSnapshot, request: Extract<SessionEvent, { type: 'tool.requested' }>) {
   const turn = Object.values(snapshot.state.providerTurns).find(turn => turn.runId === request.runId && turn.orderedCallIds?.includes(request.callId));
   const receipt = snapshot.state.contextCompositions.find(item => item.runId === request.runId && item.providerRequestId === turn?.providerRequestId);
-  if (!receipt) throw new LoopFailure('tool_request_binding_missing', '工具调用缺少所属 Provider 请求视图。');
+  if (!receipt) throw new LoopFailure('tool_request_binding_missing', 'Missing provider request view for the tool call.');
   return receipt;
 }
 
 function runtimeForToolRequest(snapshot: LoopSnapshot, request: Extract<SessionEvent, { type: 'tool.requested' }>): RunRuntimeSnapshot {
   const receipt = contextForToolRequest(snapshot, request);
   const base = snapshot.state.runRuntimeSnapshots[request.runId];
-  if (!base) throw new LoopFailure('tool_request_binding_missing', '工具调用缺少所属 run。');
+  if (!base) throw new LoopFailure('tool_request_binding_missing', 'Missing run for the tool call.');
   if (!receipt.kernelCatalogSnapshotRef || receipt.kernelCatalogSnapshotRef === base.kernelCatalogSnapshotRef) return base;
   const prepared = snapshot.events.find((event) => (event.type === 'run.tools.prepared' || event.type === 'run.host.rebound')
     && event.runId === request.runId && event.payload.toolView.kernelCatalogSnapshotRef === receipt.kernelCatalogSnapshotRef);
-  if (prepared?.type !== 'run.tools.prepared' && prepared?.type !== 'run.host.rebound') throw new LoopFailure('tool_request_binding_missing', '工具请求引用的准备视图不存在。');
+  if (prepared?.type !== 'run.tools.prepared' && prepared?.type !== 'run.host.rebound') throw new LoopFailure('tool_request_binding_missing', 'The tool request refers to an unknown preparation view.');
   return { ...base, ...prepared.payload.toolView };
 }
 
 function runtimeTool(runtime: RunRuntimeSnapshot, name: string): PreparedToolDescriptor {
   const tool = runtime.tools.find((candidate) => candidate.name === name);
   if (!tool || tool.availability !== 'callable') {
-    throw new LoopFailure('run_tool_binding_missing', `当前 run 缺少可调用工具 binding：${name}`);
+    throw new LoopFailure('run_tool_binding_missing', `Missing callable tool binding for this run: ${name}`);
   }
   return tool;
 }

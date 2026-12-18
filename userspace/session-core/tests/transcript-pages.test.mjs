@@ -1,4 +1,3 @@
-// TCR: T-020-GUI_Startup-20261121/paged-transcript-debug-20261124/TCR.md
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SessionService } from '../dist/index.js';
@@ -15,7 +14,7 @@ test('committed turns, usage partitions and all navigation keys agree with a com
   t.after(()=>actor.dispose());
   for(let n=0;n<3;n++){await actor.submit(messageCommand(id,'cmd:'+n,'question '+n));await waitForProjection(actor,p=>p.run?.status==='completed'&&p.messages.filter(m=>m.role==='assistant').length===n+1);}
   const oracle=await actor.snapshot();const service=new SessionService(j,{async create(){assert.fail('history opened execution')}});t.after(()=>service.dispose());
-  // TCR T-027 phase4. The desktop view consumes the same effective replay as the named snapshot.
+  // The desktop view and the named snapshot share the same effective replay.
   const desktop = await service.desktopSnapshot(id);
   assert.equal(desktop.kind, 'desktop.history.v1');
   assert.deepEqual(desktop.projection, await service.snapshot(id));
@@ -52,7 +51,6 @@ test('committed turns, usage partitions and all navigation keys agree with a com
   assert.throws(()=>projectTranscriptFacts(id,{...raw,events:raw.events.map((e,i)=>i?e:{...e,sessionId:'other'})}),/session_event_identity_mismatch/);
 });
 
-// TCR: T-020-GUI_Startup-20261121/bounded-transcript-pages-20261124/TCR.md
 test('independent provider outputs paginate inside one run and preserve every ordered output and cursor', async t => {
   const id = 'session:large-turn';
   const journal = new InMemoryCommandJournal();

@@ -8,7 +8,7 @@ import { Button, CloseButton, DisclosureSummary, IconButton, PanelHeader } from 
 import type { AgentComposer } from './useAgentComposer';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { planOperationDetail } from './planReview';
-import { ApprovalOperationDetails } from './ApprovalOperationDetails';
+import { ApprovalOperationDetails, approvalSummary } from './ApprovalOperationDetails';
 import { ApprovalReviewReason } from './ApprovalReviewReason';
 import { submitReplyOnEnter } from './replyKeyboard';
 import { InteractionOptions } from './InteractionOptions';
@@ -241,7 +241,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
           <>
             {pendingPlan.review?.status === 'completed' && pendingPlan.review.decision && pendingPlan.review.reason
               && <ApprovalReviewReason language={language} review={{ decision: pendingPlan.review.decision, reason: pendingPlan.review.reason }} />}
-            {Boolean(pendingPlan.workspaceRequests?.length) && <section className="local-agent__decision" aria-label={language === 'zh-CN' ? '工作区权限' : 'Workspace access'}>
+            {Boolean(pendingPlan.workspaceRequests?.length) && <section className="local-agent__decision" aria-label={t(language, 'conversation.composerDecisionPanels.workspaceAccess')}>
               <header className="local-agent__decision-heading"><AchbitShellIcon name="shield" /><strong>{t(language, 'agent.plan.workspaceRequest')}</strong></header>
               <ul>{pendingPlan.workspaceRequests!.map(request => <li key={request.workspaceId}><code>{request.rootPath}</code></li>)}</ul>
             </section>}
@@ -272,7 +272,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
             {t(language, 'agent.permission.takeOver')}
           </button>
         </header>
-        <pre className="local-agent__auto-review-command"><code>{pendingApproval.preview.summary}</code></pre>
+        <pre className="local-agent__auto-review-command"><code>{approvalSummary(pendingApproval.preview, language)}</code></pre>
         <ApprovalOperationDetails preview={pendingApproval.preview} language={language} />
       </section>}
       {pendingApproval && !reviewing && (
@@ -303,7 +303,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
                   : t(language, 'agent.approval.question')}
           </strong>
           {!sessionBrowser && <pre className="local-agent__decision-command">
-            <code>{pendingApproval.preview.summary}</code>
+            <code>{approvalSummary(pendingApproval.preview, language)}</code>
           </pre>}
           {pendingApproval.preview.review && <ApprovalReviewReason review={pendingApproval.preview.review} language={language} />}
           <ApprovalOperationDetails preview={pendingApproval.preview} language={language} />
@@ -313,7 +313,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
               <DisclosureSummary {...identity.action('scope', 'click')}>
                 <span>{t(language, 'agent.approval.scope')}</span>
               </DisclosureSummary>
-              {sessionBrowser && <pre className="local-agent__decision-command"><code>{pendingApproval.preview.summary}</code></pre>}
+              {sessionBrowser && <pre className="local-agent__decision-command"><code>{approvalSummary(pendingApproval.preview, language)}</code></pre>}
               {runCommand && <p>{t(language, 'agent.permission.grantHelp')}</p>}
               {runCommand && <div className="local-agent__permission-save-rule">
                 <select {...identity.action('rule-decision', 'select')} aria-label={t(language, 'settings.commandRules.title')} disabled={ruleSaving} value={ruleDecision} onChange={event => setRuleDecision(event.target.value as 'allow' | 'ask' | 'deny')}>

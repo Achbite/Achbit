@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { useId, type CSSProperties } from 'react';
 import { usageTokenBreakdown } from './usageFormatting';
 import type { UsageReport, UsageSeries, UsageTotals } from '@achbit/protocol';
@@ -56,15 +57,15 @@ export function UsageTrendLines({ rows, max, activeIndex, keyboardFocus }: {
 export function UsageTrendLegend({ rows, totals, hidden, toggle, groupBy }: {
   rows: TrendRow[]; totals: UsageTotals; hidden: Set<string>; toggle(key: string): void; groupBy: UsageSeries['groupBy'];
 }) {
-  const { language, text } = useModelLanguage();
-  if (!rows.length) return <p className="model-empty">{text('此范围内没有已记录的调用', 'No recorded calls in this range')}</p>;
+  const { language } = useModelLanguage();
+  if (!rows.length) return <p className="model-empty">{t(language, 'settings.usageTrends.noCalls')}</p>;
   const total = reportedTokens(totals);
   const format = (value: number | null) => value === null ? '—' : value.toLocaleString(language);
   const percent = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 });
   return <div className="model-trend-table"><table>
-    <thead><tr><th scope="col">{groupBy === 'requestedModel' ? text('请求模型', 'Requested model') : text('连接', 'Connection')}</th>
-      <th scope="col">{text('输入', 'Input')}</th><th scope="col">{text('输出', 'Output')}</th>
-      <th scope="col">{text('占比', 'Share')}</th><th scope="col">{text('已报告 / 调用', 'Reported / calls')}</th></tr></thead>
+    <thead><tr><th scope="col">{groupBy === 'requestedModel' ? t(language, 'settings.usageTrends.requestedModel') : t(language, 'settings.usageTrends.connection')}</th>
+      <th scope="col">{t(language, 'settings.usageTrends.input')}</th><th scope="col">{t(language, 'settings.usageTrends.output')}</th>
+      <th scope="col">{t(language, 'settings.usageTrends.share')}</th><th scope="col">{t(language, 'settings.usageTrends.reportedCalls')}</th></tr></thead>
     <tbody>{rows.map(row => {
       const tokens = reportedTokens(row.totals);
       const cache = usageTokenBreakdown(row.totals);
@@ -73,17 +74,17 @@ export function UsageTrendLegend({ rows, totals, hidden, toggle, groupBy }: {
         <svg width="22" height="10" aria-hidden="true"><path d="M1 5H21" stroke={row.color} strokeWidth="2.5" strokeDasharray={row.dash} />
           <path d={markers[row.markerIndex]} fill={row.color} transform="translate(11 5)" /></svg>
         <span className="trend-name">{row.name}</span></Button></th>
-        <td className="usage-input-cell" data-label={text('输入', 'Input')}>
+        <td className="usage-input-cell" data-label={t(language, 'settings.usageTrends.input')}>
           <span className="usage-input-total">{tokens === null ? '—' : format(row.totals.inputTokens)}</span>
-          {tokens !== null && <dl className="usage-input-cache" aria-label={text('输入 Token 缓存明细', 'Input token cache breakdown')}>
-            <dt>{text('缓存命中', 'Cache hit')}</dt><dd>{format(cache.hit)}</dd>
-            <dt>{text('未命中', 'Miss')}</dt><dd>{format(cache.miss)}</dd>
-            {cache.unknown > 0 && <><dt>{text('状态未知', 'Unknown')}</dt><dd>{format(cache.unknown)}</dd></>}
+          {tokens !== null && <dl className="usage-input-cache" aria-label={t(language, 'settings.usageTrends.cacheBreakdown')}>
+            <dt>{t(language, 'settings.usageTrends.cacheHit')}</dt><dd>{format(cache.hit)}</dd>
+            <dt>{t(language, 'settings.usageTrends.miss')}</dt><dd>{format(cache.miss)}</dd>
+            {cache.unknown > 0 && <><dt>{t(language, 'settings.usageTrends.unknown')}</dt><dd>{format(cache.unknown)}</dd></>}
           </dl>}
         </td>
-        <td data-label={text('输出', 'Output')}>{tokens === null ? '—' : row.totals.outputTokens.toLocaleString(language)}</td>
-        <td data-label={text('占比', 'Share')}>{tokens !== null && total ? percent.format(tokens / total) : '—'}</td>
-        <td data-label={text('已报告 / 调用', 'Reported / calls')}>{row.totals.reportedCalls.toLocaleString(language)} / {row.totals.calls.toLocaleString(language)}</td>
+        <td data-label={t(language, 'settings.usageTrends.output')}>{tokens === null ? '—' : row.totals.outputTokens.toLocaleString(language)}</td>
+        <td data-label={t(language, 'settings.usageTrends.share')}>{tokens !== null && total ? percent.format(tokens / total) : '—'}</td>
+        <td data-label={t(language, 'settings.usageTrends.reportedCalls')}>{row.totals.reportedCalls.toLocaleString(language)} / {row.totals.calls.toLocaleString(language)}</td>
       </tr>;
     })}</tbody>
   </table></div>;

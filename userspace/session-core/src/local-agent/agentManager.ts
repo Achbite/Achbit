@@ -9,13 +9,13 @@ import { agentOperationDefinitions } from './sessionControls.js';
 import { capacityInputId, capacityNeeds, CapacityNeeded, CapacityStartUnknown, coversCapacity, delegatedCapacity,
   type CapacityGrant, type CapacityQuote, type CapacityReservation } from './agentCapacity.js';
 import { errorFact, LoopFailure } from './loopFailure.js';
-import { actionableProjectMessage, matchesProjectReply, openProjectInbox, projectContext, projectOperation, type ConfirmedProjectReply } from './projectMailbox.js';
+import { actionableProjectMessage, matchesProjectReply, openProjectInbox, projectContext, runProjectOperation, type ConfirmedProjectReply } from './projectMailbox.js';
 import type { ControlWait } from './sessionWake.js';
 import { agentPresets, helperPresets, type AgentPreset, agentPermissionPatches, allowedAgentProfiles, canSpawnAgent, resolveAgentCapabilities } from './agentConfiguration.js';
 import { SessionConfigurationRegistry } from './sessionConfiguration.js';
 import { AgentLoopRegistry } from './loopRegistry.js';
 
-export interface AgentWait extends ControlWait { taskIds?: string[]; project?: { callId: string; replyTo: string } }
+export interface AgentWait extends ControlWait { taskIds?: string[]; project?: { callId: string; replyTo: string; managed?:boolean } }
 
 export interface AgentSessionRuntime {
   parkRecovered?(runId: string, replyTo: string, checkpoint: string): Promise<JsonObject>;
@@ -140,7 +140,7 @@ export class AgentManager {
       case 'projectWait': {
         const context = await project();
         if (!context || !this.host.collaboration) throw new Error('project_collaboration_unavailable');
-        return projectOperation(this.host.collaboration.bind(this.host), context, sessionId, runId, callId, operation, signal);
+        return runProjectOperation(this.host.collaboration.bind(this.host), context, sessionId, runId, callId, operation, signal);
       }
       case 'models': {
         if (!caller.subagentSettings) throw new Error('agent_settings_missing');
@@ -534,7 +534,7 @@ export class AgentManager {
     const activeTask = (await this.family(owner)).some(item => item.agentTasks.some(task => ids.has(task.agentSessionId) && task.status === 'running'));
     // Check the whole archival subtree before closing any member. Close never implies cancellation.
     if (activeTask || subtree.some(item => item.run && !terminal(item.run.status))) {
-      throw new LoopFailure('agent_child_not_idle', '成员或其后代仍有活动任务，未关闭或取消任何任务。请先等待最终任务结果；需要停止工作时显式 cancel。若成员正在等回复，请先 send 回复。');
+      throw new LoopFailure('agent_child_not_idle', 'The member or a descendant still has active tasks. Nothing was closed or cancelled. Wait for final results, use cancel to stop work or send to answer a pending question.');
     }
     for (const child of target.agentChildren ?? []) {
       if (!child.closed) await this.close(target, child.agentSessionId);
@@ -572,7 +572,7 @@ export class AgentManager {
     return lease;
   }
 
-  private async waitForProjectReply(sessionId: string, runId: string, signal: AbortSignal, wait: ControlWait,
+  private async waitForProjectReply(sessionId: string, runId: string, signal: AbortSignal, wait: AgentWait,
     {callId, replyTo}: {callId: string; replyTo: string}): Promise<ConfirmedProjectReply | void> {
     let checkedThrough = wait.afterSequence;
     let confirmed: ConfirmedProjectReply | undefined;
@@ -583,7 +583,8 @@ export class AgentManager {
       if (candidate) {
         checkedThrough = candidate.sequence;
         // The mailbox also accepts old results. Reuse the original Host request so only its current attempt can resolve the wait.
-        const receipt = await this.execute(sessionId, runId, callId, {action:'projectWait', replyTo}, signal);
+        const request = wait.project?.managed ? callId + ':dependency' : callId;
+        const receipt = await this.execute(sessionId, runId, request, {action:'projectWait', replyTo}, signal);
         if (receipt.replyTo !== replyTo || typeof receipt.ready !== 'boolean') throw new Error('project_wait_receipt_invalid');
         if (receipt.ready) {
           const delivery = receipt.delivery;
@@ -597,8 +598,10 @@ export class AgentManager {
           }
         }
       }
-      return mail.some(item => matchesProjectReply(item.payload, replyTo) || item.sequence > wait.afterSequence
-        && actionableProjectMessage(item.payload.messageType, item.payload.senderAwaitingReply));
+      return events.some(item => item.sequence > wait.afterSequence && 'runId' in item && item.runId === runId &&
+        (item.type === 'process.updated' && item.payload.job.status !== 'active' || item.type === 'agent.task.completed' || item.type === 'wake.triggered'))
+        || mail.some(item => matchesProjectReply(item.payload, replyTo) || item.sequence > wait.afterSequence
+        && item.payload.deliveryMode !== 'notify' && actionableProjectMessage(item.payload.messageType, item.payload.senderAwaitingReply));
     };
     await this.sessions.withActor(sessionId, actor => actor.waitForInput(runId, signal, undefined, undefined, wait, hasInput));
     return confirmed;

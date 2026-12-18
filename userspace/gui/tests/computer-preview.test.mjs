@@ -69,7 +69,6 @@ test('browser preview preserves target identity and removes a closed page until 
     'actual preview failures remain visible');
 });
 
-// TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
 test('a stopped desktop capture removes the floating preview without hiding an active failure or dismissing future targets', async t => {
   const { acceptPreview } = await loadGuiModule(t, '/src/services/computerPreview.ts');
   const active = { state: 'active', target, frame };

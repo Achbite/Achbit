@@ -12,7 +12,7 @@ pub(super) fn validate_child_scope(
     {
         return Err(RunPreparationError::new(
             "agent_host_binding_forbidden",
-            "子 Agent 不绑定 GUI Host 或父会话桌面。",
+            "Subagents do not bind to the GUI Host or parent session desktop.",
         ));
     }
     if request
@@ -25,7 +25,7 @@ pub(super) fn validate_child_scope(
     {
         return Err(RunPreparationError::new(
             "agent_computer_use_forbidden",
-            "子 Agent 不支持 Computer Use。",
+            "Computer Use is unavailable to subagents.",
         ));
     }
     Ok(())
@@ -42,7 +42,7 @@ pub(super) fn check_model_binding(
         .ok_or_else(|| {
             RunPreparationError::new(
                 "prepared_run_registry_corrupt",
-                "Prepared run 缺少有效的 Provider Profile identity。",
+                "Prepared run lacks a valid provider profile ID.",
             )
         })?;
     if request
@@ -52,7 +52,7 @@ pub(super) fn check_model_binding(
     {
         return Err(RunPreparationError::new(
             "run_runtime_identity_conflict",
-            "当前 run 已使用不同的有效 Profile 完成运行时准备。",
+            "Run already prepared with a different effective profile.",
         ));
     }
     if prepared
@@ -63,7 +63,7 @@ pub(super) fn check_model_binding(
     {
         return Err(RunPreparationError::new(
             "run_runtime_identity_conflict",
-            "当前 run 已使用不同推理强度完成运行时准备。",
+            "Run already prepared with a different reasoning effort.",
         ));
     }
     Ok(())

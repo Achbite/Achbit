@@ -1,4 +1,3 @@
-// TCR: T-020-GUI_Startup-20261121/locality-fix/revision-window/stable-reader-evolution-01/TCR.md
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionService } from '../dist/index.js';

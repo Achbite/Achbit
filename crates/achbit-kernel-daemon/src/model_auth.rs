@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::future::IntoFuture;
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
+#[cfg(test)]
+mod tests;
+
 // Public OAuth client and callback contract used by the independent Pi Codex adapter.
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const AUTH_ORIGIN: &str = "https://auth.openai.com";
@@ -25,7 +28,8 @@ pub(crate) struct Credential {
 }
 
 pub(crate) fn decode_credential(value: &str) -> Result<Credential, String> {
-    serde_json::from_str(value).map_err(|_| "订阅凭据格式无效，请重新登录。".into())
+    serde_json::from_str(value)
+        .map_err(|_| "Invalid subscription credentials. Please sign in again.".into())
 }
 
 #[derive(Clone, Serialize)]
@@ -76,22 +80,79 @@ fn random_code() -> Result<String, String> {
 }
 
 fn jwt_payload(token: &str) -> Result<Value, String> {
-    let encoded = token.split('.').nth(1).ok_or("授权响应缺少账号信息。")?;
+    let encoded = token
+        .split('.')
+        .nth(1)
+        .ok_or("The authorization response has no account information.")?;
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)
-        .map_err(|_| "无法读取授权账号信息。")?;
-    serde_json::from_slice(&bytes).map_err(|_| "无法读取授权账号信息。".into())
+        .map_err(|_| "Could not read the authorized account information.")?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| "Could not read the authorized account information.".into())
 }
 
 async fn checked_json(response: reqwest::Response) -> Result<Value, String> {
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("OpenAI 认证请求失败（HTTP {status}）。"));
+        return Err(format!("OpenAI authentication failed (HTTP {status})."));
     }
     response
         .json()
         .await
-        .map_err(|_| "OpenAI 认证响应格式无效。".into())
+        .map_err(|_| "Invalid OpenAI authentication response.".into())
+}
+
+#[derive(Debug)]
+struct RefreshFailure {
+    message: String,
+    needs_login: bool,
+}
+
+// Do not forward OAuth error descriptions or arbitrary server fields to the
+// conversation. Only a definitive rejection of this grant survives the request.
+async fn checked_refresh(response: reqwest::Response) -> Result<Value, RefreshFailure> {
+    let status = response.status();
+    if status.is_success() {
+        return checked_json(response)
+            .await
+            .map_err(|message| RefreshFailure {
+                message,
+                needs_login: false,
+            });
+    }
+    let rejected = matches!(status.as_u16(), 400 | 401 | 403);
+    let body = if rejected {
+        response.json::<Value>().await.unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let code = body["error"]["code"]
+        .as_str()
+        .or_else(|| body["error"].as_str())
+        .or_else(|| body["code"].as_str());
+    let reason = code.filter(|code| {
+        matches!(
+            *code,
+            "refresh_token_reused"
+                | "refresh_token_expired"
+                | "refresh_token_invalidated"
+                | "refresh_token_revoked"
+                | "invalid_grant"
+        )
+    });
+    let detail = match reason {
+        Some(reason) => {
+            format!(" {reason}. Please sign in again under Settings > Models & Services.")
+        }
+        None if status == StatusCode::UNAUTHORIZED => {
+            " Check the subscription sign-in status.".into()
+        }
+        None => String::new(),
+    };
+    Err(RefreshFailure {
+        message: format!("OpenAI subscription refresh failed (HTTP {status}).{detail}"),
+        needs_login: reason.is_some(),
+    })
 }
 
 fn credential_from_token(
@@ -101,26 +162,30 @@ fn credential_from_token(
     let access = value["access_token"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("授权响应缺少 access token。")?;
+        .ok_or("Missing access token in the authorization response.")?;
     let access_claims = jwt_payload(access)?;
     let id_claims = value["id_token"].as_str().map(jwt_payload).transpose()?;
     let auth = access_claims
         .get("https://api.openai.com/auth")
-        .ok_or("授权响应缺少账号身份。")?;
+        .ok_or("Missing account identity in the authorization response.")?;
     let account_id = auth["chatgpt_account_id"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("授权响应缺少账号 ID。")?
+        .ok_or("Missing account ID in the authorization response.")?
         .to_owned();
     if previous.is_some_and(|credential| credential.account_id != account_id) {
-        return Err("刷新返回了不同账号，请重新登录。".into());
+        return Err(
+            "The refreshed credentials belong to a different account. Please sign in again.".into(),
+        );
     }
     let refresh = value["refresh_token"]
         .as_str()
         .or_else(|| previous.map(|c| c.refresh_token.as_str()))
         .filter(|s| !s.is_empty())
-        .ok_or("授权响应缺少 refresh token。")?;
-    let expires = value["expires_in"].as_u64().ok_or("授权响应缺少有效期。")?;
+        .ok_or("Missing refresh token in the authorization response.")?;
+    let expires = value["expires_in"]
+        .as_u64()
+        .ok_or("Missing expiration time in the authorization response.")?;
     let label = id_claims
         .as_ref()
         .and_then(|v| v["email"].as_str())
@@ -166,9 +231,9 @@ fn write_credential(gui: &mut GuiState, id: &str, credential: &Credential) -> Re
         .unwrap()
         .iter_mut()
         .find(|c| c["id"] == id)
-        .ok_or("连接已被移除。")?;
+        .ok_or("The connection was removed.")?;
     if item["adapterId"] != "openai-codex" {
-        return Err("连接的认证类型已经改变。".into());
+        return Err("The connection authentication type changed.".into());
     }
     let key = item["credentialRef"]
         .as_str()
@@ -176,8 +241,67 @@ fn write_credential(gui: &mut GuiState, id: &str, credential: &Credential) -> Re
         .unwrap_or(id)
         .to_owned();
     item["credentialRef"] = json!(format!("local-secret:{key}"));
-    let value = serde_json::to_string(credential).map_err(|_| "无法保存授权凭据。")?;
+    let value = serde_json::to_string(credential)
+        .map_err(|_| "Could not save the authorization credentials.")?;
     model_connections::store(gui, next, Some([(key, Some(value))].into()))
+}
+
+fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, String> {
+    let current = model_connections::connection(gui, &bound.id)?;
+    if current.adapter_id != "openai-codex" || current.credential_ref != bound.credential_ref {
+        return Err("Connection credentials changed. Start a new turn.".into());
+    }
+    let key = current
+        .credential_ref
+        .as_deref()
+        .and_then(local_secret_ref_key)
+        .ok_or("Sign in to use this subscription.")?;
+    if let Some(reason) = gui.rejected_subscriptions.get(key) {
+        return Err(reason.clone());
+    }
+    decode_credential(
+        &model_connections::read_secret(gui, &current)?
+            .ok_or("Sign in to use this subscription.")?,
+    )
+}
+
+fn finish_refresh(
+    gui: &mut GuiState,
+    bound: &ModelConnection,
+    previous: &Credential,
+    result: Result<Value, RefreshFailure>,
+) -> Result<Credential, String> {
+    // A browser sign-in can complete while the refresh is in flight. Neither a
+    // late failure nor a late success may replace the new sign-in.
+    let current = current_grant(gui, bound)?;
+    if current.account_id != previous.account_id {
+        return Err("The active account binding changed. Start a new turn.".into());
+    }
+    if current.refresh_token != previous.refresh_token
+        || current.access_token != previous.access_token
+    {
+        return if current.expires_at > now_ms() + 60_000 {
+            Ok(current)
+        } else {
+            Err("Authorization changed. Retry this operation.".into())
+        };
+    }
+    let token = result.map_err(|failure| {
+        if failure.needs_login {
+            if let Some(key) = bound
+                .credential_ref
+                .as_deref()
+                .and_then(local_secret_ref_key)
+            {
+                gui.rejected_subscriptions
+                    .insert(key.to_owned(), failure.message.clone());
+            }
+        }
+        failure.message
+    })?;
+    let refreshed = credential_from_token(token, Some(previous))?;
+    write_credential(gui, &bound.id, &refreshed)?;
+    Ok(refreshed)
 }
 
 impl AuthService {
@@ -189,18 +313,9 @@ impl AuthService {
         client: &reqwest::Client,
     ) -> Result<Credential, String> {
         let _refresh = self.refresh.lock().await;
-        let credential = {
-            let gui = gui.lock().expect("gui state");
-            let current = model_connections::connection(&gui, &bound.id)?;
-            if current.credential_ref != bound.credential_ref {
-                return Err("连接凭据已改变，请开始新的对话轮次。".into());
-            }
-            decode_credential(
-                &model_connections::read_secret(&gui, &current)?.ok_or("订阅需要登录。")?,
-            )?
-        };
+        let credential = current_grant(&gui.lock().expect("gui state"), bound)?;
         if account.is_some_and(|id| id != credential.account_id) {
-            return Err("运行中的账号绑定已改变，请开始新的对话轮次。".into());
+            return Err("The active account binding changed. Start a new turn.".into());
         }
         if credential.expires_at > now_ms() + 60_000 {
             return Ok(credential);
@@ -215,15 +330,13 @@ impl AuthService {
             .send()
             .await
             .map_err(|e| e.without_url().to_string())?;
-        let refreshed = credential_from_token(checked_json(response).await?, Some(&credential))?;
-        let mut gui = gui.lock().expect("gui state");
-        let current = model_connections::connection(&gui, &bound.id)?;
-        let stored = model_connections::read_secret(&gui, &current)?.ok_or("订阅已退出登录。")?;
-        if decode_credential(&stored)?.refresh_token != credential.refresh_token {
-            return Err("授权状态已改变，请重试当前操作。".into());
-        }
-        write_credential(&mut gui, &bound.id, &refreshed)?;
-        Ok(refreshed)
+        let result = checked_refresh(response).await;
+        finish_refresh(
+            &mut gui.lock().expect("gui state"),
+            bound,
+            &credential,
+            result,
+        )
     }
 
     pub(crate) async fn cancel_connection(&self, id: &str) {
@@ -254,6 +367,7 @@ pub(crate) struct StartAuth {
 
 #[derive(Clone)]
 struct CallbackState {
+    labels: &'static host_labels::HostLabels,
     state: String,
     sender: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
 }
@@ -261,18 +375,27 @@ struct CallbackState {
 async fn callback(
     State(state): State<CallbackState>,
     Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> (StatusCode, &'static str) {
     if query.get("state") != Some(&state.state) {
-        return (StatusCode::BAD_REQUEST, "授权请求不匹配。");
+        return (StatusCode::BAD_REQUEST, &state.labels.callback_mismatch);
     }
     let code = query
         .get("code")
         .cloned()
-        .ok_or_else(|| "授权未完成。".to_owned());
-    if let Some(sender) = state.sender.lock().expect("auth callback").take() {
-        let _ = sender.send(code);
-    }
-    (StatusCode::OK, "已收到授权，请返回 Achbit。")
+        .ok_or_else(|| "Authorization was not completed.".to_owned());
+    let received = code.is_ok();
+    let delivered = state
+        .sender
+        .lock()
+        .expect("auth callback")
+        .take()
+        .is_some_and(|sender| sender.send(code).is_ok());
+    let message = if received && delivered {
+        &state.labels.callback_received
+    } else {
+        &state.labels.callback_incomplete
+    };
+    (StatusCode::OK, message)
 }
 
 pub(crate) async fn start(
@@ -281,20 +404,52 @@ pub(crate) async fn start(
 ) -> Json<ApiResponse> {
     match start_flow(state, input).await {
         Ok(flow) => ApiResponse::ok(json!(flow)),
-        Err(error) => ApiResponse::error("authentication_start_failed", error),
+        Err(error) => error.response(),
     }
 }
 
-async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, String> {
-    {
+enum StartFailure {
+    Callback(std::io::Error),
+    Other(String),
+}
+
+impl From<String> for StartFailure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for StartFailure {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_owned())
+    }
+}
+
+impl StartFailure {
+    fn response(self) -> Json<ApiResponse> {
+        const CODE: &str = "authentication_start_failed";
+        match self {
+            Self::Callback(error) => ApiResponse::error_with_data(
+                CODE,
+                format!("Could not listen on OAuth callback port 1455: {error}"),
+                json!({"reason": "oauth_callback_bind_failed"}),
+            ),
+            Self::Other(message) => ApiResponse::error(CODE, message),
+        }
+    }
+}
+
+async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, StartFailure> {
+    let labels = {
         let gui = state.gui.lock().expect("gui state");
         let connection = model_connections::connection(&gui, &input.connection_id)?;
         if connection.adapter_id != "openai-codex" {
-            return Err("该连接不支持订阅登录。".into());
+            return Err("This connection does not support subscription sign-in.".into());
         }
-    }
+        host_labels::for_settings(&gui.user_settings)
+    };
     if !matches!(input.method.as_str(), "browser" | "deviceCode") {
-        return Err("登录方式无效。".into());
+        return Err("Invalid sign-in method.".into());
     }
     state
         .model_auth
@@ -323,13 +478,14 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Strin
     if flow.method == "browser" {
         let tcp = tokio::net::TcpListener::bind(("127.0.0.1", 1455))
             .await
-            .map_err(|e| format!("无法监听 OAuth 回调端口 1455：{e}"))?;
+            .map_err(StartFailure::Callback)?;
         let nonce = random_code()?;
         let (sender, receiver) = oneshot::channel();
         callback_app = Some(
             Router::new()
                 .route("/auth/callback", axum::routing::get(callback))
                 .with_state(CallbackState {
+                    labels,
                     state: nonce.clone(),
                     sender: Arc::new(Mutex::new(Some(sender))),
                 }),
@@ -363,19 +519,19 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Strin
         device_id = Some(
             value["device_auth_id"]
                 .as_str()
-                .ok_or("授权响应缺少设备 ID。")?
+                .ok_or("Missing device ID in the authorization response.")?
                 .to_owned(),
         );
         flow.user_code = Some(
             value["user_code"]
                 .as_str()
-                .ok_or("授权响应缺少设备码。")?
+                .ok_or("Missing device code in the authorization response.")?
                 .to_owned(),
         );
         interval = value["interval"]
             .as_u64()
             .or_else(|| value["interval"].as_str().and_then(|s| s.parse().ok()))
-            .ok_or("授权响应缺少轮询间隔。")?
+            .ok_or("Missing polling interval in the authorization response.")?
             .max(1);
         flow.verification_url = Some(format!("{AUTH_ORIGIN}/codex/device"));
     }
@@ -398,8 +554,8 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Strin
             {
                 let server = axum::serve(listener, app).into_future();
                 let code = tokio::select! {
-                    result = receiver => result.map_err(|_| "授权回调已关闭。".to_owned())??,
-                    result = server => return Err(format!("授权回调服务已停止：{result:?}")),
+                    result = receiver => result.map_err(|_| "The authorization callback was closed.".to_owned())??,
+                    result = server => return Err(format!("The authorization callback service stopped: {result:?}")),
                 };
                 exchange(&client, &code, &verifier, REDIRECT).await
             } else {
@@ -420,17 +576,16 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Strin
                         let value = checked_json(response).await?;
                         let code = value["authorization_code"]
                             .as_str()
-                            .ok_or("授权响应缺少 code。")?;
+                            .ok_or("Missing authorization code.")?;
                         let verifier = value["code_verifier"]
                             .as_str()
-                            .ok_or("授权响应缺少 verifier。")?;
+                            .ok_or("Missing authorization verifier.")?;
                         return exchange(&client, code, verifier, DEVICE_REDIRECT).await;
                     }
                     let status = response.status();
-                    let value: Value = response
-                        .json()
-                        .await
-                        .map_err(|_| format!("设备码认证失败（HTTP {status}）。"))?;
+                    let value: Value = response.json().await.map_err(|_| {
+                        format!("Device code authentication failed (HTTP {status}).")
+                    })?;
                     let code = value["error"]
                         .as_str()
                         .or_else(|| value["error"]["code"].as_str());
@@ -440,14 +595,18 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Strin
                             interval += 5;
                             continue;
                         }
-                        _ => return Err(format!("设备码认证失败（HTTP {status}）。")),
+                        _ => {
+                            return Err(format!(
+                                "Device code authentication failed (HTTP {status})."
+                            ))
+                        }
                     }
                 }
             }
         };
         let result = tokio::time::timeout(LOGIN_LIFETIME, operation)
             .await
-            .unwrap_or_else(|_| Err("登录已过期，请重新发起。".into()));
+            .unwrap_or_else(|_| Err("Sign-in expired. Please start again.".into()));
         if let Some(auth) = weak_auth.upgrade() {
             let mut flows = auth.flows.lock().expect("auth flows");
             if let Some(flow) = flows
@@ -481,7 +640,10 @@ pub(crate) async fn read(
 ) -> Json<ApiResponse> {
     match state.model_auth.flows.lock().expect("auth flows").get(&id) {
         Some(flow) => ApiResponse::ok(json!(flow.state)),
-        None => ApiResponse::error("auth_flow_missing", "登录流程不存在或已被替换。"),
+        None => ApiResponse::error(
+            "auth_flow_missing",
+            "The sign-in flow no longer exists or was replaced.",
+        ),
     }
 }
 
@@ -509,7 +671,7 @@ pub(crate) async fn cancel(
             }
             ApiResponse::ok(json!(flow))
         }
-        None => ApiResponse::error("auth_flow_missing", "登录流程不存在。"),
+        None => ApiResponse::error("auth_flow_missing", "Sign-in flow not found."),
     }
 }
 
@@ -567,7 +729,7 @@ pub(crate) async fn quota(
 async fn read_quota(state: &AppState, id: &str) -> Result<Value, String> {
     let connection = model_connections::connection(&state.gui.lock().expect("gui state"), id)?;
     if connection.adapter_id != "openai-codex" {
-        return Err("此服务未提供套餐额度接口。".into());
+        return Err("This service does not support plan limits.".into());
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -586,16 +748,19 @@ async fn read_quota(state: &AppState, id: &str) -> Result<Value, String> {
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("套餐额度查询失败（HTTP {status}）。"));
+        return Err(format!("Could not read plan limits (HTTP {status})."));
     }
-    let raw: Value = response.json().await.map_err(|_| "额度响应格式无效。")?;
+    let raw: Value = response
+        .json()
+        .await
+        .map_err(|_| "Invalid plan limits response.")?;
     let mut windows = Vec::new();
     append_windows(&mut windows, "codex", "Codex", &raw["rate_limit"])?;
     if let Some(additional) = raw["additional_rate_limits"].as_array() {
         for limit in additional {
             let id = limit["metered_feature"]
                 .as_str()
-                .ok_or("额度缺少分类标识。")?;
+                .ok_or("Missing limit category ID.")?;
             append_windows(
                 &mut windows,
                 id,
@@ -605,7 +770,7 @@ async fn read_quota(state: &AppState, id: &str) -> Result<Value, String> {
         }
     }
     if windows.is_empty() {
-        return Err("服务方未返回可用额度窗口。".into());
+        return Err("The provider returned no available usage windows.".into());
     }
     let mut result = json!({"connectionId": id, "capturedAt": now_ms(), "windows":windows});
     if raw["credits"]["has_credits"].as_bool() == Some(true) {
@@ -629,11 +794,11 @@ fn append_windows(
         let used = window["used_percent"]
             .as_f64()
             .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
-            .ok_or("额度比例无效。")?;
+            .ok_or("Invalid usage percentage.")?;
         let duration = window["limit_window_seconds"]
             .as_u64()
             .filter(|n| *n > 0)
-            .ok_or("额度窗口无效。")?;
+            .ok_or("Invalid usage window.")?;
         let mut value = json!({"id":format!("{id}:{name}"), "label":label, "usedPercent":used, "windowDurationSeconds":duration});
         if let Some(reset) = window["reset_at"].as_u64() {
             value["resetsAt"] = json!(reset * 1000);

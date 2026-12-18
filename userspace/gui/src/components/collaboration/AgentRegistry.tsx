@@ -2,7 +2,7 @@ import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useContext, useRef, useState } from 'react';
 import type { CollaborationAgentKind, CollaborationRegistration } from '@achbit/protocol';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary, NativeSelect, PanelHeader, SegmentedControl, ToggleSwitch, UiIcon } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import { projectText } from './projectView';
@@ -135,7 +135,7 @@ export function AgentRegistry({ language, active, onOpenTeam, teamLink }: {
           {selected.kind === 'custom' ? <><dt>{tr('timeout')}</dt><dd>{selected.timeoutMs ?? 300000} ms</dd></> : <>
             <dt>{tr('defaultModel')}</dt><dd>{selected.model || tr('runtimeDefault')}</dd>
             <dt>{tr('defaultEffort')}</dt><dd>{selected.effort || tr('runtimeDefault')}</dd></>}
-          {selected.executionMode === 'vendor' ? <><dt>{tr('accountSource')}</dt><dd>{language === 'zh-CN' ? 'CLI 自己管理登录、工具和执行权限' : 'CLI-managed account, tools and permissions'}</dd></> :
+          {selected.executionMode === 'vendor' ? <><dt>{tr('accountSource')}</dt><dd>{t(language, 'collaboration.agentRegistry.cliIdentity')}</dd></> :
             <><dt>{tr('network')}</dt><dd>{tr(selected.networkAccess ? 'enabled' : 'disabled')}</dd></>}
         </dl>
         {selected.kind !== 'native' && <details className="project-registration-paths" key={selected.id}>
@@ -198,10 +198,10 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
         : draft.kind !== 'native' && <label>{tr('launchMode')}<NativeSelect value={draft.launchMode ?? 'managed'}
         onChange={e => setDraft({ ...draft, launchMode: e.target.value === 'manual' ? 'manual' : 'managed' })}>
         <option value="managed">{tr('managed')}</option><option value="manual">{tr('manual')}</option></NativeSelect></label>}
-      {supportsVendor && <label>{language === 'zh-CN' ? '执行环境' : 'Execution environment'}
+      {supportsVendor && <label>{t(language, 'collaboration.agentRegistry.executionEnvironment')}
         <NativeSelect value={mode} onChange={e => setDraft({...draft,executionMode:e.target.value === 'vendor' ? 'vendor' : 'managed'})}>
-          <option value="vendor">{language === 'zh-CN' ? '使用 CLI 自身的登录和权限' : 'Use the CLI account and permissions'}</option>
-          <option value="managed">{language === 'zh-CN' ? 'Achbit 托管环境' : 'Achbit-managed environment'}</option>
+          <option value="vendor">{t(language, 'collaboration.agentRegistry.cliPermissions')}</option>
+          <option value="managed">{t(language, 'collaboration.agentRegistry.achbitManagedEnvironment')}</option>
         </NativeSelect></label>}
       {mode !== 'vendor' && (draft.kind === 'codex' || draft.kind === 'dsh') && <label>{tr('accountSource')}
         <NativeSelect value={draft.accountProfile ?? 'managed'} onChange={e => setDraft({ ...draft, accountProfile: e.target.value === 'official' ? 'official' : 'managed' })}>
@@ -212,16 +212,16 @@ function RegistrationForm({ initial, language, onClose, onSave }: {
           <input value={draft[key]} placeholder={tr('runtimeDefault')} onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
         </label>)}</div>
       {['pi','dsh','codex'].includes(draft.kind) && <details className="project-registration-paths">
-        <DisclosureSummary chevronPosition="leading">{language === 'zh-CN' ? '模型供应商接口' : 'Model provider connection'}</DisclosureSummary>
-        <label>{language === 'zh-CN' ? 'CLI 已配置的供应商 ID' : 'Provider ID configured in the CLI'}
+        <DisclosureSummary chevronPosition="leading">{t(language, 'collaboration.agentRegistry.modelProviderConnection')}</DisclosureSummary>
+        <label>{t(language, 'collaboration.agentRegistry.cliProviderId')}
           <input value={draft.providerProfile ?? ''} onChange={e=>setDraft({...draft,providerProfile:e.target.value || undefined,expectedEndpoint:e.target.value ? draft.expectedEndpoint : undefined})} /></label>
-        {draft.providerProfile && draft.kind !== 'dsh' && <label>{language === 'zh-CN' ? '派单时核对的接口地址' : 'Expected endpoint at dispatch'}
+        {draft.providerProfile && draft.kind !== 'dsh' && <label>{t(language, 'collaboration.agentRegistry.dispatchEndpoint')}
           <input type="url" value={draft.expectedEndpoint ?? ''} onChange={e=>setDraft({...draft,expectedEndpoint:e.target.value || undefined})} /></label>}
       </details>}
-      {(draft.kind === 'dsh' || draft.kind === 'codex') && <label>{language === 'zh-CN' ? '官方 CLI 子代理' : 'Official CLI subagents'}
+      {(draft.kind === 'dsh' || draft.kind === 'codex') && <label>{t(language, 'collaboration.agentRegistry.officialCLISubagents')}
         <NativeSelect value={draft.officialSubagents ?? ''} onChange={e=>setDraft({...draft,officialSubagents:e.target.value === 'allowed' ? 'allowed' : e.target.value === 'disabled' ? 'disabled' : undefined})}>
-          <option value="">{tr('runtimeDefault')}</option><option value="disabled">{language === 'zh-CN' ? '禁用' : 'Disabled'}</option>
-          <option value="allowed">{language === 'zh-CN' ? '允许' : 'Allowed'}</option>
+          <option value="">{tr('runtimeDefault')}</option><option value="disabled">{t(language, 'collaboration.agentRegistry.disabled')}</option>
+          <option value="allowed">{t(language, 'collaboration.agentRegistry.allowed')}</option>
         </NativeSelect></label>}
       {mode !== 'vendor' && draft.kind !== 'native' && <label className="project-check"><ToggleSwitch checked={draft.networkAccess} onChange={e =>
         setDraft({ ...draft, networkAccess: e.target.checked })} />{tr('network')}</label>}

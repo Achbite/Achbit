@@ -301,7 +301,8 @@ function decodeCommand(value: unknown): ConversationCommand {
       if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'settings'])) throw new Error('conversation_command_invalid');
       return { ...value, settings: decodeAgentSettings(value.settings) } as unknown as ConversationCommand;
     case 'session.model-settings.set':
-      if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'settings'])
+      if (!hasExactKeys(value, ['schemaVersion', 'type', 'commandId', 'sessionId', 'settings'], ['rememberAsDefault'])
+        || ('rememberAsDefault' in value && typeof value.rememberAsDefault !== 'boolean')
         || !isRecord(value.settings)
         || !hasExactKeys(value.settings, ['profileId', 'reasoningEffortOverride'])
         || !validModelProfileId(value.settings.profileId)

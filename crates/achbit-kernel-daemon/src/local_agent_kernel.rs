@@ -154,7 +154,7 @@ impl WorkspaceResolverPort for HostWorkspaceResolver {
             .map_err(|_| {
                 LocalAgentKernelError::new(
                     "workspace_catalog_lock_failed",
-                    "Workspace Catalog 锁已损坏。",
+                    "Workspace catalog lock poisoned.",
                 )
             })?
             .paths
@@ -172,7 +172,7 @@ impl WorkspaceResolverPort for HostWorkspaceResolver {
         let gui = self.gui.lock().map_err(|_| {
             LocalAgentKernelError::new(
                 "workspace_catalog_lock_failed",
-                "Workspace Catalog 锁已损坏。",
+                "Workspace catalog lock poisoned.",
             )
         })?;
         if let Some(error) = gui.conversation_catalog_error.as_deref() {
@@ -196,7 +196,7 @@ impl WorkspaceResolverPort for HostWorkspaceResolver {
             .ok_or_else(|| {
                 LocalAgentKernelError::new(
                     "workspace_not_found",
-                    format!("Workspace 不存在：{workspace_id}"),
+                    format!("Workspace not found: {workspace_id}"),
                 )
             })
     }
@@ -275,7 +275,7 @@ impl LocalAgentPermissionPolicy {
                 _ => {
                     return Err(LocalAgentKernelError::new(
                         "agent_permission_setting_invalid",
-                        "Shell 审批必须是 ask、review 或 allow。",
+                        "Shell approval must be ask, review, or allow.",
                     ))
                 }
             },
@@ -288,7 +288,7 @@ impl LocalAgentPermissionPolicy {
                 _ => {
                     return Err(LocalAgentKernelError::new(
                         "agent_permission_setting_invalid",
-                        "Shell 范围必须是 workspace 或 full。",
+                        "Shell access must be workspace or full.",
                     ))
                 }
             },
@@ -299,7 +299,7 @@ impl LocalAgentPermissionPolicy {
                 value.as_str().ok_or_else(|| {
                     LocalAgentKernelError::new(
                         "agent_permission_setting_invalid",
-                        "命令规则必须是 JSON 字符串。",
+                        "Command rules must be a JSON string.",
                     )
                 })
             })
@@ -315,7 +315,7 @@ impl LocalAgentPermissionPolicy {
             if !valid {
                 return Err(LocalAgentKernelError::new(
                     "runtime_read_roots_invalid",
-                    "运行依赖目录必须是绝对路径数组。",
+                    "Runtime dependency directories must be an array of absolute paths.",
                 ));
             }
         }
@@ -323,7 +323,7 @@ impl LocalAgentPermissionPolicy {
             serde_json::from_str(encoded).map_err(|error| {
                 LocalAgentKernelError::new(
                     "agent_permission_setting_invalid",
-                    format!("命令规则无效：{error}"),
+                    format!("Invalid command rules: {error}"),
                 )
             })?;
         if command_rules.len() > 256
@@ -340,7 +340,7 @@ impl LocalAgentPermissionPolicy {
         {
             return Err(LocalAgentKernelError::new(
                 "agent_permission_setting_invalid",
-                "命令规则的命令、环境或决定无效。",
+                "Invalid command, environment or decision in command rule.",
             ));
         }
         Ok(Self {
@@ -809,7 +809,7 @@ impl LocalAgentKernel {
         let generation = state.run_bindings.get(&key).ok_or_else(|| {
             LocalAgentKernelError::new(
                 "tool_catalog_run_binding_missing",
-                "当前 run 尚未 prepare immutable Kernel catalog。",
+                "The current run has no immutable Kernel catalog.",
             )
         })?;
         if generation.catalog.extension_generation_ref() != request.extension_generation_ref
@@ -817,7 +817,7 @@ impl LocalAgentKernel {
         {
             return Err(LocalAgentKernelError::new(
                 "tool_catalog_execution_identity_conflict",
-                "工具请求的 generation/catalog identity 与当前 run lease 不一致。",
+                "Tool request generation or catalog identity does not match the current run lease.",
             ));
         }
         Ok(Arc::clone(generation))
@@ -827,7 +827,10 @@ impl LocalAgentKernel {
         &self,
     ) -> Result<std::sync::MutexGuard<'_, HashMap<String, ActiveCall>>, LocalAgentKernelError> {
         self.active.lock().map_err(|_| {
-            LocalAgentKernelError::new("tool_runtime_lock_failed", "Kernel 工具运行状态锁已损坏。")
+            LocalAgentKernelError::new(
+                "tool_runtime_lock_failed",
+                "Kernel tool runtime lock poisoned.",
+            )
         })
     }
 
@@ -837,7 +840,7 @@ impl LocalAgentKernel {
         self.generations.lock().map_err(|_| {
             LocalAgentKernelError::new(
                 "tool_catalog_generation_lock_failed",
-                "Kernel catalog generation 状态锁已损坏。",
+                "Kernel catalog generation lock poisoned.",
             )
         })
     }
@@ -998,7 +1001,7 @@ impl PreparedEffect {
                 .map(|reason| format!("\n{reason}"))
                 .unwrap_or_default();
             preview["summary"] = json!(format!(
-                "以宿主用户权限{}{reason}",
+                "With host user permissions: {}{reason}",
                 effect_summary(
                     tool_name,
                     &self.logical_targets,
@@ -1157,7 +1160,7 @@ impl LocalToolRecordStore {
             std::fs::create_dir_all(parent).map_err(|error| {
                 LocalAgentKernelError::new(
                     "tool_record_directory_failed",
-                    format!("创建 ToolRecord Store 目录失败：{error}"),
+                    format!("Could not create the ToolRecord store directory: {error}"),
                 )
             })?;
         }
@@ -1165,7 +1168,7 @@ impl LocalToolRecordStore {
         let connection = Connection::open(path).map_err(|error| {
             LocalAgentKernelError::new(
                 "tool_record_store_open_failed",
-                format!("打开 ToolRecord Store 失败：{error}"),
+                format!("Could not open the ToolRecord store: {error}"),
             )
         })?;
         connection
@@ -1185,12 +1188,14 @@ impl LocalToolRecordStore {
             })?;
         match version {
             0 if !existed || sqlite_is_empty(&connection)? => {
-                connection.execute_batch(TOOL_RECORD_SCHEMA).map_err(|error| {
-                    LocalAgentKernelError::new(
-                        "tool_record_schema_failed",
-                        format!("创建 ToolRecord schema 失败：{error}"),
-                    )
-                })?;
+                connection
+                    .execute_batch(TOOL_RECORD_SCHEMA)
+                    .map_err(|error| {
+                        LocalAgentKernelError::new(
+                            "tool_record_schema_failed",
+                            format!("Could not create the ToolRecord schema: {error}"),
+                        )
+                    })?;
                 verify_tool_record_store(&connection)?;
                 verify_tool_record_store_version(&connection)?;
             }
@@ -1199,10 +1204,13 @@ impl LocalToolRecordStore {
                 verify_tool_record_store_version(&connection)?;
             }
             other => {
+                let message = format!(
+                    "Unsupported ToolRecord schema {other}. Expected {TOOL_RECORD_STORE_VERSION}."
+                );
                 return Err(LocalAgentKernelError::new(
                     "tool_record_store_version_unsupported",
-                    format!("ToolRecord Store schema {other} 不受支持；当前只接受 schema {TOOL_RECORD_STORE_VERSION}。"),
-                ))
+                    message,
+                ));
             }
         }
         Self::initialize_cleanup_evidence(&connection)?;
@@ -1215,7 +1223,7 @@ impl LocalToolRecordStore {
 
     fn read(&self, call_id: &str) -> Result<Option<Value>, LocalAgentKernelError> {
         let connection = self.connection.lock().map_err(|_| {
-            LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord Store 锁已损坏。")
+            LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord store lock poisoned.")
         })?;
         let encoded = connection
             .query_row(
@@ -1233,7 +1241,7 @@ impl LocalToolRecordStore {
                 serde_json::from_str(&encoded).map_err(|error| {
                     LocalAgentKernelError::new(
                         "tool_record_corrupt",
-                        format!("ToolRecord JSON 损坏：{error}"),
+                        format!("Invalid ToolRecord JSON: {error}"),
                     )
                 })
             })
@@ -1247,7 +1255,7 @@ impl LocalToolRecordStore {
             .ok_or_else(|| {
                 LocalAgentKernelError::new(
                     "tool_record_invalid",
-                    "ToolRecord 缺少 PreparedEffect。",
+                    "Missing PreparedEffect in ToolRecord.",
                 )
             })?;
         let encoded = serde_json::to_string(record).map_err(|error| {
@@ -1256,7 +1264,10 @@ impl LocalToolRecordStore {
         self.connection
             .lock()
             .map_err(|_| {
-                LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord Store 锁已损坏。")
+                LocalAgentKernelError::new(
+                    "tool_record_lock_failed",
+                    "ToolRecord store lock poisoned.",
+                )
             })?
             .execute(
                 "INSERT INTO tool_records(
@@ -1302,7 +1313,7 @@ fn validate_request(request: &LocalToolExecutionRequest) -> Result<(), LocalAgen
     if request.schema_version != KERNEL_REQUEST_VERSION || request.request_type != "tool.execute" {
         return Err(LocalAgentKernelError::new(
             "kernel_request_version_invalid",
-            "Kernel 请求协议版本或类型无效。",
+            "Invalid Kernel request protocol version or type.",
         ));
     }
     for (field, value) in [
@@ -1327,7 +1338,7 @@ fn validate_request(request: &LocalToolExecutionRequest) -> Result<(), LocalAgen
     if !request.input.is_object() {
         return Err(LocalAgentKernelError::new(
             "tool_input_invalid",
-            "工具输入必须是 JSON 对象。",
+            "Tool input must be a JSON object.",
         ));
     }
     let mut seen = HashSet::new();
@@ -1336,7 +1347,7 @@ fn validate_request(request: &LocalToolExecutionRequest) -> Result<(), LocalAgen
         if !seen.insert(workspace_id) {
             return Err(LocalAgentKernelError::new(
                 "session_workspace_snapshot_invalid",
-                "workspaceBindings 不能重复。",
+                "Duplicate workspaceBindings.",
             ));
         }
     }
@@ -1349,7 +1360,7 @@ fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentKernelError> {
     {
         return Err(LocalAgentKernelError::new(
             "kernel_request_identity_invalid",
-            format!("{field} 不是有效标识。"),
+            format!("Invalid identifier for {field}."),
         ));
     }
     Ok(())
@@ -1357,13 +1368,18 @@ fn validate_id(field: &str, value: &str) -> Result<(), LocalAgentKernelError> {
 
 fn take_workspace_id(input: &mut Value) -> Result<String, LocalAgentKernelError> {
     let object = input.as_object_mut().ok_or_else(|| {
-        LocalAgentKernelError::input("$", "type", "工具输入必须是对象。", Some(json!("object")))
+        LocalAgentKernelError::input(
+            "$",
+            "type",
+            "Tool input must be an object.",
+            Some(json!("object")),
+        )
     })?;
     let value = object.remove("workspaceId").ok_or_else(|| {
         LocalAgentKernelError::input(
             "$.workspaceId",
             "required",
-            "Workspace 工具必须显式携带 workspaceId。",
+            "Workspace tools require an explicit workspaceId.",
             Some(json!("string")),
         )
     })?;
@@ -1371,7 +1387,7 @@ fn take_workspace_id(input: &mut Value) -> Result<String, LocalAgentKernelError>
         LocalAgentKernelError::input(
             "$.workspaceId",
             "type",
-            "workspaceId 必须是字符串。",
+            "workspaceId must be a string.",
             Some(json!("string")),
         )
     })?;
@@ -1382,7 +1398,10 @@ fn take_workspace_id(input: &mut Value) -> Result<String, LocalAgentKernelError>
 fn random_id(prefix: &str) -> Result<String, LocalAgentKernelError> {
     let mut entropy = [0u8; 16];
     getrandom::fill(&mut entropy).map_err(|_| {
-        LocalAgentKernelError::new("local_agent_entropy_failed", "无法生成本地记录标识。")
+        LocalAgentKernelError::new(
+            "local_agent_entropy_failed",
+            "Could not generate a local record ID.",
+        )
     })?;
     let mut value = format!("{prefix}:");
     for byte in entropy {

@@ -1,3 +1,4 @@
+import searchTerms from '../../../config/ui/plugin-search-terms.json';
 import { bundledSkills } from '@achbit/protocol';
 import type { GuidanceReference, PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput } from '@achbit/protocol';
 import { t, type UiLanguage } from './i18n';
@@ -25,7 +26,7 @@ const skillTerms = new Map(Object.entries(bundledSkills).map(([id, skill]) =>
 export function pluginSearchTerms(uri: string): string {
   const key = builtinText[uri];
   if (!key) return '';
-  return [skillTerms.get(uri), ...(['zh-CN', 'en-US'] as const).map(lang => t(lang, `plugins.builtin.${key}.name`))].join(' ');
+  return [searchTerms[uri as keyof typeof searchTerms], skillTerms.get(uri), ...(['zh-CN', 'en-US'] as const).map(lang => t(lang, `plugins.builtin.${key}.name`))].join(' ');
 }
 
 // A pre-bundle Creator may be installed beside the built-in one. Preserve
@@ -38,7 +39,7 @@ export function localizePlugin(plugin: PluginCatalogItem, language: UiLanguage):
     if (plugin.displayName === 'Skill Creator' && plugin.shortDescription === legacyCreator)
       return { ...plugin, displayName: t(language, 'plugins.builtin.skillCreator.installedName'),
         shortDescription: t(language, 'plugins.builtin.skillCreator.description') };
-    if (plugin.shortDescription === '任务方法与指导资料。')
+    if (plugin.shortDescription === '任务方法与指导资料。' || plugin.shortDescription === 'Task methods and reference material.')
       return { ...plugin, shortDescription: t(language, 'plugins.builtin.mountedSkill.description') };
   }
   const key = builtinText[plugin.uri];

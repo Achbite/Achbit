@@ -38,6 +38,8 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   }
 
   await until(`document.querySelector('${actor}')`);
+  // Loading the hint font moves the editor rim relative to the fixed click coordinates.
+  await evaluate('document.fonts.ready.then(() => true)');
   const start = await center();
   const edge = await evaluate(`(() => {
     const r = document.querySelector('.local-agent__composer').getBoundingClientRect();

@@ -82,8 +82,13 @@ export class SessionConfigurationRegistry {
     return contributors.length ? environment => contributors.flatMap(contribute => contribute(environment)) : undefined;
   }
 
-  productToolGuidance(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>): ToolGuidanceContributor[] {
-    return this.selectedProducts(recipe).flatMap(product => product.toolGuidance ? [product.toolGuidance] : []);
+  productToolGuidance(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>, promptRecipe = recipe): ToolGuidanceContributor[] {
+    // Default tool owners and the current reply format are selected independently.
+    const owners = new Set(this.selectedProducts(recipe));
+    if (promptRecipe !== recipe) {
+      for (const product of this.selectedProducts(promptRecipe)) owners.add(product);
+    }
+    return [...owners].flatMap(product => product.toolGuidance ? [product.toolGuidance] : []);
   }
 
   productComponents(): JsonObject[] {

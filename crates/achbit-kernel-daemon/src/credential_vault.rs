@@ -118,9 +118,9 @@ mod native {
         if let Some(status) = std::error::Error::source(&error)
             .and_then(|cause| cause.downcast_ref::<security_framework::base::Error>())
         {
-            return format!("macOS 钥匙串访问失败（OSStatus {}）。请检查当前用户的钥匙串授权后重试。系统信息：{status}", status.code());
+            return format!("macOS Keychain access failed (OSStatus {}). Check Keychain permissions for the current user and retry. System message: {status}", status.code());
         }
-        format!("系统凭据库不可用；请检查当前用户的凭据服务或解锁密钥库。{error}")
+        format!("System credential store unavailable. Check the user credential service or unlock the vault. {error}")
     }
 
     #[cfg(not(windows))]
@@ -140,7 +140,9 @@ mod native {
 
         const _: () = assert!(super::PART_SIZE <= CRED_MAX_CREDENTIAL_BLOB_SIZE as usize);
         if value.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err("凭据分块超过 Windows 凭据管理器的大小限制。".into());
+            return Err(
+                "Credential chunk exceeds the Windows Credential Manager size limit.".into(),
+            );
         }
         // Keep the existing keyring target name so persisted references still resolve.
         // keyring's set_secret writes with enterprise persistence, which may roam.
@@ -171,7 +173,10 @@ mod native {
             .map_err(explain)?
             .get_secret()
             .map_err(|error| match error {
-                Error::NoEntry => "系统凭据库中缺少已配置的条目，请重新配置凭据。".into(),
+                Error::NoEntry => {
+                    "Configured credential missing from the system store. Configure it again."
+                        .into()
+                }
                 _ => explain(error),
             })
     }
@@ -251,7 +256,9 @@ pub(crate) fn index_path(legacy: &Path) -> std::path::PathBuf {
 
 fn load(legacy: &Path) -> Result<Option<Index>, String> {
     read_optional_json_file(&index_path(legacy))?
-        .map(|value| serde_json::from_value(value).map_err(|e| format!("凭据索引无效：{e}")))
+        .map(|value| {
+            serde_json::from_value(value).map_err(|e| format!("Invalid credential index: {e}"))
+        })
         .transpose()
 }
 
@@ -265,7 +272,7 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 }
 
 fn persist(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let parent = path.parent().ok_or("缺少配置目录。")?;
+    let parent = path.parent().ok_or("Configuration directory missing.")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut file, value).map_err(|e| e.to_string())?;
@@ -280,7 +287,7 @@ fn remove_file(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => sync_directory(path.parent().unwrap()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("清理 {} 失败：{e}", path.display())),
+        Err(e) => Err(format!("Failed to clean up {}: {e}", path.display())),
     }
 }
 
@@ -318,7 +325,7 @@ fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
             Storage::EncryptedFile => encrypted_file::remove(paths, &item),
         };
         if let Err(error) = removed {
-            eprintln!("已保留凭据清理记录，稍后重试：{error}");
+            eprintln!("Credential cleanup record retained for retry: {error}");
             pending.push(item);
         }
     }
@@ -337,7 +344,7 @@ fn read_item(paths: &HostPaths, item: &Item) -> Result<String, String> {
     for part in 0..item.parts {
         bytes.extend(native::get(&service, &account(item, part))?);
     }
-    String::from_utf8(bytes).map_err(|_| "系统库中的凭据编码无效。".into())
+    String::from_utf8(bytes).map_err(|_| "Invalid credential encoding in system store.".into())
 }
 
 fn get(paths: &HostPaths, key: &str, storage: Storage) -> Result<Option<String>, String> {
@@ -366,9 +373,10 @@ pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, Strin
         .and_then(|index| index.pending_imports)
         .is_some_and(|pending| pending.contains_key(key))
     {
-        return Err("待迁移凭据的旧文件缺失，请恢复原文件后重试。".into());
+        return Err("Restore the missing legacy credential file before retrying migration.".into());
     }
-    get(paths, key, native::STORAGE).map_err(|error| format!("读取当前连接的凭据失败：{error}"))
+    get(paths, key, native::STORAGE)
+        .map_err(|error| format!("Cannot read credentials for the current connection: {error}"))
 }
 
 pub(crate) fn keys(legacy: &Path) -> Result<BTreeSet<String>, String> {
@@ -404,14 +412,21 @@ fn selected_legacy_value(legacy: &Path, selected: &str) -> Result<String, String
             }
             found
                 .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| A::Error::custom("待迁移凭据为空或已被移除。"))
+                .ok_or_else(|| {
+                    A::Error::custom("Credential awaiting migration is empty or removed.")
+                })
         }
     }
     let file = fs::File::open(legacy).map_err(|e| e.to_string())?;
     let mut decoder = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
     // A malformed legacy value may contain secret text. Return only a location.
-    let clean_error =
-        |e: serde_json::Error| format!("旧凭据文件无效（行 {}，列 {}）。", e.line(), e.column());
+    let clean_error = |e: serde_json::Error| {
+        format!(
+            "Invalid legacy credential file (line {}, column {}).",
+            e.line(),
+            e.column()
+        )
+    };
     let value = (&mut decoder)
         .deserialize_map(Selected(selected))
         .map_err(clean_error)?;
@@ -424,7 +439,7 @@ fn legacy_values(legacy: &Path) -> Result<BTreeMap<String, String>, String> {
         Some(value) if llm_secret_store_is_current(&value) => {
             serde_json::from_value(value).map_err(|e| e.to_string())
         }
-        Some(_) => Err("旧凭据文件无效，已保留原文件。".into()),
+        Some(_) => Err("Invalid legacy credential file. Original retained.".into()),
         None => Ok(BTreeMap::new()),
     }
 }
@@ -454,7 +469,7 @@ impl From<MigrationError> for String {
 pub(crate) fn prepare_startup(paths: &HostPaths) -> Result<(), String> {
     match prepare_inner(paths, None) {
         Err(MigrationError::Deferred(message)) => {
-            eprintln!("系统凭据迁移待重试：{message}");
+            eprintln!("System credential migration pending retry: {message}");
             Ok(())
         }
         other => other.map_err(String::from),
@@ -478,7 +493,7 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
     if legacy.try_exists().map_err(|e| e.to_string())? {
         if index.legacy_retired || !index.items.is_empty() && index.pending_imports.is_none() {
             return Err(MigrationError::Configuration(
-                "发现与现有系统凭据索引并存的旧明文文件。请先核查该旧配置。".into(),
+                "Legacy plaintext file found alongside a system credential index. Review the old configuration first.".into(),
             ));
         }
         if let (Some(key), Some(pending)) = (selected, index.pending_imports.as_ref()) {
@@ -493,7 +508,7 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
             .is_some_and(|expected| expected != &source)
         {
             return Err(MigrationError::Deferred(
-                "迁移期间旧凭据文件被修改。已保留旧文件和已验证的系统凭据。".into(),
+                "Legacy file changed during migration. Original file and verified system credentials retained.".into(),
             ));
         }
         let values = match (selected, &index.pending_imports) {
@@ -520,11 +535,12 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
         for key in keys {
             let item = &index.pending_imports.as_ref().unwrap()[&key];
             let value = values.get(&key).ok_or_else(|| {
-                MigrationError::Deferred("待迁移的凭据已从旧配置消失。已保留其余条目。".into())
+                MigrationError::Deferred("A credential disappeared from the legacy configuration. Other entries retained.".into())
             })?;
             if item.storage.is_system() && value.len().div_ceil(PART_SIZE) != item.parts {
                 return Err(MigrationError::Deferred(
-                    "待迁移凭据的长度发生变化。已保留旧配置。".into(),
+                    "Credential length changed during migration. Legacy configuration retained."
+                        .into(),
                 ));
             }
             // An interrupted older import may already have staged a native entry.
@@ -556,7 +572,7 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
         {
             if index.import_source.as_ref() != Some(&legacy_source(legacy)?) {
                 return Err(MigrationError::Deferred(
-                    "迁移期间旧凭据文件被修改，已保留原文件。".into(),
+                    "Legacy credential file changed during migration. Original retained.".into(),
                 ));
             }
             index.pending_imports = None;
@@ -568,7 +584,7 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
         }
     } else if index.pending_imports.is_some() {
         return Err(MigrationError::Deferred(
-            "旧凭据文件缺失，尚有凭据等待迁移。".into(),
+            "Legacy credential file missing with migrations pending.".into(),
         ));
     } else if legacy
         .with_extension("json.tmp")
@@ -577,7 +593,7 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
     {
         // This can be the only copy from an interrupted pre-migration save.
         return Err(MigrationError::Configuration(
-            "发现尚未提交的旧凭据临时文件，已保留供恢复。".into(),
+            "An uncommitted legacy credential file was retained for recovery.".into(),
         ));
     }
     Ok(())
@@ -594,7 +610,9 @@ pub(crate) fn update(paths: &HostPaths, profiles: &Value, changes: Changes) -> R
             .and_then(|index| index.pending_imports)
             .is_some_and(|pending| changes.keys().any(|key| pending.contains_key(key)))
         {
-            return Err("待迁移凭据的旧文件缺失，请恢复原文件后重试。".into());
+            return Err(
+                "Restore the missing legacy credential file before retrying migration.".into(),
+            );
         }
     }
     let mut index = load(&paths.llm_secrets_path)?.unwrap_or_default();
@@ -611,7 +629,7 @@ fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), Mig
             let service = service(&paths.llm_secrets_path);
             for (part, bytes) in value.as_bytes().chunks(PART_SIZE).enumerate() {
                 native::set(&service, &account(item, part), bytes).map_err(|e| {
-                    MigrationError::Deferred(format!("向系统凭据库写入条目失败：{e}"))
+                    MigrationError::Deferred(format!("Failed to write system credential: {e}"))
                 })?;
             }
         }
@@ -620,10 +638,13 @@ fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), Mig
             encrypted_file::write(paths, item, value).map_err(MigrationError::Deferred)?
         }
     }
-    let stored = read_item(paths, item)
-        .map_err(|e| MigrationError::Deferred(format!("回读新凭据失败：{e}")))?;
+    let stored = read_item(paths, item).map_err(|e| {
+        MigrationError::Deferred(format!("Failed to read back new credential: {e}"))
+    })?;
     if stored != value {
-        return Err(MigrationError::Configuration("凭据写入校验失败。".into()));
+        return Err(MigrationError::Configuration(
+            "Credential write verification failed.".into(),
+        ));
     }
     Ok(())
 }
@@ -641,7 +662,9 @@ fn change(
     for (key, value) in &changes {
         if let Some(value) = value {
             if value.is_empty() {
-                return Err(MigrationError::Configuration("凭据不能为空。".into()));
+                return Err(MigrationError::Configuration(
+                    "Credentials cannot be empty.".into(),
+                ));
             }
             let item = Item::new(value, storage)?;
             staged.push((key, value, item));

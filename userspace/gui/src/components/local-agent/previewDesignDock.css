@@ -25,12 +25,5 @@
 .preview-design__contents { display: grid; gap: 2px; }
 .preview-design__contents .ac-button { justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .preview-design__contents [aria-current='page'] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
-.interactive-preview--inline[data-preview-design] { grid-template-columns: minmax(0,1fr) min(100%, max(18rem, var(--preview-ideal-width, 100%))) minmax(0,1fr); }
-.interactive-preview--inline[data-preview-design] > .interactive-preview__controls { position: relative; grid-column: 2; justify-self: stretch; justify-content: start; padding: 2px 8px; visibility: visible; border: 1px solid var(--ac-border); border-bottom: 0; border-radius: var(--ac-radius-control) var(--ac-radius-control) 0 0; background: var(--ac-surface); }
-.interactive-preview--inline[data-preview-design] .interactive-preview__options:not([hidden]) { position: absolute; z-index: 3; inset: calc(100% - 1px) auto auto 4px; display: grid; justify-content: stretch; justify-items: stretch; width: max-content; max-width: calc(100% - 8px); padding: 4px; border: 1px solid var(--ac-border); border-radius: var(--ac-radius-control); background: var(--ac-surface); box-shadow: var(--ac-shadow-panel); font: var(--ac-font-label)/1.4 var(--ac-font-ui); }
-.interactive-preview--inline[data-preview-design] .interactive-preview__options .ac-button { width: 100%; justify-content: start; text-align: start; overflow-wrap: anywhere; }
-.interactive-preview__name { min-width: 0; max-width: 72%; font: 550 var(--ac-font-label)/1.4 var(--ac-font-ui); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.interactive-preview--inline[data-preview-design] > .interactive-preview__body { border-radius: 0; }
-.interactive-preview--inline[data-preview-design] > .preview-design { border: 1px solid var(--ac-border); border-top: 0; border-radius: 0 0 var(--ac-radius-control) var(--ac-radius-control); }
-.interactive-preview--inline[data-preview-design] .interactive-preview__surface[data-preview-layout='flow'] { width: min(100%, var(--preview-ideal-width, 100%)); margin-inline: auto; }
+
 .interactive-preview--reader > .preview-design { flex: none; border-top: 1px solid var(--ac-border); }

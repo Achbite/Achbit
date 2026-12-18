@@ -31,7 +31,7 @@ export function providerCallIdsFromEvents(events: readonly SessionEvent[]): Map<
     if (existing !== undefined && existing !== providerCallId) {
       throw new LoopFailure(
         'provider_call_identity_conflict',
-        `LogicalCallId ${event.callId} 对应了多个 ProviderCallId。`,
+        `LogicalCallId ${event.callId} maps to multiple ProviderCallIds.`,
       );
     }
     byLogicalCallId.set(event.callId, providerCallId);
@@ -47,7 +47,7 @@ export function requiredProviderCallId(
   if (!providerCallId) {
     throw new LoopFailure(
       'provider_call_identity_missing',
-      `LogicalCallId ${logicalCallId} 缺少 ProviderCallId。`,
+      `LogicalCallId ${logicalCallId} has no ProviderCallId.`,
     );
   }
   return providerCallId;
@@ -74,7 +74,7 @@ export function providerReasoning(
   if (!completion) {
     throw new LoopFailure(
       'provider_message_completion_missing',
-      `Provider 输出消息缺少完成事实：${providerRequestId}`,
+      `Missing provider completion for output message: ${providerRequestId}`,
     );
   }
   return {
@@ -102,7 +102,7 @@ export function mergeNarrativeIntoProviderCall(
   if (!completion) {
     throw new LoopFailure(
       'provider_message_completion_missing',
-      `Provider narrative 缺少完成事实：${narrative.payload.providerRequestId}`,
+      `Missing provider completion for narrative: ${narrative.payload.providerRequestId}`,
     );
   }
   const callIds = new Set(completion.payload.toolCallInputs?.map((call) => call.callId) ?? completion.payload.orderedCallIds);
@@ -113,11 +113,11 @@ export function mergeNarrativeIntoProviderCall(
   if (targets.length !== 1) {
     throw new LoopFailure(
       'provider_turn_call_projection_split',
-      '同一 Provider turn 的 narrative 与工具调用没有投影到唯一 Assistant 消息。',
+      'A provider turn must project its narrative and tool calls into a single assistant message.',
     );
   }
   targets[0]!.contributionId = `narrative:${narrative.payload.narrativeId}`;
-  targets[0]!.label = '运行叙述';
+  targets[0]!.label = 'Run narrative';
   targets[0]!.message.content = narrative.payload.content;
   targets[0]!.sourceSequence = narrative.sequence;
   return true;
@@ -135,7 +135,7 @@ export function applyProviderTurnCompletions(
   for (const contribution of messages) {
     for (const call of contribution.message.toolCalls ?? []) {
       if (messageByCallId.has(call.callId)) {
-        throw new LoopFailure('provider_call_projection_duplicate', '同一 LogicalCallId 被重复投影。');
+        throw new LoopFailure('provider_call_projection_duplicate', 'Duplicate projection of a LogicalCallId.');
       }
       messageByCallId.set(call.callId, contribution.message);
     }
@@ -159,7 +159,7 @@ export function applyProviderTurnCompletions(
     ) {
       throw new LoopFailure(
         'provider_turn_call_projection_partial',
-        '上下文边界拆分了同一 Provider turn 的调用事实。',
+        'A context boundary splits calls from the same provider turn.',
       );
     }
     for (const message of turnMessages) {

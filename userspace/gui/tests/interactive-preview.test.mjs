@@ -19,6 +19,8 @@ test('explicit preview references resolve archived HTML while code and ordinary 
   const render = (text, value = scope, streaming = false) => renderToStaticMarkup(createElement(PreviewArtifactsScope.Provider, { value }, createElement(MarkdownContent, { streaming }, text)));
   const markup = render('Before\n\n' + preview + '\n\nAfter');
   assert.match(markup, /Before/); assert.match(markup, /After/); assert.match(markup, /data-preview-artifact="artifact:sample"/);
+  assert.match(markup, /class="interactive-preview__name"[^>]*>Counter demo<\/strong>/);
+  assert.match(markup, /data-ui-part="more".*data-ui-part="open-reader"/s);
   assert.match(markup, /Counter demo/); assert.doesNotMatch(markup, /artifact:\/\//);
   assert.doesNotMatch(render('[HTML](' + uri + ')\n\n```html\n<button>Try</button>\n```'), /data-preview-artifact/);
   assert.doesNotMatch(render(preview, null), /data-preview-artifact/, 'document quotations do not opt into conversation previews');
@@ -106,7 +108,7 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
   min = ideal; assert.equal(sample().minimumWidth, 368, 'only intrinsically wide content asks for a larger minimum canvas');
   ideal = min = 224; sample(); env.innerWidth = 224; ideal = min = 180;
   assert.equal(sample().preferredWidth, 0, 'viewport-dependent lengths release the cap instead of shrinking recursively');
-  // T-044: an asynchronous grid can change its suggestion again after the host widens it.
+  // The grid can request another resize after the host widens it.
   env.innerWidth = 840; ideal = 526; min = 255; sample();
   for (const late of [529, 522, 526, 531]) {
     ideal = late;
@@ -128,6 +130,11 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
   env.innerWidth = 410; sample(); ideal = 350; assert.equal(sample().preferredWidth, 0, 'late responsive change verifies at the outer width');
   env.innerWidth = 900; ideal = 419; sample(); ideal = 422;
   assert.equal(sample().preferredWidth, 0, 'different intrinsic width on recheck follows the slot, not another cap');
+  // A late, fixed-width grid can still report its narrow size just as the outer pane reopens.
+  space(1002); env.innerWidth = 1002; ideal = min = 335;
+  assert.equal(sample().preferredWidth, 0, 'wait for the responsive layout at its new width');
+  ideal = min = 529;
+  assert.equal(sample().preferredWidth, 0, 'a resize-dependent canvas follows the new pane');
   assert.equal(declaration, 'auto'); assert.equal(priority, '', 'the author declaration and priority are restored');
 });
 
@@ -214,4 +221,18 @@ test('preview actions distinguish repeated inline blocks and the Reader of the s
   assert.equal(originalActions.filter(item => item.target.location === 'inline').length, 6);
   assert.equal(originalActions.filter(item => item.target.location === 'reader').length, 2);
   assert.ok(actions.every(item => item.target.artifactId === artifact.artifactId && item.target.sessionId === scope.sessionId));
+});
+
+test('preview measurements accept bounded counts only and distinguish clipping from obstruction', async t => {
+  const { readPreviewCheck, previewCheckState, previewControlLimit } = await loadGuiModule(t, '/src/components/local-agent/previewChecks.ts');
+  const report = { width: 740, height: 580, checked: 8, outside: 7, obstructed: 0, partial: false };
+  assert.deepEqual(readPreviewCheck({ ...report, content: 'private draft', url: 'local' }), report);
+  assert.equal(previewCheckState(report), 'outside');
+  assert.equal(previewCheckState({ ...report, outside: 0 }), 'measured');
+  assert.equal(previewCheckState({ ...report, partial: true }), 'partial');
+  assert.equal(previewCheckState({ ...report, obstructed: 1, partial: true }), 'obstructed');
+  for (const invalid of [
+    { width: 0 }, { height: Infinity }, { partial: 'false' }, { checked: -1 }, { outside: 1.1 },
+    { checked: '8' }, { obstructed: 9 }, { outside: previewControlLimit }, { width: Number.MAX_SAFE_INTEGER + 1 },
+  ]) assert.equal(readPreviewCheck({ ...report, ...invalid }), null);
 });

@@ -29,7 +29,7 @@ export class HttpProviderPort extends LocalAgentHttpPort implements ProviderPort
       }
       if (!(response.headers.get('content-type') ?? '').startsWith('text/event-stream')) {
         await response.body.cancel();
-        throw new LoopFailure('provider_content_type_invalid', 'Provider 本地流响应 Content-Type 无效。');
+        throw new LoopFailure('provider_content_type_invalid', 'Invalid Content-Type for the local provider stream.');
       }
       yield* decodeProviderEvents(response.body, requestId, signal, attemptId);
     } catch (error) {
@@ -65,7 +65,7 @@ async function* decodeProviderEvents(
       if (chunk.done) {
         exhausted = true;
         buffer += decoder.decode();
-        if (buffer.trim()) throw new LoopFailure('provider_sse_truncated', 'Provider SSE 帧未完整结束。');
+        if (buffer.trim()) throw new LoopFailure('provider_sse_truncated', 'Incomplete provider SSE frame.');
         return;
       }
       buffer += decoder.decode(chunk.value, { stream: true });
@@ -77,8 +77,8 @@ async function* decodeProviderEvents(
         buffer = buffer.slice(boundary + (match?.[0].length ?? 2));
         if (!frame.trim()) continue;
         const event = decodeProviderFrame(frame);
-        if (event.requestId !== requestId) throw new LoopFailure('provider_request_identity_mismatch', 'Provider 请求身份不一致。');
-        if (attemptId && event.providerAttemptId !== attemptId && !(event.type === 'failed' && event.providerAttemptId === undefined)) throw new LoopFailure('provider_attempt_identity_mismatch', 'Provider 尝试身份不一致。');
+        if (event.requestId !== requestId) throw new LoopFailure('provider_request_identity_mismatch', 'Provider request identity mismatch.');
+        if (attemptId && event.providerAttemptId !== attemptId && !(event.type === 'failed' && event.providerAttemptId === undefined)) throw new LoopFailure('provider_attempt_identity_mismatch', 'Provider attempt identity mismatch.');
         yield event;
       }
     }
@@ -99,17 +99,17 @@ function decodeProviderFrame(frame: string): ProviderEvent {
     .filter((line) => line.startsWith('data:'))
     .map((line) => line.slice(5).trimStart())
     .join('\n');
-  if (!data) throw new LoopFailure('provider_sse_data_missing', 'Provider SSE 帧缺少 data。');
+  if (!data) throw new LoopFailure('provider_sse_data_missing', 'Provider SSE frame is missing data.');
   let value: unknown;
-  try { value = JSON.parse(data); } catch { throw new LoopFailure('provider_event_json_invalid', 'Provider SSE data 不是有效的 JSON。'); }
+  try { value = JSON.parse(data); } catch { throw new LoopFailure('provider_event_json_invalid', 'Invalid JSON in provider SSE data.'); }
   if (!isExactRecord(value, ['schemaVersion', 'requestId', 'type', 'data'], ['providerAttemptId'])) {
-    throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+    throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
   }
   if (
     value.schemaVersion !== 'achbit.provider-event'
     || !isNonEmptyText(value.requestId)
     || !isRecord(value.data)
-  ) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+  ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
   switch (value.type) {
     case 'tool.call.delta': {
       const fields = ['callIndex', 'callId', 'name', 'argumentsDelta'];
@@ -119,7 +119,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         || !isNonEmptyText(value.data.callId) || !isNonEmptyText(value.data.name)
         || typeof value.data.argumentsDelta !== 'string'
         || value.data.outputIndex !== undefined && (!Number.isSafeInteger(value.data.outputIndex) || Number(value.data.outputIndex) < 0)) {
-        throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+        throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       }
       break;
     }
@@ -129,7 +129,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         const fields = ['text'];
         if (Object.hasOwn(value.data, 'outputIndex')) fields.push('outputIndex');
         if (value.type === 'reasoning.delta' && Object.hasOwn(value.data, 'kind')) {
-          if (!['text', 'summary'].includes(String(value.data.kind))) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+          if (!['text', 'summary'].includes(String(value.data.kind))) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
           fields.push('kind');
         }
         if (
@@ -138,7 +138,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
           || value.data.outputIndex !== undefined
             && (!Number.isSafeInteger(value.data.outputIndex) || Number(value.data.outputIndex) < 0)
         ) {
-          throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+          throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
         }
       }
       break;
@@ -150,7 +150,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         || !isRecord(value.data.item)
         || !['message', 'reasoning', 'function_call', 'web_search_call']
           .includes(String(value.data.item.type))
-      ) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+      ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       break;
     case 'assistant.message':
       {
@@ -171,7 +171,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
           && !isNonEmptyText(value.data.reasoningSignature)
         || value.data.reasoningSignature !== undefined
           && (value.data.reasoningContent === undefined || value.data.providerReplay !== undefined)
-      ) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+      ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       break;
       }
     case 'tool.call':
@@ -181,7 +181,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         || !isNonEmptyText(value.data.callId)
         || value.data.thoughtSignature !== undefined && !isNonEmptyText(value.data.thoughtSignature)
         || !isNonEmptyText(value.data.name)
-      ) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+      ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       break;
     case 'hosted.web-search.completed':
       if (
@@ -192,7 +192,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         || value.data.item.status !== 'completed'
           && value.data.item.status !== 'failed'
         || value.data.item.action !== undefined && !isRecord(value.data.item.action)
-      ) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+      ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       break;
     case 'completed':
       break;
@@ -201,10 +201,10 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         !isLocalAgentErrorValue(value.data)
         || !isNonEmptyText(value.data.code)
         || !isNonEmptyText(value.data.message)
-      ) throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+      ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       break;
     default:
-      throw new LoopFailure('provider_event_invalid', 'Provider 事件字段不符合协议。');
+      throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
   }
   return value as unknown as ProviderEvent;
 }

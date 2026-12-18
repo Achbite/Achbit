@@ -5,7 +5,6 @@ import { SessionService } from '../dist/local-agent/service.js';
 import { HttpCommandJournal } from '../dist/local-agent/httpPorts.js';
 import { createSession, readEvents } from './local-agent-fixtures.mjs';
 
-// TCR: .task-artifacts/T-077-Storage_Management-20261213/backend-TCR.md
 const root = 'session:old';
 const inactivePreview = '30.sha256:' + 'a'.repeat(64);
 

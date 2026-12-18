@@ -35,7 +35,7 @@ function ExecutorInputDetails({events, language}: {events: CollaborationAttemptA
   return <details data-member-diagnostic="executor-input" open={open} onToggle={event => {
     if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
   }}>
-    <DisclosureSummary>{language === 'zh-CN' ? '技术诊断 · 执行器原始输入' : 'Diagnostics · Original executor input'}</DisclosureSummary>
+    <DisclosureSummary>{t(language, 'collaboration.attemptActivity.executorInput')}</DisclosureSummary>
     {open && <ol className="project-activity-list">{recentActivity(events).map(({key, texts}) =>
       <li key={key}>{texts.map(text => <pre key={text}>{text}</pre>)}</li>)}</ol>}
   </details>;

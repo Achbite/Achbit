@@ -32,6 +32,8 @@ export async function checkReadingRail({navigate,cmd,evaluate,until,click,frame,
   await click(reader); await until(visible('.local-agent__reader')); await expect(false);
   await click(reader); await expect(true);
   await show('project');
+  await until(visible('.project-rail-expanded .project-bus-heading')); await expect(false);
+  await click('.project-rail-heading .project-return-arrow');
   await until(visible('#project-work-open')); await expect(true);
   await click('#project-work-open');
   await until(visible('.project-bus-heading')); await expect(false);

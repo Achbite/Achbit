@@ -32,6 +32,7 @@ pub(super) fn validate_run_runtime_snapshot(
             "mode",
             "collaborationRole",
             "projectAssignment",
+            "classicWorker",
             "dutyReadOnly",
             "projectOpinion",
             "subagentSettings",
@@ -46,6 +47,16 @@ pub(super) fn validate_run_runtime_snapshot(
         return Err(LocalAgentStoreError::new(
             "project_assignment_invalid",
             "Invalid project assignment.",
+        ));
+    }
+    if value.get("classicWorker").is_some_and(|flag| {
+        flag.as_bool() != Some(true)
+            || value["projectAssignment"] != true
+            || value["dutyReadOnly"] == true
+    }) {
+        return Err(LocalAgentStoreError::new(
+            "classic_worker_invalid",
+            "Classic worker settings require an active execution assignment.",
         ));
     }
     if value
@@ -95,7 +106,7 @@ pub(super) fn validate_run_runtime_snapshot(
     if value.get("planMode").is_some_and(|mode| mode != "manual") {
         return Err(LocalAgentStoreError::new(
             "run_plan_mode_invalid",
-            "单次计划模式无效。",
+            "Invalid one-time plan mode.",
         ));
     }
     if let Some(selection) = value.get("toolSelection") {
@@ -121,7 +132,7 @@ pub(super) fn validate_run_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "run_agent_tools_invalid",
-            "Agent runtime 工具开关必须是布尔值。",
+            "Agent runtime tool flags must be booleans.",
         ));
     }
     validate_permission_patches(&value["permissions"])?;
@@ -141,7 +152,7 @@ pub(super) fn validate_run_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "Run runtime、Extension generation 与 Kernel catalog snapshot 身份必须分离。",
+            "Run runtime, extension generation and kernel catalog snapshot require distinct IDs.",
         ));
     }
 
@@ -151,7 +162,7 @@ pub(super) fn validate_run_runtime_snapshot(
         if value.get("approvalReviewer").is_some() {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "审批模型绑定与准备失败不能同时存在。",
+                "An approval model binding cannot coexist with a preparation failure.",
             ));
         }
     }
@@ -162,7 +173,7 @@ pub(super) fn validate_run_runtime_snapshot(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "审批模型必须使用独立且不含 hosted tools 的 Provider runtime。",
+                "Approval models require a separate provider runtime without hosted tools.",
             ));
         }
     }
@@ -173,7 +184,7 @@ pub(super) fn validate_run_runtime_snapshot(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot instructions 必须是数组。",
+                "runtimeSnapshot instructions must be an array.",
             )
         })?;
     let mut instruction_ids = std::collections::HashSet::with_capacity(instructions.len());
@@ -184,14 +195,14 @@ pub(super) fn validate_run_runtime_snapshot(
         if !instruction_ids.insert(instruction_id) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot instruction id 不能重复。",
+                "Duplicate runtimeSnapshot instruction ID.",
             ));
         }
         let text = required_string(instruction, "text")?;
         if text.contains('\0') {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot instruction text 包含无效字符。",
+                "Invalid characters in runtimeSnapshot instruction text.",
             ));
         }
     }
@@ -202,7 +213,7 @@ pub(super) fn validate_run_runtime_snapshot(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tools 必须是数组。",
+                "runtimeSnapshot tools must be an array.",
             )
         })?;
     let mut tool_names = std::collections::HashSet::with_capacity(tools.len());
@@ -231,20 +242,20 @@ pub(super) fn validate_run_runtime_snapshot(
         if !tool_names.insert(name) || !binding_refs.insert(binding_ref) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool name 与 toolBindingRef 必须分别唯一。",
+                "runtimeSnapshot tool names and toolBindingRefs must each be unique.",
             ));
         }
         let description = required_string(tool, "description")?;
         if description.trim().is_empty() || description.contains('\0') {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool description 无效。",
+                "Invalid runtimeSnapshot tool description.",
             ));
         }
         if !tool.get("inputSchema").is_some_and(Value::is_object) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool inputSchema 必须是对象。",
+                "runtimeSnapshot tool inputSchema must be an object.",
             ));
         }
         let effects = tool
@@ -253,7 +264,7 @@ pub(super) fn validate_run_runtime_snapshot(
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "runtimeSnapshot tool possibleEffects 必须是数组。",
+                    "runtimeSnapshot tool possibleEffects must be an array.",
                 )
             })?;
         let mut seen_effects = std::collections::HashSet::with_capacity(effects.len());
@@ -261,7 +272,7 @@ pub(super) fn validate_run_runtime_snapshot(
             let effect = effect.as_str().ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "runtimeSnapshot tool possibleEffects 包含无效值。",
+                    "Invalid value in runtimeSnapshot tool possibleEffects.",
                 )
             })?;
             if !matches!(
@@ -276,7 +287,7 @@ pub(super) fn validate_run_runtime_snapshot(
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "runtimeSnapshot tool possibleEffects 无效或重复。",
+                    "Invalid or duplicate runtimeSnapshot tool possibleEffects.",
                 ));
             }
         }
@@ -305,7 +316,7 @@ pub(super) fn validate_run_runtime_snapshot(
         if !matches!(availability, "callable" | "blocked") {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool availability 无效。",
+                "Invalid runtimeSnapshot tool availability.",
             ));
         }
         if availability == "callable" {
@@ -315,7 +326,7 @@ pub(super) fn validate_run_runtime_snapshot(
         if !matches!(origin, "coreBuiltin" | "extension") {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool origin 无效。",
+                "Invalid runtimeSnapshot tool origin.",
             ));
         }
         let plugin_uri = if origin == "extension" {
@@ -326,14 +337,14 @@ pub(super) fn validate_run_runtime_snapshot(
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "extension runtimeSnapshot tool 缺少合法 pluginUri。",
+                    "Extension runtimeSnapshot tool requires a valid pluginUri.",
                 ));
             }
             Some(plugin_uri.to_string())
         } else if has_plugin_uri {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "core runtimeSnapshot tool 不能携带 pluginUri。",
+                "Core runtimeSnapshot tool cannot include pluginUri.",
             ));
         } else {
             None
@@ -355,7 +366,7 @@ pub(super) fn validate_run_runtime_snapshot(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot toolPromptContributions 必须是数组。",
+                "runtimeSnapshot toolPromptContributions must be an array.",
             )
         })?;
     let mut prompt_contribution_refs =
@@ -398,7 +409,7 @@ pub(super) fn validate_run_runtime_snapshot(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool prompt contribution、tool 与 binding 必须分别唯一。",
+                "runtimeSnapshot tool prompt contributions, tools and bindings must each be unique.",
             ));
         }
         let (tool_binding_ref, availability, tool_origin, tool_plugin_uri) = tool_prompt_targets
@@ -406,20 +417,20 @@ pub(super) fn validate_run_runtime_snapshot(
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "runtimeSnapshot tool prompt contribution 指向不存在的工具。",
+                    "runtimeSnapshot tool prompt contribution references a missing tool.",
                 )
             })?;
         if availability != "callable" || tool_binding_ref != prepared_binding_ref {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool prompt contribution 未绑定 callable prepared tool。",
+                "runtimeSnapshot tool prompt contribution lacks a callable prepared tool binding.",
             ));
         }
         let origin = required_string(contribution, "origin")?;
         if origin != tool_origin {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool prompt contribution origin 与工具不一致。",
+                "runtimeSnapshot prompt contribution origin differs from tool origin.",
             ));
         }
         match origin {
@@ -429,7 +440,7 @@ pub(super) fn validate_run_runtime_snapshot(
                 if tool_plugin_uri.as_deref() != Some(plugin_uri) {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "runtimeSnapshot tool prompt contribution pluginUri 与工具不一致。",
+                        "runtimeSnapshot prompt contribution pluginUri differs from tool pluginUri.",
                     ));
                 }
                 prompt_plugin_uris.insert(plugin_uri.to_string());
@@ -437,7 +448,7 @@ pub(super) fn validate_run_runtime_snapshot(
             _ => {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "runtimeSnapshot tool prompt contribution origin 或 pluginUri 无效。",
+                    "Invalid runtimeSnapshot tool prompt contribution origin or pluginUri.",
                 ))
             }
         }
@@ -447,7 +458,7 @@ pub(super) fn validate_run_runtime_snapshot(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool prompt snippet 无效。",
+                "Invalid runtimeSnapshot tool prompt snippet.",
             ));
         }
         let usage_guidelines = contribution
@@ -456,7 +467,7 @@ pub(super) fn validate_run_runtime_snapshot(
             .ok_or_else(|| {
                 LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "runtimeSnapshot tool prompt usageGuidelines 必须是数组。",
+                    "runtimeSnapshot tool prompt usageGuidelines must be an array.",
                 )
             })?;
         if usage_guidelines.len() > 8
@@ -469,7 +480,7 @@ pub(super) fn validate_run_runtime_snapshot(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot tool prompt guidelines 无效。",
+                "Invalid runtimeSnapshot tool prompt guidelines.",
             ));
         }
     }
@@ -480,7 +491,7 @@ pub(super) fn validate_run_runtime_snapshot(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot providerToolAliases 必须是数组。",
+                "runtimeSnapshot providerToolAliases must be an array.",
             )
         })?;
     let mut alias_canonical_names = std::collections::HashSet::with_capacity(aliases.len());
@@ -502,7 +513,7 @@ pub(super) fn validate_run_runtime_snapshot(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot providerToolAliases 包含无效或重复映射。",
+                "Invalid or duplicate runtimeSnapshot providerToolAliases mapping.",
             ));
         }
     }
@@ -512,14 +523,14 @@ pub(super) fn validate_run_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot providerToolAliases 缺少 callable 工具。",
+            "runtimeSnapshot providerToolAliases lacks a callable tool.",
         ));
     }
 
     let web_search = value.get("webSearch").ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot 缺少 webSearch binding。",
+            "Missing runtimeSnapshot webSearch binding.",
         )
     })?;
     let web_search_owner = required_string(web_search, "owner")?;
@@ -534,7 +545,7 @@ pub(super) fn validate_run_runtime_snapshot(
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Provider hosted search binding 与 runtime capability 不一致。",
+                    "Provider-hosted search binding differs from runtime capability.",
                 ));
             }
         }
@@ -543,7 +554,7 @@ pub(super) fn validate_run_runtime_snapshot(
             if required_string(web_search, "toolName")? != "web.search" || !kernel_search_callable {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Kernel search adapter binding 缺少 callable web.search。",
+                    "Kernel search adapter binding requires callable web.search.",
                 ));
             }
         }
@@ -552,14 +563,14 @@ pub(super) fn validate_run_runtime_snapshot(
             if kernel_search_callable {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Unavailable search binding 不能同时暴露 callable web.search。",
+                    "Unavailable search binding cannot expose callable web.search.",
                 ));
             }
         }
         _ => {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot webSearch owner 无效。",
+                "Invalid runtimeSnapshot webSearch owner.",
             ));
         }
     }
@@ -567,7 +578,7 @@ pub(super) fn validate_run_runtime_snapshot(
     let selected_plugins = value.get("selectedPlugins").ok_or_else(|| {
         LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot 缺少 selectedPlugins。",
+            "runtimeSnapshot lacks selectedPlugins.",
         )
     })?;
     exact_object(selected_plugins, &["catalogRevision", "plugins"], &[])?;
@@ -581,7 +592,7 @@ pub(super) fn validate_run_runtime_snapshot(
         .ok_or_else(|| {
             LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot selectedPlugins.plugins 必须是数组。",
+                "runtimeSnapshot selectedPlugins.plugins must be an array.",
             )
         })?;
     let mut plugin_uris = std::collections::HashSet::with_capacity(plugins.len());
@@ -609,7 +620,7 @@ pub(super) fn validate_run_runtime_snapshot(
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot selected plugin URI 无效或重复。",
+                "Invalid or duplicate runtimeSnapshot selected plugin URI.",
             ));
         }
         for field in ["pluginArtifactRef", "pluginInstanceRef"] {
@@ -618,13 +629,13 @@ pub(super) fn validate_run_runtime_snapshot(
         if !plugin_instance_refs.insert(required_string(plugin, "pluginInstanceRef")?) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot pluginInstanceRef 不能重复。",
+                "Duplicate runtimeSnapshot pluginInstanceRef.",
             ));
         }
         if required_string(plugin, "extensionGenerationRef")? != extension_generation_ref {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "runtimeSnapshot selected plugin generation 与 run 不一致。",
+                "Selected plugin generation differs from the run generation.",
             ));
         }
         validate_unique_ids(plugin, "capabilityRefs")?;
@@ -635,7 +646,7 @@ pub(super) fn validate_run_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot extension tool prompt contribution 未绑定 selected plugin。",
+            "runtimeSnapshot extension tool prompt contribution is not bound to a selected plugin.",
         ));
     }
 
@@ -677,7 +688,7 @@ pub(super) fn validate_provider_runtime_snapshot(
             if key.len() > 128 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "Provider identity 必须为 1 到 128 个非空白 ASCII 字符。",
+                    "Provider identity requires 1 to 128 non-whitespace ASCII characters.",
                 ));
             }
         }
@@ -693,7 +704,7 @@ pub(super) fn validate_provider_runtime_snapshot(
         if minimum == 0 || minimum > max_output_tokens {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "minimumOutputTokens 必须为正数且不超过输出上限。",
+                "minimumOutputTokens must be positive and within the output limit.",
             ));
         }
     }
@@ -702,7 +713,7 @@ pub(super) fn validate_provider_runtime_snapshot(
         if target <= max_output_tokens || target >= context_window_tokens {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "contextTargetTokens 必须大于输出上限且小于模型窗口。",
+                "contextTargetTokens must exceed the output limit and be below the model window.",
             ));
         }
     }
@@ -722,7 +733,7 @@ pub(super) fn validate_provider_runtime_snapshot(
             if effort.is_null() {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "冻结的推理强度不能为 null。",
+                    "Pinned reasoning effort cannot be null.",
                 ));
             }
             validate_reasoning_override(effort)?;
@@ -732,7 +743,7 @@ pub(super) fn validate_provider_runtime_snapshot(
         if !matches!(thinking.as_str(), Some("enabled" | "disabled")) {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "冻结的推理模式无效。",
+                "Invalid pinned reasoning mode.",
             ));
         }
     }
@@ -742,7 +753,7 @@ pub(super) fn validate_provider_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "推理强度覆盖与冻结的 Provider 配置不一致。",
+            "Reasoning effort override differs from pinned provider settings.",
         ));
     }
     if !matches!(
@@ -753,13 +764,13 @@ pub(super) fn validate_provider_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot Provider API surface 或 hosted search capability 无效。",
+            "Invalid runtimeSnapshot provider API surface or hosted search capability.",
         ));
     }
     let max_output_tokens = u32::try_from(max_output_tokens).map_err(|_| {
         LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot maxOutputTokens 超出 Provider 预算范围。",
+            "runtimeSnapshot maxOutputTokens outside provider budget.",
         )
     })?;
     if context_window_tokens == 0
@@ -768,7 +779,7 @@ pub(super) fn validate_provider_runtime_snapshot(
     {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "runtimeSnapshot 要求正数预算且 maxOutputTokens 小于 contextWindowTokens。",
+            "runtimeSnapshot requires positive budgets with maxOutputTokens below contextWindowTokens.",
         ));
     }
 
@@ -796,7 +807,7 @@ pub(super) fn validate_runtime_identity(
     if value.trim() != value {
         return Err(LocalAgentStoreError::new(
             "local_agent_identity_invalid",
-            format!("{field} 不是 canonical 标识。"),
+            format!("{field} is not a canonical ID."),
         ));
     }
     Ok(())

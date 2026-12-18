@@ -2,7 +2,7 @@ import { IconButton } from '../../ui-components';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { localizedError, type UiLanguage } from '../../i18n';
+import { localizedError, t, type UiLanguage } from '../../i18n';
 import { fileLinkLocation, type SourcePosition } from './resourceLinks';
 import { MarkdownContent } from './BufferedMarkdown';
 import { readDocumentText, type DocumentFormat } from './documentResources';
@@ -92,7 +92,6 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
 }
 
 export function DocumentPreview({ sourceView, blob, format, filename, language, readingKey, location, actions, active = true, pluginPath }: { sourceView?: DocumentSourceView; pluginPath?: string; active?: boolean; blob: Blob; format: DocumentFormat | 'image'; filename: string; language: UiLanguage; readingKey?: string; location?: SourcePosition; actions?: React.ReactNode }) {
-  const chinese = language === 'zh-CN';
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
   const [imageUrl, setImageUrl] = useState('');
@@ -108,21 +107,21 @@ export function DocumentPreview({ sourceView, blob, format, filename, language, 
     return () => { active = false; if (url) URL.revokeObjectURL(url); };
   }, [blob, format]);
   const content = source?.blob === blob ? source.text : null;
-  const loading = <p role="status">{chinese ? '正在读取文档…' : 'Loading document…'}</p>;
+  const loading = <p role="status">{t(language, 'preview.readDocument')}</p>;
   return <div className="document-preview">
-    <div className="document-preview__toolbar document-preview__file-toolbar" aria-label={chinese ? '文档操作' : 'Document actions'}>
-      <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? (chinese ? '图片' : 'Image') : format.toUpperCase()}</span>
+    <div className="document-preview__toolbar document-preview__file-toolbar" aria-label={t(language, 'preview.documentActions')}>
+      <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? t(language, 'preview.image') : format.toUpperCase()}</span>
       <div className="document-preview__actions">
         {actions}
         {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={toggleSource}
-          aria-label={showSource ? (chinese ? '返回预览' : 'Return to preview') : (chinese ? '查看源码' : 'View source')} />}
-        <DocumentDownload blob={blob} filename={filename} chinese={chinese} />
+          aria-label={showSource ? t(language, 'preview.back') : t(language, 'preview.source')} />}
+        <DocumentDownload blob={blob} filename={filename} language={language} />
       </div>
     </div>
     {error ? <p role="alert" className="local-agent__resource-error" title={error}>{localizedError(language, error)}</p>
       : showSource ? (content === null ? loading : <SourceFileView content={content} filename={filename} viewKey={`${readingKey ?? filename}:source`} wrap />)
         : format === 'image' ? <ImageReview source={imageUrl || undefined} alt={filename} imageClassName="document-preview__image"
-              onError={() => setError(chinese ? '无法解码图片：' + filename : 'Could not decode the image: ' + filename)} /> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
+              onError={() => setError(t(language, 'preview.imageError', { file: filename }))} /> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
           {format === 'pdf' ? <InterfaceLoadBoundary><Suspense fallback={loading}><PdfDocumentPreview blob={blob} language={language} readingKey={readingKey} /></Suspense></InterfaceLoadBoundary>
             : content === null ? loading
             : format === 'html' ? <HtmlDocumentFrame content={content} title={filename} />

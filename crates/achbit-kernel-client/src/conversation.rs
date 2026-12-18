@@ -654,7 +654,8 @@ impl SessionTimelineItem {
 }
 
 fn invalid_context_composition_shape(receipt: &ContextCompositionProjection) -> bool {
-    invalid_context_messages(&receipt.messages)
+    (receipt.output_audience.is_some() && receipt.purpose != "agent")
+        || invalid_context_messages(&receipt.messages)
         || invalid_context_items(&receipt.workspace_bindings)
         || invalid_context_tools(&receipt.tools)
         || invalid_context_partitions(&receipt.partitions)
@@ -868,8 +869,16 @@ pub struct BranchOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PublicationKind {
+    Progress,
+    Acceptance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectionMessage {
+    pub publication_kind: Option<PublicationKind>,
     pub branch_origin: Option<BranchOrigin>,
     pub guidance_references: Option<Vec<GuidanceReference>>,
     pub assignment_task_id: Option<String>,
@@ -1404,7 +1413,7 @@ pub struct ContextUsageProjection {
     pub output_tokens: u64,
     pub context_window_tokens: u64,
     /// Reported subset of output_tokens; absent when the Provider does not supply it.
-    #[serde(default, deserialize_with = "deserialize_reported_usage")]
+    #[serde(default, deserialize_with = "deserialize_present_field")]
     pub reasoning_output_tokens: Option<u64>,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_miss_input_tokens: Option<u64>,
@@ -1413,7 +1422,7 @@ pub struct ContextUsageProjection {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TokenUsageProjection {
-    #[serde(default, deserialize_with = "deserialize_reported_usage")]
+    #[serde(default, deserialize_with = "deserialize_present_field")]
     pub reasoning_usage: Option<ReasoningUsageProjection>,
     pub provider_call_count: u64,
     pub reported_call_count: u64,
@@ -1429,7 +1438,7 @@ pub struct TokenUsageProjection {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TokenUsageRoundProjection {
-    #[serde(default, deserialize_with = "deserialize_reported_usage")]
+    #[serde(default, deserialize_with = "deserialize_present_field")]
     pub reasoning_usage: Option<ReasoningUsageProjection>,
     pub run_id: String,
     pub input_message_id: String,
@@ -1457,8 +1466,8 @@ pub struct ReasoningUsageProjection {
     pub complete: bool,
 }
 
-// Missing usage is unreported; a present field carries a concrete, typed value.
-fn deserialize_reported_usage<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+// A missing field is unreported. A present field must carry a concrete, typed value.
+fn deserialize_present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -1469,6 +1478,8 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContextCompositionProjection {
+    #[serde(default, deserialize_with = "deserialize_present_field")]
+    pub output_audience: Option<OutputAudience>,
     pub kernel_catalog_snapshot_ref: Option<String>,
     pub provider_request_id: String,
     pub purpose: String,
@@ -1481,6 +1492,15 @@ pub struct ContextCompositionProjection {
     pub partitions: Vec<ContextCompositionPartitionProjection>,
     pub sequence: u64,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputAudience {
+    User,
+    Internal,
+    Progress,
+    Acceptance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

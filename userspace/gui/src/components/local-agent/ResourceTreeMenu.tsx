@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import './resourceTreeMenu.css';
 import { createPortal } from 'react-dom';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import type { ResourceEntry } from '../../services/conversationResources';
 import { useConversationHost, type ConversationHost } from './ConversationHost';
 import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
@@ -39,15 +39,14 @@ export function ResourceTreeMenu({ entry, sessionId, language, x, y, onOpen, onA
   const menu = useRef<HTMLDivElement>(null);
   const close = () => onClose(menu.current);
   const [busy, setBusy] = useState(false);
-  const zh = language === 'zh-CN';
   const items: { action: TreeResourceAction; label: string; disabled?: boolean }[] = [
-    ...(entry.kind === 'file' ? [{ action: 'preview' as const, label: zh ? '预览' : 'Preview' }] : []),
-    { action: 'name', label: zh ? '复制名称' : 'Copy name' },
-    { action: 'relativePath', label: zh ? '复制相对路径' : 'Copy relative path' },
-    { action: 'absolutePath', label: zh ? '复制绝对路径' : 'Copy absolute path' },
-    { action: 'folder', label: zh ? '显示所在位置' : 'Show in folder', disabled: !host.locatePath },
-    { action: 'editor', label: zh ? '在 VS Code 中打开' : 'Open in VS Code', disabled: !host.openFile },
-    { action: 'attach', label: zh ? '加入输入框引用' : 'Add reference to message', disabled: !onAttach },
+    ...(entry.kind === 'file' ? [{ action: 'preview' as const, label: t(language, 'conversation.resourceTreeMenu.preview') }] : []),
+    { action: 'name', label: t(language, 'conversation.resourceTreeMenu.copyName') },
+    { action: 'relativePath', label: t(language, 'conversation.resourceTreeMenu.copyRelativePath') },
+    { action: 'absolutePath', label: t(language, 'conversation.resourceTreeMenu.copyAbsolutePath') },
+    { action: 'folder', label: t(language, 'conversation.resourceTreeMenu.showInFolder'), disabled: !host.locatePath },
+    { action: 'editor', label: t(language, 'conversation.resourceTreeMenu.openInVSCode'), disabled: !host.openFile },
+    { action: 'attach', label: t(language, 'conversation.resourceTreeMenu.addReferenceToMessage'), disabled: !onAttach },
   ];
   useLayoutEffect(() => {
     const element = menu.current;
@@ -63,7 +62,7 @@ export function ResourceTreeMenu({ entry, sessionId, language, x, y, onOpen, onA
     return () => window.removeEventListener('resize', close);
   }, [onClose]);
   return createPortal(<div ref={menu} className="resource-tree-menu" role="menu" tabIndex={-1} data-native-overlay
-    aria-label={zh ? '文件操作' : 'File actions'} aria-busy={busy} style={{ left: x, top: y }}
+    aria-label={t(language, 'conversation.resourceTreeMenu.fileActions')} aria-busy={busy} style={{ left: x, top: y }}
     onContextMenu={event => event.preventDefault()}
     onKeyDown={event => {
       if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); close(); return; }

@@ -4,7 +4,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { loadGuiModules } from './gui-projection-contract.mjs';
 
-// TCR: T-054 / R11. Manual documents follow the panel, not a scaled desktop canvas.
 // Actual split/expanded iframe client widths and native page tools are exercised in the Reader browser checks.
 test('HTML document frame retains script and origin isolation without imposing desktop dimensions', async t => {
   const [{ HtmlDocumentFrame }] = await loadGuiModules(t, ['/src/components/local-agent/HtmlDocumentFrame.tsx']);
@@ -22,7 +21,7 @@ test('neither language offers a viewport picker in the HTML document toolbar; so
   }
 });
 
-// T-082. A workspace page can change after delivery, including same-length edits.
+// A workspace file can change after delivery without changing its size.
 test('desktop preview actions use the delivered bytes and native download never navigates the WebView', async t => {
   const [{ matchesDelivery }, { DocumentDownload }, { useConversationHost }, { browserAddressLabel }] =
     await loadGuiModules(t, ['ReaderHtmlActions', 'DocumentDownload', 'ConversationHost', 'BrowserChrome']
@@ -32,7 +31,7 @@ test('desktop preview actions use the delivered bytes and native download never 
   assert.equal(await matchesDelivery(first, new Blob(['<p>版本乙</p>'])), false);
   assert.equal(await matchesDelivery(first, new Blob([])), false);
   const render = () => renderToStaticMarkup(createElement(DocumentDownload,
-    { blob:first, filename:'reviews/index.html', chinese:true }));
+    { blob:first, filename:'reviews/index.html', language:'zh-CN' }));
   assert.match(render(), /download="index.html"/);
   const host = useConversationHost();
   const previous = host.saveDocument;
@@ -44,7 +43,7 @@ test('desktop preview actions use the delivered bytes and native download never 
   assert.equal(browserAddressLabel({ kind:'page', url:'http://127.0.0.1:41879/?scene=tools#log' }), '127.0.0.1:41879/?scene=tools#log');
 });
 
-// T-082. A floating conversation is a local cutout. True modals still own the whole window.
+// Floating chat occludes only its bounds. A modal covers the entire window.
 test('native browser keeps the full viewport behind chat and skips hidden tab geometry', async t => {
   const [{ measureBrowserSurface }] = await loadGuiModules(t, ['/src/components/local-agent/nativeBrowserLayout.ts']);
   const elements = [];

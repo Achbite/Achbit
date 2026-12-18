@@ -163,11 +163,7 @@ fn prepare(
                 .cloned()
                 .collect()
         };
-        let label = if gui.user_settings["workbench.language"] == "en-US" {
-            "Branch"
-        } else {
-            "分支"
-        };
+        let label = &crate::host_labels::for_settings(&gui.user_settings).branch;
         let session = ConversationSessionRecord {
             id: destination,
             project_id: source.project_id.clone(),

@@ -4,6 +4,30 @@ use achbit_kernel_client::{HttpKernelClient, KernelClientConfig};
 use ratatui::{backend::TestBackend, Terminal};
 
 #[test]
+fn tool_details_keep_the_server_name_while_the_timeline_stays_compact() {
+    let message = "MCP server docs-{0} timed out after 30 seconds.";
+    let activity = serde_json::from_value(serde_json::json!({
+        "activityId":"tool:mcp", "kind":"tool", "status":"failed", "label":"mcp",
+        "runId":"run:test", "callId":"call:mcp", "sequence":1,
+        "tool":{"operation":"read","resources":[],
+            "error":{"code":"mcp_server_timeout","message":message}}
+    }))
+    .unwrap();
+    for language in [Language::ZhCn, Language::EnUs] {
+        let mut lines = Vec::new();
+        push_activity_summary(language, &mut lines, &activity);
+        let label = language.text("error.mcp_server_timeout");
+        assert!(lines.iter().any(|line| line.to_string().contains(label)));
+        assert!(lines.iter().all(|line| !line.to_string().contains(message)));
+
+        let mut details = String::new();
+        render_activity_plain(language, &mut details, &activity);
+        assert!(details.contains(label));
+        assert_eq!(details.matches(message).count(), 1);
+    }
+}
+
+#[test]
 fn unexecuted_tools_report_the_explicit_reason() {
     for (status, disposition, expected) in [
         (

@@ -38,20 +38,20 @@ pub(super) fn effect_summary(
             .get("command")
             .and_then(Value::as_str)
             .expect("canonical bash arguments include command");
-        return format!("执行 {tool_name}：{command}");
+        return format!("Run {tool_name}: {command}");
     }
     if tool_name == "browser.service" && canonical_arguments["action"] == "start" {
         return format!(
-            "启动服务：{} {}，目录 {}",
+            "Start service: {} {} in {}",
             canonical_arguments["command"],
             canonical_arguments["args"],
             canonical_arguments["directory"]
         );
     }
     if targets.is_empty() {
-        format!("执行 {tool_name}")
+        format!("Run {tool_name}")
     } else {
-        format!("执行 {tool_name}：{}", targets.join(", "))
+        format!("Run {tool_name}: {}", targets.join(", "))
     }
 }
 
@@ -68,7 +68,7 @@ pub(super) fn tool_record_from_execution_result(
             if result.error.is_some() {
                 return Err(LocalAgentKernelError::new(
                     "tool_execution_result_invalid",
-                    "Kernel completed result 不能携带 failure。",
+                    "Completed Kernel result cannot include a failure.",
                 ));
             }
             tool_record(
@@ -86,7 +86,7 @@ pub(super) fn tool_record_from_execution_result(
             let error = result.error.ok_or_else(|| {
                 LocalAgentKernelError::new(
                     "tool_execution_result_invalid",
-                    "Kernel failed result 缺少 failure。",
+                    "Failed Kernel result is missing a failure.",
                 )
             })?;
             tool_record(
@@ -187,7 +187,7 @@ pub(super) fn approval_reply(
             .ok_or_else(|| {
                 LocalAgentKernelError::new(
                     "approval_no_progress",
-                    "已记录的授权仍有效，但同一操作再次要求审批；未重复审查或执行。",
+                    "Approval requested again for an operation with a valid grant. The operation was not reviewed or executed again.",
                 )
             })?;
         preview["revalidation"] = json!({"authorityId":authority.authority_id,"reason":reason});
@@ -273,7 +273,7 @@ pub(super) fn validate_record_replay(
     if !exact || record.get("input") != Some(&request.input) {
         return Err(LocalAgentKernelError::new(
             "tool_call_identity_conflict",
-            "callId 已绑定到其他工具调用。",
+            "callId is already bound to another tool call.",
         ));
     }
     Ok(())
@@ -284,7 +284,10 @@ pub(super) fn required_record_string<'a>(
     field: &str,
 ) -> Result<&'a str, LocalAgentKernelError> {
     record.get(field).and_then(Value::as_str).ok_or_else(|| {
-        LocalAgentKernelError::new("tool_record_invalid", format!("ToolRecord 缺少 {field}。"))
+        LocalAgentKernelError::new(
+            "tool_record_invalid",
+            format!("Missing {field} in ToolRecord."),
+        )
     })
 }
 
@@ -303,7 +306,7 @@ pub(super) fn verify_tool_record_store(
     if !present {
         return Err(LocalAgentKernelError::new(
             "tool_record_store_schema_incomplete",
-            "ToolRecord Store 缺少 tool_records 表。",
+            "Missing tool_records table in the ToolRecord store.",
         ));
     }
     Ok(())
@@ -320,9 +323,7 @@ pub(super) fn verify_tool_record_store_version(
     if version != TOOL_RECORD_STORE_VERSION {
         return Err(LocalAgentKernelError::new(
             "tool_record_store_version_mismatch",
-            format!(
-                "ToolRecord Store schema {version} 不是当前 schema {TOOL_RECORD_STORE_VERSION}。"
-            ),
+            format!("ToolRecord schema {version} does not match {TOOL_RECORD_STORE_VERSION}."),
         ));
     }
     Ok(())

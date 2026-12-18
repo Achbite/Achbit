@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { AgentHostPort, AgentOperation, JsonObject, SessionEvent } from '@achbit/protocol';
+import { isProjectDeliveryMode, type AgentHostPort, type AgentOperation, type JsonObject, type SessionEvent } from '@achbit/protocol';
 
 type Rpc = NonNullable<AgentHostPort['collaboration']>;
 type Mail = Extract<SessionEvent, { type: 'agent.message.received' }>['payload'];
@@ -36,6 +36,48 @@ export async function projectContext(rpc: Rpc, sessionId: string, runId: string,
     context = await read();
   }
   return context;
+}
+
+// Only automatic handoffs own a dependency. Direct assignments without a pipeline
+// and independent messages return immediately, so their siblings can make progress.
+export function managedProjectTicket(context: JsonObject, operation: ProjectOperation, result: JsonObject): string | undefined {
+  if (operation.action === 'projectAssign' && result.classic && typeof result.classic === 'object'
+    && !Array.isArray(result.classic) && result.replyTo === result.taskId && typeof result.replyTo === 'string') {
+    const {stage, workerIds} = result.classic as JsonObject;
+    if (stage === 'plan' || stage === 'execute' && Array.isArray(workerIds) && workerIds.length === 1) return result.replyTo;
+  }
+  if (operation.action === 'projectSend' && result.status === 'received') {
+    if (operation.type === 'question' && (context.activeClassicStage === 'execute' || context.activeClassicStage === 'plan')
+      && Array.isArray(result.deliveries) && result.deliveries.length === 1 && typeof result.messageId === 'string') return result.messageId;
+    if (operation.type === 'answer' && operation.replyTo && typeof context.waitingClassicOrder === 'string') return context.waitingClassicOrder;
+  }
+  if (operation.action === 'projectReview' && operation.decision === 'revise' && result.nextAttemptId
+      && result.replyTo === operation.taskId) return operation.taskId;
+}
+
+export async function runProjectOperation(rpc: Rpc, context: JsonObject, sessionId: string, runId: string,
+  requestId: string, operation: ProjectOperation, signal: AbortSignal): Promise<JsonObject> {
+  const receipt = await projectOperation(rpc, context, sessionId, runId, requestId, operation, signal);
+  const ticket = managedProjectTicket(context, operation, receipt);
+  if (!ticket) return receipt;
+  try {
+    const registered = await projectOperation(rpc, context, sessionId, runId, requestId + ':dependency',
+      {action:'projectWait',replyTo:ticket},signal);
+    if (registered.replyTo !== ticket || typeof registered.ready !== 'boolean') throw new Error('project_wait_receipt_invalid');
+    return {...receipt, ...registered, managedDependency:true};
+  } catch (error) {
+    signal.throwIfAborted();
+    // The first operation committed. Retrying it could duplicate an assignment.
+    return {...receipt,replyTo:ticket,dependencyError:error instanceof Error ? error.message : String(error)};
+  }
+}
+
+function orderAcceptance(receipt: JsonObject) {
+  const state = receipt.orderAcceptance;
+  if (!state || typeof state !== 'object' || !('status' in state)) return {};
+  return { orderAcceptance: state.status === 'ready'
+    ? { ...state, availableAction: { action: 'projectPublish', kind: 'acceptance' } }
+    : state };
 }
 
 export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId: string, runId: string,
@@ -80,9 +122,19 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       return member;
     }
     case 'projectInspect': {
-      const receipt = await rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
+      const result = await rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
+      const receipt: JsonObject = { ...result, ...orderAcceptance(result) };
       const task = receipt.task;
       if (!task || typeof task !== 'object' || !('attempts' in task) || !Array.isArray(task.attempts)) return receipt;
+      if (receipt.directDelivery) {
+        // The selected attempt carries the evidence. Keep the order identity and
+        // current status without replaying every launch snapshot or the prompt.
+        const {id, memberId, deliverTo, deliveryMode, status, requiredForAcceptance} = task as JsonObject;
+        const {userRequest, ...inspection} = receipt;
+        const source = (userRequest as JsonObject | undefined)?.source as JsonObject | undefined;
+        return {...inspection, task:{id, memberId, deliverTo, status, requiredForAcceptance, ...(deliveryMode ? {deliveryMode} : {})},
+          ...(source?.sessionId === sessionId && source.runId === runId ? {} : {userRequest})};
+      }
       const attempts = task.attempts.map((attempt: unknown) => {
         if (!attempt || typeof attempt !== 'object' || !('result' in attempt)) return attempt;
         const {result: _result, ...summary} = attempt;
@@ -126,17 +178,24 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
         throw new Error('project_review_receipt_invalid');
       const next=attempts[index+1];
       const nextAttemptId=operation.decision==='revise' && next && typeof next==='object' && !Array.isArray(next) && next.revisionOf===attempt.id && typeof next.id==='string' ? next.id : undefined;
-      return { taskId: result.id, attemptId: attempt.id, review: attempt.review, ...(nextAttemptId ? {nextAttemptId,replyTo:nextAttemptId} : {}) };
+      // A task manager can request further work across multiple revisions.
+      // The Host follows the current attempt when given the logical task ticket.
+      const replyTo = result.classic ? result.id : nextAttemptId;
+      return { taskId: result.id, attemptId: attempt.id, review: attempt.review, ...orderAcceptance(result),
+        ...(nextAttemptId ? {nextAttemptId,replyTo} : {}) };
     }
     case 'projectRetry': {
       const task = await rpc('task.retry', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
       const attempt = Array.isArray(task.attempts) ? task.attempts.at(-1) : null;
       if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt) || typeof attempt.id !== 'string') throw new Error('project_attempt_receipt_invalid');
-      return { taskId: task.id, attemptId: attempt.id, status: task.status, replyTo: attempt.id };
+      return { taskId: task.id, attemptId: attempt.id, status: task.status, replyTo: task.classic ? task.id : attempt.id };
     }
     case 'projectAssign': {
       const recipient = operation.member !== undefined ? { member: operation.member } : { memberId: operation.memberId };
       const task = await rpc('task.create', { ...address, ...recipient, title: operation.task,
+        ...(operation.deliveryMode ? {deliveryMode:operation.deliveryMode} : {}),
+        ...(operation.deliverTo ? {deliverTo:operation.deliverTo} : {}),
+        ...(operation.classicWorkerIds ? {classicWorkerIds:operation.classicWorkerIds} : {}),
         ...(operation.requiredForAcceptance === undefined ? {} : {requiredForAcceptance:operation.requiredForAcceptance}),
         ...(operation.referenceIds?.length ? {referenceIds:operation.referenceIds} : {}),
         ...(operation.reviewerId ? {reviewerId:operation.reviewerId} : {}),
@@ -144,7 +203,17 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       if (typeof task.id !== 'string' || !Array.isArray(task.attempts)) throw new Error('project_dispatch_receipt_invalid');
       const attempt = task.attempts.at(-1);
       if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt) || typeof attempt.id !== 'string') throw new Error('project_attempt_receipt_invalid');
-      return { taskId: task.id, attemptId: attempt.id, status: task.status, replyTo: task.id };
+      const receipt = { taskId: task.id, attemptId: attempt.id, status: task.status, replyTo: task.id,
+        ...(isProjectDeliveryMode(task.deliveryMode) ? {deliveryMode:task.deliveryMode} : {}),
+        ...(operation.deliverTo && typeof task.deliverTo==='string' ? {deliverTo:task.deliverTo} : {}) };
+      const classic = task.classic;
+      if (classic === undefined) return receipt;
+      if (!classic || typeof classic !== 'object' || !('stage' in classic) || (classic.stage !== 'plan' && classic.stage !== 'execute')
+          || !('orderId' in classic) || classic.orderId !== task.id) throw new Error('project_dispatch_receipt_invalid');
+      const automaticHandoff = classic.stage === 'plan'
+        ? 'The Host manages projectWait on replyTo, starts execution and collects independent reports automatically. Do not assign those roles again.'
+        : 'The Host collects reports. Use projectWait on replyTo only if the result is pending. The Host collects an independent report automatically. Do not assign the reviewer again.';
+      return { ...receipt, classic, automaticHandoff };
     }
     case 'projectSend': {
       const { action: _, ...message } = operation;
@@ -158,6 +227,7 @@ type Receiver = (payload: Mail) => Promise<void>;
 export interface ProjectInbox {
   drain(): Promise<void>;
   listen(): Promise<void>;
+  blockingQuestion?(): Promise<string | undefined>;
 }
 
 /** Scope each transport to the authenticated recipient. The same journal acceptor handles replay and live work. */
@@ -172,12 +242,50 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
     return lookup;
   }
 
+  // A long poll and the turn-start read can return the same unacknowledged mail.
+  // Track confirmations only for overlapping snapshots, including late responses.
+  const snapshots = new Set<Set<string>>();
+  const accepting = new Map<string, Promise<void>>();
+
+  async function accept(target: JsonObject, mail: Mail & { deliveryId: string }) {
+    const { deliveryId } = mail;
+    while (accepting.has(deliveryId)) {
+      try {
+        return await accepting.get(deliveryId);
+      } catch {
+        // The owner reports its failure. An independent reader can still retry.
+        signal.throwIfAborted();
+      }
+    }
+    const receipt = receive(mail).then(async () => {
+      signal.throwIfAborted();
+      await rpc('message.ack', { ...target, deliveryId }, signal);
+      for (const confirmed of snapshots) confirmed.add(deliveryId);
+    });
+    accepting.set(deliveryId, receipt);
+    try {
+      await receipt;
+    } finally {
+      accepting.delete(deliveryId);
+    }
+  }
+
   async function page(wait: boolean, boundary?: number) {
     const context = await address();
     if (typeof context.projectId !== 'string' || !context.memberId) return;
     const target = { sessionId, runId, projectId: context.projectId };
-    const response = wait ? await rpc('message.wait', { ...target, waitMs: 25000 }, signal)
-      : await rpc('message.recv', target, signal);
+    const confirmed = new Set<string>();
+    snapshots.add(confirmed);
+    try {
+      const response = wait ? await rpc('message.wait', { ...target, waitMs: 25000 }, signal)
+        : await rpc('message.recv', target, signal);
+      return await acceptPage(target, response, confirmed, context.inboxWake === true, boundary);
+    } finally {
+      snapshots.delete(confirmed);
+    }
+  }
+
+  async function acceptPage(target: JsonObject, response: JsonObject, confirmed: Set<string>, inboxWake: boolean, boundary?: number) {
     if (!Array.isArray(response.deliveries) || typeof response.throughSequence !== 'number') throw new Error('project_inbox_invalid');
     const through = boundary ?? response.throughSequence;
     let last = 0;
@@ -192,7 +300,11 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
       if (ref !== undefined && (!ref || typeof ref !== 'object' || Array.isArray(ref)
         || typeof ref.taskId !== 'string' || typeof ref.attemptId !== 'string')) throw new Error('project_result_reference_invalid');
       signal.throwIfAborted();
-      await receive({ sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
+      if (confirmed.has(item.deliveryId)) continue;
+      await accept(target, { sourceMemberId: item.from, deliveryId: item.deliveryId, messageId: item.messageId,
+        ...(isProjectDeliveryMode(item.deliveryMode) ? { deliveryMode: item.deliveryMode } : {}),
+        ...(typeof item.reviewStatus === 'string' ? { reviewStatus: item.reviewStatus } : {}),
+        ...(inboxWake ? { inboxWake: true } : {}),
         ...(senderAwaitsProjectReply(item) ? { senderAwaitingReply: true } : {}),
         ...(typeof item.fromName === 'string' && item.fromName ? { sourceMemberName: item.fromName } : {}),
         text: item.text, ...(typeof item.type === 'string' ? { messageType: item.type } : {}),
@@ -201,12 +313,18 @@ export function openProjectInbox(rpc: Rpc, sessionId: string, runId: string, pla
         ...(typeof item.replyMessageId === 'string' ? { replyMessageId: item.replyMessageId } : {}),
         ...(Array.isArray(item.tags) && item.tags.every((tag: unknown): tag is string => typeof tag === 'string') ? { tags: item.tags } : {}),
         ...(typeof item.replyTo === 'string' ? { replyTo: item.replyTo } : {}) });
-      await rpc('message.ack', { ...target, deliveryId: item.deliveryId }, signal);
     }
     return { through, more: response.deliveries.length >= 100 && last < through };
   }
 
   return {
+    async blockingQuestion() {
+      if (!planner) return;
+      // The cached address identifies this inbox. Dependencies change on each reply.
+      const context = await rpc('project.context', {sessionId,runId}, signal);
+      const question = context.blockingClassicQuestion;
+      if (typeof question === 'string' && typeof context.waitingClassicOrder === 'string') return question;
+    },
     async drain() {
       // Fix the high-water mark at turn start. New arrivals cannot postpone composition indefinitely.
       let result = await page(false);

@@ -16,7 +16,7 @@ impl LocalAgentRuntime {
             if !achbit_kernel_abi::valid_session_identity(value) {
                 return Err(RunPreparationError::new(
                     "run_runtime_identity_invalid",
-                    format!("{field} 不是有效标识。"),
+                    format!("Invalid identifier in {field}."),
                 ));
             }
         }
@@ -28,14 +28,17 @@ impl LocalAgentRuntime {
         };
         let run_transition = self.run_transition(&key)?;
         let _run_transition = run_transition.lock().map_err(|_| {
-            RunPreparationError::new("run_transition_lock_failed", "Run transition 锁已损坏。")
+            RunPreparationError::new(
+                "run_transition_lock_failed",
+                "Run transition lock poisoned.",
+            )
         })?;
         // Recovery is an identity lookup, never registration discovery or instance creation.
         if request.restore_environment {
             let runs = self.prepared_runs.lock().map_err(|_| {
                 RunPreparationError::new(
                     "prepared_run_registry_lock_failed",
-                    "Prepared run registry 锁已损坏。",
+                    "Prepared run registry lock poisoned.",
                 )
             })?;
             return runs
@@ -50,7 +53,7 @@ impl LocalAgentRuntime {
                 .ok_or_else(|| {
                     RunPreparationError::new(
                         "provider_runtime_unavailable",
-                        "当前 run 的运行时绑定已丢失；历史记录仍可读取，请开始新的会话。",
+                        "Runtime binding lost. History remains readable. Start a new session.",
                     )
                 });
         }
@@ -90,12 +93,12 @@ impl LocalAgentRuntime {
         })?;
         let resource_catalog = gui.clone();
         let gui = gui.lock().map_err(|_| {
-            RunPreparationError::new("gui_state_lock_failed", "GUI state 锁已损坏。")
+            RunPreparationError::new("gui_state_lock_failed", "GUI state lock poisoned.")
         })?;
         let prepared_runs = self.prepared_runs.lock().map_err(|_| {
             RunPreparationError::new(
                 "prepared_run_registry_lock_failed",
-                "Prepared run registry 锁已损坏。",
+                "Prepared run registry lock poisoned.",
             )
         })?;
         let previous = prepared_runs
@@ -622,14 +625,14 @@ impl LocalAgentRuntime {
         let mut prepared_runs = self.prepared_runs.lock().map_err(|_| {
             RunPreparationError::new(
                 "prepared_run_registry_lock_failed",
-                "Prepared run registry 锁已损坏。",
+                "Prepared run registry lock poisoned.",
             )
         })?;
         if previous.is_none() {
             let mut active_settings = self.active_runtime_settings.lock().map_err(|_| {
                 RunPreparationError::new(
                     "active_runtime_settings_lock_failed",
-                    "Agent active runtime settings 锁已损坏。",
+                    "Active agent runtime settings lock poisoned.",
                 )
             })?;
             let next = merge_active_settings(settings, &captured_active_settings, &active_settings);
@@ -652,7 +655,7 @@ impl LocalAgentRuntime {
             .ok_or_else(|| {
                 RunPreparationError::new(
                     "tool_catalog_reply_invalid",
-                    "Kernel catalog reply 缺少 KernelCatalogSnapshotRef。",
+                    "Kernel catalog reply lacks KernelCatalogSnapshotRef.",
                 )
             })?
             .to_string();

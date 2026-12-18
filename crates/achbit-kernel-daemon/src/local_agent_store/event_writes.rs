@@ -99,7 +99,7 @@ fn validate_event_references(
         if !exists {
             return Err(LocalAgentStoreError::new(
                 "session_event_request_missing",
-                "插件激活缺少所属 Agent 请求。",
+                "Missing agent request for plugin activation.",
             ));
         }
     }
@@ -114,7 +114,7 @@ fn validate_event_references(
         if !exists {
             return Err(LocalAgentStoreError::new(
                 "session_event_call_missing",
-                "插件激活缺少逻辑调用。",
+                "Missing logical call for plugin activation.",
             ));
         }
     }

@@ -1,10 +1,11 @@
+import { t, type UiLanguage } from '../../i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { Button, UiIcon } from '../../ui-components';
 
 /** A transient disclosure: opening may resolve a path, but only Copy writes the clipboard. */
-export function ReaderFileLocation({ active, chinese, resolve, copy }: {
-  active: boolean; chinese: boolean; resolve(): Promise<string>; copy(path: string): Promise<void>;
+export function ReaderFileLocation({ active, language, resolve, copy }: {
+  active: boolean; language: UiLanguage; resolve(): Promise<string>; copy(path: string): Promise<void>;
 }) {
   const root = useRef<HTMLDetailsElement>(null), trigger = useRef<HTMLElement>(null);
   const generation = useRef(0);
@@ -26,7 +27,7 @@ export function ReaderFileLocation({ active, chinese, resolve, copy }: {
     return () => { win.removeEventListener('blur', frameFocus); win.clearTimeout(timer); };
   }, [open, active, close]);
   const current = (id: number) => id === generation.current && root.current?.open;
-  const label = chinese ? '文件位置' : 'File location';
+  const label = t(language, 'preview.location');
   return <details ref={root} className="reader-location" data-native-overlay onToggle={event => {
     const id = ++generation.current, next = event.currentTarget.open;
     setOpen(next); setError(''); setPath('');
@@ -34,11 +35,11 @@ export function ReaderFileLocation({ active, chinese, resolve, copy }: {
   }}>
     <summary ref={trigger} className="ac-button ac-icon-button" aria-label={label} title={label}><UiIcon name="info" /></summary>
     <div className="reader-location-detail" data-native-overlay={open || undefined}>
-      {error ? <span role="alert">{error}</span> : <code>{path || (chinese ? '正在读取…' : 'Loading…')}</code>}
+      {error ? <span role="alert">{error}</span> : <code>{path || (t(language, 'preview.reading'))}</code>}
       {path && !error && <Button onClick={() => {
         const id = generation.current;
         void copy(path).catch(reason => { if (current(id)) setError(String(reason)); });
-      }}>{chinese ? '复制位置' : 'Copy location'}</Button>}
+      }}>{t(language, 'preview.copyLocation')}</Button>}
     </div>
   </details>;
 }

@@ -77,22 +77,21 @@ export function TaskAnnouncement({task,language}:{task:CollaborationTask;languag
     <ReadingMessage author="human" name={t(language,'agent.history.user')} text={text} source="user"/>
   </div>;
   const origin = task.inputOrigin;
-  const source = origin==='agent' ? (language==='zh-CN'?'委派':'Delegated') :
-    origin==='system' ? (language==='zh-CN'?'系统':'System') : undefined;
+  const source = origin==='agent' ? (t(language, 'collaboration.memberReadingRows.delegated')) :
+    origin==='system' ? (t(language, 'collaboration.memberReadingRows.system')) : undefined;
   return <article data-member-message="assignment" data-input-origin={origin} data-task-id={task.id} className="member-flow-assignment" data-conversation-anchor={'task:'+task.id}>
     <header className="member-flow-meta"><UiIcon name="activity" size={13}/><strong>{tr('task')}</strong>{source && <span>{source}</span>}
     </header>
     {long ? <details open={open} onToggle={event=>{if(event.target===event.currentTarget)setOpen(event.currentTarget.open);}}>
-      <DisclosureSummary>{open ? (language==='zh-CN'?'收起任务':'Collapse task') : preview}</DisclosureSummary>
+      <DisclosureSummary>{open ? (t(language, 'collaboration.memberReadingRows.collapseTask')) : preview}</DisclosureSummary>
       {open && <ReadingMarkdown text={text}/>}
     </details> : <ReadingMarkdown text={text}/>}
   </article>;
 }
 
 export function LoopInput({row,language}:{row:Extract<ReadingRow,{kind:'loopInput'}>;language:UiLanguage}) {
-  const zh=language==='zh-CN';
-  const label=row.trigger==='mail' ? (zh?'收信后继续':'Resume after reply') : row.trigger==='retry'
-    ? (zh?'重试':'Retry') : row.trigger==='revision' ? (zh?'修订':'Revision') : (zh?'后续输入':'Next input');
+  const label=row.trigger==='mail' ? (t(language, 'collaboration.memberReadingRows.resumeAfterReply')) : row.trigger==='retry'
+    ? (t(language, 'collaboration.memberReadingRows.retry')) : row.trigger==='revision' ? (t(language, 'collaboration.memberReadingRows.revision')) : (t(language, 'collaboration.memberReadingRows.nextInput'));
   return <article className="member-flow-assignment" data-member-message="loop-input" data-task-id={row.task.id}
     data-input-origin={row.trigger==='mail'?'mail':row.attempt.readerDispatchOrigin} data-loop-trigger={row.trigger}>
     <header className="member-flow-meta"><UiIcon name="activity" size={13}/>
@@ -108,12 +107,12 @@ export function MemberMail({row,language,initiallyOpen=false,onDisclosureChange}
   const contacts=sent ? mail.recipients : [mail.sender];
   const other=contacts.map(person=>{
     if (person.name && person.name!==person.id) return person.name;
-    if (person.id.startsWith('coordinator-session:')) return zh?'项目统筹':'Coordinator';
-    return zh?'项目成员':'Team member';
+    if (person.id.startsWith('coordinator-session:')) return t(language, 'collaboration.memberReadingRows.centerAgent');
+    return t(language, 'collaboration.memberReadingRows.teamMember');
   }).join(zh?'、':', ');
-  const label=mail.type==='question' ? (sent ? (zh?'发出问题':'Question sent') : (zh?'收到问题':'Question received')) :
-    mail.type==='answer' ? (sent ? (zh?'发出答复':'Reply sent') : (zh?'收到答复':'Reply received')) :
-    sent ? (zh?'发出消息':'Message sent') : (zh?'收到消息':'Message received');
+  const label=mail.type==='question' ? (sent ? (t(language, 'collaboration.memberReadingRows.questionSent')) : (t(language, 'collaboration.memberReadingRows.questionReceived'))) :
+    mail.type==='answer' ? (sent ? (t(language, 'collaboration.memberReadingRows.replySent')) : (t(language, 'collaboration.memberReadingRows.replyReceived'))) :
+    sent ? (t(language, 'collaboration.memberReadingRows.messageSent')) : (t(language, 'collaboration.memberReadingRows.messageReceived'));
   return <details data-member-message="mail" data-input-origin="mail" data-source-item={mail.messageId} data-mail-direction={mail.direction}
     data-task-id={row.task.id} className="member-flow-mail" open={open} onToggle={event=>{
       if(event.target!==event.currentTarget || event.currentTarget.open===open) return;

@@ -1,6 +1,6 @@
 {
   "name": "@achbit/session-core",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "license": "MIT",
   "private": true,
   "type": "module",

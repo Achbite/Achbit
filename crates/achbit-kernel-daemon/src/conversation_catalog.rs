@@ -97,31 +97,31 @@ impl ConversationCatalog {
     pub(crate) fn load(path: &FsPath) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("创建 Catalog Store 目录失败：{error}"))?;
+                .map_err(|error| format!("Failed to create catalog store directory: {error}"))?;
         }
         let existed = path.exists();
-        let connection =
-            Connection::open(path).map_err(|error| format!("打开 Catalog Store 失败：{error}"))?;
+        let connection = Connection::open(path)
+            .map_err(|error| format!("Failed to open catalog store: {error}"))?;
         connection
             .busy_timeout(Duration::from_secs(5))
-            .map_err(|error| format!("配置 Catalog Store 超时失败：{error}"))?;
+            .map_err(|error| format!("Failed to configure catalog store timeout: {error}"))?;
         connection
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
-            .map_err(|error| format!("配置 Catalog Store 失败：{error}"))?;
+            .map_err(|error| format!("Failed to configure catalog store: {error}"))?;
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|error| format!("读取 Catalog Store 版本失败：{error}"))?;
+            .map_err(|error| format!("Failed to read catalog store version: {error}"))?;
         match version {
             0 if !existed || sqlite_is_empty(&connection)? => {
                 connection
                     .execute_batch(CATALOG_SCHEMA)
-                    .map_err(|error| format!("创建 Catalog Store 失败：{error}"))?;
+                    .map_err(|error| format!("Failed to create catalog store: {error}"))?;
                 verify_version(&connection)?;
             }
             CATALOG_VERSION => verify_tables(&connection)?,
             other => {
                 return Err(format!(
-                    "Catalog Store schema {other} 不受支持；当前只接受 schema {CATALOG_VERSION}。"
+                    "Unsupported catalog schema {other}. Expected {CATALOG_VERSION}."
                 ))
             }
         }
@@ -129,7 +129,7 @@ impl ConversationCatalog {
             .execute_batch(include_str!(
                 "../../../contracts/agent-runtime/history-catalog.sql"
             ))
-            .map_err(|error| format!("初始化历史检索权限失败：{error}"))?;
+            .map_err(|error| format!("Failed to initialize history search permissions: {error}"))?;
         connection
             .execute_batch(include_str!(
                 "../../../contracts/agent-runtime/session-branches.sql"
@@ -137,13 +137,13 @@ impl ConversationCatalog {
             .map_err(|error| format!("Initialize conversation branches: {error}"))?;
         connection
             .execute_batch(SESSION_WORKDIR_SCHEMA)
-            .map_err(|error| format!("创建会话工作目录目录表失败：{error}"))?;
+            .map_err(|error| format!("Failed to create the session workdir table: {error}"))?;
         connection
             .execute_batch(CONVERSATION_TITLES_SCHEMA)
-            .map_err(|error| format!("创建会话标题目录表失败：{error}"))?;
+            .map_err(|error| format!("Failed to create the session title table: {error}"))?;
         connection
             .execute_batch(crate::session_deletion::SCHEMA)
-            .map_err(|error| format!("初始化 Session 删除清单失败：{error}"))?;
+            .map_err(|error| format!("Failed to initialize session deletion manifest: {error}"))?;
         connection
             .execute_batch(crate::collaboration::scope_domain::SCHEMA)
             .map_err(|e| e.to_string())?;
@@ -419,7 +419,7 @@ impl ConversationCatalog {
                 )
                 .map_err(|e| e.to_string())?;
             if count != ids.len() {
-                return Err("清理清单在销账前发生变化。".into());
+                return Err("Cleanup manifest changed before settlement.".into());
             }
         }
         transaction.commit().map_err(|e| e.to_string())?;
@@ -583,7 +583,7 @@ impl ConversationCatalog {
                      FROM workspaces w LEFT JOIN session_workdirs d ON d.workspace_id=w.workspace_id
                      ORDER BY w.created_at, w.workspace_id",
                 )
-                .map_err(|error| format!("读取 workspace catalog 失败：{error}"))?;
+                .map_err(|error| format!("Failed to read workspace catalog: {error}"))?;
             let rows = statement
                 .query_map([], |row| {
                     Ok(ConversationWorkspaceRecord {
@@ -595,17 +595,17 @@ impl ConversationCatalog {
                         session_workdir: row.get(5)?,
                     })
                 })
-                .map_err(|error| format!("读取 workspace catalog 失败：{error}"))?;
+                .map_err(|error| format!("Failed to read workspace catalog: {error}"))?;
             for row in rows {
-                catalog
-                    .workspaces
-                    .push(row.map_err(|error| format!("解码 workspace catalog 失败：{error}"))?);
+                catalog.workspaces.push(
+                    row.map_err(|error| format!("Failed to decode workspace catalog: {error}"))?,
+                );
             }
         }
         {
             let mut statement = connection
                 .prepare("SELECT project_id, title, created_at, updated_at FROM projects WHERE NOT EXISTS(SELECT 1 FROM collab_hidden_domains WHERE domain=project_id)")
-                .map_err(|error| format!("读取 project catalog 失败：{error}"))?;
+                .map_err(|error| format!("Failed to read project catalog: {error}"))?;
             let rows = statement
                 .query_map([], |row| {
                     Ok(ConversationProjectRecord {
@@ -616,11 +616,11 @@ impl ConversationCatalog {
                         updated_at: row.get(3)?,
                     })
                 })
-                .map_err(|error| format!("读取 project catalog 失败：{error}"))?;
+                .map_err(|error| format!("Failed to read project catalog: {error}"))?;
             for row in rows {
-                catalog
-                    .projects
-                    .push(row.map_err(|error| format!("解码 project catalog 失败：{error}"))?);
+                catalog.projects.push(
+                    row.map_err(|error| format!("Failed to decode project catalog: {error}"))?,
+                );
             }
             for project in &mut catalog.projects {
                 let mut binding_statement = connection
@@ -628,13 +628,15 @@ impl ConversationCatalog {
                         "SELECT workspace_id FROM project_workspace_bindings
                          WHERE project_id=?1 ORDER BY position",
                     )
-                    .map_err(|error| format!("读取 project binding 失败：{error}"))?;
+                    .map_err(|error| format!("Failed to read project binding: {error}"))?;
                 let bindings = binding_statement
                     .query_map(params![project.id], |row| row.get::<_, String>(0))
-                    .map_err(|error| format!("读取 project binding 失败：{error}"))?;
+                    .map_err(|error| format!("Failed to read project binding: {error}"))?;
                 for binding in bindings {
                     project.workspace_ids.push(
-                        binding.map_err(|error| format!("解码 project binding 失败：{error}"))?,
+                        binding.map_err(|error| {
+                            format!("Failed to decode project binding: {error}")
+                        })?,
                     );
                 }
             }
@@ -646,7 +648,7 @@ impl ConversationCatalog {
                             s.workspace_bindings_json, s.profile_id, s.created_at, s.updated_at, t.source
                      FROM session_catalog s LEFT JOIN conversation_titles t ON t.session_id=s.session_id",
                 )
-                .map_err(|error| format!("读取 session catalog 失败：{error}"))?;
+                .map_err(|error| format!("Failed to read session catalog: {error}"))?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((
@@ -660,7 +662,7 @@ impl ConversationCatalog {
                         row.get::<_, Option<String>>(7)?,
                     ))
                 })
-                .map_err(|error| format!("读取 session catalog 失败：{error}"))?;
+                .map_err(|error| format!("Failed to read session catalog: {error}"))?;
             for row in rows {
                 let (
                     id,
@@ -671,7 +673,7 @@ impl ConversationCatalog {
                     created_at,
                     updated_at,
                     title_source,
-                ) = row.map_err(|error| format!("解码 session catalog 失败：{error}"))?;
+                ) = row.map_err(|error| format!("Failed to decode session catalog: {error}"))?;
                 catalog.sessions.push(ConversationSessionRecord {
                     id,
                     title,
@@ -681,7 +683,7 @@ impl ConversationCatalog {
                         .transpose()?,
                     project_id,
                     workspace_bindings: serde_json::from_str(&bindings)
-                        .map_err(|error| format!("Session binding display 已损坏：{error}"))?,
+                        .map_err(|error| format!("Corrupt session binding display: {error}"))?,
                     profile_id,
                     created_at,
                     updated_at,
@@ -715,12 +717,14 @@ impl ConversationCatalog {
                 .as_deref()
                 .is_some_and(|session_id| !declared_session_ids.contains(session_id))
             {
-                return Err("Host-owned attachment workspace 引用了不存在的 Session。".to_string());
+                return Err(
+                    "Host-owned attachment workspace references a missing session.".to_string(),
+                );
             }
             if !workspace_ids.insert(workspace.workspace_id.as_str())
                 || !canonical_roots.insert(workspace.canonical_root.as_str())
             {
-                return Err("Workspace catalog 包含重复身份或路径。".to_string());
+                return Err("Duplicate ID or path in workspace catalog.".to_string());
             }
         }
         let mut project_ids = std::collections::HashSet::new();
@@ -728,13 +732,16 @@ impl ConversationCatalog {
             validate_record_id("projectId", &project.id)?;
             validate_title(&project.title)?;
             if !project_ids.insert(project.id.as_str()) {
-                return Err("Project catalog 包含重复 projectId。".to_string());
+                return Err("Duplicate projectId in project catalog.".to_string());
             }
             let mut bindings = std::collections::HashSet::new();
             for workspace_id in &project.workspace_ids {
                 if !workspace_ids.contains(workspace_id.as_str()) || !bindings.insert(workspace_id)
                 {
-                    return Err(format!("项目 {} 的 workspace binding 无效。", project.id));
+                    return Err(format!(
+                        "Invalid workspace binding for project {}.",
+                        project.id
+                    ));
                 }
             }
         }
@@ -743,14 +750,17 @@ impl ConversationCatalog {
             validate_record_id("sessionId", &session.id)?;
             validate_title(&session.title)?;
             if !session_ids.insert(session.id.as_str()) {
-                return Err("Session catalog 包含重复 sessionId。".to_string());
+                return Err("Duplicate sessionId in session catalog.".to_string());
             }
             if session
                 .project_id
                 .as_deref()
                 .is_some_and(|id| !project_ids.contains(id))
             {
-                return Err(format!("会话 {} 引用了不存在的项目。", session.id));
+                return Err(format!(
+                    "Session {} references a missing project.",
+                    session.id
+                ));
             }
             let mut bindings = std::collections::HashSet::new();
             for binding in &session.workspace_bindings {
@@ -763,7 +773,7 @@ impl ConversationCatalog {
                     || !bindings.insert(binding.workspace_id.as_str())
                 {
                     return Err(format!(
-                        "会话 {} 的 workspace creation snapshot 无效。",
+                        "Invalid workspace creation snapshot for session {}.",
                         session.id
                     ));
                 }
@@ -774,9 +784,10 @@ impl ConversationCatalog {
 }
 
 pub(crate) fn canonical_folder_path(path: &str) -> Result<String, String> {
-    let canonical = fs::canonicalize(path).map_err(|error| format!("本地文件夹不可用：{error}"))?;
+    let canonical =
+        fs::canonicalize(path).map_err(|error| format!("Local folder unavailable: {error}"))?;
     if !canonical.is_dir() {
-        return Err("项目路径必须是本地文件夹。".to_string());
+        return Err("Project path must be a local folder.".to_string());
     }
     Ok(canonical.to_string_lossy().to_string())
 }
@@ -810,10 +821,10 @@ pub(crate) fn automatic_conversation_title(value: &str) -> String {
 fn verify_version(connection: &Connection) -> Result<(), String> {
     let version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|error| format!("读取 Catalog Store 版本失败：{error}"))?;
+        .map_err(|error| format!("Failed to read catalog store version: {error}"))?;
     if version != CATALOG_VERSION {
         return Err(format!(
-            "Catalog Store schema {version} 不是当前 schema {CATALOG_VERSION}。"
+            "Catalog store schema {version} differs from current schema {CATALOG_VERSION}."
         ));
     }
     verify_tables(connection)
@@ -832,9 +843,9 @@ fn verify_tables(connection: &Connection) -> Result<(), String> {
                 params![name],
                 |row| row.get(0),
             )
-            .map_err(|error| format!("验证 Catalog Store 失败：{error}"))?;
+            .map_err(|error| format!("Catalog store validation failed: {error}"))?;
         if !present {
-            return Err(format!("Catalog Store 缺少 {name} 表。"));
+            return Err(format!("Missing catalog store table {name}."));
         }
     }
     Ok(())
@@ -859,19 +870,19 @@ fn sqlite_is_empty(connection: &Connection) -> Result<bool, String> {
             [],
             |row| row.get(0),
         )
-        .map_err(|error| format!("检查 Catalog Store 失败：{error}"))
+        .map_err(|error| format!("Catalog store inspection failed: {error}"))
 }
 
 fn validate_title(value: &str) -> Result<(), String> {
     if value.is_empty() || value.chars().count() > 120 || value.chars().any(char::is_control) {
-        return Err("名称必须是 1 到 120 个可显示字符。".to_string());
+        return Err("Name must contain 1 to 120 printable characters.".to_string());
     }
     Ok(())
 }
 
 fn validate_record_id(field: &str, value: &str) -> Result<(), String> {
     if !achbit_kernel_abi::valid_session_identity(value) {
-        return Err(format!("{field} 不是有效本地标识。"));
+        return Err(format!("Invalid local ID in {field}."));
     }
     Ok(())
 }
@@ -1082,7 +1093,7 @@ mod tests {
         assert!(reopened
             .write_rows(&path, vec![], Some(project.clone()), None)
             .unwrap_err()
-            .contains("正在删除"));
+            .contains("being deleted"));
         assert!(reopened
             .write_rows(
                 &path,

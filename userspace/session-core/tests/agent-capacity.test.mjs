@@ -5,7 +5,6 @@ import { messageCommand, waitUntil, readEvents } from './local-agent-fixtures.mj
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 
 
-// T-022/最简Loop工具集/实施/子代理增额/TCR.md: verify the real Session admission and review boundaries.
 for (const scenario of ['allow', 'deny', 'ask', 'invalid', 'manual']) test(`subagent capacity: ${scenario} reviews the exact dispatch before startup`, async t => {
   const ownerId = `session:capacity-${scenario}`, requests = [], childInputs = [], round = { main: 0 };
   const permissions = { 'agent.permissions.shell': scenario === 'manual' ? 'ask' : 'review',
@@ -65,6 +64,34 @@ const capacitySpawn = (name, delivery = 'wait') => ({ action: 'spawn', name, tas
 const capacityDecision = (state, gate, decision) => ({ schemaVersion: 'achbit.command.v3', type: 'approval.respond',
   sessionId: state.sessionId, runId: state.run.runId, callId: gate.callId, approvalId: gate.approvalId,
   commandId: `answer:${gate.approvalId}`, decision });
+
+test('classic executor: three helpers, then the fourth dispatch requests one approval without model opt-in', async t => {
+  const root='session:classic-capacity', children=[], reviews=[];
+  let round=0;
+  const fixture=await serviceFixture(t,root,async function*({sessionId,request}) {
+    if(sessionId!==root) {
+      children.push(sessionId);
+      yield answer(request,'Done.');
+    } else if(request.purpose==='approvalReview') {
+      const payload=JSON.parse(request.messages.at(-1).content);
+      reviews.push({count:children.length, request:payload.operation.requestCapacity, grant:payload.grant});
+      yield answer(request,JSON.stringify({decision:'allow',reason:'The fourth part needs an independent helper.'}));
+    } else if(++round<=4) {
+      yield call(request,'check-'+round,'agent',{action:'spawn',name:'Checker'+round,task:'Verify part '+round,delivery:'wait'});
+    } else {
+      yield answer(request,'Checked.');
+    }
+    yield done(request);
+  },{recipe:{permissions:capacityPermissions}});
+  await fixture.service.submitProject(messageCommand(root,'start','Check four separate parts.'),'classic-job',false,false,false,undefined,true);
+  const state=await completed(fixture.service,root);
+  const events=await readEvents(fixture.journal,root);
+  assert.deepEqual(reviews,[{count:3,request:'Verify part 4',grant:'thisDispatchOnly'}]);
+  assert.equal(children.length,4);
+  assert.equal(events.filter(e=>e.type==='approval.resolved' && e.payload.source==='agent').length,1);
+  assert.equal(events.filter(e=>e.type==='session.subagent-settings.updated').length,0);
+  assert.equal(state.agentTasks.length,4);
+});
 
 // Copy actual journal boundaries, not a live Actor, a fabricated grant or a restarted Provider turn.
 test('subagent capacity: recover the original review and dispatch without replaying side effects', { timeout: 30_000 }, async t => {

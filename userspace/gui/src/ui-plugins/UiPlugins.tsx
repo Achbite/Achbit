@@ -381,7 +381,7 @@ export function UiPluginSlotView({
       <button type="button" onClick={() => context?.refresh(entry.path)}>{t(localized, 'achbitGui.statusAction.retry')}</button>
     </div>}
     {entry?.status === 'loading' && <div key="plugin-loading" {...identity.part('loading')} className="ui-plugin-loading" role="status">
-      {localized === 'zh-CN' ? '正在更新展示插件…' : 'Updating display plugin…'}
+      {t(localized, 'conversation.uiPlugins.updatingDisplayPlugin')}
     </div>}
   </>;
 }

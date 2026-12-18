@@ -8,11 +8,15 @@ use tokio::sync::watch;
 pub(crate) mod activity;
 mod appointment;
 mod attempt_mail;
+mod bindings;
 mod catalog_writer;
 pub(crate) mod checkpoint_context;
+mod classic;
+mod direct;
 mod entities;
 mod external_inbox;
 mod retirement;
+mod workflow;
 pub(crate) use external_inbox::{offer_external_mail, resolve_external_mail, ExternalMailReceipt};
 mod failure_reviewer_config;
 mod file_approval;
@@ -530,7 +534,17 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
             };
             cmd["maxConcurrent"] = json!(limit);
         }
-        let model_options = if internal
+        let model_options = if matches!(
+            action.as_str(),
+            "native.next"
+                | "template.save"
+                | "template.apply"
+                | "member.save"
+                | "member.createForSession"
+                | "team.setClassic"
+                | "registry.save"
+                | "task.create"
+        ) || internal
             && matches!(action.as_str(), "member.configureModel" | "project.context")
         {
             let gui = match state.gui.lock() {
@@ -539,7 +553,16 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                     return ApiResponse::error("collaboration_store", "Host catalog lock failed")
                 }
             };
-            Some(crate::local_agent_api::available_agent_models(&gui))
+            Some(
+                if matches!(action.as_str(), "member.configureModel" | "project.context") {
+                    crate::local_agent_api::available_agent_models(&gui)
+                } else {
+                    // Never prepare provider connections or read credentials to poll the work queue.
+                    gui.llm_profiles.usable().map(|settings| settings["profiles"].as_array()
+                    .into_iter().flatten().filter(|p| crate::llm_profile_value_is_enabled(p))
+                    .map(|p| json!({"profileId":p["id"],"name":p["name"],"model":p["model"]})).collect())
+                },
+            )
         } else {
             None
         };
@@ -561,7 +584,8 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                 if let Some(options) = model_options.as_ref().filter(|_| cmd["action"] == "member.configureModel") {
                     return configure_model(db, &cmd, options.as_deref().map_err(String::as_str));
                 }
-                let mut result = dispatch(db, &cmd, internal)?;
+                let profiles = model_options.as_ref().map_or(Ok(&[][..]), |options| options.as_deref().map_err(String::as_str));
+                let mut result = dispatch_with_profiles(db, &cmd, internal, profiles)?;
                 if cmd["action"] == "project.context" && result["availableExecutors"].is_array() {
                     if let Some(Ok(profiles)) = &model_options {
                         result["availableNativeProfiles"] = json!(profiles.iter().map(|m| json!({
@@ -763,10 +787,22 @@ fn configure_model(db: &Connection, v: &Value, models: Result<&[Value], &str>) -
     })
 }
 
-fn dispatch(db: &Connection, v: &Value, internal: bool) -> R<Value> {
-    scope_domain::command(db, v, internal, |cmd| dispatch_storage(db, cmd, internal))
+fn dispatch_with_profiles(
+    db: &Connection,
+    v: &Value,
+    internal: bool,
+    profiles: model_config::Profiles<'_>,
+) -> R<Value> {
+    scope_domain::command(db, v, internal, |cmd| {
+        dispatch_storage(db, cmd, internal, profiles)
+    })
 }
-fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
+fn dispatch_storage(
+    db: &Connection,
+    v: &Value,
+    internal: bool,
+    profiles: model_config::Profiles<'_>,
+) -> R<Value> {
     let action = req(v, "action")?;
     if matches!(
         action,
@@ -781,11 +817,16 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         if action == "template.delete" {
             return templates::delete(db, v);
         }
-        return templates::save(db, v);
+        return templates::save(db, v, profiles);
     }
     if action.starts_with("registry.") {
         if internal {
             return fail("Registration management requires Host user authorization");
+        }
+        if action == "registry.save" && v["entity"]["kind"] == "native" {
+            let mut cmd = v.clone();
+            model_config::normalize(&mut cmd["entity"], profiles)?;
+            return entities::registry_action(db, action, &cmd);
         }
         return entities::registry_action(db, action, v);
     }
@@ -815,7 +856,7 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         _ => {}
     }
     if internal && action == "native.next" {
-        return native::next(db, v["maxConcurrent"].as_i64().unwrap_or(4));
+        return native::next(db, v["maxConcurrent"].as_i64().unwrap_or(4), profiles);
     }
     if internal && action == "native.parkRecovered" {
         return recovery::park(db, v);
@@ -881,7 +922,9 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
     let who = from.as_ref().and_then(|m| opt(m, "id"));
     match action {
         "pairing.issue" | "pairing.revoke" if !internal => pairing::manage(db, p, v),
-        "template.apply" if !internal => repeat(db, p, "@user", v, || templates::apply(db, p, v)),
+        "template.apply" if !internal => {
+            repeat(db, p, "@user", v, || templates::apply(db, p, v, profiles))
+        }
         "source.ingest" if !internal => repeat(db, p, "@source", v, || {
             let root = team::command_root(db, p, v)?;
             let mut payload = json!({"source":id(v,"source")?,"sourceId":id(v,"sourceId")?,"text":req(v,"text")?,"tags":strings(v,"tags")?});
@@ -911,6 +954,9 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         "team.setFailureReviewer" => repeat(db, p, who.unwrap_or("@user"), v, || {
             failure_reviewer_config::configure(db, p, v, from.as_ref())
         }),
+        "team.setClassic" if !internal => {
+            repeat(db, p, "@user", v, || classic::configure(db, p, v, profiles))
+        }
         "team.setCustomizationPolicy" if !internal => {
             repeat(db, p, "@user", v, || appointment::policy(db, p, v))
         }
@@ -923,7 +969,11 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         "member.createForSession" if internal => {
             let owner = from.as_ref().unwrap();
             repeat(db, p, member_id(owner)?, v, || {
-                appointment::create(db, p, v, owner)
+                let mut cmd = v.clone();
+                if cmd.get("registrationId").is_some() {
+                    model_config::normalize_member(db, &mut cmd, profiles)?;
+                }
+                appointment::create(db, p, &cmd, owner)
             })
             .map(model_view::member)
         }
@@ -944,9 +994,12 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
         "events.read" if !internal => {
             source::event_page(db, p, v["afterSequence"].as_i64().unwrap_or(0))
         }
-        "member.save" | "rule.save" | "rule.preview" if !internal => {
-            entities::project_action(db, p, action, v)
+        "member.save" if !internal => {
+            let mut cmd = v.clone();
+            model_config::normalize_member(db, &mut cmd["entity"], profiles)?;
+            entities::project_action(db, p, action, &cmd)
         }
+        "rule.save" | "rule.preview" if !internal => entities::project_action(db, p, action, v),
         "task.opinion" if internal => {
             let owner = from
                 .as_ref()
@@ -962,14 +1015,20 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
             })
         }
         "task.review" => repeat(db, p, who.unwrap_or("@user"), v, || {
-            work::review(db, p, v, from.as_ref())
+            let mut task = work::review(db, p, v, from.as_ref())?;
+            if let Some(actor) = &from {
+                if let Some(status) = review::order_status(db, p, v, actor, &task)? {
+                    task["orderAcceptance"] = status;
+                }
+            }
+            Ok(task)
         }),
         "task.create" | "task.retry" | "task.cancel" => {
             repeat(db, p, who.unwrap_or("@user"), v, || {
-                let task = work::task_action(db, p, action, v, from.as_ref())?;
                 if action != "task.create" {
-                    return Ok(task);
+                    return work::task_action(db, p, action, v, from.as_ref());
                 }
+                let task = work::create_task(db, p, v, from.as_ref(), Some(profiles))?;
                 let origin = if !internal {
                     let mut origin = json!({"taskId":task["id"]});
                     if v.get("scopeSessionId").is_some() {
@@ -983,7 +1042,9 @@ fn dispatch_storage(db: &Connection, v: &Value, internal: bool) -> R<Value> {
                 } else {
                     None
                 };
-                opinion::configure_delivery(db, p, v, review::link_request(db, p, task, origin)?)
+                let task = review::link_request(db, p, task, origin)?;
+                let task = workflow::dispatch(db, p, task, from.as_ref(), v)?;
+                opinion::configure_delivery(db, p, v, task)
             })
         }
         "task.claim" | "task.settle" | "task.bind" if internal => {

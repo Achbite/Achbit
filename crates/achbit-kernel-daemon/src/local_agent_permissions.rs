@@ -349,7 +349,7 @@ impl KernelPermissionModel {
                     {
                         return Err(LocalAgentStoreError::new(
                             "plan_confirmation_required",
-                            "本次任务的计划须由用户确认。",
+                            "The user must confirm this task plan.",
                         ));
                     }
                     if payload["source"] == "agent" {

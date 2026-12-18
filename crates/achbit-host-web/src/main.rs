@@ -93,7 +93,7 @@ async fn main() {
     let daemon_host_token = required_local_token(HOST_SHELL_TOKEN_ENV, is_valid_host_shell_token);
     assert!(
         host_ui_token != daemon_host_token,
-        "Host UI 与 daemon 必须使用不同的本地连接令牌"
+        "Host UI and daemon must use distinct local connection tokens."
     );
     let instance_id = required_instance_id();
     let addr: SocketAddr = format!("{host}:{port}").parse().expect("valid host/port");
@@ -397,7 +397,7 @@ async fn proxy_api(
             return ApiResponse::error(
                 "proxy_body_read_failed",
                 format!(
-                    "请求读取失败（单次限额 {} MiB）：{error}",
+                    "Request read failed (limit {} MiB): {error}",
                     body_limit / 1024 / 1024
                 ),
             )

@@ -100,7 +100,7 @@ export interface LocalAgentState {
   refreshPluginCatalog(): Promise<void>;
   startNewSession(projectId?: string | null): void;
   activateSession(sessionId: string): Promise<void>;
-  selectModel(profileId: string, effort: LlmReasoningEffort | null): Promise<boolean>;
+  selectModel(profileId: string, effort: LlmReasoningEffort | null, onlyFor?: {sessionId: string}): Promise<boolean>;
   setSubagentSettings(patches: Partial<AgentSettings>): Promise<void>;
   setCollaborationRole(role: 'standard' | 'planner'): Promise<void>;
   prepareDraftCollaboration(): Promise<void>;

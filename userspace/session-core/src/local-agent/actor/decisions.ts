@@ -19,7 +19,7 @@ export async function handlePermissions(
   command: Extract<ConversationCommand, { type: 'session.permissions.set' }>,
 ): Promise<CommandReply> {
   try { validatePermissionPatches(command.patches); }
-  catch { return port.recordRejection(command, 'permission_settings_invalid', '权限设置无效。'); }
+  catch { return port.recordRejection(command, 'permission_settings_invalid', 'Invalid permission settings.'); }
   const snapshot = await port.loadSnapshot();
   const events: NewSessionEvent[] = [{ type: 'session.permissions.updated', sessionId: port.sessionId,
     payload: { commandId: command.commandId, patches: command.patches } }];
@@ -38,7 +38,7 @@ export async function handlePermissions(
     const plan = active && snapshot.state.plans.find(item => item.planId === active.planId && item.revision === active.revision);
     if (plan && snapshot.state.run?.runId === plan.runId && !isTerminal(snapshot.state.run.status)) events.push({
       type: 'plan.invalidated', sessionId: port.sessionId, runId: plan.runId,
-      payload: { planId: plan.planId, revision: plan.revision, sourceFactRef: command.commandId, reason: 'Plan 已关闭。' } });
+      payload: { planId: plan.planId, revision: plan.revision, sourceFactRef: command.commandId, reason: 'The plan is closed.' } });
   }
   const reply = await port.commitCommand(command, events, acceptedReply(command));
   let reviewStarted = false;
@@ -78,12 +78,12 @@ export async function handleInteraction(
     if (!interaction || run?.runId !== command.runId || !['running', 'waiting'].includes(run.status)
       || !continuing && (run.status !== 'waiting' || run.waitingReason !== 'userInput')) {
       return port.commitCommandWithinWrite(command, [], { ...acceptedReply(command), status: 'rejected',
-        error: { code: 'interaction_not_pending', message: '该交互请求已经关闭或不属于当前运行。' } });
+        error: { code: 'interaction_not_pending', message: 'The interaction is closed or belongs to another run.' } });
     }
     const response = command.response.trim();
     if (!validInteractionResponse(interaction, response)) {
       return port.commitCommandWithinWrite(command, [], { ...acceptedReply(command), status: 'rejected',
-        error: { code: 'interaction_response_invalid', message: '响应不符合当前交互请求。' } });
+        error: { code: 'interaction_response_invalid', message: 'The response does not match the current interaction.' } });
     }
     const messageId = port.nextId('message');
     const events: NewSessionEvent[] = [continuing ? {
@@ -130,11 +130,11 @@ export async function handleApproval(
     return await port.recordRejection(
       command,
       'approval_not_pending',
-      '该 effect 裁决已经关闭或不属于当前运行。',
+      'The effect decision is closed or belongs to another run.',
     );
   }
   if (command.authorizationScope && (command.decision !== 'allow' || !(approval.preview.authorizationScopes ?? [approval.preview.authorizationScope]).includes(command.authorizationScope))) {
-    return await port.recordRejection(command, 'approval_scope_invalid', '当前操作未提供该授权范围。');
+    return await port.recordRejection(command, 'approval_scope_invalid', 'This action does not offer the requested authorization scope.');
   }
   const reply = await port.commitCommand(
     command,
@@ -180,18 +180,18 @@ export async function handlePlan(
     return await port.recordRejection(
       command,
       'plan_not_pending',
-      '该 Plan 已关闭、已变化或不属于当前运行。',
+      'The plan is closed, has changed or belongs to another run.',
     );
   }
   if (command.response.kind === 'confirm' && plan.workspaceRequests?.some(request =>
     !snapshot.state.workspaceBindings.some(binding => binding.workspaceId === request.workspaceId))) {
-    return port.recordRejection(command, 'plan_workspace_binding_required', '请先确认将所列目录加入工作区。');
+    return port.recordRejection(command, 'plan_workspace_binding_required', 'Confirm adding the listed directories to the workspace first.');
   }
   if (command.response.kind === 'requestRevision' && !command.response.text.trim()) {
     return await port.recordRejection(
       command,
       'plan_response_invalid',
-      'Plan 修订说明不能为空。',
+      'Plan revision notes cannot be empty.',
     );
   }
 

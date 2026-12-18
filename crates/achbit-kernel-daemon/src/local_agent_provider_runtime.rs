@@ -123,7 +123,7 @@ impl ProviderRuntimeRegistry {
             if existing.snapshot.provider_runtime_ref != binding.snapshot.provider_runtime_ref
                 || existing.snapshot.profile_id != binding.snapshot.profile_id
             {
-                return Err("当前 run 已绑定其他 Provider runtime。".to_string());
+                return Err("Run already bound to another provider runtime.".to_string());
             }
             return Ok(());
         }
@@ -144,7 +144,7 @@ impl ProviderRuntimeRegistry {
             || profile_id.trim() != profile_id
             || profile_id.is_empty()
         {
-            return Err("Provider runtime identity 无效。".to_string());
+            return Err("Invalid provider runtime identity.".to_string());
         }
         let key = ProviderRunKey::new(session_id, run_id, provider_runtime_ref);
         if let Some(binding) = self.lock()?.get(&key).cloned() {
@@ -153,12 +153,12 @@ impl ProviderRuntimeRegistry {
                 || binding.snapshot.reasoning_effort_override.as_deref()
                     != reasoning_effort_override
             {
-                return Err("当前 run 的 Provider runtime identity 不一致。".to_string());
+                return Err("Provider runtime identity mismatch for this run.".to_string());
             }
             return Ok(binding);
         }
 
-        Err("当前 run 的 Provider runtime 绑定已丢失；可读取历史并开始新的 run。".to_string())
+        Err("Provider runtime binding lost. History is available. Start a new run.".to_string())
     }
 
     pub(crate) fn release(&self, session_id: &str, run_id: &str) -> Result<(), String> {
@@ -178,7 +178,7 @@ impl ProviderRuntimeRegistry {
     {
         self.bindings
             .lock()
-            .map_err(|_| "Provider runtime registry 锁已损坏。".to_string())
+            .map_err(|_| "Provider runtime registry lock poisoned.".to_string())
     }
 }
 
@@ -209,11 +209,11 @@ fn capture_binding(
     let mut profile = resolve_llm_profile(gui, Some(&profile_id))?;
     if let Some(model) = agent_model {
         if model["profileId"] != profile_id {
-            return Err("子代理模型必须沿用创建时的实例配置。".into());
+            return Err("Subagents must retain their original instance model settings.".into());
         }
         profile.model = model["model"]
             .as_str()
-            .ok_or("子代理缺少实例模型。")?
+            .ok_or("Missing subagent instance model.")?
             .into();
         profile.thinking = model["thinking"].as_str().map(str::to_owned);
         profile.reasoning_effort = model["reasoningEffort"].as_str().map(str::to_owned);
@@ -223,19 +223,21 @@ fn capture_binding(
     let configured_window = profile
         .context_window_tokens
         .filter(|value| *value > 0)
-        .ok_or_else(|| "LLM Profile 缺少正数 contextWindowTokens。".to_string())?;
+        .ok_or_else(|| "LLM profile requires positive contextWindowTokens.".to_string())?;
     let max_output_tokens = profile
         .max_output_tokens
         .filter(|value| *value > 0)
-        .ok_or_else(|| "LLM Profile 缺少正数 maxOutputTokens。".to_string())?;
+        .ok_or_else(|| "LLM profile requires positive maxOutputTokens.".to_string())?;
     if u64::from(max_output_tokens) >= configured_window {
-        return Err("LLM Profile 的 maxOutputTokens 必须小于 contextWindowTokens。".to_string());
+        return Err(
+            "LLM profile maxOutputTokens must be less than contextWindowTokens.".to_string(),
+        );
     }
 
     let minimum_output_tokens =
         crate::llm_protocol::minimum_output_tokens(&profile, max_output_tokens);
     if minimum_output_tokens.is_some_and(|minimum| minimum > max_output_tokens) {
-        return Err("手动 thinking 的 maxOutputTokens 必须大于 1024。".into());
+        return Err("Manual thinking requires maxOutputTokens above 1024.".into());
     }
     let context_window_tokens = resolved_context_window(&profile, configured_window);
     // Usage from the transport and the durable runtime must describe the same window.
@@ -260,7 +262,7 @@ fn capture_binding(
             "responses" => "responses",
             "anthropic" => "anthropicMessages",
             "ollama" => "ollamaChat",
-            _ => return Err("LLM Profile kind 无法映射到 Provider API surface。".to_string()),
+            _ => return Err("Cannot map LLM profile kind to a provider API surface.".to_string()),
         },
         hosted_web_search: match profile.hosted_web_search.as_deref() {
             Some("web_search") if profile.provider_flavor.as_deref() == Some("openai") => {
@@ -270,7 +272,7 @@ fn capture_binding(
             // Kimi use the search API selected by the run's Kernel adapter.
             Some("web_search") => "none",
             None => "none",
-            Some(_) => return Err("LLM Profile hostedWebSearch 无法映射。".to_string()),
+            Some(_) => return Err("Cannot map LLM profile hostedWebSearch.".to_string()),
         },
     };
     Ok(ProviderRuntimeBinding {
@@ -345,9 +347,9 @@ fn selected_profile_id(gui: &GuiState, requested: Option<&str>) -> Result<String
             .get("defaultProfileId")
             .and_then(Value::as_str)
     });
-    let profile_id = selected.ok_or_else(|| "没有配置默认 LLM Profile。".to_string())?;
+    let profile_id = selected.ok_or_else(|| "No default LLM profile configured.".to_string())?;
     if profile_id.is_empty() || profile_id.trim() != profile_id {
-        return Err("LLM Profile id 无效。".to_string());
+        return Err("Invalid LLM profile ID.".to_string());
     }
     selected_profile(gui, profile_id)?;
     Ok(profile_id.to_string())
@@ -383,7 +385,7 @@ pub(crate) fn validate_instance_parameters(value: &Value) -> Result<(), String> 
             .as_deref()
             .is_some_and(|value| value != "web_search")
     {
-        return Err("子代理实例模型参数无效。".into());
+        return Err("Invalid subagent instance model parameters.".into());
     }
     crate::llm_profiles::validate_file_input_media_types(
         &parameters.kind,
@@ -403,7 +405,10 @@ fn apply_instance_parameters(
         || profile.kind != parameters.kind
         || profile.provider_flavor != parameters.provider_flavor
     {
-        return Err("子代理实例的模型服务类型已更改，原配置当前不可用。".into());
+        return Err(
+            "The subagent model service type changed. The original configuration is unavailable."
+                .into(),
+        );
     }
     profile.context_window_tokens = Some(parameters.context_window_tokens);
     profile.max_output_tokens = Some(parameters.max_output_tokens);
@@ -420,10 +425,10 @@ fn with_reasoning_override(
 ) -> Result<ResolvedLlmProfile, String> {
     if let Some(effort) = effort {
         if !matches!(effort, "low" | "medium" | "high" | "xhigh" | "max") {
-            return Err("对话推理强度无效。".to_string());
+            return Err("Invalid conversation reasoning effort.".to_string());
         }
         if profile.thinking.as_deref() == Some("disabled") {
-            return Err("当前 Profile 已关闭推理，不能覆盖推理强度。".to_string());
+            return Err("Reasoning effort cannot be overridden when reasoning is disabled in the current profile.".to_string());
         }
         profile.reasoning_effort = Some(effort.to_string());
     }
@@ -780,5 +785,5 @@ fn selected_profile<'a>(gui: &'a GuiState, profile_id: &str) -> Result<&'a Value
                 .iter()
                 .find(|profile| profile.get("id").and_then(Value::as_str) == Some(profile_id))
         })
-        .ok_or_else(|| format!("LLM Profile 不存在：{profile_id}"))
+        .ok_or_else(|| format!("LLM profile not found: {profile_id}"))
 }

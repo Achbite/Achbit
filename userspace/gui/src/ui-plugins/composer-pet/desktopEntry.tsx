@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { settingText, t, type UiLanguage } from '../../i18n';
 import { BuiltinSprite } from './BuiltinSprite';
 import { isBuiltinPet, PET_SETTING, petSize, type BuiltinPet } from './catalog';
-import { bindDesktopPetMenu, type DesktopMotion, type Grab, type Reaction } from './gestures';
+import { bindDesktopPetMenu, desktopDrag, type DesktopMotion } from './gestures';
 import { motions, skinPose, type PetBaseline } from './motion';
 import { initialPetState, mountPerch } from './perch';
 import type { PetTyping } from './typing';
@@ -26,28 +26,15 @@ function readPosition() {
   return null;
 }
 
-function desktopMotion(rail: HTMLElement) {
-  let pending = 0;
-  const move = async (grab: Grab, dropped: boolean) => {
-    try {
-      const position = await invoke<number[]>('achbit_pet_drag', { grab });
-      if (dropped) localStorage.setItem(positionKey, JSON.stringify(position));
-    } catch (error) { console.error('Pet position', error); }
-  };
-  const motion: DesktopMotion = {
-    cancelMove() {
-      cancelAnimationFrame(pending);
-      pending = 0;
-    },
-    move(grab, dropped) {
-      if (dropped) {
-        motion.cancelMove();
-        void move(grab, true);
-      } else if (!pending) {
-        pending = requestAnimationFrame(() => { pending = 0; void move(grab, false); });
-      }
-    },
-    react(reaction: Reaction) {
+function desktopMotion(rail: HTMLElement): DesktopMotion {
+  return {
+    ...desktopDrag(async (grab, dropped) => {
+      try {
+        const position = await invoke<number[]>('achbit_pet_drag', { grab, dropped });
+        if (dropped) localStorage.setItem(positionKey, JSON.stringify(position));
+      } catch (error) { console.error('Pet position', error); }
+    }),
+    react(reaction) {
       if (rail.dataset.reaction === reaction) {
         // The effect can finish before the pose. Restart it on a second tap.
         delete rail.dataset.reaction;
@@ -56,7 +43,6 @@ function desktopMotion(rail: HTMLElement) {
       rail.dataset.reaction = reaction;
     },
   };
-  return motion;
 }
 
 function DesktopActor({ id, size, language, baseline, activeCount }: Appearance) {

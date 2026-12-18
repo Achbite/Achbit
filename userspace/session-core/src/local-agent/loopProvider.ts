@@ -85,7 +85,7 @@ async function consumeProviderOutput(
     if (completed) {
       throw new LoopFailure(
         'provider_event_after_completion',
-        'Provider 在 completed 之后继续发送事件。',
+        'The provider sent another event after completing the response.',
       );
     }
     onEvent(event);
@@ -94,7 +94,7 @@ async function consumeProviderOutput(
     switch (event.type) {
       case 'tool.call.delta': {
         if (event.data.outputIndex !== undefined && orderedOutputItems.some((item) => item.outputIndex === event.data.outputIndex)) {
-          throw new LoopFailure('provider_output_delta_after_completion', '工具参数在完成后继续返回。');
+          throw new LoopFailure('provider_output_delta_after_completion', 'Tool arguments continued after completion.');
         }
         const preview = planPreview.append(event.data);
         if (preview) activity.updatePlanPreview(preview);
@@ -111,7 +111,7 @@ async function consumeProviderOutput(
           if (orderedOutputItems.some((output) => output.outputIndex === event.data.outputIndex)) {
             throw new LoopFailure(
               'provider_output_delta_after_completion',
-              'Provider 在 output item 完成后继续发送该 item 的正文增量。',
+              'The provider sent a text delta after completing the output item.',
             );
           }
           streamedTextByOutputIndex.set(
@@ -141,7 +141,7 @@ async function consumeProviderOutput(
         if (previous && event.data.outputIndex <= previous.outputIndex) {
           throw new LoopFailure(
             'provider_output_item_order_invalid',
-            'Provider output item 没有按原生 output_index 递增返回。',
+            'Provider output items are not in increasing output_index order.',
           );
         }
         const output = {
@@ -167,7 +167,7 @@ async function consumeProviderOutput(
         if (completeMessage) {
           throw new LoopFailure(
             'provider_message_duplicate',
-            'Provider 同一 turn 返回了多个最终消息。',
+            'The provider returned multiple final messages in one turn.',
           );
         }
         completeMessage = event.data;
@@ -192,17 +192,17 @@ async function consumeProviderOutput(
     }
   }
   throwIfAborted(signal);
-  if (!completed) throw new LoopFailure('provider_stream_incomplete', 'Provider 流未产生完成事件。');
+  if (!completed) throw new LoopFailure('provider_stream_incomplete', 'The provider stream ended without a completion event.');
   if (
     orderedOutputItems.length > 0
     && (completeMessage !== undefined || aggregateCalls.length > 0 || hostedWebSearchCalls.length > 0)
   ) {
     throw new LoopFailure(
       'provider_output_contract_mixed',
-      'Provider 同一 turn 混用了有序 output item 与聚合完成事件。',
+      'The provider mixed ordered output items and an aggregate completion in one turn.',
     );
   }
-  if (request.purpose === 'approvalReview' && hostedWebSearchCalls.length) throw new LoopFailure('approval_review_read_scope', '审批不能调用网络搜索。');
+  if (request.purpose === 'approvalReview' && hostedWebSearchCalls.length) throw new LoopFailure('approval_review_read_scope', 'Approval review cannot use web search.');
   if (completeMessage) {
     if (
       completeMessage.reasoningContent !== undefined
@@ -210,7 +210,7 @@ async function consumeProviderOutput(
     ) {
       throw new LoopFailure(
         'provider_reasoning_content_invalid',
-        'Provider 返回了空的 reasoningContent。',
+        'The provider returned empty reasoningContent.',
       );
     }
     if (
@@ -219,7 +219,7 @@ async function consumeProviderOutput(
     ) {
       throw new LoopFailure(
         'provider_reasoning_signature_invalid',
-        'Provider 返回了空的 reasoningSignature。',
+        'The provider returned an empty reasoningSignature.',
       );
     }
     if (
@@ -228,11 +228,11 @@ async function consumeProviderOutput(
     ) {
       throw new LoopFailure(
         'provider_reasoning_signature_without_content',
-        'Provider reasoningSignature 缺少对应 reasoningContent。',
+        'Provider reasoningSignature has no corresponding reasoningContent.',
       );
     }
     if (deltas && completeMessage.content !== deltas) {
-      throw new LoopFailure('provider_message_mismatch', 'Provider 最终消息与流式文本不一致。');
+      throw new LoopFailure('provider_message_mismatch', 'The final provider message differs from the streamed text.');
     }
     if (
       reasoningDeltas
@@ -240,7 +240,7 @@ async function consumeProviderOutput(
     ) {
       throw new LoopFailure(
         'provider_reasoning_message_mismatch',
-        'Provider 最终 reasoningContent 与流式 reasoning 不一致。',
+        'Final reasoningContent differs from streamed reasoning.',
       );
     }
     if (!deltas) {
@@ -277,7 +277,7 @@ async function consumeProviderOutput(
     if (existing) return existing;
     const id = deps.nextId('call');
     if (!id || id === native || logicalCallIds.has(id)) throw new LoopFailure('logical_call_identity_invalid',
-      'Session 必须为每个 Provider call 生成非空、唯一且不复用原生值的 LogicalCallId。');
+      'Each provider call requires a unique nonempty session LogicalCallId distinct from its native ID.');
     logicalCallIds.add(id);
     logicalCallByProviderCallId.set(native, id);
     return id;
@@ -339,7 +339,7 @@ async function consumeProviderOutput(
     if (deltas && outputText !== deltas) {
       throw new LoopFailure(
         'provider_output_text_mismatch',
-        'Provider 有序 message items 与流式文本不一致。',
+        'Ordered provider message items differ from the streamed text.',
       );
     }
     if (!deltas && outputText) {
@@ -408,7 +408,7 @@ async function consumeProviderOutput(
     if (!call.providerCallId || seenCalls.has(call.providerCallId)) {
       throw new LoopFailure(
         'provider_tool_call_duplicate',
-        'Provider 工具调用标识为空或重复。',
+        'Empty or duplicate provider tool call ID.',
       );
     }
     seenCalls.add(call.providerCallId);
@@ -419,7 +419,7 @@ async function consumeProviderOutput(
     if (!callId || seenHostedSearchCalls.has(callId)) {
       throw new LoopFailure(
         'provider_hosted_search_call_duplicate',
-        'Provider hosted search 调用标识为空或重复。',
+        'Empty or duplicate hosted search call ID.',
       );
     }
     seenHostedSearchCalls.add(callId);
@@ -429,7 +429,7 @@ async function consumeProviderOutput(
     if (seenHostedSearchCalls.has(block.providerCallId)) {
       throw new LoopFailure(
         'provider_hosted_search_call_duplicate',
-        'Provider hosted search 调用标识为空或重复。',
+        'Empty or duplicate hosted search call ID.',
       );
     }
     seenHostedSearchCalls.add(block.providerCallId);
@@ -451,7 +451,7 @@ async function consumeProviderOutput(
   if (declaredFinalMessages.some((block) => block !== finalOrderedMessage)) {
     throw new LoopFailure(
       'provider_output_message_phase_conflict',
-      'Provider 最终答复之后仍有消息或待处理调用。',
+      'The provider sent messages or left pending calls after its final reply.',
     );
   }
   const isContinuation = request.purpose === 'agent' && !hasCalls
@@ -460,7 +460,7 @@ async function consumeProviderOutput(
   if (decodedOutputBlocks.length > 0 && !hasCalls && !finalOrderedMessage && !isContinuation) {
     throw new LoopFailure(
       'provider_answer_empty',
-      'Provider 有序 output items 没有产生最终答复消息。',
+      'Ordered provider output items produced no final reply.',
     );
   }
   const orderedNarratives: Array<{ narrativeId: string; content: string }> = [];
@@ -499,7 +499,7 @@ async function consumeProviderOutput(
         if (!callId) {
           throw new LoopFailure(
             'provider_turn_call_fact_mismatch',
-            'Provider output toolCall 缺少对应的 Session LogicalCallId。',
+            'Missing session LogicalCallId for provider output toolCall.',
           );
         }
         const callBlock = {
@@ -533,7 +533,7 @@ async function consumeProviderOutput(
     ...(aggregateBlocks.length > 0 ? {
       toolCallInputs: aggregateBlocks.map((block): ProviderToolCallInput => {
         if (block.kind !== 'toolCall' && block.kind !== 'toolCallRejected') {
-          throw new LoopFailure('provider_tool_call_invalid', '聚合工具调用类型无效。');
+          throw new LoopFailure('provider_tool_call_invalid', 'Invalid aggregate tool call type.');
         }
         return {
           callId: logicalCallByProviderCallId.get(block.providerCallId)!,
@@ -613,7 +613,7 @@ async function consumeProviderOutput(
     if (interactionId === control.callId || interactionId === control.providerCallId) {
       throw new LoopFailure(
         'interaction_identity_invalid',
-        'InteractionId、LogicalCallId 与 ProviderCallId 必须是互不复用的独立身份。',
+        'InteractionId, LogicalCallId and ProviderCallId must be distinct.',
       );
     }
     return {
@@ -652,7 +652,7 @@ async function consumeProviderOutput(
   if (!answer) {
     throw new LoopFailure(
       'provider_answer_empty',
-      'Provider turn 正常结束，但没有产生最终答复文本。',
+      'The provider turn ended normally without final reply text.',
     );
   }
   return {

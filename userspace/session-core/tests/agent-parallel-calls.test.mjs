@@ -75,7 +75,6 @@ for (const scenario of [
   }
 });
 
-// TCR: T-020/locality-fix/revision-window/self-measure-01/TCR-session-send.md.
 // These are running Session actors, not a mocked message port. Hold the recipients through
 // the mixed turn so neither an idle-member rejection nor a second assignment can fake delivery.
 for (const kind of ['mixed','mixed-todo','receipt-lost','individual-failures','two-todos','exclusive','agent-only','agent-only-with-read']) test(`send batch: ${kind}`, async t => {

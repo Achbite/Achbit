@@ -97,7 +97,7 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
       <UiIcon name="subagents" size={16} />
       {data ? <MemberHistoryHeading data={data} language={language} conversation={conversation} scopedTasks={snapshot?.tasks} /> : <strong>{tr('memberHistory.title')}</strong>}
       {data && <IconButton icon="info" size="compact" aria-pressed={showDetails}
-        aria-label={language==='zh-CN'?'任务详情':'Task details'} title={language==='zh-CN'?'任务详情':'Task details'}
+        aria-label={t(language, 'collaboration.memberHistoryPage.taskDetails')} title={t(language, 'collaboration.memberHistoryPage.taskDetails')}
         onClick={()=>setShowDetails(open=>!open)}/>}
     </header>
     <AgentReaderBody viewKey={JSON.stringify([projectId,scopeSessionId,memberId,focusAttempt?.attemptId,focusAttempt?.anchor])}
@@ -238,7 +238,7 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
   return <div data-task-id={taskId} data-attempt-id={attempt.id} ref={anchor} tabIndex={-1} className="member-flow-attempt">
     {before!=null && <Button size="compact" disabled={readingOlder} onClick={()=>void loadEarlier('activity')}>{tr('memberReading.earlierActivity')}</Button>}
     {beforeMail!=null && <Button size="compact" disabled={readingOlder} onClick={()=>void loadEarlier('mail')}>
-      {language==='zh-CN'?'更早的通信':'Earlier messages'}</Button>}
+      {t(language, 'collaboration.memberHistoryPage.earlierMessages')}</Button>}
     {archiveError && <CollaborationErrorNotice language={language} error={archiveError.message} onRetry={()=>void loadEarlier(archiveError.kind)}/>}
     {current.status==='succeeded' && current.result && <div data-attempt-anchor="delivery" tabIndex={-1}>
       <ReadingMessage author="assistant" text={delivery?.text ?? current.result} itemId={delivery?.itemId ?? current.deliveryItemId}/>
@@ -262,7 +262,7 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
         run={current.runId} session={current.sessionId} status={current.status} language={language}/>}
     {expanded && <small className="member-flow-meta">{tr('attemptNumber',{n:task.attempts.findIndex(a=>a.id===attempt.id)+1})} · {tr(current.status)}</small>}
     {expanded && current.executionBackend?.kind === 'vendor-cli' && <small className="member-flow-meta" data-execution-backend="vendor-cli">
-      {language === 'zh-CN' ? '由成员 CLI 管理工具、登录和权限' : 'Tools, account and permissions managed by the member CLI'}</small>}
+      {t(language, 'collaboration.memberHistoryPage.cliManaged')}</small>}
     {expanded && current.executionBackend?.kind==='achbit-windows-lpac'  && <small className="member-flow-meta" data-execution-backend="achbit-windows-lpac">
       {tr('memberReading.windowsLpac')} · {t(language, current.executionBackend.networkAccess ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
     </small>}

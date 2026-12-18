@@ -1,4 +1,15 @@
 // Optional example: each control calls the existing Host view owner.
+const messages = {
+  'zh-CN': {
+    reader: '浏览器与预览', search: '搜索设置', filter: '筛选已加载文件', runtime: '显示运行环境文件',
+  },
+  'en-US': {
+    reader: 'Browser and preview', search: 'Search settings', filter: 'Filter loaded files', runtime: 'Show runtime files',
+  },
+};
+
+const labels = locale => messages[locale] ?? messages['en-US'];
+
 export default {
   apply(context) {
     context.addStyle(`
@@ -55,7 +66,7 @@ export default {
         if (next.kind !== 'region' || next.data?.kind !== 'conversationHeader') return;
         title.textContent = next.data.title;
         title.title = next.data.project?.title ?? '';
-        reader.textContent = next.locale === 'zh-CN' ? '浏览器与预览' : 'Browser and preview';
+        reader.textContent = labels(next.locale).reader;
         reader.disabled = !next.data.reader.canOpen;
         reader.setAttribute('aria-pressed', String(next.data.reader.visible));
       };
@@ -72,7 +83,7 @@ export default {
         if (next.kind !== 'region' || next.data?.kind !== 'settingsNavigation') return;
         const data = next.data;
         search.value = data.searchQuery;
-        search.placeholder = next.locale === 'zh-CN' ? '搜索设置' : 'Search settings';
+        search.placeholder = labels(next.locale).search;
         search.setAttribute('aria-label', search.placeholder);
         updateButtons(pages, data.pages, (item, page) => {
           item.textContent = page.label;
@@ -100,10 +111,10 @@ export default {
         if (next.kind !== 'region' || next.data?.kind !== 'resourceTree') return;
         const data = next.data;
         filter.value = data.filter;
-        filter.placeholder = next.locale === 'zh-CN' ? '筛选已加载文件' : 'Filter loaded files';
+        filter.placeholder = labels(next.locale).filter;
         filter.setAttribute('aria-label', filter.placeholder);
         runtime.checked = data.showRuntime;
-        runtimeText.textContent = next.locale === 'zh-CN' ? '显示运行环境文件' : 'Show runtime files';
+        runtimeText.textContent = labels(next.locale).runtime;
         error.textContent = data.watchError; error.hidden = !data.watchError;
         updateButtons(items, data.items, (row, item) => {
           row.textContent = `${item.kind === 'directory' ? (item.expanded ? '▾ ' : '▸ ') : ''}${item.name}`;

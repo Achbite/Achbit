@@ -27,7 +27,7 @@ export function ReleaseNotesButton({ language, version = packageVersion, compact
     setError('');
     void loadNotes().then(markdown => {
       const sections = markdown.split(/^## (English|简体中文)\s*$/m);
-      if (active) setBody(sections[sections.indexOf(language === 'zh-CN' ? '简体中文' : 'English') + 1]?.trim() ?? '');
+      if (active) setBody(sections[sections.indexOf(t(language, 'conversation.releaseHighlights.languageName')) + 1]?.trim() ?? '');
     }, reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
   }, [language, loadNotes, open]);

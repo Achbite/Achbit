@@ -1,10 +1,46 @@
 import { parsePreviewDesign } from './previewDesign';
+import { installPreviewChecks, previewControlLimit } from './previewChecks';
 import imageRenderer from 'html-to-image/dist/html-to-image.js?raw';
 import { renderElementPng, rasterizeSvg } from './contentImage';
 
 /** Display-only reference: archived bytes and identity remain owned by Kernel/Session. */
 export function previewArtifactId(source: string): string | null {
   return /^artifact:\/\/([^\s/?#]+)$/u.exec(source.trim())?.[1] ?? null;
+}
+
+// In the scripts-only sandbox the browser stops before firing submit. Let an
+// addressless demo update its own UI, without granting forms or navigating.
+function installLocalPreviewForms() {
+  if (typeof HTMLFormElement === 'undefined' || typeof SubmitEvent === 'undefined') return;
+  type Submitter = HTMLButtonElement | HTMLInputElement;
+  const isSubmitter = (element: Element): element is Submitter =>
+    (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.type === 'submit';
+  const local = (form: HTMLFormElement, button?: Submitter | null) =>
+    !form.hasAttribute('action') && form.method !== 'dialog' && !button?.hasAttribute('formaction') && !button?.hasAttribute('formmethod');
+  const submitting = new WeakSet<HTMLFormElement>();
+  function notify(form: HTMLFormElement, submitter: Submitter | null) {
+    if (submitting.has(form)) return;
+    submitting.add(form);
+    try {
+      if (!form.noValidate && !submitter?.formNoValidate && !form.reportValidity()) return;
+      form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }));
+    } finally { submitting.delete(form); }
+  }
+  addEventListener('click', event => {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return;
+    const button = event.target.closest('button, input');
+    if (!button || !isSubmitter(button) || !button.form || button.matches(':disabled') || !local(button.form, button)) return;
+    event.preventDefault();
+    notify(button.form, button);
+  });
+  // The preview has its own realm. Keep native validation of invalid submitters
+  // and the sandbox's native behavior for every form with a destination.
+  const nativeRequest = HTMLFormElement.prototype.requestSubmit;
+  HTMLFormElement.prototype.requestSubmit = function (submitter) {
+    if (submitter != null && (!isSubmitter(submitter) || submitter.form !== this)) return nativeRequest.call(this, submitter);
+    if (!local(this, submitter)) return nativeRequest.call(this, submitter);
+    notify(this, submitter ?? null);
+  };
 }
 
 /** Runs inside the preview frame. No Host APIs, settings or model messages cross this bridge. */
@@ -90,7 +126,7 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     pendingWidth = !viewport && (scrollX !== 0 || scrollY !== 0);
     if (!viewport && !pendingWidth) {
       minimumWidth = 0;
-      // A design preview can have a border. Compare CSS pixels before any zoom/scale.
+      // Compare CSS pixels before any zoom or scaling.
       const atSlot = slotWidth > 0 && Math.abs(innerWidth - slotWidth) <= 2;
       if (awaitSlot && !atSlot) preferredWidth = 0;
       else if (!followSlot) {
@@ -105,6 +141,11 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
             else if (verifyAtSlot.sampled) { verifyAtSlot = undefined; measuredAt = innerWidth; }
             else { verifyAtSlot.sampled = true; schedule(); }
           }
+        } else if (responsiveDocument && !lastViewport && atSlot && minimum === natural && natural < innerWidth) {
+          // After a split reopens, a grid can still report the narrow breakpoint
+          // until its resize handler runs. Verify before capping the frame again.
+          verifyAtSlot = { natural, sampled: false };
+          schedule();
         } else if (lastViewport && changed && innerWidth !== measuredAt) {
           if (innerWidth !== lastViewport) followSlot = true;
           else if (slotWidth && !atSlot) verifyAtSlot = { natural, sampled: false };
@@ -190,6 +231,8 @@ export function interactivePreviewDocument(content: string, inline = false) {
   const design = parsePreviewDesign(document.querySelector('script[type="application/json"]#achbit-preview-design')?.textContent);
   const bridge = document.createElement('script');
   bridge.textContent = imageRenderer + ';\n(' + installPreviewBridge.toString() + ')(' + renderElementPng.toString() + ',htmlToImage.toSvg,' + rasterizeSvg.toString() + ',' + inline + ');';
+  bridge.textContent += ';(' + installLocalPreviewForms.toString() + ')();';
+  bridge.textContent += ';(' + installPreviewChecks.toString() + ')(' + previewControlLimit + ');';
   if (design) bridge.textContent += ';(' + installDesignView.toString() + ')();';
   document.head.prepend(bridge);
   return { srcDoc: '<!doctype html>\n' + document.documentElement.outerHTML, design };

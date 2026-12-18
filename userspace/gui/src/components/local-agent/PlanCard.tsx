@@ -57,7 +57,7 @@ const PlanCard: React.FC<PlanCardProps> = ({
     <button {...identity.action('toggle', 'click')} type="button" className="local-agent__tool-entry-heading" aria-expanded={expanded}
       onClick={() => toggle(!expanded)}>
       <AchbitShellIcon name="compose" />
-      <strong>{language === 'zh-CN' ? '计划范围调整' : 'Plan scope adjustment'}</strong>
+      <strong>{t(language, 'conversation.planCard.planScopeAdjustment')}</strong>
       <span>{status}</span>
       <span className="local-agent__tool-entry-chevron" aria-hidden="true"><AchbitShellIcon name="chevronRight" /></span>
     </button>
@@ -130,15 +130,15 @@ export function PlanCardContent({ plan, previousPlan, workspaceBindings = [], la
     </PlanDocument>;
   if (addition) return <section className="conversation-plan-document-body conversation-plan-scope-addition">
     <div className="conversation-markdown">
-      <p><strong>{language === 'zh-CN' ? '补充执行范围' : 'Additional execution scope'}</strong></p>
+      <p><strong>{t(language, 'conversation.planCard.additionalExecutionScope')}</strong></p>
       <MarkdownContent>{addition.reason}</MarkdownContent>
       <ul>{addition.operations.map((operation, index) => <li key={index}>
         <code>{workspaceBindings.length > 1 ? `${workspaceBindings.find((binding) => binding.workspaceId === operation.workspaceId)?.displayName ?? operation.workspaceId} · ` : ''}{planOperationDetail(operation, language)}</code>
       </li>)}</ul>
-      <p>{language === 'zh-CN' ? '阶段与验收要求保持不变，确认后新增范围生效。' : 'Phases and verification are unchanged. Confirm to authorize the added scope.'}</p>
+      <p>{t(language, 'conversation.planCard.unchangedScope')}</p>
     </div>
     <details className="local-agent__plan-manifest">
-      <DisclosureSummary>{language === 'zh-CN' ? '查看完整方案与全部范围' : 'View the complete Plan and scope'}</DisclosureSummary>
+      <DisclosureSummary>{t(language, 'conversation.planCard.fullPlan')}</DisclosureSummary>
       {document}
     </details>
   </section>;
@@ -152,7 +152,6 @@ export function PlanCardContent({ plan, previousPlan, workspaceBindings = [], la
 function PlanRevisionDetails({ previous, current, language, workspaceBindings }: {
   previous: PlanProjection; current: PlanProjection; language: UiLanguage; workspaceBindings: readonly WorkspaceBindingDisplay[];
 }) {
-  const chinese = language === 'zh-CN';
   const operationText = (operation: PlanOperation) => `${workspaceBindings.length > 1
     ? `${workspaceBindings.find((binding) => binding.workspaceId === operation.workspaceId)?.displayName ?? operation.workspaceId} · ` : ''}${planOperationDetail(operation, language)}`;
   const added = current.mutationManifest.filter((item) => !previous.mutationManifest.some((old) => JSON.stringify(old) === JSON.stringify(item)));
@@ -160,12 +159,12 @@ function PlanRevisionDetails({ previous, current, language, workspaceBindings }:
   return <section className="conversation-plan-revision-note conversation-markdown">
     <p>{planRevisionSummary(previous, current, language)}</p>
     {(added.length > 0 || removed.length > 0) && <ul>
-      {added.map((operation, index) => <li key={`add:${index}`}>{chinese ? '新增范围：' : 'Added scope: '}<code>{operationText(operation)}</code></li>)}
-      {removed.map((operation, index) => <li key={`remove:${index}`}>{chinese ? '移除范围：' : 'Removed scope: '}<del><code>{operationText(operation)}</code></del></li>)}
+      {added.map((operation, index) => <li key={`add:${index}`}>{t(language, 'conversation.planCard.addedScope')}<code>{operationText(operation)}</code></li>)}
+      {removed.map((operation, index) => <li key={`remove:${index}`}>{t(language, 'conversation.planCard.removedScope')}<del><code>{operationText(operation)}</code></del></li>)}
     </ul>}
     {previous.steps.filter((step) => !current.steps.some((next) => next.stepId === step.stepId)).map((step) => <div key={`removed:${step.stepId}`}>
-      <p>{chinese ? '移除阶段：' : 'Removed phase: '}<del><MarkdownInline>{step.title}</MarkdownInline></del></p>
-      {(step.verification ?? []).map((item, index) => <div key={index}>{chinese ? '移除验收：' : 'Removed verification: '}<MarkdownContent>{item}</MarkdownContent></div>)}
+      <p>{t(language, 'conversation.planCard.removedPhase')}<del><MarkdownInline>{step.title}</MarkdownInline></del></p>
+      {(step.verification ?? []).map((item, index) => <div key={index}>{t(language, 'conversation.planCard.removedVerification')}<MarkdownContent>{item}</MarkdownContent></div>)}
     </div>)}
     {current.steps.map((step) => {
       const old = previous.steps.find((item) => item.stepId === step.stepId);
@@ -174,12 +173,12 @@ function PlanRevisionDetails({ previous, current, language, workspaceBindings }:
       const detailsChanged = old && (old.title !== step.title || old.details !== step.details);
       if (old && !detailsChanged && !removedChecks.length && !addedChecks.length) return null;
       return <div key={step.stepId}>
-        <p><strong>{chinese ? old ? '调整阶段：' : '新增阶段：' : old ? 'Changed phase: ' : 'Added phase: '}<MarkdownInline>{step.title}</MarkdownInline></strong></p>
-        {removedChecks.map((item, index) => <div key={`remove:${index}`}>{chinese ? '移除验收：' : 'Removed verification: '}<MarkdownContent>{item}</MarkdownContent></div>)}
-        {addedChecks.map((item, index) => <div key={`add:${index}`}>{chinese ? '新增验收：' : 'Added verification: '}<MarkdownContent>{item}</MarkdownContent></div>)}
-        {detailsChanged && <details><DisclosureSummary>{chinese ? '阶段正文变化' : 'Phase text changes'}</DisclosureSummary>
-          <p>{chinese ? '修订前' : 'Before'}</p><MarkdownContent>{`${old.title}\n\n${old.details}`}</MarkdownContent>
-          <p>{chinese ? '修订后' : 'After'}</p><MarkdownContent>{`${step.title}\n\n${step.details}`}</MarkdownContent>
+        <p><strong>{t(language, old ? 'conversation.plan.phaseChanged' : 'conversation.plan.phaseAdded')}<MarkdownInline>{step.title}</MarkdownInline></strong></p>
+        {removedChecks.map((item, index) => <div key={`remove:${index}`}>{t(language, 'conversation.planCard.removedVerification')}<MarkdownContent>{item}</MarkdownContent></div>)}
+        {addedChecks.map((item, index) => <div key={`add:${index}`}>{t(language, 'conversation.planCard.addedVerification')}<MarkdownContent>{item}</MarkdownContent></div>)}
+        {detailsChanged && <details><DisclosureSummary>{t(language, 'conversation.planCard.phaseTextChanges')}</DisclosureSummary>
+          <p>{t(language, 'conversation.planCard.before')}</p><MarkdownContent>{`${old.title}\n\n${old.details}`}</MarkdownContent>
+          <p>{t(language, 'conversation.planCard.after')}</p><MarkdownContent>{`${step.title}\n\n${step.details}`}</MarkdownContent>
         </details>}
       </div>;
     })}
@@ -192,9 +191,8 @@ function planRevisionSummary(previous: PlanProjection, current: PlanProjection, 
   const changed = current.steps.filter((step) => previous.steps.some((old) => old.stepId === step.stepId
     && (old.title !== step.title || old.details !== step.details || JSON.stringify(old.verification) !== JSON.stringify(step.verification)))).length;
   const scopeChanged = JSON.stringify(previous.mutationManifest) !== JSON.stringify(current.mutationManifest);
-  return language === 'zh-CN'
-    ? `本次修订：新增 ${added} 步 · 调整 ${changed} 步 · 移除 ${removed} 步${scopeChanged ? ' · 执行范围有变化，请核对后确认' : ''}`
-    : `Revision: ${added} added · ${changed} changed · ${removed} removed${scopeChanged ? ' · Execution scope changed; review before confirming' : ''}`;
+  const summary = t(language, 'conversation.plan.revision', { added, changed, removed });
+  return scopeChanged ? summary + ' · ' + t(language, 'conversation.plan.reviewScope') : summary;
 }
 
 export default PlanCard;

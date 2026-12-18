@@ -27,7 +27,7 @@ pub(super) fn provider_attempt_updated(payload: &Value) -> Result<(), LocalAgent
     {
         return Err(LocalAgentStoreError::new(
             "provider_attempt_invalid",
-            "Provider 尝试字段无效。",
+            "Invalid provider attempt fields.",
         ));
     }
     if let Some(timing) = payload.get("timing") {
@@ -40,7 +40,7 @@ pub(super) fn provider_attempt_updated(payload: &Value) -> Result<(), LocalAgent
         required_string(payload, "retryAt")?
             .parse::<u64>()
             .map_err(|_| {
-                LocalAgentStoreError::new("provider_retry_time_invalid", "重试时刻无效。")
+                LocalAgentStoreError::new("provider_retry_time_invalid", "Invalid retry time.")
             })?;
     }
 
@@ -60,7 +60,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
     ) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "provider.turn.settled purpose 无效。",
+            "Invalid provider.turn.settled purpose.",
         ));
     }
     validate_runtime_identity(
@@ -132,7 +132,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 .ok_or_else(|| {
                     LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "provider.turn.settled orderedCallIds 必须是数组。",
+                        "provider.turn.settled orderedCallIds must be an array.",
                     )
                 })?;
             let mut seen = std::collections::HashSet::with_capacity(ordered_call_ids.len());
@@ -140,14 +140,14 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 let call_id = value.as_str().ok_or_else(|| {
                     LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "provider.turn.settled orderedCallIds 必须只包含标识。",
+                        "provider.turn.settled orderedCallIds must contain only IDs.",
                     )
                 })?;
                 validate_runtime_identity("orderedCallId", call_id)?;
                 if !seen.insert(call_id) {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "provider.turn.settled orderedCallIds 不能重复。",
+                        "Duplicate provider.turn.settled orderedCallIds.",
                     ));
                 }
             }
@@ -165,7 +165,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "providerReplay 不能与其他原生回放形式混用。",
+                        "providerReplay cannot be combined with other native replay formats.",
                     ));
                 }
                 let ids: Vec<_> = native
@@ -184,7 +184,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 if ids != calls {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "providerReplay 与原始调用身份不一致。",
+                        "providerReplay differs from the original call identity.",
                     ));
                 }
             }
@@ -196,13 +196,13 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                         .ok_or_else(|| {
                             LocalAgentStoreError::new(
                                 "session_event_invalid",
-                                format!("provider.turn.settled {field} 必须是非空字符串。"),
+                                format!("provider.turn.settled {field} must be a nonempty string."),
                             )
                         })?;
                     if text.contains('\0') {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            format!("provider.turn.settled {field} 包含无效字符。"),
+                            format!("provider.turn.settled {field} contains invalid characters."),
                         ));
                     }
                 }
@@ -212,14 +212,14 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
             {
                 return Err(LocalAgentStoreError::new(
                     "session_event_invalid",
-                    "provider.turn.settled reasoningSignature 缺少 reasoningContent。",
+                    "provider.turn.settled reasoningSignature requires reasoningContent.",
                 ));
             }
             if let Some(calls) = payload.get("hostedWebSearchCalls") {
                 if required_string(payload, "purpose")? != "agent" {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "只有普通 Agent turn 可以记录 Provider hosted search。",
+                        "Only ordinary agent turns can record provider-hosted search.",
                     ));
                 }
                 let calls = calls
@@ -228,7 +228,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                     .ok_or_else(|| {
                         LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "provider.turn.settled hostedWebSearchCalls 必须是非空数组。",
+                            "provider.turn.settled hostedWebSearchCalls must be a nonempty array.",
                         )
                     })?;
                 let mut seen = std::collections::HashSet::with_capacity(calls.len());
@@ -236,7 +236,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                     if !crate::llm_transport::valid_responses_hosted_search_item(call) {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "Provider hosted search item 结构无效。",
+                            "Invalid hosted search item structure.",
                         ));
                     }
                     let call_id = required_string(call, "id")?;
@@ -244,7 +244,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                     if !seen.insert(call_id) {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "Provider hosted search call id 不能重复。",
+                            "Duplicate hosted search call ID.",
                         ));
                     }
                 }
@@ -257,7 +257,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "聚合工具输入只能属于 Agent 或审批取证 turn，不能与有序原生项混用。",
+                        "Aggregate tool inputs require an agent or approval evidence turn without ordered native items.",
                     ));
                 }
                 let calls = calls
@@ -266,7 +266,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                     .ok_or_else(|| {
                         LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "toolCallInputs 必须是非空数组。",
+                            "toolCallInputs must be a nonempty array.",
                         )
                     })?;
                 let mut ids = std::collections::HashSet::new();
@@ -292,7 +292,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                     {
                         return Err(LocalAgentStoreError::new(
                             "session_event_invalid",
-                            "toolCallInputs 参数类型或调用身份无效。",
+                            "Invalid toolCallInputs argument type or call identity.",
                         ));
                     }
                     if let Some(error) = call.get("error") {
@@ -315,7 +315,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 if accepted != *ordered_call_ids {
                     return Err(LocalAgentStoreError::new(
                         "provider_turn_call_order_mismatch",
-                        "通过校验的输入必须与调用事实同序一致。",
+                        "Validated inputs must match the recorded calls in order.",
                     ));
                 }
             }
@@ -326,7 +326,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
                 ) {
                     return Err(LocalAgentStoreError::new(
                         "session_event_invalid",
-                        "只有 Agent 或审批取证 turn 可以记录 orderedOutputBlocks。",
+                        "Only agent and approval evidence turns may record orderedOutputBlocks.",
                     ));
                 }
                 if payload["purpose"] == "approvalReview"
@@ -384,7 +384,7 @@ pub(super) fn provider_turn_settled(event: &Value) -> Result<(), LocalAgentStore
         _ => {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "provider.turn.settled outcome 无效。",
+                "Invalid provider.turn.settled outcome.",
             ))
         }
     }

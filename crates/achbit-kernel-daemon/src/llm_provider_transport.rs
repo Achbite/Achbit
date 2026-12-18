@@ -155,7 +155,7 @@ fn anthropic_assistant_message(
             Value::String(text) => serde_json::from_str(&text).map_err(|error| {
                 ProviderTransportError::message(
                     "provider_tool_arguments_unrepresentable",
-                    format!("Anthropic tool_use 要求 input 对象，原始参数无法编码：{error}"),
+                    format!("Anthropic tool_use requires an input object. Cannot encode arguments: {error}"),
                 )
             })?,
             value => value.clone(),
@@ -163,7 +163,7 @@ fn anthropic_assistant_message(
         if !input.is_object() {
             return Err(ProviderTransportError::message(
                 "provider_tool_arguments_unrepresentable",
-                "Anthropic tool_use 要求 input 对象，原始参数不是对象。",
+                "Anthropic tool_use requires an input object. Arguments are not an object.",
             ));
         }
         content.push(json!({
@@ -230,7 +230,7 @@ pub(crate) fn ollama_stream_request_body(
                 Value::String(text) => serde_json::from_str(text).map_err(|error| {
                     ProviderTransportError::message(
                         "provider_tool_arguments_unrepresentable",
-                        format!("Ollama tool_calls 要求 arguments 对象，原始参数无法编码：{error}"),
+                        format!("Ollama tool_calls requires an arguments object. Cannot encode arguments: {error}"),
                     )
                 })?,
                 value => value.clone(),
@@ -238,7 +238,7 @@ pub(crate) fn ollama_stream_request_body(
             if !arguments.is_object() {
                 return Err(ProviderTransportError::message(
                     "provider_tool_arguments_unrepresentable",
-                    "Ollama tool_calls 要求 arguments 对象，原始参数不是对象。",
+                    "Ollama tool_calls requires an arguments object. Arguments are not an object.",
                 ));
             }
             calls.push(
@@ -257,7 +257,7 @@ pub(crate) fn ollama_stream_request_body(
                 .ok_or_else(|| {
                     ProviderTransportError::message(
                         "provider_envelope_invalid",
-                        "Ollama 工具结果缺少对应的 assistant 调用。",
+                        "Ollama tool result has no matching assistant call.",
                     )
                 })?;
             value["tool_name"] = json!(name);

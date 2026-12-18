@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeAgentRecipe, inheritAgentRecipe } from '../../protocol/dist/index.js';
-import { achbitProductComponents, productDocumentation } from '../dist/local-agent/productInstructions.js';
+import { achbitProductComponents, productDocumentation, projectCoordinatorInstruction } from '../dist/local-agent/productInstructions.js';
 import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
 import { requestedPlanToolStage } from '../dist/local-agent/planStage.js';
 import { environmentInstruction } from '../dist/local-agent/sessionEnvironment.js';
 import { codingToolInstruction, codingToolView } from '../dist/local-agent/codingTools.js';
 import { corePromptInstructions, stableCoreInstructions } from '../dist/local-agent/coreInstructions.js';
-import { agentOperationDefinitions, sessionControlToolDefinitions } from '../dist/local-agent/sessionControls.js';
+import { activeSessionControls, agentOperationDefinitions, sessionControlToolDefinitions } from '../dist/local-agent/sessionControls.js';
 import { buildConversationProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { providerToolView } from '../dist/local-agent/providerToolCodec.js';
 import { runtimeSnapshot, workspaceBinding } from './local-agent-fixtures.mjs';
@@ -18,6 +18,19 @@ const names = {
   artifactPresent: 'present_artifact_wire',
 };
 const capabilities = { messaging: true, delegation: true, continuation: true };
+
+test('classic executors ask the coordinator when the project channel is available', () => {
+  const runtime = { ...runtimeSnapshot('run:classic'), agentToolsEnabled: true, agentCapabilities: capabilities,
+    projectAssignment: true, classicWorker: true, subagentSettings: { enabled: true, maxConcurrent: 3, maxMembersPerSession: 3 } };
+  const tools = change => new Map(activeSessionControls({ ...runtime, ...change }, [], undefined, undefined, true, false)
+    .map(definition => [definition.name, definition]));
+  const classic = tools({});
+  assert.match(classic.get('agent').description, /projectSend.*projectWait/u);
+  assert.equal(classic.has('interaction.request'), false);
+  assert.ok(tools({ classicWorker: undefined }).has('interaction.request'));
+  assert.ok(tools({ agentCapabilities: { ...capabilities, messaging: 'parent' } }).has('interaction.request'));
+  assert.ok(tools({ toolSelection: { controls: ['interaction.request'] } }).has('interaction.request'));
+});
 
 test('stable core stays separate from dynamic control syntax', () => {
   assert.deepEqual(stableCoreInstructions.map(slice => slice.id), ['achbit.coding-agent', 'achbit.reply-format']);
@@ -147,7 +160,8 @@ test('minimal AC is an ordered subset of full ABC from the same prompt producers
   }
   const rich = compose(false, ['achbit.rich-replies']);
   assert.match(rich.get('instruction:achbit.rich-replies'), /Mermaid/u);
-  // TCR: .task-artifacts/browser-interaction-20261117/TCR.md.
+  assert.match(rich.get('instruction:achbit.rich-replies'), /UI iterations.*current screen.*inline interactive preview.*annotat/iu);
+  assert.match(rich.get('instruction:achbit.rich-replies'), /macOS.*built-in browser.*containerized Chromium.*Keychain/u);
   assert.match(rich.get('instruction:achbit.rich-replies'), /Standalone components can be previewed interactively[\s\S]*Frontend Design/u);
   assert.match(rich.get('instruction:achbit.rich-replies'), /self-contained HTML[\s\S]*inline preview the default[\s\S]*achbit-preview fence[\s\S]*sidebar browser/u);
   assert.doesNotMatch(rich.get('instruction:achbit.rich-replies'), /artifact\.prepare|artifact\.present|browser\.open/u,
@@ -179,6 +193,7 @@ test('delivery and workflow tool descriptions retain their contracts without add
   ].sort());
   const delivery = tools.get('artifact.present');
   assert.match(delivery.description, /outputs table[\s\S]*clickable Markdown links/u);
+  assert.match(delivery.description, /UI iteration/u);
   assert.match(delivery.description, /HTML demo[\s\S]*inline[\s\S]*achbit-preview fence[\s\S]*returned artifact URI/u);
   assert.match(delivery.description, /Writing or archiving a file alone does not deliver/u);
   assert.match(delivery.description, /Re-prepare changed files.*reuse deliveryId/u);
@@ -299,10 +314,24 @@ test('the selected product component locates product and plugin guides from the 
   for (const root of ['/bundle/docs/product', 'C:\\app\\docs\\product']) {
     const [guide] = selected({ productDocsPath: root });
     assert.equal(guide.id, 'achbit.product-docs');
+    assert.match(guide.text, /external-agent-setup\.md.*Settings.*executors.*templates/u);
     assert.ok(guide.text.includes(JSON.stringify(root)));
     assert.match(guide.text, /^<docs>[\s\S]*operations\.md[\s\S]*\.\.\/plugins\/README\.md[\s\S]*<\/docs>$/u);
     assert.deepEqual(registry.productEnvironmentInstructions()({ productDocsPath: root }), [guide]);
   }
+});
+
+test('the coordinator can locate installed guides before any workspace exploration', () => {
+  for (const [os, root, separator] of [['macos', '/App/docs', '/'], ['windows', 'C:\\Achbit App\\docs', '\\']]) {
+    const env = {os, productDocsPath:root};
+    const {text} = projectCoordinatorInstruction(env, true);
+    for (const file of ['operations.md', 'external-agent-setup.md', 'team-setup.md']) {
+      assert.ok(text.includes(JSON.stringify(root + separator + file)));
+    }
+    assert.doesNotMatch(text, /achbitCli|hostDataDirectory/u);
+    assert.doesNotMatch(projectCoordinatorInstruction(env, false).text, /operations\.md/u);
+  }
+  assert.doesNotMatch(projectCoordinatorInstruction({}, true).text, /operations\.md/u);
 });
 
 test('product Shell paths require a successful read of the installed operations guide and respect Host access', () => {
@@ -320,6 +349,7 @@ test('product Shell paths require a successful read of the installed operations 
   const [byDefault] = registry.productToolGuidance();
   const readerInput = {...input,tools:[reader]};
   assert.match(byDefault(readerInput)[0].text, /\/product\/docs\/external-agent-setup\.md/u);
+  assert.match(byDefault(readerInput)[0].text, /Settings.*role templates/u);
   assert.deepEqual(registry.productToolGuidance({productComponents:[]}), []);
   assert.deepEqual(byDefault({...readerInput,runtime:{...runtime,instructions:productDocumentation(runtime.environment)}}), []);
   assert.deepEqual(byDefault({...readerInput,tools:[{...reader,origin:'extension'}]}), []);
@@ -333,6 +363,11 @@ test('product Shell paths require a successful read of the installed operations 
     read(guide,{preparedEffect:{origin:'extension'}}),{...read(guide),runId:'older'}]) {
     assert.deepEqual(contribute({...input,events:[event]}), []);
   }
+  const teams = {...input, events:[read('/product/docs/team-setup.md')]};
+  assert.deepEqual(contribute(teams), []);
+  const planner = {...teams, runtime:{...runtime,collaborationRole:'planner'}};
+  assert.match(contribute(planner)[0].text, /achbitCli/);
+  assert.deepEqual(contribute({...planner,events:[read('/fixture/team-setup.md')]}), []);
   const observed = {...input,events:[read(guide)]};
   const [fact] = contribute(observed);
   assert.equal(fact.toolName,'bash');
@@ -577,6 +612,9 @@ test('Full conversation formatting is an installed default only for user replies
   assert.match(guide, /requested language and format[\s\S]*simple questions directly[\s\S]*numbered steps[\s\S]*Markdown tables/u);
   assert.match(guide, /code blocks[\s\S]*LaTeX[\s\S]*links[\s\S]*consider a fenced mermaid block/u);
   assert.doesNotMatch(guide, /plugin|MCP|Skill|achbit-preview|artifact\./u);
+  assert.match(guide, /UI iterations.*current screen.*inline interactive preview.*annotat.*brief/iu);
+  assert.match(guide, /macOS.*built-in browser.*containerized Chromium.*Keychain/u);
+  assert.deepEqual(format({runtime:{...runtime,collaborationRole:'planner'}}), [guide]);
   for (const patch of [{ mode:'minimal' }, { projectOpinion:true }, { projectAssignment:true }, { dutyReadOnly:true }]) {
     assert.deepEqual(format({ runtime:{ ...runtime, ...patch } }), []);
   }
@@ -584,6 +622,101 @@ test('Full conversation formatting is an installed default only for user replies
   runtime.planMode = 'manual';
   assert.deepEqual(format({ toolStage: requestedPlanToolStage(runtime, {}) }), []);
   assert.deepEqual(format({ toolStage: requestedPlanToolStage(runtime, { activePlanRef:{} }) }), [guide]);
+});
+
+test('preview guidance uses the selected browser binding and keeps a first draft independent of screenshots', () => {
+  const runId = 'run:preview';
+  const browser = 'plugin://computer-use@builtin';
+  const containers = 'plugin://containers@builtin';
+  const tool = (name, uri = browser, availability = 'callable') => ({
+    name, origin: 'extension', pluginUri: uri, availability, toolBindingRef: 'binding:' + name,
+    description: name, possibleEffects: ['workspaceRead'], inputSchema: { type: 'object', properties: {}, required: [] },
+  });
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const guide = (tools, selected = [browser, containers], component = 'achbit.conversation-format') => {
+    const runtime = runtimeSnapshot(runId, { tools });
+    runtime.mode = 'full';
+    runtime.instructions = registry.productInstructions({ productComponents: [component] });
+    runtime.selectedPlugins.plugins = selected.map(uri => ({ uri, displayName: uri, shortDescription: 'test' }));
+    const { request, receipt } = buildConversationProviderRequest({ purpose: 'agent', responseConstraint: 'normal',
+      runId, sessionId: 'session:preview', providerRequestId: 'request:preview', events: [],
+      workspaceBindings: [workspaceBinding], runtime });
+    return request.messages[receipt.messages.findIndex(m => m.contributionId === 'instruction:' + component)].content;
+  };
+  const bound = [tool('browser.open'), tool('browser.observe')];
+  const offline = guide([]);
+  assert.match(offline, /deliver.*without.*screenshot/iu);
+  assert.match(offline, /live frame.*shorter.*actions visible/iu);
+  assert.match(offline, /no built-in browser check/iu);
+  assert.match(offline, /host browser/iu);
+  assert.equal(guide(bound, []), offline);
+  assert.equal(guide([tool('browser.open'), tool('browser.observe', browser, 'blocked')]), offline);
+  assert.equal(guide([tool('browser.observe')]), offline);
+  assert.equal(guide([tool('browser.open', containers), tool('browser.observe', containers)]), offline);
+  for (const id of ['achbit.conversation-format', 'achbit.rich-replies']) {
+    assert.match(guide(bound, [browser], id), /visual check.*rendered.*interactions.*built-in browser/iu);
+    assert.match(guide([tool('container', containers)], [containers], id), /already has Chromium/iu);
+    assert.doesNotMatch(guide(bound, [browser], id), /no built-in browser check/iu);
+  }
+});
+
+test('a completed HTML draft carries one handoff only with both delivery tools', () => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const [contribute] = registry.productToolGuidance(registry.promptRecipe({}, false));
+  const runId = 'run:preview';
+  const record = { toolName: 'fs.write', outcome: 'completed', preparedEffect: { origin: 'coreBuiltin' }, input: { path: 'draft.HTML' } };
+  const event = { type: 'tool.completed', runId, callId: 'call:preview', payload: { record } };
+  const input = { runId, runtime: { ...runtimeSnapshot(runId), mode: 'full' }, events: [event, { ...event, callId: 'call:second' }],
+    tools: ['fs.write', 'artifact.prepare'].map(name => ({ name, origin: 'coreBuiltin', availability: 'callable' })),
+    controls: [{ name: 'artifact.present' }] };
+  const [usage, ...other] = contribute(input);
+  const forSession = (recipe, child = false) =>
+    registry.productToolGuidance(recipe, registry.promptRecipe(recipe, child)).flatMap(apply => apply(input));
+  assert.deepEqual(forSession({}), [usage], 'a default session installs the selected reply guidance with product operations');
+  assert.deepEqual(forSession({ productComponents: ['achbit.conversation-format'] }), [usage]);
+  assert.deepEqual(forSession({}, true), []);
+  assert.deepEqual(forSession({ productComponents: [] }), []);
+  assert.equal(usage.contributionId, 'tool-result:call:preview');
+  assert.match(usage.text, /archive.*present.*inline/iu);
+  assert.doesNotMatch(usage.text, /archive this draft now|immediately/iu);
+  assert.deepEqual(other, []);
+  for (const override of [{ controls: [] }, { events: [] }, { runId: 'another' }, { tools: input.tools.slice(0, 1) },
+    { runtime: { ...input.runtime, mode: 'minimal' } }, { runtime: { ...input.runtime, projectAssignment: true } }]) {
+    assert.deepEqual(contribute({ ...input, ...override }), []);
+  }
+  for (const change of [{ outcome: 'failed' }, { input: { path: 'index.html.log' } }, { preparedEffect: { origin: 'extension' } }]) {
+    assert.deepEqual(contribute({ ...input, events: [{ ...event, payload: { record: { ...record, ...change } } }] }), []);
+  }
+});
+
+test('preview handoff follows the fixed HTML version from either archive path through delivery', () => {
+  const registry = new SessionConfigurationRegistry(undefined, achbitProductComponents);
+  const [guide] = registry.productToolGuidance(registry.promptRecipe({}, false));
+  const runId = 'run:preview';
+  const tools = ['document.render', 'artifact.prepare'].map(name => ({
+    name, availability: 'callable', origin: name === 'document.render' ? 'extension' : 'coreBuiltin',
+  }));
+  const instructions = events => guide({ runtime: { mode: 'full' }, events, runId, tools, controls: [{ name: 'artifact.present' }] });
+  const artifact = { contentMode: 'fixed', contentType: 'text/html; charset=utf-8', artifactId: 'version:2',
+    uri: 'artifact://version:2', label: 'Preview' };
+  const delivery = artifactId => ({ type: 'artifacts.presented', runId, callId: 'show', payload: { items: [{ artifactId }] } });
+  for (const { name, origin } of tools) {
+    const archive = (changes = {}) => ({ type: 'tool.completed', runId, callId: 'save',
+      payload: { record: { toolName: name, preparedEffect: { origin }, outcome: 'completed',
+        output: { artifacts: [{ ...artifact, ...changes }] } } } });
+    const first = instructions([archive()]);
+    assert.equal(first[0].contributionId, 'tool-result:save');
+    assert.match(first[0].text, /archived.*present/i);
+    assert.deepEqual(instructions([archive(), delivery('version:1')]), first);
+    const both = instructions([archive(), delivery('version:2')]);
+    assert.deepEqual(both.slice(0, 1), first);
+    assert.equal(both[1].contributionId, 'artifact-presentation:show');
+    assert.match(both[1].text, /achbit-preview.*visual.*interaction/i);
+    for (const changes of [{ contentType: 'application/pdf' }, { contentMode: 'live' }]) {
+      assert.deepEqual(instructions([archive(changes), delivery('version:2')]), []);
+    }
+    assert.deepEqual(instructions([{ ...archive(), runId: 'old' }, delivery('version:2')]), []);
+  }
 });
 
 test('the current request owns extension declarations and automatic Skill reminders, even on replay', () => {

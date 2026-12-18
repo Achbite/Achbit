@@ -148,12 +148,12 @@ export const GuiSettingsSection: React.FC<RuntimeProps> = ({
     : ['preparing', 'installing'].includes(updatePhase) ? 'installing'
       : updateBusy && !manualChecking ? updatePhase : 'check';
   const reloadAction = <Button variant="secondary" onClick={() => requestInterfaceReload()}>
-    {language === 'zh-CN' ? '重新加载界面' : 'Reload interface'}
+    {t(language, 'settings.categorizedSettingsSections.reloadInterface')}
   </Button>;
 
   return (
     <div>
-      <h2 className="settings-title">{category === 'files' ? t(language, 'settings.nav.files') : category === 'general' ? (language === 'zh-CN' ? '通用' : 'General') : category === 'about' ? (language === 'zh-CN' ? '关于 Achbit' : 'About Achbit') : t(language, 'settings.gui.title')}</h2>
+      <h2 className="settings-title">{category === 'files' ? t(language, 'settings.nav.files') : category === 'general' ? (t(language, 'settings.categorizedSettingsSections.general')) : category === 'about' ? (t(language, 'settings.categorizedSettingsSections.aboutAchbit')) : t(language, 'settings.gui.title')}</h2>
       {category === 'appearance' && <GuiAppearanceSettings definitions={appearance} language={language} />}
       {preferences.map(group => (
         <section key={group.name} className="settings-group">
@@ -255,7 +255,7 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
   const unavailable = sandbox?.available === false || environment?.shellAvailable === false;
   const system = environment?.os === 'macos' ? 'macOS' : environment?.os === 'windows' ? 'Windows' : environment?.os;
   const platform = [system, environment?.arch, shellName].filter(Boolean).join(' · ');
-  const environmentLabel = unavailable ? (chinese ? '工作区 Shell 尚不可用' : 'Workspace Shell unavailable') : platform || '—';
+  const environmentLabel = unavailable ? (t(language, 'settings.categorizedSettingsSections.shellUnavailable')) : platform || '—';
   const response = useMemo(
     () => definitionsFor(AGENT_RESPONSE_KEYS, available, language),
     [available, language],
@@ -317,14 +317,14 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
         </DisclosureSummary>
         {environment?.os === 'windows' && renderCard(null, shellSettings)}
         <dl className="settings-environment__facts">
-          {unavailable && platform && <><dt>{chinese ? '本机环境' : 'Local environment'}</dt><dd>{platform}</dd></>}
+          {unavailable && platform && <><dt>{t(language, 'settings.categorizedSettingsSections.localEnvironment')}</dt><dd>{platform}</dd></>}
           <WorkspaceSandboxSettings chinese={chinese} executable={shell?.executable} />
-          <dt>{chinese ? '开发命令' : 'Developer commands'}</dt>
+          <dt>{t(language, 'settings.categorizedSettingsSections.developerCommands')}</dt>
           <dd>{commands.join(' · ') || '—'}</dd>
         </dl>
         <Button variant="secondary" disabled={loading}
           onClick={() => void patchUserSetting('agent.environmentRevision', Number(effectiveSettings['agent.environmentRevision'] ?? 0) + 1)}>
-          {chinese ? '刷新环境' : 'Refresh environment'}
+          {t(language, 'settings.categorizedSettingsSections.refreshEnvironment')}
         </Button>
       </details>}
 

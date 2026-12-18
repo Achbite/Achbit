@@ -1,4 +1,3 @@
-// Regression TCR: .task-artifacts/frontend-fixes-20261113/TCR.md.
 // A journal read watermark does not imply that queued user input was consumed.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -80,7 +79,7 @@ test('queued input arriving during preparation wakes a later session.wait withou
   assert.equal(continued.value.messages.filter(message => message.role === 'user' && message.content === supplement).length, 1);
   const final = await waitForProjection(actor, snapshot => snapshot.run?.status === 'completed');
   assert.equal(final.queuedInputs.filter(input => input.status === 'queued').length, 0);
-  // TCR: T-031-UI_System-20261126/message-send-implementation. Identity survives queue consumption.
+  // The input keeps its identity after leaving the queue.
   assert.equal(final.messages.find(message => message.messageId === queued.payload.messageId).commandId, 'command:supplement');
   assert.equal(final.messages.find(message => message.role === 'user').commandId, 'command:start');
   assert.ok(continued.value.messages.every(message => !('commandId' in message)), 'display attribution is not model input');

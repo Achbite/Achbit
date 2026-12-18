@@ -6,6 +6,7 @@ import { type SessionEvent, providerRuntimeForPurpose, decodeProviderNativeRepla
 import { selectedProcessResults, deliveryKey } from '../processDelivery.js';
 import { validateOrderedProviderOutputBlocks } from './providerOutput.js';
 import { withProviderCompletion } from '../projection/usage.js';
+import { hasHostedSearchSteps } from '../contextBudget.js';
 
 
 export function applyProviderAttemptUpdated(
@@ -255,5 +256,12 @@ export function applyProviderTurnSettled(
   if (!runUsage) throw new Error('token_usage_run_missing');
   next.tokenUsageHistory[event.runId] = withProviderCompletion(runUsage);
   // Auxiliary calls retain their own receipts and billing totals.
-  if (settlement.purpose === 'agent') next.contextUsage = null;
+  if (settlement.purpose === 'agent') {
+    // Hosted totals span multiple steps. Preserve the last single input only
+    // for estimation while the current turn has no window measurement.
+    const hosted = settlement.outcome === 'completed'
+      && hasHostedSearchSteps(settlement.hostedWebSearchCalls, settlement.orderedOutputBlocks);
+    next.inputCalibrationBeforeSearch = hosted ? next.contextUsage ?? next.inputCalibrationBeforeSearch : null;
+    next.contextUsage = null;
+  }
 }

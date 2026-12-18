@@ -4,7 +4,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { findReactElement, loadGuiModules } from './gui-projection-contract.mjs';
 
-// TCR: .task-artifacts/ui-small-fixes-20261115/TCR.md; .task-artifacts/browser-interaction-20261117/TCR.md.
 test('only the foreground question collapses its history answer controls; historical and answered cards remain intact', async t => {
   const previousSelf = globalThis.self;
   globalThis.self = {};

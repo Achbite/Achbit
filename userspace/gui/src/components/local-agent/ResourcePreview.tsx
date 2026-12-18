@@ -91,7 +91,7 @@ function tabName(tab: ReaderTab, language: UiLanguage): string {
       ? readerFilename(tab.target.filePath)
       : tab.target.url
         ? readerPageName(tab.target.url)
-        : language === 'zh-CN' ? '浏览器' : 'Browser';
+        : t(language, 'reader.start.browser');
 }
 
 /** View state owns open tabs; a collapsed panel keeps their content and native pages mounted. */
@@ -235,7 +235,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     (selectedTarget.agentSessionId || selectedTarget.project?.memberId);
   const [splitMember,setSplitMember] = useState<string>();
   useLayoutEffect(() => setSplitMember(undefined), [inspectingMember,sessionId]);
-  const expanded = inspectingMember ? splitMember !== inspectingMember : live.expanded;
+  const expanded = live.visible && (inspectingMember ? splitMember !== inspectingMember : live.expanded);
   const pane = usePanePresence<HTMLElement>(live.visible ? expanded ? 'expanded' : 'split' : null, sessionId);
   const wasInspectingMember = useRef(false);
   useLayoutEffect(() => {
@@ -359,7 +359,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     saveViewState('panel-width', next);
   };
   const toggle = () =>
-    setState((old) => ({ ...old, sessionId, visible: !old.visible, expanded: false }));
+    setState((old) => ({ ...old, sessionId, visible: !old.visible }));
   const expand = () => {
     if (inspectingMember) setSplitMember(expanded ? inspectingMember : undefined);
     else setState((old) => ({ ...old, expanded: !old.expanded }));
@@ -426,7 +426,6 @@ export function ResourcePreview({
   onReview?: (annotation: BrowserAnnotation, previewId: string, screenshot?: string) => void;
   onAttach?: AttachTreeResource;
 }) {
-  const chinese = language === 'zh-CN';
   const activeTarget = preview.tabs.find(tab => tab.id === preview.activeId)?.target;
   const sourceSessionId = (target?: ReaderTarget) =>
     target && target.kind !== 'browser' ? target.sourceSessionId ?? preview.sessionId : preview.sessionId;
@@ -466,7 +465,7 @@ export function ResourcePreview({
             className="reader-tabs__list"
             ref={tabsList}
             role="tablist"
-            aria-label={chinese ? '打开的预览' : 'Open previews'}
+            aria-label={t(language, 'preview.tabs')}
           >
             {preview.tabs.map((tab, index) => (
               <div
@@ -498,11 +497,11 @@ export function ResourcePreview({
                 >
                   <AchbitShellIcon name={tab.target.kind === 'agent' ? 'subagents' : tab.target.kind === 'browser' ? 'browser' : 'artifact'} />
                   <span>{tab.target.kind === 'diff' ? readerFilename(tab.target.file.path) : tabName(tab, language)}</span>
-                  {tab.target.kind === 'diff' && <small className="reader-tab__kind">· diff</small>}
+                  {tab.target.kind === 'diff' && <small className="reader-tab__kind">· {t(language, 'reader.tab.diff')}</small>}
                 </button>
                 <CloseButton size="compact"
                   onClick={() => void preview.closeTab(tab.id)}
-                  aria-label={(chinese ? '关闭 ' : 'Close ') + tabName(tab, language)}
+                  aria-label={t(language, 'preview.closeTab', { name: tabName(tab, language) })}
                 />
               </div>
             ))}
@@ -510,7 +509,7 @@ export function ResourcePreview({
           {preview.sessionId && <IconButton icon="plus"
             className="reader-icon-button"
             onClick={preview.newPage}
-            aria-label={chinese ? '打开预览' : 'Open preview'}
+            aria-label={t(language, 'preview.openTab')}
            />}
           <div className="reader-tabs__actions">
             <UiRegion slot="reader.toolbar" data={readerData} actions={readerActions}>
@@ -522,7 +521,7 @@ export function ResourcePreview({
   return (
     <>
       {preview.visible && !preview.expanded && (
-        <ResizeHandle className="reader-resize" label={chinese ? '调整预览宽度' : 'Resize preview'}
+        <ResizeHandle className="reader-resize" label={t(language, 'preview.resize')}
           value={preview.width} min={PANE_GEOMETRY.preview.min} max={PANE_GEOMETRY.preview.max} step={PANE_GEOMETRY.preview.step}
           direction={-1} onResize={preview.resize} pixelsPerUnit={element => element.parentElement!.getBoundingClientRect().width / 100} />
       )}
@@ -597,7 +596,7 @@ export function ResourcePreview({
         </div>
         {ready && activeSessionId && activeTarget?.kind !== 'agent' && <div className="reader-tree-panel" ref={treePane.ref} hidden={!showTree} inert={!showTree} aria-hidden={!showTree || undefined}
           data-pane-motion="" data-pane-leaving={treePane.leaving && preview.visible || undefined} style={{ width: treeWidth.width }}>
-          {preview.visible && preview.treeVisible && <ResizeHandle className="reader-tree-resize" label={chinese ? '调整文件树宽度' : 'Resize file tree'}
+          {preview.visible && preview.treeVisible && <ResizeHandle className="reader-tree-resize" label={t(language, 'preview.resizeTree')}
             value={treeWidth.width} min={treeWidth.min} max={treeWidth.max} step={PANE_GEOMETRY.fileTree.step}
             direction={-1} onResize={treeWidth.setWidth} />}
           <ResourceTree key={activeSessionId} sessionId={activeSessionId} visible={preview.visible && preview.treeVisible} activeTarget={activeTarget} language={language} openTarget={target => openFileTarget(activeSessionId, target)} onAttach={onAttach} /></div>}
@@ -615,11 +614,10 @@ export function ReaderControls({ sessionId, language, preview, disabled }: {
   disabled: boolean;
 }) {
   const identity = useUiOwner('reader.controls', undefined, { sessionId });
-  const chinese = language === 'zh-CN';
-  const expandLabel = preview.expanded ? (chinese ? '返回并排' : 'Restore split view') : (chinese ? '铺满工作区' : 'Expand preview');
+  const expandLabel = preview.expanded ? t(language, 'preview.split') : t(language, 'preview.expand');
   const sidebarLabel = t(language, 'agent.resource.preview');
   return <>
-    {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <IconButton icon="folder" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={chinese ? '文件树' : 'File tree'} aria-pressed={preview.treeVisible} onClick={preview.toggleTree} />}
+    {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <IconButton icon="folder" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={t(language, 'preview.tree')} aria-pressed={preview.treeVisible} onClick={preview.toggleTree} />}
     {preview.visible && <IconButton icon={preview.expanded ? 'collapse' : 'expand'} {...identity.action('toggle-expanded', 'click')} className="reader-icon-button" onClick={preview.expand} aria-label={expandLabel} />}
     <SshConnection language={language} />
     <IconButton icon="sidebar" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} aria-pressed={preview.visible} onClick={preview.toggle} />
@@ -646,7 +644,7 @@ function ReaderStart({
     <div className="reader-start">
       <button type="button" className="reader-start__entry" onClick={() => setChoosing('file')}>
         <AchbitShellIcon name="folder" />
-        <span>{language === 'zh-CN' ? '打开文件' : 'Open file'}</span>
+        <span>{t(language, 'preview.openFile')}</span>
         <AchbitShellIcon name="chevronRight" />
       </button>
       {hasNativeBrowser() ? (
@@ -666,7 +664,7 @@ function ReaderStart({
             </button>
           </div>
           {enteringAddress && <button type="button" className="settings-button" onClick={() => setChoosing('browser')}>
-            {language === 'zh-CN' ? '在浏览器中打开本地 HTML' : 'Open local HTML in browser'}
+            {t(language, 'preview.openLocalHtml')}
           </button>}
           {enteringAddress && (
             <form
@@ -726,10 +724,10 @@ function ReaderStart({
           language={language}
           selectionMode="file"
           filters={choosing === 'browser' ? [{ name: 'HTML', extensions: ['html', 'htm'] }] : undefined}
-          title={language === 'zh-CN' ? (choosing === 'browser' ? '选择要运行的 HTML' : '打开文件') : 'Open file'}
+          title={choosing === 'browser' ? t(language, 'preview.selectHtml') : t(language, 'preview.openFile')}
           onCancel={() => setChoosing(null)}
           onSelect={(path, kind) => {
-            if (kind !== 'file') { setError(language === 'zh-CN' ? '请选择文件。' : 'Select a file.'); setChoosing(null); return; }
+            if (kind !== 'file') { setError(t(language, 'preview.selectFile')); setChoosing(null); return; }
             setChoosing(null);
             openTarget(choosing === 'browser' ? { kind: 'browser', filePath: path } : { kind: 'file', path });
           }}
@@ -756,8 +754,7 @@ function ReaderDocument({
   openBrowser(filePath: string, startReview: boolean): void;
   canReview: boolean;
 }) {
-  const host = useConversationHost(),
-    chinese = language === 'zh-CN';
+  const host = useConversationHost();
   const [state, setState] = useState<DocumentState>({ status: 'loading' }),
     [revision, setRevision] = useState(0),
     [startByte, setStartByte] = useState<number>();
@@ -784,7 +781,7 @@ function ReaderDocument({
     event.preventDefault();
     const href = (event.target as Element).closest('a')?.getAttribute('href') ?? '';
     if (/^https?:\/\//iu.test(href)) return host.openExternalLink(href).catch(reason => setLocationError(String(reason)));
-    setLocationError(chinese ? '草稿附件只允许读取所选文件。' : 'This draft attachment grants access only to the selected file.');
+    setLocationError(t(language, 'preview.draftFileOnly'));
   };
   const [watchError, setWatchError] = useState('');
   const [watchReady, setWatchReady] = useState(false);
@@ -869,9 +866,9 @@ function ReaderDocument({
         {(state.status === 'source' || state.status === 'text') && <button
           className="reader-wrap-button" type="button" aria-pressed={wrap}
           onClick={() => { const next = !wrap; setWrap(next); saveViewState(key + ':wrap', next); }}
-          title={chinese ? '按面板宽度折行，保留原文与行号' : 'Wrap to panel width without changing the source'}
-        >{chinese ? '自动换行' : 'Word wrap'}</button>}
-        <ReaderFileLocation key={key} active={active} chinese={chinese} resolve={resolve} copy={host.copyText} />
+          title={t(language, 'preview.wrapHint')}
+        >{t(language, 'preview.wrap')}</button>}
+        <ReaderFileLocation key={key} active={active} language={language} resolve={resolve} copy={host.copyText} />
         {sessionId && target.kind !== 'artifact' && /\.html?$/i.test(path) &&
           <ReaderHtmlActions active={active} canReview={canReview} openBrowser={openBrowser} language={language} resolve={resolve} />}
         <IconButton icon="refresh"
@@ -880,7 +877,7 @@ function ReaderDocument({
             if (reference) { setWatchReady(false); setWatchAttempt(value => value + 1); }
             else setRevision(value => value + 1);
           }}
-          aria-label={chinese ? '重新读取' : 'Reload'}
+          aria-label={t(language, 'preview.readAgain')}
          />
     </>;
   return (
@@ -931,19 +928,19 @@ function ReaderDocument({
           </Suspense></InterfaceLoadBoundary>
         ) : (
           <>
-            {sourceLine && <small>{chinese ? '起始行' : 'Starting line'} {state.result.startLine}{target.kind === 'workspace' && target.column ? ` · ${chinese ? '列' : 'column'} ${target.column}` : ''}</small>}
+            {sourceLine && <small>{t(language, 'preview.startLine')} {state.result.startLine}{target.kind === 'workspace' && target.column ? ` · ${t(language, 'preview.column')} ${target.column}` : ''}</small>}
             <InterfaceLoadBoundary><Suspense fallback={<p>{t(language, 'agent.resource.reading')}</p>}>
               <SourceFileView viewKey={key} content={state.result.content} filename={path} startLine={state.result.startLine} column={columnOffset === undefined ? 1 : columnOffset + 1} wrap={wrap} />
             </Suspense></InterfaceLoadBoundary>
             {state.result.truncated && (
-              <small>{chinese ? '当前为部分内容。' : 'Partial content.'}</small>
+              <small>{t(language, 'preview.partial')}</small>
             )}
             {state.result.nextByte !== undefined && (
               <button
                 className="settings-button"
                 onClick={() => setStartByte(state.result.nextByte)}
               >
-                {chinese ? '读取下一段' : 'Read next section'}
+                {t(language, 'preview.nextPart')}
               </button>
             )}
           </>
@@ -988,10 +985,10 @@ function ReaderFileActions({ sessionId, target, language }: {
   if ((!host.openFile && !host.locatePath) || !sessionId || !target || target.kind === 'browser' || target.kind === 'artifact' || target.kind === 'agent') return null;
   return <div className="reader-file-actions">
       <details className="reader-external-open" ref={menu} data-native-overlay onToggle={event => setExpanded(event.currentTarget.open)}>
-        <summary ref={trigger} aria-label={language === 'zh-CN' ? '文件打开方式' : 'Open file with'}>{language === 'zh-CN' ? '打开' : 'Open'} <AchbitShellIcon name="chevronDown" /></summary>
+        <summary ref={trigger} aria-label={t(language, 'preview.openWith')}>{t(language, 'reader.open')} <AchbitShellIcon name="chevronDown" /></summary>
         <div role="menu">
-          {host.openFile && <button role="menuitem" onClick={() => void open('code')}>{language === 'zh-CN' ? '在 VS Code 中打开' : 'Open in VS Code'}</button>}
-          {host.locatePath && <button role="menuitem" onClick={() => void open('folder')}>{language === 'zh-CN' ? '打开所在文件夹' : 'Show in folder'}</button>}
+          {host.openFile && <button role="menuitem" onClick={() => void open('code')}>{t(language, 'preview.openCode')}</button>}
+          {host.locatePath && <button role="menuitem" onClick={() => void open('folder')}>{t(language, 'preview.openFolder')}</button>}
         </div>
       </details>
     {error && <p role="alert" className="reader-file-actions__error local-agent__resource-error" data-native-overlay>{error}</p>}

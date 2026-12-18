@@ -296,5 +296,5 @@ fn provider_call_identity_is_required_and_distinct_from_logical_call_identity() 
     reused["payload"]["providerCallId"] = json!("call:logical");
     let error = validate_new_event(&reused, false).expect_err("identity reuse must fail");
     assert_eq!(error.code, "session_event_invalid");
-    assert!(error.message.contains("不能复用"));
+    assert!(error.message.contains("cannot reuse providerCallId"));
 }

@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
 import type { CollaborationAttempt, CollaborationSnapshot, CollaborationTask } from '@achbit/protocol';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary, PanelHeader, UiIcon } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import type { ProjectWorkTarget } from '../local-agent/readerState';
 import { EscalationReport } from './EscalationReport';
 import { PairingControl } from './PairingControl';
-import { failureSummary, presentAssignment, supervisionReason } from './attemptPresentation';
+import { failureSummary, presentAssignment, reviewLabel, supervisionReason } from './attemptPresentation';
 import { projectText, supervisionStage } from './projectView';
 import { runnerNames } from './useRegistrations';
 
@@ -37,8 +37,9 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
   const triage = supervision?.triageTaskId ? snapshot?.tasks.find(t => t.id === supervision.triageTaskId) : undefined;
   const source = task.supervises ?? snapshot?.tasks.flatMap(t => t.attempts).find(row => row.supervision?.triageTaskId === target.taskId)?.supervision;
   const memberName = (id: string) => snapshot?.members.find(m => m.id === id)?.name ?? id;
+  const report = attempt.review?.classicReport;
   const opinions = attempt.review ? snapshot?.tasks.filter(task =>
-    task.opinionFor?.taskId === target.taskId && task.opinionFor.attemptId === target.attemptId
+    task.id !== report?.taskId && task.opinionFor?.taskId === target.taskId && task.opinionFor.attemptId === target.attemptId
     && task.opinionFor.decisionId === attempt.review?.decisionId) ?? [] : [];
   function review(decision:'accept'|'revise') {
     const decisionId = attempt.review?.decisionId;
@@ -72,10 +73,13 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
       {active && attempt.registration.launchMode === 'manual' && ['queued','running'].includes(attempt.status) && <PairingControl language={language} scopeSessionId={scopeSessionId}
         projectId={projectId} memberId={task.memberId} taskId={target.taskId} attemptId={target.attemptId} />}
       {attempt.review && <section className="project-panel project-delivery-review" data-attempt-anchor="review" tabIndex={-1}>
-        <PanelHeader><h3>{tr('review')}</h3><small>{tr('review.' + attempt.review.status)}</small></PanelHeader>
+        <PanelHeader><h3>{tr('review')}</h3><small>{tr(reviewLabel(task, attempt.review))}</small></PanelHeader>
+        {report && <Button size="compact" onClick={() => open({taskId:report.taskId,attemptId:report.attemptId})}>
+          {tr('classicReport')} · {memberName(report.reviewerId)}<UiIcon name="chevronRight" size={12}/>
+        </Button>}
         {attempt.review.ownerId && <p>{tr('review.owner')} · {memberName(attempt.review.ownerId)}</p>}
         {attempt.review.recovery && <div>
-          <p>{language==='zh-CN'?'上一次复核执行未完成。':'The previous review attempt failed.'} {failureSummary(attempt.review.recovery.reason ?? undefined,language)}</p>
+          <p>{t(language, 'collaboration.attemptControls.reviewFailed')} {failureSummary(attempt.review.recovery.reason ?? undefined,language)}</p>
           <Button size="compact" onClick={()=>open({taskId:attempt.review!.recovery!.failedWakeTaskId,attemptId:attempt.review!.recovery!.failedWakeAttemptId,anchor:'failure'})}>
             {tr('supervision.source')}</Button>
         </div>}
@@ -87,11 +91,11 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
           </Button>;
         })}
         {attempt.review.opinionStatus && <div role={attempt.review.opinionStatus==='blocked'?'alert':'status'}>{tr('review.opinion.'+attempt.review.opinionStatus)}
-          {attempt.review.opinionReason && <details><DisclosureSummary>{language==='zh-CN'?'技术详情':'Technical details'}</DisclosureSummary><pre>{attempt.review.opinionReason}</pre></details>}</div>}
-        {attempt.review.status === 'pending' ? <details key={attempt.review.decisionId} className="project-manual-review">
+          {attempt.review.opinionReason && <details><DisclosureSummary>{t(language, 'collaboration.attemptControls.technicalDetails')}</DisclosureSummary><pre>{attempt.review.opinionReason}</pre></details>}</div>}
+        {attempt.review.status === 'pending' && !attempt.review.classicWaiting ? <details key={attempt.review.decisionId} className="project-manual-review">
           <DisclosureSummary>{tr('review.manual')}</DisclosureSummary>
           <label>{tr('review.note')}<textarea value={reviewNote} onChange={e => setReviewNote(e.target.value)} /></label>
-          <div className="project-actions">{(['accept','revise'] as const).map(decision => <Button key={decision} size="compact" disabled={busy}
+          <div className="project-actions">{(['accept','revise'] as const).map(decision => <Button key={decision} size="compact" disabled={busy || (decision === 'accept' && attempt.review?.classicHandoffFailed)}
             onClick={() => void review(decision)}>{tr('review.' + decision)}</Button>)}</div>
         </details> : attempt.review.note && <p>{attempt.review.note}</p>}
       </section>}
@@ -107,7 +111,7 @@ export function AttemptControls({projectId, scopeSessionId, language, task, atte
         <dt>{tr('attempt')}</dt><dd>{target.attemptId}</dd>
         {attempt.replyTo && <><dt>{tr('waiting')}</dt><dd>{attempt.replyTo}</dd></>}
         {attempt.sessionId && <><dt>{tr('sessionId')}</dt><dd>{attempt.sessionId}</dd></>}
-        {attempt.runId && <><dt>Run</dt><dd>{attempt.runId}</dd></>}
+        {attempt.runId && <><dt>{t(language, 'collaboration.attempt.runId')}</dt><dd>{attempt.runId}</dd></>}
       </dl></details>
       {notice && <p role="status">{notice}</p>}
     </div>

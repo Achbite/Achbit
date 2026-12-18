@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGuiModules } from './gui-projection-contract.mjs';
 
-// TCR: .task-artifacts/T-031-UI_System-20261126/overlay-layout/TCR.md
 const local = {path:'/picked/project/notes.HTM'}, bound = { sessionId:'session:A',workspaceId:'input:one',logicalPath:'report.PDF' };
 test('opening reads the current preference and the original address; folders always use the file manager', async t => {
   const [{openFilesystemAttachment:open},{useSettingsStore:settings}] = await loadGuiModules(t,['/src/components/local-agent/fileOpening.ts','/src/state/settingsStore.ts']);

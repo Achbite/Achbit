@@ -1,5 +1,63 @@
 use super::*;
 
+/// Keep custom warnings intact, including old summaries without a full operation.
+fn approval_summary(language: Language, preview: &achbit_kernel_client::EffectPreview) -> String {
+    let Some(op) = preview.operation.as_ref() else {
+        return preview.summary.clone();
+    };
+    let args = &op.arguments;
+    let tool = op.tool_name.as_str();
+    let service =
+        tool == "browser.service" && args.get("action").and_then(|v| v.as_str()) == Some("start");
+    let (key, values) = if service {
+        let fields = ["command", "args", "directory"];
+        let values = fields
+            .iter()
+            .filter_map(|key| args.get(*key).map(ToString::to_string))
+            .collect::<Vec<_>>();
+        if values.len() != fields.len() {
+            return preview.summary.clone();
+        }
+        ("agent.approval.runService", values)
+    } else if matches!(tool, "bash" | "powershell") {
+        let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
+            return preview.summary.clone();
+        };
+        (
+            "agent.approval.runTarget",
+            vec![tool.to_owned(), command.to_owned()],
+        )
+    } else if preview.logical_targets.is_empty() {
+        ("agent.approval.runTool", vec![tool.to_owned()])
+    } else {
+        (
+            "agent.approval.runTarget",
+            vec![tool.to_owned(), preview.logical_targets.join(", ")],
+        )
+    };
+    let format = |locale: Language| {
+        let action = locale.format(key, &values);
+        if !service && op.execution_scope.as_deref() != Some("host") {
+            return action;
+        }
+        let mut text = locale.format("agent.approval.asHost", &[action]);
+        if let Some(reason) = args.get("requestHostPermission").and_then(|v| v.as_str()) {
+            text.push('\n');
+            text.push_str(reason);
+        }
+        text
+    };
+    let other = match language {
+        Language::ZhCn => Language::EnUs,
+        Language::EnUs => Language::ZhCn,
+    };
+    if preview.summary == format(other) {
+        format(language)
+    } else {
+        preview.summary.clone()
+    }
+}
+
 fn displayed_approvals(
     projection: &SessionProjection,
 ) -> Vec<&achbit_kernel_client::ApprovalProjection> {
@@ -57,7 +115,7 @@ pub(super) fn decision_lines(
                 } else {
                     &approval.approval_id
                 },
-                approval.preview.summary
+                approval_summary(language, &approval.preview)
             )));
             if !reviewing {
                 lines.extend(
@@ -82,7 +140,7 @@ pub(super) fn decision_lines(
             } else {
                 approval_actions(language, approval, false)
             },
-            approval.preview.summary.clone(),
+            approval_summary(language, &approval.preview),
         )
     } else if let Some(interaction) = &projection.pending_interaction {
         (
@@ -174,7 +232,7 @@ fn approval_details(
         } else {
             "tui.authorizationDetails"
         },
-        &[format!("{}", approval.preview.summary)],
+        &[approval_summary(language, &approval.preview)],
     );
     if let Some(operation) = &approval.preview.operation {
         text.push_str(&format!(
@@ -267,4 +325,26 @@ fn non_approval_details(language: Language, projection: &SessionProjection) -> S
             .join("\n\n");
     }
     language.text("tui.noPendingDecision").into()
+}
+
+#[test]
+fn localized_command_approvals_preserve_host_reason_and_custom_warnings() {
+    let mut preview: achbit_kernel_client::EffectPreview =
+        serde_json::from_value(serde_json::json!({
+            "summary":"With host user permissions: Run powershell: echo {1}\necho OK\nNeed {0}",
+            "operation":{"toolName":"powershell","executionScope":"host","arguments":{
+                "command":"echo {1}\necho OK","requestHostPermission":"Need {0}"
+            }},
+            "effects":["process"],"logicalTargets":["."]
+        }))
+        .unwrap();
+    let original = preview.summary.clone();
+    preview.summary = approval_summary(Language::ZhCn, &preview);
+    assert_eq!(
+        preview.summary,
+        "以宿主用户权限执行 powershell：echo {1}\necho OK\nNeed {0}"
+    );
+    assert_eq!(approval_summary(Language::EnUs, &preview), original);
+    preview.summary = "custom warning".into();
+    assert_eq!(approval_summary(Language::EnUs, &preview), preview.summary);
 }

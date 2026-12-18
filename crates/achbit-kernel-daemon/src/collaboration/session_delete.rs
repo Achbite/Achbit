@@ -45,7 +45,7 @@ pub(super) fn guard_member_binding(db: &Connection, session: Option<&str>) -> R<
                 |r| r.get::<_, bool>(0),
             )?
         {
-            return fail("会话正在删除，无法新增或变更成员绑定。");
+            return fail("Cannot add or change member bindings while deleting the session.");
         }
     }
     Ok(())
@@ -87,12 +87,12 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
             || (!matches!(status.as_str(), "succeeded" | "failed" | "cancelled") && !handed_off)
         {
             return fail(&format!(
-                "协作任务仍处于 {status}。请先停止或完成任务并等待回收，再重试删除（{address}）。"
+                "The collaboration task is still {status}. Finish or stop it, wait for cleanup, then retry deletion ({address})."
             ));
         }
         if row.get::<_, bool>(7)? {
             return fail(&format!(
-                "外部执行器的回收尚无确认记录，请核对运行环境（{address}）。"
+                "External runner cleanup is unconfirmed. Check the runtime environment ({address})."
             ));
         }
         let Some(s) = row.get::<_, Option<String>>(4)? else {
@@ -131,7 +131,7 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
             AND NOT (project=?2 AND id=?3))", params![s,project,attempt], |r|r.get(0))?;
         if shared || project_of_session.is_some_and(|_| verify_session(db, &project, &s).is_err()) {
             return fail(&format!(
-                "审查会话 {s} 已另行绑定或移动，请先处理共享引用（{address}）。"
+                "Review session {s} has another binding or was moved. Resolve shared references first ({address})."
             ));
         }
         let run: Option<String> = row.get(6)?;
@@ -141,7 +141,7 @@ fn inspect(db: &Connection, sessions: &[String], journal: &FsPath) -> R<Vec<Stri
             params![s,run,attempt],|r|r.get(0))?;
         if reused {
             return fail(&format!(
-                "审查会话 {s} 含独立输入或其他运行，请先单独处理（{address}）。"
+                "Review session {s} has independent input or other runs. Handle it separately ({address})."
             ));
         }
         opinions.insert(s);
@@ -163,7 +163,7 @@ pub(super) fn check_fenced_work(db: &Connection, journal: &FsPath) -> R<()> {
             .iter()
             .any(|s| !reserved.contains(s))
     {
-        return fail("会话家族正在删除，无法追加专用审查会话。");
+        return fail("Cannot add a dedicated review session while deleting the session family.");
     }
     Ok(())
 }

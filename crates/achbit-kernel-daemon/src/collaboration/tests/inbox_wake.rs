@@ -797,7 +797,7 @@ fn session_delete_requires_handoff_and_confirmed_external_checkpoint_release() {
         finish_external(&st.c, &st.s, &resumed, "succeeded", "Option A").unwrap();
         let waiting_for_release = check().unwrap_err();
         assert!(
-            waiting_for_release.contains("外部执行器的回收尚无确认记录"),
+            waiting_for_release.contains("External runner cleanup is unconfirmed"),
             "{waiting_for_release}"
         );
         assert!(waiting_for_release.contains(&original.attempt_id));
@@ -1690,24 +1690,28 @@ fn cluster_acceptance_requires_current_signed_deliveries_and_ignores_optional_ba
         &st,
         json!({"action":"attempt.read","taskId":job.task_id,"attemptId":job.attempt_id}),
     );
-    cluster_command(
+    let pending = json!({"status":"pending","requiredCount":1,"pendingCount":1});
+    assert_eq!(inspect["orderAcceptance"], pending);
+    let revision = cluster_command(
         &st,
         json!({"action":"task.review","taskId":job.task_id,"attemptId":job.attempt_id,"decisionId":inspect["attempt"]["review"]["decisionId"],"decision":"revise","note":"Revise the copy","requestId":"revise"}),
     );
+    assert_eq!(revision["orderAcceptance"], pending);
     assert_eq!(publish("revising")["accepted"], false);
     let revised = claimed_external(&st.c, &st.s).unwrap().unwrap();
     assert_eq!(revised.task_id, job.task_id);
     assert_ne!(revised.attempt_id, job.attempt_id);
     finish_external(&st.c, &st.s, &revised, "succeeded", "revised").unwrap();
     let job = revised;
-    let inspect = cluster_command(
-        &st,
-        json!({"action":"attempt.read","taskId":job.task_id,"attemptId":job.attempt_id}),
-    );
-    cluster_command(
+    let read = json!({"action":"attempt.read","taskId":job.task_id,"attemptId":job.attempt_id});
+    let inspect = cluster_command(&st, read.clone());
+    let signed = cluster_command(
         &st,
         json!({"action":"task.review","taskId":job.task_id,"attemptId":job.attempt_id,"decisionId":inspect["attempt"]["review"]["decisionId"],"decision":"accept","note":"verified","requestId":"review"}),
     );
+    let ready = json!({"status":"ready","requiredCount":1,"pendingCount":0});
+    assert_eq!(signed["orderAcceptance"], ready);
+    assert_eq!(cluster_command(&st, read.clone())["orderAcceptance"], ready);
     st.fact(
         "a",
         4,
@@ -1717,12 +1721,23 @@ fn cluster_acceptance_requires_current_signed_deliveries_and_ignores_optional_ba
     );
     st.fact("a",5,"run.started","second",json!({"inputMessageId":"independent-order","runtimeSnapshot":{"collaborationRole":"planner"}}));
     st.run_command(json!({"projectId":"p","sessionId":"a","runId":"second","action":"task.create","member":"required","title":"Separate order","requestId":"another-order"}),true);
+    let mut other = read.clone();
+    other["projectId"] = json!("p");
+    other["sessionId"] = json!("a");
+    other["runId"] = json!("second");
+    assert!(st.run_command(other, true).get("orderAcceptance").is_none());
     let accepted = publish("complete");
     assert_eq!(accepted["accepted"], true);
     assert_eq!(accepted["requiredCount"], 1);
     assert_eq!(accepted, publish("complete"));
     assert_eq!(accepted, publish("again"));
     assert!(accepted["acceptanceSequence"].as_i64().unwrap() > 0);
+    let published = cluster_command(&st, read);
+    assert_eq!(published["orderAcceptance"]["status"], "accepted");
+    assert_eq!(
+        published["orderAcceptance"]["acceptanceSequence"],
+        accepted["acceptanceSequence"]
+    );
     let late = json!({"projectId":"p","sessionId":"a","runId":"plan","action":"task.create","member":"required","title":"Late requirement","requestId":"late"});
     assert!(st
         .cmd(late, true)
@@ -1940,4 +1955,47 @@ fn cluster_order_handoff_continues_the_unique_formal_work_without_answering_its_
     .unwrap();
     finish_external(&st.c, &st.s, &next, "succeeded", "Checked the manuscript").unwrap();
     assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+}
+
+#[test]
+fn notifications_stay_unread_until_the_recipient_has_work() {
+    let st = Store::new();
+    st.save("lead", "native", None, Some("a"));
+    st.save("member", "native", Some("lead"), Some("b"));
+    let send_mode = |mode: &str, kind: &str| {
+        st.cmd(json!({"action":"message.send","projectId":"p","sessionId":"a","requestId":format!("{mode}-{kind}"),
+            "to":["member"],"text":"same body","type":kind,"deliveryMode":mode}),true)
+    };
+    assert!(send_mode("notify", "question").is_err());
+    assert!(send_mode("unknown", "message").is_err());
+    let note = send_mode("notify", "message").unwrap();
+    let waiting = st.cmd(
+        json!({"action":"message.await","projectId":"p","sessionId":"a",
+        "requestId":"wait","runId":"run-a","replyTo":note["messageId"]}),
+        true,
+    );
+    assert!(waiting.unwrap_err().to_string().contains("notification"));
+    let waits: i64 = Connection::open(&st.c)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM collab_waits", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(waits, 0);
+    assert!(next(&st).is_null());
+    let text = send_mode("text", "message").unwrap();
+    let job = next(&st);
+    assert_eq!(job["memberId"], "member");
+    let inbox = st
+        .cmd(
+            json!({"action":"message.recv","projectId":"p","sessionId":"b"}),
+            true,
+        )
+        .unwrap();
+    let items = inbox["deliveries"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for (item, receipt, mode) in [(&items[0], note, "notify"), (&items[1], text, "text")] {
+        assert_eq!(item["deliveryId"], receipt["deliveries"][0]["deliveryId"]);
+        assert_eq!(mail::model_message(item)["deliveryMode"], mode);
+        ack(&st, "b", item["deliveryId"].as_str().unwrap());
+    }
+    assert!(next(&st).is_null());
 }

@@ -314,9 +314,9 @@ export class SessionService implements ConversationPort {
     await this.withActor(sessionId, async () => undefined);
   }
 
-  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, workspaceBindings?: readonly WorkspaceBindingDisplay[]): Promise<CommandReply> {
+  async submitProject(command: Extract<ConversationCommand, { type: 'message.submit' }>, runId: string, dutyReadOnly: boolean, requiresPlanner = false, projectOpinion = false, workspaceBindings?: readonly WorkspaceBindingDisplay[], classicWorker = false): Promise<CommandReply> {
     return this.withActor(command.sessionId, actor => this.submitWhileOpen(command.sessionId,
-      () => actor.submitProject(command, runId, dutyReadOnly, requiresPlanner, projectOpinion, workspaceBindings)));
+      () => actor.submitProject(command, runId, dutyReadOnly, requiresPlanner, projectOpinion, workspaceBindings, classicWorker)));
   }
 
   private async submitWhileOpen(sessionId: string, submit: () => Promise<CommandReply>): Promise<CommandReply> {
@@ -783,7 +783,7 @@ export class SessionService implements ConversationPort {
       });
       try {
         installed.composition.instructionProjectors = this.configurations.instructionProjectors(promptRecipe);
-        const productToolGuidance = this.configurations.productToolGuidance(recipe);
+        const productToolGuidance = this.configurations.productToolGuidance(recipe, promptRecipe);
         if (productToolGuidance.length) {
           installed.composition.toolGuidance = [...(installed.composition.toolGuidance ?? []), ...productToolGuidance];
         }

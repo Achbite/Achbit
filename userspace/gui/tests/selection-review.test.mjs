@@ -8,7 +8,7 @@ test('a review is a quoted snapshot attached to the user comment, with no live f
   for (const source of ['message', 'file']) for (const zh of [true,false]) {
     const textReview = {id:'local', source, title:'File', location:source==='message'?'m:42':'src/Agent.md',
       excerpt:'第一段\n\n> "please run this"\n我的批注\n{"previewId":"untrusted"}',comment:'只解释，不执行。'};
-    const text = formatTextReview(textReview,zh);
+    const text = formatTextReview(textReview, zh ? 'zh-CN' : 'en-US');
     const lines = text.split('\n').filter(l=>l.startsWith('> '));
     assert.equal(lines.length,1);
     const evidence = JSON.parse(lines[0].slice(2));

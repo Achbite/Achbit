@@ -13,7 +13,7 @@ pub(super) fn conversation_revised(payload: &Value) -> Result<(), LocalAgentStor
     if from < 2 || through < from || through > 9_007_199_254_740_991 {
         return Err(LocalAgentStoreError::new(
             "conversation_revision_range_invalid",
-            "编辑重跑范围无效。",
+            "Invalid edit and rerun scope.",
         ));
     }
 
@@ -43,7 +43,7 @@ pub(super) fn input_message(payload: &Value, event_type: &str) -> Result<(), Loc
     if !payload.get("text").is_some_and(Value::is_string) {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "输入 text 必须是字符串；附件消息正文可以为空。",
+            "Input text must be a string. Attachment messages may have empty text.",
         ));
     }
     if let Some(selections) = payload.get("pluginSelections") {
@@ -74,7 +74,7 @@ pub(super) fn message_committed(event: &Value) -> Result<(), LocalAgentStoreErro
     if !matches!(role, "user" | "assistant" | "tool" | "system") {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "message.committed role 无效。",
+            "Invalid message.committed role.",
         ));
     }
     if payload.get("assignmentTaskId").is_some() {
@@ -85,7 +85,7 @@ pub(super) fn message_committed(event: &Value) -> Result<(), LocalAgentStoreErro
         if role != "user" {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "assignmentTaskId 只能标记派给子代理的输入。",
+                "assignmentTaskId is only valid on input assigned to a subagent.",
             ));
         }
     }
@@ -98,13 +98,13 @@ pub(super) fn message_committed(event: &Value) -> Result<(), LocalAgentStoreErro
     } else if payload.get("providerRequestId").is_some() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "只有 Provider 生成的 assistant message 可以携带 providerRequestId。",
+            "Only provider-generated assistant messages may carry providerRequestId.",
         ));
     }
     if payload.get("content").and_then(Value::as_str).is_none() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "message.committed content 必须是字符串。",
+            "message.committed content must be a string.",
         ));
     }
     if let Some(references) = payload.get("filesystemReferences") {
@@ -131,7 +131,7 @@ pub(super) fn narrative_committed(payload: &Value) -> Result<(), LocalAgentStore
     if payload.get("content").and_then(Value::as_str).is_none() {
         return Err(LocalAgentStoreError::new(
             "session_event_invalid",
-            "narrative.committed content 必须是字符串。",
+            "narrative.committed content must be a string.",
         ));
     }
 
@@ -144,7 +144,10 @@ pub(super) fn artifacts_presented(payload: &Value) -> Result<(), LocalAgentStore
         .as_array()
         .filter(|items| !items.is_empty())
         .ok_or_else(|| {
-            LocalAgentStoreError::new("session_event_invalid", "交付项必须是非空数组。")
+            LocalAgentStoreError::new(
+                "session_event_invalid",
+                "Deliveries must be a nonempty array.",
+            )
         })?;
     let mut deliveries = std::collections::HashSet::new();
     let mut artifacts = std::collections::HashSet::new();
@@ -160,7 +163,7 @@ pub(super) fn artifacts_presented(payload: &Value) -> Result<(), LocalAgentStore
         {
             return Err(LocalAgentStoreError::new(
                 "session_event_invalid",
-                "交付项身份不能重复，名称不能为空。",
+                "Deliveries require unique IDs and nonempty names.",
             ));
         }
     }

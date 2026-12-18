@@ -13,7 +13,7 @@ export function normalizedTarget(value: unknown): string {
   ) {
     throw new SessionControlError(
       'session_control_plan_target_invalid',
-      'Plan target 必须是无歧义的 workspace-relative normalized path。',
+      'A plan target must be an unambiguous normalized workspace-relative path.',
     );
   }
   return target;
@@ -23,7 +23,7 @@ export function requiredText(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 2_000_000) {
     throw new SessionControlError(
       'session_control_field_invalid',
-      `Session control 字段 ${field} 必须是非空字符串。`,
+      `Session control field ${field} must be a nonempty string.`,
     );
   }
   return value;
@@ -34,7 +34,7 @@ export function requiredIdentifier(value: unknown, field: string, maxLength?: nu
   if (maxLength !== undefined && id.length > maxLength || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(id)) {
     throw new SessionControlError(
       'session_control_identifier_invalid',
-      `Session control 字段 ${field} 不是有效标识。`,
+      `Invalid identifier in session control field ${field}.`,
     );
   }
   return id;
@@ -49,7 +49,7 @@ export function requiredDisplayText(value: unknown, field: string, maxLength: nu
   ) {
     throw new SessionControlError(
       'session_control_display_text_invalid',
-      `Session control 字段 ${field} 必须是单行标题，最多 ${maxLength} 个字符，首尾不能有空白，不能包含换行或控制字符。段落请写入 summary/details。`,
+      `Session control field ${field} must be a single-line title of at most ${maxLength} characters without surrounding whitespace, line breaks or control characters. Use summary/details for paragraphs.`,
     );
   }
   return text;
@@ -68,17 +68,17 @@ export function assertExactKeys(
   if (unexpected.length || missing.length) {
     const wireField = (key: string) => key === 'workspaceId' ? 'workspace' : key;
     const details = [
-      ...(unexpected.length ? [`不支持字段 ${unexpected.map(wireField).join(', ')}`] : []),
-      ...(missing.length ? [`缺少字段 ${missing.map(wireField).join(', ')}`] : []),
-    ].join('；');
+      ...(unexpected.length ? [`Unsupported fields: ${unexpected.map(wireField).join(', ')}`] : []),
+      ...(missing.length ? [`Missing fields: ${missing.map(wireField).join(', ')}`] : []),
+    ].join('. ');
     throw new SessionControlError(
       'session_control_shape_invalid',
-      `Session control ${location} 字段与当前 schema 不一致：${details}。允许字段：${allowed.map(wireField).join(', ')}。`,
+      `Session control ${location} fields do not match the current schema: ${details}. Allowed fields: ${allowed.map(wireField).join(', ')}.`,
       // agent/session operations have an exact top-level field contract. Other
       // validators retain their own location (including nested Plan fields).
       allowed.includes('action') ? [
-        ...unexpected.map(key => ({ path: `$.${wireField(key)}`, rule: 'additionalProperties', message: `不支持字段 ${wireField(key)}。` })),
-        ...missing.map(key => ({ path: `$.${wireField(key)}`, rule: 'required', message: `缺少字段 ${wireField(key)}。` })),
+        ...unexpected.map(key => ({ path: `$.${wireField(key)}`, rule: 'additionalProperties', message: `Unsupported field: ${wireField(key)}.` })),
+        ...missing.map(key => ({ path: `$.${wireField(key)}`, rule: 'required', message: `Missing field: ${wireField(key)}.` })),
       ] : undefined,
     );
   }

@@ -11,6 +11,8 @@ use std::time::Duration;
 use thiserror::Error;
 
 mod bootstrap;
+mod collaboration_settings;
+pub use collaboration_settings::CollaborationSetting;
 mod conversation;
 mod executors;
 pub use executors::{ExecutorEdit, ExecutorInventory, ExecutorSummary, ExecutorVerification};
@@ -377,7 +379,7 @@ impl HttpKernelClient {
                 .is_some_and(|value| !value.is_array())
             {
                 return Err(KernelClientError::Api(
-                    "filesystemReferences 必须是数组。".into(),
+                    "filesystemReferences must be an array.".into(),
                 ));
             }
             if let Some(text) = command[field]

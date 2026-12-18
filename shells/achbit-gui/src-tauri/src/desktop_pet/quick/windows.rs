@@ -1,6 +1,7 @@
 //! Owned Win32 accessory. Hover never activates the workbench. Only the edit
 //! control owns the draft; no extra webview or desktop-wide input monitor.
 use super::submission::{Phase, Submission, WAIT};
+use super::surface;
 use controls::Controls;
 use std::{
     cell::{Cell, RefCell},
@@ -43,7 +44,8 @@ thread_local! {
 // Win32 messages can reenter synchronously, including while resizing or
 // switching focus. Never hold a borrow of the slot across a window operation.
 fn panel() -> Option<Rc<Panel>> {
-    PANEL.with_borrow(Clone::clone)
+    // Destroying an owned window can reenter the subclass during thread exit.
+    PANEL.try_with(|slot| slot.borrow().clone()).ok().flatten()
 }
 
 pub(in crate::desktop_pet) fn install(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -57,7 +59,9 @@ fn attach(owner: HWND) -> Result<(), String> {
     remove();
     unsafe {
         let ui = Controls::create(owner)?;
-        for handle in [ui.popup, ui.editor, ui.trigger, ui.owner] {
+        for handle in [
+            ui.popup, ui.editor, ui.trigger, ui.list, ui.bell, ui.card, ui.owner,
+        ] {
             if SetWindowSubclass(handle, Some(event), 1, 0) == 0 {
                 DestroyWindow(ui.popup);
                 return Err("pet_quick_subclass_failed".into());
@@ -77,6 +81,7 @@ fn attach(owner: HWND) -> Result<(), String> {
 }
 
 pub(in crate::desktop_pet) fn remove() {
+    surface::ac_quick_hide_card();
     super::ACCEPTED.take();
     if let Some(p) = PANEL.take() {
         unsafe {
@@ -86,9 +91,10 @@ pub(in crate::desktop_pet) fn remove() {
     }
 }
 
-pub(in crate::desktop_pet) fn locale(zh: bool) {
-    if CHINESE.replace(zh) != zh {
-        if let Some(p) = panel() {
+pub(in crate::desktop_pet) fn refresh(zh: bool) {
+    CHINESE.set(zh);
+    if let Some(p) = panel() {
+        if unsafe { IsWindowVisible(p.ui.popup) } != 0 {
             p.refresh();
         }
     }
@@ -161,9 +167,22 @@ impl Panel {
                 self.submission.get(),
                 CHINESE.get(),
                 PREPARING.get(),
-                self.composing.get(),
             );
+            self.sync_send();
         }
+    }
+
+    fn can_send(&self, text: &str) -> bool {
+        surface::ac_quick_can_send(
+            self.writing.get(),
+            !PREPARING.get() && !self.submission.get().pending(),
+            self.composing.get(),
+            !text.trim().is_empty(),
+        )
+    }
+
+    unsafe fn sync_send(&self) {
+        EnableWindow(self.ui.send, self.can_send(&self.ui.text()).into());
     }
 
     fn accepted(&self) -> bool {
@@ -193,7 +212,11 @@ impl Panel {
     }
 
     unsafe fn collapse(&self) {
+        surface::ac_quick_hide_card();
         self.writing.set(false);
+        // A cancelled composition may never deliver WM_IME_ENDCOMPOSITION.
+        // Keep the editor's draft, but never carry its old IME guard into a new edit.
+        self.composing.set(false);
         self.inside_button.set(false);
         KillTimer(self.ui.popup, LEAVE);
         ShowWindow(self.ui.popup, SW_HIDE);
@@ -224,15 +247,8 @@ impl Panel {
     }
 
     unsafe fn send(&self) {
-        if !self.writing.get()
-            || PREPARING.get()
-            || self.composing.get()
-            || self.submission.get().pending()
-        {
-            return;
-        }
         let text = self.ui.text();
-        if text.trim().is_empty() {
+        if !self.can_send(&text) {
             return;
         }
         let request = NEXT_REQUEST.get().wrapping_add(1);
@@ -304,7 +320,9 @@ unsafe extern "system" fn event(
     };
     let ui = &p.ui;
     if hwnd == ui.owner {
-        if msg == WM_WINDOWPOSCHANGED && IsWindowVisible(ui.popup) != 0 {
+        // Pressing the trigger can reorder the owner before BN_CLICKED. Only a
+        // geometry change moves the anchor or invalidates the hover position.
+        if matches!(msg, WM_MOVE | WM_SIZE) && IsWindowVisible(ui.popup) != 0 {
             if p.writing.get() || p.accepted() {
                 p.refresh();
             } else {
@@ -315,7 +333,7 @@ unsafe extern "system" fn event(
             PANEL.take();
             super::ACCEPTED.take();
         }
-    } else if hwnd == ui.trigger {
+    } else if [ui.trigger, ui.list, ui.bell, ui.card].contains(&hwnd) {
         match msg {
             WM_MOUSEMOVE if !p.inside_button.replace(true) => {
                 let mut track = TRACKMOUSEEVENT {
@@ -334,12 +352,24 @@ unsafe extern "system" fn event(
         }
     } else if hwnd == ui.editor {
         match msg {
-            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION => {
-                p.composing.set(msg == WM_IME_STARTCOMPOSITION);
-                p.change(|s| s.edited(Instant::now()));
-                ui.enable_send(
-                    !PREPARING.get() && !p.submission.get().pending() && !p.composing.get(),
-                );
+            WM_SETTEXT
+            | WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_IME_STARTCOMPOSITION
+            | WM_IME_ENDCOMPOSITION => {
+                if msg == WM_KILLFOCUS || msg == WM_IME_ENDCOMPOSITION {
+                    p.composing.set(false);
+                } else if msg == WM_IME_STARTCOMPOSITION && p.writing.get() && GetFocus() == hwnd {
+                    p.composing.set(true);
+                }
+                if matches!(msg, WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION) {
+                    p.change(|s| s.edited(Instant::now()));
+                }
+                // Read the final buffer after EDIT processes the message. Multiline
+                // WM_SETTEXT and IME cancellation need not emit EN_CHANGE.
+                let result = DefSubclassProc(hwnd, msg, w, l);
+                p.sync_send();
+                return result;
             }
             WM_KEYDOWN | WM_SYSKEYDOWN if !p.composing.get() && w == VK_ESCAPE as usize => {
                 p.collapse();
@@ -369,6 +399,12 @@ unsafe extern "system" fn event(
         }
     } else if hwnd == ui.popup {
         match msg {
+            WM_DRAWITEM if l != 0 => {
+                ui.draw_button(&*(l as *const _), p.accepted());
+                return 1;
+            }
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return ui.control_color(w as _, l as HWND),
+            WM_SHOWWINDOW => ui.show_shadow(w != 0),
             WM_MOUSEACTIVATE if !p.writing.get() => return MA_NOACTIVATE as isize,
             WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize && p.writing.get() => p.collapse(),
             WM_CLOSE => {
@@ -389,6 +425,15 @@ unsafe extern "system" fn event(
                 } else if code == BN_CLICKED {
                     if control == ui.trigger {
                         p.activate();
+                    } else if control == ui.list {
+                        p.collapse();
+                        surface::ac_quick_list();
+                    } else if control == ui.bell {
+                        surface::ac_quick_toggle();
+                        p.refresh();
+                    } else if control == ui.card {
+                        surface::ac_quick_open_card();
+                        p.collapse();
                     } else if control == ui.close {
                         p.collapse();
                     } else if control == ui.send {
@@ -409,25 +454,129 @@ mod tests {
     use std::ptr::null_mut;
     use windows_sys::w;
 
+    unsafe fn test_pet() -> HWND {
+        let owner = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            w!("STATIC"),
+            w!("test"),
+            WS_POPUP,
+            0,
+            0,
+            80,
+            80,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        assert!(!owner.is_null());
+        attach(owner).unwrap();
+        owner
+    }
+
+    #[test]
+    fn trigger_click_keeps_the_editor_visible_across_owner_reordering() {
+        unsafe {
+            let owner = test_pet();
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            let p = panel().unwrap();
+            p.show_trigger();
+            let ui = &p.ui;
+            assert_ne!(IsWindowVisible(ui.trigger), 0);
+            SendMessageW(ui.trigger, WM_LBUTTONDOWN, 1, 0x000a000a);
+            // Activating the button can reorder the owned windows before BN_CLICKED.
+            assert_ne!(
+                SetWindowPos(
+                    owner,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                ),
+                0
+            );
+            assert_ne!(IsWindowVisible(ui.trigger), 0);
+            SendMessageW(ui.trigger, WM_LBUTTONUP, 0, 0x000a000a);
+            assert_ne!(IsWindowVisible(ui.editor), 0);
+            assert_eq!(GetFocus(), ui.editor);
+            assert_eq!(IsWindowVisible(ui.trigger), 0);
+
+            SetWindowTextW(ui.editor, w!("草稿"));
+            SendMessageW(ui.close, BM_CLICK, 0, 0);
+            assert_eq!(IsWindowVisible(ui.popup), 0);
+            p.show_trigger();
+            SendMessageW(ui.trigger, BM_CLICK, 0, 0);
+            assert_ne!(IsWindowVisible(ui.editor), 0);
+            assert_eq!(ui.text(), "草稿");
+            SendMessageW(ui.editor, WM_KEYDOWN, VK_ESCAPE as usize, 0);
+            p.show_trigger();
+            MoveWindow(owner, 20, 20, 80, 80, 1);
+            assert_eq!(IsWindowVisible(ui.popup), 0);
+            remove();
+            DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn activity_and_editor_share_the_popup_without_changing_the_draft() {
+        unsafe {
+            let owner = test_pet();
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            let p = panel().unwrap();
+            let ui = &p.ui;
+            let click = |h| {
+                SendMessageW(h, BM_CLICK, 0, 0);
+            };
+            let ready = || IsWindowEnabled(ui.send) != 0;
+            surface::update(&[crate::desktop_pet::ActiveSession {
+                id: "sample".into(),
+                label: "Review the plan".into(),
+                heading: Some("Running".into()),
+            }]);
+            p.show_trigger();
+            assert_eq!(IsWindowVisible(ui.card), 0);
+            assert_ne!(IsWindowEnabled(ui.list), 0);
+            click(ui.bell);
+            assert_ne!(IsWindowVisible(ui.card), 0);
+            click(ui.trigger);
+            assert_eq!(GetFocus(), ui.editor);
+            assert_ne!(IsWindowVisible(ui.card), 0);
+            assert!(!ready());
+            SendMessageW(ui.editor, WM_CHAR, '好' as usize, 0);
+            assert_eq!(ui.text(), "好");
+            assert!(ready());
+            SendMessageW(ui.editor, WM_IME_STARTCOMPOSITION, 0, 0);
+            assert!(!ready());
+            SendMessageW(ui.editor, WM_IME_ENDCOMPOSITION, 0, 0);
+            assert!(ready());
+            surface::update(&[]);
+            p.refresh();
+            assert_eq!(IsWindowVisible(ui.card), 0);
+            assert_eq!(GetFocus(), ui.editor);
+            assert_eq!(ui.text(), "好");
+            click(ui.close);
+            p.show_trigger();
+            assert_eq!(IsWindowEnabled(ui.bell), 0);
+            click(ui.trigger);
+            assert!(ready());
+            SendMessageW(ui.editor, WM_CHAR, VK_BACK as usize, 0);
+            assert_eq!(ui.text(), "");
+            assert!(!ready());
+            SendMessageW(ui.editor, WM_CHAR, '新' as usize, 0);
+            assert!(ready());
+            SetWindowTextW(ui.editor, w!(""));
+            assert!(!ready());
+            remove();
+            DestroyWindow(owner);
+        }
+    }
+
     #[test]
     fn actual_editor_freezes_only_during_update_and_keeps_collapsed_drafts() {
         unsafe {
-            let owner = CreateWindowExW(
-                0,
-                w!("STATIC"),
-                w!("test"),
-                WS_POPUP,
-                0,
-                0,
-                80,
-                80,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-            );
-            assert!(!owner.is_null());
-            attach(owner).unwrap();
+            let owner = test_pet();
             let p = panel().unwrap();
             let edit = p.ui.editor;
             let read_only = || GetWindowLongW(edit, GWL_STYLE) & ES_READONLY != 0;

@@ -1,4 +1,3 @@
-// TCR: .task-artifacts/model-panel-preview/TCR.md — shared non-modal dismissal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGuiModule } from './gui-projection-contract.mjs';

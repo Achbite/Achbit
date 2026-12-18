@@ -181,7 +181,10 @@ pub(crate) fn publish_settings(
 ) -> Json<ApiResponse> {
     let patches = body.get("patches").cloned().unwrap_or_else(|| json!({}));
     let Some(patch_object) = patches.as_object() else {
-        return ApiResponse::error("invalid_user_settings", "设置补丁必须是 JSON 对象。");
+        return ApiResponse::error(
+            "invalid_user_settings",
+            "Settings patch must be a JSON object.",
+        );
     };
     let (next_settings, settings_path) = {
         let gui = gui_state.lock().expect("gui state lock");
@@ -440,20 +443,20 @@ pub(crate) async fn llm_profiles_patch(
     };
     let mut gui = state.gui.lock().expect("gui state lock");
     let result = (|| -> Result<Value, String> {
-        let object = body.as_object().ok_or("模型更新必须是对象。")?;
+        let object = body.as_object().ok_or("Model update must be an object.")?;
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
                 "profiles" | "profile" | "removeProfileId" | "defaultProfileId"
             )
         }) {
-            return Err("模型更新包含未知字段。".into());
+            return Err("Unknown model update field.".into());
         }
         let path = gui.paths.llm_profiles_path.clone();
         if object.len() == 1 && object.contains_key("defaultProfileId") {
             gui.llm_profiles.select_default(
                 &path,
-                body["defaultProfileId"].as_str().ok_or("请选择模型。")?,
+                body["defaultProfileId"].as_str().ok_or("Select a model.")?,
             )?;
         } else {
             let expanded = expand_profile_edit(&gui.llm_profiles, body)?;
@@ -545,7 +548,7 @@ pub(crate) fn prevent_idle_sleep(settings: &Value) -> Result<bool, String> {
         None => Ok(DEFAULT_PREVENT_IDLE_SLEEP), // A reset removes the override.
         Some(value) => value
             .as_bool()
-            .ok_or_else(|| format!("{PREVENT_IDLE_SLEEP} 必须是布尔值。")),
+            .ok_or_else(|| format!("{PREVENT_IDLE_SLEEP} must be a boolean.")),
     }
 }
 
@@ -615,9 +618,9 @@ pub(crate) fn user_system_prompt(settings: &Value) -> Result<Option<&str>, Strin
     };
     let prompt = value
         .as_str()
-        .ok_or_else(|| "agent.systemPrompt 必须是字符串。".to_string())?;
+        .ok_or_else(|| "agent.systemPrompt must be a string.".to_string())?;
     if prompt.len() > 64 * 1024 {
-        return Err("agent.systemPrompt 超过 65536 字节上限。".to_string());
+        return Err("agent.systemPrompt exceeds the 65536-byte limit.".to_string());
     }
     Ok((!prompt.trim().is_empty()).then_some(prompt))
 }
@@ -629,7 +632,7 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
             .as_str()
             .and_then(|encoded| serde_json::from_str::<Value>(encoded).ok());
         if valid.as_ref().is_none_or(|value| !value.is_array()) {
-            return Err("子代理预设必须是 JSON 数组。".into());
+            return Err("Subagent presets must be a JSON array.".into());
         }
     }
     for key in [
@@ -640,7 +643,7 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
         "agent.subagents.allowFullConfiguration",
     ] {
         if settings.get(key).is_some_and(|value| !value.is_boolean()) {
-            return Err(format!("{key} 必须是布尔值。"));
+            return Err(format!("{key} must be a boolean."));
         }
     }
     for key in [
@@ -654,7 +657,9 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
                 .as_u64()
                 .is_none_or(|number| number == 0 || number > 9_007_199_254_740_991)
         }) {
-            return Err(format!("{key} 必须是可精确表示的正整数。"));
+            return Err(format!(
+                "{key} must be an exactly representable positive integer."
+            ));
         }
     }
     if settings
@@ -665,7 +670,7 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
             })
         })
     {
-        return Err("agent.subagents.profileId 必须是有效模型 ID 或空字符串。".into());
+        return Err("agent.subagents.profileId must be a valid model ID or empty string.".into());
     }
     if settings
         .get("agent.subagents.reasoningEffort")
@@ -676,13 +681,16 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
             )
         })
     {
-        return Err("子代理推理强度必须是 low、medium、high、xhigh、max 或空字符串。".into());
+        return Err(
+            "Subagent reasoning effort must be low, medium, high, xhigh, max or an empty string."
+                .into(),
+        );
     }
     if settings
         .get("gui.usageWidget.currency")
         .is_some_and(|value| !matches!(value.as_str(), Some("USD" | "CNY")))
     {
-        return Err("gui.usageWidget.currency 必须是 USD 或 CNY。".into());
+        return Err("gui.usageWidget.currency must be USD or CNY.".into());
     }
     if settings
         .get("agent.approvalReview.profileId")
@@ -692,7 +700,9 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
             })
         })
     {
-        return Err("agent.approvalReview.profileId 必须是有效模型 ID 或空字符串。".into());
+        return Err(
+            "agent.approvalReview.profileId must be a valid model ID or empty string.".into(),
+        );
     }
     if settings
         .get("agent.approvalReview.reasoningEffort")
@@ -703,7 +713,10 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
             )
         })
     {
-        return Err("审批推理强度必须是 low、medium、high、xhigh、max 或空字符串。".into());
+        return Err(
+            "Approval reasoning effort must be low, medium, high, xhigh, max or an empty string."
+                .into(),
+        );
     }
     crate::local_agent_kernel::LocalAgentPermissionPolicy::from_settings(settings)
         .map_err(|error| error.message)?;
@@ -726,7 +739,7 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
                     | "agent.permissions.commandRules"
                     | "agent.permissions.runtimeReadRoots"
             ) {
-                return Err(format!("{key} 不是当前 Agent Runtime 权限设置。"));
+                return Err(format!("{key} is not an agent runtime permission setting."));
             }
         }
     }
@@ -734,14 +747,14 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
     if let Some(value) = settings.get("agent.permissions.workspaceMutation") {
         if !matches!(value.as_str(), Some("plan" | "review" | "allow")) {
             return Err(
-                "agent.permissions.workspaceMutation 必须是 plan、review 或 allow。".to_string(),
+                "agent.permissions.workspaceMutation must be plan, review or allow.".to_string(),
             );
         }
     }
     if let Some(value) = settings.get("agent.permissions.engineeringDecisions") {
         if !matches!(value.as_str(), Some("ask" | "delegate")) {
             return Err(
-                "agent.permissions.engineeringDecisions 必须是 ask 或 delegate。".to_string(),
+                "agent.permissions.engineeringDecisions must be ask or delegate.".to_string(),
             );
         }
     }
@@ -751,7 +764,7 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
         "agent.web.search.authSecretRef",
     ] {
         if settings.get(key).is_some_and(|value| !value.is_string()) {
-            return Err(format!("{key} 必须是字符串。"));
+            return Err(format!("{key} must be a string."));
         }
     }
     Ok(())

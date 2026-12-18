@@ -8,7 +8,8 @@ pub(in crate::collaboration) fn task_action(
     requesting_actor: Option<&Value>,
 ) -> R<Value> {
     if action == "task.create" {
-        return create_task(db, project_id, command, requesting_actor);
+        // The vendor mailbox has no profile catalog. Its frozen choice is validated on native claim.
+        return create_task(db, project_id, command, requesting_actor, None);
     }
     let task_data = task(db, project_id, id(command, "taskId")?)?;
     let assigned_member_id = id(&task_data, "memberId")?;
@@ -238,11 +239,12 @@ pub(in crate::collaboration) fn task_action(
 }
 /// A delivery decision has its own identity and leaves the execution evidence intact.
 
-fn create_task(
+pub(in crate::collaboration) fn create_task(
     db: &Connection,
     project_id: &str,
     command: &Value,
     requesting_actor: Option<&Value>,
+    profiles: Option<model_config::Profiles<'_>>,
 ) -> R<Value> {
     let dependencies = strings(command, "dependsOn")?;
     let target = if let Some(actor) = requesting_actor {
@@ -261,7 +263,13 @@ fn create_task(
             entities::may_delegate(actor, assigned_member_id)
         })?
     } else {
-        let member_id = id(command, "memberId")?;
+        let named;
+        let member_id = if command.get("member").is_some() {
+            named = direct::assignee(db, project_id, command)?;
+            member_id(&named)?
+        } else {
+            id(command, "memberId")?
+        };
         if command.get("scopeSessionId").is_some() {
             let session = id(command, "scopeSessionId")?;
             team::require_target(db, project_id, command, member_id)?;
@@ -273,6 +281,16 @@ fn create_task(
             }
         }
         enabled_member(db, project_id, member_id)?
+    };
+    let mut normalized;
+    let command = if let Some(profiles) = profiles.filter(|_| command.get("model").is_some()) {
+        normalized = command.clone();
+        if registration(db, id(&target, "registrationId")?)?["kind"] == "native" {
+            model_config::normalize(&mut normalized, profiles)?;
+        }
+        &normalized
+    } else {
+        command
     };
     create_from(
         db,
@@ -310,7 +328,20 @@ pub(in crate::collaboration) fn review(
         "revise" => "revisionRequested",
         _ => return fail("Invalid review decision"),
     };
-    let mut receipt = attempt["review"].clone();
+    let receipt = attempt["review"].clone();
+    if receipt["classicWaiting"] == true {
+        return fail("Classic delivery is waiting for the assigned reviewer");
+    }
+    if status == "accepted" && receipt["classicHandoffFailed"] == true {
+        return fail("Planning handoff failed. Restore the selected team and request a revision before acceptance");
+    }
+    if actor.is_some()
+        && status == "accepted"
+        && task_data["classic"]["stage"] == "execute"
+        && !receipt["classicReport"].is_object()
+    {
+        return fail("An independent report for this delivery is required before acceptance");
+    }
     if let Some(gate) = opt(&receipt, "opinionStatus") {
         if gate != "ready"
             && (actor.is_some() || (gate == "waiting" && command["takeOver"] != true))
@@ -329,8 +360,33 @@ pub(in crate::collaboration) fn review(
         }
         req(command, "note")?;
     }
+    record_decision(
+        db,
+        project,
+        &task_data,
+        command,
+        actor,
+        status,
+        actor.map_or("@user", |a| a["id"].as_str().unwrap_or("")),
+    )
+}
+
+fn record_decision(
+    db: &Connection,
+    project: &str,
+    task_data: &Value,
+    command: &Value,
+    actor: Option<&Value>,
+    status: &str,
+    decided_by: &str,
+) -> R<Value> {
+    let task_id = id(task_data, "id")?;
+    let attempt = current_attempt(task_data)?;
+    let attempt_id = id(attempt, "id")?;
+    let mut receipt = attempt["review"].clone();
+    receipt.as_object_mut().unwrap().remove("classicWaiting");
     receipt["status"] = json!(status);
-    receipt["decidedBy"] = actor.map_or(json!("@user"), |a| a["id"].clone());
+    receipt["decidedBy"] = json!(decided_by);
     if let Some(note) = opt(command, "note") {
         receipt["note"] = json!(note);
     }
@@ -340,7 +396,7 @@ pub(in crate::collaboration) fn review(
         db,
         project,
         "attempt.reviewed",
-        opt(&task_data, "memberId"),
+        opt(task_data, "memberId"),
         Some(task_id),
         Some(attempt_id),
         &receipt,

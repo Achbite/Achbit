@@ -15,9 +15,7 @@ export function InteractionReplyQuote({ sessionId, interactionId, prompt, langua
   const headingId = useId();
   const identity = useUiOwner('conversation.answered-question', undefined, { sessionId, interactionId });
   const [expanded, setExpanded] = useConversationRowState('interaction-reply:expanded', false);
-  const toggleLabel = language === 'zh-CN'
-    ? (expanded ? '收起问题' : '展开问题')
-    : (expanded ? 'Collapse question' : 'Expand question');
+  const toggleLabel = t(language, expanded ? 'conversation.question.collapse' : 'conversation.question.expand');
   const [first, ...rest] = prompt.trim().split(/\n\s*\n/);
   // Block Markdown and links keep their original renderer outside the disclosure button.
   const proseHeading = first && !/\n|^\s*(?:[#>|`~]|[-*+]\s|\d+[.)]\s)|\[[^\]]*\]\(|https?:\/\//m.test(first);

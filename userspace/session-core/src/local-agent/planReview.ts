@@ -18,7 +18,7 @@ Return only JSON: {"decision":"allow"|"deny"|"ask","reason":"a short explanation
 /** No main-Agent transcript, summaries, tool results or execution-review messages enter this request. */
 export function preparePlanReview(snapshot: LoopSnapshot, runtime: RunRuntimeSnapshot,
   plan: PendingPlanProjection, requestId: string) {
-  if (snapshot.state.run?.runId !== plan.runId) throw new LoopFailure('plan_review_run_mismatch', '计划审批不属于当前运行。');
+  if (snapshot.state.run?.runId !== plan.runId) throw new LoopFailure('plan_review_run_mismatch', 'The plan approval belongs to another run.');
   if (runtime.approvalReviewerError) {
     const failure = runtime.approvalReviewerError;
     throw new LoopFailure(failure.code, failure.message, failure.diagnostics);
@@ -33,9 +33,9 @@ export function preparePlanReview(snapshot: LoopSnapshot, runtime: RunRuntimeSna
     confirmedScope: previous && { planId: previous.planId, revision: previous.revision, mutationManifest: previous.mutationManifest },
     grant: 'thisPlanRevisionOnly' });
   const contributions: ContextMessageContribution[] = [
-    { contributionId: `plan-review:${requestId}:instructions`, contributionKind: 'instructions', label: '独立计划审批',
+    { contributionId: `plan-review:${requestId}:instructions`, contributionKind: 'instructions', label: 'Independent plan review',
       message: { role: 'system', content: PLAN_REVIEW_INSTRUCTIONS } },
-    { contributionId: `plan-review:${requestId}:scope`, contributionKind: 'instructions', label: '用户要求与计划范围',
+    { contributionId: `plan-review:${requestId}:scope`, contributionKind: 'instructions', label: 'User requirements and plan scope',
       message: { role: 'user', content } },
   ];
   const reviewer = providerRuntimeForPurpose(runtime, 'approvalReview');
@@ -51,7 +51,7 @@ export function preparePlanReview(snapshot: LoopSnapshot, runtime: RunRuntimeSna
     [], [], [], [], runtime, request.workspaceBindings, snapshot.events),
     reviewInput: { instructions: PLAN_REVIEW_INSTRUCTIONS, content } };
   if (estimateContextInput(snapshot, receipt, { ...runtime, provider: reviewer }) + reviewer.maxOutputTokens >= reviewer.contextWindowTokens) {
-    throw new LoopFailure('plan_review_context_too_large', '计划或原始用户约束超过审批模型上下文预算，未截断授权依据，需要人工确认。');
+    throw new LoopFailure('plan_review_context_too_large', 'The plan or original user constraints exceed the review model context budget. Evidence was preserved for manual confirmation.');
   }
   return { request, receipt };
 }

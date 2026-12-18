@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ConversationNavigationEntry } from './conversationWindow';
 import type { ConversationViewport } from './useConversationViewport';
-import type { UiLanguage } from '../../i18n';
+import { t, type UiLanguage } from '../../i18n';
 import { activeConversationAnchor } from './conversationNavigationPosition';
 
 export function ConversationNavigation({ sessionId, entries, viewport, onNavigate, language }: {
@@ -119,8 +119,7 @@ export function ConversationNavigation({ sessionId, entries, viewport, onNavigat
     return () => resize.disconnect();
   }, [markerKey, markerIndex, entries.length, hasRail, paged, pointerInRail]);
   if (!hasRail) return null;
-  const zh = language === 'zh-CN';
-  return <nav className="conversation-navigation" aria-label={zh ? '对话导航' : 'Conversation navigation'}
+  return <nav className="conversation-navigation" aria-label={t(language, 'conversation.conversationNavigation.conversationNavigation')}
     onPointerEnter={() => setPointerInRail(true)} onPointerLeave={() => setPointerInRail(false)}>
     <div ref={ticksRef} className="conversation-navigation__ticks"
       onScroll={paged ? e => setStart(windowAt(e.currentTarget.scrollTop)) : undefined}
@@ -140,7 +139,7 @@ export function ConversationNavigation({ sessionId, entries, viewport, onNavigat
         data-navigation-index={index}
         {...identity.action('jump', 'click', { rowKey: entry.key })} type="button" key={entry.key}
         aria-current={active === entry.key ? 'location' : undefined}
-        aria-label={`${zh ? '跳至消息' : 'Go to message'} ${index + 1}: ${entry.label}`}
+        aria-label={`${t(language, 'conversation.conversationNavigation.goToMessage')} ${index + 1}: ${entry.label}`}
         onMouseEnter={() => setPreview(entry)} onMouseLeave={() => setPreview(null)}
         onFocus={event => { if (paged) setFocusedIndex(index); if (event.currentTarget.matches(':focus-visible')) setPreview(entry); }}
         onBlur={() => { if (paged) setFocusedIndex(null); setPreview(null); }}
