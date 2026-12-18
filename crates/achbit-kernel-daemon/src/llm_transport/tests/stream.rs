@@ -388,7 +388,13 @@ async fn provider_archive_keeps_raw_stream_wire_request_and_delivered_events() {
             .await
             .unwrap();
         let wire_request = server.join().unwrap();
-        let log = std::fs::read_to_string(directory.join("timeline.jsonl")).unwrap();
+        assert_eq!(directory.join("timeline.jsonl.gz").is_file(), outcome == "completed");
+        assert_eq!(directory.join("timeline.jsonl").is_file(), outcome == "failed");
+        let mut log = String::new();
+        achbit_kernel_runtime::execution_archive::timeline_reader(&directory)
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
         assert!(!log.contains("test-provider-key"));
         let lines: Vec<Value> = log
             .lines()

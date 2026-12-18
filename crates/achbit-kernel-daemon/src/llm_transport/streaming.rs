@@ -462,8 +462,17 @@ pub(crate) fn local_agent_provider_stream_response(
                 }
             }
         }
-        let (packet, _) =
+        let (packet, archive_failed) =
             archived_provider_event(&mut archive, &request_id, provider_attempt_id.as_deref(), "completed", completed_data);
+        if !archive_failed {
+            // The raw timeline is already complete. A storage optimization
+            // failure must not turn a completed request into a Provider retry.
+            match tokio::task::spawn_blocking(move || archive.compress_completed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("Provider archive compression failed: {error}"),
+                Err(error) => eprintln!("Provider archive compression worker failed: {error}"),
+            }
+        }
         yield Ok::<Bytes, Infallible>(Bytes::from(packet));
     };
     Response::builder()
