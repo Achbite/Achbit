@@ -1015,7 +1015,13 @@ fn dispatch_storage(
             })
         }
         "task.review" => repeat(db, p, who.unwrap_or("@user"), v, || {
-            work::review(db, p, v, from.as_ref())
+            let mut task = work::review(db, p, v, from.as_ref())?;
+            if let Some(actor) = &from {
+                if let Some(status) = review::order_status(db, p, v, actor, &task)? {
+                    task["orderAcceptance"] = status;
+                }
+            }
+            Ok(task)
         }),
         "task.create" | "task.retry" | "task.cancel" => {
             repeat(db, p, who.unwrap_or("@user"), v, || {

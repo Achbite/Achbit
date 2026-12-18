@@ -125,21 +125,29 @@ fn acceptance_record(db: &Connection, p: &str, origin: &Value) -> R<Option<Value
         .transpose()
 }
 
-// The same storage transaction admits assignments, review decisions and closure.
+fn coordinates(owner: &Value, session: &str) -> bool {
+    owner["plannerMandate"] == true
+        && owner["ownerSessionId"] == session
+        && owner["teamRootId"] == owner["id"]
+}
+
+enum OrderAcceptance {
+    Published(Value),
+    NoDeliveries,
+    Pending {
+        count: usize,
+        pending: Vec<Value>,
+    },
+    Ready {
+        count: usize,
+        orders: std::collections::BTreeSet<String>,
+    },
+}
+
 // Only the latest successful, signed attempt can discharge its formal obligation.
-pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &Value) -> R<Value> {
-    let session = id(command, "sessionId")?;
-    if owner["plannerMandate"] != true
-        || owner["ownerSessionId"] != session
-        || owner["teamRootId"] != owner["id"]
-    {
-        return fail("Only the conversation coordinator can accept its order");
-    }
-    let origin = session_request(db, p, session, id(command, "runId")?)?
-        .filter(|request| request["sessionId"] == session)
-        .ok_or_else(|| Failure("No single originating order for this coordinator turn".into()))?;
-    if let Some(receipt) = acceptance_record(db, p, &origin)? {
-        return Ok(receipt);
+fn order_acceptance(db: &Connection, p: &str, origin: &Value) -> R<OrderAcceptance> {
+    if let Some(receipt) = acceptance_record(db, p, origin)? {
+        return Ok(OrderAcceptance::Published(receipt));
     }
     let mut query = db.prepare(
         "SELECT t.id,a.status,a.data->>'$.review.status',t.data->>'$.classic.orderId' FROM collab_tasks t
@@ -152,9 +160,9 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
          ORDER BY t.rowid")?;
     let mut rows = query.query(params![
         p,
-        session,
-        opt(&origin, "messageId"),
-        opt(&origin, "taskId")
+        id(origin, "sessionId")?,
+        opt(origin, "messageId"),
+        opt(origin, "taskId")
     ])?;
     let mut count = 0;
     let mut orders = std::collections::BTreeSet::<String>::new();
@@ -170,14 +178,69 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
             pending.push(json!({"taskId":row.get::<_,String>(0)?,"status":status,"review":review}));
         }
     }
-    if count == 0 {
-        return Ok(
-            json!({"accepted":false,"requiredCount":0,"pending":[],"reason":"no_required_deliveries"}),
-        );
+    Ok(if count == 0 {
+        OrderAcceptance::NoDeliveries
+    } else if pending.is_empty() {
+        OrderAcceptance::Ready { count, orders }
+    } else {
+        OrderAcceptance::Pending { count, pending }
+    })
+}
+
+/// A review can cover a different order from the one this turn can publish.
+pub(super) fn order_status(
+    db: &Connection,
+    p: &str,
+    command: &Value,
+    owner: &Value,
+    task: &Value,
+) -> R<Option<Value>> {
+    let (Some(session), Some(run)) = (opt(command, "sessionId"), opt(command, "runId")) else {
+        return Ok(None);
+    };
+    let origin = &task["userRequest"];
+    if !coordinates(owner, session)
+        || origin["sessionId"] != session
+        || session_request(db, p, session, run)?.as_ref() != Some(origin)
+    {
+        return Ok(None);
     }
-    if !pending.is_empty() {
-        return Ok(json!({"accepted":false,"requiredCount":count,"pending":pending}));
+    Ok(Some(match order_acceptance(db, p, origin)? {
+        OrderAcceptance::NoDeliveries => return Ok(None),
+        OrderAcceptance::Pending { count, pending } => json!({
+            "status":"pending", "requiredCount":count, "pendingCount":pending.len()
+        }),
+        OrderAcceptance::Ready { count, .. } => json!({
+            "status":"ready", "requiredCount":count, "pendingCount":0
+        }),
+        OrderAcceptance::Published(receipt) => json!({
+            "status":"accepted", "requiredCount":receipt["requiredCount"],
+            "acceptanceSequence":receipt["acceptanceSequence"]
+        }),
+    }))
+}
+
+// Recheck eligibility in the same storage transaction that records closure.
+pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &Value) -> R<Value> {
+    let session = id(command, "sessionId")?;
+    if !coordinates(owner, session) {
+        return fail("Only the conversation coordinator can accept its order");
     }
+    let origin = session_request(db, p, session, id(command, "runId")?)?
+        .filter(|request| request["sessionId"] == session)
+        .ok_or_else(|| Failure("No single originating order for this coordinator turn".into()))?;
+    let (count, orders) = match order_acceptance(db, p, &origin)? {
+        OrderAcceptance::Published(receipt) => return Ok(receipt),
+        OrderAcceptance::NoDeliveries => {
+            return Ok(
+                json!({"accepted":false,"requiredCount":0,"pending":[],"reason":"no_required_deliveries"}),
+            );
+        }
+        OrderAcceptance::Pending { count, pending } => {
+            return Ok(json!({"accepted":false,"requiredCount":count,"pending":pending}));
+        }
+        OrderAcceptance::Ready { count, orders } => (count, orders),
+    };
     let seq = append(
         db,
         p,

@@ -176,6 +176,28 @@ test('project tools accept member names without choosing queue or request identi
   await assert.rejects(run(review,async () => ({id:'other',attempts:[{id:'a',review:decision}]})),/receipt_invalid/);
 });
 
+test('review and inspection surface the current order separately from signing a delivery', async () => {
+  const calls = [];
+  const review = { decisionId:'d', status:'accepted' };
+  const task = { id:'t', attempts:[{ id:'a', review }] };
+  const orderAcceptance = { status:'ready', requiredCount:1, pendingCount:0 };
+  const inspect = { action:'projectInspect', taskId:'t', attemptId:'a' };
+  const sign = { ...inspect, action:'projectReview', decision:'accept', decisionId:'d', note:'Verified' };
+  const run = (operation, state) => runProjectOperation(async action => {
+    calls.push(action);
+    return { ...(action === 'task.review' ? task : {task}), orderAcceptance:state };
+  }, {projectId:'p',memberId:'lead'}, 'session','run','call',operation,new AbortController().signal);
+  const waiting = { status:'pending', requiredCount:2, pendingCount:1 };
+  assert.deepEqual((await run(sign, waiting)).orderAcceptance, waiting);
+  const result = await run(sign, orderAcceptance);
+  assert.equal(result.review.status, 'accepted');
+  assert.deepEqual(result.orderAcceptance, { ...orderAcceptance, availableAction:{action:'projectPublish',kind:'acceptance'} });
+  assert.deepEqual((await run(inspect, orderAcceptance)).orderAcceptance, result.orderAcceptance);
+  const published = {status:'accepted', requiredCount:1, acceptanceSequence:12};
+  assert.deepEqual((await run(inspect, published)).orderAcceptance, published);
+  assert.deepEqual(calls, ['task.review','task.review','attempt.read','attempt.read']);
+});
+
 test('isolated reviewer is scoped to read-only evidence and returns a correlated plan or delivery receipt', async () => {
   const { stageForRequest } = await import('../dist/local-agent/sessionCapabilities.js');
   const writable = ['fs.read','session.read','shell.exec','fs.patch'].map(name=>({name}));

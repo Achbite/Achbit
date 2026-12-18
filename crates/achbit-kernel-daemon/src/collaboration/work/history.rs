@@ -421,6 +421,9 @@ pub(in crate::collaboration) fn attempt_read(
         }
         let responsible = review::responsible(db, project_id, &task_data, selected_attempt, who)?;
         if responsible {
+            if let Some(status) = review::order_status(db, project_id, query, who, &task_data)? {
+                receipt["orderAcceptance"] = status;
+            }
             if !original_return_only
                 && task_data["deliverTo"].is_string()
                 && who["plannerMandate"] == true

@@ -1178,7 +1178,7 @@ fn classic_only_the_responsible_agent_can_request_a_revision_after_reading_the_r
         tasks[2]["attempts"][0]["proposedSessionId"],
         tasks[4]["attempts"][0]["proposedSessionId"]
     );
-    for t in &tasks[..2] {
+    for (t, expected) in tasks[..2].iter().zip(["pending", "ready"]) {
         let a = work::current_attempt(t).unwrap();
         let read = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":run,"taskId":t["id"],"attemptId":a["id"]});
         st.run_command(read.clone(), true);
@@ -1188,7 +1188,9 @@ fn classic_only_the_responsible_agent_can_request_a_revision_after_reading_the_r
         cmd["decisionId"] = a["review"]["decisionId"].clone();
         cmd["note"] = json!("Checked against criteria");
         cmd["requestId"] = a["id"].clone();
-        st.run_command(cmd, true);
+        let decision = st.run_command(cmd, true);
+        assert_eq!(decision["orderAcceptance"]["requiredCount"], 2);
+        assert_eq!(decision["orderAcceptance"]["status"], expected);
     }
     let mut end = accept;
     end["requestId"] = json!("finished");

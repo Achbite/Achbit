@@ -72,6 +72,14 @@ export async function runProjectOperation(rpc: Rpc, context: JsonObject, session
   }
 }
 
+function orderAcceptance(receipt: JsonObject) {
+  const state = receipt.orderAcceptance;
+  if (!state || typeof state !== 'object' || !('status' in state)) return {};
+  return { orderAcceptance: state.status === 'ready'
+    ? { ...state, availableAction: { action: 'projectPublish', kind: 'acceptance' } }
+    : state };
+}
+
 export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId: string, runId: string,
   requestId: string, operation: ProjectOperation, signal: AbortSignal): Promise<JsonObject> {
   if (typeof context.projectId !== 'string' || !context.memberId) throw new Error('project_membership_required');
@@ -114,7 +122,8 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       return member;
     }
     case 'projectInspect': {
-      const receipt = await rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
+      const result = await rpc('attempt.read', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
+      const receipt: JsonObject = { ...result, ...orderAcceptance(result) };
       const task = receipt.task;
       if (!task || typeof task !== 'object' || !('attempts' in task) || !Array.isArray(task.attempts)) return receipt;
       if (receipt.directDelivery) {
@@ -172,7 +181,8 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       // A task manager can request further work across multiple revisions.
       // The Host follows the current attempt when given the logical task ticket.
       const replyTo = result.classic ? result.id : nextAttemptId;
-      return { taskId: result.id, attemptId: attempt.id, review: attempt.review, ...(nextAttemptId ? {nextAttemptId,replyTo} : {}) };
+      return { taskId: result.id, attemptId: attempt.id, review: attempt.review, ...orderAcceptance(result),
+        ...(nextAttemptId ? {nextAttemptId,replyTo} : {}) };
     }
     case 'projectRetry': {
       const task = await rpc('task.retry', { ...address, taskId: operation.taskId, attemptId: operation.attemptId }, signal);
