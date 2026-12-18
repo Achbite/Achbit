@@ -1687,11 +1687,13 @@ async fn capture_macos(
                 let image = image
                     .as_ref()
                     .ok_or("WKWebView returned no snapshot image")?;
-                let tiff = image
-                    .TIFFRepresentation()
-                    .ok_or("Snapshot image encoding failed")?;
-                let bitmap = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff)
-                    .ok_or("Snapshot bitmap encoding failed")?;
+                // A TIFF round trip can leave one full-size raster resident per WebKit snapshot.
+                let pixels = image
+                    .CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+                    .ok_or("Snapshot image has no pixel representation")?;
+                let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &pixels);
+                // Preserve the point size as well as the pixels on Retina displays.
+                bitmap.setSize(image.size());
                 let data = bitmap
                     .representationUsingType_properties(
                         if snapshot_width.is_some() {

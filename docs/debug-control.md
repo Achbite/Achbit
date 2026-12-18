@@ -76,6 +76,10 @@ python -X utf8 -I -S scripts/tests/plugin-repair-cli.py
 
 The fixture starts its own Host and loopback Provider in a temporary directory. It verifies service rollback, ZIP repair, current and legacy Skill selections, and same-name CLI/MCP routing. It does not contact a live model or restart an existing Host.
 
+## macOS WebView capture regression
+
+Run `python3 scripts/tests/macos-webview-capture-debug.py --artifact bin/debug/macos-arm64 --work-root NEW_DIR` with a fresh directory on an interactive desktop. Keep the test window visible and at a fixed size. The script checks PNG dimensions and samples GUI resident memory over 24 full observations after four warm-up captures. It flags sustained growth of at least half an uncompressed frame per capture. The measurement covers the GUI process alone. No model request is needed.
+
 ## Packaged Provider-stage checks
 
 After building, run the existing fixture script on the target host from the checkout:
