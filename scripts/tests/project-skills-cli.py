@@ -127,7 +127,9 @@ def main():
         outer = added.parent / '.agents/skills/outside/SKILL.md'; outer.parent.mkdir(parents=True)
         outer.write_text(ENTRY.replace('saffron-added', 'saffron-added-outside'))
         entry = added / '.agents/skills/saffron/SKILL.md'; entry.parent.mkdir(parents=True)
-        entry.write_text(ENTRY); (entry.parent / 'reference.txt').write_text('saffron reference')
+        # The read receipt below checks the exact UTF-8 bytes, including line endings.
+        entry.write_bytes(ENTRY.encode('utf-8'))
+        (entry.parent / 'reference.txt').write_text('saffron reference')
         (project / 'AGENTS.md').write_text(ORIGINAL)
         daemon = h.OwnedDaemon(root / 'host')
         state = h.ProviderState(project); state.daemon = daemon; state.turn = 0; state.added = added; state.entry = entry
