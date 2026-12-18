@@ -29,7 +29,8 @@
 .agent-tasks__page { position:relative; height:100%; min-width:0; display:flex; flex-direction:column; min-height:0; }
 .agent-tasks__page[hidden] { display:none; }
 .agent-tasks__child-body { overflow:auto; flex:1; min-width:0; padding:0 22px 20px; }
-.agent-tasks__transcript { display:flow-root; min-width:0; }
+.agent-tasks__transcript { display:flow-root; min-width:0; container-type:inline-size; }
+.agent-tasks__transcript .conversation-markdown pre:not(.conversation-code pre) { max-width:100%; overflow-x:auto; }
 .agent-tasks__conversation { margin:0; }
 .agent-tasks__round > article { margin:16px 0 24px; }
 .agent-tasks__round > article > header { font-size:var(--ac-font-caption); margin-bottom:8px; }

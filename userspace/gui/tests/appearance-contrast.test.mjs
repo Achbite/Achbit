@@ -15,12 +15,17 @@ test('built-in supporting text remains readable on the resting surfaces that hos
   for (const theme of [{ name: 'Achbit', light: {}, dark: {} }, ...themes]) for (const mode of ['light', 'dark']) {
     if (!theme[mode]) continue;
     const value = key => theme[mode][key] ?? tokens[`--ac-theme-${mode}-${key}`];
-    for (const [ink, field] of Object.entries(readingInks)) {
+    const inks = Object.entries(readingInks).map(([ink, field]) => {
       const swatches = tokens['--ac-' + ink].match(/#[0-9a-f]{6}/gi);
       assert.equal(swatches.length, 2, 'each tint supplies a light and dark sRGB swatch');
-      const tint = swatches[mode === 'light' ? 0 : 1];
-      // The visible ink is the midpoint of the theme's text and the corresponding tint.
-      const mix = '#' + [1, 3, 5].map(i => Math.round((parseInt(tint.slice(i,i+2),16) + parseInt(value(field).slice(i,i+2),16)) / 2).toString(16).padStart(2, '0')).join('');
+      return { ink, field, tint: swatches[mode === 'light' ? 0 : 1], weight: .5 };
+    });
+    inks.push({ ink: 'conversation-link', field: 'foreground-strong',
+      tint: tokens['--ac-accent-blue-' + mode], weight: mode === 'light' ? .85 : .40 });
+    for (const { ink, field, tint, weight } of inks) {
+      const mix = '#' + [1, 3, 5].map(i => Math.round(
+        parseInt(tint.slice(i,i+2),16) * weight + parseInt(value(field).slice(i,i+2),16) * (1 - weight)
+      ).toString(16).padStart(2, '0')).join('');
       for (const surface of ['background','surface','surface-subtle','surface-raised']) {
         const [lo, hi] = [luminance(mix), luminance(value(surface))].sort((a,b)=>a-b);
         assert.ok((hi+.05)/(lo+.05) >= 4.5, `${theme.name} ${mode} ${ink}/${surface}`);

@@ -181,6 +181,8 @@ try {
     await checkPluginMarketplace({ navigate, evaluate, cmd, until, click, frame, key, type, selectFixture, record });
   } else if (process.argv.includes('--member-rich-scale')) {
     await checkMemberRichScale(controls);
+  } else if (process.argv.includes('--rich-format-boundaries')) {
+    await checkRichFormatBoundaries(controls);
   } else if (process.argv.includes('--reading-rail')) {
     await checkReadingRail(controls);
     await checkTextReview(controls);

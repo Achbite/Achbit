@@ -1,7 +1,7 @@
 // Production components; only fixture artifact transport and optional save capture are substituted.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MarkdownContent } from '../../src/components/local-agent/BufferedMarkdown';
+import { MarkdownContent, ReadingMarkdown } from '../../src/components/local-agent/BufferedMarkdown';
 import { PreviewArtifactsScope } from '../../src/components/local-agent/InteractivePreview';
 import { useConversationHost } from '../../src/components/local-agent/ConversationHost';
 import { RichContentScope } from '../../src/components/local-agent/RichContentIdentity';
@@ -16,6 +16,9 @@ import '../../src/theme/builtinFonts.css';
 import '../../src/components/shared/focus.css';
 import '../../src/components/local-agent/localAgentPanel.css';
 import '../../src/components/local-agent/richContent.css';
+import '../../src/components/local-agent/agentTasksPanel.css';
+import '../../src/components/collaboration/collaboration.css';
+import '../../src/components/collaboration/projectPanel.css';
 
 installPaletteDefaults();
 const host = useConversationHost();
@@ -62,7 +65,50 @@ function BoundaryFixture() {
     </div></div></div><footer><button type="button">Neighbour</button></footer>
   </main>;
 }
-createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('boundaries') ? <BoundaryFixture /> : <Fixture />);
+
+function stressReply() {
+  const icons = '👩🏽‍💻✅🧑‍🚀⚙️'.repeat(256);
+  const label = 'review'.repeat(512);
+  const columns = Array.from({length: 48}, (_, i) => 'Column ' + (i + 1));
+  const paragraphs = Array.from({length: 1500}, (_, i) =>
+    (i + 1) + ' 段落 ' + '正文中包含中文、English 和数字 12345，核对阅读位置与文字完整性。'.repeat(2));
+  const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |';
+  const wide = [row(columns), row(columns.map(() => '---')),
+    row(columns.map((_, i) => i === 0 ? label : 'Value ' + (i + 1)))].join('\n');
+  const source = [icons, '### ' + label, wide, ...paragraphs].join('\n\n');
+  Object.assign(window, {replyStress: {icons, label, paragraphs, sourceLength: source.length}});
+  return source;
+}
+
+function ReplyFixture({stress}: {stress: boolean}) {
+  const text = stress ? stressReply() : ['完成复核，**通过**。', '### Review `main` 结果', '- 首项\n- 次项',
+    '| A | B | C | D |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |'].join('\n\n');
+  return <main className="local-agent--workbench" id="replies">
+    <style>{'#replies {--ac-font-reading:serif;--ac-font-ui:sans-serif;--ac-font-reading-size:17px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}'}</style>
+    <div className="local-agent__transcript" data-reply="chat"><MarkdownContent>{text}</MarkdownContent></div>
+    <div className="agent-tasks__child-body">
+      <div className="agent-tasks__transcript" data-reply="agent"><MarkdownContent>{text}</MarkdownContent></div>
+    </div>
+    <div className="agent-tasks__child-body project-member-history">
+      <div className="agent-tasks__transcript member-message-flow" data-reply="member"><ReadingMarkdown text={text}/></div>
+    </div>
+    <div className="project-work"><div className="project-overview" data-reply="bus">
+      <details open className="project-panel project-bus">
+        <summary>消息总线</summary>
+        <ol className="project-events"><li>
+          <details open className="project-bus-event">
+            <summary>成员交付</summary>
+            <div className="project-bus-body"><ReadingMarkdown text={text}/></div>
+          </details>
+        </li></ol>
+      </details>
+    </div></div>
+    {!stress && <div className="document-preview__markdown"><MarkdownContent>{text}</MarkdownContent></div>}
+  </main>;
+}
+const params = new URLSearchParams(location.search);
+createRoot(document.getElementById('root')!).render(params.has('boundaries') ? <BoundaryFixture />
+  : params.has('replies') ? <ReplyFixture stress={params.get('replies') === 'stress'}/> : <Fixture />);
 
 async function until<T>(read: () => T | null | undefined | false): Promise<T> {
   const current = read(); if (current) return current;

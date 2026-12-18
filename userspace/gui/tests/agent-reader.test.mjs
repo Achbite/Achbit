@@ -151,6 +151,24 @@ test('ordinary agent history groups by assigned run and can show a retained resu
   assert.match(cards[1],/Reported failure/); assert.doesNotMatch(cards[1],/Observed answer/);
 });
 
+test('subagent task summaries stay inline and expanded assignments keep the complete text before the result', async t => {
+  const [{ AgentConversationHistory }] = await loadGuiModules(t, ['/src/components/local-agent/AgentTasksPanel.tsx']);
+  const projection = { sessionId: 'child', messages: [], narratives: [], plans: [], activities: [], interactions: [], timeline: [] };
+  const text = '### Review **changes**\n\nInspect `example.ts` and preserve the last line.';
+  const view = renderToStaticMarkup(createElement(AgentConversationHistory, {
+    projection, expanded: true, language: 'en-US', tasks: [
+      { taskId: 'a', text, status: 'failed' },
+      { taskId: 'b', text, status: 'completed', result: { content: 'Verified **result**.' } },
+    ],
+  }));
+  const summaries = [...view.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/g)].map(match => match[1]);
+  assert.equal(summaries.length, 2);
+  assert.match(summaries[0], /Review <strong>changes<\/strong>/);
+  for (const summary of summaries) assert.doesNotMatch(summary, /###|\*\*|<h3>|last line/);
+  assert.equal(view.split('last line').length - 1, 1, 'a collapsed task defers its full assignment');
+  assert.match(view, /<h3>Review <strong>changes<\/strong><\/h3>[\s\S]*?<code>example.ts<\/code> and preserve the last line\.[\s\S]*?Verified <strong>result<\/strong>/);
+});
+
 test('a coordinator starts with five recent rounds while ordinary agent histories retain their original reading order',async t=>{
   const [{AgentConversationHistory}]=await loadGuiModules(t,['/src/components/local-agent/AgentTasksPanel.tsx']);
   const messages=Array.from({length:8},(_,n)=>['user','assistant'].map(role=>({

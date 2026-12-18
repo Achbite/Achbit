@@ -5,6 +5,12 @@
   padding: 34px 0 60px;
 }
 
+.local-agent--workbench .local-agent__transcript,
+.agent-tasks__transcript {
+  max-width: 748px;
+  margin-inline: auto;
+}
+
 .local-agent__empty {
   display: grid;
   min-height: 120px;
@@ -43,6 +49,8 @@
   place-items: center;
   padding: 0 0 188px;
 }
+
+.local-agent--workbench .local-agent__transcript { padding-top: 32px; }
 
 .local-agent--empty .local-agent__composer-shell {
   position: absolute;

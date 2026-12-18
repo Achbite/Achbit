@@ -166,13 +166,7 @@
 .local-agent__permission-grants button { flex: none; }
 .local-agent__permission-grants b, .local-agent__permission-grants > div > span > span { display: block; margin-bottom: 4px; }
 
-.local-agent--workbench .local-agent__transcript {
-  width: min(780px, calc(100% - 48px));
-  padding-top: 32px;
-}
-
 .local-agent--workbench .local-agent__composer-shell {
-  /* The shell's 20px padding aligns the input with the transcript at every width. */
   width: min(820px, calc(100% - 8px));
   margin-inline: auto;
 }

@@ -33,6 +33,8 @@ export async function checkMemberRichScale({navigate,evaluate,click,until,cmd,fr
     const table=body+' .conversation-table-scroll', graph=body+' .conversation-diagram';
     try {
       await until(exists(graph+' img'));
+      // The diagram mounts a blob URL before the browser has decoded the SVG.
+      await until('document.querySelector('+JSON.stringify(graph+' img')+')?.complete');
       await until(exists(graph+' [data-diagram-fallback=syntax]'));
       await until(exists(graph+' [data-diagram-fallback=oversize]'));
     } catch(e) {

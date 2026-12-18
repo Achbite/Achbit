@@ -46,6 +46,38 @@ test('scoped Markdown and ordinary chat open the same full working directory, in
   assert.match(errors.at(-1),/desktop Host/);
 });
 
+test('only scoped lists of standalone local files replace their bullets with decorative file icons', async t => {
+  const oldSelf = globalThis.self;
+  globalThis.self = {};
+  t.after(() => { if (oldSelf === undefined) delete globalThis.self; else globalThis.self = oldSelf; });
+  const [{ ReadingMarkdown, MarkdownContent }, { ConversationReadingLinks }] = await loadGuiModules(t, [
+    '/src/components/local-agent/BufferedMarkdown.tsx', '/src/components/local-agent/useConversationBodyLinks.tsx',
+  ]);
+  const links = ['/work/A/save%20%231.md#L3C2', 'workspace://A/review.log', './report.md', '/work/A/remote.txt'];
+  const labels = ['独立审查与提交记录', '完整必验日志', '实测与消耗对比', '远端回读记录'];
+  const items = links.map((path, i) => '- [' + labels[i] + '](' + path + ')');
+  const preview = createElement(MarkdownContent, { documentPreview:true }, items.join('\n'));
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ConversationReadingLinks,
+    { sessionId:'child', language:'zh-CN' }, preview)), /data-file-links|data-ui-icon/u);
+  for (const view of [text => createElement(ReadingMarkdown, { text }), text => createElement(MarkdownContent, null, text)]) {
+    const render = text => renderToStaticMarkup(createElement(ConversationReadingLinks, {sessionId:'child', language:'zh-CN'}, view(text)));
+    for (const separator of ['\n', '\n\n']) {
+      const html = render(items.join(separator));
+      assert.match(html, /<ul\b[^>]*data-file-links/u);
+      assert.match(html, /<ul\b[^>]*role="list"/u);
+      assert.deepEqual([...html.matchAll(/<a\b[^>]*href="([^"]+)"/gu)].map(m => m[1]), links);
+      assert.deepEqual([...html.matchAll(/<svg\b[^>]*data-ui-icon="([^"]+)"[^>]*aria-hidden="true"/gu)].map(m => m[1]),
+        ['artifact', 'terminal', 'artifact', 'file']);
+      assert.deepEqual([...html.matchAll(/<\/svg>([^<]+)<\/a>/gu)].map(m => m[1]), labels);
+    }
+    for (const text of [items[0] + ' 的说明', items[0] + '\n- 普通文字', items[0] + '\n- [网页](https://example.org/file.md)',
+      '1. [有序](/work/A/save.md)', '- [ ] [待办](/work/A/save.md)', '- [归档](artifact://A)', '- [目录](/work/A/)']) {
+      assert.doesNotMatch(render(text), /data-file-links|data-ui-icon/u);
+    }
+    assert.doesNotMatch(renderToStaticMarkup(view(items.join('\n'))), /data-file-links|data-ui-icon/u);
+  }
+});
+
 async function bodyLinks(t, root = '/work/A', source) {
   const [{ useConversationBodyLinks }, { useConversationHost }] = await loadGuiModules(t, [
     '/src/components/local-agent/useConversationBodyLinks.tsx', '/src/components/local-agent/ConversationHost.tsx',
@@ -78,15 +110,43 @@ async function bodyLinks(t, root = '/work/A', source) {
   let open;
   function View() { open = useConversationBodyLinks(source ?? projection, 'en-US', message => errors.push(message), true).open; return null; }
   renderToStaticMarkup(createElement(View));
-  function click(href, button = 0) {
+  function click(href, button = 0, onIcon = false) {
     const anchor = new Anchor(href);
-    const event = { target: anchor, currentTarget: anchor, button, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    const target = onIcon ? Object.assign(new Anchor(), { closest: () => anchor }) : anchor;
+    const event = { target, currentTarget: anchor, button, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     const completed = open(event);
     assert.equal(event.defaultPrevented, true, 'do not follow this anchor in the browser');
     return completed;
   }
   return { host, errors, locations, reads, click };
 }
+
+test('file icons and their labels route to the same original file, with binary locations separate from external URLs', async t => {
+  const { click, host, locations, errors } = await bodyLinks(t);
+  const web = [], reads = [], opened = [];
+  const previous = globalThis.window;
+  globalThis.window = { dispatchEvent: event => opened.push(event.detail) };
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  t.mock.method(host, 'openExternalLink', async href => { web.push(href); });
+  host.resolveResource = async (session, workspace, path, probe) => {
+    if (path === '.') return { kind: 'directory', path: '/work/' + workspace };
+    reads.push([session, workspace, path, probe]);
+    return { kind: 'file', path: '/resolved/' + path, binary: probe && path === 'download' };
+  };
+  const url = 'https://example.org/dist.zip?view=1#details';
+  await click(url);
+  assert.deepEqual(web, [url]);
+  assert.deepEqual(reads, []);
+  for (const icon of [true, false]) await click('/work/A/save%20%231.md#L3C2', 0, icon);
+  await click('workspace://A/dist%20%231.ZIP', 0, true);
+  await click('/work/A/download');
+  assert.deepEqual(errors.filter(Boolean), []);
+  assert.deepEqual(locations, ['/resolved/dist #1.ZIP', '/resolved/download']);
+  assert.deepEqual(opened, Array(2).fill({sessionId:'session:test', target:{kind:'workspace', workspaceId:'A',
+    logicalPath:'save #1.md', canonicalPath:'/resolved/save #1.md', line:3, column:2}}));
+  assert.deepEqual(reads, ['save #1.md', 'save #1.md', 'dist #1.ZIP', 'download'].map(path => ['session:test','A',path,path === 'download']));
+  assert.deepEqual(web, [url]);
+});
 
 test('member mail with an unknown original working directory keeps relative links out of the current parent workspace', async t => {
   const { click, reads, locations, errors } = await bodyLinks(t, '/current-project', {sessionId:'session:test', absoluteOnly:true});

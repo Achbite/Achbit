@@ -28,6 +28,71 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
   })()`);
   await record('rich-content-narrow-pane-boundaries', { math, table }, math.extent<=math.pane+1 && math.local>0 && math.source>400 && math.trailing && table.columns===6 && table.end && table.lastHit && table.lastValue && table.neighborHit);
 
+  await navigate('content-image-export', { replies: '1' });
+  await until('document.querySelectorAll("[data-reply] table").length === 4');
+  await frame();
+  const replies = await evaluate(`(() => {
+    const views = Array.from(document.querySelectorAll('[data-reply]'), pane => {
+      const md = pane.querySelector('.conversation-markdown'), style = getComputedStyle(md);
+      const size = parseFloat(style.fontSize), scroller = md.querySelector('.conversation-table-scroll');
+      const read = selector => getComputedStyle(md.querySelector(selector));
+      return { surface: pane.dataset.reply, family: style.fontFamily, size, leading: parseFloat(style.lineHeight)/size,
+        emphasis: parseFloat(read('p strong').fontSize), heading: read('h3').display, code: parseFloat(read('h3 code').fontSize)/size,
+        gap: parseFloat(read('li + li').marginTop)/size, table: parseFloat(read('table').fontSize)/size,
+        fits: pane.scrollWidth <= pane.clientWidth + 1 && md.scrollWidth <= md.clientWidth + 1
+          && scroller.scrollWidth > scroller.clientWidth };
+    });
+    const doc = getComputedStyle(document.querySelector('.document-preview__markdown .conversation-markdown'));
+    return {views, documentLeading:parseFloat(doc.lineHeight)/parseFloat(doc.fontSize)};
+  })()`);
+  await record('reply-typography', replies, replies.views.length === 4 && replies.views.every(view =>
+    view.family === 'serif' && view.size === 17 && Math.abs(view.leading - 1.65) < .01 && view.emphasis === view.size
+    && view.heading === 'block' && Math.abs(view.code - 1.1 * .92) < .01 && Math.abs(view.gap - .03) < .01
+    && Math.abs(view.table - .94) < .01 && view.fits) && Math.abs(replies.documentLeading - 1.72) < .01);
+
+  await navigate('content-image-export', {replies: 'stress'});
+  await until('document.querySelectorAll("[data-reply] tbody tr").length === 4');
+  await evaluate('document.fonts.ready.then(() => true)'); await frame();
+  const stress = await evaluate(`(() => {
+    const {icons, label, paragraphs, sourceLength} = window.replyStress;
+    const page = document.documentElement;
+    const readyMs = Math.round(performance.now());
+    const views = Array.from(document.querySelectorAll('[data-reply]'), pane => {
+      const md = pane.querySelector('.conversation-markdown');
+      const [first, ...body] = md.querySelectorAll(':scope > p');
+      const heading = md.querySelector('h3'), table = md.querySelector('.conversation-table-scroll');
+      const cells = table.querySelector('tbody tr').cells, last = cells[cells.length-1];
+      return {surface: pane.dataset.reply, width: pane.clientWidth,
+        fits: [pane, md, first, heading].every(e => e.scrollWidth <= e.clientWidth + 1),
+        icons: first.textContent === icons, label: heading.textContent === label && cells[0].textContent === label,
+        columns: cells.length, tableWidth: table.scrollWidth, finalValue: last.textContent,
+        lines: body.length, exact: body.length === paragraphs.length && body.every((p,i) => p.textContent === paragraphs[i])};
+    });
+    return {readyMs, sourceLength, views, pageWidth: page.clientWidth, pageExtent: page.scrollWidth};
+  })()`);
+  // Wait for the sticky-column observer after each scroll before checking hit targets.
+  for (const view of stress.views) {
+    const scroll = async selector => {
+      const target = JSON.stringify('[data-reply="' + view.surface + '"] .conversation-markdown ' + selector);
+      await evaluate(`document.querySelector(${target}).scrollIntoView({block:'center',inline:'end'})`);
+      await frame();
+      return evaluate(`(() => {
+        const element = document.querySelector(${target}), box = element.getBoundingClientRect();
+        const x = box.left + box.width / 2, y = (Math.max(0,box.top) + Math.min(innerHeight,box.bottom)) / 2;
+        const scroller = element.closest('.conversation-table-scroll');
+        return element.contains(document.elementFromPoint(x,y)) && (!scroller ||
+          scroller.scrollLeft > 0 && Math.abs(scroller.scrollLeft + scroller.clientWidth - scroller.scrollWidth) <= 2);
+      })()`);
+    };
+    view.lastColumn = await scroll('tbody td:last-child');
+    view.lastParagraph = await scroll('> p:last-child');
+    view.firstParagraph = await scroll('> p:first-child');
+  }
+  await record('reply-large-content', stress, stress.pageExtent <= stress.pageWidth + 1 && stress.sourceLength > 100000
+    && stress.views.length === 4 && stress.views.every(v => v.fits && v.icons && v.label && v.exact && v.lines === 1500
+      && v.columns === 48 && v.finalValue === 'Value 48' && v.tableWidth > v.width * 10
+      && v.lastColumn && v.lastParagraph && v.firstParagraph));
+
   // Exercise the platform gate in the real transcript, not native macOS font rendering.
   const userAgent = await evaluate('navigator.userAgent');
   try {
