@@ -6,11 +6,17 @@ use ratatui::{
     text::{Line, Span, Text},
 };
 
-pub(crate) fn render(
+#[cfg(test)]
+fn render(language: Language, input: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+    render_blocks(language, input, width, style, |_| {})
+}
+
+pub(crate) fn render_blocks(
     language: Language,
     input: &str,
     width: u16,
     style: Style,
+    mut block: impl FnMut(std::ops::Range<usize>),
 ) -> Vec<Line<'static>> {
     let mut events = Parser::new_ext(
         input,
@@ -20,6 +26,7 @@ pub(crate) fn render(
             | Options::ENABLE_MATH,
     );
     let mut writer = Writer::new(language, style, usize::from(width));
+    let mut math_start = None;
     while let Some(event) = events.next() {
         if let Event::Start(Tag::Table(alignments)) = event {
             let rows = read_table(&mut events);
@@ -29,6 +36,7 @@ pub(crate) fn render(
                 .map(|p| Line::from(p.as_str()).width())
                 .sum();
             writer.blank();
+            let start = math_start.take().unwrap_or(writer.lines.len());
             for line in table_lines(
                 language,
                 rows,
@@ -41,8 +49,25 @@ pub(crate) fn render(
                 writer.newline();
             }
             writer.blank();
+            block(start..writer.lines.len());
         } else {
+            // Inline math can expand into several rows, splitting its surrounding text.
+            // Anchor the full source line, including any fallback diagnostic.
+            if matches!(event, Event::InlineMath(_) | Event::DisplayMath(_)) {
+                math_start.get_or_insert(writer.lines.len());
+            }
+            let line_end = matches!(
+                event,
+                Event::SoftBreak
+                    | Event::HardBreak
+                    | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item)
+            );
             writer.event(event);
+            if line_end {
+                if let Some(start) = math_start.take() {
+                    block(start..writer.lines.len());
+                }
+            }
         }
     }
     writer.finish()

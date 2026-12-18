@@ -37,7 +37,7 @@ pub(super) struct Document<'a>(Vec<Line<'a>>);
 impl<'a> Document<'a> {
     pub(super) fn new(text: Text<'a>, width: u16) -> Self {
         let mut document = Self(Vec::with_capacity(text.lines.len()));
-        document.append(text, width);
+        document.append(text, width, |_| {});
         document
     }
 
@@ -47,10 +47,11 @@ impl<'a> Document<'a> {
     pub(super) fn blank(&mut self) {
         self.0.push(Line::default());
     }
-    pub(super) fn append(&mut self, text: Text<'a>, width: u16) {
+    pub(super) fn append(&mut self, text: Text<'a>, width: u16, mut start_line: impl FnMut(usize)) {
         let rows = &mut self.0;
         if width != 0 {
             for mut line in text.lines {
+                start_line(rows.len());
                 line.style = text.style.patch(line.style);
                 line.alignment = line.alignment.or(text.alignment);
                 if line.width() <= usize::from(width)

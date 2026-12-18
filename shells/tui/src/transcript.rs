@@ -42,8 +42,18 @@ struct Mark {
     end: usize,
     role: Role,
 }
+#[derive(Clone, Copy)]
+struct ReadingPosition {
+    line: usize,
+    row_in_line: usize,
+    line_height: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct Transcript {
+    line_starts: Vec<usize>,
+    blocks: Vec<std::ops::Range<usize>>,
+    anchor: Option<(usize, ReadingPosition)>,
     body: Document<'static>,
     marks: Vec<Mark>,
     width: u16,
@@ -55,24 +65,96 @@ impl Transcript {
             ..Default::default()
         }
     }
-    pub fn width(&self) -> u16 {
-        self.width
+    pub fn markdown(
+        &mut self,
+        lines: &mut Vec<Line<'static>>,
+        language: Language,
+        input: &str,
+        style: Style,
+    ) {
+        let base = lines.len();
+        lines.extend(crate::markdown::render_blocks(
+            language,
+            input,
+            self.width,
+            style,
+            |range| {
+                self.blocks.push(base + range.start..base + range.end);
+            },
+        ));
+        // The Markdown writer trims trailing blank lines before returning.
+        if let Some(block) = self.blocks.last_mut() {
+            block.end = block.end.min(lines.len());
+        }
     }
     pub fn blank(&mut self) {
+        self.line_starts.push(self.body.len());
         self.body.blank()
+    }
+
+    fn line_height(&self, line: usize) -> usize {
+        self.line_starts
+            .get(line + 1)
+            .copied()
+            .unwrap_or(self.body.len())
+            - self.line_starts[line]
+    }
+
+    // Keep the original fraction through repeated resizes to avoid rounding drift.
+    // Normal draws and scrolling never search the transcript.
+    pub fn reflow_from(&mut self, previous: &Self, row: usize) -> usize {
+        if previous.line_starts.is_empty() {
+            return row;
+        }
+        let position = match previous.anchor {
+            Some((top, position)) if top == row => position,
+            _ => {
+                let row = row.min(previous.body.len() - 1);
+                let line = previous.line_starts.partition_point(|&start| start <= row) - 1;
+                ReadingPosition {
+                    line,
+                    row_in_line: row - previous.line_starts[line],
+                    line_height: previous.line_height(line),
+                }
+            }
+        };
+        let Some(start) = self.line_starts.get(position.line) else {
+            return row;
+        };
+        let top =
+            *start + position.row_in_line * self.line_height(position.line) / position.line_height;
+        self.anchor = Some((top, position));
+        top
     }
     pub fn maximum(&self, height: u16) -> usize {
         self.body.maximum(height)
     }
     pub fn push(&mut self, role: Role, text: Text<'static>) {
         let first = self.body.len();
-        self.body.append(text, self.width);
+        // Tables and math can expand to different numbers of lines as the width changes.
+        let mut line = 0;
+        let mut blocks = self.blocks.iter();
+        let mut block = blocks.next();
+        self.body.append(text, self.width, |row| {
+            if block.as_ref().is_some_and(|t| line >= t.end) {
+                block = blocks.next();
+            }
+            if block.as_ref().is_none_or(|t| line <= t.start) {
+                self.line_starts.push(row);
+            }
+            line += 1;
+        });
+        self.blocks.clear();
         if !matches!(role, Role::Body) {
             let height = if matches!(role, Role::Assistant) {
                 usize::from(STAMP_ROWS)
             } else {
                 1
             };
+            if self.body.len() == first {
+                self.blank();
+            }
+            // Padding for the avatar is visual only and must not shift later logical lines.
             while self.body.len() - first < height {
                 self.body.blank();
             }

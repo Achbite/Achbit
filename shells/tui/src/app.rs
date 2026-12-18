@@ -734,7 +734,7 @@ impl TuiApp {
             });
         } else {
             let maximum = self.transcript_scroll_max.get();
-            let current = self.transcript_scroll.get().unwrap_or(maximum);
+            let current = self.transcript_offset(maximum);
             let next = if down {
                 current.saturating_add(usize::from(lines)).min(maximum)
             } else {
@@ -744,16 +744,15 @@ impl TuiApp {
         }
     }
 
+    pub fn reflow_transcript(&self, reflow: impl FnOnce(usize) -> usize) {
+        self.transcript_scroll
+            .set(self.transcript_scroll.get().map(reflow));
+    }
+
     pub fn transcript_offset(&self, maximum: usize) -> usize {
         self.transcript_scroll_max.set(maximum);
-        match self.transcript_scroll.get() {
-            Some(offset) => {
-                let offset = offset.min(maximum);
-                self.transcript_scroll.set(Some(offset));
-                offset
-            }
-            None => maximum,
-        }
+        // A larger viewport can temporarily fit the whole document. Keep the reading anchor.
+        self.transcript_scroll.get().unwrap_or(maximum).min(maximum)
     }
 
     pub fn tasks_open(&self) -> bool {
