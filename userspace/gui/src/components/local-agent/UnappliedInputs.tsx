@@ -114,7 +114,7 @@ export function UnappliedInputs({ sessionId, inputs, language, copiedId, onCopy,
           {!!input.guidanceReferences?.length && <div className="local-agent__unapplied-input-plugins">{input.guidanceReferences.map(item => <span key={item.referenceId}>{item.label}</span>)}</div>}
         </div>
         <div className="local-agent__continuity-actions">
-          {recovery && <Button size="compact"
+          {recovery && history.length > 1 && <Button size="compact"
             {...identity.action('restore', 'click', { commandId: input.commandId })} onClick={() => restore([input])}>{t(language, 'conversation.unappliedInputs.restore')}</Button>}
           {input.text && <IconButton size="compact" icon={copiedId === `unapplied:${input.commandId}` ? 'check' : 'copy'}
             {...identity.action('copy', 'click', { commandId: input.commandId })}

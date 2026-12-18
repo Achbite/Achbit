@@ -66,6 +66,32 @@ test('details toggles explicitly; restore confirmation and cancellation do not t
   assert.deepEqual(inputs, before);
 });
 
+test('one recovery keeps the draft and copy actions, multiple inputs also support targeted restore', async t => {
+  storage(t);
+  const [{ UnappliedInputs }] = await loadGuiModules(t, ['/src/components/local-agent/UnappliedInputs.tsx']);
+  for (const ids of [['one'], ['two', 'three']]) {
+    const calls = [];
+    const view = mounted(UnappliedInputs, { ...propsFor(ids.map(input)), language: 'en-US', recovery: {
+      restoredIds: [], restore(items) { calls.push(items.map(item => item.commandId)); },
+    } });
+    view.render(); view.click('toggle');
+    const html = view.render();
+    const count = name => html.split(`data-ui-action="conversation.unapplied-inputs.${name}"`).length - 1;
+    assert.equal(count('restore-all'), 1);
+    assert.equal(count('restore'), ids.length === 1 ? 0 : ids.length);
+    assert.equal(count('copy'), ids.length);
+    view.click('restore-all');
+    assert.deepEqual(calls, [ids]);
+    if (ids.length > 1) {
+      for (const id of ids) {
+        findReactElement(view.tree(), node => node.props['data-ui-action'] === 'conversation.unapplied-inputs.restore'
+          && JSON.parse(node.props['data-ui-target']).commandId === id).props.onClick();
+        assert.deepEqual(calls.at(-1), [id]);
+      }
+    }
+  }
+});
+
 test('dismissal survives remounts and a fresh window, stays session-scoped, and never hides later input identities', async t => {
   const environment = storage(t);
   const [{ UnappliedInputs }] = await loadGuiModules(t, ['/src/components/local-agent/UnappliedInputs.tsx']);
