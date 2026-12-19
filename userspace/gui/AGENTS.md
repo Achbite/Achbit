@@ -11,3 +11,12 @@ These rules supplement the repository's parent `AGENTS.md`.
 - For a change to scrolling, feedback or nested surfaces, use the container and interaction contracts in [the component guide](src/ui-components/README.md#containers-and-feedback). Check the normal user action and the owning surface together.
 - Use the command and its current state for Shell summaries in conversation and member history. Keep technical details in the expanded row and emphasize actions that need the user. Follow the [Shell tool row guide](src/ui-components/README.md#shell-calls-in-conversation-history).
 - Keep GUI typechecks, builds and tests in the verified project development container. Preserve the existing behavior checks when moving native controls behind shared components.
+
+## Interactive UI change review
+
+For each UI delivery, including a single component, maintain one local, interactive HTML page in the task archive. The coordinating agent combines contributions and refreshes the same page after revisions.
+
+- Start with counts of affected components, groups and verification results. Count each user-facing component once, including affected consumers of shared changes. Derive the totals, group counts and pages from the same list. Separate earlier work and proposals from newly applied changes.
+- Group by feature. Provide a clickable component index, visible page position, previous and next controls, and keyboard navigation that respects focused controls. Preserve the chosen group while paging and keep the index usable on narrow screens.
+- For each component, explain the visible change and give a short action to try. Allow comparison of the previous and current states with matching content and settings. For additions or removals show the affected flow. Prefer the actual component with isolated sample data. Label simulated behavior and any native-only or unverified states. Keep the review free of private content and live side effects.
+- Before handing off, open the HTML, reconcile the list with the actual UI changes, exercise every page and its relevant interactions, and check applicable themes, languages, keyboard focus and narrow layouts. Report verification limits and link the HTML directly. Screenshots and code diffs supplement the interactive review. Verify the product through its normal entry points separately.
