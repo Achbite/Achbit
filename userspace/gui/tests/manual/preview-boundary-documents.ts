@@ -6,6 +6,11 @@ export const boundaryDocuments: Record<string, string> = {
   many: doc('', '<button>Test</button>'.repeat(200)),
   scrolledOptions: doc('main{height:50px;overflow:auto}button{height:32px;margin-top:100px}',
     '<main><button>Last option</button></main><p>Other content</p>'),
+  // A component can mount after its wrapper has already reported the size of its padding.
+  centered: doc('#root{padding:16px clamp(12px,4.5vw,34px)}main{width:100%;max-width:580px;margin:auto}button{width:100%}',
+    '<div id="root"></div>', `requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector('#root').innerHTML = '<main><button>Choose</button></main>';
+    }))`),
   // A late resize-driven grid decision at the *same* viewport must not reinstate a cap.
   responsive: doc('main{width:var(--fixture-width,505px);height:100px}input{width:80%;max-width:210px}', '<main><input id="draft" value="safe draft"></main>', `function fit(){document.body.style.setProperty('--fixture-width',(innerWidth>650?505:340)+'px');requestAnimationFrame(()=>requestAnimationFrame(()=>document.body.style.setProperty('--fixture-width',(innerWidth>650?529:335)+'px')))}addEventListener('resize',fit);fit()`),
   poster: doc('main{width:4096px;height:512px}button{width:100%;height:100%}', '<main><button id="hit">Wide</button></main>', `document.querySelector('button').onclick=()=>parent.postMessage('layout:activate','*')`),
