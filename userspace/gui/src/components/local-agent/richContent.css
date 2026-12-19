@@ -253,6 +253,10 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
   align-items: center;
   gap: 8px;
   padding-inline-end: 6px;
+  border-radius: var(--ac-radius-control);
+}
+.conversation-changes--round .conversation-changes-header:is(:hover, :has(> button:focus-visible)) {
+  background: var(--ac-surface-hover);
 }
 .local-agent .conversation-changes--round .conversation-changes-heading {
   flex: 1;
@@ -266,6 +270,10 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 }
 .conversation-changes--round .conversation-changes-heading > span:first-of-type { flex: 0 1 auto; }
 .conversation-changes--round .conversation-changes-heading strong { font-weight: var(--ac-weight-semibold); }
+.conversation-changes--round .conversation-changes-heading:focus-visible strong {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
 .conversation-changes-stats { display: flex; gap: 3px 8px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
 .conversation-changes-stats small { margin: 0; font-size: var(--ac-font-caption); }
 .conversation-changes--round .conversation-review-changes {

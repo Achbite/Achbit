@@ -98,6 +98,7 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
   const count = () => evaluate(`document.querySelectorAll('${card} .conversation-change-file').length`);
   const review = `document.querySelector('${card} .conversation-review-changes')`;
   const background = `getComputedStyle(${review}).backgroundColor`;
+  const headerBackground = `getComputedStyle(document.querySelector('${card} .conversation-changes-header')).backgroundColor`;
   const clear = `${background}==='rgba(0, 0, 0, 0)'`;
   const copyButton = `[...document.querySelectorAll('.local-agent__message-actions .conversation-copy-button')].at(-1)`;
   const hover = async (selector, label, reference) => {
@@ -106,7 +107,10 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
     await cmd('Input.dispatchMouseEvent', { type:'mouseMoved', ...point });
     await until(`${target}.matches(':hover') && !${target}.getAnimations().length`);
     const color = await evaluate(`getComputedStyle(${target}).backgroundColor`);
-    await record('change-hover-'+label, color, color!=='rgba(0, 0, 0, 0)' && (!reference || color===reference));
+    const header = await evaluate(headerBackground);
+    const inHeader = selector === '.conversation-changes-heading' || selector === '.conversation-review-changes';
+    await record('change-hover-'+label, { color, header }, color!=='rgba(0, 0, 0, 0)' && (!reference || color===reference)
+      && header === (inHeader ? color : 'rgba(0, 0, 0, 0)'));
     await cmd('Input.dispatchMouseEvent', { type:'mouseMoved', x:1, y:1 });
     await until(`getComputedStyle(${target}).backgroundColor==='rgba(0, 0, 0, 0)'`);
     return color;
@@ -170,5 +174,7 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
   await key('Tab');
   await until(`${review}.matches(':focus-visible') && !(${clear}) && !${review}.getAnimations().length`);
   const focused = await evaluate(background);
-  await record('change-focus-dark',focused,focused===darkReference && await evaluate(`document.activeElement===${review}`));
+  const focusedHeader = await evaluate(headerBackground);
+  await record('change-focus-dark', { focused, header: focusedHeader }, focused === darkReference && focusedHeader === focused
+    && await evaluate(`document.activeElement===${review}`));
 }
