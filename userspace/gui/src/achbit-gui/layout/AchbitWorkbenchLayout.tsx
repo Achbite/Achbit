@@ -42,6 +42,7 @@ import { SessionDeleteImpact, SessionMoveDialog } from './SessionMoveDialog';
 import { useReadRunMarkers } from './useReadRunMarkers';
 import { useCompletionNotifications } from './useCompletionNotifications';
 import { onCompletionOpen } from '../../services/runtimeAdapter';
+import { CleanupFailures } from './CleanupFailures';
 import { DismissibleError } from '../../components/local-agent/DismissibleError';
 import { useSidebarOrder } from './useSidebarOrder';
 import AchbitTitlebar from './AchbitTitlebar';
@@ -402,7 +403,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     if (!deleteSessionCandidate) return;
     setDeleteSessionError(null);
     try {
-      await deleteSession(deleteSessionCandidate.id);
+      await deleteSession(deleteSessionCandidate.id, 'sidebar');
       setDeleteSessionCandidate(null);
     } catch (error) {
       setDeleteSessionError(error instanceof Error ? error.message : String(error));
@@ -496,11 +497,13 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           onManagePlugins={apiStatus === 'connected' && !settingsOpen && !preparing && !busy && catalogStatus === 'ready'
             ? opener => openSettings(null, null, { initialPage: 'plugins' }, opener) : undefined}
         /></UiRegion></div></>,
-        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{completionNotification.error && <div className="achbit-gui-notification-error">
-          <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{completionNotification.error}
+        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{(completionNotification.error || catalog.deletionFailures?.length) ? <div className="achbit-gui-notification-error">
+          {catalog.deletionFailures?.length ? <CleanupFailures failures={catalog.deletionFailures} language={language}
+            busy={catalogBusy} retry={id => deleteSession(id, 'retryCleanup')} /> : null}
+          {completionNotification.error && <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{completionNotification.error}
             {completionNotification.canRetry && <button type="button" onClick={completionNotification.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>}
-          </DismissibleError>
-        </div>}<div
+          </DismissibleError>}
+        </div> : null}<div
         className={`achbit-gui-shell${contextVisible ? '' : ' achbit-gui-shell--no-context'}`}
         data-navigation-density={navigationDensity} inert={settingsOpen || rail.drawer}
       >

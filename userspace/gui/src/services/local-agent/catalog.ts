@@ -27,6 +27,11 @@ export function decodeCatalog(value: unknown): ConversationCatalog {
   if (!isRecord(value) || !Array.isArray(value.projects) || !Array.isArray(value.sessions)) {
     throw new Error('conversation_catalog_invalid');
   }
+  if (value.deletionFailures !== undefined && !isArrayOf(value.deletionFailures, failure =>
+    isExactRecord(failure, ['sessionId', 'title', 'message']) && isIdentifier(failure.sessionId)
+      && isNonEmptyText(failure.title) && isNonEmptyText(failure.message))) {
+    throw new Error('conversation_catalog_invalid');
+  }
   for (const project of value.projects) {
     if (
       !isRecord(project)

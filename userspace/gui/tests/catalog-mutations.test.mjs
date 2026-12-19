@@ -416,3 +416,33 @@ test('a delayed sidebar refresh cannot hide a recreated background chat behind i
   const { projection, error, sessionStatuses } = store.getState();
   assert.deepEqual([error, projection?.revision, sessionStatuses[other]?.revision], [null, fresh.revision, fresh.revision]);
 });
+
+test('only sidebar deletion and explicit cleanup retries opt in to background acceptance', async t => {
+  const store = await openStore(t, parent);
+  const requests = [];
+  const failure = { sessionId: parent, title: 'Parent', message: 'private directory changed' };
+  installGuiFetch(t, (url, init) => {
+    requests.push([init.method, url.search]);
+    if (requests.length === 1) return okFixture({ ...catalog(other), deletionFailures: [failure] });
+    return okFixture(requests.length === 2 ? catalog(other) : catalog());
+  });
+  await store.getState().deleteSession(parent, 'sidebar');
+  assert.deepEqual(store.getState().catalog.deletionFailures, [failure]);
+  assert.equal(store.getState().sessionId, null);
+  await store.getState().deleteSession(parent, 'retryCleanup');
+  assert.equal(store.getState().catalog.deletionFailures, undefined);
+  await assert.rejects(store.getState().deleteSession(parent, 'retryCleanup'), /session_delete_retry_unavailable/);
+  await store.getState().deleteSession(other);
+  await store.getState().deleteSession(child, 'archived');
+  assert.deepEqual(requests, [
+    ['DELETE', '?background=true'], ['DELETE', '?background=true&retryCleanup=true'],
+    ['DELETE', ''], ['DELETE', ''],
+  ]);
+});
+
+test('catalog rejects malformed background cleanup errors', async t => {
+  const [{ decodeCatalog }] = await loadGuiModules(t, ['/src/services/local-agent/catalog.ts']);
+  for (const deletionFailures of [null, {}, [{ sessionId: parent, title: 'Parent', message: '' }]]) {
+    assert.throws(() => decodeCatalog({ ...catalog(), deletionFailures }), /conversation_catalog_invalid/);
+  }
+});

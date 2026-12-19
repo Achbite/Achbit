@@ -1753,6 +1753,7 @@
     "achbitGui.project.deleteConfirm": "Delete project “{title}”? Its chats will remain in the regular chat list.",
     "achbitGui.session.actions": "Chat actions",
     "achbitGui.session.copyId": "Copy chat ID",
+    "achbitGui.session.cleanupFailed": "Could not finish cleaning up “{title}”.",
     "achbitGui.session.retryDelete": "Retry deletion",
     "achbitGui.session.deleteImpact": "Team members: {members} · Active attempts: {attempts}",
     "achbitGui.session.deleteMembers": "Team members: {members}",

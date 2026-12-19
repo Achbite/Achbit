@@ -150,7 +150,7 @@ export interface LocalAgentState {
   }>>;
   deleteProject(projectId: string, allowHistorySharing?: boolean): Promise<void>;
   updateSession(sessionId: string, input: { title?: string; projectId?: string | null }): Promise<void>;
-  deleteSession(sessionId: string, source?: 'archived', inactivePreview?: string): Promise<void>;
+  deleteSession(sessionId: string, source?: 'archived' | 'sidebar' | 'retryCleanup', inactivePreview?: string): Promise<void>;
   clearError(): void;
   clearInputError(submissionId: string | undefined): void;
 }

@@ -20,19 +20,27 @@ pub(super) fn catalog_session_ids(
     let sql_error = |error: rusqlite::Error| unavailable(error.to_string());
     let mut query = db
         .prepare(
-            "SELECT c.session_id, d.root_session_id FROM json_each(?1) requested
+            "SELECT c.session_id, d.root_session_id, b.root_session_id IS NOT NULL FROM json_each(?1) requested
          JOIN session_catalog c ON c.session_id=requested.value
-         LEFT JOIN session_family_cleanup d ON d.session_id=c.session_id",
+         LEFT JOIN session_family_cleanup d ON d.session_id=c.session_id
+         LEFT JOIN session_background_cleanup b ON b.root_session_id=d.root_session_id",
         )
         .map_err(sql_error)?;
     let rows = query
         .query_map([json!(missing).to_string()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
         })
         .map_err(sql_error)?;
     for row in rows {
-        let (id, pending_root) = row.map_err(sql_error)?;
-        if pending_root.ok_or_else(missing_creation_fact)? == id && show_pending_roots {
+        let (id, pending_root, background) = row.map_err(sql_error)?;
+        if pending_root.ok_or_else(missing_creation_fact)? == id
+            && show_pending_roots
+            && !background
+        {
             visible.push(id);
         }
     }
@@ -115,31 +123,35 @@ pub(super) async fn visible_catalog_response(
         )
     };
     let reader = reader.clone();
-    let visible =
-        tokio::task::spawn_blocking(move || -> Result<HashSet<String>, (&'static str, String)> {
-            let pending = crate::session_deletion::pending_members(&catalog_path)
-                .map_err(|error| ("conversation_delete_cleanup_failed", error))?;
-            let private = sidebar_member_sessions(&catalog_path)
-                .map_err(|error| ("conversation_catalog_unavailable", error))?;
-            let archived = crate::storage_management::archived_ids(&catalog_path)
-                .map_err(|error| ("conversation_catalog_unavailable", error))?;
-            let candidates: Vec<_> = ids
-                .iter()
-                .filter(|id| {
-                    !private.contains(*id) && !pending.contains_key(*id) && !archived.contains(*id)
-                })
-                .map(String::as_str)
+    let visible = tokio::task::spawn_blocking(move || -> Result<_, (&'static str, String)> {
+        let pending = crate::session_deletion::pending_sidebar(&catalog_path)
+            .map_err(|error| ("conversation_delete_cleanup_failed", error))?;
+        let private = sidebar_member_sessions(&catalog_path)
+            .map_err(|error| ("conversation_catalog_unavailable", error))?;
+        let archived = crate::storage_management::archived_ids(&catalog_path)
+            .map_err(|error| ("conversation_catalog_unavailable", error))?;
+        let candidates: Vec<_> = ids
+            .iter()
+            .filter(|id| {
+                !private.contains(*id) && !pending.members.contains(*id) && !archived.contains(*id)
+            })
+            .map(String::as_str)
+            .collect();
+        let mut visible: HashSet<_> =
+            catalog_session_ids(&reader, &catalog_path, &candidates, true)
+                .map_err(|error| (error.code, error.message))?
+                .into_iter()
                 .collect();
-            let mut visible: HashSet<_> =
-                catalog_session_ids(&reader, &catalog_path, &candidates, true)
-                    .map_err(|error| (error.code, error.message))?
-                    .into_iter()
-                    .collect();
-            visible.extend(pending.into_values().filter(|id| !private.contains(id)));
-            Ok(visible)
-        })
-        .await;
-    let visible = match visible {
+        visible.extend(
+            pending
+                .foreground_roots
+                .into_iter()
+                .filter(|id| !private.contains(id)),
+        );
+        Ok((visible, pending.failures))
+    })
+    .await;
+    let (visible, failures) = match visible {
         Ok(Ok(ids)) => ids,
         Ok(Err((code, message))) => return ApiResponse::error(code, message),
         Err(error) => {
@@ -150,6 +162,10 @@ pub(super) async fn visible_catalog_response(
         .as_array_mut()
         .expect("catalog sessions")
         .retain(|session| visible.contains(session["id"].as_str().expect("catalog session id")));
+    if !failures.is_empty() {
+        value["deletionFailures"] = Value::Array(failures.into_iter().map(|(session_id,title,message)|
+            json!({"sessionId":session_id,"title":title,"message":message})).collect());
+    }
     ApiResponse::ok(value)
 }
 

@@ -1753,6 +1753,7 @@
     "achbitGui.project.deleteConfirm": "删除项目“{title}”？项目内对话会保留并移到普通对话列表。",
     "achbitGui.session.actions": "对话操作",
     "achbitGui.session.copyId": "复制对话 ID",
+    "achbitGui.session.cleanupFailed": "“{title}”的文件或记录未能清理完毕。",
     "achbitGui.session.retryDelete": "重试删除",
     "achbitGui.session.deleteImpact": "关联 {members} 位协作成员，{attempts} 个任务尝试尚未结束",
     "achbitGui.session.deleteMembers": "关联 {members} 位协作成员",

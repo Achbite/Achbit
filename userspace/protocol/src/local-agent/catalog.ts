@@ -43,6 +43,7 @@ export interface ConversationSessionStatus {
 export interface ConversationCatalog {
   projects: ConversationProject[];
   sessions: ConversationSessionSummary[];
+  deletionFailures?: { sessionId: string; title: string; message: string }[];
 }
 
 export interface ConversationCatalogManagement extends ConversationCatalog {

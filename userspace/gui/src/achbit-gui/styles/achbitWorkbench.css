@@ -342,3 +342,15 @@
 .achbit-gui-settings-header { display: flex; align-items: center; gap: 16px; padding: 0 16px; min-width: 0; }
 .achbit-gui-settings-header > button { margin-left: auto; }
 .achbit-gui-titlebar { position: relative; z-index: var(--ac-workbench-layer-titlebar); }
+
+.achbit-gui-cleanup-failures {
+  max-height: 35vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.achbit-gui-cleanup-failures .local-agent__error {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  background: var(--ac-surface-raised);
+}

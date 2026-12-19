@@ -216,11 +216,14 @@ export async function deleteConversationSession(
   sessionId: string,
   signal?: AbortSignal,
   inactivePreview?: string,
+  background?: 'sidebar' | 'retryCleanup',
 ): Promise<ConversationCatalog> {
   const id = encodeURIComponent(sessionId);
+  const query = background === 'retryCleanup' ? '?background=true&retryCleanup=true'
+    : background === 'sidebar' ? '?background=true' : '';
   // Older Hosts may ignore a query on ordinary deletion. Never retry the guarded request there.
   const url = inactivePreview === undefined
-    ? `${API_BASE}/conversation/sessions/${id}`
+    ? `${API_BASE}/conversation/sessions/${id}${query}`
     : `${API_BASE}/conversation/storage/sessions/${id}/inactive?inactivePreview=${encodeURIComponent(inactivePreview)}`;
   return decodeCatalog(await request<unknown>(url, { method: 'DELETE', signal }));
 }
