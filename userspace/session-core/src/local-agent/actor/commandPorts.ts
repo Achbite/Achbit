@@ -2,6 +2,7 @@ import type { LoopSnapshot, LoopCommand } from '../loop.js';
 import type { ConversationCommand, CommandReply, NewSessionEvent, SessionMode } from '@achbit/protocol';
 import type { AgentComposition } from '../plugins.js';
 
+export type RunInput = Extract<ConversationCommand, { type: 'message.submit' | 'context.focus' }>;
 
 export interface ActiveRun {
   runId: string;
