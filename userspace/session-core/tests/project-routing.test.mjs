@@ -40,6 +40,25 @@ for (const timing of ['concurrent', 'delayed']) test(`a ${timing} project notifi
   assert.deepEqual(acknowledgements, ['d1', 'd2']);
 });
 
+test('the journal contract accepts direct connections and requires both member identities', () => {
+  const connect = decodeAgentOperation({ action: 'projectConnectMembers', member: 'Editor', peer: 'Writer' });
+  assertRuntimeContract('AgentOperation', connect);
+  assert.throws(() => assertRuntimeContract('AgentOperation', { ...connect, peer: undefined }));
+  assert.throws(() => assertRuntimeContract('AgentOperation', { ...connect, extra: true }));
+});
+
+test('the journal contract accepts installed native executors only under their matching names', () => {
+  for (const kind of ['pi', 'codex', 'dsh']) {
+    const executor = { kind, name: kind, executable: kind, transport: 'native-protocol', model: 'chosen', effort: 'high' };
+    const create = decodeAgentOperation({ action: 'projectCreateMember', name: 'Worker', executor });
+    assertRuntimeContract('AgentOperation', create);
+    assert.throws(() => assertRuntimeContract('AgentOperation', { ...create, registrationId: 'also' }));
+    for (const patch of [{ executable: '/other' }, { executable: kind === 'pi' ? 'dsh' : 'pi' }, { args: [] }]) {
+      assert.throws(() => assertRuntimeContract('AgentOperation', { ...create, executor: { ...executor, ...patch } }));
+    }
+  }
+});
+
 test('an overlapping project read retries a failed receipt without acknowledging an unjournaled message', async () => {
   const attempts = [];
   let acknowledgements = 0;
@@ -285,6 +304,7 @@ test('discovery scopes custom members to the authorized coordinator while per-as
   const options={name:'Lab',registrationId:'cli',model:'choice',effort:'vendor-high',roleDescription:'Review evidence',canDelegate:false,canBroadcast:false,
     contacts:['B'],subscriptions:['review'],sendTypes:['question'],receiveTypes:['answer']};
   const create=decodeAgentOperation({action:'projectCreateMember',...options});
+  assertRuntimeContract('AgentOperation', create);
   const context={projectId:'P',memberId:'C',allowCustomMembers:true};
   const created=await projectOperation(async(method,p)=>{
     assert.equal(method,'member.createForSession');
@@ -305,6 +325,7 @@ test('discovery scopes custom members to the authorized coordinator while per-as
   assert.throws(()=>decodeAgentOperation({action:'projectConnectMembers',member:'编辑'}));
   const executor={kind:'custom',name:'Private CLI',executable:'my-agent',transport:'oneshot-stdio',args:['--model','{model}'],timeoutMs:45000};
   const alternative=decodeAgentOperation({action:'projectCreateMember',name:'A',executor});
+  assertRuntimeContract('AgentOperation', alternative);
   assert.deepEqual(alternative.executor,executor);
   for (const kind of ['pi','codex','dsh']) {
     const native={kind,name:kind,executable:kind,transport:'native-protocol'};
