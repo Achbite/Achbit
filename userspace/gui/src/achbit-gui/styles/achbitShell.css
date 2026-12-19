@@ -1491,19 +1491,27 @@
 }
 .achbit-reasoning-slider[data-max-effort] .achbit-reasoning-slider__control::before,
 .achbit-reasoning-slider[data-max-effort] .achbit-reasoning-slider__fill { background: var(--effort-base) var(--effort-full-color) 0 0 / calc(100% + 240px) 100% no-repeat; }
-/* Small lavender motes float in the idle full-effort track. */
-.achbit-reasoning-slider[data-max-effort]:not([data-energized]) .achbit-reasoning-slider__fill::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none;
-  --effort-mote: color-mix(in srgb, var(--ac-fixed-white) 72%, var(--ac-reasoning-spark)) 12%, color-mix(in srgb, var(--ac-reasoning-spark) 62%, transparent) 38%, transparent;
-  background-image:
-    radial-gradient(circle 2px at 18px 34%, var(--effort-mote)),
-    radial-gradient(circle 1.5px at 63px 69%, var(--effort-mote)),
-    radial-gradient(circle 1.7px at 130px 45%, var(--effort-mote)),
-    radial-gradient(circle 2px at 191px 62%, var(--effort-mote));
-  background-size: 252px 100%; background-repeat: repeat-x; opacity: calc(.7 * var(--effort-flow-speed, 1));
+/* Keep the light inside the fill and the motes clear of the thumb. */
+.achbit-reasoning-slider__idle {
+  position: absolute; inset: 0 calc(var(--effort-thumb-size) - var(--effort-end-inset)) 0 0;
+  opacity: var(--effort-flow-speed, 1);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ac-reasoning-blue) 38%, transparent), transparent 58%);
 }
-.achbit-reasoning-slider[data-max-effort]:not([data-energized]) .achbit-reasoning-slider__fill::after {
-  animation: achbit-reasoning-idle 3.6s ease-in-out infinite alternate;
+.achbit-reasoning-slider__idle::before {
+  content: ''; position: absolute; inset: -30% -22%;
+  background:
+    radial-gradient(ellipse 31% 105% at 32% 36%, color-mix(in srgb, var(--ac-fixed-white) 44%, transparent), transparent),
+    radial-gradient(ellipse 24% 95% at 58% 75%, color-mix(in srgb, var(--ac-fixed-white) 28%, transparent), transparent);
+  /* Move the same soft bloom at a steady speed, wrapping only while invisible. */
+  animation-name: achbit-reasoning-breathe, achbit-reasoning-current;
+  animation-duration: 4.8s; animation-delay: -1.2s;
+  animation-timing-function: ease-in-out, linear; animation-iteration-count: infinite;
+}
+.achbit-reasoning-slider__idle i {
+  position: absolute; width: 4px; height: 4px; border-radius: 50%; background: var(--ac-fixed-white);
+  box-shadow: 0 0 3px color-mix(in srgb, var(--ac-fixed-white) 55%, transparent);
+  animation: achbit-reasoning-float var(--mote-period) ease-in-out infinite,
+    achbit-reasoning-drift calc(10s - var(--mote-period)) ease-in-out infinite;
 }
 .achbit-reasoning-slider[data-flowing] .achbit-reasoning-slider__fill::after {
   content: ''; position: absolute; inset: 0; pointer-events: none;
@@ -1575,24 +1583,35 @@
 .achbit-reasoning-slider__edge-particles i:nth-child(4) { --flow-trail: 16px; animation-duration: 1.1s; animation-delay: -.63s; }
 .achbit-reasoning-slider__edge-particles i:nth-child(5) { --flow-trail: 26px; animation-duration: .95s; animation-delay: -.72s; }
 .achbit-reasoning-slider__edge-particles i:nth-child(6) { --flow-trail: 14px; animation-duration: 1.35s; animation-delay: -1.1s; }
-@keyframes achbit-reasoning-idle {
-  0% { background-position-y: -4px, 3px, 1px, -2px; }
-  50% { background-position-y: 1px, -2px, -3px, 3px; }
-  100% { background-position-y: 4px, -4px, 2px, 1px; }
+@keyframes achbit-reasoning-breathe {
+  0%, 100% { opacity: 0; transform: translateY(8%) scale(.92); }
+  50% { opacity: 1; transform: translateY(-4%) scale(1.04); }
+}
+@keyframes achbit-reasoning-current {
+  from { translate: 68% 0; }
+  to { translate: -57% 0; }
+}
+@keyframes achbit-reasoning-float {
+  0%, 100% { opacity: .42; translate: 0 1px; }
+  50% { opacity: .98; translate: 0 -5px; }
+}
+@keyframes achbit-reasoning-drift {
+  0%, 100% { transform: translateX(var(--mote-drift)) scale(var(--mote-scale)); }
+  50% { transform: translateX(calc(-1 * var(--mote-drift))) scale(var(--mote-scale)); }
 }
 @keyframes achbit-reasoning-motes { from { background-position-x: 0; } to { background-position-x: -216px; } }
 @keyframes achbit-reasoning-flow { from { background-position: 0 0; } to { background-position: -240px 0; } }
 @keyframes achbit-reasoning-shimmer { from { background-position: 0 0; } to { background-position: -112px 0; } }
 @keyframes achbit-reasoning-particle { 0% { opacity: 0; transform: translate3d(0, 0, 0); } 10% { opacity: .95; } 70% { opacity: .8; } 100% { opacity: 0; transform: translate3d(-100%, 0, 0); } }
 @media (prefers-reduced-motion: reduce) {
-  .achbit-reasoning-slider[data-flowing] .achbit-reasoning-slider__fill::after,
-  .achbit-reasoning-slider[data-max-effort]:not([data-energized]) .achbit-reasoning-slider__fill::after { animation: none; content: none; }
+  .achbit-reasoning-slider[data-flowing] .achbit-reasoning-slider__fill::after { animation: none; content: none; }
   .achbit-reasoning-slider[data-energized] .achbit-reasoning-slider__fill,
   .achbit-reasoning-slider[data-energized] .achbit-reasoning-slider__fill::after,
   .achbit-reasoning-slider[data-energized] .achbit-reasoning-slider__control::before,
   .achbit-reasoning-slider__particles i,
   .achbit-reasoning-slider__edge-particles::before,
   .achbit-reasoning-slider__edge-particles i { animation: none; }
+  .achbit-reasoning-slider__idle,
   .achbit-reasoning-slider__particles,
   .achbit-reasoning-slider__edge-particles i,
   .achbit-reasoning-slider[data-energized] .achbit-reasoning-slider__fill::after { display: none; }
