@@ -744,3 +744,56 @@ fn native_pdf_declaration_removes_only_the_redundant_reader_plugin_gate() {
     )
     .is_ok());
 }
+
+#[tokio::test]
+async fn background_cleanup_never_reopens_a_failed_archive_and_clears_only_on_settlement() {
+    let tree = TemporaryTree::new("background-cleanup");
+    let mut gui = crate::GuiState::open_at(&tree.0).unwrap();
+    let path = gui.paths.catalog_store_path.clone();
+    let db = crate::conversation_catalog::catalog_connection(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO session_catalog VALUES ('owner','Example',NULL,'[]',NULL,'now','now');
+         INSERT INTO session_family_cleanup VALUES ('owner','owner',0,NULL,'a','o');
+         INSERT INTO session_background_cleanup VALUES ('owner',NULL);",
+    )
+    .unwrap();
+    gui.conversation_catalog = ConversationCatalog::load(&path).unwrap();
+    let gui = Mutex::new(gui);
+    let reader =
+        crate::local_agent_store::SessionCatalogReader::open(&tree.0.join("empty.sqlite")).unwrap();
+    let catalog = || async {
+        visible_catalog_response(&gui, &reader, false)
+            .await
+            .0
+            .data
+            .unwrap()
+    };
+    assert!(catalog_session_ids(&reader, &path, &["owner"], true)
+        .unwrap()
+        .is_empty());
+    assert_eq!(catalog().await["sessions"], json!([]));
+    assert!(check_session_write(&gui.lock().unwrap(), "owner").is_err());
+    assert!(crate::session_deletion::retry_background(&path, "owner").is_err());
+    assert!(
+        crate::session_deletion::record_failure(&path, "owner", "private directory changed")
+            .unwrap()
+    );
+    let failed = catalog().await;
+    assert_eq!(failed["sessions"], json!([]));
+    assert_eq!(
+        failed["deletionFailures"],
+        json!([{"sessionId":"owner","title":"Example","message":"private directory changed"}])
+    );
+    crate::session_deletion::retry_background(&path, "owner").unwrap();
+    assert!(catalog().await.get("deletionFailures").is_none());
+    assert_eq!(
+        crate::session_deletion::pending_root(&path, "owner")
+            .unwrap()
+            .as_deref(),
+        Some("owner")
+    );
+    db.execute("DELETE FROM session_family_cleanup", [])
+        .unwrap();
+    assert!(crate::session_deletion::retry_background(&path, "owner").is_err());
+    assert!(!crate::session_deletion::record_failure(&path, "owner", "stale").unwrap());
+}

@@ -89,7 +89,7 @@ impl Inventory {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or_default();
-                if filename == "timeline.jsonl"
+                if achbit_kernel_runtime::execution_archive::is_timeline(filename)
                     && path
                         .strip_prefix(root)
                         .ok()
@@ -420,9 +420,12 @@ fn output_subtotals_share_the_single_walk_and_exclude_unrelated_files() {
         m.len()
     };
     let provider = allocated("provider-first/timeline.jsonl")
-        + allocated("provider-second/attempt-a/timeline.jsonl");
+        + allocated("provider-second/attempt-a/timeline.jsonl")
+        + allocated("provider-third/attempt-b/timeline.jsonl.gz");
     let changes = allocated("tool/change-0-before") + allocated("tool/change-0-after");
     let other = allocated("tool/timeline.jsonl")
+        + allocated("tool/timeline.jsonl.gz")
+        + allocated("provider-first/timeline.jsonl.gz.pending")
         + allocated("tool/change-note-before")
         + allocated("provider-first/a.log");
     let mut scan = Inventory::default();

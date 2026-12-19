@@ -7,6 +7,7 @@ import {
   isStreamId,
   isNaturalNumber,
   isRecord,
+  isStringChoice,
 } from './shape';
 
 export function isProjectionMessage(value: unknown): value is ProjectionMessage {
@@ -30,13 +31,13 @@ export function isProjectionMessage(value: unknown): value is ProjectionMessage 
     && (value.replyToInteraction === undefined || value.role === 'user'
       && isExactRecord(value.replyToInteraction, ['interactionId', 'prompt'])
       && isIdentifier(value.replyToInteraction.interactionId) && isNonEmptyText(value.replyToInteraction.prompt))
-    && ['user', 'assistant', 'tool', 'system'].includes(String(value.role))
+    && isStringChoice(value.role, ['user', 'assistant', 'tool', 'system'])
     && typeof value.content === 'string'
     && (value.displayContent === undefined || value.role === 'assistant' && typeof value.displayContent === 'string')
     && (value.sourceReferences === undefined || value.role === 'assistant' && isSourceReferences(value.sourceReferences))
     && isArrayOf(value.filesystemReferences, isFilesystemReference)
     && isArrayOf(value.pluginSelections, isPluginSelection)
-    && (value.feedback === null || ['up', 'down'].includes(String(value.feedback)))
+    && (value.feedback === null || isStringChoice(value.feedback, ['up', 'down']))
     && isNaturalNumber(value.sequence)
     && isNonEmptyText(value.createdAt)
     && (!hasRunId || isIdentifier(value.runId))
@@ -139,8 +140,8 @@ function isPlanPreview(value: unknown): boolean {
 
 function isProviderActivity(value: unknown): boolean {
   return isExactRecord(value, ['purpose', 'phase', 'startedAt'], ['lastContentAt'])
-    && ['agent', 'contextCompaction', 'approvalReview'].includes(String(value.purpose))
-    && ['waitingResponse', 'reasoning', 'awaitingOutput', 'generatingOutput'].includes(String(value.phase))
+    && isStringChoice(value.purpose, ['agent', 'contextCompaction', 'approvalReview'])
+    && isStringChoice(value.phase, ['waitingResponse', 'reasoning', 'awaitingOutput', 'generatingOutput'])
     && isNonEmptyText(value.startedAt) && Number.isFinite(Date.parse(value.startedAt))
     && (value.lastContentAt === undefined || isNonEmptyText(value.lastContentAt) && Number.isFinite(Date.parse(value.lastContentAt)));
 }

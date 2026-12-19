@@ -204,3 +204,40 @@ test('partial family deletion preserves the original error and exact deleted IDs
     assert.ok((await readEvents(base, ownerId)).length > 0);
   } finally { await service.dispose(); }
 });
+
+test('tracked family deletion reads relationships and rechecks running work without loading message bodies', async t => {
+  const journal = new InMemoryCommandJournal();
+  const root = 'session:delete-large';
+  const sibling = 'session:delete-collaboration';
+  for (const id of [root, sibling]) await createSession(journal, id);
+  const reads = [];
+  const lifecycle = journal.readRunLifecycle.bind(journal);
+  journal.readRunLifecycle = async (id, after) => {
+    reads.push(id);
+    return lifecycle(id, after);
+  };
+  journal.read = async function* () { assert.fail('full history read during deletion'); };
+  const checks = [];
+  journal.prepareFamilyDeletion = async (id, ids) => {
+    assert.equal(id, root);
+    checks.push([...ids]);
+    return ids.includes(sibling) ? [] : [sibling];
+  };
+  const service = new SessionService(journal, { async create() { assert.fail('opened an actor'); } }, {});
+  t.after(() => service.dispose());
+  assert.deepEqual(await service.deleteSession(root, { trackCleanup: true }), { deletedSessionIds: [sibling, root] });
+  assert.deepEqual(checks, [[root], [sibling, root]]);
+  assert.deepEqual(reads, [root, sibling, root]);
+});
+
+test('a failed relationship read prevents a tracked deletion from being accepted', async t => {
+  const journal = new InMemoryCommandJournal();
+  const id = 'session:delete-corrupt';
+  await createSession(journal, id);
+  const service = new SessionService(journal, {});
+  t.after(() => service.dispose());
+  journal.readAgentLifecycle = async () => { throw new Error('session_event_sequence_gap'); };
+  journal.prepareFamilyDeletion = async () => { assert.fail('unexpected acceptance'); };
+  await assert.rejects(service.deleteSession(id, { trackCleanup: true }), /session_event_sequence_gap/);
+  assert.equal((await readEvents(journal, id)).length, 1);
+});

@@ -243,6 +243,10 @@ test('concurrent approval and text decisions expose separate views without mixin
     assert.doesNotMatch(remaining, /Build the Debug application|aria-label="Pending decisions"/);
     assert.match(remaining, /Keep the existing configuration<\/textarea>/);
     assert.ok(remaining.includes(decision.pendingPlan?.title ?? decision.pendingInteraction.prompt));
+    if (decision.pendingInteraction) {
+      assert.match(remaining, /Full pipeline[\s\S]*aria-label="Answer"[\s\S]*Keep the existing configuration<\/textarea>/);
+      assert.equal(remaining.match(/<textarea/g)?.length, 2, 'choice, free answer and message remain available together');
+    }
   }
 });
 
@@ -282,7 +286,8 @@ test('question replies keep stop available and skip identifies the displayed que
   function Probe() {
     tree = ConversationComposer({ language: 'en-US', composer, uiActionError: null });
     prompt = ComposerQuestionPrompt({ language: 'en-US', composer, drafts: composer });
-    form = QuestionAnswers(findReactElement(prompt, node => node.type === QuestionAnswers).props);
+    const replies = QuestionAnswers(findReactElement(prompt, node => node.type === QuestionAnswers).props);
+    form = findReactElement(replies, node => node.type === 'form');
     return null;
   }
   renderToStaticMarkup(createElement(Probe));

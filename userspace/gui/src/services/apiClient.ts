@@ -169,8 +169,10 @@ export function getUserSettings(): Promise<ApiResponse<GetUserSettingsResult>> {
 
 export function patchUserSettings(
   patches: Record<string, UserSettingValue>,
+  expectedProjectEnvironments?: unknown,
 ): Promise<ApiResponse<PatchUserSettingsResult>> {
-  return sendJson(`${API_BASE}/user-settings`, 'PATCH', { patches });
+  // JSON omits undefined for ordinary patches. Null guards an absent project map.
+  return sendJson(`${API_BASE}/user-settings`, 'PATCH', { patches, expectedProjectEnvironments });
 }
 
 export function getLlmProfiles(): Promise<ApiResponse<LlmProfilesResult>> {

@@ -75,7 +75,7 @@ fn clear_private_profile<'a>(
 }
 
 #[cfg(target_os = "macos")]
-use crate::utils::remove_macos_keychain_entry as remove_entry;
+use crate::macos_keychain::remove_entry;
 
 #[cfg(not(target_os = "macos"))]
 fn remove_entry(service: &str, account: &str) -> Result<(), String> {

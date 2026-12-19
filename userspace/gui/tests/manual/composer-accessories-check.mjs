@@ -210,14 +210,42 @@ export async function checkSettingsFill({navigate,evaluate,until,frame,click,cmd
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);
     if(await evaluate(`${q(rail)}.getAttribute('aria-expanded')===${JSON.stringify(String(folded))}`))await click(rail);
     await move(500,40);const idle=await probe();const r=await evaluate(q(gear)+'.getBoundingClientRect().toJSON()');
+    const edge = await evaluate(`(() => {
+      const b=${q(gear)}, row=b.parentElement.getBoundingClientRect(), y=row.top+row.height/2;
+      return { right:row.right, width:b.getBoundingClientRect().width, icon:b.querySelector('svg').getBoundingClientRect().x,
+        text:b.querySelector('span').getBoundingClientRect().x, hit:b.contains(document.elementFromPoint(row.right-4,y)),
+        free:!b.contains(document.elementFromPoint(row.right+5,y)) };
+    })()`);
     await move(r.x+19,r.y+r.height/2);const hoverIcon=await probe();
     await move(r.right-(folded?10:18),r.y+r.height/2);const hoverEnd=await probe();
     await move(500,40);const left=await probe();await click(gear);await until(q(close));await click(close);await until(`!${q(close)}`);await move(500,40);const returned=await probe();
     await evaluate(`${q(gear)}.focus()`);await key('Tab','Tab',8);await key('Tab');await until(`document.activeElement===${q(gear)}`);const keyboard=await probe();
     const contrast=p=>Math.abs(Number(p.inside.split(',')[0])-Number(p.outside.split(',')[0]));
-    await record('settings-hover-'+theme+(folded?'-rail':'-full'),{idle,hoverIcon,hoverEnd,left,returned,keyboard},
+    await record('settings-hover-'+theme+(folded?'-rail':'-full'),{idle,hoverIcon,hoverEnd,left,returned,keyboard,edge},
+      (folded ? r.width === r.height : Math.abs(r.right - edge.right) < 1 && edge.hit && edge.free) &&
       [idle,left,returned,keyboard].every(p=>p.inside===p.outside&&p.trailing===p.outside)&&[hoverIcon,hoverEnd].every(p=>contrast(p)>=10&&p.trailing===p.inside)
       &&hoverIcon.inside===hoverEnd.inside&&[idle,hoverIcon,hoverEnd,left,returned,keyboard].every(p=>Math.abs(p.height-38.4)<.05)&&keyboard.focus&&keyboard.outline!=='none');
     await click(gear);await until(q(close));await click(close);await until(`!${q(close)}`);
   }
+  const previous = await evaluate('({width:innerWidth,height:innerHeight})');
+  await cmd('Emulation.setDeviceMetricsOverride', { width:390, height:730, deviceScaleFactor:1, mobile:false });
+  await frame();
+  await click(rail);
+  await until(`${q(rail)}.getAttribute('aria-expanded')==='true'`);
+  await evaluate(`Promise.allSettled(${q('.achbit-gui-navigation-body')}.getAnimations().map(a=>a.finished)).then(()=>true)`);
+  const drawer = await evaluate(`(() => {
+    const b=${q(gear)}, r=b.getBoundingClientRect(), parent=b.parentElement.getBoundingClientRect();
+    const x=parent.right-4, y=r.top+r.height/2;
+    return { x, y, hit:b.contains(document.elementFromPoint(x,y)), rightGap:parent.right-r.right, width:r.width };
+  })()`);
+  await move(drawer.x, drawer.y);
+  await evaluate(`Promise.allSettled(${q(gear)}.getAnimations().map(a=>a.finished)).then(()=>true)`);
+  await record('settings-drawer-hit', drawer, drawer.hit && drawer.width > 100 && Math.abs(drawer.rightGap) < 1);
+  for (const type of ['mousePressed','mouseReleased']) {
+    await cmd('Input.dispatchMouseEvent', { type, x:drawer.x, y:drawer.y, button:'left', clickCount:1 });
+  }
+  await until(q(close));
+  await click(close);
+  await until(`!${q(close)}`);
+  await cmd('Emulation.setDeviceMetricsOverride', { ...previous, deviceScaleFactor:1, mobile:false });
 }

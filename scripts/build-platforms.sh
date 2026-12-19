@@ -114,7 +114,8 @@ case "${1:-}" in
     else
       case "$(uname -m)" in x86_64) platform_dir=linux-x64 ;; aarch64) platform_dir=linux-arm64 ;; *) printf 'Unsupported Linux architecture.\n' >&2; exit 1 ;; esac
     fi
-    export TAURI_CONFIG="$(python3 scripts/package-updates.py config)"
+    TAURI_CONFIG="$(python3 scripts/package-updates.py config)"
+    export TAURI_CONFIG
     cargo_features=()
     gui_features=()
     product=Achbit

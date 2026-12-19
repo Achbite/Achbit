@@ -1,0 +1,83 @@
+.achbit-gui-project-create-menu,
+.achbit-gui-session-context-menu {
+  position: fixed;
+  z-index: var(--ac-window-layer-navigation-menu);
+  width: 218px;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.achbit-gui-project-create-menu button,
+.achbit-gui-session-context-menu button {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--ac-radius-control);
+  background: transparent;
+  color: var(--ac-foreground);
+  cursor: pointer;
+  font-size: var(--ac-font-label);
+  line-height: var(--ac-line-compact);
+  text-align: left;
+}
+
+.achbit-gui-project-create-menu button:hover,
+.achbit-gui-session-context-menu button:hover:not(:disabled) {
+  background: var(--ac-surface-hover);
+}
+
+.achbit-gui-project-create-menu button:disabled,
+.achbit-gui-session-context-menu button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.achbit-gui-project-create-menu svg,
+.achbit-gui-menu-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.achbit-gui-session-context-menu__title,
+.achbit-gui-session-context-menu__section-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ac-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-gui-session-context-menu__title {
+  padding: 5px 9px 7px;
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-semibold);
+}
+
+.achbit-gui-session-context-menu__section {
+  margin: 8px 0;
+  padding: 4px 0;
+}
+
+.achbit-gui-session-context-menu__section-title {
+  padding: 2px 9px 5px;
+  font-size: var(--ac-font-micro);
+}
+
+.achbit-gui-session-context-menu__danger {
+  color: var(--ac-danger) !important;
+}

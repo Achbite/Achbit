@@ -108,6 +108,32 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
       }
     }
   };
+  // A responsive component may have fluid padding around a centered, capped
+  // root. Follow its authored width through single-child wrappers only.
+  const centeredWidth = (body: HTMLElement) => {
+    const available = document.documentElement.clientWidth;
+    let node = body, inset = 0;
+    for (;;) {
+      const box = node.getBoundingClientRect(), style = getComputedStyle(node);
+      if (Math.abs(box.left + box.right - available) > 1 || node.scrollWidth > node.clientWidth + 1) return 0;
+      const edges = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+        + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      if (style.maxWidth.endsWith('px')) {
+        const limit = parseFloat(style.maxWidth) + (style.boxSizing === 'border-box' ? 0 : edges);
+        if (Math.abs(box.width - limit) <= 1) return Math.ceil(limit + inset);
+      }
+      let child: HTMLElement | undefined;
+      for (const item of node.childNodes) {
+        if (item.nodeType === Node.TEXT_NODE && item.textContent?.trim()) return 0;
+        if (!(item instanceof Element) || !item.getClientRects().length) continue;
+        if (child || !(item instanceof HTMLElement)) return 0;
+        child = item;
+      }
+      if (!child) return 0;
+      inset = available - box.width + edges;
+      node = child;
+    }
+  };
   const measure = () => {
     scheduled = 0;
     if (!document.body || !innerWidth || !innerHeight) return;
@@ -157,6 +183,8 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
         if (!release && (!measuredAt || changed)) { measuredAt = innerWidth; lastNatural = natural; }
         lastViewport = innerWidth;
       }
+      // Read viewport-relative sizes only at the independently measured slot.
+      if (inline && followSlot && atSlot) preferredWidth = centeredWidth(body);
     } else if (viewport) { minimumWidth = preferredWidth = lastViewport = measuredAt = 0; followSlot = awaitSlot = responsiveDocument = false; verifyAtSlot = undefined; }
     // Detect a flow document echoing a fraction or offset of its own fitted
     // height. Keep its horizontal policy independent. Real content changes at

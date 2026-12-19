@@ -229,7 +229,7 @@ function decodePlanOperation(value: unknown, index: number): PlanOperation {
   if (value.targetKind !== undefined && value.targetKind !== 'file' && value.targetKind !== 'directoryTree') {
     throw new SessionControlError('session_control_plan_target_kind_invalid', 'Write targetKind must be file or directoryTree.');
   }
-  if (!['fs.write', 'fs.edit', 'document.render', 'browser.capture'].includes(String(operation))) {
+  if (operation !== 'fs.write' && operation !== 'fs.edit' && operation !== 'document.render' && operation !== 'browser.capture') {
     throw new SessionControlError(
       'session_control_plan_operation_unknown',
       'Unsupported v2 plan operation.',
@@ -237,7 +237,7 @@ function decodePlanOperation(value: unknown, index: number): PlanOperation {
   }
   return {
     workspaceId,
-    operation: operation as Exclude<PlanOperation['operation'], 'fs.delete' | 'bash' | 'powershell'>,
+    operation,
     target,
     ...(value.targetKind === undefined ? {} : { targetKind: value.targetKind }),
   };

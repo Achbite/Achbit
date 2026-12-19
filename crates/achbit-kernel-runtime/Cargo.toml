@@ -17,6 +17,7 @@ regex.workspace = true
 reqwest = { workspace = true, features = ["gzip", "brotli", "deflate"] }
 notify = "=8.2.0"
 encoding_rs = "0.8"
+flate2 = "1"
 htmd = "=0.2.2"
 serde.workspace = true
 serde_json.workspace = true

@@ -105,25 +105,25 @@ impl LocalAgentRuntime {
             .get(&key)
             .and_then(|views| views.iter().rev().find(|view| view.mcp.is_some()))
             .cloned();
-        let mut settings = previous
+        let mut runtime_settings = previous
             .as_ref()
             .map(|prepared| &prepared.runtime_settings)
             .unwrap_or(&gui.user_settings)
             .clone();
         // Only extension registrations are live at a request boundary. Provider,
         // environment and all other run settings retain their original snapshot.
-        if previous.is_some() && !request.restore_environment {
+        if previous.is_some() {
             crate::local_agent_plugins::refresh_registration_settings(
-                &mut settings,
+                &mut runtime_settings,
                 &gui.user_settings,
             );
         }
         let permissions = self
             .journal
-            .permissions_for_run(&request.session_id, &settings)
+            .permissions_for_run(&request.session_id, &runtime_settings)
             .map_err(|error| RunPreparationError::new(error.code, error.message))?;
-        merge_object(&mut settings, &permissions);
-        let settings = &settings;
+        merge_object(&mut runtime_settings, &permissions);
+        let settings = &runtime_settings;
         if !recipe.tools.plugins
             && (!request.plugin_selections.is_empty()
                 || !request.inherited_plugin_selections.is_empty())
@@ -170,33 +170,20 @@ impl LocalAgentRuntime {
         } else {
             None
         };
-        let mut environment_settings = settings.clone();
-        if let Some(project_id) = gui
-            .conversation_catalog
-            .session(&request.session_id)
-            .and_then(|session| session.project_id.as_ref())
-        {
-            let projects =
-                crate::session_environment::project_environments(settings).map_err(|message| {
-                    RunPreparationError::new("session_environment_invalid", message)
-                })?;
-            if let Some(target) = projects.get(project_id) {
-                crate::session_environment::apply_project_environment(
-                    &mut environment_settings,
-                    target,
-                );
-            }
-        }
-        let mut environment = if let Some(previous) = &previous {
-            previous.response["environment"].clone()
+        let response_style = if agent_context.is_none() && mode == "full" {
+            crate::settings_api::response_style(settings)
+                .map_err(|message| RunPreparationError::new("response_style_invalid", message))?
         } else {
-            crate::session_environment::prepare(
-                &environment_settings,
-                request.environment.as_ref(),
-                request.restore_environment,
-            )
-            .map_err(|message| RunPreparationError::new("session_environment_invalid", message))?
+            None
         };
+        let session = gui.conversation_catalog.session(&request.session_id);
+        let mut environment = prepare_environment(
+            settings,
+            session.and_then(|session| session.project_id.as_deref()),
+            previous.as_ref(),
+            &request,
+        )
+        .map_err(|message| RunPreparationError::new("session_environment_invalid", message))?;
         recipe
             .bind_environment(&mut environment)
             .map_err(|error| RunPreparationError::new("agent_composition_unavailable", error))?;
@@ -248,12 +235,7 @@ impl LocalAgentRuntime {
             .map_err(|message| {
                 RunPreparationError::new("kernel_runtime_config_prepare_failed", message)
             })?;
-        if previous.is_none()
-            && gui
-                .conversation_catalog
-                .session(&request.session_id)
-                .is_some()
-        {
+        if previous.is_none() && session.is_some() {
             crate::storage_management::prepare_root(
                 &gui.paths.catalog_store_path,
                 &request.session_id,
@@ -263,7 +245,7 @@ impl LocalAgentRuntime {
             )
             .map_err(|e| RunPreparationError::new("run_output_directory_unavailable", e))?;
         }
-        if previous.is_none() && !request.restore_environment {
+        if previous.is_none() {
             bind_workspace(&request, &mut environment, &gui.conversation_catalog);
         }
         let mut permissions = LocalAgentPermissionPolicy::from_settings(settings)
@@ -527,8 +509,8 @@ impl LocalAgentRuntime {
                 .map_err(|message| {
                     RunPreparationError::new("extension_snapshot_prepare_failed", message)
                 })?;
-        let extension_generation_ref = crate::utils::new_runtime_ref("extension-generation")
-            .map_err(|message| {
+        let extension_generation_ref =
+            crate::new_runtime_ref("extension-generation").map_err(|message| {
                 RunPreparationError::new("extension_identity_prepare_failed", message)
             })?;
         executor_config
@@ -722,6 +704,9 @@ impl LocalAgentRuntime {
         if let Some(prompt) = user_system_prompt {
             response["userSystemPrompt"] = json!(prompt);
         }
+        if let Some(style) = response_style {
+            response["responseStyle"] = style;
+        }
         if let Some(instructions) = project_instructions {
             response["projectInstructions"] = instructions;
         }
@@ -739,7 +724,7 @@ impl LocalAgentRuntime {
             .entry(key)
             .or_default()
             .push(PreparedRunRecord {
-                runtime_settings: settings.clone(),
+                runtime_settings,
                 executor_config,
                 secrets,
                 kernel_catalog_snapshot_ref,

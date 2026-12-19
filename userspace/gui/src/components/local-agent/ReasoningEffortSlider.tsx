@@ -9,6 +9,20 @@ const FLOW_BRAKE_MS = 220;
 // Leave two frames at rest before the menu unmounts.
 export const FLOW_EXIT_MS = FLOW_BRAKE_MS + 40;
 
+// Fixed seeds keep the sky stable on re-render. Neither phase nor speed follows
+// the order of the stars, so adjacent points can drift past one another.
+// x%, y%, diameter (px), horizontal drift (px), period (s), phase (s).
+const idleMotes = [
+  [5, 68, 1.6, 2, 3.8, 0.2], [9, 34, 2, -3, 5.3, 3.4],
+  [13, 26, 3, 1, 4.2, 1.3], [20, 49, 1.6, 4, 6.1, 5.7],
+  [26, 72, 1.5, -2, 3.3, 1.5], [32, 35, 2, 3, 5.6, 1.1],
+  [39, 61, 1.6, -4, 4.5, 2.9], [45, 38, 2.6, -2, 6.3, 4.8],
+  [54, 47, 2.4, 3, 3.6, 0.7], [55, 72, 1.6, 1, 5.1, 3.3],
+  [63, 32, 2, -4, 4.1, 2.1], [66, 65, 1.8, 2, 5.9, 0.8],
+  [73, 51, 1.5, 3, 3.1, 0.9], [81, 42, 3.2, -2, 5.5, 3.7],
+  [90, 68, 1.6, -3, 4.7, 0.1], [97, 44, 2.4, 1, 3.5, 1.8],
+] as const;
+
 /** Native range over the profile's discrete capabilities. Dragging previews; release commits once. */
 export default function ReasoningEffortSlider({ efforts, value, disabled, language, subagentsEnabled = false, subagentEnableRequest = 0, exiting = false, onSelect }: {
   efforts: readonly LlmReasoningEffort[]; value: LlmReasoningEffort | null; disabled: boolean;
@@ -85,7 +99,16 @@ export default function ReasoningEffortSlider({ efforts, value, disabled, langua
   return <div ref={slider} className="achbit-reasoning-slider" data-unset={index < 0 || undefined} data-max-effort={atMax || undefined} data-flowing={flowing || undefined} data-exiting={exiting || undefined} data-energized={energized || undefined}
     style={{ '--effort-progress': `${Math.max(0, index) / Math.max(1, efforts.length - 1) * 100}%` } as CSSProperties}>
     <div className="achbit-reasoning-slider__control">
-      <div className="achbit-reasoning-slider__bar" aria-hidden="true"><div className="achbit-reasoning-slider__fill" /></div>
+      <div className="achbit-reasoning-slider__bar" aria-hidden="true">
+        <div className="achbit-reasoning-slider__fill">
+          {atMax && !energized && <span className="achbit-reasoning-slider__idle">
+            {idleMotes.map(([x, y, size, drift, period, phase]) => <i key={x} style={{
+              left: `${x}%`, top: `${y}%`, '--mote-scale': size / 4, '--mote-drift': `${drift}px`,
+              '--mote-period': `${period}s`, animationDelay: `-${phase}s`,
+            } as CSSProperties} />)}
+          </span>}
+        </div>
+      </div>
       <div className="achbit-reasoning-slider__ticks" aria-hidden="true">{efforts.map((effort, position) => <i key={effort} data-filled={position <= index || undefined} />)}</div>
       {energized && <>
         <span className="achbit-reasoning-slider__particles" aria-hidden="true">

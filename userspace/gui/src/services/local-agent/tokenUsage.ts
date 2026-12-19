@@ -5,6 +5,7 @@ import {
   isNonEmptyText,
   isNaturalNumber,
   isPositiveNaturalNumber,
+  isStringChoice,
 } from './shape';
 
 const TOKEN_USAGE_REQUIRED_FIELDS = [
@@ -46,7 +47,7 @@ function isTokenUsageRound(value: unknown): value is Record<string, unknown> & {
     && isNonEmptyText(value.startedAt)
     && (value.completedAt === undefined || isNonEmptyText(value.completedAt))
     && (value.outcome === undefined
-      || ['completed', 'failed', 'cancelled', 'indeterminate'].includes(String(value.outcome)))
+      || isStringChoice(value.outcome, ['completed', 'failed', 'cancelled', 'indeterminate']))
     && isTokenUsageFields(value);
 }
 

@@ -1,7 +1,11 @@
 import { useId } from 'react';
 import { Button } from '../../ui-components';
-import AppearanceConfiguration from './AppearanceConfiguration';
+import GuiFontSettings from './GuiFontSettings';
+import ThemeLibrarySettings from './ThemeLibrarySettings';
+import ReasoningControlSettings from './ReasoningControlSettings';
+import './appearanceConfiguration.css';
 import SettingsField from './SettingsField';
+import SettingsGroup from './SettingsGroup';
 import { PetSizeSetting } from './PetSizeSetting';
 import { installedPets, PET_SETTING, PET_SIZE_SETTING } from '../../ui-plugins/composer-pet/catalog';
 import { supportsDesktopPet } from '../../services/hostTarget';
@@ -100,75 +104,81 @@ const GuiAppearanceSettings: React.FC<GuiAppearanceSettingsProps> = ({
   };
 
   return (
-    <>
-    <div className="settings-card settings-appearance">
-      <div className="settings-appearance__body">
-        {themeDefinition && (
-          <section className="settings-appearance__setting">
-            <AppearanceSettingHeader definition={themeDefinition} />
-            <div
-              className="settings-theme-grid"
-              role="group"
-              aria-label={themeDefinition.label}
-            >
-              {GUI_THEME_PREFERENCES.map((value) => (
-                <Button
-                  className="settings-theme-card"
-                  data-theme-choice={value}
-                  aria-pressed={theme === value}
-                  disabled={themeDisabled}
-                  key={value}
-                  onClick={event => { selectTheme(value, themeDisabled); if (event.detail > 0) event.currentTarget.blur(); }}
-                >
-                  <span className="settings-theme-preview" aria-hidden="true" />
-                  <span className="settings-theme-label">
-                    <span className="settings-selection-check" aria-hidden="true"><AchbitShellIcon name="check" size={14} /></span>
-                    {optionLabel(themeDefinition, value)}
-                  </span>
-                </Button>
-              ))}
-            </div>
-          </section>
-        )}
-        {accentDefinition && (
-        <section className="settings-appearance__setting">
-            <AppearanceSettingHeader definition={accentDefinition} />
-            <div
-              className="settings-accent-options"
-              role="group"
-              aria-label={accentDefinition.label}
-            >
-              {GUI_ACCENT_COLORS.map((value) => (
-                <Button
-                  className="settings-accent-option"
-                  aria-pressed={accent === value}
-                  disabled={accentDisabled}
-                  key={value}
-                  onClick={event => { selectAccent(value, accentDisabled); if (event.detail > 0) event.currentTarget.blur(); }}
-                >
-                  <span
-                    className={`settings-accent-swatch settings-accent-swatch--${value}`}
-                    aria-hidden="true"
-                  />
-                  <span>{optionLabel(accentDefinition, value)}</span>
-                  <span className="settings-accent-check" aria-hidden="true"><AchbitShellIcon name="check" size={14} /></span>
-                </Button>
-              ))}
-            </div>
-          </section>
-        )}
-      </div>
+    <div className="settings-appearance">
+      <SettingsGroup className="settings-appearance__group" label={t(language, 'settings.gui.visualStyle')}>
+        <div className="settings-appearance__body">
+          {themeDefinition && (
+            <section className="settings-appearance__setting">
+              <AppearanceSettingHeader definition={themeDefinition} />
+              <div
+                className="settings-theme-grid"
+                role="group"
+                aria-label={themeDefinition.label}
+              >
+                {GUI_THEME_PREFERENCES.map((value) => (
+                  <Button
+                    className="settings-theme-card"
+                    data-theme-choice={value}
+                    aria-pressed={theme === value}
+                    disabled={themeDisabled}
+                    key={value}
+                    onClick={event => { selectTheme(value, themeDisabled); if (event.detail > 0) event.currentTarget.blur(); }}
+                  >
+                    <span className="settings-theme-preview" aria-hidden="true" />
+                    <span className="settings-theme-label">
+                      <span className="settings-selection-check" aria-hidden="true"><AchbitShellIcon name="check" size={14} /></span>
+                      {optionLabel(themeDefinition, value)}
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            </section>
+          )}
+          {accentDefinition && (
+            <section className="settings-appearance__setting">
+              <AppearanceSettingHeader definition={accentDefinition} />
+              <div
+                className="settings-accent-options"
+                role="group"
+                aria-label={accentDefinition.label}
+              >
+                {GUI_ACCENT_COLORS.map((value) => (
+                  <Button
+                    className="settings-accent-option"
+                    aria-pressed={accent === value}
+                    disabled={accentDisabled}
+                    key={value}
+                    onClick={event => { selectAccent(value, accentDisabled); if (event.detail > 0) event.currentTarget.blur(); }}
+                  >
+                    <span
+                      className={`settings-accent-swatch settings-accent-swatch--${value}`}
+                      aria-hidden="true"
+                    />
+                    <span>{optionLabel(accentDefinition, value)}</span>
+                    <span className="settings-accent-check" aria-hidden="true"><AchbitShellIcon name="check" size={14} /></span>
+                  </Button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+        <ThemeLibrarySettings language={language} />
+        <GuiPaletteSettings language={language} />
+      </SettingsGroup>
+      <SettingsGroup className="settings-appearance__group" label={t(language, 'settings.font.title')}>
+        <GuiFontSettings language={language} />
+      </SettingsGroup>
+      <SettingsGroup className="settings-appearance__group" label={t(language, 'settings.gui.composer')}>
+        {petDefinition && <div className="settings-appearance__pets">
+          <SettingsField definition={{ ...petDefinition, options: petOptions,
+            description: pluginPet && supportsDesktopPet() ? t(language, 'pet.desktop.plugin') : petDefinition.description,
+          }} value={selectedPet} language={language}
+            disabled={loading} onChange={patchUserSetting} compact />
+          {sizeDefinition && <PetSizeSetting definition={sizeDefinition} language={language} />}
+        </div>}
+        <ReasoningControlSettings language={language} />
+      </SettingsGroup>
     </div>
-    {petDefinition && <div className="settings-card settings-card__body">
-      <SettingsField definition={{ ...petDefinition, options: petOptions,
-        description: pluginPet && supportsDesktopPet() ? t(language, 'pet.desktop.plugin') : petDefinition.description,
-      }} value={selectedPet} language={language}
-        disabled={loading} onChange={patchUserSetting} compact />
-      {sizeDefinition && <PetSizeSetting definition={sizeDefinition} language={language} />}
-    </div>}
-    <AppearanceConfiguration language={language} />
-    <GuiPaletteSettings language={language} />
-    </>
   );
 };
 

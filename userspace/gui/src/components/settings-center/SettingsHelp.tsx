@@ -8,7 +8,7 @@ type HelpSource = 'pointer' | 'focus' | 'keyboard' | 'activation' | 'layout' | '
 const pointerGap = 12;
 
 /** Pointer help keeps its opening position; keyboard help stays anchored to its control. */
-export function useSettingsHelp(description: React.ReactNode, { compact = false, showOnClick = false } = {}) {
+export function useSettingsHelp(description: React.ReactNode, { compact = false, showOnClick = false, above = false } = {}) {
   const interaction = useInteractionFocus();
   const id = useId();
   const ref = useRef<HTMLSpanElement>(null);
@@ -35,7 +35,12 @@ export function useSettingsHelp(description: React.ReactNode, { compact = false,
     const margin = 8;
     let left: number;
     let top: number;
-    if (target.kind === 'pointer') {
+    if (above && trigger.current) {
+      const rect = trigger.current.getBoundingClientRect();
+      left = rect.left + (rect.width - box.width) / 2;
+      top = rect.top - box.height - 7;
+      if (top < margin) top = rect.bottom + 7;
+    } else if (target.kind === 'pointer') {
       left = target.x + pointerGap;
       top = target.y + pointerGap;
       if (left + box.width + margin > window.innerWidth) left = target.x - box.width - pointerGap;
@@ -133,7 +138,7 @@ export function useSettingsHelp(description: React.ReactNode, { compact = false,
       },
     },
     help: hasHelp ? <span id={id} ref={ref} role="tooltip" popover="manual"
-      className={`settings-help-tooltip${compact ? ' settings-help-tooltip--compact' : ''}`}
+      className={`settings-help-tooltip${compact ? ' settings-help-tooltip--compact' : ''}${above ? ' settings-help-tooltip--above' : ''}`}
       onMouseLeave={checkPointer} onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.preventDefault(); event.stopPropagation(); }}>{description}</span> : null,
   };

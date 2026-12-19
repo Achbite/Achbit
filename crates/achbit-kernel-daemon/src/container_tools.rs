@@ -164,8 +164,7 @@ impl Containers {
     }
     fn metadata(&self, docker_context: Option<&str>, args: &[String]) -> Result<String, String> {
         let archive = MetadataArchive(
-            std::env::temp_dir()
-                .join(crate::utils::new_runtime_ref("achbit-docker")?.replace(':', "-")),
+            std::env::temp_dir().join(crate::new_runtime_ref("achbit-docker")?.replace(':', "-")),
         );
         let context = KernelToolExecutionContext {
             output_directory: Some(archive.0.clone()),
@@ -289,7 +288,7 @@ impl Containers {
             .ok_or("Prepared container ID missing")?;
         let marker = format!(
             "/tmp/{}",
-            crate::utils::new_runtime_ref("achbit-exec")?.replace(':', "-")
+            crate::new_runtime_ref("achbit-exec")?.replace(':', "-")
         );
         let mut args = vec!["exec".into()];
         if let Some(cwd) = &input.cwd {
@@ -372,7 +371,7 @@ impl Containers {
         let docker_context = target["engine"]["context"]
             .as_str()
             .ok_or("Docker context missing")?;
-        let name = crate::utils::new_runtime_ref("achbit-test")?.replace(':', "-");
+        let name = crate::new_runtime_ref("achbit-test")?.replace(':', "-");
         let work = Path::new(
             target["create"]["workRoot"]
                 .as_str()
@@ -512,7 +511,7 @@ mod tests {
     fn container_preparation_ignores_mount_order_but_preserves_scope_changes() {
         let root = MetadataArchive(
             std::env::temp_dir().join(
-                crate::utils::new_runtime_ref("container-mount-test")
+                crate::new_runtime_ref("container-mount-test")
                     .unwrap()
                     .replace(':', "-"),
             ),
@@ -627,7 +626,7 @@ esac
         ] {
             let root = MetadataArchive(
                 std::env::temp_dir().join(
-                    crate::utils::new_runtime_ref("container-cancel-test")
+                    crate::new_runtime_ref("container-cancel-test")
                         .unwrap()
                         .replace(':', "-"),
                 ),
@@ -723,7 +722,7 @@ exec /bin/sh -c "$prefix $7" achbit "$root/marker"
     fn container_exec_group_leader_preserves_direct_exit_and_timeout_facts() {
         let root = MetadataArchive(
             std::env::temp_dir().join(
-                crate::utils::new_runtime_ref("container-exit-test")
+                crate::new_runtime_ref("container-exit-test")
                     .unwrap()
                     .replace(':', "-"),
             ),
@@ -815,7 +814,7 @@ exec /bin/sh -c "$7" achbit "$root/marker"
     fn container_cleanup_retains_execution_result() {
         let root = MetadataArchive(
             std::env::temp_dir().join(
-                crate::utils::new_runtime_ref("container-cleanup-test")
+                crate::new_runtime_ref("container-cleanup-test")
                     .unwrap()
                     .replace(':', "-"),
             ),

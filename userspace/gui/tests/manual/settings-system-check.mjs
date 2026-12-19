@@ -65,6 +65,180 @@ async function checkStorageEntry({ evaluate, click, key, until, frame, type, rec
   await record('storage-reentry-after-failure-'+mode, { reentry }, reentry === 2);
 }
 
+async function checkPetSize({ cmd, evaluate, click, frame, key, record }, mode) {
+  const trigger = '.settings-pet-size__trigger', input = '.settings-pet-size input[type=range]';
+  const inspect = () => evaluate(`(() => {
+    const button = document.querySelector('${trigger}'), slider = document.querySelector('${input}');
+    const popup = slider?.closest('[popover]'), rect = popup?.getBoundingClientRect();
+    return { label: button?.innerText.trim(), open: button?.getAttribute('aria-expanded'),
+      slider: !!slider?.getClientRects().length, thumb: slider?.value, writes: window.marketplaceFixture.sizeWrites,
+      focus: document.activeElement === slider ? 'slider' : document.activeElement === button ? 'trigger' : null,
+      fits: !!rect && rect.top >= 0 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight
+        && popup.scrollWidth === popup.clientWidth };
+  })()`);
+  const initial = await inspect();
+  await record('settings-size-collapsed-' + mode, initial, initial.open === 'false' && !initial.slider && initial.label === '100%');
+  if (!initial.open) return;
+  await click(trigger);
+  const opened = await inspect();
+  const { x, y, width } = await evaluate(`(() => { const r = document.querySelector('${input}').getBoundingClientRect();
+    return {x:r.x, y:r.y+r.height/2, width:r.width}; })()`);
+  const mouse = (type, fraction) => cmd('Input.dispatchMouseEvent', { type, x:x+8+(width-16)*fraction, y,
+    button:'left', buttons:type==='mouseReleased' ? 0 : 1, clickCount:1 });
+  await mouse('mousePressed', .2);
+  await mouse('mouseMoved', .8);
+  await frame();
+  const preview = await inspect();
+  await mouse('mouseReleased', .8);
+  await frame();
+  const saved = await inspect();
+  await record('settings-size-drag-' + mode, { opened, preview, saved },
+    opened.open === 'true' && opened.fits && opened.slider && preview.label === '175%' && !preview.writes.length
+      && saved.writes.join() === '175' && saved.thumb === '175');
+  await key('Escape');
+  const closed = await inspect();
+  await evaluate(`document.querySelector('${trigger}').focus()`);
+  await key('Enter');
+  const reopened = await inspect();
+  await key('Home');
+  await key('End');
+  await key('Escape');
+  const high = await inspect();
+  await click(trigger);
+  await click('.settings-pet-size__reset');
+  await click('.settings-pet-size .settings-field__label');
+  const reset = await inspect();
+  await record('settings-size-keyboard-' + mode, { closed, reopened, high, reset },
+    !closed.slider && reopened.focus === 'slider' && reopened.thumb === '175'
+      && high.label === '200%' && !high.slider && high.focus === 'trigger'
+      && reset.writes.join() === '175,75,200,100' && reset.label === '100%' && !reset.slider);
+}
+
+async function checkCustomInstructions({ evaluate, click, type, key, record }, mode, language) {
+  const row = '#setting-page-agent .settings-field--instructions';
+  const edit = row + ' .settings-field__edit-prompt', editor = row + ' textarea';
+  const actions = row + ' .settings-field__edit-actions button';
+  const draft = 'Keep answers concise.\n保留代码原文。';
+  await evaluate(`document.querySelector('${row}').scrollIntoView({block:'center'})`);
+  const initial = await evaluate(`(() => {
+    const field = document.querySelector('${row}'), edit = field.querySelector('button');
+    return { title: field.querySelector('.settings-field__label').innerText, edit: edit.innerText,
+      collapsed: !field.querySelector('textarea'), line: getComputedStyle(field).borderTopWidth,
+      inline: edit.getBoundingClientRect().left >= field.querySelector('.settings-field__main').getBoundingClientRect().right };
+  })()`);
+  const chinese = language === 'zh-CN';
+  await record('settings-instructions-' + mode, initial, initial.collapsed && initial.inline && initial.line === '0px'
+    && initial.title === (chinese ? '自定义指令' : 'Custom instructions') && initial.edit === (chinese ? '编辑' : 'Edit'));
+  await click(edit);
+  const opened = await evaluate(`document.activeElement === document.querySelector('${editor}') && document.querySelector('${actions}').disabled`);
+  await type(editor, draft);
+  await key('Escape');
+  const guarded = await evaluate(`document.querySelector('${editor}')?.value === ${JSON.stringify(draft)} && window.marketplaceFixture.guards().length > 0`);
+  await click(actions + ':last-child');
+  const cancelled = await evaluate(`document.activeElement === document.querySelector('${edit}') && window.marketplaceFixture.instructionWrites.length === 0`);
+  await click(edit);
+  const restored = await evaluate(`document.querySelector('${editor}').value === ''`);
+  await type(editor, draft);
+  await evaluate('window.marketplaceFixture.rejectInstructions = true');
+  await click(actions + ':first-child');
+  const retained = await evaluate(`document.querySelector('${editor}')?.value === ${JSON.stringify(draft)}
+    && document.querySelector('${row} [role=alert]')?.innerText === 'fixture_instruction_write_failed'`);
+  const feedback = await evaluate(`(() => {
+    const alert = document.querySelector('${row} [role=alert]');
+    return { error: getComputedStyle(alert).color, description: getComputedStyle(alert.parentElement).color };
+  })()`);
+  await record('settings-instructions-retry-' + mode, { opened, guarded, cancelled, restored, retained, feedback },
+    opened && guarded && cancelled && restored && retained && feedback.error !== feedback.description);
+  await click(editor);
+  await key('Enter', 'Enter', 2);
+  const saved = await evaluate(`document.activeElement === document.querySelector('${edit}') && !window.marketplaceFixture.guards().length`);
+  await click(edit);
+  const reopened = await evaluate(`document.querySelector('${editor}').value`);
+  const writes = await evaluate('window.marketplaceFixture.instructionWrites');
+  await record('settings-instructions-saved-' + mode, { saved, reopened, writes },
+    saved && reopened === draft && writes.length === 2 && writes.every(value => value === draft));
+  await key('Escape');
+}
+
+async function checkSettingGroups({ evaluate, record }, page, mode) {
+  const expected = { general: [4, 2, 1, 3], gui: [0, 0, 1], agent: [7, 3, 3], permissions: [2, 2] }[page];
+  if (!expected) return;
+  const groups = await evaluate(`[...document.querySelectorAll('#setting-page-${page} .settings-group')]
+    .filter(el => el.getClientRects().length && !el.closest('details'))
+    .map(group => {
+      const heading = group.querySelector(':scope > h3'), anchor = (heading ?? group).getBoundingClientRect();
+      const fields = [...group.querySelectorAll('.settings-field')].filter(el => !el.closest('details') && el.getClientRects().length);
+      const controls = fields.map(row => row.querySelector('.settings-field__control > :is(select, input[type=number], .settings-switch, .settings-pet-size__trigger)')).filter(Boolean);
+      return { name: heading?.innerText ?? group.getAttribute('aria-label'), heading: !!heading, count: fields.filter(row => row.querySelector('.settings-field__title-row')).length,
+        aligned: fields.every(row => anchor && Math.abs(row.getBoundingClientRect().left - anchor.left) <= 1),
+        flush: controls.every(e => Math.abs(e.getBoundingClientRect().right - e.closest('.settings-field').getBoundingClientRect().right) <= 1),
+        quiet: [group, ...fields].every(row => getComputedStyle(row).borderBlockWidth === '0px') };
+    })`);
+  await record('settings-groups-' + page + '-' + mode, groups,
+    groups.length === expected.length && groups.every((g, i) => g.name && g.heading === !['general', 'gui'].includes(page)
+      && g.count === expected[i] && g.aligned && g.flush && g.quiet));
+}
+
+async function checkCompletionSound({ evaluate, until, click, cmd, key, onFileChooser, record }, mode) {
+  const row = '#setting-page-general .settings-field:has(input[type=file])';
+  const trigger = '[data-ui-action="settings.completionSound.open"]';
+  const picker = `document.querySelector('${trigger}')`;
+  const choice = id => `[data-ui-action="settings.completionSound.select"][data-choice="${id}"]`;
+  const custom = mode === 'light' ? '自定义音频' : 'Custom audio';
+  const standard = mode === 'light' ? '柔和叮咚' : 'Soft ding-dong';
+  await until(`${picker}?.textContent === '${custom}' && !${picker}.disabled`);
+  await evaluate(`(() => {
+    ${picker}.scrollIntoView({block:'center'});
+    const invoke = window.__TAURI__.core.invoke;
+    window.soundCalls = [];
+    window.__TAURI__.core.invoke = (command, args) => {
+      if (command === 'achbit_preview_completion_sound') window.soundCalls.push('preview');
+      if (command === 'achbit_set_completion_sound') window.soundCalls.push(args.data);
+      return invoke(command, args);
+    };
+  })()`);
+  const actual = await evaluate(`(() => {
+    const control = ${picker}, button = document.querySelector('${row} button');
+    const label = document.querySelector('${row} .settings-field__label');
+    return { buttons: document.querySelectorAll('${row} button').length,
+      aligned: Math.abs(label.getBoundingClientRect().left - label.closest('.settings-field').getBoundingClientRect().left) <= 1,
+      fits: control.getBoundingClientRect().right <= innerWidth && button.getBoundingClientRect().left >= 0 };
+  })()`);
+  await record('sound-custom-' + mode, actual, actual.buttons === 2 && actual.fits && actual.aligned);
+  await click('[data-ui-action="settings.completionSound.preview"]');
+  await until(`!${picker}.disabled`);
+  // Observe a real browser file chooser request. A click event alone may lack user activation.
+  const opened = [];
+  const stop = onFileChooser(event => opened.push(event));
+  await cmd('Page.setInterceptFileChooserDialog', { enabled: true });
+  try {
+    await click(trigger);
+    const options = await evaluate(`[...document.querySelectorAll('${row} [role=option]')].map(el => el.dataset.choice)`);
+    await record('sound-options-' + mode, { options }, options.join(',') === 'default,custom,choose');
+    await click(choice('choose'));
+    await until(`${picker}.getAttribute('aria-expanded') === 'false' && ${picker}.textContent === '${custom}'`);
+    await cmd('DOM.setFileInputFiles', { backendNodeId: opened[0]?.backendNodeId, files: [] });
+    await evaluate(`${picker}.focus()`);
+    await key(' '); await key('ArrowDown'); await key('Enter');
+    await until(`${picker}.getAttribute('aria-expanded') === 'false' && ${picker}.textContent === '${custom}'`);
+    await cmd('DOM.setFileInputFiles', { backendNodeId: opened[1]?.backendNodeId, files: [] });
+    await click(trigger);
+    await click(choice('default'));
+    await until(`${picker}.textContent === '${standard}' && !${picker}.disabled`);
+    await click(trigger);
+    await click(choice('choose'));
+    await until(`${picker}.getAttribute('aria-expanded') === 'false' && ${picker}.textContent === '${standard}'`);
+    await cmd('DOM.setFileInputFiles', { backendNodeId: opened[2]?.backendNodeId, files: [] });
+  } finally {
+    stop();
+    await cmd('Page.setInterceptFileChooserDialog', { enabled: false });
+  }
+  const calls = await evaluate('window.soundCalls');
+  await record('sound-default-' + mode, { calls, opened }, opened.length === 3
+    && opened.every(event => event.mode === 'selectSingle' && event.backendNodeId === opened[0].backendNodeId)
+    && JSON.stringify(calls) === JSON.stringify(['preview', null]));
+}
+
 export async function checkSettingsPages(controls) {
   const { navigate, evaluate, cmd, click, until, frame, record } = controls;
   const pages = ['general', 'gui', 'files', 'storage', 'agent', 'members', 'llm', 'permissions', 'plugins', 'about'];
@@ -95,7 +269,18 @@ export async function checkSettingsPages(controls) {
       if (page === 'storage') await checkStorageEntry(controls, mode, nav, search);
       else await click(nav);
       await until(`document.querySelector('#setting-page-${page}:not([hidden]) h2')`);
+      await checkSettingGroups(controls, page, mode);
+      if (page === 'general') await checkCompletionSound(controls, mode);
       if (page === 'files') await until(`document.querySelector('${layout}').value==='split'`);
+      if (page === 'gui') {
+        await checkPetSize(controls, mode);
+        const rows = await evaluate(`[...document.querySelectorAll(
+          '#setting-page-gui :is(.settings-appearance__group, .settings-appearance__setting, .appearance-theme-library, .settings-appearance__pets .settings-field, .appearance-reasoning-control)'
+        )].map(row => [getComputedStyle(row).borderTopWidth, getComputedStyle(row).borderBottomWidth])`);
+        await record('settings-appearance-no-dividers-' + mode, { rows },
+          rows.length >= 6 && rows.every(([top, bottom]) => top === '0px' && bottom === '0px'));
+      }
+      if (page === 'agent') await checkCustomInstructions(controls, mode, language);
       if (page === 'permissions') {
         const env = '#setting-page-permissions details#setting-page-environment';
         await until(`document.querySelector('${env} > summary')`);

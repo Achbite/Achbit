@@ -44,6 +44,8 @@ type ConversationRequestInput = PromptContributions & {
   /** Full Session facts for read scope and explicitly requested archive images; never native message replay. */
   historyEvents?: readonly SessionEvent[];
   projectReply?: ConfirmedProjectReply;
+  child?: boolean;
+  outputAudience?: ContextCompositionReceipt['outputAudience'];
   /** Compaction selects a prefix but reuses views already recorded by later receipts. */
   modelViewEvents?: readonly SessionEvent[];
   workspaceBindings: readonly WorkspaceBindingDisplay[];
@@ -168,6 +170,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const activeInstructions = replyInstructions(
     codingPromptInstructions(input.runtime, runtimeTools, toolCodec.wireByCanonical, cwd),
     { runtime: input.runtime, userReply: input.purpose === 'agent' && !input.toolStage?.intermediate,
+      child: input.child, outputAudience: input.outputAudience,
       replayConversationFormat: input.purpose === 'contextCompaction' && input.replayConversationFormat, tools: runtimeTools },
     input.instructionProjectors,
   );

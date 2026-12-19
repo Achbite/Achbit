@@ -27,6 +27,7 @@ impl TuiApp {
     }
     async fn open_decision(&mut self) {
         let Some(p) = self.projection.as_ref() else {
+            self.submit_line("/decision").await;
             return;
         };
         match self.approval_menu.load(&self.client, p).await {

@@ -144,9 +144,26 @@ try {
     if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   };
-  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record };
+  const onFileChooser = listener => {
+    const event = sessionId + ':Page.fileChooserOpened';
+    listeners.set(event, listener);
+    return () => listeners.delete(event);
+  };
+  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record, onFileChooser };
   async function checkReasoningSliderReopen() {
     const trigger = '.achbit-session-model__selector';
+    for (const control of ['default', 'segments']) {
+      await navigate('model-panel', control === 'default' ? {} : { control });
+      await click(trigger);
+      const result = await evaluate(`({
+        range: !!document.querySelector('.achbit-reasoning-slider input[type=range]'),
+        buttons: document.querySelectorAll('.achbit-session-model__efforts [role=radio]').length,
+        checked: document.querySelectorAll('.achbit-session-model__efforts [aria-checked=true]').length,
+        effort: window.__modelPanel.snapshot().effort, writes: window.__modelPanel.snapshot().writes.length
+      })`);
+      const valid = control === 'default' ? result.range && !result.buttons : !result.range && result.buttons === 3 && result.checked === 1;
+      await record('reasoning-composer-' + control, result, valid && result.effort === 'high' && result.writes === 0);
+    }
     for (const effort of ['high', 'max']) {
       await navigate('model-panel', { control: 'slider' });
       await click(trigger);
@@ -181,6 +198,8 @@ try {
     await checkPluginMarketplace({ navigate, evaluate, cmd, until, click, frame, key, type, selectFixture, record });
   } else if (process.argv.includes('--member-rich-scale')) {
     await checkMemberRichScale(controls);
+  } else if (process.argv.includes('--rich-format-boundaries')) {
+    await checkRichFormatBoundaries(controls);
   } else if (process.argv.includes('--reading-rail')) {
     await checkReadingRail(controls);
     await checkTextReview(controls);
@@ -207,6 +226,8 @@ try {
     await checkReaderTreeReplay(controls);
   } else if (process.argv.includes('--reader-details')) {
     await checkReaderLocationAndSize(controls);
+  } else if (process.argv.includes('--reader-split')) {
+    await checkReaderSplit(controls);
   } else if (process.argv.includes('--display-plugins')) {
     await checkDisplayPlugins(controls);
   } else if (process.argv.includes('--workbench-edges')) {

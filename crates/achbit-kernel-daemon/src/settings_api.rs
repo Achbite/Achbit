@@ -1,3 +1,6 @@
+mod response_style;
+pub(crate) use response_style::response_style;
+
 use crate::prelude::*;
 use crate::*;
 
@@ -48,6 +51,7 @@ fn setting_activates_at_next_run(key: &str) -> bool {
         || key.starts_with("agent.web.search.")
         || key.starts_with("agent.documents.")
         || key == "agent.systemPrompt"
+        || key.starts_with(response_style::PREFIX)
         || key.starts_with("agent.approvalReview.")
         || key.starts_with("agent.contextManagement.")
         || key.starts_with("agent.permissions.")
@@ -179,17 +183,38 @@ pub(crate) fn publish_settings(
     service_id: Option<&str>,
     node: fn() -> Result<PathBuf, String>,
 ) -> Json<ApiResponse> {
-    let patches = body.get("patches").cloned().unwrap_or_else(|| json!({}));
+    let patches = &body["patches"];
     let Some(patch_object) = patches.as_object() else {
         return ApiResponse::error(
             "invalid_user_settings",
             "Settings patch must be a JSON object.",
         );
     };
+    if let Err(message) = crate::session_environment::project_environment_setting(patches) {
+        return ApiResponse::error("invalid_agent_runtime_settings", message);
+    }
     let (next_settings, settings_path) = {
         let gui = gui_state.lock().expect("gui state lock");
+        // The editor replaces the whole map. Compare its raw snapshot (including
+        // legacy objects) under the same transition guard that publishes the write.
+        if let Some(expected) = body.get("expectedProjectEnvironments") {
+            let key = "agent.projectEnvironments";
+            if !patch_object.contains_key(key) {
+                return ApiResponse::error(
+                    "invalid_user_settings",
+                    "Expected project environments require a project environments patch.",
+                );
+            }
+            let original = (!expected.is_null()).then_some(expected);
+            if gui.user_settings.get(key) != original {
+                return ApiResponse::error(
+                    "project_environments_changed",
+                    "Project settings changed. Review them before saving.",
+                );
+            }
+        }
         let mut next = gui.user_settings.clone();
-        merge_object(&mut next, &patches);
+        merge_object(&mut next, patches);
         (next, gui.paths.settings_path.clone())
     };
     if let Err(message) = validate_agent_runtime_settings(&next_settings) {
@@ -553,7 +578,7 @@ pub(crate) fn prevent_idle_sleep(settings: &Value) -> Result<bool, String> {
 }
 
 pub(crate) fn default_user_settings() -> Value {
-    json!({
+    let mut settings = json!({
         "workbench.language": "zh-CN",
         (PREVENT_IDLE_SLEEP): DEFAULT_PREVENT_IDLE_SLEEP,
         "workbench.styleTokenOverrides": "{}",
@@ -598,6 +623,7 @@ pub(crate) fn default_user_settings() -> Value {
         "plugins.services": "[]",
         "plugins.disabled": "[]",
         "gui.colorTheme": "light",
+        "gui.fontFamily": "system",
         "gui.composerPet": "off",
         "gui.composerPetSize": 100,
         "gui.accentColor": "blue",
@@ -608,7 +634,9 @@ pub(crate) fn default_user_settings() -> Value {
         "gui.usageWidget.currency": "USD",
         "gui.showReasoning": false,
         "gui.completionSound.foreground": false
-    })
+    });
+    response_style::add_defaults(&mut settings);
+    settings
 }
 
 /// Preserve the saved text verbatim; an unset or blank preference contributes no instruction.
@@ -744,6 +772,7 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
         }
     }
     user_system_prompt(settings)?;
+    response_style(settings)?;
     if let Some(value) = settings.get("agent.permissions.workspaceMutation") {
         if !matches!(value.as_str(), Some("plan" | "review" | "allow")) {
             return Err(

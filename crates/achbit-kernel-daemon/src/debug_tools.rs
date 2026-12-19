@@ -225,7 +225,7 @@ fn prepare_control(state: &AppState, params: &Value, replace: bool) -> Result<Va
     .with_containers(plugins.container_instance())
     .with_computer_use(plugins.computer_use_instance());
     let prepared = LocalAgentKernel::prepare_generation(
-        &crate::utils::new_runtime_ref("extension-generation")?,
+        &crate::new_runtime_ref("extension-generation")?,
         config,
         Arc::new(secrets),
         mcp,

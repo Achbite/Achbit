@@ -182,14 +182,22 @@ export class SessionService implements ConversationPort {
     const blockedOwners = new Set<string>();
     const deletedSessionIds: string[] = [];
     const deletionOrder: string[] = [];
-    const readStored = async (id: string, required: boolean): Promise<SessionProjection | undefined> => {
-      let events;
-      try { events = await readSessionEvents(this.journal, id); }
-      catch (error) {
+    // Recovery of untracked archives still checks whole-journal replay before removal.
+    const replay = async (id: string) => projectSession(recoverSession(id, await readSessionEvents(this.journal, id)));
+    const readRelations = async (id: string, required: boolean) => {
+      try {
+        return options?.trackCleanup ? await this.agentRelations(id) : await replay(id);
+      } catch (error) {
         if (!required && isMissingSession(error)) return;
         throw error;
       }
-      return projectSession(recoverSession(id, events));
+    };
+    const checkRuns = async (ids: readonly string[]) => {
+      if (options?.trackCleanup) {
+        for (const status of await this.#archive.statuses(ids)) await this.assertDeletableRun(status);
+      } else {
+        for (const id of ids) await this.assertDeletableRun(await replay(id));
+      }
     };
     try {
       const prepare = async () => {
@@ -213,7 +221,7 @@ export class SessionService implements ConversationPort {
         const visited = new Set<string>();
         const visit = async (id: string, parentId?: string, expectedOwner?: string): Promise<void> => {
           if (visited.has(id)) return;
-          const projection = await readStored(id, !parentId);
+          const projection = await readRelations(id, !parentId);
           // A failed creation can leave a task fact without ever creating a child Session.
           if (!projection) return;
           const ownerId = projection.agentContext?.ownerSessionId ?? id;
@@ -232,7 +240,7 @@ export class SessionService implements ConversationPort {
           }
           // An explicit retry can keep its command pending until cleanup finishes. Refuse it
           // now rather than waiting for that retry and then deleting underneath its caller.
-          if (this.#submissions.has(id)) await this.assertDeletableRun(projection);
+          if (this.#submissions.has(id)) await checkRuns([id]);
           const children = new Set((projection.agentChildren ?? []).map(child => child.agentSessionId));
           for (const childId of children) await visit(childId, id, ownerId);
           deletionOrder.push(id);
@@ -240,7 +248,7 @@ export class SessionService implements ConversationPort {
         await visit(sessionId);
         for (;;) {
           await Promise.allSettled(deletionOrder.flatMap(id => [...(this.#submissions.get(id) ?? [])]));
-          for (const id of deletionOrder) await this.assertDeletableRun((await readStored(id, true))!);
+          await checkRuns(deletionOrder);
           const extra = await prepare();
           if (!extra.length) break;
           if (!extra.some(id => !visited.has(id))) throw new Error('session_delete_check_invalid');
@@ -297,7 +305,7 @@ export class SessionService implements ConversationPort {
     }
   }
 
-  private async assertDeletableRun({ sessionId, run }: SessionProjection): Promise<void> {
+  private async assertDeletableRun({ sessionId, run }: ConversationSessionStatus): Promise<void> {
     if (!run || !['running', 'waiting', 'releasing', 'releaseFailed'].includes(run.status)) return;
     // Opening an Actor would recover the archived run. Inspect only work already owned by this service.
     if (!this.#openingActors.has(sessionId) && !this.#coldStops.has(sessionId)) {

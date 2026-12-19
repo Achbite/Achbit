@@ -1,13 +1,14 @@
 pub(crate) use self::auxiliary::{
     generate_auxiliary_text, generate_conversation_title, probe_llm_profile_stream,
 };
+use self::http_failure::read_provider_http_failure;
 use self::openai_messages::responses_request_body;
 pub(crate) use self::openai_messages::{
     openai_compatible_request_body, valid_responses_hosted_search_item,
 };
 pub(crate) use self::streaming::local_agent_provider_stream_response;
-use self::streaming::read_provider_http_failure;
 mod auxiliary;
+mod http_failure;
 mod openai_messages;
 mod streaming;
 use crate::local_agent_api::{
@@ -22,8 +23,6 @@ use std::convert::Infallible;
 const LLM_PROFILE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROVIDER_REQUEST_LIMIT: usize = 96 * 1024 * 1024;
 const PROVIDER_ENVELOPE_LIMIT: usize = 1024 * 1024;
-const PROVIDER_ERROR_BODY_LIMIT: usize = 16 * 1024;
-const PROVIDER_ERROR_MESSAGE_LIMIT: usize = 512;
 
 #[derive(Clone)]
 pub(crate) struct ResolvedLlmProfile {

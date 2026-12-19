@@ -30,7 +30,7 @@ export async function serviceFixture(t, ownerId, stream, options = {}) {
   let service, defaultReads = 0;
   const settings = { enabled: true, profileId: '', reasoningEffort: '', maxConcurrent: 4,
     maxCallsPerRun: 16, maxMembersPerSession: 4, allowMemberAnalysis: true, allowFullConfiguration: false, presets: '[]', ...options.settings };
-  service = new SessionService(journal, { async create({ sessionId }) {
+  service = new SessionService(journal, { async create({ sessionId, promptContributions }) {
     const preparation = fakeRunPreparation({ contextWindowTokens: 100_000, ...options.preparation });
     return { composition: {
       kernel: options.kernel?.({ sessionId, journal }) ?? emptyKernel(),
@@ -43,6 +43,7 @@ export async function serviceFixture(t, ownerId, stream, options = {}) {
         return receipt;
       }, async prepare(input) {
         const prepared = await preparation.port.prepare(input);
+        if (options.extraInstructions) prepared.runtimeSnapshot.instructions.push(...promptContributions, ...options.extraInstructions);
         prepared.runtimeSnapshot.subagentSettings = await recordedSubagentSettings(journal, sessionId, input.runId);
         prepared.runtimeSnapshot.agentToolsEnabled = true;
         const creation = (await readEvents(journal, sessionId))[0];

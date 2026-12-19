@@ -52,20 +52,8 @@ pub(crate) fn pending_roots(path: &Path) -> Result<Vec<String>, String> {
     Ok(roots)
 }
 
-pub(crate) fn pending_members(
-    path: &Path,
-) -> Result<std::collections::HashMap<String, String>, String> {
-    let db = catalog_connection(path)?;
-    let mut query = db
-        .prepare("SELECT session_id,root_session_id FROM session_family_cleanup")
-        .map_err(|e| e.to_string())?;
-    let result = query
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(result)
-}
+pub(crate) use background::{pending_sidebar, record_failure, retry_background, ActiveDeletion};
+mod background;
 
 pub(crate) fn pending_paths(db: &Connection) -> Result<Vec<PathBuf>, String> {
     let mut query=db.prepare("SELECT workdir FROM session_family_cleanup WHERE workdir IS NOT NULL UNION SELECT attachment_root FROM session_family_cleanup UNION SELECT output_root FROM session_family_cleanup UNION SELECT path FROM session_cleanup_directory_identity UNION SELECT path FROM storage_cache_cleanup").map_err(|e| e.to_string())?;
@@ -232,7 +220,21 @@ pub(crate) fn stage(
     gui.conversation_catalog
         .external_directory_references(&family, &roots, &state.local_agent.journal)
         .map_err(|e| LocalAgentStoreError::new("conversation_delete_directory_in_use", e))?;
+    // Hand off only the final, verified family. Keep the Session request open
+    // so the same Actor and admission guards own disposal until it completes.
+    let accepted = background::take_waiter(&gui.paths.catalog_store_path, root);
+    if accepted.is_some() {
+        tx.execute(
+            "INSERT INTO session_background_cleanup(root_session_id) VALUES (?1)",
+            [root],
+        )
+        .map_err(db_error)?;
+    }
     tx.commit().map_err(db_error)?;
+    if let Some(waiter) = accepted {
+        gui.conversation_catalog.changes.send_replace(());
+        let _ = waiter.send(());
+    }
     Ok(Vec::new())
 }
 
@@ -264,32 +266,6 @@ pub(crate) fn remove_roots(catalog: &Path, member: &Member) -> Result<(), String
         .map_err(|e| format!("{} [private directory {}] {e}", member.id, path.display()))?;
     }
     Ok(())
-}
-
-/// Serialize retries for a single family without holding a mutex across service I/O.
-pub(crate) struct ActiveDeletion((PathBuf, String));
-fn active() -> &'static std::sync::Mutex<HashSet<(PathBuf, String)>> {
-    static ACTIVE: std::sync::OnceLock<std::sync::Mutex<HashSet<(PathBuf, String)>>> =
-        std::sync::OnceLock::new();
-    ACTIVE.get_or_init(Default::default)
-}
-impl ActiveDeletion {
-    pub(crate) fn claim(path: &Path, root: &str) -> Option<Self> {
-        let deletion_key = (path.to_path_buf(), root.to_owned());
-        let claimed = active()
-            .lock()
-            .expect("active session deletion")
-            .insert(deletion_key.clone());
-        claimed.then(|| Self(deletion_key))
-    }
-}
-impl Drop for ActiveDeletion {
-    fn drop(&mut self) {
-        active()
-            .lock()
-            .expect("active session deletion")
-            .remove(&self.0);
-    }
 }
 
 #[cfg(test)]

@@ -116,7 +116,12 @@
   background: transparent;
 }
 
-.achbit-gui-usage-boundary { position: absolute; inset: 0 auto auto 0; z-index: var(--ac-workbench-layer-feedback); pointer-events: none; }
+/* Lift the conversation pane while its composer owns a popup. Raising the popup
+   alone cannot escape the Reader's isolated stacking context. */
+.achbit-gui-session-main:has(.local-agent__composer-shell :is([data-native-overlay], [role="menu"], [role="listbox"])) {
+  z-index: var(--ac-workbench-layer-content);
+}
+.achbit-gui-usage-boundary { position: absolute; inset: 0 auto auto 0; z-index: calc(var(--ac-workbench-layer-content) - 1); pointer-events: none; }
 .achbit-gui-usage-boundary > .ui-plugin-view { position: absolute; inset: 0; pointer-events: none; }
 
 .achbit-gui-shell--no-context,
@@ -224,7 +229,52 @@
 /* Keep tabs aligned with their document pane. When the strip has too little
    room for both a file tab and its actions, use the two halves of the header. */
 .achbit-gui-titlebar .reader-header-tabs { container: reader-strip / inline-size; }
-/* Seat the tabs closer to the page. Keep the two-row layout for narrow panes. */
+.achbit-gui-titlebar .reader-tabs__list {
+  --tab-curve: 9px;
+  box-sizing: border-box;
+  align-self: stretch;
+  padding: 0 var(--tab-curve);
+  scroll-padding-inline: var(--tab-curve);
+  scrollbar-width: none;
+}
+.achbit-gui-titlebar .reader-tabs__list::-webkit-scrollbar { display: none; }
+.achbit-gui-titlebar .reader-tabs__list .reader-tab {
+  position: relative;
+  max-width: min(240px, 100%);
+}
+.achbit-gui-titlebar .reader-tabs__list .reader-tab--active {
+  align-self: stretch;
+  z-index: 1;
+  border-radius: 12px 12px 0 0;
+  background: var(--conversation-paper);
+  box-shadow: none;
+  transition: color 140ms ease;
+}
+/* Keep the two reverse curves inside the scrollport and outside the hit target. */
+.achbit-gui-titlebar .reader-tab--active::before,
+.achbit-gui-titlebar .reader-tab--active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: var(--tab-curve);
+  height: var(--tab-curve);
+  pointer-events: none;
+  background: radial-gradient(circle var(--tab-curve) at 0 0, transparent calc(100% - .7px), var(--conversation-paper) 100%);
+}
+.achbit-gui-titlebar .reader-tab--active::before { right: 100%; }
+.achbit-gui-titlebar .reader-tab--active::after { left: 100%; transform: scaleX(-1); }
+@media (forced-colors: active) {
+  .achbit-gui-titlebar .reader-tab--active { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+/* In stacked view the conversation, not the reader, sits below the titlebar. */
+@container reader-row (max-width: 665px) {
+  .achbit-gui-titlebar .local-agent__header--reading:not(.local-agent__header--expanded) .reader-tab--active {
+    align-self: center;
+    border-radius: 12px;
+    background: var(--ac-selection);
+    --tab-curve: 0px;
+  }
+}
 @container reader-strip (min-width: 236px) {
   .achbit-gui-titlebar .reader-tabs__list,
   .achbit-gui-titlebar .reader-tabs > .reader-icon-button { margin-block-start: 10px; }
@@ -236,8 +286,9 @@
     grid-template-rows: repeat(2, minmax(0, 1fr));
     gap: 0 4px;
   }
-  .achbit-gui-titlebar .reader-tabs__list { grid-column: 1 / -1; padding-block-start: 0; }
-  .achbit-gui-titlebar .reader-tab { max-width: min(240px, calc(100% - 20px)); padding-block-end: 0; }
+  .achbit-gui-titlebar .reader-tabs__list { grid-column: 1 / -1; grid-row: 2; --tab-curve: 6px; }
+  .achbit-gui-titlebar .reader-tab { padding-block: 0; }
+  .achbit-gui-titlebar .reader-tab button[role=tab] { padding-block: 2px; }
   .achbit-gui-titlebar .reader-tabs > .reader-icon-button,
   .achbit-gui-titlebar .reader-external-open summary { min-height: 0; height: 24px; }
   .achbit-gui-titlebar .reader-tabs__actions { justify-self: start; margin: 0; }
@@ -291,3 +342,15 @@
 .achbit-gui-settings-header { display: flex; align-items: center; gap: 16px; padding: 0 16px; min-width: 0; }
 .achbit-gui-settings-header > button { margin-left: auto; }
 .achbit-gui-titlebar { position: relative; z-index: var(--ac-workbench-layer-titlebar); }
+
+.achbit-gui-cleanup-failures {
+  max-height: 35vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.achbit-gui-cleanup-failures .local-agent__error {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  background: var(--ac-surface-raised);
+}

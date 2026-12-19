@@ -1,13 +1,13 @@
-import { useId } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Button, NativeSelect, ToggleSwitch } from '../../ui-components';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import { useSettingsSearchTarget } from './settingsSearch';
 import { SettingsDescription } from './SettingsDescription';
-import React, { useEffect, useState } from 'react';
 import { DEFAULT_USER_SETTINGS, type UserSettingValue } from '@achbit/protocol';
 import { useSettingsStore, type SettingDefinition } from '../../state/settingsStore';
 import { parseSettingDraft, reconcileSettingDraft } from './settingDraft';
 import { settingText, t, type UiLanguage } from '../../i18n';
+import './customInstructions.css';
 
 interface SettingsFieldProps {
   definition: SettingDefinition;
@@ -34,11 +34,27 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
   const [draft, setDraft] = useState({ saved: savedText, text: savedText });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const instructions = definition.key === 'agent.systemPrompt';
+  const [editingInstructions, setEditingInstructions] = useState(false);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const collapsed = instructions && !editingInstructions;
+  const multiline = definition.control === 'textarea' && !collapsed;
   const editable = !['boolean', 'select'].includes(definition.control);
   const dirty = draft.text !== savedText;
+  const showActions = instructions ? editingInstructions : editable && definition.control !== 'number' && dirty;
   const editHintId = definition.control === 'number' && dirty ? fieldId + '-edit' : undefined;
   useInterfaceReloadGuard(editable && dirty, definition.label, saving);
   useEffect(() => setDraft((current) => reconcileSettingDraft(current, savedText)), [savedText]);
+  const closeInstructions = () => {
+    if (!editingInstructions) return;
+    setEditingInstructions(false);
+    requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
+  };
+  const discard = () => {
+    setDraft({ saved: savedText, text: savedText });
+    setError(null);
+    closeInstructions();
+  };
   const perform = async (operation: () => Promise<unknown>) => {
     setSaving(true); setError(null);
     try {
@@ -56,14 +72,17 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
       if (result !== null && result !== false) {
         const canonical = String(useSettingsStore.getState().effectiveSettings[definition.key] ?? defaultValue ?? '');
         setDraft((current) => current.text === submitted ? { saved: canonical, text: canonical } : reconcileSettingDraft(current, canonical));
+        closeInstructions();
       }
       return result;
     });
   };
   const edit = (text: string) => { setDraft((current) => ({ ...current, text })); setError(null); };
   const onEditorKeyDown = (event: React.KeyboardEvent) => {
-    if (!event.nativeEvent.isComposing && event.key === 'Escape' && definition.control === 'number') {
-      event.preventDefault(); event.stopPropagation(); setDraft({ saved: savedText, text: savedText }); setError(null); return;
+    if (!event.nativeEvent.isComposing && event.key === 'Escape' && (definition.control === 'number' || editingInstructions)) {
+      event.preventDefault(); event.stopPropagation();
+      if (!editingInstructions || !dirty) discard();
+      return;
     }
     if (!event.nativeEvent.isComposing && !event.repeat && event.key === 'Enter' && (definition.control !== 'textarea' || event.metaKey || event.ctrlKey)) {
       event.preventDefault(); event.stopPropagation(); if (dirty && !disabled && !saving) save();
@@ -118,9 +137,16 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
     }
 
     if (definition.control === 'textarea') {
+      if (collapsed) return (
+        <Button ref={editButton} className="settings-field__edit-prompt" variant="secondary"
+          aria-describedby={helpId} disabled={disabled || saving} onClick={() => setEditingInstructions(true)}>
+          {t(language, 'settings.edit.open')}
+        </Button>
+      );
       return (
         <textarea
           className="settings-field__input settings-field__textarea"
+          autoFocus={editingInstructions}
           aria-label={definition.label} aria-describedby={helpId}
           value={draft.text}
           disabled={disabled || saving}
@@ -145,8 +171,8 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
   };
 
   return (
-    <div ref={targetRef} tabIndex={-1}
-      className={`settings-field${compact ? ' settings-field--compact' : ''}${definition.control === 'textarea' ? ' settings-field--multiline' : ''}`}
+    <div ref={targetRef} tabIndex={-1} data-escape-layer={editingInstructions ? 'open' : undefined}
+      className={`settings-field${compact ? ' settings-field--compact' : ''}${instructions ? ' settings-field--instructions' : ''}${multiline ? ' settings-field--multiline' : ''}`}
     >
       <div className="settings-field__main">
         <div className="settings-field__title-row">
@@ -157,9 +183,9 @@ const SettingsField: React.FC<SettingsFieldProps> = ({
       </div>
       <div className="settings-field__control" aria-busy={saving}>
         {renderControl()}
-        {editable && definition.control !== 'number' && dirty && <div className="settings-field__edit-actions">
-          <Button variant="primary" disabled={disabled || saving} onClick={save}>{t(language, saving ? 'settings.edit.saving' : 'settings.edit.save')}</Button>
-          <Button disabled={saving} onClick={() => { setDraft({ saved: savedText, text: savedText }); setError(null); }}>{t(language, 'settings.edit.discard')}</Button>
+        {showActions && <div className="settings-field__edit-actions">
+          <Button variant="primary" disabled={!dirty || disabled || saving} onClick={save}>{t(language, saving ? 'settings.edit.saving' : 'settings.edit.save')}</Button>
+          <Button disabled={saving} onClick={discard}>{t(language, instructions ? 'settings.edit.cancel' : 'settings.edit.discard')}</Button>
         </div>}
         {error && <p className="settings-error" role="alert">{error}</p>}
       </div>

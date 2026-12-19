@@ -78,7 +78,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = std::env::temp_dir().join(
-                crate::utils::new_runtime_ref("project-instructions-test")
+                crate::new_runtime_ref("project-instructions-test")
                     .unwrap()
                     .replace(':', "-"),
             );

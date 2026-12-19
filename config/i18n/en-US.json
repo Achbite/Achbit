@@ -1054,6 +1054,10 @@
     "settings.projectEnvironmentSettings.native": "Native",
     "settings.projectEnvironmentSettings.runToolsIn": "Run tools in",
     "settings.projectEnvironmentSettings.saveEnvironment": "Save environment",
+    "settings.projectEnvironmentSettings.legacy": "Project environments are stored as an object. Save the existing settings for all projects as a JSON string before running project tasks.",
+    "settings.projectEnvironmentSettings.repair": "Save as a JSON string",
+    "settings.projectEnvironmentSettings.invalid": "Cannot read project environments. Check agent.projectEnvironments in your settings. No changes were saved.",
+    "settings.projectEnvironmentSettings.changed": "Project settings changed. Review them before saving again.",
     "settings.projectEnvironmentSettings.workspaceEnvironment": "Workspace environment",
     "settings.projectEnvironmentSettings.wslDistribution": "WSL distribution",
     "settings.sessionFilters.allChats": "All chats",
@@ -1468,6 +1472,7 @@
     "agent.team.title": "Subagents",
     "agent.team.tasks": "Tasks",
     "agent.team.status.running": "Running",
+    "agent.team.summaryCompleted": "Completed",
     "agent.team.status.completed": "Completed",
     "agent.team.sentTo": "Sent a message to {name}",
     "agent.team.status.updated": "Updated",
@@ -1647,12 +1652,18 @@
     "settings.nav.llm": "Models & services",
     "settings.common.title": "Common Settings",
     "settings.gui.title": "Appearance",
+    "settings.gui.visualStyle": "Visual style",
+    "settings.gui.composer": "Composer and pet",
     "settings.gui.scopeHint": "Appearance changes apply immediately to this interface.",
     "settings.agent.title": "Agent Settings",
     "settings.agent.permissions": "Tool Permissions",
     "settings.agent.webTools": "Web Tools",
     "settings.group.workspace": "Workbench and conversations",
-    "settings.group.background": "Background activity and reminders",
+    "settings.group.background": "Updates and power",
+    "settings.group.notifications": "Notifications and sounds",
+    "settings.group.replies": "Replies",
+    "settings.group.execution": "Command execution",
+    "settings.group.resources": "Resource access",
     "settings.group.usage": "Usage widget",
     "settings.group.files": "Files and Reader",
     "settings.group.context": "Context and instructions",
@@ -1712,8 +1723,7 @@
     "settings.completion.default": "Soft ding-dong",
     "settings.completion.custom": "Custom audio",
     "settings.completion.preview": "Preview",
-    "settings.completion.choose": "Choose audio",
-    "settings.completion.reset": "Restore default",
+    "settings.completion.choose": "Choose audio…",
     "settings.completion.format": "Choose a WAV file up to 30 seconds and 8 MB.",
     "achbitGui.notification.failed": "Task completed, but the reminder could not be sent: {error}",
     "achbitGui.notification.soundFailed": "Could not play the completion sound: {error}",
@@ -1744,6 +1754,7 @@
     "achbitGui.project.deleteConfirm": "Delete project “{title}”? Its chats will remain in the regular chat list.",
     "achbitGui.session.actions": "Chat actions",
     "achbitGui.session.copyId": "Copy chat ID",
+    "achbitGui.session.cleanupFailed": "Could not finish cleaning up “{title}”.",
     "achbitGui.session.retryDelete": "Retry deletion",
     "achbitGui.session.deleteImpact": "Team members: {members} · Active attempts: {attempts}",
     "achbitGui.session.deleteMembers": "Team members: {members}",
@@ -1884,6 +1895,7 @@
     "cli.reviewResult": "Review result: {0}",
     "cli.root": "Working directory: {0}",
     "cli.runChanges": "Changes this run · {0}",
+    "cli.invalidRunTimeout": "ACHBIT_CLI_RUN_TIMEOUT_MS must be a non-negative whole number of milliseconds.",
     "cli.runTimeout": "Timed out waiting for the agent run to finish.",
     "cli.secondaryError": "  Additional error {0}: {1}",
     "cli.selectedApproval": "/reply --approval {0} <decision>",
@@ -2188,8 +2200,6 @@
     "agent.decision.pending": "Pending decisions",
     "agent.decision.writeMessage": "Write a message",
     "agent.decision.queueDuringQuestion": "Messages will be queued. Answer the question above.",
-    "agent.question.writeAnswer": "Write an answer",
-    "agent.question.back": "Back to choices",
     "agent.decision.queueMessage": "Queue a message without answering the permission request",
     "agent.interaction.skip": "Skip",
     "agent.approval.question": "Allow this action?",
@@ -2658,6 +2668,8 @@
     "changes.unknown": "unknown",
     "changes.beforeAbsent": "No previous file",
     "changes.afterAbsent": "File removed",
+    "settings.edit.open": "Edit",
+    "settings.edit.cancel": "Cancel",
     "settings.edit.save": "Save",
     "settings.edit.saving": "Saving…",
     "settings.edit.discard": "Discard edits",
@@ -3430,7 +3442,7 @@
     "collaboration.cancelTask": "Cancel task",
     "collaboration.messages": "Messages and state events",
     "collaboration.noEvents": "No project events.",
-    "settings.search.terms.agent": "system prompt response language automatic context management compaction threshold tokens",
+    "settings.search.terms.agent": "system prompt response language reply style response style automatic context management compaction threshold tokens",
     "settings.search.terms.environment": "project execution environment run location workspace shell context developer commands refresh",
     "settings.search.terms.permissions": "read write permissions engineering decisions network external actions command denylist blacklist",
     "settings.search.terms.llm": "models services provider name API key usage cache token",
@@ -3630,7 +3642,7 @@
     "plugins.preview.markdown": "# Reading and display\n\nEdit this example to see the actual rendering.\n\n- Keep a clear content hierarchy\n- Theme and plugin updates apply to this component",
     "plugins.preview.documentTitle": "Document component",
     "plugins.preview.documentBody": "This example uses the actual HTML reader.",
-    "settings.palette.title": "Colors",
+    "settings.palette.title": "Custom colors",
     "settings.palette.editTheme": "Edit palette",
     "settings.palette.light": "Light palette",
     "settings.palette.dark": "Dark palette",
@@ -3657,7 +3669,7 @@
     "settings.palette.fields.success": "Success",
     "settings.palette.fields.warning": "Warning",
     "settings.palette.fields.danger": "Error",
-    "settings.themes.title": "Color themes",
+    "settings.themes.title": "Theme presets",
     "settings.themes.default": "Light Workbench (Default)",
     "settings.themes.warmReading": "Warm Reading",
     "settings.themes.mistSilver": "Mist Silver",
@@ -3682,12 +3694,14 @@
     "settings.font.codeSize": "Code size",
     "agent.process.open": "Show execution process",
     "agent.process.expanded": "Hide execution process",
-    "settings.font.system": "System default",
+    "settings.font.system": "System",
     "settings.font.sans": "Sans serif",
     "settings.font.serif": "Serif",
     "settings.font.mono": "Monospace",
     "settings.font.custom": "Custom…",
     "settings.font.customName": "Installed font family",
+    "settings.font.emptyName": "Enter a font family name.",
+    "settings.font.invalidName": "Use up to 120 characters without semicolons, braces, angle brackets or control characters.",
     "settings.font.preview": "Read with clarity, work with ease. 清楚地阅读，安静地思考。",
     "settings.font.invalid": "Font settings could not be applied:",
     "tui.initializingApi": "API {0} · Initializing",
@@ -3984,7 +3998,7 @@
     "tui.language.failed": "Could not change the interface language: {0}",
     "tui.settingsReadFailed": "Cannot read language settings: {0}",
     "tui.help": "AC TUI\n\nUsage:\n  achbit-tui [-C <workspace>] [--session <id>] [--plugin <plugin://uri>]...\n  achbit-tui [--language zh-CN|en-US] [--api <url>] [--no-auto-start-kernel] [--smoke]\n\n--in-place keeps the current terminal; --font follow|warm|warm-sans|compact-kai|compact|system selects the dedicated window font on Windows.\n--language overrides workbench.language; startup defaults to Simplified Chinese.\nUse -C/--workspace to set the working directory for a new conversation.\n--plugin is repeatable and selects plugins for the next request; type @ to open the same catalog.\nRegular messages can be sent at any time and queue during a run; /reply 1 confirms a plan, /reply <text> revises a plan or answers a question; /reply 1/2 allows/denies an operation; When offered, /reply 3 allows matching commands for this run; /reply 4 allows Host Shell for this run.\n/cancel-plan cancels the plan; /cancel or Ctrl-C cancels the run; Esc clears input.\n/plan <task> submits a plan for your confirmation before execution.\n/focus <topic> summarizes earlier context; /attach <path> attaches a directory; /detach <workspace-id> removes it; /model <profile> selects a model; /context shows context.\nType / to filter commands; ↑/↓ selects, Tab or Enter completes, then Enter executes; Esc dismisses suggestions.\n/help lists all interactive commands.\n/language en-US|zh-CN changes and saves the interface language during a session.\n/storage [all|archived|old|pending] Show storage and cleanup preview",
-    "tui.commandHelp": "AC commands\n\n←/→ edit · Ctrl+W delete word · Alt+U undo · ↑/↓ history · Ctrl+R search · F2 review\nAlt+Enter inserts a newline. Ctrl+C cancels active work without exiting; press again within a second to quit.\n\nType / to filter; ↑/↓ selects, Tab or Enter completes, then Enter executes.\nEsc dismisses suggestions; recently used commands rank first in this window.\n\nSessions and models\n/sessions List sessions (↑/↓, Enter to open, Esc to close)\n/resume [number or full ID] Open a session; no argument shows the list\n/new Start in the startup directory without cancelling the previous run\n/model Choose connection and model; /model <profile> select a configured model\n@ Select a file or plugin for your draft\n/pet or F4 changes the reply mascot in this window; Esc keeps it. /pet text uses a text label.\n/font View and change the dedicated window font\n/language en-US|zh-CN Change and save the interface language\n\nTasks and decisions\n/plan <task> submits a plan for your confirmation before execution.\n/focus <topic> Summarize earlier context before continuing\n/tasks View tasks\n/agents View subagents; /agent <number or ID> enter, /back return\n/decision Current decision details\n/reply <text> Answer an interaction or revise a plan\n/reply 1 Confirm a plan; /reply 1/2 allow/deny an operation\n/reply 3 Allow matching commands for this run (when offered)\n/reply 4 Allow Host Shell for this run (when offered)\n/cancel Cancel the run; /cancel-plan cancel the plan\nRegular messages can queue at any time.\n\nFiles and execution details\n/attach <path> Attach a directory\n/detach <workspace-id> Remove a directory index\n/open <workspace-id> <logical-path> Read a file; /next continue\n/diff <record-id> <index> View changes\n/tool <activity-id> Tool details\n/reasoning Toggle reasoning details\n/reasoning <request-id> [offset] Read reasoning on demand\n/reasoning-history View reasoning history\n/context View context; /show session information\n/error Failure diagnostics and snapshot\n\nReading and input\nPgUp / PgDn turn pages; mouse wheel scrolls the active view or picker\nShift+Enter adds a line (terminal support required); Enter sends pasted text\n/close Return to conversation; /clear clear input; /quit exit\n/search <keywords>, /search-next <offset> <keywords> or /around <session ID> <message ID> [offset]\n/storage [all|archived|old|pending] Show storage and cleanup preview",
+    "tui.commandHelp": "AC commands\n\n←/→ edit · Ctrl+W delete word · Alt+U undo · ↑/↓ history · Ctrl+R search · F2 review\nAlt+Enter inserts a newline. Ctrl+C cancels active work without exiting; press again within a second to quit.\n\nType / to filter; ↑/↓ selects, Tab or Enter completes, then Enter executes.\nEsc dismisses suggestions; recently used commands rank first in this window.\n\nSessions and models\n/help Show command help\n/sessions List sessions (↑/↓, Enter to open, Esc to close)\n/resume [number or full ID] Open a session; no argument shows the list\n/new Start in the startup directory without cancelling the previous run\n/branch [message ID] Branch from a reply. Defaults to the latest reply.\n/model or /connection Choose a connection and model; /model <profile> select a configured model\n/simloop or /fullloop Use minimal or full mode for the next run\n@ Select a file or plugin for your draft\n/pet or F4 changes the reply mascot in this window; Esc keeps it. /pet text uses a text label.\n/font View and change the dedicated window font\n/language en-US|zh-CN Change and save the interface language\n\nTasks and decisions\n/plan <task> submits a plan for your confirmation before execution.\n/focus <topic> Summarize earlier context before continuing\n/tasks View tasks\n/agents View subagents; /agent <number or ID> enter, /back return\n/decision Current decision details\n/permissions <JSON> Adjust session permissions\n/revoke <authority ID> Revoke a grant for this run\n/reply <text> Answer an interaction or revise a plan\n/reply 1 Confirm a plan; /reply 1/2 allow/deny an operation\n/reply 3 Allow matching commands for this run (when offered)\n/reply 4 Allow Host Shell for this run (when offered)\n/cancel Cancel the run; /cancel-plan cancel the plan\nRegular messages can queue at any time.\n\nFiles and execution details\n/attach <path> Attach a directory\n/detach <workspace-id> Remove a directory index\n/open <workspace-id> <logical-path> Read a file; /next continue\n/diff <record-id> <index> View changes\n/tool <activity-id> Tool details\n/reasoning Toggle reasoning details\n/reasoning <request-id> [offset] Read reasoning on demand\n/reasoning-history View reasoning history\n/context View context; /show session information\n/error Failure diagnostics and snapshot\n\nReading and input\nPgUp / PgDn turn pages; mouse wheel scrolls the active view or picker\nShift+Enter adds a line (terminal support required); Enter sends pasted text\n/close Return to conversation; /clear clear input; /quit or /exit to exit\n/search <keywords>, /search-next <offset> <keywords> or /around <session ID> <message ID> [offset]\n/storage [all|archived|old|pending] Show storage and cleanup preview",
     "achbitGui.hostStartup.lockFailed": "The Host startup lock operation failed. Review the original error before retrying.",
     "tui.connectionFailed": "AC TUI cannot connect to Daemon: {0}",
     "tui.initializationFailed": "AC TUI initialization failed: {0}",
@@ -4078,7 +4092,9 @@
     "agent.question.answer": "Answer",
     "agent.question.answerInComposer": "Answer below",
     "settings.font.default": "Default font",
-    "settings.font.details": "Font details",
+    "settings.font.details": "Advanced font settings",
+    "settings.font.description": "Set the default font for the interface, text, and code.",
+    "settings.responseStyle.more": "More options",
     "settings.font.inherit": "Follow default",
     "settings.font.warm": "Gentle reading · Kai",
     "settings.font.warm-sans": "Gentle reading · Sans",
@@ -4311,6 +4327,80 @@
       "label": "Automatic compaction threshold (tokens)",
       "description": "Based on current context, including cached input. Defaults to 500,000."
     },
+    "agent.responseStyle.tone": {
+      "label": "Base style and tone",
+      "description": "Choose the overall tone of replies.",
+      "options": {
+        "default": "Default",
+        "professional": "Professional",
+        "conversational": "Conversational",
+        "direct": "Direct"
+      }
+    },
+    "agent.responseStyle.warmth": {
+      "label": "Warmth",
+      "description": "Adjust how personally the assistant addresses you.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.enthusiasm": {
+      "label": "Enthusiasm",
+      "description": "Adjust the energy of the wording.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.emoji": {
+      "label": "Emoji",
+      "description": "Adjust the frequency of emoji and decorative symbols.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "off": "None by default",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.visuals": {
+      "label": "Visual answers",
+      "description": "Set how often to favor diagrams and interactive previews.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.structure": {
+      "label": "Headings and lists",
+      "description": "Adjust how often headings and lists appear.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
+    "agent.responseStyle.detail": {
+      "label": "Detail and examples",
+      "description": "Adjust the depth of explanations and the number of examples.",
+      "options": {
+        "default": "Default",
+        "less": "Brief",
+        "more": "Detailed"
+      }
+    },
+    "agent.responseStyle.emphasis": {
+      "label": "Emphasis and dividers",
+      "description": "Adjust how key points and sections stand out.",
+      "options": {
+        "default": "Default",
+        "less": "Less",
+        "more": "More"
+      }
+    },
     "agent.responseLanguage": {
       "label": "Response language",
       "description": "Applies to new conversations",
@@ -4321,8 +4411,8 @@
       }
     },
     "agent.systemPrompt": {
-      "label": "System prompt",
-      "description": "Add these instructions to the main agent’s prompt starting with its next task."
+      "label": "Custom instructions",
+      "description": "Append to the main agent’s system prompt starting with its next task."
     },
     "agent.permissions.workspaceMutation": {
       "label": "Plan",

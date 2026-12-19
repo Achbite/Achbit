@@ -239,3 +239,94 @@ pub(super) fn join_output_reader(
         .map_err(|_| KernelError::Other(format!("bash {stream} reader panicked")))?
         .map_err(|error| KernelError::Other(format!("read bash {stream}: {error}")))
 }
+
+#[cfg(unix)]
+pub(super) fn set_raw_fd_nonblocking(fd: std::os::fd::RawFd, stream: &str) -> KernelResult<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(KernelError::Other(format!(
+            "read bash {stream} pipe flags: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(KernelError::Other(format!(
+            "set bash {stream} pipe nonblocking: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+fn shell_exit_message(tool_name: &str, exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("{tool_name} command exited with status {code}."),
+        None => format!("{tool_name} command terminated without an exit status."),
+    }
+}
+
+pub(super) fn complete_shell_output(
+    invocation_id: String,
+    tool_name: &str,
+    timeout_seconds: Option<u64>,
+    started: Instant,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    cancelled: bool,
+    archive: ShellOutputArchive,
+    mut stdout: CapturedOutput,
+    mut stderr: CapturedOutput,
+) -> KernelResult<KernelToolExecutionResult> {
+    bound_combined_output(&mut stdout, &mut stderr, BASH_OUTPUT_LIMIT_BYTES);
+    bound_output_lines(&mut stdout, &mut stderr);
+    // A process the Kernel terminated has no program exit status on any platform
+    // (Windows would otherwise report the termination code 1).
+    let exit_code = exit_code.filter(|_| !timed_out && !cancelled);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let captured_bytes = stdout.bytes.len().saturating_add(stderr.bytes.len());
+    let truncated = stdout.truncated || stderr.truncated;
+    let success = !timed_out && !cancelled && exit_code == Some(0);
+
+    let mut output = serde_json::json!({
+        "stdout": String::from_utf8_lossy(&stdout.bytes),
+        "stderr": String::from_utf8_lossy(&stderr.bytes),
+        "exitCode": exit_code, "success": success, "timedOut": timed_out,
+        "truncated": truncated, "capturedBytes": captured_bytes, "durationMs": duration_ms,
+    });
+    archive.finish(&mut output, &stdout.bytes, &stderr.bytes)?;
+    if cancelled {
+        Ok(known_failure(
+            invocation_id,
+            output,
+            "tool_execution_cancelled",
+            format!("{tool_name} was cancelled"),
+        ))
+    } else if success {
+        Ok(ok(invocation_id, output))
+    } else if timed_out {
+        Ok(known_failure(
+            invocation_id,
+            output,
+            match tool_name {
+                "powershell" => "powershell_timed_out",
+                "bash" => "bash_timed_out",
+                _ => "process_timed_out",
+            },
+            format!(
+                "{tool_name} command exceeded its {}-second timeout.",
+                timeout_seconds.expect("timed out with a deadline")
+            ),
+        ))
+    } else {
+        Ok(known_failure(
+            invocation_id,
+            output,
+            match tool_name {
+                "powershell" => "powershell_exit_nonzero",
+                "bash" => "bash_exit_nonzero",
+                _ => "process_exit_nonzero",
+            },
+            shell_exit_message(tool_name, exit_code),
+        ))
+    }
+}

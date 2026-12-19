@@ -525,7 +525,7 @@ function validGuidanceReferences(value:unknown):boolean {
   return value===undefined || Array.isArray(value) && value.length<=16 && value.every((reference)=>
     isRecord(reference) && hasExactKeys(reference,['referenceId','uri','label','toolName','name'])
     && ['referenceId','uri','label','name'].every((key)=>typeof reference[key]==='string' && Boolean(reference[key]))
-    && ['skill.read','doc.read'].includes(String(reference.toolName)));
+    && (reference.toolName === 'skill.read' || reference.toolName === 'doc.read'));
 }
 
 function validPluginSelections(value: unknown): boolean {
@@ -574,7 +574,8 @@ function decodeRequest(encoded: string, extensionOperations: readonly string[] =
     || value.protocolVersion !== LOCAL_AGENT_PROTOCOL_VERSION
     || typeof value.requestId !== 'string'
     || !value.requestId
-    || !['health', 'activity', 'createSession', 'deleteSession', 'submit', 'snapshot', 'resourceSnapshot', 'statuses', 'contextComposition', 'read', 'shutdown', ...extensionOperations].includes(String(value.operation))
+    || typeof value.operation !== 'string'
+    || !['health', 'activity', 'createSession', 'deleteSession', 'submit', 'snapshot', 'resourceSnapshot', 'statuses', 'contextComposition', 'read', 'shutdown', ...extensionOperations].includes(value.operation)
     || !isRecord(value.data)
   ) {
     throw new Error('session_service_request_invalid');

@@ -284,7 +284,7 @@ export function artifactsFromRecord(record: ToolExecutionRecord): ArtifactProjec
     const { artifactId, label, workspaceId, logicalPath, uri, contentType, contentMode, sourcePage, modifiedAt, resourceKey } = candidate;
     if (typeof artifactId !== 'string' || !artifactId.trim() || typeof label !== 'string' || !label.trim()
       || typeof contentType !== 'string' || !contentType
-      || !['fixed', 'live'].includes(String(contentMode))) throw new ToolDetailProjectionError('tool_artifact_invalid');
+      || (contentMode !== 'fixed' && contentMode !== 'live')) throw new ToolDetailProjectionError('tool_artifact_invalid');
     if (
       workspaceId !== undefined && typeof workspaceId !== 'string'
       || logicalPath !== undefined && typeof logicalPath !== 'string'
@@ -300,7 +300,7 @@ export function artifactsFromRecord(record: ToolExecutionRecord): ArtifactProjec
       recordId: record.recordId,
       createdAt: record.completedAt,
       contentType,
-      contentMode: contentMode as 'fixed' | 'live',
+      contentMode,
       ...(typeof modifiedAt === 'string' ? { modifiedAt } : {}),
       ...(typeof resourceKey === 'string' ? { resourceKey } : {}),
       ...(isRecord(sourcePage) ? { sourcePage: structuredClone(sourcePage) as JsonObject } : {}),
@@ -318,7 +318,7 @@ function projectFileChanges(record: ToolExecutionRecord): Pick<NonNullable<Activ
   if (!Array.isArray(changes) || changes.some((change) => {
     if (!change || typeof change !== 'object' || Array.isArray(change)) return true;
     return typeof change.workspaceId !== 'string' || !change.workspaceId.trim() || change.workspaceId !== record.preparedEffect.workspaceId
-      || typeof change.path !== 'string' || !change.path.trim() || !['create', 'modify', 'delete'].includes(String(change.kind))
+      || typeof change.path !== 'string' || !change.path.trim() || !['create', 'modify', 'delete'].includes(change.kind)
       || ![change.before, change.after].every((side) => side && typeof side === 'object' && !Array.isArray(side)
         && typeof side.exists === 'boolean'
         && (side.sizeBytes === undefined || isNaturalSafeInteger(side.sizeBytes))

@@ -93,10 +93,18 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
     setProperty(_, v, p) { declaration = v; priority = p; }, removeProperty() { declaration = ''; } },
     get clientWidth() { return env.innerWidth; }, get scrollHeight() { return env.innerHeight; },
     getBoundingClientRect: () => ({ width: declaration === 'max-content' ? ideal : declaration === 'min-content' ? min : env.innerWidth }) };
+  let centered = false;
   const env = { innerWidth: 840, innerHeight: 360, scrollX: 0, scrollY: 0, parent: { postMessage(v) { messages.push(v); } },
-    document: { readyState: 'complete', documentElement: root, addEventListener() {}, body: { scrollHeight: 96, getBoundingClientRect: () => ({ height: 96 }) } },
+    document: { readyState: 'complete', documentElement: root, addEventListener() {}, body: {
+      scrollHeight: 96, childNodes: [],
+      getBoundingClientRect() {
+        const width = centered ? env.innerWidth / 2 : env.innerWidth;
+        return { height: 96, width, left: (env.innerWidth - width) / 2, right: (env.innerWidth + width) / 2 };
+      }
+    } },
     addEventListener(name, listener) { if (name === 'message') parentListeners.push(listener); },
-    getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY: 'visible' }),
+    getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px', overflowY: 'visible',
+      maxWidth: centered ? env.innerWidth / 2 + 'px' : 'none', boxSizing: 'border-box' }),
     requestAnimationFrame(f) { scheduled = f; return 1; }, ResizeObserver: class { constructor(f) { observer = f; } observe() {} } };
   env.MutationObserver = class { observe() {} }; env.window = env; vm.runInNewContext(script, env); scheduled();
   const sample = () => { observer(); scheduled(); return messages.at(-1); };
@@ -135,6 +143,10 @@ test('inline geometry distinguishes natural, wrappable and viewport-relative wid
   assert.equal(sample().preferredWidth, 0, 'wait for the responsive layout at its new width');
   ideal = min = 529;
   assert.equal(sample().preferredWidth, 0, 'a resize-dependent canvas follows the new pane');
+  centered = true;
+  assert.equal(sample().preferredWidth, 501, 'a centered component can cap its width at the outer slot');
+  env.innerWidth = 501;
+  assert.equal(sample().preferredWidth, 501, 'a viewport-relative max-width must not halve the frame recursively');
   assert.equal(declaration, 'auto'); assert.equal(priority, '', 'the author declaration and priority are restored');
 });
 

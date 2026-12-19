@@ -1,4 +1,6 @@
 use super::*;
+use crate::provider_transport::STREAM_IDLE_TIMEOUT;
+use tokio::time::{timeout_at, Instant};
 
 pub(crate) fn local_agent_provider_stream_response(
     client: reqwest::Client,
@@ -143,8 +145,17 @@ pub(crate) fn local_agent_provider_stream_response(
         }
         let mut framer = ProviderEnvelopeFramer::new(kind);
         let mut accumulator = ProviderStreamAccumulator::new(kind);
+        // Each HTTP attempt owns its wait for the next framed event. A socket read
+        // can contain just an SSE comment or a fragment of an unfinished event.
+        let mut event_deadline = Instant::now() + STREAM_IDLE_TIMEOUT;
         'provider: loop {
-            let (payloads, eof) = match response.chunk().await {
+            let read = match timeout_at(event_deadline, response.chunk()).await {
+                Ok(result) => result.map_err(|error| {
+                    crate::provider_transport::network_failure(error, "responseBody", profile.api_key.as_deref())
+                }),
+                Err(_) => Err(crate::provider_transport::stream_idle_failure()),
+            };
+            let (payloads, eof) = match read {
                 Ok(Some(chunk)) => {
                     if let Err(error) = archive.bytes("response.chunk", &chunk) {
                         yield Ok::<Bytes, Infallible>(Bytes::from(provider_event(
@@ -181,17 +192,19 @@ pub(crate) fn local_agent_provider_stream_response(
                         return;
                     }
                 },
-                Err(error) => {
+                Err(failure) => {
                     let (packet, _) = archived_provider_event(
                         &mut archive,
                         &request_id, provider_attempt_id.as_deref(),
-                        "failed",
-                        crate::provider_transport::network_failure(error, "responseBody", profile.api_key.as_deref()),
+                        "failed", failure,
                     );
                     yield Ok::<Bytes, Infallible>(Bytes::from(packet));
                     return;
                 }
             };
+            if payloads.is_empty() && !eof {
+                continue;
+            }
             for payload in payloads {
                 let emissions = match accumulator.ingest_payload(&payload) {
                     Ok(emissions) => emissions,
@@ -352,6 +365,8 @@ pub(crate) fn local_agent_provider_stream_response(
                 }
                 break 'provider;
             }
+            // Complete keepalive events count even when the parser emits no text.
+            event_deadline = Instant::now() + STREAM_IDLE_TIMEOUT;
         }
         let result = match accumulator.finalize_for_request(&request_id) {
             Ok(result) => result,
@@ -462,8 +477,17 @@ pub(crate) fn local_agent_provider_stream_response(
                 }
             }
         }
-        let (packet, _) =
+        let (packet, archive_failed) =
             archived_provider_event(&mut archive, &request_id, provider_attempt_id.as_deref(), "completed", completed_data);
+        if !archive_failed {
+            // The raw timeline is already complete. A storage optimization
+            // failure must not turn a completed request into a Provider retry.
+            match tokio::task::spawn_blocking(move || archive.compress_completed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("Provider archive compression failed: {error}"),
+                Err(error) => eprintln!("Provider archive compression worker failed: {error}"),
+            }
+        }
         yield Ok::<Bytes, Infallible>(Bytes::from(packet));
     };
     Response::builder()
@@ -543,97 +567,6 @@ fn archived_provider_event(
             true,
         ),
     }
-}
-
-pub(super) async fn read_provider_http_failure(
-    response: &mut reqwest::Response,
-    status: u16,
-    archive: &mut achbit_kernel_runtime::execution_archive::ExecutionArchive,
-    secret: Option<&str>,
-) -> std::io::Result<Value> {
-    let advice = crate::provider_transport::RetryAdvice::http(response.headers());
-    let mut body = Vec::new();
-    let mut body_error = None;
-    while body.len() < PROVIDER_ERROR_BODY_LIMIT {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                archive.bytes("response.chunk", &chunk)?;
-                let remaining = PROVIDER_ERROR_BODY_LIMIT - body.len();
-                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-            }
-            Ok(None) => break,
-            Err(error) => {
-                body_error = Some(crate::provider_transport::network_failure(
-                    error,
-                    "errorBody",
-                    secret,
-                ));
-                break;
-            }
-        }
-    }
-    archive.record(
-        "response.error-body.read",
-        json!({
-            "retainedBytes": body.len(), "readLimitBytes": PROVIDER_ERROR_BODY_LIMIT,
-            "limitReached": body.len() == PROVIDER_ERROR_BODY_LIMIT,
-        }),
-    )?;
-    let mut failure = provider_http_failure(status, &body, Some(&advice), secret);
-    if let Some(error) = body_error {
-        failure["diagnostics"]["causes"] = error["diagnostics"]["causes"].clone();
-        failure = crate::provider_transport::secondary_failure(
-            failure,
-            error["code"].as_str().expect("network failure code"),
-            error["message"]
-                .as_str()
-                .expect("network failure message")
-                .to_owned(),
-        );
-    }
-    Ok(failure)
-}
-
-pub(super) fn provider_http_failure(
-    status: u16,
-    body: &[u8],
-    advice: Option<&crate::provider_transport::RetryAdvice>,
-    secret: Option<&str>,
-) -> Value {
-    let value = serde_json::from_slice::<Value>(body).ok();
-    let error = value.as_ref().map(|value| {
-        value
-            .get("error")
-            .filter(|error| !error.is_null())
-            .unwrap_or(value)
-    });
-    let detail = error
-        .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
-        .filter(|message| !message.trim().is_empty())
-        .map(|message| {
-            message
-                .chars()
-                .filter(|character| !character.is_control() || character.is_whitespace())
-                .take(PROVIDER_ERROR_MESSAGE_LIMIT)
-                .collect::<String>()
-        });
-    let message = match detail {
-        Some(detail) => format!("Provider returned HTTP {status}: {detail}"),
-        None => format!("Provider returned HTTP {status}."),
-    };
-    let mut failure = crate::provider_transport::upstream_failure(
-        "provider_http_failed",
-        &message,
-        error.unwrap_or(&Value::Null),
-        None,
-        secret,
-    );
-    failure["diagnostics"]["providerError"]["httpStatus"] = json!(status);
-    advice
-        .unwrap_or(&Default::default())
-        .apply(&mut failure, secret);
-    failure
 }
 
 pub(super) fn provider_event(

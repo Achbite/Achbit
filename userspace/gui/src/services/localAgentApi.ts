@@ -44,6 +44,7 @@ import {
   isNaturalNumber,
   isPositiveNaturalNumber,
   isRecord,
+  isStringChoice,
 } from './local-agent/shape';
 import { validateTranscriptPage, decodeRevisionWindow } from './local-agent/readingWindow';
 
@@ -144,7 +145,7 @@ export async function getConversationStatuses(signal?: AbortSignal): Promise<Con
       && isIdentifier(item.run.runId)
       && RUN_PROJECTION_STATUSES.includes(item.run.status as never)
       && (item.run.waitingReason === undefined
-        || ['approval', 'userInput', 'plan'].includes(String(item.run.waitingReason)))
+        || isStringChoice(item.run.waitingReason, ['approval', 'userInput', 'plan']))
     ))
   ))) throw new Error('conversation_statuses_invalid');
   return value as ConversationSessionStatus[];
@@ -215,11 +216,14 @@ export async function deleteConversationSession(
   sessionId: string,
   signal?: AbortSignal,
   inactivePreview?: string,
+  background?: 'sidebar' | 'retryCleanup',
 ): Promise<ConversationCatalog> {
   const id = encodeURIComponent(sessionId);
+  const query = background === 'retryCleanup' ? '?background=true&retryCleanup=true'
+    : background === 'sidebar' ? '?background=true' : '';
   // Older Hosts may ignore a query on ordinary deletion. Never retry the guarded request there.
   const url = inactivePreview === undefined
-    ? `${API_BASE}/conversation/sessions/${id}`
+    ? `${API_BASE}/conversation/sessions/${id}${query}`
     : `${API_BASE}/conversation/storage/sessions/${id}/inactive?inactivePreview=${encodeURIComponent(inactivePreview)}`;
   return decodeCatalog(await request<unknown>(url, { method: 'DELETE', signal }));
 }

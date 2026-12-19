@@ -212,6 +212,7 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
   const trigger=useRef<HTMLButtonElement>(null), root=useRef<HTMLDivElement>(null);
   const id=useId();
   const count=filter.agents.length+searchTerms(filter.words).length;
+  const canReset=count>0 || (draft && (draft.agents.length>0 || draft.words.trim()!==''));
   const close=()=>{setDraft(null);trigger.current?.focus({preventScroll:true});};
   useDismissibleLayer({open:!!draft,roots:[root],trigger,escapeCapture:true,onDismiss:()=>setDraft(null)});
   return <div className="project-bus-filter" ref={root}>
@@ -229,7 +230,8 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
       <fieldset><legend>{tr('bus.agents')}</legend>{members.map(m=><label key={m.id}>
         <input type="checkbox" checked={draft.agents.includes(m.id)} onChange={event=>setDraft({...draft,agents:event.target.checked?[...draft.agents,m.id]:draft.agents.filter(id=>id!==m.id)})}/>
         {m.name}</label>)}</fieldset>
-      <div className="project-actions"><Button size="compact" type="button" onClick={()=>{apply(emptyFilter);close();}}>{tr('bus.reset')}</Button>
+      <div className="project-actions">
+        {canReset && <Button size="compact" type="button" onClick={()=>{apply(emptyFilter);close();}}>{tr('bus.reset')}</Button>}
         <Button size="compact" type="submit" variant="primary">{tr('bus.apply')}</Button></div>
     </form>}
   </div>;

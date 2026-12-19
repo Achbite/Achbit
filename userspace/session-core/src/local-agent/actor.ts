@@ -21,7 +21,8 @@ import { ManagedProcesses } from './managedProcesses.js';
 import { LiveReasoning } from './reasoningRead.js';
 import { LiveToolOutput } from './liveToolOutput.js';
 import { isTerminal, canonicalJson, acceptedReply, asError, CommandConfirmationFailure } from './actor/receipts.js';
-import { interruptedActivation, linkedReaderUris, legacySkillEntries, preparedToolView } from './pluginActivation.js';
+import { interruptedActivation } from './pluginActivation.js';
+import { takeQueuedInputs } from './actor/queuedInputs.js';
 import { handleRunInput, handleMessageEdit, handleProviderContinuation } from './actor/runInput.js';
 import { LoopFailure, errorFact } from './loopFailure.js';
 import { reviewInputs } from './reviewInputs.js';
@@ -29,7 +30,7 @@ import { type CapacityReservation, capacityTicket } from './agentCapacity.js';
 import { usesProjectInbox, recipeForMode } from './sessionMode.js';
 import { DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import { projectSession, projectTranscriptRun } from './reducer.js';
-import { inputReferenceMessages, appendResourceBindings, directoryBindingEvents } from './workspaceBindings.js';
+import { inputReferenceMessages } from './workspaceBindings.js';
 import { type ControlWait, pendingWakeups, pendingControlWait, inputAfter, projectTicket, hasIndependentWake } from './sessionWake.js';
 import { handleHostRebind, viewPluginSelections } from './actor/hostBinding.js';
 import { handlePermissions, handleInteraction, handleApproval, handlePlan } from './actor/decisions.js';
@@ -38,7 +39,6 @@ import {
   handleDirectoryIndexAttach, handleDirectoryIndexDetach, handleMessageFeedback,
 } from './actor/settings.js';
 import { createProcessActivity } from './processActivity.js';
-import { skillScopeInputs } from './skillDiscovery.js';
 import { capturedPresentation } from './codingPrompt.js';
 import { failureSnapshotEvent } from './failureSnapshot.js';
 import { activeProcessWait, PROCESS_WAIT_REVIEW_MS } from './processWait.js';
@@ -231,7 +231,7 @@ export class SessionActor {
       if (requiresPlanner && state.collaborationRole !== 'planner') {
         return this.recordRejection(command, 'project_planner_mandate_changed', 'The resumed planning session no longer has its planner mandate.');
       }
-      return handleRunInput(this.commandPort(), command, { projectRunId: runId, dutyReadOnly, projectOpinion, projectWorkspaceBindings, classicWorker });
+      return handleRunInput(this.commandPort(), command, { projectRunId: runId, requiresPlanner, dutyReadOnly, projectOpinion, projectWorkspaceBindings, classicWorker });
     });
   }
 
@@ -849,99 +849,7 @@ export class SessionActor {
           await inbox?.drain();
           // A newly admitted job must publish completion while tool preparation waits.
           await this.ensureProcesses(runId);
-          const captured = await this.#journal.withWrite(async () => {
-            signal.throwIfAborted();
-            const current = await this.#journal.loadSnapshot();
-            const queued = current.state.queuedInputs.filter((input) => input.runId === runId);
-            const runtime = current.state.runRuntimeSnapshots[runId];
-            if (!runtime) throw new Error('run_runtime_snapshot_missing');
-            const activeView = current.state.runToolViews[runId] ?? runtime;
-            const initialSelections = viewPluginSelections(current, runId, activeView);
-            const explicit = queued.flatMap(input => input.pluginSelections);
-            // A previously selected project can disappear when the user changes directories,
-            // even while another new selection is required by a queued input.
-            const optional = initialSelections.filter(s => explicit.length && (s.previousMcpRegistration !== undefined
-              || (s.uri.endsWith('@project') || s.uri.endsWith('@user')) && !explicit.some(e => e.uri === s.uri)));
-            const selections = [...new Map([...initialSelections.filter(s => !optional.includes(s)), ...explicit]
-              .map((selection) => [selection.uri, selection])).values()];
-            const recipe = recipeForMode(current.state.recipe, current.state.mode);
-            const linked = [...new Set(queued.flatMap(input => linkedReaderUris(input.text, recipe)))];
-            const directories = queued.flatMap(input => input.filesystemReferences.filter(ref => ref.kind === 'directory'));
-            const bindingIds = (bindings: typeof current.state.workspaceBindings) => appendResourceBindings(bindings, directories).map(b => b.workspaceId);
-            if (current.state.run?.runId !== runId) throw new Error('run_runtime_preparation_stale');
-            return { queued, runtime, activeView, selections, optional, linked, bindingIds, initialIds: bindingIds(current.state.run.workspaceBindings),
-              discovery: skillScopeInputs(current.events, current.state.creationWorkspaceBindings) };
-          });
-          const { runtime, activeView, selections, linked } = captured;
-          signal.throwIfAborted();
-          // Preparation owns run resources. Drain admitted I/O before cancellation
-          // releases the run; never hold the Actor write queue while it is pending.
-          const prepare = (workspaceBindingIds: string[]) => activeView.skillReferences !== undefined || selections.length || activeView.selectedPlugins.plugins.length
-            || activeView.tools.some(tool => tool.name === 'plugin.search' && tool.availability === 'callable')
-            ? this.prepareRun({
-              sessionId: this.sessionId, runId, profileId: runtime.provider.profileId,
-              environment: runtime.environment,
-              ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
-              workspaceBindingIds,
-              ...captured.discovery,
-              pluginSelections: selections,
-              ...legacySkillEntries(activeView),
-              inheritedPluginSelections: [...captured.optional, ...linked.map(uri => ({
-                selectionId: this.#nextId('plugin-selection'), uri, label: uri.slice(0, 160),
-              }))],
-              previousProviderToolAliases: activeView.providerToolAliases,
-              existingPresentation: capturedPresentation(runtime),
-              refreshPlugins: !captured.queued.some(input => input.pluginSelections.length),
-            }) : undefined;
-          const publish = (prepared: Awaited<ReturnType<typeof prepare>>, ids: string[]) => this.#journal.withWrite(async () => {
-            const current = await this.#journal.loadSnapshot();
-            signal.throwIfAborted();
-            const currentView = current.state.runToolViews[runId] ?? current.state.runRuntimeSnapshots[runId];
-            if (current.state.run?.runId !== runId || isTerminal(current.state.run.status)
-              || currentView?.kernelCatalogSnapshotRef !== activeView.kernelCatalogSnapshotRef) {
-              throw new Error('run_runtime_preparation_stale');
-            }
-            if (prepared) {
-              const now = captured.bindingIds(current.state.run.workspaceBindings);
-              if (now.length !== ids.length || now.some((id, i) => id !== ids[i])) return { retryWith: now };
-            }
-            // Inputs arriving during preparation belong to a later request boundary.
-            const capturedIds = new Set(captured.queued.map(input => input.commandId));
-            const queued = current.state.queuedInputs.filter(input => input.runId === runId && capturedIds.has(input.commandId));
-            if (queued.length !== captured.queued.length) throw new Error('run_runtime_preparation_stale');
-            const events: NewSessionEvent[] = [];
-            if (prepared) {
-              if (prepared.runtimeSnapshot.kernelCatalogSnapshotRef !== activeView.kernelCatalogSnapshotRef) events.push({
-                type: 'run.tools.prepared', sessionId: this.sessionId, runId, payload: { toolView: preparedToolView(prepared.runtimeSnapshot) } });
-            }
-            events.push(...queued.flatMap<NewSessionEvent>((input) => [{
-              type: 'input.accepted', sessionId: this.sessionId,
-              payload: { commandId: input.commandId, messageId: input.messageId, text: input.text,
-                ...(input.guidanceReferences?.length ? {guidanceReferences:structuredClone(input.guidanceReferences)} : {}),
-                ...(input.pluginSelections.length ? { pluginSelections: input.pluginSelections } : {}) },
-            }, {
-              type: 'message.committed', sessionId: this.sessionId, runId,
-              payload: { messageId: input.messageId, role: 'user', content: input.text,
-                ...(input.guidanceReferences?.length ? {guidanceReferences:structuredClone(input.guidanceReferences)} : {}),
-                ...(input.filesystemReferences.length ? { filesystemReferences: input.filesystemReferences } : {}),
-                ...(input.pluginSelections.length ? { pluginSelections: input.pluginSelections } : {}) },
-            }]));
-            let bindings = current.state.workspaceBindings;
-            for (const input of queued) {
-              const directories = input.filesystemReferences.filter(reference => reference.kind === 'directory');
-              events.push(...directoryBindingEvents(this.sessionId, input.commandId, bindings, directories));
-              bindings = appendResourceBindings(bindings, directories);
-            }
-            if (events.length) await this.#journal.appendEvents(events, current);
-            return { snapshot: await this.#journal.loadSnapshot() };
-          });
-          let ids = captured.initialIds;
-          while (true) {
-            signal.throwIfAborted();
-            const result = await publish(await prepare(ids), ids);
-            if (result.snapshot) return result.snapshot;
-            ids = result.retryWith;
-          }
+          return takeQueuedInputs(this.commandPort(), runId, signal);
         },
         updateAssistantDraft: (draft) => {
           if (draft && draft.runId !== command.runId) {

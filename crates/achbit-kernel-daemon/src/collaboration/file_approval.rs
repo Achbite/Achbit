@@ -239,7 +239,7 @@ fn propose(
     let original = write_target::snapshot(&path)?;
     let source = &task["userRequest"];
     let (mut mode, _) = network::file_policy(db, p, source)?;
-    let settings = crate::utils::read_optional_json_file(&store.settings).map_err(Failure)?;
+    let settings = crate::read_optional_json_file(&store.settings).map_err(Failure)?;
     if settings.is_some_and(|s| s["agent.permissions.external"] == "deny") {
         mode = "denied".into();
     }

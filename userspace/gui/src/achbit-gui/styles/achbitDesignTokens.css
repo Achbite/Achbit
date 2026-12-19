@@ -31,9 +31,9 @@
   /* Used by the active code-search match, not by control focus chrome. */
   --ac-focus-ring: color-mix(in srgb, var(--ac-foreground) 45%, transparent);
 
-  --ac-font-ui: "Achbit Quiet Reading Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  --ac-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
   --ac-font-reading: var(--ac-font-ui);
-  --ac-font-code: var(--ac-font-reading);
+  --ac-font-code: var(--ac-font-mono);
   --ac-font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --ac-font-micro: calc(11px * var(--ac-ui-font-scale, 1));
   --ac-font-caption: calc(12px * var(--ac-ui-font-scale, 1));

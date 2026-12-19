@@ -90,6 +90,14 @@ export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,
   await open('many');
   await until(state('partial'));
   await record('preview-bounded-check', await box(), true);
+  await open('centered');
+  for (const width of [1100, 360, 950]) {
+    await pane(width);
+    const fit = await converged('centered component');
+    const component = await child('document.querySelector("main").getBoundingClientRect().width');
+    const expected = width > 650 ? component === 580 && fit.w <= 648 : component > 200 && fit.w <= width;
+    await record('preview-centered-' + width, { fit, component }, expected && Math.abs(fit.left + fit.w / 2 - fit.cx) < 1);
+  }
   await open('responsive');const warm=await converged('responsive idle');assert(warm.w>650,'must not settle in its narrow breakpoint');
   // The sandboxed frame can reject a scripted focus() before a user gesture.
   const draft = await child(`(() => {

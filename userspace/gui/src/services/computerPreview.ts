@@ -110,9 +110,6 @@ async function request<T>(path: string, input: object, signal?: AbortSignal): Pr
   return body.data as T;
 }
 
-export function readDesktopPreview(sessionId: string, runId: string, afterSequence: number | undefined, signal: AbortSignal) {
-  return request<PreviewSample<DesktopPreviewTarget>>('', { sessionId, runId, afterSequence }, signal);
-}
 export function readDesktopWindows(sessionId: string, runId: string, views: Map<string, ComputerPreview>, signal: AbortSignal) {
   const afterSequences: Record<string, number> = {};
   for (const { target, frame } of views.values()) if (target?.generation && frame) afterSequences[target.generation] = frame.sequence;

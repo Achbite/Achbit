@@ -1,5 +1,7 @@
+mod initial_locations;
 use crate::prelude::*;
 use crate::*;
+pub(crate) use initial_locations::fs_initial_locations;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,42 +64,6 @@ pub(crate) async fn workspace_save_file(
         },
         Err(error) => ApiResponse::error(error.code, error.message),
     }
-}
-
-pub(crate) async fn fs_initial_locations(ReadyState(state): ReadyState) -> Json<ApiResponse> {
-    let mut locations = Vec::new();
-    if let Some(home) = home_dir() {
-        locations.push(json!({
-            "label": "Home",
-            "absolutePath": home.to_string_lossy(),
-            "kind": "home"
-        }));
-    }
-    for drive in drive_locations() {
-        locations.push(json!({
-            "label": drive.display,
-            "absolutePath": drive.path.to_string_lossy(),
-            "kind": "drive"
-        }));
-    }
-    if let Ok(current) = current_workspace(&state.host_services.workspace) {
-        if let Some(path) = current
-            .current
-            .as_ref()
-            .and_then(|workspace| workspace.folders.first())
-            .map(|folder| folder.absolute_path.as_str())
-        {
-            locations.push(json!({
-                "label": "Current Workspace",
-                "absolutePath": path,
-                "kind": "workspace"
-            }));
-        }
-    }
-    ApiResponse::ok(json!({
-        "platform": platform_id(),
-        "locations": locations
-    }))
 }
 
 pub(crate) async fn fs_browse(Query(query): Query<FileQuery>) -> Json<ApiResponse> {

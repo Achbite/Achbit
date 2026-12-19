@@ -1,0 +1,73 @@
+/* The titlebar tabs and their document share the conversation's paper. */
+:is(.achbit-gui-workbench, .achbit-gui-shell) {
+  --conversation-paper: var(--ac-surface);
+}
+
+:root[data-product='achbit-gui']:not([data-theme$='dark']) :is(.achbit-gui-workbench, .achbit-gui-shell):has(.local-agent--workbench:not(.local-agent--empty)) {
+  --conversation-paper: var(--ac-surface-raised);
+}
+
+.achbit-gui-session-main {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  margin-bottom: 0;
+  border-radius: var(--ac-radius-inner) 0 0 0;
+  background: var(--conversation-paper);
+}
+
+.achbit-gui-session-header {
+  min-width: 0;
+  height: 100%;
+}
+
+.achbit-gui-agent-summary, .achbit-gui-agent-member { display:flex; align-items:center; gap:8px; width:100%; border:0; border-radius:4px; background:transparent; color:var(--ac-muted); padding:6px 0; font:inherit; font-size:var(--ac-font-caption); text-align:left; cursor:pointer; }
+.achbit-gui-agent-summary svg, .achbit-gui-agent-member svg { width:16px; height:16px; flex:none; }
+.achbit-gui-agent-disclosure > summary { width:fit-content; font-weight:400; }
+.achbit-gui-agent-disclosure:not([open]) > summary:not(:hover, :focus-visible) .ac-disclosure-summary__chevron { opacity:0; }
+.achbit-gui-agent-disclosure > summary .ac-disclosure-summary__chevron { transform:rotate(90deg); }
+details.achbit-gui-agent-disclosure[open] > summary .ac-disclosure-summary__chevron { transform:rotate(-90deg); }
+.achbit-gui-agent-disclosure[open] { margin-bottom:6px; }
+.achbit-gui-agent-summary { min-width:0; gap:6px; margin-inline:-8px; width:calc(100% + 16px); padding-inline:8px; border-radius:var(--ac-radius-control); }
+.achbit-gui-agent-marks { display:flex; align-items:center; gap:4px; flex:none; }
+.achbit-gui-agent-marks svg { width:14px; height:14px; }
+.achbit-gui-agent-mark:nth-child(1) { color:var(--ac-agent-mark-flower); }
+.achbit-gui-agent-mark:nth-child(2) { color:var(--ac-agent-mark-pinwheel); }
+.achbit-gui-agent-mark:nth-child(3) { color:var(--ac-agent-mark-knot); }
+.achbit-gui-agent-mark:nth-child(4) { color:var(--ac-agent-mark-hourglass); }
+.achbit-gui-agent-summary__counts { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:var(--ac-weight-medium); }
+.achbit-gui-agent-summary:is(:hover, :focus-visible, :active), .achbit-gui-agent-member:hover, .achbit-gui-agent-member:focus-visible { color:var(--ac-foreground); background:var(--ac-surface-hover); }
+.achbit-gui-agent-members { margin-top:6px; }
+.achbit-gui-agent-member > span:first-of-type { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.achbit-gui-agent-member--completed svg { color:var(--ac-success); }
+.achbit-gui-agent-member--running svg, .achbit-gui-agent-member--needsInput svg { color:var(--ac-accent); }
+
+.achbit-gui-output-item {
+  display: grid;
+  gap: 3px;
+  padding: 9px 0;
+}
+
+.achbit-gui-output-item:last-child {
+  border-bottom: 0;
+}
+
+.achbit-gui-output-item strong,
+.achbit-gui-output-item span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-gui-output-item strong {
+  color: var(--ac-foreground);
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-medium);
+}
+
+.achbit-gui-output-item span {
+  color: var(--ac-faint);
+  font: var(--ac-font-micro) var(--ac-font-mono);
+}

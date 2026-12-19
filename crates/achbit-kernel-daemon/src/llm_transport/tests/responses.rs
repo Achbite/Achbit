@@ -45,9 +45,7 @@ async fn codex_affinity_uses_session_identity_and_first_turn_token() {
     let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let directory = std::env::temp_dir().join(format!(
         "achbit-codex-{}",
-        crate::utils::new_runtime_ref("test")
-            .unwrap()
-            .replace(':', "-")
+        crate::new_runtime_ref("test").unwrap().replace(':', "-")
     ));
     let usage =
         Arc::new(crate::model_usage::UsageStore::open(&directory.join("usage.sqlite3")).unwrap());

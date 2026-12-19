@@ -129,7 +129,9 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         const fields = ['text'];
         if (Object.hasOwn(value.data, 'outputIndex')) fields.push('outputIndex');
         if (value.type === 'reasoning.delta' && Object.hasOwn(value.data, 'kind')) {
-          if (!['text', 'summary'].includes(String(value.data.kind))) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
+          if (value.data.kind !== 'text' && value.data.kind !== 'summary') {
+            throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
+          }
           fields.push('kind');
         }
         if (
@@ -148,8 +150,8 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         || !Number.isSafeInteger(value.data.outputIndex)
         || Number(value.data.outputIndex) < 0
         || !isRecord(value.data.item)
-        || !['message', 'reasoning', 'function_call', 'web_search_call']
-          .includes(String(value.data.item.type))
+        || typeof value.data.item.type !== 'string'
+        || !['message', 'reasoning', 'function_call', 'web_search_call'].includes(value.data.item.type)
       ) throw new LoopFailure('provider_event_invalid', 'Provider event fields do not match the protocol.');
       break;
     case 'assistant.message':

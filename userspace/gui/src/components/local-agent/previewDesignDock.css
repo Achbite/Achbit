@@ -26,4 +26,5 @@
 .preview-design__contents .ac-button { justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .preview-design__contents [aria-current='page'] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
 
+.interactive-preview--inline > .preview-design { background: transparent; }
 .interactive-preview--reader > .preview-design { flex: none; border-top: 1px solid var(--ac-border); }

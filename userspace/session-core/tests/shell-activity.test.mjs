@@ -221,6 +221,10 @@ test('read-only bash result projects its real write scope and continues the Loop
     assert.deepEqual(history, invalidHistory);
   }
   for (const [detail, expectedCode] of [
+    [{ fileChanges: [{ workspaceId: workspaceBinding.workspaceId, path: 'output.txt', kind: ['create'],
+      before: { exists: false }, after: { exists: true, contentRef: 'content:one' } }] }, 'kernel_file_changes_invalid'],
+    [{ artifacts: [{ artifactId: 'artifact:mode', label: 'Output', contentType: 'text/plain',
+      contentMode: ['fixed'], logicalPath: 'output.txt' }] }, 'tool_artifact_invalid'],
     [{ fileChanges: [{ workspaceId: workspaceBinding.workspaceId, path: 'output.txt', kind: 'create',
       before: { exists: false }, after: { exists: true, contentRef: 'content:one', sizeBytes: '12' } }] }, 'kernel_file_changes_invalid'],
     [{ artifacts: [{ artifactId: 'artifact:bad', label: 'Output', contentType: 'text/plain', contentMode: 'fixed' }] }, 'tool_artifact_resource_invalid'],

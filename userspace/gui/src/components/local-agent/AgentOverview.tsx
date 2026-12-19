@@ -1,5 +1,6 @@
 import type { AgentChildProjection, AgentTaskProjection, SessionProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
+import { DisclosureSummary } from '../../ui-components';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { requestAgentConversation, requestAgentOverview } from './agentNavigation';
 
@@ -33,25 +34,45 @@ export function AgentOverview({ projection, language }: { projection: Pick<Sessi
   if (!members.length) return null;
   const counts = new Map<string, number>();
   for (const member of members) counts.set(member.status, (counts.get(member.status) ?? 0) + 1);
-  const otherCounts = ['needsInput', 'running', 'ended', 'indeterminate', 'cancelled', 'closed', 'idle'].filter(status => counts.has(status));
+  const statuses = ['needsInput', 'running', 'indeterminate', 'idle', 'completed', 'ended', 'cancelled', 'closed']
+    .filter(status => counts.has(status));
+  const summary = statuses.map(status => `${counts.get(status)} ${t(language,
+    status === 'completed' ? 'agent.team.summaryCompleted' : agentMemberStatusKey(status))}`).join(' · ');
   return <section className="achbit-gui-task-list-card">
-    <div className="achbit-gui-task-list-card__title">{t(language, 'agent.team.title')}</div>
+    <details key={projection.sessionId} className="achbit-gui-agent-disclosure">
+      <DisclosureSummary className="achbit-gui-task-list-card__title">{t(language, 'agent.team.title')}</DisclosureSummary>
+      <div className="achbit-gui-agent-members">{members.map(member =>
+        <button type="button" key={member.sessionId} className="achbit-gui-agent-member" data-history-member={member.sessionId}
+          onClick={() => requestAgentConversation(projection.sessionId, member.sessionId, 'overview:' + member.sessionId, true)}>
+          <AchbitShellIcon name="subagents"/><span>{member.name}</span><small>{t(language, agentMemberStatusKey(member.status))}</small>
+          <AchbitShellIcon name="chevronRight"/>
+        </button>)}</div>
+    </details>
     <button type="button" className="achbit-gui-agent-summary" aria-label={t(language, 'agent.page.overview')}
-      onClick={() => requestAgentOverview(projection.sessionId)}>
-      <AchbitShellIcon name="subagents" />
-      <span className="achbit-gui-agent-summary__active">{otherCounts.map(status => <span key={status}>
-        {counts.get(status)} {t(language, agentMemberStatusKey(status))}
-      </span>)}</span>
-      {counts.has('completed') && <span>{counts.get('completed')} {t(language, agentMemberStatusKey('completed'))}</span>}
-      <AchbitShellIcon name="chevronRight" />
+      title={summary} onClick={() => requestAgentOverview(projection.sessionId)}>
+      <AgentMarks count={members.length} />
+      <span className="achbit-gui-agent-summary__counts">{summary}</span>
     </button>
-    <div className="achbit-gui-agent-members">{members.map(member =>
-      <button type="button" key={member.sessionId} className="achbit-gui-agent-member" data-history-member={member.sessionId}
-        onClick={() => requestAgentConversation(projection.sessionId, member.sessionId, 'overview:' + member.sessionId, true)}>
-        <AchbitShellIcon name="subagents"/><span>{member.name}</span><small>{t(language, agentMemberStatusKey(member.status))}</small>
-        <AchbitShellIcon name="chevronRight"/>
-      </button>)}</div>
   </section>;
+}
+
+function radialMark(count: number, petal: React.ReactElement) {
+  return Array.from({ length: count }, (_, turn) =>
+    <g key={turn} transform={`rotate(${turn * 360 / count} 8 8)`} opacity={turn % 2 ? .72 : 1}>{petal}</g>);
+}
+
+const agentMarks = [
+  radialMark(5, <ellipse cx="8" cy="4.3" rx="2.2" ry="3.6" />),
+  radialMark(8, <path d="M8 8 2.6 4.9 8 .6 10.3 3.5 8 2.8Z" />),
+  radialMark(4, <path d="M8 8V4.3a3.3 3.3 0 1 1-3.3-3.3c2.5 0 2.5 3.7 0 3.7-.8 0-1.3-.6-1.3-1.3" fill="none" stroke="currentColor" strokeWidth="1.3"/>),
+  <><path d="M.8 1h14.4L8 15Z" /><path opacity=".55" d="M1 15 5 7l4 8ZM7 15l4-8 4 8Z"/></>,
+];
+
+function AgentMarks({ count }: { count: number }) {
+  return <span className="achbit-gui-agent-marks" aria-hidden="true">
+    {agentMarks.slice(0, count).map((shape, index) =>
+      <svg key={index} className="achbit-gui-agent-mark" viewBox="0 0 16 16" fill="currentColor">{shape}</svg>)}
+  </span>;
 }
 
 /** Only parent projection facts are used; this list does not open every child's history. */

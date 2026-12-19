@@ -69,6 +69,29 @@ pub(super) fn check_model_binding(
     Ok(())
 }
 
+pub(super) fn prepare_environment(
+    settings: &Value,
+    project_id: Option<&str>,
+    previous: Option<&PreparedRunRecord>,
+    request: &PrepareRunRuntimeRequest,
+) -> Result<Value, String> {
+    let mut environment_settings = std::borrow::Cow::Borrowed(settings);
+    if let Some(project_id) = project_id {
+        let projects = crate::session_environment::project_environments(settings)?;
+        if let (None, Some(target)) = (previous, projects.get(project_id)) {
+            crate::session_environment::apply_project_environment(
+                environment_settings.to_mut(),
+                target,
+            );
+        }
+    }
+    // A refreshed tool view keeps the environment captured for this run.
+    if let Some(view) = previous {
+        return Ok(view.response["environment"].clone());
+    }
+    crate::session_environment::prepare(&environment_settings, request.environment.as_ref(), false)
+}
+
 pub(super) fn bind_window(
     request: &PrepareRunRuntimeRequest,
     environment: &mut Value,

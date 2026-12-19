@@ -1,6 +1,6 @@
 import type { AgentConfiguration, AgentContributionSelection, AgentRecipe, JsonObject } from '@achbit/protocol';
 import { SESSION_CONTROL_ARTIFACT_PRESENT, SESSION_CONTROL_SESSION, SESSION_CONTROL_TODO_UPDATE } from '@achbit/protocol';
-import type { InstructionProjector, SessionCapabilities } from './plugins.js';
+import { productProjectors, type InstructionProjector, type SessionCapabilities } from './plugins.js';
 import { createContextCapability, createCompactionCapability, createControlCapability } from './sessionCapabilities.js';
 import { DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import type { ToolGuidanceContributor } from './toolPromptContributions.js';
@@ -30,6 +30,8 @@ export interface SessionProductComponent {
   text?: string;
   /** Only the selected owner can project this section onto a particular Loop stage. */
   project?: InstructionProjector;
+  /** Run-specific slices share the owner's recipe selection and stay out of the public catalog. */
+  additionalProjectors?: Readonly<Record<string, InstructionProjector>>;
   /** Resolve installed resources from the target environment when preparing a run. */
   environmentInstructions?: ProductEnvironmentInstructions;
   toolGuidance?: ToolGuidanceContributor;
@@ -73,8 +75,7 @@ export class SessionConfigurationRegistry {
   }
 
   instructionProjectors(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>) {
-    return new Map(this.selectedProducts(recipe).flatMap(product =>
-      product.project ? [[product.id, product.project] as const] : []));
+    return productProjectors(this.selectedProducts(recipe));
   }
 
   productEnvironmentInstructions(recipe?: Pick<AgentRecipe, 'productComponents' | 'tools'>): ProductEnvironmentInstructions | undefined {

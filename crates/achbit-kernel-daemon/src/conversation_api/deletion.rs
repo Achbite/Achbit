@@ -8,6 +8,22 @@ pub(crate) async fn conversation_session_delete(
     if options.inactive_preview.is_some() {
         return inactive_preview_changed();
     }
+    if options.retry_cleanup && !options.background {
+        return ApiResponse::error(
+            "session_delete_options_invalid",
+            "Retry requires background cleanup.",
+        );
+    }
+    if options.background {
+        return start_deletion(
+            state,
+            session_id,
+            Deletion::Sidebar {
+                retry: options.retry_cleanup,
+            },
+        )
+        .await;
+    }
     delete_conversation_session(state, session_id, false, None).await
 }
 
@@ -18,6 +34,9 @@ pub(crate) async fn conversation_inactive_delete(
     Path(session_id): Path<String>,
     Query(options): Query<DeleteConversationOptions>,
 ) -> Json<ApiResponse> {
+    if options.background || options.retry_cleanup {
+        return inactive_preview_changed();
+    }
     let Some(preview) = options
         .inactive_preview
         .filter(|token| crate::storage_management::valid_inactive_preview(token))
@@ -40,12 +59,40 @@ pub(super) async fn delete_conversation_session(
     unstarted_only: bool,
     inactive_preview: Option<String>,
 ) -> Json<ApiResponse> {
-    let (catalog_path, pending) = {
+    start_deletion(
+        state,
+        session_id,
+        Deletion::Foreground {
+            unstarted_only,
+            inactive_preview,
+        },
+    )
+    .await
+}
+
+enum Deletion {
+    Foreground {
+        unstarted_only: bool,
+        inactive_preview: Option<String>,
+    },
+    Sidebar {
+        retry: bool,
+    },
+}
+
+async fn start_deletion(state: AppState, session_id: String, mode: Deletion) -> Json<ApiResponse> {
+    let (catalog_path, pending, claim) = {
         let gui = state.gui.lock().expect("gui state lock");
         if let Some(error) = &gui.conversation_catalog_error {
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
         let path = gui.paths.catalog_store_path.clone();
+        let Some(claim) = crate::session_deletion::ActiveDeletion::claim(&path, &session_id) else {
+            return ApiResponse::error(
+                "session_delete_in_progress",
+                "This session is being deleted.",
+            );
+        };
         let pending = match crate::session_deletion::pending_root(&path, &session_id) {
             Ok(root) => root,
             Err(error) => return ApiResponse::error("conversation_delete_cleanup_failed", error),
@@ -53,9 +100,16 @@ pub(super) async fn delete_conversation_session(
         if pending.is_none() && gui.conversation_catalog.session(&session_id).is_none() {
             return ApiResponse::error("conversation_session_not_found", "Conversation not found.");
         }
-        (path, pending)
+        (path, pending, claim)
     };
-    if inactive_preview.is_some() && pending.is_some() {
+    if matches!(
+        &mode,
+        Deletion::Foreground {
+            inactive_preview: Some(_),
+            ..
+        }
+    ) && pending.is_some()
+    {
         return inactive_preview_changed();
     }
     // A request for a member cannot widen into deletion of the enclosing family.
@@ -65,14 +119,106 @@ pub(super) async fn delete_conversation_session(
             "This session family is being deleted.",
         );
     }
-    let Some(_claim) = crate::session_deletion::ActiveDeletion::claim(&catalog_path, &session_id)
-    else {
-        return ApiResponse::error(
-            "session_delete_in_progress",
-            "This session is being deleted.",
-        );
+    let resuming = pending.is_some();
+    let (unstarted_only, inactive_preview, accepted) = match mode {
+        Deletion::Foreground {
+            unstarted_only,
+            inactive_preview,
+        } => (unstarted_only, inactive_preview, None),
+        Deletion::Sidebar { retry } => {
+            // A stale retry must never start deletion of a newly created conversation.
+            if retry {
+                if let Err(error) =
+                    crate::session_deletion::retry_background(&catalog_path, &session_id)
+                {
+                    return ApiResponse::error("session_delete_retry_unavailable", error);
+                }
+                state
+                    .gui
+                    .lock()
+                    .expect("gui state lock")
+                    .conversation_catalog
+                    .changes
+                    .send_replace(());
+            } else if resuming {
+                return ApiResponse::error(
+                    "session_delete_in_progress",
+                    "This session is being deleted.",
+                );
+            }
+            (false, None, Some(claim.wait_for_commit()))
+        }
     };
-    if pending.is_none() {
+    let worker = state.clone();
+    let work = async move {
+        let result = complete_deletion(
+            &worker,
+            &catalog_path,
+            &session_id,
+            resuming,
+            unstarted_only,
+            inactive_preview,
+        )
+        .await;
+        if !result.0.ok {
+            let failure = format!(
+                "{}: {}",
+                result.0.error.as_deref().expect("deletion error code"),
+                result.0.message.as_deref().expect("deletion error message")
+            );
+            match crate::session_deletion::record_failure(&catalog_path, &session_id, &failure) {
+                Ok(true) => {
+                    worker
+                        .gui
+                        .lock()
+                        .expect("gui state lock")
+                        .conversation_catalog
+                        .changes
+                        .send_replace(());
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!(
+                    "Session {session_id} cleanup failed: {failure}. Recording failure: {error}"
+                ),
+            }
+        }
+        drop(claim);
+        result
+    };
+    if let Some(accepted) = accepted {
+        // Keep one owner even if the requesting window disconnects. A closed
+        // channel before commit means the original preflight error is required.
+        let task = tokio::spawn(work);
+        if !resuming && accepted.await.is_err() {
+            return match task.await {
+                Ok(result) if !result.0.ok => result,
+                Ok(_) => ApiResponse::error(
+                    "conversation_delete_receipt_invalid",
+                    "Missing deletion acceptance.",
+                ),
+                Err(error) => {
+                    ApiResponse::error("conversation_delete_cleanup_failed", error.to_string())
+                }
+            };
+        }
+    } else {
+        let result = work.await;
+        if !result.0.ok {
+            return result;
+        }
+    }
+    visible_catalog_response(&state.gui, &state.catalog_reader, false).await
+}
+
+async fn complete_deletion(
+    state: &AppState,
+    catalog_path: &StdPath,
+    session_id: &str,
+    resuming: bool,
+    unstarted_only: bool,
+    inactive_preview: Option<String>,
+) -> Json<ApiResponse> {
+    if !resuming {
         // The older bridge rejects non-boolean trackCleanup. A guarded deletion
         // must never degrade to an ordinary deletion under an older Session.
         let tracking = inactive_preview
@@ -88,13 +234,13 @@ pub(super) async fn delete_conversation_session(
         .await;
         match result {
             Ok(receipt) => {
-                if let Err(error) = deletion_cleanup_ids(&receipt, &session_id, false) {
+                if let Err(error) = deletion_cleanup_ids(&receipt, session_id, false) {
                     return ApiResponse::error("conversation_delete_receipt_invalid", error);
                 }
             }
             Err(error) if error.code == "session_delete_partial" => {
                 if let Some(details) = error.details.as_ref() {
-                    if deletion_cleanup_ids(details, &session_id, true).is_ok() {
+                    if deletion_cleanup_ids(details, session_id, true).is_ok() {
                         return partial_deletion_response(error, &[], &[]);
                     }
                 }
@@ -103,7 +249,7 @@ pub(super) async fn delete_conversation_session(
             Err(error) => return deletion_error(error),
         };
     }
-    let members = match crate::session_deletion::members(&catalog_path, &session_id) {
+    let members = match crate::session_deletion::members(catalog_path, session_id) {
         Ok(members) if !members.is_empty() => members,
         Ok(_) => {
             return ApiResponse::error(
@@ -117,12 +263,12 @@ pub(super) async fn delete_conversation_session(
     // A native CLI must still see its own private history to acknowledge release.
     for member in &members {
         if let Err(error) =
-            crate::external_agent::release_member_accounts_in_scope(&catalog_path, &member.id).await
+            crate::external_agent::release_member_accounts_in_scope(catalog_path, &member.id).await
         {
             return ApiResponse::error("conversation_delete_cleanup_failed", error);
         }
         if let Err(error) =
-            crate::session_deletion::release_vendor_threads(&catalog_path, &member.id).await
+            crate::session_deletion::release_vendor_threads(catalog_path, &member.id).await
         {
             return ApiResponse::error("conversation_delete_cleanup_failed", error);
         }
@@ -163,7 +309,7 @@ pub(super) async fn delete_conversation_session(
             if let Some(task) = gui.conversation_title_tasks.remove(&member.id) {
                 task.abort();
             }
-            match crate::session_deletion::member(&state, &gui, &member.id) {
+            match crate::session_deletion::member(state, &gui, &member.id) {
                 Ok(current) if current == *member => {}
                 Ok(_) => {
                     return ApiResponse::error(
@@ -174,7 +320,15 @@ pub(super) async fn delete_conversation_session(
                 Err(error) => return ApiResponse::error(error.code, error.message),
             }
         }
-        if let Err(error) = crate::session_deletion::remove_roots(&catalog_path, member) {
+        let path = catalog_path.to_owned();
+        let owned = member.clone();
+        let removal = tokio::task::spawn_blocking(move || {
+            crate::session_deletion::remove_roots(&path, &owned)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|result| result);
+        if let Err(error) = removal {
             return ApiResponse::error("conversation_delete_cleanup_failed", error);
         }
     }
@@ -186,12 +340,12 @@ pub(super) async fn delete_conversation_session(
             .collect::<Vec<_>>();
         if let Err(error) =
             gui.conversation_catalog
-                .finish_session_deletion(&catalog_path, &ids, Some(&session_id))
+                .finish_session_deletion(catalog_path, &ids, Some(session_id))
         {
             return ApiResponse::error("conversation_delete_cleanup_failed", error);
         }
     }
-    visible_catalog_response(&state.gui, &state.catalog_reader, false).await
+    ApiResponse::ok(Value::Null)
 }
 
 fn deletion_error(error: SessionServiceError) -> Json<ApiResponse> {

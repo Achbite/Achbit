@@ -15,11 +15,12 @@ import {
   isNaturalNumber,
   isPositiveNaturalNumber,
   isRecord,
+  isStringChoice,
 } from './shape';
 
 export function isApprovalReview(value: unknown): boolean {
   return isExactRecord(value, ['decision', 'reason'])
-    && ['allow', 'deny', 'ask'].includes(String(value.decision)) && isNonEmptyText(value.reason);
+    && isStringChoice(value.decision, ['allow', 'deny', 'ask']) && isNonEmptyText(value.reason);
 }
 
 export function isActivity(value: unknown): boolean {
@@ -29,10 +30,8 @@ export function isActivity(value: unknown): boolean {
     ['callId', 'tool', 'approvalReview', 'providerHosted', 'inputRejection', 'interruption', 'notExecuted', 'startedAt', 'liveOutput', 'agent'],
   )
     && isIdentifier(value.activityId)
-    && ['run', 'tool', 'providerHosted', 'approval', 'plan', 'interaction', 'agent']
-      .includes(String(value.kind))
-    && ['active', 'requested', 'waiting', 'completed', 'denied', 'rejected', 'failed', 'cancelled', 'indeterminate']
-      .includes(String(value.status))
+    && isStringChoice(value.kind, ['run', 'tool', 'providerHosted', 'approval', 'plan', 'interaction', 'agent'])
+    && isStringChoice(value.status, ['active', 'requested', 'waiting', 'completed', 'denied', 'rejected', 'failed', 'cancelled', 'indeterminate'])
     && isNonEmptyText(value.label)
     && isIdentifier(value.runId)
     && (value.callId === undefined || isIdentifier(value.callId))
@@ -41,7 +40,7 @@ export function isActivity(value: unknown): boolean {
       && /^\d+$/u.test(value.startedAt) && Number.isSafeInteger(Number(value.startedAt)))
     && (value.liveOutput === undefined || value.kind === 'tool' && value.status === 'active'
       && value.startedAt !== undefined && isLiveToolOutput(value.liveOutput))
-    && (value.tool === undefined || isToolActivity(value.tool, String(value.status)))
+    && (value.tool === undefined || isToolActivity(value.tool, value.status))
     && (value.approvalReview === undefined || value.kind === 'approval' && isApprovalReview(value.approvalReview))
     && (value.providerHosted === undefined || isProviderHostedActivity(value.providerHosted))
     && (value.kind === 'tool'
@@ -59,13 +58,13 @@ export function isActivity(value: unknown): boolean {
     && (value.kind === 'agent' ? isExactRecord(value.agent, ['agentSessionId', 'phase'], ['taskId'])
       && isIdentifier(value.agent.agentSessionId)
       && (value.agent.phase === 'updated' ? value.agent.taskId === undefined
-        : ['started', 'completed'].includes(String(value.agent.phase)) && isIdentifier(value.agent.taskId)) : value.agent === undefined);
+        : isStringChoice(value.agent.phase, ['started', 'completed']) && isIdentifier(value.agent.taskId)) : value.agent === undefined);
 }
 
 function isNotExecuted(value: unknown): value is { reason: 'cancelled' | 'dependencyFailed' | 'dependencyPending' | 'approvalRequired'; predecessorCallId?: string } {
   return isExactRecord(value, ['reason'], ['predecessorCallId'])
-    && ['cancelled', 'dependencyFailed', 'dependencyPending', 'approvalRequired'].includes(String(value.reason))
-    && (['dependencyFailed', 'dependencyPending'].includes(String(value.reason))
+    && isStringChoice(value.reason, ['cancelled', 'dependencyFailed', 'dependencyPending', 'approvalRequired'])
+    && (isStringChoice(value.reason, ['dependencyFailed', 'dependencyPending'])
       ? isIdentifier(value.predecessorCallId) : value.predecessorCallId === undefined);
 }
 
@@ -97,7 +96,7 @@ function isProviderHostedActivity(value: unknown): boolean {
 export function isFileChange(change: unknown): boolean {
   return isRecord(change)
     && isIdentifier(change.workspaceId) && isNonEmptyText(change.path)
-    && ['create', 'modify', 'delete'].includes(String(change.kind))
+    && isStringChoice(change.kind, ['create', 'modify', 'delete'])
     && [change.before, change.after].every((side) => isRecord(side) && typeof side.exists === 'boolean'
       && (!side.exists || typeof side.contentRef === 'string' || typeof side.error === 'string'));
 }
@@ -167,7 +166,7 @@ function isShellActivity(value: unknown, activityStatus: string): boolean {
 
 function isActivityResource(value: unknown): boolean {
   return isExactRecord(value, ['kind', 'label'], ['workspaceId', 'logicalPath', 'uri'])
-    && ['workspacePath', 'url', 'logicalTarget'].includes(String(value.kind))
+    && isStringChoice(value.kind, ['workspacePath', 'url', 'logicalTarget'])
     && isNonEmptyText(value.label)
     && (value.workspaceId === undefined || isIdentifier(value.workspaceId))
     && (value.logicalPath === undefined || isNonEmptyText(value.logicalPath))

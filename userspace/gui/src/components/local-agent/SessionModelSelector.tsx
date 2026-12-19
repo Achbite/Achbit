@@ -136,7 +136,7 @@ export default function SessionModelSelector({ language, profiles, connections =
           if (panelState === 'exiting') setSliderMount(key => key + 1);
           setPanelState('open');
         }}>
-        <span>{title}</span><span className="achbit-session-model__selector-effort">{effortLabel}</span><AchbitShellIcon name="chevronDown" />
+        <span>{title}</span><span className="achbit-session-model__selector-effort">{effortLabel}</span>
       </button>
       {panelState !== 'closed' && <div {...identity.part('menu')} id={menuId} ref={menuRef}
         role={open ? 'dialog' : undefined} tabIndex={-1} className="achbit-session-model__menu" data-native-overlay={open || undefined}

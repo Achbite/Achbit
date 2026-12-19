@@ -1,0 +1,127 @@
+.achbit-gui-text-dialog-backdrop {
+  position: fixed;
+  inset: 36px 0 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--ac-shadow-color) 30%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.achbit-gui-text-dialog {
+  width: min(420px, calc(100vw - 40px));
+  overflow: hidden;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 14px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+}
+
+.achbit-gui-text-dialog header,
+.achbit-gui-text-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.achbit-gui-text-dialog header {
+  border-bottom: 1px solid var(--ac-border);
+}
+
+.achbit-gui-text-dialog footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--ac-border);
+}
+
+.achbit-gui-text-dialog--delete-session > header,
+.achbit-gui-text-dialog--delete-session > footer {
+  border-color: transparent;
+}
+
+.achbit-gui-text-dialog h2 {
+  margin: 0;
+  font-size: var(--ac-font-body-large);
+}
+
+.achbit-gui-text-dialog__message,
+.achbit-gui-text-dialog__error {
+  margin: 0;
+  padding: 16px 14px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+  line-height: 1.55;
+}
+
+.achbit-gui-text-dialog__error {
+  padding-top: 0;
+  color: var(--ac-danger);
+  overflow-wrap: anywhere;
+}
+
+.achbit-gui-text-dialog label {
+  display: grid;
+  gap: 7px;
+  padding: 16px 14px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+}
+
+.achbit-gui-text-dialog input {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 9px;
+  outline: 0;
+  background: var(--ac-surface);
+  color: var(--ac-foreground);
+}
+
+.achbit-gui-text-dialog input:focus {
+  border-color: var(--ac-border-strong, var(--line));
+  box-shadow: none;
+}
+
+.achbit-gui-session-move { max-height: calc(100dvh - 40px); overflow-y: auto; }
+.achbit-gui-session-move > p, .achbit-gui-session-move > [role="alert"] { margin: 8px 16px; }
+.achbit-gui-session-move select {
+  width: 100%;
+  min-height: 36px;
+  overflow-y: auto;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-control);
+  background: var(--ac-surface-raised);
+  color: var(--ac-foreground);
+  font: inherit;
+}
+.achbit-gui-session-move option { padding: 5px 8px; }
+.achbit-gui-text-dialog--delete-session:has(> .achbit-gui-delete-body) {
+  display: grid;
+  min-height: min(196px, calc(100dvh - 32px));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 32px);
+}
+.achbit-gui-delete-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--ac-font-caption);
+  line-height: 1.55;
+}
+.achbit-gui-delete-body > * { flex: none; }
+.achbit-gui-delete-body > :first-child { margin-block-start: auto; }
+.achbit-gui-delete-body > :last-child { margin-block-end: auto; }
+.achbit-gui-delete-body :is(p, ul) { margin: 0; padding-block: 0; }
+.achbit-gui-delete-body > p { padding-inline: 0; }
+.achbit-gui-delete-impact { display: grid; gap: 6px; }
+.achbit-gui-delete-impact details[open] > :not(summary) { margin-top: 6px; }
+.achbit-gui-delete-impact ul { padding-inline-start: 1.5em; }
+.achbit-gui-delete-impact summary { cursor: pointer; }
+.achbit-gui-text-dialog--delete-session:has(> .achbit-gui-delete-body) > :is(header, footer) { min-height: 52px; box-sizing: border-box; }
+.achbit-gui-text-dialog--delete-session:has(> .achbit-gui-delete-body) > footer { flex-wrap: wrap; }

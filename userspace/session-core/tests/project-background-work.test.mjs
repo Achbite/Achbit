@@ -4,6 +4,9 @@ import { messageCommand, readEvents, waitUntil, providerEvent } from './local-ag
 import assert from 'node:assert/strict';
 import { projectTranscriptFacts, projectSessionHistory } from '../dist/local-agent/reducer.js';
 import { journalModelViews } from '../dist/local-agent/modelView.js';
+import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
+import { achbitProductComponents } from '../dist/local-agent/productInstructions.js';
+import { responseStyleInstruction } from '../dist/local-agent/responseStyle.js';
 
 
 
@@ -107,7 +110,8 @@ test('an acceptance refusal stays private and a signed acceptance is visible in 
       yield call(request,signed?'signed':'pending','agent',{action:'projectPublish',kind:'acceptance'});
     } else yield answer(request,signed?'All signed':'Premature approval');
     yield done(request);
-  },{collaboration:rpc});
+  }, { collaboration: rpc, configurations: new SessionConfigurationRegistry(undefined, achbitProductComponents),
+    extraInstructions: responseStyleInstruction({ emoji: 'off' }) });
   await fixture.service.submit({schemaVersion:'achbit.command.v3',type:'session.collaboration.set',sessionId,commandId:'planner',role:'planner'});
   await fixture.service.submitProject(messageCommand(sessionId,'partial','First return'),'r1',false,true);
   const interim=await completed(fixture.service,sessionId);
@@ -115,10 +119,17 @@ test('an acceptance refusal stays private and a signed acceptance is visible in 
   signed=true; publish=true;
   await fixture.service.submitProject(messageCommand(sessionId,'signed','Last signed return'),'r2',false,true);
   const final=await completed(fixture.service,sessionId);
-  const replay=projectSessionHistory(sessionId,await readEvents(fixture.journal,sessionId));
+  const saved=await readEvents(fixture.journal,sessionId);
+  const replay=projectSessionHistory(sessionId,saved);
   for (const view of [final,replay]) {
     assert.deepEqual(view.messages.filter(m=>m.role==='assistant').map(m=>[m.content,m.publicationKind]),[['All signed','acceptance']]);
   }
+  const receipts = saved.filter(event => event.type === 'context.composed').map(event => event.payload);
+  assert.deepEqual(receipts.map(r => r.outputAudience), ['internal', 'internal', 'internal', 'acceptance']);
+  assert.deepEqual(receipts.map(r => r.messages.some(m => m.contributionId === 'instruction:achbit.response-style')),
+    [false, false, false, true]);
+  assert.deepEqual(fixture.requests.get(sessionId).map(r => r.messages.some(m => m.content.includes('<response_style>'))),
+    [false, false, false, true]);
 });
 
 test('an assignment-needed bus notification wakes the planner while the sending task is still parked', async t=>{
@@ -207,6 +218,36 @@ test('a logical project wait accepts only the current attempt confirmed by its o
   });
   const summarized = summary.request.messages.find(m => m.role === 'tool' && m.providerCallId === 'pending-result');
   assert.deepEqual(JSON.parse(summarized.content),JSON.parse(result.content), 'pressure compaction can be the first view that receives the confirmed result');
+});
+
+test('only coordinator wake-ups retain personal style for a possible public answer', async t => {
+  const id = 'session:assignment-style';
+  const f = await serviceFixture(t, id, async function*({ request }) {
+    yield answer(request, 'Acknowledged.');
+    yield done(request);
+  }, {
+    configurations: new SessionConfigurationRegistry(undefined, achbitProductComponents),
+    extraInstructions: responseStyleInstruction({ emoji: 'off' }),
+    collaboration: async (action, address, signal) => {
+      if (action === 'project.context') return { projectId: 'p', memberId: 'M' };
+      if (action === 'message.wait') await new Promise(resolve => signal.aborted ? resolve() : signal.addEventListener('abort', resolve, { once: true }));
+      return { throughSequence: 0, deliveries: [] };
+    },
+  });
+  async function assign(runId, duty, requiresPlanner) {
+    const reply = await f.service.submitProject(messageCommand(id, 'cmd:' + runId, 'Review assignment.'), runId, duty, requiresPlanner);
+    assert.equal(reply.status, 'accepted');
+    await completed(f.service, id);
+  }
+  await assign('member', false, false);
+  await f.service.submit({ schemaVersion: 'achbit.command.v3', type: 'session.collaboration.set', sessionId: id, commandId: 'role', role: 'planner' });
+  await assign('ordinary-assignment', false, false);
+  await assign('duty', true, true);
+  await assign('coordinator-wake', false, true);
+  const runs = (await readEvents(f.journal, id)).filter(e => e.type === 'run.started');
+  assert.deepEqual(runs.map(e => [e.runId, e.payload.runtimeSnapshot.instructions.some(item => item.id === 'achbit.response-style')]),
+    [['member', false], ['ordinary-assignment', false], ['duty', false], ['coordinator-wake', true]]);
+  assert.ok(f.requests.get(id).every(request => !textOf(request).includes('<response_style>')));
 });
 
 test('read-only project duty leaves an addressed question for the next member allowed to answer', async t => {

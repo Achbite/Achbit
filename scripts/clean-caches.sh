@@ -149,7 +149,8 @@ fail_if_macos_package_running() {
   local target
   local matches
   for target in "${targets[@]}"; do
-    matches="$(process_matches_path "$target" || true)"
+    matches="$(process_matches_path "$target")" ||
+      fail "cannot check running processes; macOS package outputs were not removed."
     if [ -n "$matches" ]; then
       printf '%s\n' "$matches" >&2
       fail "packaged Achbit process is still running; quit the app before cleaning macOS package outputs."

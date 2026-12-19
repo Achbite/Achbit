@@ -39,10 +39,20 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
   };
   const takePng = async n => {await openMore();await click(part('save'));await until(`window.readerWorkbench.designImages.length===${n}`);};
   await cmd('Emulation.setDeviceMetricsOverride',{width:1380,height:850,deviceScaleFactor:1,mobile:false});
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
   await navigate('reader-workbench',{artifactOpening:'design'});
   await until(`document.querySelector('${part('contents')}')`);
   await settle(s=>s.heading==='系统指令' && !s.standalone);
   assert(await disabled(part('previous')));assert(!await disabled(part('next')));
+  const visibility = part => `getComputedStyle(document.querySelector('${card} ${part}')).visibility`;
+  const header = visibility('.interactive-preview__controls'), tweak = visibility('.preview-design__tweak');
+  const idle = await evaluate(`({header:${header}, tweak:${tweak}, navigation:${visibility('.preview-design__nav')},
+    background:getComputedStyle(document.querySelector('${card} .preview-design')).backgroundColor})`);
+  await record('design-idle', idle, idle.header === 'hidden' && idle.tweak === 'hidden'
+    && idle.navigation === 'visible' && idle.background === 'rgba(0, 0, 0, 0)');
+  const position = await evaluate(`document.querySelector('${card} iframe').getBoundingClientRect().toJSON()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: position.x + 16, y: position.y + 16 });
+  await until(`${header} === 'visible' && ${tweak} === 'visible'`);
   assert(await evaluate(`!document.querySelector('.local-agent__reader:not([hidden])') && getComputedStyle(document.querySelector('${card} .interactive-preview__controls')).visibility==='visible'`));
   const toolbar = await evaluate(`(() => {
     const preview = document.querySelector('${card}');
@@ -52,6 +62,7 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
       border: getComputedStyle(preview.querySelector('.interactive-preview__body')).borderTopWidth };
   })()`);
   assert.equal(toolbar.border, '0px');
+  assert.deepEqual(toolbar.frame, position, 'revealing the header and adjustments must not move the frame');
   assert.ok(toolbar.expand.width > 0 && toolbar.more.right <= toolbar.expand.left && toolbar.title.right <= toolbar.more.left);
   assert.ok(toolbar.expand.bottom <= toolbar.frame.top && toolbar.expand.right <= toolbar.frame.right + 1);
   assert.ok(Math.abs(toolbar.more.top - toolbar.expand.top) < 1, 'preview actions should share one row');
@@ -88,6 +99,10 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
   await record('design-export-and-independent-reader',{png,secondary,reset},true);
   await navigate('preview-layout',{inline:'scenes'});await until(`document.querySelector('${part('tweaks')}')`);
   await evaluate('window.previewLayout.configure(310,18,1.25)');await frame();
+  await click('#outside');
+  await until(`${header} === 'hidden' && ${tweak} === 'hidden'`);
+  await key('Tab');
+  await until(`${header} === 'visible' && ${tweak} === 'visible'`);
   // Initial fitting can still move the dock after zoom changes.
   await stableHit(part('tweaks'));await click(part('tweaks'));
   await until(`document.querySelector('${part('reset-tweaks')}')`);

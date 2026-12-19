@@ -206,6 +206,8 @@ export async function runAgentLoop(
           events: modelContextEvents(snapshot.events),
           historyEvents: snapshot.events,
           projectReply,
+          outputAudience: audience,
+          child: Boolean(snapshot.state.agentContext),
           responseConstraint: 'normal',
           instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,

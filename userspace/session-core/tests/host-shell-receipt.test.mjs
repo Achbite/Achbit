@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readHostShellReceipt } from '@achbit/protocol';
+import { isHostShellReceipt, isManagedProcessSnapshot, isProcessActivity, readHostShellReceipt } from '@achbit/protocol';
 import { processResult, toolResultContent } from '../dist/local-agent/modelToolResult.js';
 import { emptySessionState, reduceSession } from '../dist/local-agent/reducer.js';
 
@@ -34,6 +34,26 @@ for (const [code, primary, outcome] of [[0, null, 'exited'], [1, 'powershell_exi
     assert.deepEqual(state.activities[`tool:${callId}`].tool.process.host, wanted); assert.deepEqual(result, original);
   });
 }
+test('managed process and delivery states require scalar values', () => {
+  const job = { sessionId, runId, callId, jobId: 'job:test', command: 'fixture', toolName: 'bash',
+    revision: 2, targets: [], status: 'completed', startedAt: '1', completedAt: '2',
+    output: { stdout: '', stderr: '', stdoutBytes: 0, stderrBytes: 0, truncated: false } };
+  assert.ok(isManagedProcessSnapshot(job));
+  assert.equal(isManagedProcessSnapshot({ ...job, status: ['completed'] }), false);
+  assert.ok(isProcessActivity({ ...job, delivery: 'pending' }));
+  assert.equal(isProcessActivity({ ...job, delivery: ['pending'] }), false);
+});
+
+test('shell receipts validate command outcomes and nested legacy error fields without coercion', () => {
+  const receipt = { executionScope: 'host', commandOutcome: 'cancelled', tempCleanup: 'removed' };
+  assert.ok(isHostShellReceipt(receipt));
+  assert.equal(isHostShellReceipt({ ...receipt, commandOutcome: ['cancelled'] }), false);
+  const invalid = legacy(1, 'powershell_exit_nonzero');
+  invalid.details.executionResult.outcome = ['failed'];
+  assert.equal(readHostShellReceipt(source, invalid), undefined);
+  assert.equal(readHostShellReceipt(source, legacy(1, ['powershell_exit_nonzero'])), undefined);
+});
+
 test('unconfirmed, mismatched and active receipts cannot be promoted to an exit', () => {
   for (const patch of [{toolName:'container'},{scope:'workspace'},{attemptId:'other'},{status:'active'},{errorCode:'unrelated'}])
     assert.equal(readHostShellReceipt({...source,...patch},legacy(0)), undefined);

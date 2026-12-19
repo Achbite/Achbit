@@ -113,6 +113,7 @@ test('structured parts display content, shell fields and errors without routing 
   const listing = part('{"entries":[{"kind":"file","name":"notes.json","id":"private-inode"}]}');
   assert.match(listing, /notes\.json/);
   assert.doesNotMatch(listing, /private-inode/);
+  assert.match(part('{"entries":[{"kind":["file"],"name":"notes.json"}]}'), /No readable text/);
   assert.match(part('page one\n', false), /page one/);
   assert.match(part('{"_meta":{"traceId":"abc"}}'), /No readable text/);
 });

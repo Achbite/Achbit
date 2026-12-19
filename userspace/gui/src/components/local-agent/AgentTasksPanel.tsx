@@ -8,7 +8,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CONVERSATION_COMMAND_VERSION, type AgentChildProjection, type AgentTaskProjection,
   type PlanResponse, type SessionProjection, type ShellAuthorizationScope, type UserSettings } from '@achbit/protocol';
 import { localizedError, t, type UiLanguage } from '../../i18n';
-import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
+import { MarkdownContent, MarkdownInline, ReadingMarkdown } from './BufferedMarkdown';
 import { ComposerDecisionPanels, ComposerQuestionPrompt } from './ComposerDecisionPanels';
 import { submitReplyOnEnter } from './replyKeyboard';
 import { observeComposerTextareaWidth, resizeComposerTextarea } from './conversationComposerBoundary';
@@ -246,7 +246,8 @@ export function AgentConversationHistory({ projection, language, expanded, tasks
     })}
     {tasks?.filter(task => !task.childRunId || !displayed.has(task.childRunId)).map(task =>
       <AgentAssignment key={task.taskId} task={task} language={language} current={task === tasks.at(-1)}>
-        {task.result?.content && <MarkdownContent>{task.result.content}</MarkdownContent>}
+        {task.result?.content && <ReaderMessage author="assistant" itemId={task.result.finalMessageId}>
+          <MarkdownContent>{task.result.content}</MarkdownContent></ReaderMessage>}
       </AgentAssignment>)}
     {tasks && !tasks.length && !rounds.length && <p>{t(language, 'collaboration.memberHistory.empty')}</p>}
     {projection.fileChangeRounds?.filter(change=>!recentRoundLimit || visibleRounds.some(round=>round.runId===change.runId)).map(round => <FileChanges key={round.runId} activities={roundChangeActivities(projection, round.runId)} />)}
@@ -265,11 +266,13 @@ function MemberConversationRound({label,title,latest,render}:{label:string;title
 
 function AgentAssignment({ task, language, current, children }: { task: AgentTaskProjection; language: UiLanguage; current: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(current || task.status === 'completed');
+  const preview = !open && task.text ? memberReadingPreview(task.text, 120) : '';
   return <details className="project-history-task" open={open} onToggle={event => {
     if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
   }}>
-    <DisclosureSummary><strong>{task.text || t(language,'agent.team.input')}</strong>
+    <DisclosureSummary><strong>{preview ? <MarkdownInline>{preview}</MarkdownInline> : t(language, 'agent.team.input')}</strong>
       <small>{t(language, agentMemberStatusKey(task.status))}</small></DisclosureSummary>
+    {open && task.text && <ReadingMarkdown text={task.text}/>}
     <div className="agent-tasks__round">{children}</div>
   </details>;
 }

@@ -25,6 +25,10 @@ test('a bound reader offers optional search without adding history or model gran
   assert.ok(!JSON.stringify(request.messages).includes('session:other'));
   assert.ok(!JSON.stringify(request.messages).includes('Scoped history'));
   const scope=toolCodec.sessionReadScope;
+  assert.ok(sessionReadAllowed(scope, {sessionId: input.sessionId}));
+  for (const view of [['around'], ['tools'], null]) {
+    assert.equal(sessionReadAllowed(scope, {sessionId: input.sessionId, view}), false);
+  }
   assert.ok(sessionReadAllowed(scope,{view:'tools',sessionId:input.sessionId}));
   assert.ok(!sessionReadAllowed(scope,{view:'tools'}));
   assert.ok(sessionReadAllowed(scope,{view:'search',query:'缓存'}));

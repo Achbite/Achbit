@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn file_versions_archive_bytes_and_preserve_logical_identity() {
         let root = std::env::temp_dir().join(
-            crate::utils::new_runtime_ref("artifact-resource")
+            crate::new_runtime_ref("artifact-resource")
                 .unwrap()
                 .replace(':', "-"),
         );

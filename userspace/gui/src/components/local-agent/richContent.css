@@ -18,33 +18,71 @@
 .conversation-markdown blockquote { margin-inline: 0; padding-left: 1em; border-left: 2px solid var(--ac-border); color: var(--ac-muted); }
 .conversation-markdown hr { height: 1px; margin: 1.6em 0; border: 0; background: var(--ac-border); }
 .conversation-markdown :not(pre) > code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); overflow-wrap: anywhere; }
-/* The chat reading style is scoped to the transcript, independent of document previews. */
-.local-agent__transcript .conversation-markdown {
-  font-family: var(--ac-font-ui); font-weight: 400; line-height: 1.8;
+/* Share the reading rhythm across conversations, member histories and bus messages.
+   Document previews keep the base Markdown styles and their own page geometry. */
+:is(.local-agent__transcript, .agent-tasks__transcript, .project-bus-body) .conversation-markdown {
+  font-weight: 400; line-height: 1.65;
   color: var(--ac-foreground-strong); font-kerning: normal;
-  -webkit-font-smoothing: antialiased;
+  -webkit-font-smoothing: auto;
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: var(--ac-weight-semibold); color: inherit; line-height: 1.4;
+    margin-block: 1.16em .34em; text-wrap: pretty;
+  }
+  & h2 { font-size: 1.25em; }
+  & h3 { font-size: 1.1em; }
+  & strong { font-weight: var(--ac-weight-semibold); }
+  & :is(p, ul, ol, blockquote) { margin-block: .5em; }
+  & :is(ul, ol) { padding-inline-start: 1.78em; }
+  & li::marker { color: currentColor; }
+  & li > :is(p, ul, ol) { margin-block: .2em; }
+  & li + li { margin-top: .03em; }
+  & li:has(> :is(p, pre, ul, ol, .conversation-code)) + li { margin-top: .35em; }
+  @media (forced-colors: none) {
+    & a[href]:link {
+      color: light-dark(
+        color-mix(in srgb, var(--ac-accent-blue-light) 85%, var(--ac-foreground-strong)),
+        color-mix(in srgb, var(--ac-accent-blue-dark) 40%, var(--ac-foreground-strong))
+      );
+    }
+  }
+  & :not(pre) > code {
+    font: .92em/1.45 var(--ac-font-code); padding: 0 .4em; border-radius: .44em;
+    background: color-mix(in srgb, currentColor 9.5%, transparent); color: inherit;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  }
+  @media (prefers-contrast: more) {
+    & :not(pre) > code { outline: 1px solid var(--ac-muted); }
+  }
+  & > .conversation-table { margin-block: .4em 1em; }
+  & > p:has(+ .conversation-table) { margin-bottom: 0; }
+  & > p + .conversation-table { margin-top: 0; }
+  & .conversation-table-scroll table { font-size: .94em; }
+  & .conversation-table :is(th, td) { line-height: 1.65; }
+  & .conversation-table td { padding-block: .69em; }
+  & .conversation-table :is(th, td) p { margin: 0; }
+  & .conversation-table [data-column='label'] { min-width: min(10em, 26cqi); }
+  & .conversation-table [data-column='prose'] { min-width: min(16em, 45cqi); }
+  & > :first-child { margin-top: 0; }
+  & > :last-child { margin-bottom: 0; }
 }
-.local-agent__transcript .conversation-markdown :is(h1, h2, h3, h4, h5, h6) {
-  font-weight: var(--ac-weight-semibold); color: inherit; line-height: 1.45;
-  margin-block: 1.35em .55em; text-wrap: pretty;
+.conversation-markdown ul[data-file-links] {
+  padding-inline-start: 0; list-style: none;
+  & li + li { margin-top: .25em; }
+  & a[href] {
+    display: inline-block; position: relative; vertical-align: top;
+    box-sizing: border-box; max-width: 100%; padding-inline-start: 1.48em;
+    -webkit-user-select: text; user-select: text;
+  }
+  & a[href] > svg {
+    position: absolute; inset-inline-start: 0; top: .25em;
+    width: 1.15em; height: 1.15em;
+  }
+  @media (forced-colors: none) and (prefers-contrast: no-preference) {
+    & a[href]:not(:hover, :focus-visible) { text-decoration-line: none; }
+  }
 }
-.local-agent__transcript .conversation-markdown > :first-child { margin-top: 0; }
-.local-agent__transcript .conversation-markdown strong { font-weight: var(--ac-weight-semibold); }
-.local-agent__transcript .conversation-markdown > p > strong:only-child { font-size: 1.08em; }
-.local-agent__transcript .conversation-markdown :not(pre) > code {
-  font: .91em/1.5 var(--ac-font-code); padding: 0 .4em; border-radius: .44em;
-  background: color-mix(in srgb, var(--ac-foreground-strong) 9.5%, transparent);
-  color: inherit;
-  -webkit-box-decoration-break: clone; box-decoration-break: clone;
-}
-.local-agent__transcript .conversation-markdown li::marker { color: color-mix(in srgb, currentColor 73%, transparent); }
-.local-agent__transcript .conversation-markdown :is(ul, ol) { padding-inline-start: 1.36em; }
-.local-agent__transcript .conversation-markdown li + li { margin-top: .82em; }
 /* On Windows inline code can fill almost the entire line box. Tight lists have no paragraph spacing. */
 .local-agent__transcript[data-platform='windows'] .conversation-markdown li > .conversation-code { margin-block: .35em; }
-@media (prefers-contrast: more) {
-  .local-agent__transcript .conversation-markdown :not(pre) > code { outline: 1px solid var(--ac-muted); }
-}
 /* Scroll overlong inline math locally. The grid exports the math baseline; compensated
    ink space keeps ordinary italic subscripts and fraction glyphs out of the scrollbars. */
 .conversation-markdown :not(.katex-display) > .katex {
@@ -134,11 +172,10 @@
 /* Opaque cells also cover scrolled text under the pinned first column. */
 .local-agent__transcript .conversation-table :is(th, td) {
   background: var(--conversation-paper, var(--ac-surface));
-  color: inherit; line-height: 1.65;
+  color: inherit;
   border-bottom-color: color-mix(in srgb, currentColor 5%, transparent);
 }
 .local-agent__transcript .conversation-table th { border-bottom-color: color-mix(in srgb, currentColor 12%, transparent); }
-.local-agent__transcript .conversation-table td { padding-block: .65em; }
 .conversation-table [data-column='label'] { min-width: 12em; }
 .conversation-table [data-column='prose'] { min-width: 19em; }
 .conversation-table-scroll tr[data-pin-leading] > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
@@ -216,6 +253,10 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
   align-items: center;
   gap: 8px;
   padding-inline-end: 6px;
+  border-radius: var(--ac-radius-control);
+}
+.conversation-changes--round .conversation-changes-header:is(:hover, :has(> button:focus-visible)) {
+  background: var(--ac-surface-hover);
 }
 .local-agent .conversation-changes--round .conversation-changes-heading {
   flex: 1;
@@ -229,6 +270,10 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 }
 .conversation-changes--round .conversation-changes-heading > span:first-of-type { flex: 0 1 auto; }
 .conversation-changes--round .conversation-changes-heading strong { font-weight: var(--ac-weight-semibold); }
+.conversation-changes--round .conversation-changes-heading:focus-visible strong {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
 .conversation-changes-stats { display: flex; gap: 3px 8px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
 .conversation-changes-stats small { margin: 0; font-size: var(--ac-font-caption); }
 .conversation-changes--round .conversation-review-changes {

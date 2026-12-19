@@ -4,7 +4,33 @@ import { SessionService, emptySessionState, projectSession } from '../../session
 import { reduceAgentLifetime } from '../../session-core/dist/local-agent/agentLifecycle.js';
 import { InMemoryCommandJournal } from '../../session-core/tests/support/memoryJournal.mjs';
 import { emptyKernel, fakeRunPreparation, messageCommand, providerEvent, waitForProjection } from '../../session-core/tests/local-agent-fixtures.mjs';
-import { decodeGuiProjection, installGuiFetch, loadGuiModelStore } from './gui-projection-contract.mjs';
+import { decodeGuiProjection, installGuiFetch, loadGuiModelStore, loadGuiModules } from './gui-projection-contract.mjs';
+
+test('command status must be a string even when an array would stringify to rejected', async (t) => {
+  const [{ decodeCommandReply }] = await loadGuiModules(t, ['/src/services/local-agent/catalog.ts']);
+  const reply = { schemaVersion: 'achbit.command-reply.v3', sessionId: 's', commandId: 'c', revision: 1, status: 'rejected' };
+  assert.equal(decodeCommandReply(reply).status, 'rejected');
+  assert.throws(() => decodeCommandReply({ ...reply, status: ['rejected'] }), /conversation_command_reply_invalid/);
+});
+
+test('GUI decisions and activities reject non-string enum fields before branching on them', async (t) => {
+  const [{ isInteraction }, { isApprovalReview, isActivity }] = await loadGuiModules(t, [
+    '/src/services/local-agent/decisions.ts', '/src/services/local-agent/activities.ts',
+  ]);
+  const question = { interactionId: 'i', runId: 'r', callId: 'c', sequence: 1, createdAt: '1',
+    prompt: 'Continue?', allowFreeform: false, kind: 'question', mode: 'wait', status: 'pending' };
+  const activity = { activityId: 'a', runId: 'r', sequence: 1, label: 'Starting', kind: 'run', status: 'active' };
+  for (const [validate, record, fields] of [
+    [isInteraction, question, ['kind', 'status', 'mode']],
+    [isActivity, activity, ['kind', 'status']],
+    [isApprovalReview, { decision: 'deny', reason: 'Out of scope' }, ['decision']],
+  ]) {
+    assert.equal(validate(record), true);
+    for (const field of fields) {
+      assert.equal(validate({ ...record, [field]: [record[field]] }), false, field);
+    }
+  }
+});
 
 test('a worker projection preserves the optional named helper and still rejects invalid task fields', async () => {
   const project = (helperId) => {

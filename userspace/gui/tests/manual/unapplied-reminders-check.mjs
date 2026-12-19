@@ -10,6 +10,8 @@ export async function checkUnappliedReminders({ navigate, evaluate, until, click
   await navigate('status-reminders'); await until(button('history'));
   words = await text(); await record('passive-seen-quiet-on-reentry', { words }, words.includes('未发送消息记录（1）') && !words.includes('条消息未处理') && !words.includes('恢复到草稿'));
   await evaluate(`${button('history')}.focus()`); await key('Enter'); await until(`${button('history')}.getAttribute('aria-expanded')==='true'`);
+  const actions = await evaluate(`[...document.querySelectorAll('#reminders [data-ui-action]')].map(el => el.dataset.uiAction.split('.').at(-1))`);
+  await record('single-unapplied-history', { actions }, actions.includes('restore-all') && actions.includes('copy') && !actions.includes('restore'));
   await click(sel('restore-all')); const draft = await evaluate('document.querySelector(".fixture-draft").value');
   await record('history-keyboard-and-restore', { draft }, draft === '保留的未处理消息 old\nOriginal unsent text');
   await click('#reset'); await click(sel('dismiss')); await navigate('status-reminders');

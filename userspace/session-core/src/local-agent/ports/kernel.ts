@@ -77,7 +77,7 @@ export class HttpKernelPort extends LocalAgentHttpPort implements KernelPort {
           const progress = frame.progress;
           if (progress.type === 'started') {
             if (typeof progress.startedAt !== 'string' || !/^\d+$/u.test(progress.startedAt)) throw new Error('kernel_execution_started_invalid');
-          } else if (progress.type !== 'output' || !['stdout', 'stderr'].includes(String(progress.stream))
+          } else if (progress.type !== 'output' || (progress.stream !== 'stdout' && progress.stream !== 'stderr')
             || !Number.isSafeInteger(progress.offset) || Number(progress.offset) < 0 || !Array.isArray(progress.bytes)
             || !progress.bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
             throw new Error('kernel_execution_output_invalid');

@@ -840,7 +840,7 @@ impl ToolCatalogSnapshot {
                 ));
             }
         }
-        let snapshot_ref = match crate::utils::new_runtime_ref("kernel-catalog") {
+        let snapshot_ref = match crate::new_runtime_ref("kernel-catalog") {
             Ok(reference) => reference,
             Err(message) => {
                 return Err(rollback_installation(

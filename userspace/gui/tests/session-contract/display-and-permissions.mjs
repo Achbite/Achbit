@@ -148,6 +148,14 @@ test('the context indicator renders shared Agent usage on each fresh mount', asy
   }, contextCompositions: [], contextOpen: false, setContextOpen() {}, rootRef: { current: null }, onToggle() {} };
   const first = renderToStaticMarkup(createElement(ContextUsageControl, props));
   assert.match(first, /16%/);
+  assert.match(first, /role="tooltip"[^>]*>16% · 156,903 \/ 1,000,000 Token</);
+  assert.doesNotMatch(first, / title=/, 'one anchored tooltip, no second native tooltip');
+  for (const [inputTokens, threshold] of [[1, '&lt;1%'], [999999, '&gt;99%']]) {
+    const html = renderToStaticMarkup(createElement(ContextUsageControl, {
+      ...props, contextUsage: { ...props.contextUsage, inputTokens, outputTokens: 0 },
+    }));
+    assert.ok(html.includes(threshold), 'only exact empty and full readings display 0% or 100% on the trigger');
+  }
   assert.equal(renderToStaticMarkup(createElement(ContextUsageControl, props)), first);
   const unavailable = renderToStaticMarkup(createElement(ContextUsageControl, { ...props, contextUsage: null }));
   assert.doesNotMatch(unavailable, /16%/);

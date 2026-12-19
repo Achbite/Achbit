@@ -170,6 +170,10 @@ pub(crate) async fn conversation_read(
     Path(session_id): Path<String>,
     Json(mut body): Json<Value>,
 ) -> Response {
+    if let Err(error) = check_session_write(&host.gui.lock().expect("gui state lock"), &session_id)
+    {
+        return session_service_error(error).into_response();
+    }
     let Some(query) = body.as_object_mut() else {
         return ApiResponse::error(
             "conversation_read_invalid",
@@ -260,6 +264,10 @@ pub(crate) struct RemoveProjectOptions {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DeleteConversationOptions {
     inactive_preview: Option<String>,
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    retry_cleanup: bool,
 }
 
 const INPUT_FILE_THRESHOLD: usize = 32 * 1024;
@@ -283,6 +291,10 @@ pub(crate) async fn conversation_projection_get(
     Path(session_id): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Json<ApiResponse> {
+    if let Err(error) = check_session_write(&state.gui.lock().expect("gui state lock"), &session_id)
+    {
+        return session_service_error(error);
+    }
     let desktop = headers
         .get(axum::http::header::ACCEPT)
         .and_then(|h| h.to_str().ok())

@@ -1,4 +1,12 @@
+use super::environment::PRIVATE_HOST_ENV;
+#[cfg(target_os = "macos")]
+use super::scope::macos_process_group_has_no_live_members;
 use super::*;
+use portable_pty::CommandBuilder;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+#[cfg(unix)]
+use std::process::Stdio;
 
 #[test]
 fn model_shells_drop_ambient_host_credentials_and_retain_other_host_environment() {

@@ -2,14 +2,14 @@
 
 [package]
 name = "achbit-gui-tauri-shell"
-version = "0.8.6"
+version = "0.8.7"
 edition = "2021"
 license = "MIT"
 rust-version = "1.86"
 
 [features]
 default = []
-debug-control = ["achbit-host-connection/debug-control", "objc2-web-kit/WKContentWorld", "objc2-web-kit/WKFrameInfo", "objc2-app-kit/NSApplication", "objc2-app-kit/objc2-core-graphics", "dep:objc2-core-graphics"]
+debug-control = ["achbit-host-connection/debug-control", "objc2-web-kit/WKContentWorld", "objc2-web-kit/WKFrameInfo", "objc2-app-kit/NSApplication", "objc2-foundation/NSProcessInfo", "dep:objc2-core-graphics"]
 
 [[bin]]
 name = "Achbit"
@@ -67,7 +67,7 @@ dispatch2 = "0.3"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGImage", "CGGeometry"], optional = true }
 block2 = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKNavigationDelegate", "WKSnapshotConfiguration", "block2"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSSavePanel", "block2", "NSWindow", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSWorkspace", "NSPanel", "NSGraphics", "NSColor", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSSavePanel", "block2", "NSWindow", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSWorkspace", "NSPanel", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "NSColor", "NSView"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL", "NSData", "NSDictionary", "NSError", "NSBundle"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

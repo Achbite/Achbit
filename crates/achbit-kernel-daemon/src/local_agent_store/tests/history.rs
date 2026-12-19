@@ -804,3 +804,47 @@ fn history_writer_does_not_interrupt_journal_or_command_append() {
         assert_eq!(facts[1]["sequence"], 2);
     }
 }
+
+#[test]
+fn agent_lifecycle_rejects_a_gap_in_omitted_message_bodies() {
+    let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
+    let id = "session:missing-middle";
+    journal
+        .create_session(id, "Owner", &json!([]), None, None)
+        .unwrap();
+    for message in ["one", "two"] {
+        journal
+            .append(&json!({"type":"message.committed","sessionId":id,
+          "payload":{"messageId":message,"role":"user","content":"body"}}))
+            .unwrap();
+    }
+    journal
+        .lock()
+        .unwrap()
+        .execute(
+            "DELETE FROM session_events WHERE session_id=?1 AND sequence=2",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(
+        journal.reader.read_agent_lifecycle(id).unwrap_err().code,
+        "session_event_sequence_gap"
+    );
+}
+
+#[test]
+fn directory_references_keep_malformed_payloads_visible_to_validation() {
+    let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
+    let id = "session:invalid-reference";
+    journal
+        .create_session(id, "A", &json!([]), None, None)
+        .unwrap();
+    journal.lock().unwrap().execute_batch(
+        "PRAGMA ignore_check_constraints=ON;
+         UPDATE session_events SET event_type='message.committed', payload_json='{' WHERE sequence=1;"
+    ).unwrap();
+    let error = journal
+        .visit_directory_references(&Default::default(), |_, _, _| {})
+        .unwrap_err();
+    assert_eq!(error.code, "session_directory_reference_read_failed");
+}

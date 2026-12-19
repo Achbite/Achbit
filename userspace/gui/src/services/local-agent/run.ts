@@ -11,7 +11,7 @@ import {
 import { isWorkspaceBindings } from './catalog';
 import { isPlanReference } from './decisions';
 import { isLocalAgentError } from './activities';
-import { isNullable, isArrayOf, isExactRecord, isIdentifier, isNonEmptyText, isNaturalNumber } from './shape';
+import { isNullable, isArrayOf, isExactRecord, isIdentifier, isNonEmptyText, isNaturalNumber, isStringChoice } from './shape';
 
 function isAgentCapabilities(value: unknown): boolean {
   return isExactRecord(value, ['messaging', 'continuation', 'delegation'])
@@ -83,13 +83,13 @@ export function isRun(value: unknown): boolean {
     && (value.hostBinding === undefined || (isExactRecord(value.hostBinding, ['hostInstanceId', 'windowLabel'])
       && isIdentifier(value.hostBinding.hostInstanceId) && isIdentifier(value.hostBinding.windowLabel)))
     && (value.reasoningEffort === undefined || isReasoningEffort(value.reasoningEffort))
-    && (value.thinking === undefined || ['enabled', 'disabled'].includes(String(value.thinking)))
+    && (value.thinking === undefined || isStringChoice(value.thinking, ['enabled', 'disabled']))
     && isWorkspaceBindings(value.workspaceBindings)
     && RUN_PROJECTION_STATUSES.includes(
       value.status as typeof RUN_PROJECTION_STATUSES[number],
     )
     && (value.waitingReason === undefined
-      || ['approval', 'userInput', 'plan'].includes(String(value.waitingReason)));
+      || isStringChoice(value.waitingReason, ['approval', 'userInput', 'plan']));
 }
 
 export function isCollaborationRole(value: unknown): boolean {
@@ -117,11 +117,11 @@ export function isProviderAttempt(value: unknown): boolean {
   return isExactRecord(value, ['providerRequestId', 'providerAttemptId', 'attempt', 'purpose', 'phase', 'runId', 'updatedAt'], ['error', 'retryAt', 'timing'])
     && ['providerRequestId', 'providerAttemptId', 'runId'].every((key) => isIdentifier(value[key]))
     && Number.isInteger(value.attempt) && Number(value.attempt) >= 1
-    && ['agent', 'contextCompaction', 'approvalReview'].includes(String(value.purpose))
-    && ['started', 'completed', 'failed', 'retryWaiting'].includes(String(value.phase))
+    && isStringChoice(value.purpose, ['agent', 'contextCompaction', 'approvalReview'])
+    && isStringChoice(value.phase, ['started', 'completed', 'failed', 'retryWaiting'])
     && isNonEmptyText(value.updatedAt)
     && (value.timing === undefined || isProviderTiming(value.timing))
-    && (['failed', 'retryWaiting'].includes(String(value.phase)) ? isLocalAgentError(value.error) : value.error === undefined)
+    && (isStringChoice(value.phase, ['failed', 'retryWaiting']) ? isLocalAgentError(value.error) : value.error === undefined)
     && (value.phase === 'retryWaiting' ? isNonEmptyText(value.retryAt) && Number.isFinite(Number(value.retryAt)) : value.retryAt === undefined);
 }
 
@@ -132,8 +132,8 @@ export function isRunTiming(value: unknown): boolean {
     && ['runId', 'clockDomain', 'acceptedAt'].every(key => isNonEmptyText(value[key]))
     && ['startedAt', 'firstResponseAt', 'firstTextAt', 'settledAt'].every(key => value[key] === undefined || isNonEmptyText(value[key]))
     && ['firstResponseMs', 'firstTextMs', 'totalMs', 'responseElapsedMs'].every(key => value[key] === undefined || isDuration(value[key]))
-    && (value.firstResponseKind === undefined || ['text', 'tool'].includes(String(value.firstResponseKind)))
-    && ['complete', 'partial'].includes(String(value.coverage));
+    && (value.firstResponseKind === undefined || isStringChoice(value.firstResponseKind, ['text', 'tool']))
+    && isStringChoice(value.coverage, ['complete', 'partial']);
 }
 
 function isProviderTiming(value: unknown): boolean {
@@ -141,13 +141,13 @@ function isProviderTiming(value: unknown): boolean {
     && ['clockDomain', 'startedAt'].every(key => isNonEmptyText(value[key]))
     && ['completedAt', 'firstContentAt', 'firstTextAt'].every(key => value[key] === undefined || isNonEmptyText(value[key]))
     && ['durationMs', 'firstContentMs', 'firstTextMs'].every(key => value[key] === undefined || isDuration(value[key]))
-    && (value.firstContentKind === undefined || ['text', 'tool', 'reasoning'].includes(String(value.firstContentKind)))
+    && (value.firstContentKind === undefined || isStringChoice(value.firstContentKind, ['text', 'tool', 'reasoning']))
     && (value.textSegments === undefined || isArrayOf(value.textSegments, item => isExactRecord(item, ['outputItemId', 'startedAt', 'characters'], ['outputIndex', 'endedAt', 'durationMs', 'outcome'])
       && isIdentifier(item.outputItemId) && isNonEmptyText(item.startedAt) && isNaturalNumber(item.characters)
       && (item.outputIndex === undefined || isNaturalNumber(item.outputIndex))
       && (item.endedAt === undefined || isNonEmptyText(item.endedAt))
       && (item.durationMs === undefined || isDuration(item.durationMs))
-      && (item.outcome === undefined || ['completed', 'interrupted'].includes(String(item.outcome)))));
+      && (item.outcome === undefined || isStringChoice(item.outcome, ['completed', 'interrupted']))));
 }
 
 export function isFailureSnapshot(value: unknown): boolean {

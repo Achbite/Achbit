@@ -36,6 +36,7 @@ const marketplace = {
   downloaded: [] as { filename: string; text: string }[],
   dshAttempts: 0, abortedInspection: false,
   guards: interfaceReloadGuards, refresh: refreshInterface, guardedWhileSending: false, canOpenChat: false,
+  sizeWrites: [] as unknown[], rejectInstructions: false, instructionWrites: [] as unknown[],
   requests: 0, externalUrls: [] as string[], installations: [] as string[], commands: [] as unknown[],
   installElsewhere: () => inventory.push(echoManifest),
   holdNext: false, finish: undefined as ((result: InstallResult) => void) | undefined,
@@ -226,6 +227,14 @@ useSettingsStore.setState({ loadUserSettings: async () => {}, loading: false, st
   effectiveSettings: { ...DEFAULT_USER_SETTINGS, 'workbench.language': query.get('lang') === 'en-US' ? 'en-US' : 'zh-CN',
     'workbench.uiPlugins': JSON.stringify([{ path: '/fixture/plugin', enabled: false }]) },
   patchUserSetting: async (key, value) => {
+    if (key === 'gui.composerPetSize') marketplace.sizeWrites.push(value);
+    if (key === 'agent.systemPrompt') {
+      marketplace.instructionWrites.push(value);
+      if (marketplace.rejectInstructions) {
+        marketplace.rejectInstructions = false;
+        throw new Error('fixture_instruction_write_failed');
+      }
+    }
     useSettingsStore.setState(state => ({ effectiveSettings: { ...state.effectiveSettings, [key]: value } }));
     return 'immediate';
   },

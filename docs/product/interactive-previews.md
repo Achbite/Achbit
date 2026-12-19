@@ -67,6 +67,6 @@ A component keeps its natural size when it fits. Conversation previews are cente
 
 Scroll inside a tall inline preview to reach controls below the fold, even during playback. At the top or bottom, continued scrolling can move the conversation. While the document is scrolled, Achbit defers measuring its preferred width until you return to the origin. Playback updates can still change the content height.
 
-Give the delivery a short descriptive label. The inline title sits beside **More preview actions** (source, save image and reload) and **View this version in the sidebar**. Designs keep scene and adjustment controls below the content. For a plain file named only by its HTML filename, hover, tap or focus the preview with Tab to reveal the actions.
+Hover, tap or focus the inline preview with Tab to reveal **More preview actions** (source, save image and reload), **View this version in the sidebar** and any quick adjustments below the content. Give the delivery a short descriptive label for the title beside the actions. Scene navigation stays visible while reading.
 
 Each placement has its own temporary interaction state. The four most recently used preview rows stay mounted while scrolling in the current conversation. Returning to a cached conversation resumes its mounted previews. Reopening a released view starts the archived version again. Preview interactions are local to the view, separate from model calls and Session history.

@@ -1,0 +1,7 @@
+.settings-center .settings-field--instructions:not(.settings-field--multiline) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.settings-field--instructions .settings-field__edit-prompt {
+  min-width: 60px;
+}

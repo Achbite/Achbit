@@ -1,8 +1,9 @@
 use super::auxiliary::conversation_title_profile;
+use super::http_failure::provider_http_failure;
 use super::openai_messages::{
     openai_compatible_message, openai_tool_call, provider_tool_content, responses_input,
 };
-use super::streaming::{provider_event, provider_http_failure};
+use super::streaming::provider_event;
 use super::*;
 
 fn test_codex_context(session_id: &str) -> crate::provider_transport::CodexRequestContext {

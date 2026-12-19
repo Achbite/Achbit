@@ -18,8 +18,9 @@
   min-height: var(--preview-controls-height);
 }
 .interactive-preview__options:not([hidden]) { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px; }
-.interactive-preview--inline:not([data-preview-titled], :hover, [data-frame-hovered], :focus-within, [data-frame-focused]) > .interactive-preview__controls { visibility: hidden; }
-/* Named deliveries and multi-scene designs keep both actions in view at every width. */
+.interactive-preview--inline:not(:hover, [data-frame-hovered], :focus-within, [data-frame-focused], :has([aria-expanded='true']))
+  :is(.interactive-preview__controls, .preview-design__tweak) { visibility: hidden; }
+/* Keep the title and actions aligned with the canvas without moving it on reveal. */
 .interactive-preview--inline[data-preview-titled] {
   grid-template-columns: minmax(0, 1fr) min(100%, max(18rem, var(--preview-ideal-width, 100%))) minmax(0, 1fr);
   row-gap: 6px;

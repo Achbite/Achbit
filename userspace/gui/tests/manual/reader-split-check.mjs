@@ -58,6 +58,13 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
     const head = rect('.local-agent__header-preview'), body = rect('.local-agent__reader');
     const chrome = rect('.window-controls'), list = rect('.reader-tabs__list');
     const active = document.querySelector('.reader-tab--active');
+    const tabStyle = active && getComputedStyle(active);
+    const join = active && {
+      gap: body.top - active.getBoundingClientRect().bottom,
+      surface: tabStyle.backgroundColor === getComputedStyle(document.querySelector('.local-agent__reader')).backgroundColor,
+      corners: [tabStyle.borderBottomLeftRadius, tabStyle.borderBottomRightRadius],
+      shadow: tabStyle.boxShadow,
+    };
     const actions = document.querySelectorAll('.reader-tabs > button, .reader-external-open summary, .local-agent__header-actions button:not(:disabled), .window-control');
     const missed = [...actions].filter(button => {
       const r = button.getBoundingClientRect();
@@ -65,7 +72,7 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
     }).map(button => button.getAttribute('aria-label'));
     const blank = rect('.achbit-gui-titlebar');
     const hit = document.elementFromPoint(blank.left + blank.width / 6, blank.top + 3);
-    return { header: head.left, body: body.left, delta: head.left - body.left,
+    return { header: head.left, body: body.left, delta: head.left - body.left, join,
       tabsBeginInside: list.left >= body.left - 1,
       activeInside: !active || Math.max(active.getBoundingClientRect().left, list.left) >= body.left - 1,
       controlsFit: !chrome.width || head.right <= chrome.left + 1,
@@ -75,6 +82,8 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
       scale: devicePixelRatio };
   })()`);
   const aligned = r => Math.abs(r.delta) <= 1 && r.tabsBeginInside && r.activeInside && r.controlsFit && r.tabWidth > 0 && !r.missed.length;
+  const attached = r => r.join && Math.abs(r.join.gap) < 1 && r.join.surface
+    && r.join.corners.every(radius => radius === '0px') && r.join.shadow === 'none';
   await metrics(1440);
   await navigate('reader-workbench');
   await until(`document.querySelector('${tab}')?.textContent.includes('Agent.md')`);
@@ -126,11 +135,13 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
   const narrow = await measure();
   const autoStacked = await evaluate("document.querySelector('.local-agent__reader').getBoundingClientRect().top >= document.querySelector('.local-agent__viewport').getBoundingClientRect().bottom - 1");
   await record('reader-split-constrained', { smallSplit, narrow, autoStacked }, aligned(smallSplit) && aligned(narrow) && autoStacked);
+  await record('reader-tabs-join-paper', [split[0], smallSplit, many].map(r => r.join), [split[0], smallSplit, many].every(attached));
   await click('[data-ui-action="navigation.sidebar.collapse"]');
   await metrics(1100);
   await click(expand);
   await until("document.querySelector('.local-agent--expanded')");
   const expanded = await measure();
+  await record('reader-tabs-join-expanded', expanded.join, attached(expanded));
   await click(expand);
   await metrics(590);
   const stacked = await measure();
@@ -357,6 +368,12 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
   await press('ArrowUp', 38); await until(`${activeTitle} === 'large-04999.md'`);
   await press('ArrowDown', 40); await until(`${activeTitle} === 'large-05000.md'`);
   await press('F10', 121, 8); await until("document.querySelector('.resource-tree-menu [role=menuitem], .resource-tree-menu button')");
+  await press('ArrowDown', 40);
+  const treeMenuFocus = await evaluate(`(() => {
+    const item = document.querySelector('.resource-tree-menu button:focus-visible');
+    return { enabled: item?.matches(':enabled'), keyboard: item && getComputedStyle(item).textDecorationLine };
+  })()`);
+  await record('reader-tree-menu-keyboard', treeMenuFocus, treeMenuFocus.enabled && treeMenuFocus.keyboard === 'underline');
   await press('Escape', 27); await until(`${activeTitle} === 'large-05000.md'`);
   await press('Home', 36); await until(`${activeTitle} === '' && document.activeElement.getAttribute('aria-level') === '1'`);
   const input = '.resource-tree__filter input';

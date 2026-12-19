@@ -12,6 +12,8 @@ import { parseMarkdownDocument, prioritizeMarkdown } from './markdownParseQueue'
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 import './richContent.css';
 import { artifactLinkId, parseLocalTarget, readableResourceLinks } from './resourceLinks';
+import { documentFormat, imageMediaType, workspaceResourceLink } from './documentResources';
+import { UiIcon, type UiIconName } from '../../ui-components';
 import { ConversationBodyLinkScope } from './useConversationBodyLinks';
 import { defaultUrlTransform } from 'react-markdown';
 import 'katex/dist/katex.min.css';
@@ -67,10 +69,47 @@ const COMPONENTS = {
       ? <MarkdownNodeScope node={node}><MathContent>{span}</MathContent></MarkdownNodeScope> : span;
   },
   a: ScopedMarkdownLink,
+  ul: ScopedMarkdownList,
 };
 
-function ScopedMarkdownLink({ href, children, node: _node, ...attributes }: React.ComponentPropsWithoutRef<'a'> & { node?: Element }) {
+// A file preview preserves its author's list markers. Conversation lists can
+// replace bullets only if each item is one file link, without surrounding prose.
+const FileLinkIcons = createContext<ReadonlyMap<Element, UiIconName> | null>(new Map());
+
+function onlyElement(parent: Element) {
+  const content = parent.children.filter(child => child.type !== 'text' || child.value.trim());
+  return content.length === 1 && content[0].type === 'element' ? content[0] : null;
+}
+
+function fileListIcons(list: Element) {
+  const icons = new Map<Element, UiIconName>();
+  for (const item of list.children) {
+    if (item.type === 'text' && !item.value.trim()) continue;
+    if (item.type !== 'element' || item.tagName !== 'li') return null;
+    const content = onlyElement(item);
+    const link = content?.tagName === 'p' ? onlyElement(content) : content;
+    if (link?.tagName !== 'a' || typeof link.properties.href !== 'string') return null;
+    const href = link.properties.href;
+    const path = parseLocalTarget(href)?.path ?? workspaceResourceLink(href)?.logicalPath;
+    if (!path || !/\.[^./\\]+$/u.test(path)) return null;
+    icons.set(link, imageMediaType(path) ? 'image' : documentFormat(path) ? 'artifact' : /\.log$/iu.test(path) ? 'terminal' : 'file');
+  }
+  return icons.size ? icons : null;
+}
+
+function ScopedMarkdownList({ node, children, ...attributes }: React.ComponentPropsWithoutRef<'ul'> & { node?: Element }) {
   const open = useContext(ConversationBodyLinkScope);
+  const enabled = useContext(FileLinkIcons) !== null;
+  const icons = open && enabled && node && fileListIcons(node);
+  if (!icons) return <ul {...attributes}>{children}</ul>;
+  return <FileLinkIcons.Provider value={icons}>
+    <ul {...attributes} role="list" data-file-links="">{children}</ul>
+  </FileLinkIcons.Provider>;
+}
+
+function ScopedMarkdownLink({ href, children, node, ...attributes }: React.ComponentPropsWithoutRef<'a'> & { node?: Element }) {
+  const open = useContext(ConversationBodyLinkScope);
+  const icons = useContext(FileLinkIcons);
   // An artifact URI is a conversation-scoped identifier, not a desktop URL.
   if (href && artifactLinkId(href) !== null) {
     if (!open) return <span>{children}</span>;
@@ -82,7 +121,10 @@ function ScopedMarkdownLink({ href, children, node: _node, ...attributes }: Reac
       }}>{children}</a>;
   }
   const target = !open && href && parseLocalTarget(href) ? defaultUrlTransform(href) : href;
-  return <a {...attributes} href={target} onClick={open ?? undefined} onAuxClick={open ?? undefined}>{children}</a>;
+  const icon = node && icons?.get(node);
+  return <a {...attributes} href={target} onClick={open ?? undefined} onAuxClick={open ?? undefined}>
+    {icon && <UiIcon name={icon} size={16} />}{children}
+  </a>;
 }
 
 // Only a growing literal paragraph receives a short fade. Rich inline nodes
@@ -132,7 +174,10 @@ function DocumentMarkdownBlocks({ text, decisionProse, blocks }: { text: string;
   const first = useMemo(() => blocks ? '' : firstPage(text), [blocks, text]);
   const visible = useMemo(() => blocks ?? new StreamingMarkdownParser().update(decisionProse ? formatDecisionProse(first) : first, true), [blocks, first, decisionProse]);
   // Keep completed prefix blocks mounted so an action started during parsing can finish.
-  return <><MarkdownBlocks blocks={visible} provisional={!blocks} />{!blocks && <pre className="conversation-markdown__pending-source">{text.slice(first.length)}</pre>}</>;
+  return <FileLinkIcons.Provider value={null}>
+    <MarkdownBlocks blocks={visible} provisional={!blocks} />
+    {!blocks && <pre className="conversation-markdown__pending-source">{text.slice(first.length)}</pre>}
+  </FileLinkIcons.Provider>;
 }
 
 export const MarkdownContent = memo(function MarkdownContent(props: MarkdownContentProps) {
@@ -223,6 +268,7 @@ const READER_COMPONENTS = {
     return <pre>{children}</pre>;
   },
   table: COMPONENTS.table,
+  ul: COMPONENTS.ul,
   img: ({alt}:{alt?:string}) => <span>{alt}</span>,
   input: ({checked}:{checked?:boolean}) => <span>{checked ? '☑' : '☐'}</span>,
 };

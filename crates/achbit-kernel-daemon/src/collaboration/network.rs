@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// Absence of a saved override uses the Host default. Unreadable/malformed settings never grant a read.
 pub(super) fn global_denies(path: &Path) -> R<bool> {
-    let settings = crate::utils::read_optional_json_file(path).map_err(Failure)?;
+    let settings = crate::read_optional_json_file(path).map_err(Failure)?;
     Ok(
         match settings
             .as_ref()

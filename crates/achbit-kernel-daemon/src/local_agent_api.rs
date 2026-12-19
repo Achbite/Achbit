@@ -966,5 +966,4 @@ pub(crate) fn random_service_token() -> Result<String, String> {
 mod tests;
 
 #[cfg(test)]
-#[path = "local_agent_runtime_tests.rs"]
 mod runtime_tests;

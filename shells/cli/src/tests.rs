@@ -312,3 +312,36 @@ fn failed_indeterminate_and_cancelled_are_distinct_nonzero_cli_outcomes() {
     assert_ne!(EXIT_RUN_FAILED, EXIT_RUN_CANCELLED);
     assert_ne!(EXIT_RUN_INDETERMINATE, EXIT_RUN_CANCELLED);
 }
+
+#[test]
+fn run_timeout_rejects_invalid_values_only_for_waiting_commands() {
+    use session::run_timeout;
+    let ask = Command::Ask("hello".into());
+    assert_eq!(run_timeout(&ask, Err(env::VarError::NotPresent)), Ok(None));
+    for millis in [0, 15000, u64::MAX] {
+        assert_eq!(
+            run_timeout(&ask, Ok(millis.to_string())),
+            Ok(Some(Duration::from_millis(millis)))
+        );
+    }
+    for cmd in [
+        ask,
+        Command::CancelPlan,
+        Command::Ask("/reply yes".into()),
+        Command::Ask(" /simloop".into()),
+    ] {
+        for bad in ["", " 5", "-1", "1.5", "1s", "18446744073709551616"] {
+            assert!(run_timeout(&cmd, Ok(bad.into()))
+                .unwrap_err()
+                .contains("ACHBIT_CLI_RUN_TIMEOUT_MS"));
+        }
+    }
+    for cmd in [
+        Command::Sessions,
+        Command::Ask("/FULLLOOP".into()),
+        Command::Ask("/permissions {}".into()),
+        Command::Ask("/revoke id".into()),
+    ] {
+        assert_eq!(run_timeout(&cmd, Ok("bad".into())), Ok(None));
+    }
+}

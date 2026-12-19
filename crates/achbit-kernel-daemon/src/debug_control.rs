@@ -1,4 +1,6 @@
 //! Debug-only Host adapter. Execution facts remain in Kernel / Session / GUI.
+mod metrics;
+
 use crate::ReadyState;
 use crate::{ApiResponse, AppState};
 use axum::{
@@ -19,6 +21,9 @@ use std::{
 struct Control {
     id: String,
     workspace: String,
+    // A crashed GUI may leave a stale native registration. Keep only one
+    // spare receive allocation for the lifetime of this control session.
+    metrics: crate::browser_tools::MetricBuffer,
 }
 #[derive(Clone)]
 struct Subscription {
@@ -105,7 +110,11 @@ fn task_scope(state: &AppState, session_id: &str, workspace: &str) -> Result<(),
     Ok(())
 }
 
-async fn gui_command(action: &str, mut params: Value) -> Result<Value, String> {
+fn success(value: Value) -> Response {
+    ApiResponse::ok(value).into_response()
+}
+
+fn gui_binding(params: &Value) -> Result<Value, String> {
     let hosts = crate::browser_tools::debug_hosts()?;
     let host = match params["guiHostId"].as_str() {
         Some(id) if hosts.iter().any(|host| host == id) => id.to_string(),
@@ -114,10 +123,16 @@ async fn gui_command(action: &str, mut params: Value) -> Result<Value, String> {
         None if hosts.is_empty() => return Err("debug_gui_not_connected".into()),
         None => return Err("debug_gui_host_required".into()),
     };
+    Ok(json!({"hostInstanceId":host,"windowLabel":"main"}))
+}
+
+async fn gui_command(action: &str, mut params: Value) -> Result<Response, String> {
+    let binding = gui_binding(&params)?;
     params["action"] = json!(action);
-    let binding = json!({"hostInstanceId":host,"windowLabel":"main"});
     tokio::task::spawn_blocking(move || {
-        crate::browser_tools::call(&binding, &params).map_err(String::from)
+        crate::browser_tools::call(&binding, &params)
+            .map(success)
+            .map_err(String::from)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -126,14 +141,13 @@ async fn gui_command(action: &str, mut params: Value) -> Result<Value, String> {
 pub(crate) async fn command(
     ReadyState(state): ReadyState,
     Json(command): Json<Command>,
-) -> Json<ApiResponse> {
-    match dispatch(state, &command.method, command.params).await {
-        Ok(value) => ApiResponse::ok(value),
-        Err(error) => ApiResponse::error("debug_command_failed", error),
-    }
+) -> Response {
+    dispatch(state, &command.method, command.params)
+        .await
+        .unwrap_or_else(|error| ApiResponse::error("debug_command_failed", error).into_response())
 }
 
-async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Value, String> {
+async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Response, String> {
     if !params.is_object() && !params.is_null() {
         return Err("debug_params_must_be_object".into());
     }
@@ -153,11 +167,11 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
             .map_err(|_| "debug_control_lock_failed")?
             .as_ref()
             .map(|c| json!({"controlId":c.id,"workspace":c.workspace}));
-        return Ok(
+        return Ok(success(
             json!({"schemaVersion":"achbit.debug.v1", "buildKind":"debug", "identity":crate::host_process_identity(),
             "directories":dirs,"control":attached,"guiHosts":crate::browser_tools::debug_hosts()?,
             "capabilities":["tools", "operations", "surfaces", "tasks", "observations", "metrics"]}),
-        );
+        ));
     }
     if method == "attach" {
         if text(&params, "instanceId")? != crate::host_process_identity().instance_id {
@@ -176,10 +190,11 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
         let next = Control {
             id: id("control")?,
             workspace: path.to_string_lossy().into_owned(),
+            metrics: Default::default(),
         };
         let reply = json!({"controlId":next.id,"workspace":next.workspace,"instanceId":crate::host_process_identity().instance_id});
         *attached = Some(next);
-        return Ok(reply);
+        return Ok(success(reply));
     }
     if method == "gui.stop" {
         if params["expectedIdentity"] != json!(crate::host_process_identity()) {
@@ -209,7 +224,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
                 .map_err(service_error)?;
         }
         *CONTROL.lock().map_err(|_| "debug_control_lock_failed")? = None;
-        return Ok(json!({"detached":true,"controlId":selected.id}));
+        return Ok(success(json!({"detached":true,"controlId":selected.id})));
     }
     if let Some(workspace) = params.get("workspace") {
         if workspace.as_str() != Some(&selected.workspace) {
@@ -217,6 +232,27 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
         }
     }
     params["workspace"] = json!(selected.workspace);
+    match method {
+        "surfaces.list" => gui_command("debug:surfaces", params).await,
+        "surfaces.inspect" => gui_command("debug:inspect", params).await,
+        "surfaces.actions" => gui_command("debug:actions", params).await,
+        "gui.ready" => gui_command("debug:ready", params).await,
+        "action" => gui_command("debug:action", params).await,
+        "metrics.query" | "metrics.export" => {
+            metrics::dispatch(state, method, params, selected).await
+        }
+        _ => dispatch_controlled(state, method, params, selected)
+            .await
+            .map(success),
+    }
+}
+
+async fn dispatch_controlled(
+    state: AppState,
+    method: &str,
+    params: Value,
+    selected: Control,
+) -> Result<Value, String> {
     if method == "result.read" && params["sessionId"].is_string() {
         task_scope(&state, text(&params, "sessionId")?, &selected.workspace)?;
         let service = state.session_service.clone();
@@ -232,22 +268,6 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
         || method == "result.read"
     {
         return crate::debug_tools::dispatch(&state, method, params).await;
-    }
-    if method.starts_with("surfaces.")
-        || method == "gui.ready"
-        || method == "action"
-        || (method.starts_with("metrics.")
-            && matches!(params["kind"].as_str(), Some("component" | "ui" | "event")))
-    {
-        let action = match method {
-            "surfaces.list" => "debug:surfaces",
-            "surfaces.inspect" => "debug:inspect",
-            "surfaces.actions" => "debug:actions",
-            "gui.ready" => "debug:ready",
-            "action" => "debug:action",
-            _ => "debug:metrics",
-        };
-        return gui_command(action, params).await;
     }
     if method == "observe.subscribe" {
         let session = text(&params, "sessionId")?.to_string();
@@ -346,9 +366,6 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
             }
         }
     }
-    if method.starts_with("metrics.") && params["kind"] == "provider" {
-        return state.model_usage.debug_records(&params);
-    }
     if method == "task.message" || method == "task.cancel" || method == "task.respond" {
         let session = text(&params, "sessionId")?.to_string();
         task_scope(&state, &session, &selected.workspace)?;
@@ -374,50 +391,17 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Va
             .await,
         );
     }
-    if method == "task.inspect"
-        || (method.starts_with("metrics.")
-            && matches!(params["kind"].as_str(), Some("session" | "run")))
-    {
+    if method == "task.inspect" {
         let session = text(&params, "sessionId")?.to_string();
         task_scope(&state, &session, &selected.workspace)?;
-        if method == "task.inspect" {
-            return data(
-                crate::conversation_api::conversation_projection_get(
-                    ReadyState(state),
-                    Path(session),
-                    axum::http::HeaderMap::new(),
-                )
-                .await,
-            );
-        }
-        if params["kind"] == "session" && params.get("commandId").is_some() {
-            let command = text(&params, "commandId")?.to_string();
-            let reader = state.local_agent.journal.reader.clone();
-            return tokio::task::spawn_blocking(move || {
-                reader.debug_input_trace(&session, &command)
-            })
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("{}: {}", error.code, error.message));
-        }
-        let service = state.session_service.clone();
-        return tokio::task::spawn_blocking(move || {
-            service.request(
-                "debug.metrics",
-                json!({"sessionId":session,"runId":params["runId"]}),
+        return data(
+            crate::conversation_api::conversation_projection_get(
+                ReadyState(state),
+                Path(session),
+                axum::http::HeaderMap::new(),
             )
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(service_error);
-    }
-    if method.starts_with("metrics.") && params["kind"] == "usage" {
-        let query = serde_json::from_value(params["query"].clone())
-            .map_err(|e| format!("usage_query_invalid: {e}"))?;
-        return data(crate::model_usage::query(ReadyState(state), Json(query)).await);
-    }
-    if method.starts_with("metrics.") {
-        return crate::debug_tools::dispatch(&state, method, params).await;
+            .await,
+        );
     }
     if method == "observe.status" {
         let subscription = text(&params, "subscriptionId")?.to_string();

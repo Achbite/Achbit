@@ -67,7 +67,60 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
   }
 
   await open('wide'); await watch();
+  const ring = '.achbit-session-model__context';
+  const readIndicator = () => evaluate(`(() => {
+    const button = document.querySelector('${ring}'), rect = button.getBoundingClientRect();
+    const model = document.querySelector('.achbit-session-model__selector');
+    const hint = document.getElementById(button.getAttribute('aria-describedby'));
+    return { width: rect.width, height: rect.height, background: getComputedStyle(button).backgroundColor,
+      keyboardCue: button.matches(':focus-visible') && getComputedStyle(button).outlineStyle !== 'none',
+      size: button.querySelector('svg').getBoundingClientRect().width, modelX: model.getBoundingClientRect().left,
+      arrow: !!model.querySelector('svg'), hint: hint?.matches(':popover-open') ? hint.innerText : null };
+  })()`);
+  const motion = value => cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+  await motion('no-preference');
+  const idle = await readIndicator();
+  await hover(ring);
+  await until(`document.querySelector('${ring} + [role=tooltip]:popover-open')?.getAnimations().length === 0`);
+  const over = await readIndicator();
+  await record('composer-context-hover', { idle, over }, !idle.arrow && idle.width === 32 && idle.height === 32
+    && idle.size === 16 && over.size > 18 && over.size < 19 && idle.modelX === over.modelX
+    && idle.background === 'rgba(0, 0, 0, 0)' && over.background === idle.background && over.hint?.includes('36%'));
+  await key('Escape');
+  assert.equal((await readIndicator()).hint, null);
+  await hover(input);
+  await key('Tab');
+  await evaluate(`document.querySelector('${ring}').focus({preventScroll:true})`);
+  await until(`document.querySelector('${ring} + [role=tooltip]:popover-open')?.getAnimations().length === 0`);
+  const focused = await readIndicator();
+  await record('composer-context-focus', focused, focused.keyboardCue && focused.background === idle.background && focused.hint === over.hint
+    && focused.size === over.size && focused.modelX === idle.modelX);
+  await motion('reduce');
+  await until(`matchMedia('(prefers-reduced-motion: reduce)').matches &&
+    document.querySelector('${ring} > svg').getAnimations().length === 0`);
+  const reduced = await readIndicator();
+  await record('composer-context-reduced', reduced, reduced.size === idle.size && reduced.hint === over.hint);
+  await cmd('Emulation.setEmulatedMedia', { features: [] });
+  await key('Escape');
+  assert.ok(await evaluate(`document.activeElement === document.querySelector('${ring}')`));
   const checked = [];
+  // The floating usage plugin is draggable. Probe its real layer at the popup's hit point.
+  const positionUsage = panel => evaluate(`(() => {
+    const anchor = document.querySelector('.achbit-gui-usage-boundary');
+    const area = anchor.getBoundingClientRect();
+    const rect = document.querySelector('${panel}').getBoundingClientRect();
+    const probe = document.createElement('button');
+    probe.id = 'usage-hit-probe';
+    Object.assign(probe.style, { position: 'absolute', pointerEvents: 'auto', width:'24px', height:'24px',
+      left: rect.x + rect.width / 2 - area.x - 12 + 'px', top: rect.y + rect.height / 2 - area.y - 12 + 'px' });
+    anchor.append(probe);
+  })()`);
+  const restoreUsage = () => evaluate(`(() => {
+    const probe = document.getElementById('usage-hit-probe'), rect = probe.getBoundingClientRect();
+    const restored = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === probe;
+    probe.remove();
+    return restored;
+  })()`);
   for (const [name, opener, panel] of [
     ['模型','.achbit-session-model__selector','.achbit-session-model__menu'],
     ['上下文','.achbit-session-model__context','.achbit-session-model__context-popover'],
@@ -80,9 +133,15 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
     if (name === '插件') await click('[data-ui-action="composer.controls.plugins"]');
     if (name === '斜杠命令') await cmd('Input.insertText', {text:'/'});
     await until(visible(panel)); await frame();
+    await positionUsage(panel);
     const hit = await evaluate(`(() => {const p=document.querySelector('${panel}'),r=p.getBoundingClientRect();return p.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()`);
     assert.ok(hit, `${name}: visible popup receives input`); checked.push(name);
+    if (opener === ring) {
+      const expanded = await readIndicator();
+      await record('composer-context-open', expanded, expanded.background === idle.background && !expanded.hint);
+    }
     await key('Escape'); await until(`!(${visible(panel)})`);
+    assert.ok(await restoreUsage(), `${name}: usage widget receives input again after dismissal`);
   }
   const measured = await evaluate('window.endOverlayMeasurement()');
   await record('composer-sibling-overlays', {checked,measured}, steady(measured) && measured.following);

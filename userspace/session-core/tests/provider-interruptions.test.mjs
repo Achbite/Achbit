@@ -41,6 +41,19 @@ test('local Provider streams resume after silence, cancel immediately and close 
   await waitUntil(() => connectionClosed, 'cancelled Provider connection closes');
 });
 
+test('the local Provider rejects array values in reasoning and output item enums', async () => {
+  const requestId = 'request:invalid-enums';
+  for (const event of [
+    providerEvent(requestId, 'reasoning.delta', { text: 'Reason', kind: ['summary'] }),
+    providerEvent(requestId, 'output.item.completed', { outputIndex: 0, item: { type: ['message'] } }),
+  ]) {
+    const port = new HttpProviderPort({ apiBase: 'http://fixture', serviceToken: 'fixture', fetchImpl: async () =>
+      new Response('data: ' + JSON.stringify(event) + '\n\n', { headers: { 'content-type': 'text/event-stream' } }) });
+    const stream = port.stream({ requestId }, new AbortController().signal);
+    await assert.rejects(stream.next(), error => error.code === 'provider_event_invalid');
+  }
+});
+
 test('an interrupted local Provider response preserves its transport cause without retry', async (t) => {
   let response;
   let requests = 0;

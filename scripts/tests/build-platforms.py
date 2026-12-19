@@ -100,6 +100,26 @@ class DevelopmentLanguageTests(unittest.TestCase):
 
 
 class ProgramCleanupTests(unittest.TestCase):
+    def test_process_query_failure_preserves_macos_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'scripts/clean-caches.sh'
+            script.parent.mkdir()
+            shutil.copy2(ROOT / 'scripts/clean-caches.sh', script)
+            write(root, 'scripts/package-runtime.py', b'PROGRAM_ENTRIES = ["achbit-cli"]')
+            write(root, 'bin/macos-arm64/achbit-cli', b'program')
+            write(root, 'commands/ps', b'#!/bin/sh\necho "process query failed" >&2\nexit 4\n')
+            (root / 'commands/ps').chmod(0o755)
+            result = subprocess.run(
+                ['bash', str(script), '--yes', '--skip-docker', '--skip-local'],
+                cwd=root, text=True, capture_output=True, timeout=10,
+                env={**os.environ, 'PATH': f"{root}/commands:{os.environ['PATH']}"},
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('process query failed', result.stderr)
+            self.assertEqual((root / 'bin/macos-arm64/achbit-cli').read_bytes(), b'program')
+
+
     @unittest.skipUnless(Path('/.dockerenv').exists(), 'maintenance targets the development container')
     def test_routine_maintenance_preserves_builds_and_removes_only_disposable_caches(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -856,6 +876,17 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                         self.assertFalse(any(call['name'] == 'package-installers.py' for call in calls))
                     else:
                         self.assertGreaterEqual(len(publication[0]['argv']), 4)
+
+            (root / 'calls.jsonl').write_text('')
+            write(root, 'scripts/package-updates.py', b'import sys\nprint("config failed", file=sys.stderr)\nsys.exit(9)\n')
+            failed = subprocess.run(
+                ['/bin/bash', str(root / 'scripts/package-macos.sh'), str(root / 'shared'), str(root / 'output')],
+                cwd=root, env=environment, text=True, capture_output=True, timeout=20,
+            )
+            self.assertEqual(failed.returncode, 9, failed.stderr)
+            self.assertIn('config failed', failed.stderr)
+            calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
+            self.assertFalse(any(call['name'] == 'cargo' for call in calls))
 
 
 class BridgeCleanupTests(unittest.TestCase):

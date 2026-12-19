@@ -6,6 +6,12 @@ import { BUILTIN_FONTS, fontPreference, shellQuote, windowArguments } from '../m
 
 test('TUI follows GUI defaults and the terminal group without writing another preference', () => {
   assert.deepEqual(fontPreference({}, DEFAULT_USER_SETTINGS), {
+    family: 'system', name: 'Menlo-Regular', file: null, size: 12,
+  });
+  assert.deepEqual(fontPreference({}, DEFAULT_USER_SETTINGS, 'follow', 'win32'), {
+    family: 'system', name: 'Consolas', file: null, size: 12,
+  });
+  assert.deepEqual(fontPreference({ 'gui.fontFamily': 'warm-sans' }, DEFAULT_USER_SETTINGS), {
     family: 'warm-sans', name: 'AchbitQuietTerminalReadingSansSC-Regular', file: 'AchbitQuietTerminalReadingSansSC-Regular.ttf', size: 12,
   });
   const settings = { 'gui.fontFamily': 'warm-sans', 'gui.terminalFontFamily': 'inherit', 'gui.codeFontSize': 14 };

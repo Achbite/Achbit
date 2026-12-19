@@ -8,7 +8,7 @@ import {
   type RetireToolViewsRequest, type ReleaseRunRuntimeRequest, type ReleaseRunRuntimeResult,
 } from '@achbit/protocol';
 import { errorFact, LoopFailure } from '../loopFailure.js';
-import { isExactRecord, isNonEmptyText } from './validation.js';
+import { isExactRecord, isNonEmptyText, isRecord } from './validation.js';
 import {
   decodeProviderRuntime, decodePreparedToolDescriptors, decodeWebSearchBinding,
   decodeSelectedPluginSnapshot, decodeSkillReferences, decodeRunRuntimeReleased,
@@ -18,6 +18,8 @@ import { createProviderToolAliases, aliasesForNewCoreInterface } from '../provid
 import { sessionControlToolDefinitions } from '../sessionControls.js';
 import { decodeSessionEnvironment } from '../sessionEnvironment.js';
 import { USER_SYSTEM_PROMPT_ID } from '../coreInstructions.js';
+import { conversationFormat } from '../productInstructions.js';
+import { decodeResponseStyle, responseStyleInstruction } from '../responseStyle.js';
 
 
 interface HttpRunPreparationPortOptions extends HttpPortOptions {
@@ -63,29 +65,12 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
     // Restore only looks up an existing binding. Preparation may start MCP servers
     // and acquire resources; retain its reply so its original owner can release them.
     const value = request.restoreEnvironment ? await this.control(path, init) : await this.json(path, init);
-    if (!isExactRecord(value, [
-      'schemaVersion',
-      'type',
-      'sessionId',
-      'runId',
-      'provider',
-      'webSearch',
-      'extensionGenerationRef',
-      'kernelCatalogSnapshotRef',
-      'tools',
-      'toolPromptProviders',
-      'pluginConfig',
-      'selectedPlugins',
-      'environment',
-      'agentCapabilities',
-      'contextManagement',
-    ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt', 'collaborationRole', 'mode', 'subagentSettings', 'skillReferences'])) throw new Error('run_runtime_prepared_invalid');
-    if (
-      value.schemaVersion !== LOCAL_AGENT_PROTOCOL_VERSION
+    // Establish release ownership before decoding the rest of the prepared runtime.
+    if (!isRecord(value)
+      || value.schemaVersion !== LOCAL_AGENT_PROTOCOL_VERSION
       || value.type !== 'run.runtime.prepared'
       || value.sessionId !== request.sessionId
       || value.runId !== request.runId
-      || !isNonEmptyText(value.extensionGenerationRef)
       || !isNonEmptyText(value.kernelCatalogSnapshotRef)
     ) throw new Error('run_runtime_prepared_invalid');
     const releaseRequest = {
@@ -94,6 +79,13 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       kernelCatalogSnapshotRef: value.kernelCatalogSnapshotRef,
     };
     try {
+      if (!isExactRecord(value, [
+        'schemaVersion', 'type', 'sessionId', 'runId', 'provider', 'webSearch', 'extensionGenerationRef',
+        'kernelCatalogSnapshotRef', 'tools', 'toolPromptProviders', 'pluginConfig', 'selectedPlugins',
+        'environment', 'agentCapabilities', 'contextManagement',
+      ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt',
+        'responseStyle', 'collaborationRole', 'mode', 'subagentSettings', 'skillReferences'])
+        || !isNonEmptyText(value.extensionGenerationRef)) throw new Error('run_runtime_prepared_invalid');
       if (value.collaborationRole !== undefined && value.collaborationRole !== 'planner' && value.collaborationRole !== 'standard') throw new Error('session_role_invalid');
       if (value.mode !== undefined && value.mode !== 'minimal' && value.mode !== 'full') throw new Error('session_mode_invalid');
       const agentCapabilities = decodeAgentCapabilities(value.agentCapabilities);
@@ -141,10 +133,14 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
         shared ? 'shared' : coding);
       const { data: environment } = decodeSessionEnvironment(value.environment);
       const userPrompt = userSystemPromptContribution(value.userSystemPrompt);
+      const style = decodeResponseStyle(value.responseStyle);
       // Validate Kernel sources on every response. Only a new run composes their wording.
       const project = projectInstructionContributions(value.projectInstructions, coding);
       const instructions = existingPresentation?.instructions
-        ?? [...this.#instructions, ...userPrompt, ...(this.#environmentInstructions?.(environment) ?? []), ...project];
+        ?? [...this.#instructions,
+          ...(style && value.mode === 'full' && this.#instructions.some(item => item.id === conversationFormat.id)
+            ? responseStyleInstruction(style) : []),
+          ...userPrompt, ...(this.#environmentInstructions?.(environment) ?? []), ...project];
       return {
         runtimeSnapshot: Object.freeze({
           ...(value.collaborationRole ? { collaborationRole: value.collaborationRole } : {}),

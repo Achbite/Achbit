@@ -1,0 +1,145 @@
+.achbit-gui-left-rail {
+  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 80%, var(--ac-sidebar));
+  --sidebar-secondary: color-mix(in srgb, var(--ac-foreground) 61%, var(--ac-sidebar));
+  --sidebar-inset: 7px;
+  --sidebar-indent: 24px;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 9px;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 12px 7px 0;
+}
+
+.achbit-gui-sidebar-action,
+.achbit-gui-session-entry,
+.achbit-gui-sidebar-settings {
+  display: flex;
+  width: 100%;
+  min-height: var(--ac-navigation-row);
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ac-radius-control);
+  background: transparent;
+  color: var(--ac-muted);
+  cursor: pointer;
+  font-size: var(--ac-font-body);
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.achbit-gui-sidebar-footer { display: flex; flex-direction: column; gap: 4px; margin-top: auto; flex: none; }
+.achbit-gui-sidebar-footer__row { display: flex; align-items: center; height: 45px; padding-block-start: 1px; }
+/* One hit target for the gear and label. Opening settings leaves this surface; it is never a selected tab. */
+.achbit-gui-sidebar-footer .achbit-gui-sidebar-settings {
+  --settings-scale: 1.2;
+  --settings-diameter: calc(32px * var(--settings-scale));
+  display: inline-grid; grid-template-columns: var(--settings-diameter) auto; align-items: center;
+  justify-content: start; gap: 0; flex: 1; box-sizing: border-box;
+  min-width: var(--settings-diameter); height: var(--settings-diameter); min-height: var(--settings-diameter);
+  margin: 0; margin-inline-start: calc((32px - var(--settings-diameter)) / 2); padding: 0;
+  border: 0; border-radius: 999px; background: transparent;
+  color: var(--sidebar-ink); font-size: calc(var(--ac-font-label) * var(--settings-scale)); font-weight: var(--ac-weight-medium);
+}
+.achbit-gui-sidebar-settings > svg { justify-self: center; width: calc(17px * var(--settings-scale)); height: calc(17px * var(--settings-scale)); }
+.achbit-gui-sidebar-settings > span:not([hidden]) { padding-inline-end: 14px; }
+.achbit-gui-sidebar-settings.ac-button:focus-visible:not(:disabled) { background: transparent; }
+.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-foreground) 12%, var(--ac-sidebar)); }
+.achbit-gui-sidebar-settings.ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
+:root[data-product='achbit-gui'] .achbit-gui-sidebar-settings.ac-button:focus-visible, .achbit-gui-sidebar-settings.ac-button:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: -2px; }
+@media (forced-colors: active) { .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings { border: 1px solid ButtonText; } }
+
+.achbit-gui-sidebar-action svg,
+.achbit-gui-session-entry svg {
+  flex: 0 0 18px;
+}
+
+.achbit-gui-sidebar-action span,
+.achbit-gui-session-entry span,
+.achbit-gui-sidebar-settings span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-gui-sidebar-action:hover:not(:disabled),
+.achbit-gui-session-entry:hover {
+  background: var(--ac-surface-hover);
+  color: var(--ac-foreground);
+}
+
+.achbit-gui-sidebar-action:disabled {
+  cursor: default;
+  opacity: 0.52;
+}
+
+.achbit-gui-sidebar-action--primary:active:not(:disabled) { background: var(--ac-surface-active); }
+.achbit-gui-sidebar-action--primary {
+  min-height: 32px;
+  padding-inline: var(--sidebar-inset);
+  gap: 6px;
+  border: 0;
+  border-radius: 11px;
+  justify-content: flex-start;
+  color: var(--sidebar-ink);
+  font-weight: var(--ac-weight-medium);
+}
+.achbit-gui-sidebar-action--primary > svg { width: 18px; height: 18px; }
+.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand {
+  grid-template-columns: var(--brand-mark-size);
+  justify-content: center;
+  padding-inline: 0;
+}
+.achbit-gui-left-rail [hidden] { display: none; }
+
+.achbit-gui-sidebar-section {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  /* Keep the vertical scrollbar on the rail edge while preserving the content inset. */
+  margin-inline-end: -7px;
+  padding-inline-end: 7px;
+  align-content: start;
+  /* Rows truncate their labels, so this directory never scrolls sideways. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  gap: 4px;
+}
+
+/* Only the scrolling list fades, and only while there are more rows below. */
+.achbit-gui-sidebar-section[data-fade-end] {
+  --list-mask: linear-gradient(to bottom, black calc(100% - 28px), rgba(0,0,0,.64) calc(100% - 13px), transparent);
+  -webkit-mask-image: var(--list-mask);
+  mask-image: var(--list-mask);
+}
+@media (forced-colors: active) {
+  .achbit-gui-sidebar-section[data-fade-end] { -webkit-mask-image: none; mask-image: none; }
+}
+
+.achbit-gui-sidebar-section__label {
+  padding: 0 10px 5px;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-medium);
+}
+
+.achbit-gui-session-entry--active,
+.achbit-gui-session-entry--active:hover {
+  background: var(--ac-selection);
+  color: var(--ac-foreground-strong);
+}
+
+.achbit-gui-sidebar-empty {
+  min-height: 31px;
+  padding: 7px 10px;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-caption);
+  line-height: var(--ac-line-compact);
+}

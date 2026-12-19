@@ -2,9 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import './resourceTreeMenu.css';
 import { createPortal } from 'react-dom';
 import { t, type UiLanguage } from '../../i18n';
+import { Button } from '../../ui-components';
 import type { ResourceEntry } from '../../services/conversationResources';
 import { useConversationHost, type ConversationHost } from './ConversationHost';
 import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
+import { nextEnabledIndex } from '../shared/keyboardNavigation';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 
 export type AttachTreeResource = (selections: { path: string; kind: 'file' | 'directory' }[]) => Promise<void>;
@@ -68,18 +70,16 @@ export function ResourceTreeMenu({ entry, sessionId, language, x, y, onOpen, onA
       if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); close(); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const buttons = [...menu.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+      const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')];
       const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-        : current < 0 ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1)
-        : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+      const next = nextEnabledIndex(buttons.map(button => !button.disabled), current, event.key);
       buttons[next]?.focus();
     }}>
-    {items.map(item => <button type="button" role="menuitem" key={item.action} disabled={busy || item.disabled}
+    {items.map(item => <Button role="menuitem" key={item.action} disabled={busy || item.disabled}
       onClick={() => {
         setBusy(true);
         void runTreeResourceAction(item.action, entry, sessionId, host, onOpen, onAttach)
           .then(close).catch(error => { onError(error instanceof Error ? error.message : String(error)); close(); });
-      }}>{item.label}</button>)}
+      }}>{item.label}</Button>)}
   </div>, document.body);
 }

@@ -4,6 +4,8 @@ use std::io::ErrorKind;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Routing state belongs to the existing run-bound Provider runtime, never the
 /// shared HTTP pool. Clones within that runtime retain the first server token.
 pub(crate) type CodexTurnState = Arc<OnceLock<reqwest::header::HeaderValue>>;
@@ -28,7 +30,7 @@ impl ProviderTransport {
                 .connect_timeout(Duration::from_secs(10))
                 // Bound a silent connection, not the total time spent reasoning or streaming.
                 // Session alone decides whether the resulting network failure is retried.
-                .read_timeout(Duration::from_secs(300))
+                .read_timeout(STREAM_IDLE_TIMEOUT)
                 .build()?,
         })
     }
@@ -112,6 +114,18 @@ pub(crate) fn network_failure(error: reqwest::Error, phase: &str, secret: Option
         "diagnostics": {"source":"providerTransport", "phase":phase,
             "category":if retryable {"network"} else {"transport"}, "retryable":retryable,
             "isConnect":is_connect, "isTimeout":is_timeout, "isBody":is_body, "causes":causes}
+    })
+}
+
+pub(crate) fn stream_idle_failure() -> Value {
+    let message = "Timed out waiting for the next complete provider stream event.";
+    json!({
+        "code": "provider_stream_read_failed", "message": message,
+        "diagnostics": {
+            "source": "providerTransport", "phase": "responseBody",
+            "category": "network", "retryable": true, "isTimeout": true,
+            "causes": [{"message": message, "kind": "TimedOut"}]
+        }
     })
 }
 

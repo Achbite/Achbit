@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react';
 import { DEFAULT_USER_SETTINGS, type UserSettings } from '@achbit/protocol';
 import { Button, DisclosureSummary, NativeSelect } from '../../ui-components';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
@@ -6,9 +6,10 @@ import { t, type UiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import { CODE_FONT_SIZE_SETTING, CONTENT_FONT_FAMILY_SETTING, CONTENT_FONT_SIZE_SETTING, FONT_SETTING_KEYS,
   INTERFACE_FONT_FAMILY_SETTING, TERMINAL_FONT_FAMILY_SETTING, UI_FONT_FAMILY_SETTING, UI_FONT_SIZE_SETTING,
-  UI_FONT_PRESETS, typographyStyles } from '../../theme/typography';
+  UI_FONT_PRESETS, fontFamilyIssue, typographyStyles } from '../../theme/typography';
 import { useSettingsSearchEntries, useSettingsSearchTarget } from './settingsSearch';
 import { reconcileJsonSettingDraft } from './settingDraft';
+import { AppearancePicker } from './AppearancePicker';
 
 const GROUPS = [
   { id: 'interface', family: INTERFACE_FONT_FAMILY_SETTING, size: UI_FONT_SIZE_SETTING, minimum: 12 },
@@ -23,6 +24,15 @@ const familyPatch = (key: string, value: string): UserSettings => ({ [key]: valu
   ...(key === UI_FONT_FAMILY_SETTING ? Object.fromEntries(GROUPS.map(group => [group.family, 'inherit'])) : {}),
 });
 
+function fontOptions(language: UiLanguage) {
+  const collator = new Intl.Collator(language);
+  const option = (id: string) => ({ id, name: t(language, `settings.font.${id}`) });
+  const names = Object.keys(UI_FONT_PRESETS).filter(value => value !== 'system')
+    .map(option).sort((a, b) => collator.compare(a.name, b.name));
+  const defaults = [option('system'), ...names, option('custom')];
+  return { defaults, group: [option('inherit'), ...defaults] };
+}
+
 export default function GuiFontSettings({ language }: { language: UiLanguage }) {
   const settings = useSettingsStore((state) => state.effectiveSettings);
   const loading = useSettingsStore((state) => state.loading);
@@ -31,13 +41,16 @@ export default function GuiFontSettings({ language }: { language: UiLanguage }) 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [custom, setCustom] = useState<Record<string, boolean>>({});
+  const errorId = useId();
+  const options = useMemo(() => fontOptions(language), [language]);
   useInterfaceReloadGuard(draft.text !== saved, t(language, 'settings.font.title'), saving);
   useEffect(() => setDraft(current => reconcileJsonSettingDraft(current, saved)), [saved]);
   const values = JSON.parse(draft.text) as UserSettings;
   const savedValues = JSON.parse(saved) as UserSettings;
   const textChanges = FAMILY_KEYS.filter(key => values[key] !== savedValues[key]);
   const target = useSettingsSearchTarget(UI_FONT_FAMILY_SETTING);
-  useSettingsSearchEntries('ui-font', [{ id: UI_FONT_FAMILY_SETTING, category: 'gui', title: t(language, 'settings.font.title'), keywords: 'UI 界面 内容 终端 字体 字号 代码 font family size typography code terminal' }]);
+  useSettingsSearchEntries('ui-font', [{ id: UI_FONT_FAMILY_SETTING, category: 'gui', title: t(language, 'settings.font.title'),
+    keywords: ['UI 界面 内容 终端 字体 字号 代码 font family size typography code terminal', ...options.group.map(option => option.name)].join(' ') }]);
   const edit = (key: string, value: string) => {
     setDraft(current => ({ ...current, text: JSON.stringify({ ...JSON.parse(current.text), ...familyPatch(key, value) }) }));
     setError(null);
@@ -55,34 +68,45 @@ export default function GuiFontSettings({ language }: { language: UiLanguage }) 
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setSaving(false); }
   };
+  const issues = new Map(FAMILY_KEYS.map(key => [key, fontFamilyIssue(String(values[key]))]));
   let preview: CSSProperties | undefined;
-  try { preview = typographyStyles(values) as CSSProperties; }
-  catch { /* Keep custom text editable; confirmation reports validation. */ }
+  let previewError: string | undefined;
+  if (![...issues.values()].some(Boolean)) {
+    try { preview = typographyStyles(values) as CSSProperties; }
+    catch (reason) { previewError = String(reason); }
+  }
   const picker = (key: string, label: string, inherit = false) => {
     const family = String(values[key]);
-    const selected = !custom[key] && (family === 'inherit' || Object.hasOwn(UI_FONT_PRESETS, family)) ? family : 'custom';
+    const preset = (inherit && family === 'inherit') || Object.hasOwn(UI_FONT_PRESETS, family);
+    const selected = !custom[key] && preset ? family : 'custom';
+    const issue = issues.get(key);
     return <div className="appearance-font-choice">
-      <label>{!inherit && label}<NativeSelect aria-label={inherit ? label : undefined} value={selected} disabled={loading || saving} onChange={event => {
-        const next = event.target.value;
+      {!inherit && <div className="appearance-font-heading">
+        <span className="settings-field__label" id="ui-font-heading">{label}</span>
+        <p className="appearance-config-box__hint">{t(language, 'settings.font.description')}</p>
+      </div>}
+      <AppearancePicker label={label} choices={inherit ? options.group : options.defaults} selected={selected} disabled={loading || saving} onSelect={next => {
+        if (next === selected) return;
         if (next === 'custom') setCustom(current => ({ ...current, [key]: true }));
         else void save(familyPatch(key, next));
-      }}>
-        {inherit && <option value="inherit">{t(language, 'settings.font.inherit')}</option>}
-        {[...Object.keys(UI_FONT_PRESETS), 'custom'].map(value => <option key={value} value={value}>{t(language, `settings.font.${value}`)}</option>)}
-      </NativeSelect></label>
+      }} />
       {selected === 'custom' && <label>{!inherit && t(language, 'settings.font.customName')}<input
         aria-label={inherit ? label + ' · ' + t(language, 'settings.font.customName') : undefined}
-        value={family === 'inherit' || Object.hasOwn(UI_FONT_PRESETS, family) ? '' : family}
+        aria-invalid={issue ? true : undefined} aria-describedby={issue ? errorId + key : undefined}
+        value={preset ? '' : family}
         placeholder="PingFang SC" disabled={loading || saving} onChange={event => edit(key, event.target.value)}
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing && !event.repeat) {
-            event.preventDefault(); event.stopPropagation(); void save(familyPatch(key, event.currentTarget.value));
+            event.preventDefault(); event.stopPropagation();
+            const name = event.currentTarget.value;
+            if (fontFamilyIssue(name)) edit(key, name);
+            else void save(familyPatch(key, name));
           }
         }} /></label>}
+      {issue && <p className="settings-error" role="status" id={errorId + key}>{t(language, `settings.font.${issue}`)}</p>}
     </div>;
   };
   return <section ref={target} tabIndex={-1} className="settings-card appearance-config-box appearance-fonts" aria-labelledby="ui-font-heading">
-    <h3 id="ui-font-heading" className="settings-card__title">{t(language, 'settings.font.title')}</h3>
     <div className="appearance-config-box__body">
       {picker(UI_FONT_FAMILY_SETTING, t(language, 'settings.font.default'))}
       <details className="appearance-font-details">
@@ -106,17 +130,17 @@ export default function GuiFontSettings({ language }: { language: UiLanguage }) 
             </tr>;
           })}</tbody>
         </table>
+        <div className="appearance-font-preview" style={preview}>
+          <span className="appearance-font-preview__interface">Achbit · {t(language, 'settings.font.interfacePreview')}</span>
+          <p className="appearance-font-preview__content">{t(language, 'settings.font.preview')}</p>
+          <code className="appearance-font-preview__code">const message = "你好，Achbit"; // 0123456789</code>
+        </div>
       </details>
-      <div className="appearance-font-preview" style={preview}>
-        <span className="appearance-font-preview__interface">Achbit · {t(language, 'settings.font.interfacePreview')}</span>
-        <p className="appearance-font-preview__content">{t(language, 'settings.font.preview')}</p>
-        <code className="appearance-font-preview__code">const message = "你好，Achbit"; // 0123456789</code>
-      </div>
       {textChanges.length > 0 && <div className="appearance-config-box__actions">
         <Button variant="primary" disabled={loading || saving || !preview}
           onClick={() => void save(Object.fromEntries(textChanges.map(key => [key, values[key]])))}>{t(language, saving ? 'settings.edit.saving' : 'settings.edit.save')}</Button>
       </div>}
-      {error && <p className="settings-error" role="alert">{error}</p>}
+      {(error || previewError) && <p className="settings-error" role="alert">{error || previewError}</p>}
     </div>
   </section>;
 }

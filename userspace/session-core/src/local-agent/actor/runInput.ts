@@ -1,4 +1,4 @@
-import type { RunInputPort, AgentAssignmentStart, RunCommandPort } from './commandPorts.js';
+import type { RunInputPort, AgentAssignmentStart, RunInput } from './commandPorts.js';
 import {
   type ConversationCommand, type CommandReply, providerNeedsContinuation, type NewSessionEvent,
   type ProviderContinuation, type WorkspaceBindingDisplay, SESSION_EVENT_VERSION,
@@ -13,6 +13,8 @@ import { linkedReaderUris, legacySkillEntries, continuingPluginSelection } from 
 import { skillScopeInputs } from '../skillDiscovery.js';
 import { savedSessionEnvironment } from '../sessionEnvironment.js';
 import { sameModelContext } from '../modelContext.js';
+import { queueInputIfActive } from './queuedInputs.js';
+import { responseStyleForRun } from '../responseStyle.js';
 
 
 export async function handleProviderContinuation(
@@ -80,77 +82,16 @@ export async function handleMessageEdit(
   }, { edit: { command, revised } });
 }
 
-type RunInput = Extract<ConversationCommand, { type: 'message.submit' | 'context.focus' }>;
-
 interface RunInputOptions {
   edit?: { command: Extract<ConversationCommand, { type: 'message.edit' }>; revised: Extract<NewSessionEvent, { type: 'conversation.revised' }> };
   assignment?: AgentAssignmentStart;
   continuation?: { command: Extract<ConversationCommand, { type: 'provider.continue' }>; messageId: string; continuation: ProviderContinuation };
   projectRunId?: string;
+  requiresPlanner?: boolean;
   dutyReadOnly?: boolean;
   projectOpinion?: boolean;
   classicWorker?: boolean;
   projectWorkspaceBindings?: readonly WorkspaceBindingDisplay[];
-}
-
-async function queueInputIfActive(
-  port: RunCommandPort,
-  command: RunInput,
-  { assignment, projectRunId }: RunInputOptions,
-): Promise<CommandReply | null> {
-  return port.withWrite(async () => {
-    const current = await port.loadSnapshot();
-    const run = current.state.run;
-    if (command.type === 'message.submit' && command.runId !== undefined
-      && (!run || run.runId !== command.runId || !['running', 'waiting'].includes(run.status))) {
-      return await port.commitCommandWithinWrite(command, [], {
-        ...acceptedReply(command), status: 'rejected',
-        error: { code: 'queued_input_run_unavailable', message: 'The run ended or stopped accepting input. No other run received this message.' },
-      });
-    }
-    if (!run || !['running', 'waiting'].includes(run.status)) return null;
-    if (projectRunId) throw new Error('project_member_busy');
-    if (assignment) return port.commitCommandWithinWrite(command, [], {
-      ...acceptedReply(command), status: 'rejected', error: {code:'agent_busy', message:'Agent is already running a different assignment.'},
-    });
-    if (command.type === 'message.submit' && command.planMode === 'manual') {
-      return await port.commitCommandWithinWrite(command, [], {
-        ...acceptedReply(command), status: 'rejected',
-        error: { code: 'plan_run_active', message: 'This turn is active. Use /plan after it ends to start planning.' },
-      });
-    }
-    if (command.type === 'context.focus') {
-      return await port.commitCommandWithinWrite(command, [], {
-        ...acceptedReply(command), status: 'rejected',
-        error: { code: 'context_focus_run_active', message: 'This turn is active. Regular messages can queue. Use /focus after it ends to compact context.' },
-      });
-    }
-    const runtime = current.state.runRuntimeSnapshots[run.runId];
-    if (!runtime) throw new Error('run_runtime_snapshot_missing');
-    let incompatible: string | undefined;
-    if (
-      command.profileId !== undefined && command.profileId !== runtime.provider.profileId
-      || command.reasoningEffortOverride !== undefined
-        && command.reasoningEffortOverride !== (runtime.provider.reasoningEffortOverride ?? null)
-    ) {
-      incompatible = 'A queued message cannot override the active run\'s model or reasoning settings.';
-    }
-    if (incompatible) {
-      return await port.commitCommandWithinWrite(command, [], {
-        ...acceptedReply(command), status: 'rejected',
-        error: { code: 'queued_input_runtime_change', message: incompatible },
-      });
-    }
-    return await port.commitCommandWithinWrite(command, [{
-      type: 'input.queued', sessionId: port.sessionId, runId: run.runId,
-      payload: {
-        commandId: command.commandId, messageId: port.nextId('message'), text: command.text,
-        ...(command.guidanceReferences?.length ? {guidanceReferences:structuredClone(command.guidanceReferences)} : {}),
-        ...(command.filesystemReferences?.length ? { filesystemReferences: command.filesystemReferences.map((reference) => ({ ...reference })) } : {}),
-        ...(command.pluginSelections?.length ? { pluginSelections: command.pluginSelections.map((selection) => ({ ...selection })) } : {}),
-      },
-    }], acceptedReply(command));
-  });
 }
 
 export async function handleRunInput(
@@ -277,6 +218,8 @@ export async function handleRunInput(
     ...(manualPlan ? { planMode: 'manual' as const } : {}),
     ...(!port.agentsEnabled && prepared.runtimeSnapshot.agentToolsEnabled ? { agentToolsEnabled: false } : {}),
   };
+  runtimeSnapshot.instructions = responseStyleForRun(runtimeSnapshot, Boolean(before.state.agentContext),
+    options.requiresPlanner, continuedAssignment);
   const previousProvider = previousRun ? before.state.runRuntimeSnapshots[previousRun]?.provider : undefined;
   const contextStart = previousProvider && !sameModelContext(previousProvider, runtimeSnapshot.provider)
     ? { historyThroughSequence: before.state.revision, previousProfileId: previousProvider.profileId } : undefined;

@@ -14,9 +14,9 @@ export function decodeSessionEnvironment(value: unknown): { data: Record<string,
   {
     const shell = data.shell as Record<string, unknown> | null;
     const target = data.executionTarget as Record<string, unknown> | null;
-    if (!target || !['native', 'wsl'].includes(String(target.kind))
+    if (!target || (target.kind !== 'native' && target.kind !== 'wsl')
       || (target.kind === 'wsl' && ['distribution', 'worker'].some((key) => typeof target[key] !== 'string' || !target[key]))
-      || !shell || !['bash', 'powershell'].includes(String(shell.tool))
+      || !shell || (shell.tool !== 'bash' && shell.tool !== 'powershell')
       || typeof shell.executable !== 'string' || typeof shell.dialect !== 'string' || typeof data.executionPath !== 'string'
       || typeof data.shellAvailable !== 'boolean' || typeof data.workspaceShellSupported !== 'boolean'
       || !Array.isArray(data.developerCommands) || !data.developerCommands.every((item) => typeof item === 'string')) {
@@ -45,7 +45,6 @@ export function decodeSessionEnvironment(value: unknown): { data: Record<string,
       || Object.entries(expected).some(([key, value]) => constraints[key] !== value)) throw new Error('agent_composition_invalid');
     hostExecutionAllowed = expected.allowHostExecution;
   }
-  if (data.executionPath !== undefined && typeof data.executionPath !== 'string') throw new Error('session_environment_invalid');
   if (data.commandPaths !== undefined && (!data.commandPaths || typeof data.commandPaths !== 'object'
     || Array.isArray(data.commandPaths) || Object.values(data.commandPaths).some((path) => typeof path !== 'string'))) {
     throw new Error('session_environment_invalid');

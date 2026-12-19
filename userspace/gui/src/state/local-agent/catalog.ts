@@ -312,10 +312,16 @@ export function createCatalog(store: CatalogOwner, cache: ProjectionCache) {
 
     deleteSession: async (sessionId, source, inactivePreview) => {
       // Archived conversations deliberately do not appear in the sidebar catalog.
-      if (source !== 'archived') requiredSummary(get().catalog, sessionId);
       const { catalog, sessionId: selected } = get();
+      if (source === 'retryCleanup') {
+        if (!catalog.deletionFailures?.some(item => item.sessionId === sessionId)) {
+          throw new Error('session_delete_retry_unavailable');
+        }
+        return mutateCatalog(() => deleteSessionRequest(sessionId, undefined, undefined, source));
+      }
+      if (source !== 'archived') requiredSummary(catalog, sessionId);
       deletionSelection = catalog.sessions.find(item => item.id === selected);
-      await mutateCatalog(() => deleteSessionRequest(sessionId, undefined, inactivePreview));
+      await mutateCatalog(() => deleteSessionRequest(sessionId, undefined, inactivePreview, source === 'sidebar' ? source : undefined));
       // Listed sessions (including removed family members) retire together on publication.
       if (source !== 'archived' || get().catalog.sessions.some(item => item.id === sessionId)) return;
       retireSession(sessionId);

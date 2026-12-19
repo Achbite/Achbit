@@ -1,0 +1,54 @@
+.settings-pet-size__trigger,
+.settings-pet-size__popover { font-variant-numeric: tabular-nums; }
+.settings-pet-size__adjustment {
+  padding: 6px 8px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+  font-size: var(--ac-font-label);
+}
+.settings-pet-size__adjustment output { font-weight: var(--ac-weight-semibold); }
+.settings-pet-size__reset { justify-self: end; }
+.settings-pet-size__adjustment input { grid-column: 1 / -1; }
+.settings-pet-size input[type='range'] {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  height: 32px;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.settings-pet-size input[type='range']:disabled { opacity: .55; cursor: default; }
+.settings-pet-size input[type='range']:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: 1px; }
+@media (forced-colors: none) {
+  .settings-pet-size input[type='range'] {
+    appearance: none;
+    -webkit-appearance: none;
+    --thumb-size: 16px;
+    --fill: calc(var(--thumb-size) / 2 + (100% - var(--thumb-size)) * var(--pet-progress));
+    --track: linear-gradient(to right, var(--ac-accent) var(--fill), var(--ac-border-strong) var(--fill));
+    --thumb: 0 0 0 1px var(--ac-border), var(--ac-shadow-small);
+  }
+  .settings-pet-size input::-webkit-slider-runnable-track { height: 5px; border-radius: 999px; background: var(--track); }
+  .settings-pet-size input::-moz-range-track { height: 5px; border-radius: 999px; background: var(--track); }
+  .settings-pet-size input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: var(--thumb-size);
+    height: var(--thumb-size);
+    margin-top: calc((5px - var(--thumb-size)) / 2);
+    border-radius: 50%;
+    background: var(--ac-surface-raised);
+    border: 2px solid var(--ac-accent);
+    box-shadow: var(--thumb);
+  }
+  .settings-pet-size input::-moz-range-thumb {
+    box-sizing: border-box;
+    width: var(--thumb-size);
+    height: var(--thumb-size);
+    border-radius: 50%;
+    background: var(--ac-surface-raised);
+    border: 2px solid var(--ac-accent);
+    box-shadow: var(--thumb);
+  }
+}

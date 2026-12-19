@@ -68,11 +68,11 @@ test('preset fonts and sizes save immediately through the shared settings owner 
   const [{ useSettingsStore }, { default: Fonts }, typography] = await loadGuiModules(t, [
     '/src/state/settingsStore.ts', '/src/components/settings-center/GuiFontSettings.tsx', '/src/theme/typography.ts',
   ]);
-  const fixture = settingsFixture(t, useSettingsStore, { 'gui.fontSize': 16 });
+  const fixture = settingsFixture(t, useSettingsStore, { 'gui.fontFamily': 'warm-sans', 'gui.fontSize': 16 });
   const { tree, html } = capture(Fonts, { language: 'en-US' });
   assert.doesNotMatch(html, />(Save|Reset)<\/button>/);
-  const preset = elements(tree, node => node.props.value === 'warm-sans' && typeof node.props.onChange === 'function')[0];
-  preset.props.onChange({ target: { value: 'compact' } });
+  const preset = elements(tree, node => node.props.selected === 'warm-sans' && typeof node.props.onSelect === 'function')[0];
+  preset.props.onSelect('compact');
   await flush();
   assert.deepEqual(fixture.writes[0], { 'gui.fontFamily': 'compact', 'gui.interfaceFontFamily': 'inherit',
     'gui.contentFontFamily': 'inherit', 'gui.terminalFontFamily': 'inherit' });
@@ -83,6 +83,80 @@ test('preset fonts and sizes save immediately through the shared settings owner 
   assert.deepEqual(fixture.writes.at(-1), { 'gui.codeFontSize': 11 });
   assert.equal(useSettingsStore.getState().effectiveSettings['gui.fontSize'], 16);
   assert.equal(typography.typographyStyles(useSettingsStore.getState().effectiveSettings)['--ac-font-code-size'], '11px');
+});
+
+test('font menus pin System, collate localized names, and keep explicit group choices until the default changes', async t => {
+  const [{ useSettingsStore }, { default: Fonts }, { UI_FONT_PRESETS }, { t: text }] = await loadGuiModules(t, [
+    '/src/state/settingsStore.ts', '/src/components/settings-center/GuiFontSettings.tsx', '/src/theme/typography.ts', '/src/i18n.ts',
+  ]);
+  const fixture = settingsFixture(t, useSettingsStore, { 'gui.contentFontFamily': 'PingFang SC', 'gui.terminalFontFamily': 'compact-kai' });
+  for (const language of ['en-US', 'zh-CN']) {
+    const { tree, html } = capture(Fonts, { language });
+    assert.match(html, /<details class="appearance-font-details">/);
+    assert.match(html, /aria-haspopup="listbox" aria-expanded="false"/);
+    assert.ok(html.includes(text(language, 'settings.font.description')));
+    const [base, ui, content, code] = elements(tree, node => Array.isArray(node.props.choices));
+    assert.deepEqual([base, ui, content, code].map(item => item.props.selected), ['system', 'inherit', 'custom', 'compact-kai']);
+    const choices = base.props.choices;
+    assert.equal(choices[0].id, 'system');
+    assert.equal(choices.at(-1).id, 'custom');
+    assert.deepEqual(choices.slice(0, -1).map(choice => choice.id).sort(), Object.keys(UI_FONT_PRESETS).sort());
+    const names = choices.slice(1, -1).map(choice => choice.name);
+    assert.deepEqual(names, [...names].sort(new Intl.Collator(language).compare));
+    for (const item of [ui, content, code]) {
+      assert.equal(item.props.choices[0].id, 'inherit');
+      assert.deepEqual(item.props.choices.slice(1), choices);
+    }
+    base.props.onSelect('system');
+    base.props.onSelect('custom');
+    await flush();
+    assert.deepEqual(fixture.writes, [], 'reselecting System and opening a custom draft do not clear overrides');
+  }
+  const { tree } = capture(Fonts, { language: 'en-US' });
+  const input = elements(tree, node => node.type === 'input' && node.props.value === 'PingFang SC')[0];
+  input.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, currentTarget: { value: 'Custom Family' },
+    preventDefault() {}, stopPropagation() {} });
+  await flush();
+  assert.deepEqual(fixture.writes, [{ 'gui.contentFontFamily': 'Custom Family' }]);
+  assert.equal(useSettingsStore.getState().effectiveSettings['gui.terminalFontFamily'], 'compact-kai');
+});
+
+test('invalid custom font drafts explain why saving is blocked and accept a correction', async t => {
+  const [{ useSettingsStore }, { default: Fonts }] = await loadGuiModules(t, [
+    '/src/state/settingsStore.ts', '/src/components/settings-center/GuiFontSettings.tsx',
+  ]);
+  const fixture = settingsFixture(t, useSettingsStore, { 'gui.fontFamily': 'Custom Base', 'gui.contentFontFamily': 'Custom Body' });
+  for (const [language, original, invalid, expected] of [
+    ['en-US', 'Custom Body', '    ', /Enter a font family name/],
+    ['zh-CN', 'Custom Base', 'bad;name', /字体名称.*120/],
+  ]) {
+    let field;
+    function edit(value) {
+      function Drive() {
+        const tree = Fonts({ language });
+        field = elements(tree, node => node.type === 'input' && [original, invalid, value].includes(node.props.value))[0];
+        if (field.props.value !== value) field.props.onChange({ target: { value } });
+        return tree;
+      }
+      return renderToStaticMarkup(createElement(Drive));
+    }
+    const enter = () => field.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false },
+      currentTarget: { value: field.props.value }, preventDefault() {}, stopPropagation() {} });
+    const writes = fixture.writes.length;
+    const rejected = edit(invalid);
+    assert.equal(field.props.value, invalid);
+    assert.equal(field.props['aria-invalid'], true);
+    assert.ok(rejected.includes(`id="${field.props['aria-describedby']}"`));
+    assert.match(rejected, expected);
+    assert.match(rejected, /<button[^>]*disabled=""[^>]*>(Save|保存)<\/button>/);
+    enter(); await flush();
+    assert.equal(fixture.writes.length, writes);
+    const corrected = edit('Corrected ' + original);
+    assert.doesNotMatch(corrected, expected);
+    assert.doesNotMatch(corrected, /aria-invalid="true"/);
+    enter(); await flush();
+    assert.equal(fixture.writes.length, writes + 1);
+  }
 });
 
 test('numbers commit on Enter, not typing, and retain native validity, IME and optional-empty semantics', async t => {

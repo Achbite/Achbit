@@ -62,6 +62,11 @@
       diagnostics.forEach((element, index) => { element.hidden = visibility[index]; });
     }
   };
+  // A split surrogate pair cannot round-trip through the native JSON decoder.
+  const sampleText = (value, limit) => {
+    if (value.length <= limit) return value;
+    return value.slice(0, value.codePointAt(limit - 1) > 0xffff ? limit - 1 : limit);
+  };
   const inspect = () => {
     const text = productText();
     const elements = [...document.querySelectorAll('a,button,input,textarea,select,summary,[role],[tabindex],[contenteditable="true"]')].filter(visible);
@@ -69,7 +74,7 @@
     url: location.href, title: document.title, readyState: document.readyState,
     hostStatus: document.querySelector('[data-host-status]')?.getAttribute('data-host-status') ?? null,
     viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY },
-    text: text.slice(0, 64000), textLimit: 64000,
+    text: sampleText(text, 64000), textLimit: 64000,
     coverage: { text: text.length > 64000 ? 'truncated' : 'complete', elements: elements.length > 512 ? 'truncated' : 'complete', totalElements: elements.length },
     elements: elements.slice(0, 512).map(element => {
         const r = element.getBoundingClientRect();
@@ -81,7 +86,7 @@
         if (element instanceof HTMLSelectElement) actions.push('select');
         return { ownership: window.__ACHBIT_DEBUG_UI__?.identity?.(element) ?? { coverage: 'uncovered' },
           selector: selectorFor(element), role: element.getAttribute('role') ?? element.localName,
-          text: (element.getAttribute('aria-label') ?? element.innerText ?? '').slice(0, 1000),
+          text: sampleText(element.getAttribute('aria-label') ?? element.innerText ?? '', 1000),
           value: element.matches('input[type="password"]') ? undefined : element.value,
           checked: element.checked, disabled, readOnly: !!element.readOnly,
           actions: actions.map(name => ({ name, availability: disabled || (name === 'type' && element.readOnly) ? 'unavailable' : 'available',
@@ -105,9 +110,41 @@
   }
   function renderBoundary() {
     return new Promise(resolve => {
-      let finished = false;
-      const timeout = setTimeout(() => { if (!finished) { finished = true; resolve({ rendered: false, reason: 'frame-not-observed' }); } }, 1000);
-      requestAnimationFrame(() => requestAnimationFrame(() => { if (!finished) { finished = true; clearTimeout(timeout); resolve({ rendered: true, boundary: 'two-animation-frames', paintDurationMs: null }); } }));
+      // WebKit suspends animation frames for covered windows. Wait for the
+      // same action to become visible, without extending the deadline on every toggle.
+      const started = performance.now();
+      let frame, timeout, covered = false;
+      function finish(result) {
+        cancelAnimationFrame(frame);
+        clearTimeout(timeout);
+        document.removeEventListener('visibilitychange', observe);
+        resolve(result);
+      }
+      function expire() {
+        finish({ rendered: false, reason: 'frame-not-observed',
+          visibilityState: document.visibilityState, coveredDuringObservation: covered });
+      }
+      function observe() {
+        cancelAnimationFrame(frame);
+        if (document.visibilityState === 'hidden') {
+          if (!covered) {
+            covered = true;
+            clearTimeout(timeout);
+            // A 15s condition plus this boundary must fit in the 18s frame request.
+            timeout = setTimeout(expire, Math.max(0, 2500 - (performance.now() - started)));
+          }
+          return;
+        }
+        frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(() => {
+            if (document.visibilityState === 'hidden') return observe();
+            finish({ rendered: true, boundary: 'two-animation-frames', paintDurationMs: null });
+          });
+        });
+      }
+      timeout = setTimeout(expire, 1000);
+      document.addEventListener('visibilitychange', observe);
+      observe();
     });
   }
   function waitFor(spec) {

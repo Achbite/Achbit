@@ -1,3 +1,4 @@
+import { isStringChoice } from './local-agent/shape';
 import { createParser } from 'eventsource-parser';
 import { getHostConnectionHeaders, getKernelApiBase, supportsNativeConversationEvents } from './hostTarget';
 import { readNativeConversationBytes } from './nativeConversationEvents';
@@ -87,7 +88,7 @@ async function readConversationEvents(signal: AbortSignal, receive: (event: Conv
     if (!ready || typeof fields.sessionId !== 'string' || !fields.sessionId) throw new Error('conversation_event_invalid');
     if (event === 'change') { receive({ type: 'change', sessionId: fields.sessionId }); return; }
     if (typeof fields.runId !== 'string' || !fields.runId || !Number.isSafeInteger(fields.eventSequence)
-      || Number(fields.eventSequence) < 1 || !['completed', 'failed', 'cancelled', 'indeterminate'].includes(String(fields.outcome))) {
+      || Number(fields.eventSequence) < 1 || !isStringChoice(fields.outcome, ['completed', 'failed', 'cancelled', 'indeterminate'])) {
       throw new Error('conversation_settlement_invalid');
     }
     receive({ type: 'settled', sessionId: fields.sessionId, runId: fields.runId,

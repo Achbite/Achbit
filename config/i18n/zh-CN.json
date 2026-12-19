@@ -1054,6 +1054,10 @@
     "settings.projectEnvironmentSettings.native": "本机",
     "settings.projectEnvironmentSettings.runToolsIn": "运行位置",
     "settings.projectEnvironmentSettings.saveEnvironment": "保存环境",
+    "settings.projectEnvironmentSettings.legacy": "项目环境仍以对象格式保存。运行项目任务前，请将所有项目的现有配置原样保存为 JSON 字符串。",
+    "settings.projectEnvironmentSettings.repair": "保存为 JSON 字符串",
+    "settings.projectEnvironmentSettings.invalid": "无法读取项目环境，未覆盖原配置。请检查设置中的 agent.projectEnvironments。",
+    "settings.projectEnvironmentSettings.changed": "项目环境已更新，请核对后重新保存。",
     "settings.projectEnvironmentSettings.workspaceEnvironment": "工作区环境",
     "settings.projectEnvironmentSettings.wslDistribution": "WSL 发行版",
     "settings.sessionFilters.allChats": "全部对话",
@@ -1468,6 +1472,7 @@
     "agent.team.title": "子智能体",
     "agent.team.tasks": "任务",
     "agent.team.status.running": "运行中",
+    "agent.team.summaryCompleted": "完成",
     "agent.team.status.completed": "已完成",
     "agent.team.sentTo": "已向 {name} 发送消息",
     "agent.team.status.updated": "已更新",
@@ -1647,12 +1652,18 @@
     "settings.nav.llm": "模型与服务",
     "settings.common.title": "通用设置",
     "settings.gui.title": "外观",
+    "settings.gui.visualStyle": "视觉风格",
+    "settings.gui.composer": "输入框与桌宠",
     "settings.gui.scopeHint": "外观更改即刻应用于当前界面。",
     "settings.agent.title": "Agent 设置",
     "settings.agent.permissions": "工具权限",
     "settings.agent.webTools": "Web 工具",
     "settings.group.workspace": "工作台与会话",
-    "settings.group.background": "后台运行与提醒",
+    "settings.group.background": "更新与电源",
+    "settings.group.notifications": "通知与声音",
+    "settings.group.replies": "回复偏好",
+    "settings.group.execution": "命令执行",
+    "settings.group.resources": "资源访问",
     "settings.group.usage": "用量浮窗",
     "settings.group.files": "文件与阅读器",
     "settings.group.context": "上下文与指令",
@@ -1712,8 +1723,7 @@
     "settings.completion.default": "柔和叮咚",
     "settings.completion.custom": "自定义音频",
     "settings.completion.preview": "试听",
-    "settings.completion.choose": "选择音频",
-    "settings.completion.reset": "恢复默认",
+    "settings.completion.choose": "选择音频…",
     "settings.completion.format": "请选择不超过 30 秒、8 MB 的 WAV 音频。",
     "achbitGui.notification.failed": "任务已完成，但无法发送提醒：{error}",
     "achbitGui.notification.soundFailed": "完成提示音未能播放：{error}",
@@ -1744,6 +1754,7 @@
     "achbitGui.project.deleteConfirm": "删除项目“{title}”？项目内对话会保留并移到普通对话列表。",
     "achbitGui.session.actions": "对话操作",
     "achbitGui.session.copyId": "复制对话 ID",
+    "achbitGui.session.cleanupFailed": "“{title}”的文件或记录未能清理完毕。",
     "achbitGui.session.retryDelete": "重试删除",
     "achbitGui.session.deleteImpact": "关联 {members} 位协作成员，{attempts} 个任务尝试尚未结束",
     "achbitGui.session.deleteMembers": "关联 {members} 位协作成员",
@@ -1884,6 +1895,7 @@
     "cli.reviewResult": "审查结果：{0}",
     "cli.root": "工作目录：{0}",
     "cli.runChanges": "本轮修改 · {0}",
+    "cli.invalidRunTimeout": "ACHBIT_CLI_RUN_TIMEOUT_MS 必须是非负整数，单位为毫秒。",
     "cli.runTimeout": "等待 Agent 运行结束超时。",
     "cli.secondaryError": "  附加错误 {0}: {1}",
     "cli.selectedApproval": "/reply --approval {0} <决定>",
@@ -2188,8 +2200,6 @@
     "agent.decision.pending": "待处理事项",
     "agent.decision.writeMessage": "写消息",
     "agent.decision.queueDuringQuestion": "补充消息将排队，请在上方回答问题",
-    "agent.question.writeAnswer": "补充回答",
-    "agent.question.back": "返回选项",
     "agent.decision.queueMessage": "补充消息将排队，不会回应权限请求",
     "agent.interaction.skip": "跳过",
     "agent.approval.question": "允许执行这项操作？",
@@ -2658,6 +2668,8 @@
     "changes.unknown": "未知",
     "changes.beforeAbsent": "修改前不存在",
     "changes.afterAbsent": "修改后不存在",
+    "settings.edit.open": "编辑",
+    "settings.edit.cancel": "取消",
     "settings.edit.save": "保存",
     "settings.edit.saving": "保存中…",
     "settings.edit.discard": "撤销编辑",
@@ -3430,7 +3442,7 @@
     "collaboration.cancelTask": "取消此任务",
     "collaboration.messages": "消息与状态事件",
     "collaboration.noEvents": "暂无项目事件。",
-    "settings.search.terms.agent": "系统提示 回复语言 自动上下文管理 压缩 阈值 token",
+    "settings.search.terms.agent": "系统提示 回复语言 回复风格 回答风格 自动上下文管理 压缩 阈值 token",
     "settings.search.terms.environment": "项目执行环境 运行位置 工作区 Shell 环境上下文 开发命令 刷新",
     "settings.search.terms.permissions": "读写 权限 工程决策 网络 外部操作 命令黑名单 command denylist blacklist",
     "settings.search.terms.llm": "模型 服务 供应商 模型名 API 密钥 用量 缓存 token",
@@ -3630,7 +3642,7 @@
     "plugins.preview.markdown": "# 阅读与展示\n\n这是组件示例，可编辑内容观察真实渲染。\n\n- 保留清晰的内容层级\n- 主题与插件更新直接作用于此组件",
     "plugins.preview.documentTitle": "文档组件",
     "plugins.preview.documentBody": "此示例使用实际 HTML Reader。",
-    "settings.palette.title": "配色",
+    "settings.palette.title": "自定义配色",
     "settings.palette.editTheme": "编辑配色",
     "settings.palette.light": "浅色配色",
     "settings.palette.dark": "深色配色",
@@ -3657,7 +3669,7 @@
     "settings.palette.fields.success": "成功",
     "settings.palette.fields.warning": "提示",
     "settings.palette.fields.danger": "错误",
-    "settings.themes.title": "主题配色",
+    "settings.themes.title": "主题预设",
     "settings.themes.default": "轻量工作台（默认）",
     "settings.themes.warmReading": "温润阅读",
     "settings.themes.mistSilver": "雾银",
@@ -3682,12 +3694,14 @@
     "settings.font.codeSize": "代码字号",
     "agent.process.open": "展开执行过程",
     "agent.process.expanded": "收起执行过程",
-    "settings.font.system": "系统默认",
+    "settings.font.system": "系统",
     "settings.font.sans": "无衬线",
     "settings.font.serif": "衬线",
     "settings.font.mono": "等宽",
     "settings.font.custom": "自定义…",
     "settings.font.customName": "已安装的字体名称",
+    "settings.font.emptyName": "请输入字体名称。",
+    "settings.font.invalidName": "字体名称限 120 个字符，请移除分号、花括号、尖括号和控制字符。",
     "settings.font.preview": "清楚地阅读，安静地思考。Read with clarity, work with ease.",
     "settings.font.invalid": "字体配置无法应用：",
     "tui.initializingApi": "API {0} · 初始化",
@@ -3984,7 +3998,7 @@
     "tui.language.failed": "界面语言切换失败：{0}",
     "tui.settingsReadFailed": "语言设置读取失败：{0}",
     "tui.help": "AC TUI\n\n用法：\n  achbit-tui [-C <workspace>] [--session <id>] [--plugin <plugin://uri>]...\n  achbit-tui [--language zh-CN|en-US] [--api <url>] [--no-auto-start-kernel] [--smoke]\n\n--in-place 保留当前终端；--font follow|warm|warm-sans|compact-kai|compact|system 选择 Windows 专用窗口字体。\n--language 覆盖已有 workbench.language 设置；启动前默认使用简体中文。\n使用 -C/--workspace 为新对话指定工作目录。\n--plugin 可重复且只选择下一次请求的插件；交互输入 @ 打开同一插件目录。\n普通文本随时发送，运行中按序排队；/reply 1 确认计划，/reply <说明> 修订计划或回答交互；/reply 1/2 允许/拒绝操作；如提供对应选项，/reply 3 本轮允许匹配的命令，/reply 4 本轮允许宿主 Shell。\n/cancel-plan 取消计划，/cancel 或 Ctrl-C 取消运行；Esc 清空输入。\n/plan <任务> 先提交计划，确认后继续执行；/focus <关注点> 压缩此前上下文；/attach <path> 附加目录；/detach <workspace-id> 移除目录；/model <profile> 选择模型；/context 查看上下文。\n输入 / 筛选命令；↑/↓ 选择，Tab 或 Enter 补全，再按 Enter 执行；Esc 收起候选。\n/help 查看完整交互命令。\n/language en-US|zh-CN 在运行中切换并保存界面语言。\n/storage [all|archived|old|pending] 只读查看设备存储和清理预览",
-    "tui.commandHelp": "AC 命令\n\n←/→ 改字 · Ctrl+W 删词 · Alt+U 撤销 · ↑/↓ 历史 · Ctrl+R 搜索 · F2 审批\nAlt+Enter 换行。活动任务首按 Ctrl+C 仅请求取消，一秒内再按退出当前客户端。\n\n输入 / 筛选命令；↑/↓ 选择，Tab 或 Enter 补全，再按 Enter 执行。\nEsc 收起候选；近期常用命令在当前窗口中优先显示。\n\n会话与模型\n/sessions 列出会话（↑/↓、Enter 进入，Esc 关闭）\n/resume [序号或完整 ID] 进入会话；无参数打开列表\n/new 沿用启动目录新开对话，不取消原会话运行\n/model 选择连接和模型；/model <profile> 选择已配置模型\n@ 选择加入草稿的文件或插件\n/pet 或 F4 切换本窗口的回答吉祥物，Esc 不改；/pet text 使用文字。\n/font 查看与切换专用窗口字体\n/language en-US|zh-CN 切换并保存界面语言\n\n任务与交互\n/plan <任务> 先提交计划，确认后继续执行；/focus <关注点> 压缩此前上下文后继续\n/tasks 查看任务\n/agents 查看子智能体；/agent <序号或 ID> 进入，/back 返回\n/decision 当前决策详情\n/reply <答复> 回应交互或修订计划\n/reply 1 确认计划；/reply 1/2 允许/拒绝操作\n/reply 3 本轮允许匹配的命令（仅在提供该选项时）\n/reply 4 本轮允许宿主 Shell（仅在提供该选项时）\n/cancel 取消运行；/cancel-plan 取消计划\n普通消息可随时排队。\n\n文件与执行详情\n/attach <path> 附加目录\n/detach <workspace-id> 移除目录索引\n/open <workspace-id> <logical-path> 读取文件；/next 续读\n/diff <record-id> <index> 查看修改\n/tool <activity-id> 工具详情\n/reasoning 开关推理详情\n/reasoning <request-id> [offset] 按需读取推理\n/reasoning-history 查阅推理历史\n/context 查看上下文；/show 查看会话信息\n/error 失败诊断与快照\n\n浏览与输入\nPgUp / PgDn 翻页；滚轮滚动当前视图或候选列表\nShift+Enter 换行（需终端支持）；粘贴后按 Enter 发送\n/close 返回会话；/clear 清空输入；/quit 退出\n/search <关键词>、/search-next <偏移量> <关键词> 或 /around <会话 ID> <消息 ID> [偏移量]\n/storage [all|archived|old|pending] 只读查看设备存储和清理预览",
+    "tui.commandHelp": "AC 命令\n\n←/→ 改字 · Ctrl+W 删词 · Alt+U 撤销 · ↑/↓ 历史 · Ctrl+R 搜索 · F2 审批\nAlt+Enter 换行。活动任务首按 Ctrl+C 仅请求取消，一秒内再按退出当前客户端。\n\n输入 / 筛选命令；↑/↓ 选择，Tab 或 Enter 补全，再按 Enter 执行。\nEsc 收起候选；近期常用命令在当前窗口中优先显示。\n\n会话与模型\n/help 查看命令帮助\n/sessions 列出会话（↑/↓、Enter 进入，Esc 关闭）\n/resume [序号或完整 ID] 进入会话；无参数打开列表\n/new 沿用启动目录新开对话，不取消原会话运行\n/branch [消息 ID] 从指定回复创建分支，省略时使用最新回复\n/model 或 /connection 选择连接和模型；/model <profile> 选择已配置模型\n/simloop 和 /fullloop 分别切换到极简模式和完整模式，下次运行生效\n@ 选择加入草稿的文件或插件\n/pet 或 F4 切换本窗口的回答吉祥物，Esc 不改；/pet text 使用文字。\n/font 查看与切换专用窗口字体\n/language en-US|zh-CN 切换并保存界面语言\n\n任务与交互\n/plan <任务> 先提交计划，确认后继续执行；/focus <关注点> 压缩此前上下文后继续\n/tasks 查看任务\n/agents 查看子智能体；/agent <序号或 ID> 进入，/back 返回\n/decision 当前决策详情\n/permissions <JSON> 调整会话权限\n/revoke <授权 ID> 撤销当前运行的授权\n/reply <答复> 回应交互或修订计划\n/reply 1 确认计划；/reply 1/2 允许/拒绝操作\n/reply 3 本轮允许匹配的命令（仅在提供该选项时）\n/reply 4 本轮允许宿主 Shell（仅在提供该选项时）\n/cancel 取消运行；/cancel-plan 取消计划\n普通消息可随时排队。\n\n文件与执行详情\n/attach <path> 附加目录\n/detach <workspace-id> 移除目录索引\n/open <workspace-id> <logical-path> 读取文件；/next 续读\n/diff <record-id> <index> 查看修改\n/tool <activity-id> 工具详情\n/reasoning 开关推理详情\n/reasoning <request-id> [offset] 按需读取推理\n/reasoning-history 查阅推理历史\n/context 查看上下文；/show 查看会话信息\n/error 失败诊断与快照\n\n浏览与输入\nPgUp / PgDn 翻页；滚轮滚动当前视图或候选列表\nShift+Enter 换行（需终端支持）；粘贴后按 Enter 发送\n/close 返回会话；/clear 清空输入；/quit 或 /exit 退出\n/search <关键词>、/search-next <偏移量> <关键词> 或 /around <会话 ID> <消息 ID> [偏移量]\n/storage [all|archived|old|pending] 只读查看设备存储和清理预览",
     "achbitGui.hostStartup.lockFailed": "Host 启动锁操作失败。请查看原始错误后重试。",
     "tui.connectionFailed": "AC TUI 无法连接 Daemon：{0}",
     "tui.initializationFailed": "AC TUI 初始化失败：{0}",
@@ -4078,7 +4092,9 @@
     "agent.question.answer": "回答",
     "agent.question.answerInComposer": "在下方回答",
     "settings.font.default": "默认字体",
-    "settings.font.details": "字体详情",
+    "settings.font.details": "高级字体设置",
+    "settings.font.description": "设置界面、正文和代码的默认字体",
+    "settings.responseStyle.more": "更多选项",
     "settings.font.inherit": "跟随默认",
     "settings.font.warm": "温和阅读 · 文楷",
     "settings.font.warm-sans": "温和阅读 · 无衬线",
@@ -4311,6 +4327,80 @@
       "label": "自动压缩阈值（token）",
       "description": "按当前上下文估算，含已缓存的输入。默认 500,000。"
     },
+    "agent.responseStyle.tone": {
+      "label": "基础风格和语气",
+      "description": "选择回复的整体语气",
+      "options": {
+        "default": "默认",
+        "professional": "专业可靠",
+        "conversational": "自然随和",
+        "direct": "直截了当"
+      }
+    },
+    "agent.responseStyle.warmth": {
+      "label": "亲切程度",
+      "description": "调整称呼和回应方式",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.enthusiasm": {
+      "label": "热情程度",
+      "description": "调整表达的情绪强度",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.emoji": {
+      "label": "表情符号",
+      "description": "调整表情符号和装饰性图标的使用频率",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "off": "不主动使用",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.visuals": {
+      "label": "可视化回答",
+      "description": "调整图示和交互预览的使用倾向",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.structure": {
+      "label": "标题和列表",
+      "description": "调整标题、编号及列表的使用频率",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
+    "agent.responseStyle.detail": {
+      "label": "篇幅与举例",
+      "description": "调整解释深度和例子的数量",
+      "options": {
+        "default": "默认",
+        "less": "精简",
+        "more": "详细"
+      }
+    },
+    "agent.responseStyle.emphasis": {
+      "label": "加粗与分隔线",
+      "description": "调整重点标记和章节分隔",
+      "options": {
+        "default": "默认",
+        "less": "减弱",
+        "more": "增强"
+      }
+    },
     "agent.responseLanguage": {
       "label": "回答语言",
       "description": "应用于新对话",
@@ -4321,8 +4411,8 @@
       }
     },
     "agent.systemPrompt": {
-      "label": "系统提示词",
-      "description": "从主助手的下一次任务起，追加到内置指令。"
+      "label": "自定义指令",
+      "description": "从下一次任务起，追加到主助手的系统提示词。"
     },
     "agent.permissions.workspaceMutation": {
       "label": "Plan",

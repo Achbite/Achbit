@@ -161,7 +161,10 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await click(forward); await until(`window.echoFixture.selected()==='session:other' && !${q(back)}.disabled`);
   await click(back); await until(`${q(input)}.value==='保留这段导航草稿'`);
   await evaluate(q(gear)+'.focus()'); await key('Enter'); await until(q('.settings-nav-group > button[data-page="agent"]'));
-  await click('.settings-nav-group > button[data-page="agent"]'); const editor = '#setting-page-agent textarea'; await until(q(editor));
+  await click('.settings-nav-group > button[data-page="agent"]');
+  await until(q('#setting-page-agent .settings-field__edit-prompt'));
+  await click('#setting-page-agent .settings-field__edit-prompt');
+  const editor = '#setting-page-agent .settings-field--instructions textarea'; await until(q(editor));
   await type(editor, '仅在本页保留的测试编辑'); await click(close); await until(q('dialog[open]'));
   await key('Escape'); await until('!'+q('dialog[open]')); assert.equal(await evaluate(q(editor)+'.value'),'仅在本页保留的测试编辑');
   assert.equal(await evaluate('window.echoFixture.selected()'),'session:echo');

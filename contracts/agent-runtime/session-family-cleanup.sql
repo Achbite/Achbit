@@ -18,3 +18,9 @@ CREATE TABLE IF NOT EXISTS session_cleanup_directory_identity (
     file_key TEXT,
     PRIMARY KEY(session_id, path)
 ) STRICT;
+
+-- Sidebar acceptance and any later failure share the deletion manifest's lifetime.
+CREATE TABLE IF NOT EXISTS session_background_cleanup (
+    root_session_id TEXT PRIMARY KEY NOT NULL REFERENCES session_family_cleanup(session_id) ON DELETE CASCADE,
+    failure TEXT
+) STRICT;

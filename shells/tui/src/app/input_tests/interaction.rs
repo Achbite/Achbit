@@ -627,3 +627,167 @@ async fn bilingual_views_translate_shell_text_and_keep_original_content() {
         );
     }
 }
+
+fn reading_app() -> TuiApp {
+    reading_app_after(&[])
+}
+
+fn reading_app_after(earlier_replies: &[&str]) -> TuiApp {
+    let mut app = test_app();
+    let mut projection = waiting_projection("pendingPlan", serde_json::Value::Null);
+    projection.run.as_mut().unwrap().status = "completed".into();
+    let text = (0..80)
+        .map(|n| format!("T{n:04} {}", "中英文 mixed ".repeat(6)))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for (id, content) in earlier_replies
+        .iter()
+        .copied()
+        .chain([text.as_str()])
+        .enumerate()
+    {
+        let sequence = id + 1;
+        projection.messages.push(
+            serde_json::from_value(json!({
+                "messageId":format!("m{id}"),"role":"assistant","content":content,
+                "filesystemReferences":[],"pluginSelections":[],"sequence":sequence,"createdAt":"now"
+            }))
+            .unwrap(),
+        );
+        projection.timeline.push(
+            serde_json::from_value(json!({
+                "kind":"message","timelineId":format!("t{id}"),"sequence":sequence,"messageId":format!("m{id}")
+            }))
+            .unwrap(),
+        );
+    }
+    app.projection = Some(projection);
+    app
+}
+
+#[test]
+fn tiny_terminal_recovers_to_the_latest_reply() {
+    let app = reading_app();
+    for (width, height) in [(24, 8), (8, 4), (4, 1), (2, 1), (1, 1)] {
+        screen_rows(&app, width, height);
+    }
+    assert!(screen_rows(&app, 100, 24).join("\n").contains("T0079"));
+}
+
+#[test]
+fn detached_reader_keeps_the_same_passage_after_reflow() {
+    assert_passage_after_reflow(reading_app());
+}
+
+#[test]
+fn reflowing_a_table_does_not_displace_later_passages() {
+    let mut app = reading_app();
+    let table = format!(
+        "|{}\n|{}\n{}\n",
+        "Col|".repeat(9),
+        "---|".repeat(9),
+        format!("|{}\n", "123|".repeat(9)).repeat(3)
+    );
+    app.projection.as_mut().unwrap().messages[0]
+        .content
+        .insert_str(0, &table);
+    assert_passage_after_reflow(app);
+}
+
+#[test]
+fn reflowing_short_replies_does_not_count_avatar_padding() {
+    let short = "short reply ".repeat(6);
+    assert_passage_after_reflow(reading_app_after(&[short.as_str(); 12]));
+}
+
+#[test]
+fn empty_first_reply_can_reflow_from_the_first_row() {
+    let mut app = reading_app_after(&[""]);
+    screen_rows(&app, 120, 34);
+    app.scroll_lines(false, u16::MAX);
+    assert!(screen_rows(&app, 46, 23).join("\n").contains("T0000"));
+}
+
+#[test]
+fn reflowing_math_does_not_displace_later_passages() {
+    let digits = "1234567890".repeat(6);
+    for formula in [format!("$${digits}$$"), format!("left ${digits}$ right")] {
+        assert_passage_after_reflow(reading_app_after(&[formula.as_str(); 12]));
+    }
+}
+
+#[test]
+fn fitting_the_whole_transcript_preserves_the_detached_position() {
+    let mut app = reading_app();
+    screen_rows(&app, 120, 34);
+    app.scroll_lines(false, 68);
+    let before = screen_rows(&app, 120, 34);
+    let full = screen_rows(&app, 160, 200).join("\n");
+    assert!(full.contains("T0000") && full.contains("T0079"));
+    assert_eq!(screen_rows(&app, 120, 34), before);
+}
+
+#[test]
+fn scrolling_from_a_clamped_view_starts_at_the_visible_row() {
+    let mut app = test_app();
+    app.transcript_offset(100);
+    app.scroll_lines(false, 30);
+    assert_eq!(app.transcript_offset(20), 20);
+    assert_eq!(app.transcript_offset(100), 70);
+    assert_eq!(app.transcript_offset(20), 20);
+    app.scroll_lines(false, 3);
+    assert_eq!(app.transcript_offset(100), 17);
+}
+
+fn assert_passage_after_reflow(mut app: TuiApp) {
+    screen_rows(&app, 120, 34);
+    app.scroll_lines(false, 68);
+    let before = screen_rows(&app, 120, 34);
+    let anchor = before
+        .iter()
+        .flat_map(|row| row.split_whitespace())
+        .find(|s| s.starts_with("T00"))
+        .unwrap();
+    for _ in 0..3 {
+        let narrow = screen_rows(&app, 46, 23).join("\n");
+        assert!(narrow.contains(anchor), "lost {anchor}: {narrow}");
+        assert_eq!(screen_rows(&app, 120, 34), before);
+    }
+    app.scroll_lines(true, u16::MAX);
+    assert!(screen_rows(&app, 46, 23).join("\n").contains("T0079"));
+}
+
+#[tokio::test]
+async fn decision_without_a_session_shows_local_feedback() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    for language in [Language::ZhCn, Language::EnUs] {
+        let mut app = test_app();
+        app.host.language = language;
+        app.initialized = true;
+        app.push_input_text("/decision");
+        assert!(
+            app.terminal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 80)
+                .await
+        );
+        assert!(app.projection().is_none());
+        assert!(app.input().is_empty());
+        assert!(screen_rows(&app, 100, 22)
+            .join("\n")
+            .contains(language.text("tui.sessionNotInitialized")));
+    }
+}
+
+#[test]
+fn both_help_pages_cover_the_completion_catalog() {
+    for language in [Language::ZhCn, Language::EnUs] {
+        let help = language.text("tui.commandHelp");
+        for (name, _, _) in COMMANDS {
+            assert!(
+                help.match_indices(name)
+                    .any(|(i, _)| !help[i + name.len()..]
+                        .starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '-')),
+                "Missing {name}"
+            );
+        }
+    }
+}

@@ -14,16 +14,14 @@ use self::timeline::{
 };
 mod context;
 mod decisions;
+mod pet_picker;
 mod pickers;
 mod timeline;
+mod welcome;
 use crate::app::TuiApp;
 use crate::document::Document;
 use crate::i18n::Language;
 use crate::transcript::{self, Role, Transcript};
-#[path = "renderer_pet.rs"]
-mod pet_picker;
-#[path = "renderer_welcome.rs"]
-mod welcome;
 const AC_MARK: [&str; 2] = ["▄▀▀▄ ▄▀▀▀", "█▀▀█ ▀▄▄▄"];
 use achbit_kernel_client::{
     ActivityProjection, AssistantDraftProjection, ContextCompositionProjection,
@@ -59,7 +57,6 @@ struct TranscriptKey {
     live_output: Vec<(String, achbit_kernel_client::ToolOutputProjection)>,
     reasoning: bool,
     width: u16,
-    height: u16,
 }
 
 #[derive(Clone)]
@@ -688,6 +685,10 @@ impl Renderer {
     }
 
     fn draw_projection(&self, frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+        // Leave the reading position intact when no text cell can be drawn.
+        if area.width <= 1 || area.height == 0 {
+            return;
+        }
         let body = Rect {
             width: area.width.saturating_sub(1),
             ..area
@@ -714,11 +715,17 @@ impl Renderer {
                 .collect(),
             reasoning: app.reasoning_enabled(),
             width: body.width,
-            height: body.height,
         };
         let mut cache = self.transcript.borrow_mut();
         if cache.as_ref().is_none_or(|cache| cache.key != key) {
-            let document = self.transcript(body, app);
+            let mut document = self.transcript(body, app);
+            if let Some(previous) = cache.as_ref().filter(|previous| {
+                previous.key.width != key.width
+                    && previous.key.session.as_ref().map(|s| &s.0)
+                        == key.session.as_ref().map(|s| &s.0)
+            }) {
+                app.reflow_transcript(|row| document.reflow_from(&previous.document, row));
+            }
             *cache = Some(TranscriptCache { key, document });
         }
         let document = &cache.as_ref().unwrap().document;
@@ -734,7 +741,6 @@ impl Renderer {
     fn transcript(&self, area: Rect, app: &TuiApp) -> Transcript {
         let language = app.language();
         let mut doc = Transcript::new(area.width);
-        let width = doc.width();
         let mut lines = Vec::new();
         if let Some(projection) = app.projection() {
             let items = timeline_items(projection);
@@ -762,21 +768,21 @@ impl Renderer {
                             }
                         };
                         if message.role == "assistant" {
-                            lines.extend(crate::markdown::render(
+                            doc.markdown(
+                                &mut lines,
                                 language,
                                 message.display_text(),
-                                width,
                                 Style::default(),
-                            ));
+                            );
                         } else {
                             lines.extend(Text::raw(message.display_text().to_owned()).lines);
                         }
-                        lines.extend(crate::markdown::render(
+                        doc.markdown(
+                            &mut lines,
                             language,
                             &source_references(language, message.source_references.as_ref()),
-                            width,
                             Style::default().fg(Color::DarkGray),
-                        ));
+                        );
                         if !message.filesystem_references.is_empty() {
                             lines.push(Line::from(Span::styled(
                                 language.format(
@@ -799,18 +805,18 @@ impl Renderer {
                     TimelineItem::Narrative {
                         value: narrative, ..
                     } => {
-                        lines.extend(crate::markdown::render(
+                        doc.markdown(
+                            &mut lines,
                             language,
                             narrative.display_text(),
-                            width,
                             Style::default(),
-                        ));
-                        lines.extend(crate::markdown::render(
+                        );
+                        doc.markdown(
+                            &mut lines,
                             language,
                             &source_references(language, narrative.source_references.as_ref()),
-                            width,
                             Style::default().fg(Color::DarkGray),
-                        ));
+                        );
                         doc.push(Role::Assistant, multiline_text(std::mem::take(&mut lines)));
                     }
                     TimelineItem::Plan { value: plan, .. } => {
@@ -862,12 +868,7 @@ impl Renderer {
                 doc.push(Role::Body, multiline_text(std::mem::take(&mut lines)));
                 for block in &draft.blocks {
                     if let Some((_, content)) = block.text() {
-                        lines.extend(crate::markdown::render(
-                            language,
-                            content,
-                            width,
-                            Style::default(),
-                        ));
+                        doc.markdown(&mut lines, language, content, Style::default());
                         lines.push(Line::from(Span::styled(
                             "▋",
                             Style::default().fg(Color::Cyan),

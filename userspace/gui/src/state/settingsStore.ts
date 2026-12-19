@@ -1,6 +1,8 @@
 import { create } from 'zustand';
+import { PROJECT_ENVIRONMENTS } from './projectEnvironments';
 import {
   DEFAULT_USER_SETTINGS,
+  RESPONSE_STYLE_OPTIONS,
   agentSettingsIndex,
   shellPreferenceSettingsIndex,
   type SettingCatalogEntry,
@@ -67,11 +69,18 @@ export function selectPetSize(state: SettingsStateData) {
   return state.petSizePreview ?? petSize(state.effectiveSettings[PET_SIZE_SETTING]);
 }
 
+interface SettingSnapshot {
+  // Preserve the value as read, including a legacy object awaiting explicit repair.
+  readonly value: unknown;
+  readonly conflictMessage: string;
+}
+
 interface SettingsActions {
   loadUserSettings: () => Promise<void>;
   patchUserSetting: (
     key: string,
     value: UserSettingValue,
+    expected?: SettingSnapshot,
   ) => Promise<UserSettingsActivation | null>;
   patchUserSettingsBatch: (
     patches: Record<string, UserSettingValue>,
@@ -153,6 +162,12 @@ const SETTING_DEFINITION_SCHEMAS: SettingDefinitionSchema[] = [
     control: 'select',
     options: ['auto', 'zh-CN', 'en-US'],
   },
+  ...Object.entries(RESPONSE_STYLE_OPTIONS).map(([field, choices]): SettingDefinitionSchema => ({
+    key: `agent.responseStyle.${field}`,
+    group: 'agent',
+    control: 'select',
+    options: ['default', ...choices],
+  })),
   {
     key: 'agent.systemPrompt',
     group: 'agent',
@@ -275,6 +290,9 @@ function getDefaultValue(key: string): UserSettingValue {
 
 function normalizeSettingValue(key: string, value: unknown): UserSettingValue {
   const defaultValue = getDefaultValue(key);
+  if (key === PROJECT_ENVIRONMENTS && typeof value !== 'string') {
+    throw new TypeError(key + ': expected a JSON string');
+  }
   if (key === PET_SIZE_SETTING) return petSize(value);
   if (key === PET_SETTING && typeof value === 'string') return canonicalPetSelection(value);
   if (key === 'gui.colorTheme') {
@@ -307,7 +325,8 @@ function buildEffectiveSettings(userSettings: UserSettings): UserSettings {
   const normalizedUserSettings = Object.fromEntries(
     Object.entries(userSettings).map(([key, value]) => [
       key,
-      KNOWN_SETTING_KEYS.has(key) ? normalizeSettingValue(key, value) : value,
+      // Keep legacy project maps available for explicit repair without coercing their keys.
+      key !== PROJECT_ENVIRONMENTS && KNOWN_SETTING_KEYS.has(key) ? normalizeSettingValue(key, value) : value,
     ])
   ) as UserSettings;
   return {
@@ -332,7 +351,7 @@ function hasPendingNextRunActivation(
   return false;
 }
 
-export const useSettingsStore = create<SettingsStore>((set) => {
+export const useSettingsStore = create<SettingsStore>((set, get) => {
   const applyCanonicalSettings = (snapshot: GetUserSettingsResult) => {
     set({
       environment: snapshot.environment ?? null,
@@ -351,11 +370,14 @@ export const useSettingsStore = create<SettingsStore>((set) => {
   const performUserSettingsPatch = async (
     patches: Record<string, UserSettingValue>,
     fallbackError: string,
+    projectSnapshot?: SettingSnapshot,
   ): Promise<UserSettingsActivation | null> => {
-    const result = await patchUserSettings(patches);
+    const result = await patchUserSettings(patches, projectSnapshot ? projectSnapshot.value ?? null : undefined);
     if (!result.ok || !result.data) {
       set({
-        errorMessage: result.message ?? fallbackError,
+        errorMessage: projectSnapshot && result.error === 'project_environments_changed'
+          ? projectSnapshot.conflictMessage
+          : result.message ?? fallbackError,
       });
       return null;
     }
@@ -379,9 +401,19 @@ export const useSettingsStore = create<SettingsStore>((set) => {
 
   // Serialize writes and their canonical readback so quick changes cannot publish stale snapshots.
   let pendingWrite = Promise.resolve();
-  const applyUserSettingsPatch = (patches: Record<string, UserSettingValue>, error: string) => {
+  const applyUserSettingsPatch = (
+    patches: Record<string, UserSettingValue>,
+    error: string,
+    expected?: SettingSnapshot & { key: string },
+  ) => {
     const captured = structuredClone(patches);
-    const result = pendingWrite.then(() => performUserSettingsPatch(captured, error));
+    const result = pendingWrite.then(() => {
+      if (expected && !Object.is(get().userSettings[expected.key], expected.value)) {
+        set({ errorMessage: expected.conflictMessage });
+        return null;
+      }
+      return performUserSettingsPatch(captured, error, expected?.key === PROJECT_ENVIRONMENTS ? expected : undefined);
+    });
     pendingWrite = result.then(() => undefined, () => undefined);
     return result;
   };
@@ -412,11 +444,12 @@ export const useSettingsStore = create<SettingsStore>((set) => {
       return result;
     },
 
-    patchUserSetting: async (key, value) => {
+    patchUserSetting: async (key, value, expected) => {
       const normalized = normalizeSettingValue(key, value);
       return applyUserSettingsPatch(
         { [key]: normalized },
         activeT('settings.error.saveUser', { key }),
+        expected && { key, ...expected },
       );
     },
 
