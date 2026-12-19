@@ -25,7 +25,7 @@ const signatures: Record<string, readonly string[]> = {
 };
 function valid(kind: string, value: unknown): boolean {
   if (kind === 'nullableString') return value === null || typeof value === 'string';
-  if (kind === 'visibility') return ['summary', 'collapsed', 'hidden'].includes(String(value));
+  if (kind === 'visibility') return value === 'summary' || value === 'collapsed' || value === 'hidden';
   if (kind === 'attachments') return Array.isArray(value) && value.every(item => item && typeof item.path === 'string' && ['file', 'directory'].includes(item.kind));
   return typeof value === kind;
 }

@@ -58,6 +58,20 @@ test('component schema rejects arbitrary methods and bad inputs; original owner 
   assert.equal(result.businessCompletion, 'not-asserted');
 });
 
+test('usage visibility accepts only a string before calling the widget', async t => {
+  const { createDebugUiRegistry } = await loadGuiModule(t, '/src/debug/registry.ts');
+  const registry = createDebugUiRegistry();
+  const values = [];
+  registry.register('usage', { slot: 'usage.widget', pluginId: null, read: () => null,
+    actions: () => ({ setUsageVisibility: value => values.push(value) }) });
+  const setVisibility = value => registry.call('usage', 'setUsageVisibility', [value]);
+  await assert.rejects(setVisibility(['hidden']), /debug_component_invalid_arguments/);
+  await assert.rejects(setVisibility('invisible'), /debug_component_invalid_arguments/);
+  assert.deepEqual(values, []);
+  for (const value of ['summary', 'collapsed', 'hidden']) await setVisibility(value);
+  assert.deepEqual(values, ['summary', 'collapsed', 'hidden']);
+});
+
 test('component owner publishes availability and verifies its own completion', async t => {
   const { createDebugUiRegistry } = await loadGuiModule(t, '/src/debug/registry.ts');
   const registry = createDebugUiRegistry();
