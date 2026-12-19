@@ -1889,6 +1889,7 @@
     "cli.reviewResult": "审查结果：{0}",
     "cli.root": "工作目录：{0}",
     "cli.runChanges": "本轮修改 · {0}",
+    "cli.invalidRunTimeout": "ACHBIT_CLI_RUN_TIMEOUT_MS 必须是非负整数，单位为毫秒。",
     "cli.runTimeout": "等待 Agent 运行结束超时。",
     "cli.secondaryError": "  附加错误 {0}: {1}",
     "cli.selectedApproval": "/reply --approval {0} <决定>",

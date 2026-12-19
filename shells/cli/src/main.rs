@@ -296,14 +296,14 @@ enum Command {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Args {
     api: Option<String>,
     host_data_dir: Option<PathBuf>,
     no_auto_start_kernel: bool,
     workspace: Option<PathBuf>,
     session_id: Option<String>,
-    plain: bool,
+    wait: session::ProjectionWait,
     profile_id: Option<String>,
     recipe: Option<Value>,
     plugins: Vec<String>,
@@ -660,7 +660,10 @@ impl Args {
             no_auto_start_kernel,
             workspace,
             session_id,
-            plain,
+            wait: session::ProjectionWait {
+                plain,
+                timeout: session::run_timeout(&command, env::var("ACHBIT_CLI_RUN_TIMEOUT_MS"))?,
+            },
             profile_id,
             recipe,
             minimal,
@@ -836,7 +839,7 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
             .await?;
             let plugin_binding =
                 resolve_plugin_selections(client, &args.plugins, &filesystem_references).await?;
-            if !args.plain {
+            if !args.wait.plain {
                 eprintln!("session: {}", projection.session_id);
             }
             submit_input_and_wait(
@@ -846,7 +849,7 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
                 args.profile_id.as_deref(),
                 &filesystem_references,
                 plugin_binding.as_ref(),
-                args.plain,
+                args.wait,
             )
             .await
         }
@@ -922,7 +925,7 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
                 .ok_or_else(|| crate::language().text("cli.noPlan").to_string())?;
             let command = plan_cancel_command(session_id, &new_id("command"), plan);
             submit_checked(client, session_id, &command).await?;
-            wait_for_projection(client, &before, args.plain).await
+            wait_for_projection(client, &before, args.wait).await
         }
         Command::Cancel { run_id } => {
             let session_id = require_session(args.session_id.as_deref())?;

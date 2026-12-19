@@ -1889,6 +1889,7 @@
     "cli.reviewResult": "Review result: {0}",
     "cli.root": "Working directory: {0}",
     "cli.runChanges": "Changes this run · {0}",
+    "cli.invalidRunTimeout": "ACHBIT_CLI_RUN_TIMEOUT_MS must be a non-negative whole number of milliseconds.",
     "cli.runTimeout": "Timed out waiting for the agent run to finish.",
     "cli.secondaryError": "  Additional error {0}: {1}",
     "cli.selectedApproval": "/reply --approval {0} <decision>",

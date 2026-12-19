@@ -1,5 +1,35 @@
 use super::*;
 
+#[derive(Debug)]
+pub(super) struct ProjectionWait {
+    pub(super) plain: bool,
+    pub(super) timeout: Option<Duration>,
+}
+
+pub(super) fn run_timeout(
+    command: &Command,
+    configured: Result<String, env::VarError>,
+) -> Result<Option<Duration>, String> {
+    let waits = match command {
+        Command::Ask(text) => !conversation_input::is_session_setting(text),
+        Command::CancelPlan => true,
+        _ => false,
+    };
+    if !waits {
+        return Ok(None);
+    }
+    let invalid = || language().text("cli.invalidRunTimeout").to_string();
+    match configured {
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(invalid()),
+        Ok(value) => value
+            .parse::<u64>()
+            .map(Duration::from_millis)
+            .map(Some)
+            .map_err(|_| invalid()),
+    }
+}
+
 pub(super) async fn open_session(
     client: &HttpKernelClient,
     session_id: Option<&str>,
@@ -58,7 +88,7 @@ pub(super) async fn submit_input_and_wait(
     profile_id: Option<&str>,
     filesystem_references: &[FilesystemReference],
     plugin_binding: Option<&PluginBinding>,
-    plain: bool,
+    wait: ProjectionWait,
 ) -> Result<Outcome, String> {
     let child =
         conversation_input::child_reply_projection(language(), client, before, text).await?;
@@ -82,7 +112,7 @@ pub(super) async fn submit_input_and_wait(
         println!("{}", crate::language().text("cli.permissionsSaved"));
         return Ok(Outcome::Done);
     }
-    wait_for_projection(client, before, plain).await
+    wait_for_projection(client, before, wait).await
 }
 
 pub(super) fn saved_mode_notice(command: &Value) -> Option<String> {
@@ -132,12 +162,10 @@ pub(super) async fn submit_checked(
 pub(super) async fn wait_for_projection(
     client: &HttpKernelClient,
     before: &SessionProjection,
-    plain: bool,
+    wait: ProjectionWait,
 ) -> Result<Outcome, String> {
-    let deadline = env::var("ACHBIT_CLI_RUN_TIMEOUT_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(|milliseconds| Instant::now() + Duration::from_millis(milliseconds));
+    let ProjectionWait { plain, timeout } = wait;
+    let started = Instant::now();
     let session_id = &before.session_id;
     let mut output = if plain {
         CliRenderState::default()
@@ -145,7 +173,7 @@ pub(super) async fn wait_for_projection(
         CliRenderState::after(before)
     };
     loop {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
             output
                 .finish_text(&mut io::stdout().lock())
                 .map_err(|error| error.to_string())?;

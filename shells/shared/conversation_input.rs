@@ -78,18 +78,20 @@ pub fn slash_command(text: &str) -> Option<(&str, &str)> {
     Some((name, argument.trim()))
 }
 
+/// Session settings return a receipt immediately, without starting a run.
+pub fn is_session_setting(text: &str) -> bool {
+    match slash_command(text) {
+        Some(("permissions" | "revoke", argument)) => !argument.is_empty(),
+        Some((name, _)) => {
+            name.eq_ignore_ascii_case("simloop") || name.eq_ignore_ascii_case("fullloop")
+        }
+        None => false,
+    }
+}
+
 /// Pending plugin selections apply to task input, not replies or Session settings.
 pub fn consumes_plugin_selections(text: &str) -> bool {
-    match slash_command(text) {
-        Some((name, _))
-            if name.eq_ignore_ascii_case("simloop") || name.eq_ignore_ascii_case("fullloop") =>
-        {
-            false
-        }
-        Some(("reply", _)) => false,
-        Some(("permissions" | "revoke", argument)) => argument.is_empty(),
-        _ => true,
-    }
+    !is_session_setting(text) && !matches!(slash_command(text), Some(("reply", _)))
 }
 
 /// Replying from the parent keeps the original child decision identity and command owner.
