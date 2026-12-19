@@ -75,8 +75,21 @@ class Handler(fixture.MockProviderHandler):
                 require(isinstance(results["skill"], str), "Built-in document Skill failed")
                 require("assets/document.typ" in results["skill"] and "document.render" not in results["skill"], "Expected reusable document creation guidance")
             elif state.calls == 5:
-                for name in ["html", "pdf", "markdown"]:
-                    require(bool(results[name]["artifacts"]), f"Document export failed: {results[name]}")
+                for name, path in (("html", "报告.html"), ("pdf", "报告.pdf"), ("markdown", "报告.md")):
+                    receipt = results.get(name)
+                    failure = f"Document export failed ({name}): {receipt}"
+                    require(isinstance(receipt, dict) and "error" not in receipt, failure)
+                    # Only the archived HTML gets a presentation hint alongside its result.
+                    if name == "html":
+                        guidance = receipt.get("guidance")
+                        require(isinstance(guidance, str) and guidance.strip(), failure)
+                        output = receipt.get("result")
+                    else:
+                        output = receipt
+                    require(isinstance(output, dict) and output.get("saved") is True, failure)
+                    artifacts = output.get("artifacts")
+                    require(isinstance(artifacts, list) and len(artifacts) == 1
+                            and isinstance(artifacts[0], dict) and artifacts[0].get("logicalPath") == path, failure)
                 require(bool(results["missing"]["error"]["message"]), "Read failure was not preserved")
             elif state.calls == 6:
                 require("PAGETEXTALPHA" in fixture.message_text(results["read-page"]), "Selected reader did not return the second page of the saved PDF")
