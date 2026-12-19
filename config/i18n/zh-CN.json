@@ -1472,6 +1472,7 @@
     "agent.team.title": "子智能体",
     "agent.team.tasks": "任务",
     "agent.team.status.running": "运行中",
+    "agent.team.summaryCompleted": "完成",
     "agent.team.status.completed": "已完成",
     "agent.team.sentTo": "已向 {name} 发送消息",
     "agent.team.status.updated": "已更新",

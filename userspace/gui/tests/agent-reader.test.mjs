@@ -213,3 +213,16 @@ test('the child reader folds commentary only after its committed final is settle
   assert.match(archived,/留存的交付正文/);
   assert.doesNotMatch(archived,/正在核对资料/);
 });
+
+test('subagent summary keeps a collapsed member list and at most four marks per conversation', async t => {
+  const [{ AgentOverview }] = await loadGuiModules(t, ['/src/components/local-agent/AgentOverview.tsx']);
+  const projection = { sessionId: 'session:many', agentTasks: Array.from({ length: 6 }, (_, index) => ({
+    taskId: 'task:' + index, agentSessionId: 'session:' + index, displayName: 'Reviewer ' + index, status: 'completed',
+  })) };
+  const html = renderToStaticMarkup(AgentOverview({ projection, language: 'en-US' }));
+  assert.match(html, /<details[^>]*><summary/);
+  assert.doesNotMatch(html, /<details[^>]* open/);
+  assert.equal(html.match(/data-history-member=/g)?.length, 6);
+  assert.equal(html.match(/class="achbit-gui-agent-mark"/g)?.length, 4);
+  assert.match(html, /6 Completed/);
+});

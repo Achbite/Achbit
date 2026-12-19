@@ -1472,6 +1472,7 @@
     "agent.team.title": "Subagents",
     "agent.team.tasks": "Tasks",
     "agent.team.status.running": "Running",
+    "agent.team.summaryCompleted": "Completed",
     "agent.team.status.completed": "Completed",
     "agent.team.sentTo": "Sent a message to {name}",
     "agent.team.status.updated": "Updated",
