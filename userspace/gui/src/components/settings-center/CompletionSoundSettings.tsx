@@ -4,7 +4,7 @@ import { getCompletionSound, hasDesktopNotifications, previewCompletionSound, se
   type CompletionSoundInfo } from '../../services/runtimeAdapter';
 import { Button } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { AppearancePicker } from './ThemePicker';
+import { AppearancePicker } from './AppearancePicker';
 import { useSettingsSearchTarget } from './settingsSearch';
 
 export default function CompletionSoundSettings({ language }: { language: UiLanguage }) {

@@ -5,7 +5,7 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import { REASONING_CONTROL_SETTING, reasoningControlStyle, type ReasoningControlStyle } from '../local-agent/reasoningControlStyle';
 import { useSettingsSearchEntries, useSettingsSearchTarget } from './settingsSearch';
-import { AppearancePicker } from './ThemePicker';
+import { AppearancePicker } from './AppearancePicker';
 
 export default function ReasoningControlSettings({ language }: { language: UiLanguage }) {
   const identity = useUiOwner('settings.reasoningControl');

@@ -121,6 +121,44 @@ test('font menus pin System, collate localized names, and keep explicit group ch
   assert.equal(useSettingsStore.getState().effectiveSettings['gui.terminalFontFamily'], 'compact-kai');
 });
 
+test('invalid custom font drafts explain why saving is blocked and accept a correction', async t => {
+  const [{ useSettingsStore }, { default: Fonts }] = await loadGuiModules(t, [
+    '/src/state/settingsStore.ts', '/src/components/settings-center/GuiFontSettings.tsx',
+  ]);
+  const fixture = settingsFixture(t, useSettingsStore, { 'gui.fontFamily': 'Custom Base', 'gui.contentFontFamily': 'Custom Body' });
+  for (const [language, original, invalid, expected] of [
+    ['en-US', 'Custom Body', '    ', /Enter a font family name/],
+    ['zh-CN', 'Custom Base', 'bad;name', /字体名称.*120/],
+  ]) {
+    let field;
+    function edit(value) {
+      function Drive() {
+        const tree = Fonts({ language });
+        field = elements(tree, node => node.type === 'input' && [original, invalid, value].includes(node.props.value))[0];
+        if (field.props.value !== value) field.props.onChange({ target: { value } });
+        return tree;
+      }
+      return renderToStaticMarkup(createElement(Drive));
+    }
+    const enter = () => field.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false },
+      currentTarget: { value: field.props.value }, preventDefault() {}, stopPropagation() {} });
+    const writes = fixture.writes.length;
+    const rejected = edit(invalid);
+    assert.equal(field.props.value, invalid);
+    assert.equal(field.props['aria-invalid'], true);
+    assert.ok(rejected.includes(`id="${field.props['aria-describedby']}"`));
+    assert.match(rejected, expected);
+    assert.match(rejected, /<button[^>]*disabled=""[^>]*>(Save|保存)<\/button>/);
+    enter(); await flush();
+    assert.equal(fixture.writes.length, writes);
+    const corrected = edit('Corrected ' + original);
+    assert.doesNotMatch(corrected, expected);
+    assert.doesNotMatch(corrected, /aria-invalid="true"/);
+    enter(); await flush();
+    assert.equal(fixture.writes.length, writes + 1);
+  }
+});
+
 test('numbers commit on Enter, not typing, and retain native validity, IME and optional-empty semantics', async t => {
   const { default: NumberInput } = await loadGuiModule(t, '/src/components/shared/ConfirmedNumberInput.tsx');
   const commits = [];

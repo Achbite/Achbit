@@ -27,6 +27,7 @@
 .appearance-fonts .appearance-config-box__body { padding: 0; gap: 0; }
 .appearance-config-box__body > .appearance-font-choice { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px 16px; min-height: var(--ac-settings-row-height,52px); }
 .appearance-config-box__body > .appearance-font-choice > label { grid-column: 1 / -1; }
+.appearance-font-choice > .settings-error { grid-column: 1 / -1; margin: 0 0 6px; text-align: start; }
 .appearance-font-heading { overflow-wrap: anywhere; }
 .font-picker { min-width: 0; max-width: 100%; font-size: var(--ac-font-label); }
 :is(.font-picker__trigger, .settings-pet-size__trigger.ac-button) { display: inline-flex; min-height: var(--ac-control-size); min-width: min(76px,100%); justify-content: space-between; font-size: var(--ac-font-label); gap: 6px; align-items: center; max-width: 100%; padding: 5px 10px 5px 12px; border: 1px solid var(--ac-border); border-radius: 999px; background: transparent; color: var(--ac-foreground); cursor: pointer; }

@@ -24,13 +24,21 @@ export const FONT_SETTING_KEYS = [UI_FONT_FAMILY_SETTING, INTERFACE_FONT_FAMILY_
   CONTENT_FONT_FAMILY_SETTING, TERMINAL_FONT_FAMILY_SETTING, UI_FONT_SIZE_SETTING,
   CONTENT_FONT_SIZE_SETTING, CODE_FONT_SIZE_SETTING] as const;
 
+// A single installed family name, not a CSS declaration or a remote font URL.
+export function fontFamilyIssue(value: string) {
+  if (!value.trim()) return 'emptyName';
+  if (value.length > 120 || /[\x00-\x1f;{}<>]/.test(value)) return 'invalidName';
+  return null;
+}
+
 export function uiFontFamily(value: unknown, terminal = false): string {
   if (value === undefined || value === null) value = DEFAULT_USER_SETTINGS[UI_FONT_FAMILY_SETTING];
-  if (typeof value !== 'string' || !value.trim()) throw new Error('Font name cannot be empty.');
+  if (typeof value !== 'string') throw new Error('Font name cannot be empty.');
+  const issue = fontFamilyIssue(value);
+  if (issue === 'emptyName') throw new Error('Font name cannot be empty.');
+  if (issue === 'invalidName') throw new Error('Invalid font family name.');
   if (value === 'system' && terminal) return SYSTEM_MONO;
   if (Object.hasOwn(UI_FONT_PRESETS, value)) return UI_FONT_PRESETS[value as keyof typeof UI_FONT_PRESETS];
-  // A single installed family name, not a CSS declaration or a remote font URL.
-  if (value.length > 120 || /[\x00-\x1f;{}<>]/.test(value)) throw new Error('Invalid font family name.');
   return `${JSON.stringify(value.trim())}, ${terminal ? SYSTEM_MONO : SYSTEM_UI}`;
 }
 

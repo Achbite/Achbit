@@ -3694,6 +3694,8 @@
     "settings.font.mono": "等宽",
     "settings.font.custom": "自定义…",
     "settings.font.customName": "已安装的字体名称",
+    "settings.font.emptyName": "请输入字体名称。",
+    "settings.font.invalidName": "字体名称限 120 个字符，请移除分号、花括号、尖括号和控制字符。",
     "settings.font.preview": "清楚地阅读，安静地思考。Read with clarity, work with ease.",
     "settings.font.invalid": "字体配置无法应用：",
     "tui.initializingApi": "API {0} · 初始化",

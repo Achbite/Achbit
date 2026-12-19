@@ -3694,6 +3694,8 @@
     "settings.font.mono": "Monospace",
     "settings.font.custom": "Custom…",
     "settings.font.customName": "Installed font family",
+    "settings.font.emptyName": "Enter a font family name.",
+    "settings.font.invalidName": "Use up to 120 characters without semicolons, braces, angle brackets or control characters.",
     "settings.font.preview": "Read with clarity, work with ease. 清楚地阅读，安静地思考。",
     "settings.font.invalid": "Font settings could not be applied:",
     "tui.initializingApi": "API {0} · Initializing",
