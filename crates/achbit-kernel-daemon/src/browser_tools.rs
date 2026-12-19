@@ -249,18 +249,23 @@ fn exchange_frame(
 }
 
 fn decode_response(response: &[u8]) -> Result<Value, NativeError> {
-    let mut response: Value = serde_json::from_slice(response)
+    let mut response: serde_json::Map<String, Value> = serde_json::from_slice(response)
         .map_err(|error| format!("native_browser_response_invalid: {error}"))?;
-    if response["ok"] != true {
-        return Err(NativeError {
-            message: response["message"]
-                .as_str()
-                .ok_or("Native failure is missing its message")?
-                .into(),
-            diagnostics: response["diagnostics"].take(),
-        });
+    if response.get("ok") != Some(&Value::Bool(true)) {
+        return Err(native_failure(response));
     }
-    Ok(response["data"].take())
+    Ok(response.remove("data").unwrap_or(Value::Null))
+}
+
+fn native_failure(mut response: serde_json::Map<String, Value>) -> NativeError {
+    NativeError {
+        message: response
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Native failure is missing its message")
+            .into(),
+        diagnostics: response.remove("diagnostics").unwrap_or(Value::Null),
+    }
 }
 
 // Metrics may carry entire workbench snapshots. Validate the native envelope and
@@ -285,18 +290,22 @@ fn metric_payload(bytes: bytes::Bytes) -> Result<bytes::Bytes, NativeError> {
         #[serde(borrow)]
         data: Option<&'a serde_json::value::RawValue>,
     }
-    if let Ok(Envelope {
-        ok: true,
-        data: Some(data),
-    }) = serde_json::from_slice(&bytes)
-    {
-        return Ok(bytes.slice_ref(data.get().as_bytes()));
+    let envelope: Envelope<'_> = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("native_browser_response_invalid: {error}"))?;
+    // Serde also accepts a positional sequence for a struct. Native frames are objects.
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err("native_browser_response_invalid: expected an object".into());
     }
-    // Unusual frames and failures keep the ordinary native decoder's behavior.
-    let value = decode_response(&bytes)?;
-    serde_json::to_vec(&value)
-        .map(bytes::Bytes::from)
-        .map_err(|e| e.to_string().into())
+    if !envelope.ok {
+        let failure = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("native_browser_response_invalid: {error}"))?;
+        return Err(native_failure(failure));
+    }
+    let data = envelope
+        .data
+        .filter(|value| value.get().starts_with('{'))
+        .ok_or("native_browser_response_invalid: expected a metrics object")?;
+    Ok(bytes.slice_ref(data.get().as_bytes()))
 }
 
 pub(crate) fn attach_observation(result: &mut Value, invocation_id: &str) {
@@ -710,6 +719,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_failure_rejects_non_object_frames_without_losing_diagnostics() {
+        for frame in ["[]", "false", r#""failed""#, "null"] {
+            let error = decode_response(frame.as_bytes()).unwrap_err();
+            assert!(error
+                .message
+                .starts_with("native_browser_response_invalid:"));
+            assert!(error.diagnostics.is_null());
+        }
+        let error = decode_response(br#"{"ok":false,"diagnostics":{"phase":"read"}}"#).unwrap_err();
+        assert_eq!(error.message, "Native failure is missing its message");
+        assert_eq!(error.diagnostics, json!({"phase":"read"}));
+    }
+
+    #[test]
     fn callable_descriptions_distinguish_dom_state_pixels_and_native_input() {
         let tools = definitions();
         let description = |name| tools.iter().find(|(id, _, _)| *id == name).unwrap().1;
@@ -984,6 +1007,11 @@ fn debug_metric_payload_accepts_complete_frames_and_preserves_native_errors() {
         "",
         r#"{"ok":true,"data":{"records":["#,
         r#"{"data":{},"ok":true} junk"#,
+        r#"{"ok":true}"#,
+        r#"{"ok":true,"data":null}"#,
+        r#"{"ok":true,"data":[]}"#,
+        "[true,{}]",
+        "[false,null]",
     ] {
         assert!(metric_payload(bad.into())
             .unwrap_err()

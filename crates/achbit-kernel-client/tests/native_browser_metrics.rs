@@ -125,3 +125,25 @@ fn missing_history_is_empty_but_directory_errors_are_visible() {
         fs::read_dir(path).unwrap_err().to_string()
     );
 }
+
+#[test]
+fn invalid_grouping_is_not_a_request_for_default_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    for grouping in [json!(null), json!(42), json!({"by":"component"})] {
+        assert_eq!(
+            debug_metrics::query(dir.path(), &json!({"groupBy": grouping}), vec![]).unwrap_err(),
+            "debug_invalid_metric_group_by"
+        );
+    }
+}
+
+#[test]
+fn null_receipt_is_not_empty_history_even_with_an_operation_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let receipt = dir.path().join("bad.json");
+    fs::write(&receipt, "null").unwrap();
+    assert_eq!(
+        debug_metrics::query(dir.path(), &json!({"operationId":"one"}), vec![]).unwrap_err(),
+        format!("debug_invalid_metric_receipt: {}", receipt.display())
+    );
+}

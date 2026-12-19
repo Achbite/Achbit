@@ -21,7 +21,7 @@ pub(super) fn query(
             let mut record: Value =
                 serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
                     .map_err(|error| error.to_string())?;
-            if !record.is_object() && !record.is_null() {
+            if !record.is_object() {
                 return Err(format!("debug_invalid_metric_receipt: {}", path.display()));
             }
             let Ok(filter) = &filter else { continue };
@@ -96,12 +96,13 @@ impl<'a> Filter<'a> {
         if from.zip(to).is_some_and(|(from, to)| from > to) {
             return Err("debug_invalid_metric_time_range".into());
         }
-        let groups: Vec<&str> = input["groupBy"]
-            .as_str()
-            .unwrap_or("event,status")
-            .split(',')
-            .filter(|field| !field.is_empty())
-            .collect();
+        let groups: Vec<&str> = match input.get("groupBy") {
+            None => "event,status",
+            Some(value) => value.as_str().ok_or("debug_invalid_metric_group_by")?,
+        }
+        .split(',')
+        .filter(|field| !field.is_empty())
+        .collect();
         if groups
             .iter()
             .any(|field| !matches!(*field, "component" | "event" | "status" | "surface"))

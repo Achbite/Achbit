@@ -1,4 +1,6 @@
 //! Debug-only Host adapter. Execution facts remain in Kernel / Session / GUI.
+mod metrics;
+
 use crate::ReadyState;
 use crate::{ApiResponse, AppState};
 use axum::{
@@ -110,29 +112,6 @@ fn task_scope(state: &AppState, session_id: &str, workspace: &str) -> Result<(),
 
 fn success(value: Value) -> Response {
     ApiResponse::ok(value).into_response()
-}
-
-fn metrics_response(data: bytes::Bytes) -> Response {
-    // Keep the existing ApiResponse wire format and length without copying the
-    // full validated payload into a second contiguous buffer.
-    use axum::{body::Body, http::header};
-    use bytes::Bytes;
-    let prefix = Bytes::from_static(br#"{"ok":true,"data":"#);
-    let suffix = Bytes::from_static(br#","error":null,"message":null}"#);
-    let len = prefix.len() + data.len() + suffix.len();
-    let body = Body::from_stream(async_stream::stream! {
-        for part in [prefix,data,suffix] {
-            yield Ok::<_,std::convert::Infallible>(part);
-        }
-    });
-    (
-        [
-            (header::CONTENT_TYPE, "application/json".to_string()),
-            (header::CONTENT_LENGTH, len.to_string()),
-        ],
-        body,
-    )
-        .into_response()
 }
 
 fn gui_binding(params: &Value) -> Result<Value, String> {
@@ -253,35 +232,19 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Re
         }
     }
     params["workspace"] = json!(selected.workspace);
-    if method.starts_with("surfaces.")
-        || method == "gui.ready"
-        || method == "action"
-        || (method.starts_with("metrics.")
-            && matches!(params["kind"].as_str(), Some("component" | "ui" | "event")))
-    {
-        let action = match method {
-            "surfaces.list" => "debug:surfaces",
-            "surfaces.inspect" => "debug:inspect",
-            "surfaces.actions" => "debug:actions",
-            "gui.ready" => "debug:ready",
-            "action" => "debug:action",
-            _ => {
-                let binding = gui_binding(&params)?;
-                params["action"] = json!("debug:metrics");
-                return tokio::task::spawn_blocking(move || {
-                    crate::browser_tools::debug_metrics(&binding, &params, &selected.metrics)
-                        .map(metrics_response)
-                        .map_err(String::from)
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-            }
-        };
-        return gui_command(action, params).await;
+    match method {
+        "surfaces.list" => gui_command("debug:surfaces", params).await,
+        "surfaces.inspect" => gui_command("debug:inspect", params).await,
+        "surfaces.actions" => gui_command("debug:actions", params).await,
+        "gui.ready" => gui_command("debug:ready", params).await,
+        "action" => gui_command("debug:action", params).await,
+        "metrics.query" | "metrics.export" => {
+            metrics::dispatch(state, method, params, selected).await
+        }
+        _ => dispatch_controlled(state, method, params, selected)
+            .await
+            .map(success),
     }
-    dispatch_controlled(state, method, params, selected)
-        .await
-        .map(success)
 }
 
 async fn dispatch_controlled(
@@ -403,9 +366,6 @@ async fn dispatch_controlled(
             }
         }
     }
-    if method.starts_with("metrics.") && params["kind"] == "provider" {
-        return state.model_usage.debug_records(&params);
-    }
     if method == "task.message" || method == "task.cancel" || method == "task.respond" {
         let session = text(&params, "sessionId")?.to_string();
         task_scope(&state, &session, &selected.workspace)?;
@@ -431,50 +391,17 @@ async fn dispatch_controlled(
             .await,
         );
     }
-    if method == "task.inspect"
-        || (method.starts_with("metrics.")
-            && matches!(params["kind"].as_str(), Some("session" | "run")))
-    {
+    if method == "task.inspect" {
         let session = text(&params, "sessionId")?.to_string();
         task_scope(&state, &session, &selected.workspace)?;
-        if method == "task.inspect" {
-            return data(
-                crate::conversation_api::conversation_projection_get(
-                    ReadyState(state),
-                    Path(session),
-                    axum::http::HeaderMap::new(),
-                )
-                .await,
-            );
-        }
-        if params["kind"] == "session" && params.get("commandId").is_some() {
-            let command = text(&params, "commandId")?.to_string();
-            let reader = state.local_agent.journal.reader.clone();
-            return tokio::task::spawn_blocking(move || {
-                reader.debug_input_trace(&session, &command)
-            })
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("{}: {}", error.code, error.message));
-        }
-        let service = state.session_service.clone();
-        return tokio::task::spawn_blocking(move || {
-            service.request(
-                "debug.metrics",
-                json!({"sessionId":session,"runId":params["runId"]}),
+        return data(
+            crate::conversation_api::conversation_projection_get(
+                ReadyState(state),
+                Path(session),
+                axum::http::HeaderMap::new(),
             )
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(service_error);
-    }
-    if method.starts_with("metrics.") && params["kind"] == "usage" {
-        let query = serde_json::from_value(params["query"].clone())
-            .map_err(|e| format!("usage_query_invalid: {e}"))?;
-        return data(crate::model_usage::query(ReadyState(state), Json(query)).await);
-    }
-    if method.starts_with("metrics.") {
-        return crate::debug_tools::dispatch(&state, method, params).await;
+            .await,
+        );
     }
     if method == "observe.status" {
         let subscription = text(&params, "subscriptionId")?.to_string();
@@ -584,29 +511,4 @@ pub(crate) async fn observe(
         axum::body::Body::from_stream(stream),
     )
         .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn debug_metric_response_matches_api_envelope() {
-        let data = json!({"records":[{"extension":"a\n中文","ok":false}],"coverage":{"droppedComponentMeasurements":12}});
-        let payload = serde_json::to_vec(&data).unwrap();
-        let response = metrics_response(payload.into());
-        let expected = serde_json::to_vec(&ApiResponse::ok(data).0).unwrap();
-        assert_eq!(response.headers()["content-type"], "application/json");
-        assert_eq!(
-            response.headers()["content-length"],
-            expected.len().to_string()
-        );
-        assert_eq!(
-            axum::body::to_bytes(response.into_body(), expected.len())
-                .await
-                .unwrap()
-                .as_ref(),
-            expected
-        );
-    }
 }
