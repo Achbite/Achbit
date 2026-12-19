@@ -368,6 +368,12 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
   await press('ArrowUp', 38); await until(`${activeTitle} === 'large-04999.md'`);
   await press('ArrowDown', 40); await until(`${activeTitle} === 'large-05000.md'`);
   await press('F10', 121, 8); await until("document.querySelector('.resource-tree-menu [role=menuitem], .resource-tree-menu button')");
+  await press('ArrowDown', 40);
+  const treeMenuFocus = await evaluate(`(() => {
+    const item = document.querySelector('.resource-tree-menu button:focus-visible');
+    return { enabled: item?.matches(':enabled'), keyboard: item && getComputedStyle(item).textDecorationLine };
+  })()`);
+  await record('reader-tree-menu-keyboard', treeMenuFocus, treeMenuFocus.enabled && treeMenuFocus.keyboard === 'underline');
   await press('Escape', 27); await until(`${activeTitle} === 'large-05000.md'`);
   await press('Home', 36); await until(`${activeTitle} === '' && document.activeElement.getAttribute('aria-level') === '1'`);
   const input = '.resource-tree__filter input';
