@@ -1,4 +1,23 @@
+use super::client::{decode_tool_call_result, MCP_PROTOCOL_VERSION};
+use super::discovery::tool_contract;
+use super::frame::{read_frame, MAX_MCP_FRAME_BYTES};
+use super::sources::{
+    chrome_devtools_source_at, external_server_source, local_cli_source, split_args,
+    LocalPluginSource,
+};
+use super::transport::McpWaiter;
+use super::worker::MAX_MCP_STDERR_BYTES;
 use super::*;
+use achbit_kernel_runtime::executors::KernelCancellationToken;
+#[cfg(unix)]
+use std::process::Command;
+use std::sync::mpsc;
+#[cfg(unix)]
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
+#[cfg(unix)]
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[test]
 fn configured_args_preserve_explicit_empty_arguments() {
@@ -193,7 +212,7 @@ fn tool_catalog_changes_require_the_negotiated_capability() {
         let client=directory.handshake(&json!({"protocolVersion":MCP_PROTOCOL_VERSION,"capabilities":{"tools":tools},"serverInfo":{"name":"fixture","version":"1"}}),behavior).unwrap();
         client.list_tools().unwrap();
         assert_eq!(
-            client.tools_revision.load(Ordering::Acquire),
+            client.transport.tools_revision.load(Ordering::Acquire),
             expected_revision
         );
         client.shutdown().unwrap();
@@ -490,7 +509,7 @@ fn concurrent_tool_and_catalog_requests_receive_their_own_out_of_order_responses
     let (call, listing) = bounded_worker_result(receive, worker, owned_group);
     assert_eq!(call.unwrap().output["content"][0]["text"], "CALL_DONE");
     assert_eq!(listing.unwrap()[0].name, "next");
-    assert_eq!(client.tools_revision.load(Ordering::Acquire), 1);
+    assert_eq!(client.transport.tools_revision.load(Ordering::Acquire), 1);
     assert!(client.transport.state.lock().unwrap().pending.is_empty());
     client.shutdown().unwrap();
 }
@@ -793,7 +812,7 @@ for line in sys.stdin:
     // the three following directory notifications on the single-slot channel.
     client.notify("fixture/change", json!({})).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while client.tools_revision.load(Ordering::Acquire) < 3 {
+    while client.transport.tools_revision.load(Ordering::Acquire) < 3 {
         assert!(
             Instant::now() < deadline,
             "idle tool notifications were not consumed"
