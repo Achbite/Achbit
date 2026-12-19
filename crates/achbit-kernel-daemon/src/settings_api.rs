@@ -1,3 +1,6 @@
+mod response_style;
+pub(crate) use response_style::response_style;
+
 use crate::prelude::*;
 use crate::*;
 
@@ -48,7 +51,7 @@ fn setting_activates_at_next_run(key: &str) -> bool {
         || key.starts_with("agent.web.search.")
         || key.starts_with("agent.documents.")
         || key == "agent.systemPrompt"
-        || key.starts_with(RESPONSE_STYLE_PREFIX)
+        || key.starts_with(response_style::PREFIX)
         || key.starts_with("agent.approvalReview.")
         || key.starts_with("agent.contextManagement.")
         || key.starts_with("agent.permissions.")
@@ -556,18 +559,6 @@ pub(crate) fn prevent_idle_sleep(settings: &Value) -> Result<bool, String> {
     }
 }
 
-const RESPONSE_STYLE_PREFIX: &str = "agent.responseStyle.";
-const RESPONSE_STYLE_OPTIONS: &[(&str, &[&str])] = &[
-    ("tone", &["professional", "conversational", "direct"]),
-    ("warmth", &["less", "more"]),
-    ("enthusiasm", &["less", "more"]),
-    ("emoji", &["less", "off", "more"]),
-    ("visuals", &["less", "more"]),
-    ("structure", &["less", "more"]),
-    ("detail", &["less", "more"]),
-    ("emphasis", &["less", "more"]),
-];
-
 pub(crate) fn default_user_settings() -> Value {
     let mut settings = json!({
         "workbench.language": "zh-CN",
@@ -626,35 +617,8 @@ pub(crate) fn default_user_settings() -> Value {
         "gui.showReasoning": false,
         "gui.completionSound.foreground": false
     });
-    for (field, _) in RESPONSE_STYLE_OPTIONS {
-        settings[format!("{RESPONSE_STYLE_PREFIX}{field}")] = json!("default");
-    }
+    response_style::add_defaults(&mut settings);
     settings
-}
-
-/// Only selected enum values cross the preparation boundary. Session owns the wording.
-pub(crate) fn response_style(settings: &Value) -> Result<Option<Value>, String> {
-    let mut selected = serde_json::Map::new();
-    let entries = settings
-        .as_object()
-        .ok_or("Expected an object of user settings.")?;
-    for (key, value) in entries {
-        let Some(field) = key.strip_prefix(RESPONSE_STYLE_PREFIX) else {
-            continue;
-        };
-        let (_, choices) = RESPONSE_STYLE_OPTIONS
-            .iter()
-            .find(|(name, _)| *name == field)
-            .ok_or_else(|| format!("Unknown response style setting {key}."))?;
-        match value.as_str() {
-            Some("default") => {}
-            Some(choice) if choices.contains(&choice) => {
-                selected.insert(field.to_owned(), value.clone());
-            }
-            _ => return Err(format!("Invalid response style value for {key}.")),
-        }
-    }
-    Ok((!selected.is_empty()).then_some(Value::Object(selected)))
 }
 
 /// Preserve the saved text verbatim; an unset or blank preference contributes no instruction.
@@ -815,40 +779,6 @@ pub(crate) fn validate_agent_runtime_settings(settings: &Value) -> Result<(), St
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod response_style_tests {
-    use super::*;
-
-    #[test]
-    fn response_style_defaults_are_empty_and_only_explicit_choices_reach_the_next_run() {
-        let mut settings = default_user_settings();
-        assert_eq!(response_style(&settings).unwrap(), None);
-        assert_eq!(response_style(&json!({})).unwrap(), None);
-        assert!(!setting_activates_at_next_run("agent.responseLanguage"));
-        for (field, choices) in RESPONSE_STYLE_OPTIONS {
-            let key = format!("{RESPONSE_STYLE_PREFIX}{field}");
-            assert_eq!(settings[&key], "default");
-            assert!(setting_activates_at_next_run(&key));
-            for choice in *choices {
-                settings[&key] = json!(choice);
-                assert_eq!(
-                    response_style(&settings).unwrap(),
-                    Some(json!({(*field): choice}))
-                );
-            }
-            settings[&key] = json!("default");
-        }
-        for invalid in [json!(false), json!(null), json!("professional"), json!({})] {
-            settings["agent.responseStyle.emoji"] = invalid;
-            assert!(validate_agent_runtime_settings(&settings).is_err());
-        }
-        assert!(
-            validate_agent_runtime_settings(&json!({"agent.responseStyle.unknown":"default"}))
-                .is_err()
-        );
-    }
 }
 
 #[cfg(test)]
