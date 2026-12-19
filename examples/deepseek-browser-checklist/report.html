@@ -412,6 +412,7 @@
   .record{margin-top:16px;padding:20px}
   .record h2{margin:0 0 4px;font-size:16px}
   .record > p{margin:0 0 16px;font-size:12.5px;color:var(--muted)}
+  .save-note.storage-error,.record > p.storage-error{color:var(--amber);text-align:left}
   .fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   .field{display:grid;gap:6px}
   .field.full{grid-column:1 / -1}
@@ -824,14 +825,14 @@
         </ul>
 
         <button type="button" class="reset" id="resetBtn">重置清单与记录</button>
-        <p class="save-note">勾选自动保存在本机浏览器，不会上传。</p>
+        <p class="save-note" id="storageStatus" role="status">勾选自动保存在本机浏览器，不会上传。</p>
         <p class="sr-only" id="liveStatus" role="status" aria-live="polite">已完成 0 / 18 项</p>
       </aside>
     </div>
 
     <section class="card record" aria-labelledby="record-title">
       <h2 id="record-title">验收记录</h2>
-      <p>仅保存在本机浏览器；不会提交到任何外部服务。</p>
+      <p id="recordStorageStatus">仅保存在本机浏览器；不会提交到任何外部服务。</p>
       <div class="fields">
         <div class="field">
           <label for="owner">验收人</label>
@@ -870,20 +871,57 @@
   var liveStatus = document.getElementById('liveStatus');
   var storageKey = 'xb-acceptance-v1';
   var metaIds = ['owner', 'build', 'notes'];
+  var storageStatus = document.getElementById('storageStatus');
+  var recordStatus = document.getElementById('recordStorageStatus');
+  var storageHint = storageStatus.textContent;
+  var recordHint = recordStatus.textContent;
+  var savePaused = false;
 
   totalEl.textContent = total;
   progressBar.setAttribute('aria-valuemax', total);
 
+  function setStorageStatus(message) {
+    var text = message || storageHint;
+    if (storageStatus.textContent === text) return;
+    storageStatus.textContent = text;
+    recordStatus.textContent = message || recordHint;
+    storageStatus.classList.toggle('storage-error', Boolean(message));
+    recordStatus.classList.toggle('storage-error', Boolean(message));
+  }
+
+  function validRecord(record) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
+    function knownItem(id) {
+      return boxes.some(function (box) { return box.id === id; });
+    }
+    return Object.keys(record).every(function (id) {
+      if (id === 'checked') return Array.isArray(record.checked) && record.checked.every(knownItem);
+      return metaIds.indexOf(id) !== -1 && typeof record[id] === 'string';
+    });
+  }
+
   function readSaved() {
+    var raw;
     try {
-      var raw = localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : {};
+      raw = localStorage.getItem(storageKey);
     } catch (error) {
-      return {};
+      savePaused = true;
+      setStorageStatus('无法读取本机记录，已暂停保存。请检查浏览器存储权限后刷新。');
+      return;
+    }
+    if (raw === null) return;
+    try {
+      var record = JSON.parse(raw);
+      if (!validRecord(record)) throw new Error('Invalid checklist record');
+      return record;
+    } catch (error) {
+      savePaused = true;
+      setStorageStatus('本机记录格式异常，已暂停保存。重置清单与记录后可重新保存。');
     }
   }
 
   function save() {
+    if (savePaused) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify({
         checked: boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.id; }),
@@ -892,8 +930,10 @@
         notes: document.getElementById('notes').value
       }));
     } catch (error) {
-      /* 本地存储不可用时，页面仍可正常勾选，只是不持久化。 */
+      setStorageStatus('未能保存最新更改。请检查浏览器存储空间或权限。');
+      return;
     }
+    setStorageStatus('');
   }
 
   function render() {
@@ -927,14 +967,14 @@
   }
 
   var saved = readSaved();
-  if (Array.isArray(saved.checked)) {
+  if (saved && saved.checked) {
     boxes.forEach(function (box) {
       if (saved.checked.indexOf(box.id) !== -1) box.checked = true;
     });
   }
   metaIds.forEach(function (id) {
     var el = document.getElementById(id);
-    if (el && typeof saved[id] === 'string') el.value = saved[id];
+    if (el && saved && typeof saved[id] === 'string') el.value = saved[id];
   });
 
   boxes.forEach(function (box) {
@@ -950,12 +990,19 @@
   });
 
   document.getElementById('resetBtn').addEventListener('click', function () {
+    try {
+      localStorage.removeItem(storageKey);
+    } catch (error) {
+      setStorageStatus('重置失败，当前内容已保留。请检查浏览器存储权限。');
+      return;
+    }
+    savePaused = false;
+    setStorageStatus('');
     boxes.forEach(function (box) { box.checked = false; });
     metaIds.forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.value = '';
     });
-    try { localStorage.removeItem(storageKey); } catch (error) {}
     render();
   });
 
