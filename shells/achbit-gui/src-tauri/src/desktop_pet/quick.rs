@@ -95,8 +95,15 @@ unsafe extern "C" fn ac_quick_submit(request: u32, text: *const c_char, len: usi
 }
 
 fn submit(request: u32, message: &str) -> bool {
-    let Some(app) = APP.get() else { return false };
-    if message.trim().is_empty() || app.get_webview_window("main").is_none() {
+    if message.trim().is_empty() {
+        return false;
+    }
+    let Some(app) = APP.get() else {
+        eprintln!("Pet quick chat {request} not dispatched: app unavailable");
+        return false;
+    };
+    if app.get_webview_window("main").is_none() {
+        eprintln!("Pet quick chat {request} not dispatched: main window unavailable");
         return false;
     }
     app.emit_to(
@@ -104,6 +111,7 @@ fn submit(request: u32, message: &str) -> bool {
         "achbit:pet-quick-message",
         serde_json::json!({ "request": request, "text": message }),
     )
+    .inspect_err(|error| eprintln!("Pet quick chat {request} dispatch failed: {error}"))
     .is_ok()
 }
 
@@ -122,7 +130,9 @@ extern "C" fn ac_quick_open(request: u32) {
             .map(|(_, s)| s.clone())
     });
     if let Some(session) = session {
-        let _ = crate::reveal_session(app, &session);
+        if let Err(error) = crate::reveal_session(app, &session) {
+            eprintln!("Pet quick chat {request} reveal failed: {error}");
+        }
     }
 }
 
@@ -171,6 +181,8 @@ pub(crate) fn achbit_pet_quick_reply(
         // A claimed request can still complete after the waiting notice appeared.
         if unsafe { reply(request, accepted) } {
             ACCEPTED.replace(session.map(|id| (request, id)));
+        } else {
+            eprintln!("Pet quick chat {request} receipt ignored: no matching pending request (accepted={accepted})");
         }
     })
     .map_err(|e| e.to_string())
