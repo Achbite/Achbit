@@ -509,8 +509,8 @@ impl LocalAgentRuntime {
                 .map_err(|message| {
                     RunPreparationError::new("extension_snapshot_prepare_failed", message)
                 })?;
-        let extension_generation_ref = crate::utils::new_runtime_ref("extension-generation")
-            .map_err(|message| {
+        let extension_generation_ref =
+            crate::new_runtime_ref("extension-generation").map_err(|message| {
                 RunPreparationError::new("extension_identity_prepare_failed", message)
             })?;
         executor_config

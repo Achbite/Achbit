@@ -79,7 +79,7 @@ impl ProviderRuntimeBinding {
             binding.snapshot.reasoning_effort = Some(effort.to_string());
             binding.snapshot.reasoning_effort_override = Some(effort.to_string());
         }
-        binding.snapshot.provider_runtime_ref = crate::utils::new_runtime_ref("provider-runtime")?;
+        binding.snapshot.provider_runtime_ref = crate::new_runtime_ref("provider-runtime")?;
         binding.snapshot.hosted_web_search = "none";
         binding.profile.hosted_web_search = None;
         binding.snapshot.input_token_calibration_key =
@@ -243,7 +243,7 @@ fn capture_binding(
     // Usage from the transport and the durable runtime must describe the same window.
     profile.context_window_tokens = Some(context_window_tokens);
     let snapshot = ProviderRuntimeSnapshot {
-        provider_runtime_ref: crate::utils::new_runtime_ref("provider-runtime")?,
+        provider_runtime_ref: crate::new_runtime_ref("provider-runtime")?,
         input_token_calibration_key: Some(input_token_calibration_key(&profile)),
         continuation_key: Some(continuation_key(&profile)),
         profile_id,

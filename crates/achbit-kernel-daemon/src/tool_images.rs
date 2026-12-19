@@ -190,7 +190,7 @@ mod tests {
     impl Archive {
         fn new() -> Self {
             let path = std::env::temp_dir().join(
-                crate::utils::new_runtime_ref("tool-images")
+                crate::new_runtime_ref("tool-images")
                     .unwrap()
                     .replace(':', "-"),
             );

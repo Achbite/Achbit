@@ -182,7 +182,7 @@ mod native {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) use crate::utils::remove_macos_keychain_entry as remove;
+    pub(super) use crate::macos_keychain::remove_entry as remove;
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn remove(service: &str, id: &str) -> Result<(), String> {

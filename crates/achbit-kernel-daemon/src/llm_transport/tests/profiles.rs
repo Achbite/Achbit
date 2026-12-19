@@ -102,7 +102,7 @@ async fn chat_completions_forwards_session_context_without_changing_body() {
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let directory = std::env::temp_dir().join(
-        crate::utils::new_runtime_ref("provider-context-test")
+        crate::new_runtime_ref("provider-context-test")
             .unwrap()
             .replace(':', "-"),
     );

@@ -3,6 +3,7 @@
 mod api_response;
 mod artifact_resources;
 mod attachment_image;
+mod clock;
 mod collaboration;
 mod command_denylist;
 mod config_root_lease;
@@ -30,6 +31,7 @@ mod host_runtime;
 mod host_services;
 mod host_shutdown;
 mod host_update;
+mod json_file;
 mod kernel_api;
 mod kernel_tool_worker;
 mod llm_profiles;
@@ -53,6 +55,8 @@ mod local_agent_search;
 mod local_agent_store;
 mod local_agent_tool_catalog;
 mod local_agent_tool_prompts;
+#[cfg(target_os = "macos")]
+mod macos_keychain;
 mod managed_processes;
 mod model_auth;
 mod model_connections;
@@ -63,6 +67,7 @@ mod prelude;
 mod project_instructions;
 mod provider_transport;
 mod routes;
+mod runtime_ref;
 mod service_plugins;
 mod session_deletion;
 mod session_environment;
@@ -73,7 +78,6 @@ mod state;
 mod storage_management;
 mod task_notes;
 mod tool_images;
-mod utils;
 #[cfg(windows)]
 mod windows_publish;
 mod workspace_api;
@@ -86,20 +90,24 @@ pub(crate) use conversation_api::*;
 use conversation_resources::*;
 mod browser_tools;
 mod desktop_tools;
+pub(crate) use clock::{now_millis, now_text};
 pub(crate) use host_connection::*;
 pub(crate) use host_lifecycle::*;
 pub(crate) use host_services::*;
 pub(crate) use host_shutdown::*;
+pub(crate) use json_file::{
+    atomic_write_json, merge_object, read_best_effort_json_file, read_optional_json_file,
+};
 pub(crate) use kernel_api::*;
 pub(crate) use llm_profiles::*;
 pub(crate) use llm_provider_transport::*;
 pub(crate) use llm_stream_parser::*;
 pub(crate) use llm_transport::*;
 pub(crate) use local_agent_api::*;
+pub(crate) use runtime_ref::new_runtime_ref;
 pub(crate) use session_service::*;
 pub(crate) use settings_api::*;
 pub(crate) use state::*;
-pub(crate) use utils::*;
 pub(crate) use workspace_api::*;
 
 fn main() {

@@ -1,3 +1,7 @@
+mod local_access;
+use self::local_access::{
+    localhost_cors_layer, trusted_host_connection_gate, trusted_local_origin_gate,
+};
 use crate::prelude::*;
 use crate::*;
 use axum::routing::delete;

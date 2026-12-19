@@ -65,7 +65,7 @@ async fn conversation_title_uses_tool_free_stream_records_usage_and_keeps_failur
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let directory = std::env::temp_dir().join(
-        crate::utils::new_runtime_ref("title-test")
+        crate::new_runtime_ref("title-test")
             .unwrap()
             .replace(':', "-"),
     );
@@ -571,7 +571,7 @@ async fn provider_usage_failures_preserve_identity_and_archive_delivered_events(
 
     for stage in ["invalid", "begin", "observe", "finish"] {
         let directory = std::env::temp_dir().join(
-            crate::utils::new_runtime_ref("usage-failure")
+            crate::new_runtime_ref("usage-failure")
                 .unwrap()
                 .replace(':', "-"),
         );

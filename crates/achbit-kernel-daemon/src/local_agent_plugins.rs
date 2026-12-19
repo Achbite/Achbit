@@ -714,7 +714,7 @@ pub(crate) fn resolve_with_history(
         // Keep the admitted spelling in this receipt. Existing Session events and explicit
         // selection checks continue to address the same current artifact.
         source.public.uri.clone_from(&selection.uri);
-        source.plugin_instance_ref = crate::utils::new_runtime_ref("plugin-instance")?;
+        source.plugin_instance_ref = crate::new_runtime_ref("plugin-instance")?;
         if let PluginContribution::Mcp { plugin_uri } = &source.contribution {
             mcp_plugin_instances.insert(plugin_uri.clone(), source.plugin_instance_ref.clone());
         }
@@ -866,7 +866,7 @@ fn plugin_catalog(
                 available: !disabled,
                 error: None,
             },
-            plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
+            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:computer-use".into()],
             capability_summary: "Inspect built-in browser pages or use authorized desktop accessibility controls and window screenshots for UI interaction or visual verification.".into(),
@@ -892,7 +892,7 @@ fn plugin_catalog(
                 available: !disabled_plugins.iter().any(|id| id == uri),
                 error: None,
             },
-            plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
+            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:containers".into()],
             capability_summary: "Run commands in an approved Docker container or create an independent temporary test container; Kernel owns approval and cleanup.".into(),
@@ -919,7 +919,7 @@ fn plugin_catalog(
                 available: !disabled_plugins.iter().any(|id| id == uri),
                 error: None,
             },
-            plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
+            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:documents".into()],
             capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
@@ -946,7 +946,7 @@ fn plugin_catalog(
                 available: enabled,
                 error: None,
             },
-            plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
+            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
             plugin_instance_ref: String::new(),
             capability_refs: vec!["host:session-diagnostics".into()],
             capability_summary: description.into(),
@@ -985,7 +985,7 @@ fn plugin_catalog(
         let entry = if public.available {
             PluginCatalogEntry::Loaded(PluginSource {
                 public,
-                plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
+                plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
                 plugin_instance_ref: String::new(),
                 capability_refs: descriptor.capability_refs,
                 capability_summary: descriptor.capability_summary,
@@ -1017,7 +1017,7 @@ fn plugin_catalog(
         }
     }
     Ok((
-        crate::utils::new_runtime_ref("plugin-catalog")?,
+        crate::new_runtime_ref("plugin-catalog")?,
         sources,
         mcp_sources,
     ))
@@ -1315,7 +1315,7 @@ fn project_skill_source(
             available: true,
             error: None,
         },
-        plugin_artifact_ref: crate::utils::new_runtime_ref("plugin-artifact")?,
+        plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
         plugin_instance_ref: String::new(),
         capability_refs: vec![format!("skill:{id}")],
         capability_summary: truncate_utf8(description, 240),
@@ -1357,7 +1357,7 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
     };
     path.to_str()
         .ok_or_else(|| format!("Skill path is not UTF-8: {}", path.display()))?;
-    let plugin_artifact_ref = crate::utils::new_runtime_ref("plugin-artifact")?;
+    let plugin_artifact_ref = crate::new_runtime_ref("plugin-artifact")?;
     Ok(PluginSource {
         public: PublicPluginCatalogItem {
             display_name,

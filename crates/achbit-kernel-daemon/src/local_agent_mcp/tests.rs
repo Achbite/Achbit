@@ -96,7 +96,7 @@ struct TestDirectory(std::path::PathBuf);
 
 impl TestDirectory {
     fn new() -> Self {
-        let id = crate::utils::new_runtime_ref("mcp-io-test").unwrap();
+        let id = crate::new_runtime_ref("mcp-io-test").unwrap();
         let path = std::env::temp_dir().join(format!("MCP fixtures {}", id.replace(':', "-")));
         std::fs::create_dir(&path).unwrap();
         Self(path)
