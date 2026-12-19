@@ -14,16 +14,14 @@ use self::timeline::{
 };
 mod context;
 mod decisions;
+mod pet_picker;
 mod pickers;
 mod timeline;
+mod welcome;
 use crate::app::TuiApp;
 use crate::document::Document;
 use crate::i18n::Language;
 use crate::transcript::{self, Role, Transcript};
-#[path = "renderer_pet.rs"]
-mod pet_picker;
-#[path = "renderer_welcome.rs"]
-mod welcome;
 const AC_MARK: [&str; 2] = ["▄▀▀▄ ▄▀▀▀", "█▀▀█ ▀▄▄▄"];
 use achbit_kernel_client::{
     ActivityProjection, AssistantDraftProjection, ContextCompositionProjection,
