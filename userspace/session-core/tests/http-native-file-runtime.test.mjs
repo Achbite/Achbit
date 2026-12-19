@@ -28,6 +28,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
   let provider = structuredClone(seed.provider);
   let reviewer = structuredClone(seed.provider);
   let projectInstructions, userSystemPrompt, responseStyle, tools = [];
+  let preparedFields;
   const requests = [], releases = [];
   const server = createServer(async (request, response) => {
     try {
@@ -49,7 +50,8 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
           toolSelection: { kernel: tools.map(tool => tool.name), controls: [], plugins: seed.selectedPlugins.plugins.length > 0 },
           pluginConfig: { extensionGenerationRef: seed.extensionGenerationRef, permissions: seed.permissions, selectedPlugins: [] },
           selectedPlugins: seed.selectedPlugins, environment: seed.environment,
-          agentCapabilities: seed.agentCapabilities, agentToolsEnabled: true, subagentSettings: seed.subagentSettings, contextManagement: seed.contextManagement };
+          agentCapabilities: seed.agentCapabilities, agentToolsEnabled: true, subagentSettings: seed.subagentSettings, contextManagement: seed.contextManagement,
+          ...preparedFields };
       } else if (request.url === '/api/local-agent/runtime/retire-tool-views') {
         data = { sessionId: input.sessionId, runId: input.runId, keepKernelCatalogSnapshotRef: input.keepKernelCatalogSnapshotRef };
       } else if (request.url === '/api/local-agent/runtime/release-run') {
@@ -76,6 +78,7 @@ async function httpPreparation(t, promptContributions, codingTools = false, envi
   const request = { sessionId: 'session:http-native', runId: 'run:http-native', profileId: seed.provider.profileId,
     workspaceBindingIds: [] };
   return { port, request, requests, releases,
+    usePreparedFields(fields) { preparedFields = fields; },
     useTools(value) { tools = value; },
     useShell(name) { seed.environment.shell = {tool:name, dialect:name, executable:name}; },
     useProjectInstructions(value) { projectInstructions = value; },
@@ -305,6 +308,48 @@ test('actor recovery checks original and active HTTP bindings separately without
       assert.deepEqual(f.releases.map(r => r.kernelCatalogSnapshotRef), [first.kernelCatalogSnapshotRef], 'only run finalization owns the release');
     }
   }
+});
+
+test('an invalid preparation envelope rolls back only an identifiable new runtime', async t => {
+  const f = await httpPreparation(t);
+  const { sessionId, runId } = f.request;
+  f.useGeneration('original');
+  for (const fields of [{ unexpected: true }, { tools: undefined }, { extensionGenerationRef: '' }]) {
+    f.usePreparedFields(fields);
+    await assert.rejects(f.port.prepare(f.request), /run_runtime_prepared_invalid/);
+    assert.deepEqual(f.releases.splice(0), [{ sessionId, runId, kernelCatalogSnapshotRef: 'catalog:original' }]);
+    await assert.rejects(f.port.prepare({ ...f.request, refreshPlugins: true }), /run_runtime_prepared_invalid/);
+    assert.deepEqual(f.releases, []);
+  }
+  for (const fields of [{ schemaVersion: 'unknown' }, { type: 'unknown' }, { runId: 'other' },
+    { sessionId: 'other' }, { kernelCatalogSnapshotRef: ' ' }]) {
+    f.usePreparedFields(fields);
+    await assert.rejects(f.port.prepare(f.request), /run_runtime_prepared_invalid/);
+    assert.deepEqual(f.releases, []);
+  }
+  const cleanupError = new Error('release failed');
+  f.port.release = async () => { throw cleanupError; };
+  f.usePreparedFields({ tools: undefined });
+  await assert.rejects(f.port.prepare(f.request), error => error instanceof AggregateError
+    && error.message === 'run_runtime_prepare_rollback_failed' && error.errors.length === 2
+    && error.errors[0].message === 'run_runtime_prepared_invalid' && error.errors[1] === cleanupError);
+});
+
+test('HTTP preparation rejects array values for runtime enums and rolls back each acquisition', async t => {
+  const f = await httpPreparation(t);
+  const { environment, provider } = runtimeSnapshot(f.request.runId);
+  const cases = [
+    [{ provider: { ...provider, apiSurface: ['responses'] } }, /provider_runtime_snapshot_invalid/],
+    [{ provider: { ...provider, thinking: ['enabled'] } }, /provider_runtime_snapshot_invalid/],
+    [{ tools: [{ ...four[0], possibleEffects: [['workspaceRead']] }] }, /kernel_tool_catalog_invalid/],
+    [{ environment: { ...environment, executionTarget: { kind: ['wsl'] } } }, /session_environment_invalid/],
+    [{ environment: { ...environment, shell: { ...environment.shell, tool: ['bash'] } } }, /session_environment_invalid/],
+  ];
+  for (const [fields, expected] of cases) {
+    f.usePreparedFields(fields);
+    await assert.rejects(f.port.prepare(f.request), expected);
+  }
+  assert.equal(f.releases.length, cases.length);
 });
 
 test('HTTP preparation preserves stable token calibration keys for the provider and reviewer', async t => {

@@ -32,15 +32,15 @@ export function decodePreparedToolDescriptors(value: unknown): readonly Prepared
       || !isNonEmptyText(candidate.description)
       || !isRecord(candidate.inputSchema)
       || !Array.isArray(candidate.possibleEffects)
-      || candidate.possibleEffects.some((effect) => ![
+      || candidate.possibleEffects.some((effect) => typeof effect !== 'string' || ![
         'localRead',
         'workspaceRead',
         'workspaceMutation',
         'process',
         'network',
         'external',
-      ].includes(String(effect)))
-      || new Set(candidate.possibleEffects.map(String)).size !== candidate.possibleEffects.length
+      ].includes(effect))
+      || new Set(candidate.possibleEffects).size !== candidate.possibleEffects.length
       || candidate.availability !== 'callable' && candidate.availability !== 'blocked'
       || candidate.availabilityReason !== undefined && (candidate.availability !== 'blocked'
         || !isExactRecord(candidate.availabilityReason, ['code', 'message'])
@@ -98,8 +98,8 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
       || value.minimumOutputTokens > value.maxOutputTokens)
     || value.contextTargetTokens !== undefined && (!isPositiveSafeInteger(value.contextTargetTokens)
       || value.contextTargetTokens >= value.contextWindowTokens || value.maxOutputTokens >= value.contextTargetTokens)
-    || !['chatCompletions', 'responses', 'anthropicMessages', 'ollamaChat']
-      .includes(String(value.apiSurface))
+    || typeof value.apiSurface !== 'string'
+    || !['chatCompletions', 'responses', 'anthropicMessages', 'ollamaChat'].includes(value.apiSurface)
     || value.hostedWebSearch !== 'none' && value.hostedWebSearch !== 'web_search'
     || value.hostedWebSearch === 'web_search' && value.apiSurface !== 'responses'
     || value.fileInputMediaTypes !== undefined && (!Array.isArray(value.fileInputMediaTypes)
@@ -107,7 +107,7 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
       || new Set(value.fileInputMediaTypes).size !== value.fileInputMediaTypes.length
       || value.fileInputMediaTypes.length > 0 && value.apiSurface !== 'chatCompletions')
     || [value.reasoningEffort, value.reasoningEffortOverride].some((effort) => effort !== undefined && !isLlmReasoningEffort(effort))
-    || value.thinking !== undefined && !['enabled', 'disabled'].includes(String(value.thinking))
+    || value.thinking !== undefined && value.thinking !== 'enabled' && value.thinking !== 'disabled'
     || value.reasoningEffortOverride !== undefined && (value.reasoningEffort !== value.reasoningEffortOverride || value.thinking === 'disabled')
   ) throw new Error('provider_runtime_snapshot_invalid');
   return Object.freeze({
@@ -125,7 +125,7 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
     hostedWebSearch: value.hostedWebSearch as ProviderRuntimeSnapshot['hostedWebSearch'],
     ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort as ProviderRuntimeSnapshot['reasoningEffort'] } : {}),
     ...(value.reasoningEffortOverride ? { reasoningEffortOverride: value.reasoningEffortOverride as ProviderRuntimeSnapshot['reasoningEffortOverride'] } : {}),
-    ...(value.thinking ? { thinking: value.thinking as ProviderRuntimeSnapshot['thinking'] } : {}),
+    ...(value.thinking ? { thinking: value.thinking } : {}),
   });
 }
 
