@@ -85,7 +85,11 @@
   line-height: var(--ac-line-compact);
   border-radius: 11px;
 }
-.history-search-results [aria-current=page] { background: var(--ac-surface-hover); }
+.history-search-results .ac-button[aria-current=page]:not(:disabled) {
+  background: var(--ac-selection);
+  color: var(--ac-foreground-strong);
+}
+.history-search-results [aria-current=page] strong { font-weight: var(--ac-weight-medium); }
 .history-search-results :is(svg,time,span) { color: var(--ac-muted); }
 .history-search-results strong {
   font-weight: var(--ac-weight-regular);
