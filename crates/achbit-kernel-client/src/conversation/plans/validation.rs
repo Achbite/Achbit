@@ -1,4 +1,9 @@
-use super::*;
+use super::super::is_normalized_logical_path;
+use super::{
+    ExecutionPlanStep, PendingPlanProjection, PlanOperation, PlanProjection, PlanReviewProjection,
+    PlanWorkspaceRequest,
+};
+use std::collections::HashSet;
 
 pub(super) fn valid_plan_projection(plan: &PlanProjection) -> bool {
     valid_plan_review(plan.review.as_ref())
