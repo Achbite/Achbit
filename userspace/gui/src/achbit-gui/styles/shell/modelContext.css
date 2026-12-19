@@ -1,0 +1,467 @@
+.achbit-session-model {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  min-height: 34px;
+  flex: 0 1 max-content;
+}
+
+/* Explicit width includes the whole hit target in WebKit's intrinsic measurement. */
+.achbit-session-model .achbit-session-model__context {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: color-mix(in srgb, var(--ac-foreground) 75%, var(--ac-surface-raised));
+  font-size: var(--ac-font-caption);
+  cursor: pointer;
+}
+
+.achbit-session-model .achbit-session-model__context:disabled {
+  cursor: default;
+}
+
+.achbit-session-model__context > span {
+  color: var(--ac-muted);
+  font-size: calc(11px * var(--ac-ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+
+.achbit-session-model .achbit-session-model__context:is(:hover, :focus, :active, [aria-expanded="true"]) {
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-product='achbit-gui'] .achbit-session-model .achbit-session-model__context:enabled:focus-visible {
+  background-color: transparent;
+  outline: 1px solid var(--ac-focus-ring);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .achbit-session-model__context > svg { transition: transform 160ms cubic-bezier(.2, .8, .22, 1); }
+  .achbit-session-model__context circle + circle { transition: stroke-dashoffset 450ms cubic-bezier(.2, .8, .22, 1); }
+  .achbit-session-model__context:enabled:is(:hover, :focus-visible, [aria-expanded="true"]) > svg { transform: scale(1.14); }
+  .achbit-session-model__context:enabled:active > svg { transform: scale(1.02); }
+}
+
+.achbit-session-model .achbit-session-model__selector:hover:not(:disabled) {
+  background: var(--ac-surface-hover);
+}
+
+.achbit-session-model .achbit-session-model__selector[aria-expanded="true"] {
+  background: var(--ac-selection);
+}
+
+.achbit-session-model__context-popover {
+  --achbit-context-instructions: var(--ac-context-instructions);
+  --achbit-context-session: var(--ac-context-session);
+  --achbit-context-tools: var(--ac-context-tools);
+  --achbit-context-index: var(--ac-context-index);
+  --achbit-context-provider: var(--ac-context-provider);
+  --achbit-context-messages: var(--ac-context-messages);
+  --achbit-context-attachments: var(--ac-context-attachments);
+  --achbit-context-output: var(--ac-context-output);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 16;
+  display: grid;
+  width: min(410px, calc(100vw - 36px));
+  max-height: min(560px, calc(100vh - 140px));
+  overflow: hidden;
+  border: 1px solid var(--ac-border);
+  border-radius: 13px;
+  background: var(--ac-surface-raised);
+  box-shadow: var(--ac-shadow-panel);
+  color: var(--ac-foreground);
+}
+
+.achbit-session-model__context-popover > header {
+  display: flex;
+  align-items: center;
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--ac-border);
+}
+
+.achbit-session-model__context-popover > header strong {
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-label);
+}
+
+.achbit-session-model__context-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 13px 13px;
+}
+
+.achbit-session-model__context-total {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-caption);
+}
+
+.achbit-session-model__context-total strong {
+  overflow: hidden;
+  color: var(--ac-foreground-strong);
+  font-size: var(--ac-font-caption);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-session-model__context-total > span:last-child {
+  color: var(--ac-success);
+  font-variant-numeric: tabular-nums;
+}
+
+.achbit-session-model__usage-track {
+  height: 4px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--ac-border);
+}
+
+.achbit-session-model__usage-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ac-success);
+  transition: width 600ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.achbit-session-model__composition-stage {
+  position: relative;
+  height: 40px;
+  margin-top: 6px;
+}
+
+:root[data-product='achbit-gui'] .achbit-session-model__composition-bar {
+  position: absolute;
+  inset: 6px 0 auto;
+  display: flex;
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  appearance: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  align-items: stretch;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  cursor: crosshair;
+  isolation: isolate;
+  touch-action: pan-y;
+}
+
+.achbit-session-model__composition-bar.is-focused {
+  overflow: visible;
+}
+
+.achbit-session-model__composition-bar--unknown {
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+}
+
+:root[data-product='achbit-gui'] .achbit-session-model__composition-bar:focus-visible {
+  outline-offset: 0;
+}
+
+.achbit-session-model__composition-segment {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  height: 100%;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  opacity: 0.78;
+  pointer-events: none;
+  transform: scaleY(1);
+  transform-origin: center;
+  transition:
+    width 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 110ms ease,
+    filter 110ms ease,
+    transform 160ms cubic-bezier(0.18, 0.82, 0.22, 1),
+    box-shadow 120ms ease;
+}
+
+.achbit-session-model__composition-segment:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.achbit-session-model__composition-segment:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.achbit-session-model__composition-segment + .achbit-session-model__composition-segment {
+  box-shadow: -1px 0 0 color-mix(in srgb, var(--ac-surface-raised) 68%, transparent);
+}
+
+.achbit-session-model__composition-bar.is-focused .achbit-session-model__composition-segment {
+  opacity: 0.62;
+}
+
+.achbit-session-model__composition-bar.is-focused
+  .achbit-session-model__composition-segment[data-context-key='free'] {
+  opacity: 0.84;
+}
+
+.achbit-session-model__composition-bar.is-focused
+  .achbit-session-model__composition-segment.is-active {
+  z-index: 3;
+  opacity: 1;
+  border-radius: 3px;
+  filter: saturate(1.4) brightness(1.07);
+  transform: scaleY(1.29);
+  clip-path: inset(0 2px round 3px);
+  box-shadow:
+    0 3px 8px light-dark(color-mix(in srgb, var(--ac-warning) 24%, transparent), color-mix(in srgb, var(--ac-shadow-color) 42%, transparent)),
+    inset 0 -2px 0 color-mix(in srgb, var(--ac-foreground-strong) 17%, transparent);
+}
+
+.achbit-session-model__composition-segment[data-context-key='input'],
+.achbit-session-model__context-detail > span[data-context-key='input'] {
+  background: var(--ac-success);
+}
+
+.achbit-session-model__composition-segment[data-context-key='output'],
+.achbit-session-model__context-detail > span[data-context-key='output'] {
+  background: var(--achbit-context-output);
+}
+
+.achbit-session-model__composition-segment[data-context-key='free'],
+.achbit-session-model__context-detail > span[data-context-key='free'] {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0,
+    transparent 5px,
+    var(--ac-border-strong) 5px,
+    var(--ac-border-strong) 6px
+  );
+}
+
+.achbit-session-model__composition-segment[data-context-key='free'] {
+  background-color: transparent;
+}
+
+.achbit-session-model__context-detail > span[data-context-key='free'] {
+  background-color: var(--ac-surface-subtle);
+}
+
+.achbit-session-model__context-detail {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  border-bottom: 1px solid var(--ac-border);
+}
+
+.achbit-session-model__context-detail > span:first-child,
+.achbit-session-model__context-sections > button > span:first-child {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.achbit-session-model__context-detail > div {
+  min-width: 0;
+}
+
+.achbit-session-model__context-detail strong,
+.achbit-session-model__context-detail small {
+  display: block;
+}
+
+.achbit-session-model__context-detail strong {
+  color: var(--ac-foreground);
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-medium);
+}
+
+.achbit-session-model__context-detail small,
+.achbit-session-model__context-detail > span:last-child {
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.achbit-session-model__context-detail > span:last-child {
+  white-space: nowrap;
+}
+
+.achbit-session-model__cache {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ac-border);
+}
+
+.achbit-session-model__cache-head,
+.achbit-session-model__cache-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.achbit-session-model__cache-head strong {
+  color: var(--ac-foreground);
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-medium);
+}
+
+.achbit-session-model__cache-head span,
+.achbit-session-model__cache-legend,
+.achbit-session-model__cache-empty {
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.achbit-session-model__cache-track {
+  display: flex;
+  height: 7px;
+  gap: 2px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--ac-border);
+}
+
+.achbit-session-model__cache-track > span:first-child {
+  flex: 0 0 auto;
+  background: var(--ac-success);
+}
+
+.achbit-session-model__cache-track > span:last-child {
+  flex: 1;
+  background: var(--achbit-context-output);
+}
+
+.achbit-session-model__cache-legend {
+  justify-content: flex-start;
+  margin-top: 6px;
+}
+
+.achbit-session-model__cache-empty {
+  padding-top: 6px;
+}
+
+.achbit-session-model__context-sections {
+  display: grid;
+}
+
+.achbit-session-model__context-sections > button {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: var(--ac-radius-control);
+  background: transparent;
+  color: var(--ac-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+
+.achbit-session-model__context-sections > button:is(:hover, :focus-visible) {
+  background: var(--ac-surface-hover);
+}
+
+.achbit-session-model__context-sections > button.is-active {
+  background: var(--ac-selection);
+  color: var(--ac-foreground-strong);
+}
+
+.achbit-session-model__context-sections > button strong {
+  overflow: hidden;
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-session-model__context-sections > button small,
+.achbit-session-model__context-sections > button > span:last-child,
+.achbit-session-model__context-sections-empty {
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.achbit-session-model__context-sections-empty {
+  padding: 12px 0 2px;
+}
+
+.achbit-session-model__context-detail > span[data-context-key='instructions'],
+.achbit-session-model__context-sections > button[data-context-key='instructions'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='instructions'] {
+  background: var(--achbit-context-instructions);
+}
+
+.achbit-session-model__context-detail > span[data-context-key='tools'],
+.achbit-session-model__context-sections > button[data-context-key='tools'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='tools'] {
+  background: var(--achbit-context-tools);
+}
+
+.achbit-session-model__context-detail > span[data-context-key='workspaceBindings'],
+.achbit-session-model__context-sections > button[data-context-key='workspaceBindings'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='workspaceBindings'] {
+  background: var(--achbit-context-index);
+}
+
+.achbit-session-model__context-detail > span[data-context-key='sessionControls'],
+.achbit-session-model__context-sections > button[data-context-key='sessionControls'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='sessionControls'] {
+  background: var(--achbit-context-session);
+}
+
+.achbit-session-model__context-detail > span[data-context-key='contextProviders'],
+.achbit-session-model__context-sections > button[data-context-key='contextProviders'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='contextProviders'] {
+  background: var(--achbit-context-provider);
+}
+
+.achbit-session-model__context-detail > span[data-context-key='journalMessages'],
+.achbit-session-model__context-sections > button[data-context-key='journalMessages'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='journalMessages'] {
+  background: var(--achbit-context-messages);
+}
+
+.achbit-session-model__context-detail > span[data-context-key='filesystemReferences'],
+.achbit-session-model__context-sections > button[data-context-key='filesystemReferences'] > span:first-child,
+.achbit-session-model__composition-segment[data-context-key='filesystemReferences'] {
+  background: var(--achbit-context-attachments);
+}
+
+.achbit-session-model__context-sections > button[data-context-key='output'] > span:first-child {
+  background: var(--achbit-context-output);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .achbit-session-model__composition-segment,
+  .achbit-session-model__usage-track > span {
+    transition: none;
+  }
+}

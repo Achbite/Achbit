@@ -1,0 +1,63 @@
+.achbit-gui-workspace-manager {
+  width: min(680px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+
+.achbit-gui-workspace-manager__list {
+  display: grid;
+  gap: 0;
+  max-height: min(360px, 50vh);
+  overflow: auto;
+  margin: 0 14px;
+  padding: 0;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+}
+
+.achbit-gui-workspace-manager__row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 0;
+  border-bottom: 1px solid var(--ac-border);
+  background: var(--ac-surface);
+}
+
+.achbit-gui-workspace-manager__row > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.achbit-gui-workspace-manager__row strong,
+.achbit-gui-workspace-manager__row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-gui-workspace-manager__row small {
+  color: var(--ac-faint);
+  font: var(--ac-font-micro) var(--ac-font-mono);
+}
+
+.achbit-gui-workspace-manager__row button {
+  min-height: 29px;
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--ac-danger);
+  cursor: pointer;
+}
+
+.achbit-gui-workspace-manager__empty {
+  padding: 20px;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-caption);
+  text-align: center;
+}

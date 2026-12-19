@@ -1,0 +1,123 @@
+.achbit-gui-context-rail {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 12px;
+  border-left: 1px solid var(--ac-border);
+  background: var(--ac-background);
+}
+
+.achbit-gui-context-card {
+  margin-bottom: 20px;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.achbit-gui-context-card > header {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 13px;
+  color: var(--ac-muted);
+  font-size: var(--ac-font-label);
+  font-weight: var(--ac-weight-medium);
+}
+
+.achbit-gui-context-card > header > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.achbit-gui-context-card > header svg {
+  width: 16px;
+  height: 16px;
+}
+
+.achbit-gui-context-card > header small {
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+  font-weight: var(--ac-weight-regular);
+}
+
+.achbit-gui-context-row {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ac-border);
+}
+
+.achbit-gui-context-row:last-child {
+  border-bottom: 0;
+}
+
+.achbit-gui-context-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.achbit-gui-context-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achbit-gui-context-row > span {
+  color: var(--ac-foreground);
+  font-size: var(--ac-font-caption);
+  font-weight: var(--ac-weight-medium);
+}
+
+.achbit-gui-context-row small {
+  color: var(--ac-faint);
+  font-size: var(--ac-font-micro);
+}
+
+.achbit-gui-context-row small[data-status='failed'],
+.achbit-gui-context-row small[data-status='indeterminate'] {
+  color: var(--ac-danger);
+}
+
+.achbit-gui-context-row small[data-status='completed'] {
+  color: var(--ac-success);
+}
+
+.achbit-gui-context-empty {
+  padding: 6px 0;
+  color: var(--ac-faint);
+  font-size: var(--ac-font-caption);
+  line-height: var(--ac-line-compact);
+}
+
+.achbit-gui-session-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.achbit-gui-session-facts > div {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  gap: 8px;
+  font-size: var(--ac-font-caption);
+}
+
+.achbit-gui-session-facts dt {
+  color: var(--ac-faint);
+}
+
+.achbit-gui-session-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ac-muted);
+  font-family: var(--ac-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
