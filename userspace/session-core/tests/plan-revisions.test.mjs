@@ -124,6 +124,9 @@ test('scope-only proposals preserve phase definitions and cannot silently rewrit
     { workspaceId: 'workspace:scope', operation: 'fs.write', target: 'tests', targetKind: 'directoryTree' },
   ] };
   const decoded = decodeSessionControlCall('call:scope', 'plan.publish', input);
+  assert.throws(() => decodeSessionControlCall('call:operation', 'plan.publish', { ...input,
+    mutationManifest: [{ ...input.mutationManifest[0], operation: ['fs.write'] }] }),
+  error => error.code === 'session_control_plan_operation_unknown');
   const event = publishPlan({ plans: [previous] }, previous.runId, decoded.callId, 'provider:scope', decoded.draft, ['workspace:scope'], () => 'plan:new');
   assert.equal(event.type, 'plan.published');
   assert.equal(event.payload.planId, previous.planId);

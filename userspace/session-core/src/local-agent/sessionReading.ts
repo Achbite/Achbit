@@ -49,25 +49,26 @@ export function sessionReadScope(currentId: string, events: readonly SessionEven
 }
 
 export function sessionReadAllowed(scope: SessionReadScope, input: JsonObject): boolean {
-  if (input.view === 'readingWindow') return false; // Desktop read only; not a model tool capability.
-  if (scope.handoffPending && (input.sessionId !== scope.currentId || (input.view ?? 'summary') !== 'summary')) return false;
+  const { view = 'summary' } = input;
+  if (typeof view !== 'string' || view === 'readingWindow') return false; // The reading window is desktop-only.
+  if (scope.handoffPending && (input.sessionId !== scope.currentId || view !== 'summary')) return false;
   if (input.sessionId === scope.currentId && scope.historyThroughSequence !== undefined
     && input.throughSequence !== undefined && input.throughSequence !== scope.historyThroughSequence) return false;
   if (scope.discovery && !scope.handoffPending) {
-    if (input.view === 'search') return input.sessionId === undefined && input.throughSequence === undefined
+    if (view === 'search') return input.sessionId === undefined && input.throughSequence === undefined
       && typeof input.query === 'string' && input.query.trim().length > 0;
     // A candidate ID is not a grant. The bound Host verifies the live project,
     // opt-outs, branch ancestry and deletion state before any data is returned.
     if (typeof input.sessionId === 'string' && input.sessionId && !scope.childWorkdirs.includes(input.sessionId)
-      && ['summary', 'messages', 'tools', 'plans', 'around', 'run', 'failures'].includes(String(input.view ?? 'summary'))) {
-      if (input.view === 'around') return typeof input.messageId === 'string';
-      if (input.view === 'run' || input.view === 'failures') return typeof input.runId === 'string';
+      && ['summary', 'messages', 'tools', 'plans', 'around', 'run', 'failures'].includes(view)) {
+      if (view === 'around') return typeof input.messageId === 'string';
+      if (view === 'run' || view === 'failures') return typeof input.runId === 'string';
       return true;
     }
   }
   return typeof input.sessionId === 'string' && (scope.history.includes(input.sessionId)
-    || input.view === 'resources' && scope.childWorkdirs.includes(input.sessionId)
-    || input.sessionId === scope.currentId && scope.currentViews.includes(String(input.view ?? 'summary')));
+    || view === 'resources' && scope.childWorkdirs.includes(input.sessionId)
+    || input.sessionId === scope.currentId && scope.currentViews.includes(view));
 }
 
 export function sessionReadTool(tool: PreparedToolDescriptor, scope: SessionReadScope): PreparedToolDescriptor[] {

@@ -42,8 +42,9 @@ export function reviewOutputBlock(block: DecodedProviderOutputBlock, request: Pr
   if (request.purpose !== 'approvalReview') return block;
   if (block.kind === 'providerHosted') throw new LoopFailure('approval_review_read_scope', 'Approval review cannot use web search.');
   if (block.kind !== 'toolCall') return block;
+  const { view = 'summary' } = block.input;
   const allowed = block.name === 'session.read'
-    ? block.input.sessionId === request.sessionId && APPROVAL_HISTORY_VIEWS.includes(String(block.input.view ?? 'summary'))
+    ? block.input.sessionId === request.sessionId && typeof view === 'string' && APPROVAL_HISTORY_VIEWS.includes(view)
     : block.name === 'fs.read' && request.workspaceBindings.some(binding => binding.workspaceId === block.input.workspaceId);
   if (allowed) return block;
   return { ...block, kind: 'toolCallRejected', error: { code: 'approval_review_read_scope',

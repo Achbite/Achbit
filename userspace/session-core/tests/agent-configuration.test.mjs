@@ -80,6 +80,17 @@ test('one contribution registry validates, describes and restores supported inst
   assert.equal(presets[2].configuration.context.id, 'registered-context');
 });
 
+test('the standard loop accepts omitted or explicit execution modes and rejects array lookalikes', async () => {
+  const { AgentLoopRegistry } = await import('../dist/index.js');
+  const loops = new AgentLoopRegistry();
+  for (const parameters of [{}, { toolExecution: 'ordered' }, { toolExecution: 'parallel' }]) {
+    const selection = { id: 'standard', parameters };
+    assert.deepEqual(loops.validate(selection), selection);
+  }
+  assert.throws(() => loops.create({ id: 'standard', parameters: { toolExecution: ['parallel'] } }),
+    /agent_loop_parameters_invalid/);
+});
+
 test('recipes select registered drivers for root and model-composed child sessions and restore them', async t => {
   const { AgentLoopRegistry, builtinAgentLoops, runAgentLoop } = await import('../dist/index.js');
   const ownerId = 'session:composed-drivers';

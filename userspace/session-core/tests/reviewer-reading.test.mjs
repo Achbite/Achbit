@@ -5,6 +5,7 @@ import {
   completedExecutionReply, failedExecutionReply, messageCommand, waitForProjection, readEvents,
 } from './local-agent-fixtures.mjs';
 import { prepareApprovalReview } from '../dist/local-agent/approvalReview.js';
+import { reviewOutputBlock } from '../dist/local-agent/provider/output.js';
 import assert from 'node:assert/strict';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { reviewerPreparation, shell, shellReply, context } from './support/reviewerFixture.mjs';
@@ -17,6 +18,17 @@ const reviewHistoryTool = { toolBindingRef: 'binding:session-read', name: 'sessi
 const reviewFileTool = { toolBindingRef: 'binding:fs-read', name: 'fs.read', origin: 'coreBuiltin',
   availability: 'callable', description: 'Read file', possibleEffects: ['workspaceRead'],
   inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } };
+
+test('the review history default applies only when the view is absent', () => {
+  const request = { purpose: 'approvalReview', sessionId: 'session:review' };
+  const call = { kind: 'toolCall', name: 'session.read', input: { sessionId: request.sessionId } };
+  assert.equal(reviewOutputBlock(call, request), call);
+  for (const view of [null, ['messages']]) {
+    const result = reviewOutputBlock({ ...call, input: { ...call.input, view } }, request);
+    assert.equal(result.kind, 'toolCallRejected');
+    assert.equal(result.error.code, 'approval_review_read_scope');
+  }
+});
 
 test('review file addresses survive truncated input excerpts without publishing or guessing an unavailable root', () => {
   const sessionId = 'session:review-clipping', runId = 'run:review-clipping', callId = 'call:scope';

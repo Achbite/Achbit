@@ -40,6 +40,12 @@ test('Kernel stream delivers progress before the terminal reply and rejects a mi
   const missing = new HttpKernelPort({ apiBase: 'http://fixture', serviceToken: 'fixture', fetchImpl: async () =>
     new Response('', { headers: { 'content-type': 'application/x-ndjson' } }) });
   await assert.rejects(missing.execute(request), /kernel_execution_reply_missing/u);
+  const invalidFrame = { type: 'progress', callId: request.callId, attemptId: request.attemptId,
+    progress: { type: 'output', stream: ['stdout'], offset: 0, bytes: [65] } };
+  const invalid = new HttpKernelPort({ apiBase: 'http://fixture', serviceToken: 'fixture', fetchImpl: async () =>
+    new Response(JSON.stringify(invalidFrame) + '\n', { headers: { 'content-type': 'application/x-ndjson' } }) });
+  await assert.rejects(invalid.execute(request, () => assert.fail('invalid output must not reach the reader')),
+    /kernel_execution_output_invalid/);
 });
 
 test('agent discovery appends contracts while preserving tool definitions and the ordinary model prefix', async () => {

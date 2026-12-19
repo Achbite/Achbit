@@ -55,7 +55,7 @@ export function builtinAgentLoops(): AgentLoopContribution[] {
     } },
     validate(parameters) {
       if (Object.keys(parameters).some(key => key !== 'toolExecution')
-        || parameters.toolExecution !== undefined && !['ordered', 'parallel'].includes(String(parameters.toolExecution))) {
+        || parameters.toolExecution !== undefined && parameters.toolExecution !== 'ordered' && parameters.toolExecution !== 'parallel') {
         throw new Error('agent_loop_parameters_invalid');
       }
     },
