@@ -180,17 +180,20 @@ pub(crate) fn publish_settings(
     service_id: Option<&str>,
     node: fn() -> Result<PathBuf, String>,
 ) -> Json<ApiResponse> {
-    let patches = body.get("patches").cloned().unwrap_or_else(|| json!({}));
+    let patches = &body["patches"];
     let Some(patch_object) = patches.as_object() else {
         return ApiResponse::error(
             "invalid_user_settings",
             "Settings patch must be a JSON object.",
         );
     };
+    if let Err(message) = crate::session_environment::project_environment_setting(patches) {
+        return ApiResponse::error("invalid_agent_runtime_settings", message);
+    }
     let (next_settings, settings_path) = {
         let gui = gui_state.lock().expect("gui state lock");
         let mut next = gui.user_settings.clone();
-        merge_object(&mut next, &patches);
+        merge_object(&mut next, patches);
         (next, gui.paths.settings_path.clone())
     };
     if let Err(message) = validate_agent_runtime_settings(&next_settings) {

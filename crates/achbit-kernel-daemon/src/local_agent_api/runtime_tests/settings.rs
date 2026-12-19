@@ -1,0 +1,146 @@
+use super::*;
+
+#[test]
+fn settings_patch_requires_an_explicit_object() {
+    let fixture = Fixture::new();
+    let (path, before, changes) = {
+        let gui = fixture.gui.lock().unwrap();
+        (
+            gui.paths.settings_path.clone(),
+            gui.user_settings.clone(),
+            gui.settings_changes.subscribe(),
+        )
+    };
+    for body in [
+        json!({"patch":{"workbench.language":"en-US"}}),
+        json!({}),
+        json!(null),
+        json!([]),
+        json!({"patches":null}),
+        json!({"patches":[]}),
+    ] {
+        let response = fixture.publish_settings(body);
+        assert!(!response.ok);
+        assert_eq!(response.error.as_deref(), Some("invalid_user_settings"));
+        assert!(!path.try_exists().unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(fixture.gui.lock().unwrap().user_settings, before);
+    }
+
+    let saved = fixture.publish_settings(json!({"patches":{"workbench.language":"en-US"}}));
+    assert!(saved.ok, "{:?}", saved.message);
+    assert!(changes.has_changed().unwrap());
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(stored["workbench.language"], "en-US");
+    let empty = fixture.publish_settings(json!({"patches":{}}));
+    assert!(empty.ok);
+    assert_eq!(empty.data.unwrap()["changedKeys"], json!([]));
+}
+
+#[test]
+fn project_environment_patch_preserves_the_encoded_settings_contract() {
+    let fixture = Fixture::new();
+    let key = "agent.projectEnvironments";
+    let publish = |value: Value| fixture.publish_settings(json!({"patches":{(key):value}}));
+    let projects =
+        json!({"project":{"kind":"wsl","distribution":"Ubuntu","worker":"/opt/achbit/kernel"}});
+    let encoded = json!(projects.to_string());
+    assert!(publish(encoded.clone()).ok);
+    let unrelated = fixture.publish_settings(json!({"patches":{"workbench.language":"en-US"}}));
+    assert_eq!(unrelated.data.unwrap()["settings"][key], encoded);
+    let (path, changes) = {
+        let gui = fixture.gui.lock().unwrap();
+        (
+            gui.paths.settings_path.clone(),
+            gui.settings_changes.subscribe(),
+        )
+    };
+    let before = std::fs::read(&path).unwrap();
+    for invalid in [projects, json!([]), json!(false), json!(5)] {
+        let rejected = publish(invalid);
+        assert_eq!(
+            rejected.error.as_deref(),
+            Some("invalid_agent_runtime_settings")
+        );
+        assert!(rejected.message.unwrap().contains(key));
+    }
+    let malformed = publish(json!("{"));
+    assert_eq!(
+        malformed.error.as_deref(),
+        Some("invalid_agent_runtime_settings")
+    );
+    assert!(malformed
+        .message
+        .unwrap()
+        .contains("Invalid project execution settings"));
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(fixture.gui.lock().unwrap().user_settings[key], encoded);
+
+    let removed = publish(Value::Null);
+    assert!(removed.ok);
+    assert!(removed.data.unwrap()["settings"].get(key).is_none());
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(stored.get(key).is_none());
+}
+
+#[test]
+fn invalid_legacy_project_environment_blocks_only_project_runs_until_corrected() {
+    use crate::conversation_catalog::{ConversationProjectRecord, ConversationSessionRecord};
+
+    let key = "agent.projectEnvironments";
+    let projects =
+        json!({"project":{"kind":"wsl","distribution":"Ubuntu","worker":"/opt/achbit/kernel"}});
+    let fixture = Fixture::with_settings(Some(json!({(key):projects})));
+    {
+        let mut gui = fixture.gui.lock().unwrap();
+        assert_eq!(gui.user_settings[key], projects);
+        crate::session_environment::prepare(&gui.user_settings, None, false).unwrap();
+        let catalog = gui.paths.catalog_store_path.clone();
+        gui.conversation_catalog
+            .write_rows(
+                &catalog,
+                vec![],
+                Some(ConversationProjectRecord {
+                    id: "project".into(),
+                    title: "Project".into(),
+                    workspace_ids: vec![],
+                    created_at: crate::now_text(),
+                    updated_at: crate::now_text(),
+                }),
+                Some(ConversationSessionRecord {
+                    id: "session:parent".into(),
+                    title: "Project".into(),
+                    title_source: None,
+                    workspace_bindings: vec![],
+                    project_id: Some("project".into()),
+                    profile_id: None,
+                    created_at: crate::now_text(),
+                    updated_at: crate::now_text(),
+                }),
+            )
+            .unwrap();
+    }
+    let other = fixture.prepare("child", false).unwrap();
+    assert_eq!(other["environment"]["executionTarget"]["kind"], "native");
+    Fixture::release(&fixture.runtime, "child", &other).unwrap();
+    let unrelated = fixture.publish_settings(json!({"patches":{"workbench.language":"en-US"}}));
+    assert_eq!(unrelated.data.unwrap()["settings"][key], projects);
+    let error = fixture
+        .prepare("parent", false)
+        .err()
+        .expect("invalid project target must not run natively");
+    assert_eq!(error.code, "session_environment_invalid");
+    assert!(error.message.contains(key));
+    assert!(fixture.runtime.prepared_runs.lock().unwrap().is_empty());
+
+    let corrected = json!({"project":{"kind":"native"}}).to_string();
+    assert!(
+        fixture
+            .publish_settings(json!({"patches":{(key):corrected}}))
+            .ok
+    );
+    let prepared = fixture.prepare("parent", false).unwrap();
+    assert_eq!(prepared["environment"]["executionTarget"]["kind"], "native");
+    Fixture::release(&fixture.runtime, "parent", &prepared).unwrap();
+}

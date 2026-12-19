@@ -19,12 +19,17 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self::with_resolver(|gui| {
+        Self::with_settings(None)
+    }
+
+    fn with_settings(initial: Option<Value>) -> Self {
+        Self::with_resolver(initial, |gui| {
             Arc::new(crate::local_agent_kernel::HostWorkspaceResolver::new(gui))
         })
     }
 
     fn with_resolver(
+        initial: Option<Value>,
         make_resolver: impl FnOnce(Arc<Mutex<GuiState>>) -> Arc<dyn WorkspaceResolverPort>,
     ) -> Self {
         let root = std::env::temp_dir().join(
@@ -32,6 +37,9 @@ impl Fixture {
                 .unwrap()
                 .replace(':', "-"),
         );
+        if let Some(settings) = initial {
+            crate::atomic_write_json(&HostPaths::at(&root).settings_path, &settings).unwrap();
+        }
         let mut gui = GuiState::open_at(&root).unwrap();
         let mut profiles = crate::llm_profiles::fixture_profiles();
         profiles["connections"][0]["credentialRef"] = json!("local-secret:fixture-key");
@@ -107,6 +115,17 @@ for line in sys.stdin:
             runtime,
             listener,
         }
+    }
+    fn publish_settings(&self, body: Value) -> ApiResponse {
+        crate::settings_api::publish_settings(
+            &self.gui,
+            &self.runtime,
+            self.runtime.runtime_transition().unwrap(),
+            body,
+            None,
+            || Ok("node".into()),
+        )
+        .0
     }
     fn project(&self, workspace_id: &str, name: &str) -> PathBuf {
         let root = self.root.join(name);
@@ -188,6 +207,8 @@ impl Drop for Fixture {
     }
 }
 
+mod settings;
+
 #[test]
 fn explicit_service_startup_waits_for_the_handshake_without_blocking_another_run() {
     use crate::service_plugins::{sources, tests::GATED_SERVER};
@@ -209,17 +230,7 @@ fn explicit_service_startup_waits_for_the_handshake_without_blocking_another_run
             "plugins.services":json!([{"id":"sample","path":root,"enabled":enabled}]).to_string()
         }})
     };
-    let publish = |body| {
-        crate::settings_api::publish_settings(
-            &fixture.gui,
-            &fixture.runtime,
-            fixture.runtime.runtime_transition().unwrap(),
-            body,
-            None,
-            || Ok("node".into()),
-        )
-        .0
-    };
+    let publish = |body| fixture.publish_settings(body);
     let status = || {
         let gui = fixture.gui.lock().unwrap();
         gui.service_plugins.snapshot(
@@ -1046,7 +1057,7 @@ fn project_preparation_waits_only_on_its_own_run() {
     }
     let (entered, started) = mpsc::channel();
     let (resume, paused) = mpsc::channel();
-    let f = Fixture::with_resolver(|gui| {
+    let f = Fixture::with_resolver(None, |gui| {
         Arc::new(Gate {
             resolver: crate::local_agent_kernel::HostWorkspaceResolver::new(gui),
             entered,

@@ -251,7 +251,14 @@ fn selected_shell(settings: &Value) -> ShellProgram {
 }
 
 pub(crate) fn validate_settings(settings: &Value) -> Result<(), String> {
-    project_environments(settings)?;
+    // Older Hosts accepted non-string project maps. Keep settings readable for
+    // repair, but reject the wrong type at publication and project selection.
+    if settings
+        .get("agent.projectEnvironments")
+        .is_some_and(Value::is_string)
+    {
+        project_environments(settings)?;
+    }
     if settings.get("agent.windows.shell").is_some_and(|value| {
         !matches!(
             value.as_str(),
@@ -277,14 +284,18 @@ pub(crate) fn validate_settings(settings: &Value) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn project_environment_setting(settings: &Value) -> Result<&str, &'static str> {
+    match settings.get("agent.projectEnvironments") {
+        // A null patch removes the setting.
+        None | Some(Value::Null) => Ok("{}"),
+        Some(Value::String(encoded)) => Ok(encoded),
+        Some(_) => Err("agent.projectEnvironments must be a JSON-encoded string. Correct it in settings before running a project."),
+    }
+}
+
 pub(crate) fn project_environments(settings: &Value) -> Result<Value, String> {
-    let value: Value = serde_json::from_str(
-        settings
-            .get("agent.projectEnvironments")
-            .and_then(Value::as_str)
-            .unwrap_or("{}"),
-    )
-    .map_err(|error| format!("Invalid project execution settings: {error}"))?;
+    let value: Value = serde_json::from_str(project_environment_setting(settings)?)
+        .map_err(|error| format!("Invalid project execution settings: {error}"))?;
     let projects = value
         .as_object()
         .ok_or("Project execution settings must be an object")?;
