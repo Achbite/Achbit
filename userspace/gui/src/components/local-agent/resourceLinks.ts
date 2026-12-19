@@ -134,7 +134,7 @@ export async function resolveLocalTargets(
       if (!matches.has(identity)) matches.set(identity, { ...candidate, ...resolved });
     } catch (error) {
       if (target.absolute || typeof error !== 'object' || error === null || !('code' in error)
-        || !['host_inspection_path_not_found', 'conversation_resource_not_found'].includes(String(error.code))) throw error;
+        || (error.code !== 'host_inspection_path_not_found' && error.code !== 'conversation_resource_not_found')) throw error;
       missing.push(error instanceof Error ? error.message : String(error));
     }
   }

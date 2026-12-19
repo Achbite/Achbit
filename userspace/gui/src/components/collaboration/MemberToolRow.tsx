@@ -71,7 +71,7 @@ function readableFields(value: unknown, fields: Field[], depth = 0): void {
     return;
   }
   const record = value as Record<string, unknown>;
-  if (typeof record.name === 'string' && ['file','directory','symlink','other'].includes(String(record.kind))) {
+  if (typeof record.name === 'string' && typeof record.kind === 'string' && ['file','directory','symlink','other'].includes(record.kind)) {
     fields.push({label: fieldLabels.path, text: record.name});
   }
   for (const [key, child] of Object.entries(record)) {

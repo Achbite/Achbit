@@ -156,6 +156,24 @@ test('member mail with an unknown original working directory keeps relative link
   assert.match(errors.at(-1),/original folder/);
 });
 
+test('relative links continue to another workspace only on a genuine missing-path code', async t => {
+  const { resolveLocalTargets } = await loadGuiModule(t, '/src/components/local-agent/resourceLinks.ts');
+  const roots = [{ workspaceId: 'A', root: '/A' }, { workspaceId: 'B', root: '/B' }];
+  const visited = [];
+  const resolve = failure => resolveLocalTargets({ absolute: false, path: 'notes' }, roots, async workspaceId => {
+    visited.push(workspaceId);
+    if (workspaceId === 'A') throw failure;
+    return { path: '/B/notes', kind: 'file' };
+  });
+  const invalid = Object.assign(new Error('unexpected response'), { code: ['conversation_resource_not_found'] });
+  await assert.rejects(resolve(invalid), error => error === invalid);
+  assert.deepEqual(visited, ['A']);
+  for (const code of ['conversation_resource_not_found', 'host_inspection_path_not_found']) {
+    const matches = await resolve(Object.assign(new Error('missing'), { code }));
+    assert.deepEqual(matches.map(match => match.workspaceId), ['B']);
+  }
+});
+
 test('an exact absolute link can use healthy A; unknown or denied targets never fall back to the OS', async t => {
   const { click, locations, reads, errors } = await bodyLinks(t);
   await click('/work/A/dir'); await tick();
