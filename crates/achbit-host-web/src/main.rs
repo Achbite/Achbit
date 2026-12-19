@@ -67,19 +67,25 @@ impl ApiResponse {
     }
 }
 
+fn configured_port(environment_key: &str, default: u16) -> u16 {
+    match std::env::var(environment_key) {
+        Ok(value) => achbit_host_connection::loopback_http::parse_port(&value),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, error)),
+    }
+    .unwrap_or_else(|error| {
+        eprintln!("host_port_invalid: {environment_key}: {error}");
+        std::process::exit(1);
+    })
+}
+
 #[tokio::main]
 async fn main() {
     let host = std::env::var("ACHBIT_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port = std::env::var("ACHBIT_PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(31245);
+    let port = configured_port("ACHBIT_PORT", 31245);
     let daemon_host =
         std::env::var("ACHBIT_DAEMON_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let daemon_port = std::env::var("ACHBIT_DAEMON_PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or_else(|| port.saturating_add(1));
+    let daemon_port = configured_port("ACHBIT_DAEMON_PORT", port.saturating_add(1));
     assert!(
         is_loopback_host(&host) && is_loopback_host(&daemon_host),
         "Achbit Host proxy and daemon targets must both be loopback"
