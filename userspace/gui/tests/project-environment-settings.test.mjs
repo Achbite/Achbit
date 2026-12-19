@@ -10,13 +10,19 @@ async function fixture(t, initialValue) {
     '/src/state/settingsStore.ts', '/src/components/settings-center/sections/ProjectEnvironmentSettings.tsx',
   ]);
   let settings = { [key]: initialValue }, reject = false;
-  const writes = [];
+  const writes = [], requests = [];
   installGuiFetch(t, async (url, init) => {
     assert.equal(url.pathname, '/api/user-settings');
     if (init.method === 'PATCH') {
-      const { patches } = JSON.parse(init.body);
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const { patches } = body;
       writes.push(patches);
       if (reject) return Response.json({ ok: false, message: 'Kernel rejected the map' });
+      if ('expectedProjectEnvironments' in body &&
+          JSON.stringify(body.expectedProjectEnvironments) !== JSON.stringify(settings[key] ?? null)) {
+        return Response.json({ ok: false, error: 'project_environments_changed', message: 'stale snapshot' });
+      }
       settings = { ...settings, ...patches };
       return Response.json({ ok: true, data: { settings, activation: 'nextRun', changedKeys: [key] } });
     }
@@ -32,7 +38,7 @@ async function fixture(t, initialValue) {
     const html = renderToStaticMarkup(createElement(Probe));
     return { html, click: () => findReactElement(tree, node => !!node.props.onClick).props.onClick() };
   }
-  return { writes, render, store, rejectWrites(value) { reject = value; } };
+  return { writes, requests, render, store, externalSave(value) { settings[key] = value; }, rejectWrites(value) { reject = value; } };
 }
 
 test('repair requires an explicit save, keeps all projects, and waits for Kernel acceptance', async t => {
@@ -92,4 +98,30 @@ test('legacy project keys never invoke string coercion during load or repair', a
   assert.deepEqual(writes, [{ [key]: JSON.stringify(map) }]);
   await assert.rejects(store.getState().patchUserSetting(key, []), /agent.projectEnvironments/);
   assert.equal(writes.length, 1);
+});
+
+test('a remote save during repair returns the existing conflict without resubmitting', async t => {
+  const legacy = { a: { kind: 'native' } };
+  const { render, store, requests, externalSave } = await fixture(t, legacy);
+  const stale = render('a');
+  const winner = JSON.stringify({ ...legacy, b: { kind: 'native' } });
+  externalSave(winner);
+  await stale.click();
+  assert.deepEqual(requests, [{ patches: { [key]: JSON.stringify(legacy) }, expectedProjectEnvironments: legacy }]);
+  assert.match(store.getState().errorMessage, /Project settings changed/);
+  await store.getState().loadUserSettings();
+  assert.equal(store.getState().userSettings[key], winner);
+});
+
+test('a missing project key is guarded separately from an unconditional patch', async t => {
+  const { store, requests } = await fixture(t, undefined);
+  const patch = store.getState().patchUserSetting;
+  assert.equal(await patch(key, '{}', { value: undefined, conflictMessage: 'stale' }), 'nextRun');
+  assert.equal(await patch(key, '{}', { value: '{}', conflictMessage: 'stale' }), 'nextRun');
+  await patch('workbench.language', 'en-US');
+  assert.deepEqual(requests, [
+    { patches: { [key]: '{}' }, expectedProjectEnvironments: null },
+    { patches: { [key]: '{}' }, expectedProjectEnvironments: '{}' },
+    { patches: { 'workbench.language': 'en-US' } },
+  ]);
 });

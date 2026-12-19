@@ -85,6 +85,51 @@ fn project_environment_patch_preserves_the_encoded_settings_contract() {
 }
 
 #[test]
+fn project_environment_save_checks_the_original_value_before_publication() {
+    let key = "agent.projectEnvironments";
+    let legacy = json!({"a":{"kind":"native"}});
+    let fixture = Fixture::with_settings(Some(json!({(key):legacy})));
+    let winner = json!({"a":{"kind":"native"},"b":{"kind":"native"}}).to_string();
+    let save = |expected: Value, patches: Value| {
+        fixture
+            .publish_settings(json!({"patches": patches, "expectedProjectEnvironments": expected}))
+    };
+
+    let unrelated = fixture.publish_settings(json!({"patches":{"workbench.language":"en-US"}}));
+    assert!(unrelated.ok);
+    let accepted = save(legacy.clone(), json!({(key):winner}));
+    assert!(accepted.ok, "{:?}", accepted.message);
+    let (path, settings, changes) = {
+        let gui = fixture.gui.lock().unwrap();
+        (
+            gui.paths.settings_path.clone(),
+            gui.user_settings.clone(),
+            gui.settings_changes.subscribe(),
+        )
+    };
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(settings[key], winner);
+    assert_eq!(settings["workbench.language"], "en-US");
+    for stale in [legacy.clone(), Value::Null, json!("{}")] {
+        let rejected = save(
+            stale,
+            json!({(key):legacy.to_string(),"workbench.language":"zh-CN"}),
+        );
+        assert_eq!(
+            rejected.error.as_deref(),
+            Some("project_environments_changed")
+        );
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(fixture.gui.lock().unwrap().user_settings, settings);
+    }
+    let misplaced = save(json!(winner), json!({"workbench.language":"zh-CN"}));
+    assert_eq!(misplaced.error.as_deref(), Some("invalid_user_settings"));
+    assert!(save(json!(winner), json!({(key):null})).ok);
+    assert!(save(Value::Null, json!({(key):"{}"})).ok);
+}
+
+#[test]
 fn invalid_legacy_project_environment_blocks_only_project_runs_until_corrected() {
     use crate::conversation_catalog::{ConversationProjectRecord, ConversationSessionRecord};
 

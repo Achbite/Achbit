@@ -195,6 +195,24 @@ pub(crate) fn publish_settings(
     }
     let (next_settings, settings_path) = {
         let gui = gui_state.lock().expect("gui state lock");
+        // The editor replaces the whole map. Compare its raw snapshot (including
+        // legacy objects) under the same transition guard that publishes the write.
+        if let Some(expected) = body.get("expectedProjectEnvironments") {
+            let key = "agent.projectEnvironments";
+            if !patch_object.contains_key(key) {
+                return ApiResponse::error(
+                    "invalid_user_settings",
+                    "Expected project environments require a project environments patch.",
+                );
+            }
+            let original = (!expected.is_null()).then_some(expected);
+            if gui.user_settings.get(key) != original {
+                return ApiResponse::error(
+                    "project_environments_changed",
+                    "Project settings changed. Review them before saving.",
+                );
+            }
+        }
         let mut next = gui.user_settings.clone();
         merge_object(&mut next, patches);
         (next, gui.paths.settings_path.clone())

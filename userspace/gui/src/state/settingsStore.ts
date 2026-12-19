@@ -70,8 +70,9 @@ export function selectPetSize(state: SettingsStateData) {
 }
 
 interface SettingSnapshot {
-  value: UserSettingValue | undefined;
-  conflictMessage: string;
+  // Preserve the value as read, including a legacy object awaiting explicit repair.
+  readonly value: unknown;
+  readonly conflictMessage: string;
 }
 
 interface SettingsActions {
@@ -369,11 +370,14 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   const performUserSettingsPatch = async (
     patches: Record<string, UserSettingValue>,
     fallbackError: string,
+    projectSnapshot?: SettingSnapshot,
   ): Promise<UserSettingsActivation | null> => {
-    const result = await patchUserSettings(patches);
+    const result = await patchUserSettings(patches, projectSnapshot ? projectSnapshot.value ?? null : undefined);
     if (!result.ok || !result.data) {
       set({
-        errorMessage: result.message ?? fallbackError,
+        errorMessage: projectSnapshot && result.error === 'project_environments_changed'
+          ? projectSnapshot.conflictMessage
+          : result.message ?? fallbackError,
       });
       return null;
     }
@@ -408,7 +412,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         set({ errorMessage: expected.conflictMessage });
         return null;
       }
-      return performUserSettingsPatch(captured, error);
+      return performUserSettingsPatch(captured, error, expected?.key === PROJECT_ENVIRONMENTS ? expected : undefined);
     });
     pendingWrite = result.then(() => undefined, () => undefined);
     return result;
