@@ -14,6 +14,20 @@ import { sessionControlToolDefinitions, projectSession, recoverSession } from '.
 import { decodeSessionControlCall } from '../dist/local-agent/sessionControls.js';
 
 
+test('the Session bridge rejects non-string operations at the request boundary', async t => {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../dist/sessionServiceBridge.js', import.meta.url))], {
+    env: { ...process.env, ACHBIT_LOCAL_AGENT_API_BASE: 'http://127.0.0.1:1', ACHBIT_LOCAL_AGENT_TOKEN: 'fixture-token' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.stdin.end(JSON.stringify({ protocolVersion: 'achbit.local-agent', requestId: 'bad-operation', operation: ['health'], data: {} }) + '\n');
+  const [status] = await once(child, 'close');
+  assert.equal(status, 1);
+  assert.match(stderr, /session_service_request_invalid/);
+});
+
 test('the real Session bridge persists model commands and passes effort through message and focus preparation', { timeout: 15_000 }, async (t) => {
   const journal = new InMemoryCommandJournal();
   const prepared = [];
@@ -106,6 +120,11 @@ test('the real Session bridge persists model commands and passes effort through 
   assert.deepEqual((await send('submit', { command })).data, { ...saved.data, status: 'replayed' });
   const malformed = await send('submit', { command: { ...command, sessionId: sessionId + '\n' } });
   assert.equal(malformed.error.code, 'conversation_command_invalid');
+  const invalidGuidance = await send('submit', { command: {
+    ...messageCommand(sessionId, 'command:invalid-guidance', 'Read guidance.'),
+    guidanceReferences: [{ referenceId: 'ref:guide', uri: 'skill://guide', label: 'Guide', name: 'guide', toolName: ['skill.read'] }],
+  } });
+  assert.equal(invalidGuidance.error.code, 'conversation_command_invalid');
   assert.deepEqual(projection.modelSettings, command.settings);
   assert.equal(projection.run, null);
   const team = { ...command, type: 'session.subagent-settings.set', commandId: 'command:wire-team', settings: { ...projection.subagentSettings, enabled: true } };

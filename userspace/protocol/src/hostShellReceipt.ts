@@ -28,7 +28,8 @@ const keys = new Set(['executionScope', 'commandOutcome', 'exitCode', 'durationM
 export function isHostShellReceipt(v: unknown): v is HostShellReceipt {
   return object(v) && Object.keys(v).every(k => keys.has(k)) && v.executionScope === 'host'
     && (v.commandOutcome === 'exited' ? integer(v.exitCode)
-      : ['timedOut', 'cancelled', 'unknown'].includes(String(v.commandOutcome)) && (v.exitCode === null || v.exitCode === undefined))
+      : (v.commandOutcome === 'timedOut' || v.commandOutcome === 'cancelled' || v.commandOutcome === 'unknown')
+        && (v.exitCode === null || v.exitCode === undefined))
     && (v.durationMs === undefined || integer(v.durationMs) && v.durationMs >= 0)
     && (v.tempCleanup === 'failed' || v.tempCleanup === 'removed')
     && (v.processReaped === undefined || v.processReaped === true) && (v.outputArchived === undefined || v.outputArchived === true)
@@ -71,11 +72,12 @@ export function readHostShellReceipt(source: Source, value: unknown): HostShellR
     const inner = details.executionResult;
     if (source.status !== 'failed' || source.errorCode !== 'shell_cleanup_failed' || value.stage !== 'execution'
       || value.executionScope !== undefined && value.executionScope !== 'host'
-      || !object(inner) || !['completed', 'failed'].includes(String(inner.outcome)) || !object(inner.output) || !hostOutput(inner.output)
+      || !object(inner) || (inner.outcome !== 'completed' && inner.outcome !== 'failed') || !object(inner.output) || !hostOutput(inner.output)
       || source.attemptId !== undefined && inner.invocationId !== undefined && inner.invocationId !== source.attemptId) return;
     out = inner.output;
     const code = object(inner.error) ? inner.error.code : undefined;
-    if (inner.outcome === 'completed' ? inner.error != null : ![`${source.toolName}_exit_nonzero`, `${source.toolName}_timed_out`, 'tool_execution_cancelled'].includes(String(code))) return;
+    if (inner.outcome === 'completed' ? inner.error != null
+      : code !== `${source.toolName}_exit_nonzero` && code !== `${source.toolName}_timed_out` && code !== 'tool_execution_cancelled') return;
     if (typeof out.timedOut !== 'boolean' || out.success !== undefined && typeof out.success !== 'boolean'
       || out.success === true && (out.timedOut || out.exitCode !== 0 || inner.outcome !== 'completed')
       || inner.outcome === 'completed' && (out.timedOut || out.exitCode !== 0 && out.exitCode != null)) return;
