@@ -103,10 +103,8 @@ export function QuestionAnswers({ identity, interaction, drafts, language, submi
 }) {
   const { interactionId, allowFreeform, options } = interaction;
   const text = drafts.readInteractionDraft(interactionId);
-  const [writing, setWriting] = useState(() => Boolean(text));
   const [busy, setBusy] = useState(false);
   const submittingAnswer = useRef(false);
-  const input = useRef<HTMLTextAreaElement>(null);
   const disabled = submitting || busy;
   const answer = async (response: string) => {
     if (disabled || submittingAnswer.current || !response.trim()) return;
@@ -117,26 +115,19 @@ export function QuestionAnswers({ identity, interaction, drafts, language, submi
     } catch { /* Keep the answer intact. The Session reports the error. */ }
     finally { submittingAnswer.current = false; setBusy(false); }
   };
-  const canChoose = Boolean(options?.length);
-  return allowFreeform && (writing || !canChoose)
-    ? <form className="local-agent__question-form" onSubmit={event => { event.preventDefault(); return answer(text); }}>
-        <textarea {...identity.action('input', 'type')} ref={input} rows={1} disabled={disabled}
-          aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')}
-          value={text} onChange={event => drafts.updateInteractionDraft(interactionId, event.target.value)}
-          onKeyDown={submitReplyOnEnter} />
-        {canChoose && <Button {...identity.action('back', 'click')} type="button" size="compact" disabled={disabled}
-          onClick={() => setWriting(false)}>{t(language, 'agent.question.back')}</Button>}
-        <Button {...identity.action('submit', 'click')} type="submit" size="compact" disabled={disabled || !text.trim()}>
-          {t(language, 'agent.question.answer')}
-        </Button>
-      </form>
-    : <div className="local-agent__question-choices">
-        <InteractionOptions interactionId={interactionId} surface="composer" options={options} disabled={disabled} onAnswer={answer} />
-        {allowFreeform && <Button {...identity.action('write', 'click')} type="button" size="compact" disabled={disabled}
-          onClick={() => { setWriting(true); requestAnimationFrame(() => input.current?.focus()); }}>
-          {t(language, 'agent.question.writeAnswer')}
-        </Button>}
-      </div>;
+  return <>
+    <InteractionOptions interactionId={interactionId} surface="composer" options={options} disabled={disabled} onAnswer={answer} />
+    {allowFreeform && <form className="local-agent__question-form" onSubmit={event => { event.preventDefault(); return answer(text); }}>
+      <span className="local-agent__question-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>
+      <textarea {...identity.action('input', 'type')} rows={1} disabled={disabled}
+        aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')}
+        value={text} onChange={event => drafts.updateInteractionDraft(interactionId, event.target.value)}
+        onKeyDown={submitReplyOnEnter} />
+      <Button {...identity.action('submit', 'click')} type="submit" size="compact" disabled={disabled || !text.trim()}>
+        {t(language, 'agent.question.answer')}
+      </Button>
+    </form>}
+  </>;
 }
 
 export function ComposerDecisionPanels({ language, composer, onSetPermissions, deferApprovalOnEscape = false }: {

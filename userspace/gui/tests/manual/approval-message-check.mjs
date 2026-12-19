@@ -72,4 +72,27 @@ export async function checkApprovalMessages({ navigate, evaluate, click, key, ty
   assert.equal(await evaluate(`${f}.attempts().length`),sent);
   await stacked(); await until(q('[data-ui-action="composer.decision.allow"]'));
   await record('approval-message-automatic-handoff-ime',{commands:sent,keptEditor:true,actualPermission:await evaluate(`${f}.permission()`)},true);
+
+  await navigate('composer');
+  await evaluate(`(() => {
+    const mode = document.querySelector('select[aria-label="检查模式"]');
+    mode.value = 'blocking';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const question = '.local-agent__question-card';
+  await until(q(question + ' .local-agent__question-choice'));
+  const layout = await evaluate(`(() => {
+    const card = document.querySelector('${question}');
+    const markers = [...card.querySelectorAll('.local-agent__question-option-marker')];
+    const rows = markers.map(marker => marker.parentElement.getBoundingClientRect());
+    const form = card.querySelector('textarea')?.getBoundingClientRect();
+    return {
+      numbers: markers.filter(marker => marker.offsetWidth > 0).map(marker => marker.innerText),
+      stacked: rows.every((r,i) => !i || r.left === rows[0].left && r.top >= rows[i-1].bottom),
+      writable: !!form && form.top >= rows.at(-1).bottom && form.bottom <= card.getBoundingClientRect().bottom,
+    };
+  })()`);
+  await record('numbered-question-and-editor', layout, layout.numbers.join() === '1,2,3' && layout.stacked && layout.writable);
+  await click(question + ' .local-agent__question-choice:nth-child(2)');
+  await until(`document.querySelector('.fixture-result').textContent.includes('question:debug-scope → tools')`);
 }

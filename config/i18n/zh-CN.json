@@ -2193,8 +2193,6 @@
     "agent.decision.pending": "待处理事项",
     "agent.decision.writeMessage": "写消息",
     "agent.decision.queueDuringQuestion": "补充消息将排队，请在上方回答问题",
-    "agent.question.writeAnswer": "补充回答",
-    "agent.question.back": "返回选项",
     "agent.decision.queueMessage": "补充消息将排队，不会回应权限请求",
     "agent.interaction.skip": "跳过",
     "agent.approval.question": "允许执行这项操作？",
