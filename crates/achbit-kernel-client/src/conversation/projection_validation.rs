@@ -1,3 +1,5 @@
+use super::context_validation::invalid_context_composition_shape;
+use super::plan_validation::{valid_pending_plan_projection, valid_plan_projection};
 use super::*;
 use std::collections::HashMap;
 
