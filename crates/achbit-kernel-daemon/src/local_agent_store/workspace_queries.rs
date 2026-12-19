@@ -315,7 +315,11 @@ impl LocalAgentJournal {
         mut visit: impl FnMut(&str, &str, &str),
     ) -> Result<(), LocalAgentStoreError> {
         let connection = self.lock()?;
-        let mut statement = connection.prepare(
+        // Include the index's invalid-JSON bucket so damaged references still fail validation.
+        let inputs = "'message.committed','input.queued'";
+        let bases = "'session.created','session.workspaces.updated'";
+        let changes = "'session.directory-index.attached','session.directory-index.detached'";
+        let mut statement = connection.prepare(&format!(
             "WITH family(id) AS (SELECT value FROM json_each(?1)), indexed AS (
                SELECT session_id,event_type,
                  COALESCE(json_extract(payload_json,'$.workspaceBinding.workspaceId'),
@@ -324,10 +328,13 @@ impl LocalAgentJournal {
                      json_extract(payload_json,'$.workspaceBinding.workspaceId'),
                      json_extract(payload_json,'$.workspaceId')) ORDER BY sequence DESC) AS latest
                FROM session_events
-               WHERE session_id NOT IN (SELECT id FROM family) AND event_type IN ('session.directory-index.attached','session.directory-index.detached')
+               WHERE session_id NOT IN (SELECT id FROM family)
+                 AND ({INDEXED_EVENT_TYPE}) IN ({changes},'') AND event_type IN ({changes})
              ), bases AS (
                SELECT session_id, max(sequence) AS sequence FROM session_events
-               WHERE session_id NOT IN (SELECT id FROM family) AND event_type IN ('session.created','session.workspaces.updated') GROUP BY session_id
+               WHERE session_id NOT IN (SELECT id FROM family)
+                 AND ({INDEXED_EVENT_TYPE}) IN ({bases},'') AND event_type IN ({bases})
+               GROUP BY session_id
              )
              SELECT b.session_id, json_extract(w.value,'$.workspaceId'), '.'
              FROM bases b JOIN session_events e USING(session_id, sequence),
@@ -339,8 +346,9 @@ impl LocalAgentJournal {
              UNION
              SELECT e.session_id,json_extract(r.value,'$.workspaceId'), json_extract(r.value,'$.logicalPath')
                FROM session_events e, json_each(e.payload_json,'$.filesystemReferences') r
-               WHERE e.session_id NOT IN (SELECT id FROM family) AND e.event_type IN ('message.committed','input.queued')"
-        ).map_err(sql_error("session_directory_reference_read_failed"))?;
+               WHERE e.session_id NOT IN (SELECT id FROM family)
+                 AND ({INDEXED_EVENT_TYPE}) IN ({inputs},'') AND e.event_type IN ({inputs})"
+        )).map_err(sql_error("session_directory_reference_read_failed"))?;
         let mut rows = statement
             .query([json!(family).to_string()])
             .map_err(sql_error("session_directory_reference_read_failed"))?;

@@ -190,16 +190,25 @@ impl SessionCatalogReader {
     ) -> Result<Value, LocalAgentStoreError> {
         validate_id("sessionId", session_id)?;
         let connection = self.lock()?;
-        let revision: i64 = connection
+        // Positive, unique sequences make count == tip a complete gap check. Keep
+        // this check on the primary key index, without fetching conversation bodies.
+        let (revision, count): (i64, i64) = connection
             .query_row(
-                "SELECT (SELECT COALESCE(MAX(sequence), 0) FROM session_events WHERE session_id=?1)
+                "SELECT (SELECT COALESCE(MAX(sequence),0) FROM session_events WHERE session_id=?1),
+                        (SELECT COUNT(*) FROM session_events WHERE session_id=?1)
                  FROM sessions WHERE session_id=?1",
                 params![session_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(sql_error("session_read_failed"))?
             .ok_or_else(|| LocalAgentStoreError::new("session_not_found", "Session not found."))?;
+        if revision != count {
+            return Err(LocalAgentStoreError::new(
+                "session_event_sequence_gap",
+                "Session journal contains a gap.",
+            ));
+        }
         // Extract before materialization: runtime snapshots, messages, tool results
         // and task request/result bodies are never decoded or returned by this read path.
         let mut statement = connection.prepare(
