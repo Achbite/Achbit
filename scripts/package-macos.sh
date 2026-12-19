@@ -42,7 +42,8 @@ python3 scripts/macos_signing.py
 [ "$#" -eq 2 ] || { printf 'Use build.sh --stage package-macos; shared assets are supplied by that invocation.\n' >&2; exit 2; }
 SHARED="$1"
 OUTPUT="$2"
-export TAURI_CONFIG="$(python3 scripts/package-updates.py config)"
+TAURI_CONFIG="$(python3 scripts/package-updates.py config)"
+export TAURI_CONFIG
 export CARGO_TARGET_DIR="${ACHBIT_MACOS_CARGO_TARGET_DIR:-$ROOT_DIR/target/macos-arm64}"
 cargo_args=(build --release)
 gui_args=(build --release)

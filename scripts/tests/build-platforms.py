@@ -877,6 +877,17 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                     else:
                         self.assertGreaterEqual(len(publication[0]['argv']), 4)
 
+            (root / 'calls.jsonl').write_text('')
+            write(root, 'scripts/package-updates.py', b'import sys\nprint("config failed", file=sys.stderr)\nsys.exit(9)\n')
+            failed = subprocess.run(
+                ['/bin/bash', str(root / 'scripts/package-macos.sh'), str(root / 'shared'), str(root / 'output')],
+                cwd=root, env=environment, text=True, capture_output=True, timeout=20,
+            )
+            self.assertEqual(failed.returncode, 9, failed.stderr)
+            self.assertIn('config failed', failed.stderr)
+            calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
+            self.assertFalse(any(call['name'] == 'cargo' for call in calls))
+
 
 class BridgeCleanupTests(unittest.TestCase):
     def test_replaced_bridge_directory_retires_old_worker_without_claiming_new_requests(self):
