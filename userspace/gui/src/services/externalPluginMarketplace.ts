@@ -73,7 +73,7 @@ function pluginSource(item: Record<string, unknown>, catalog: GithubSource): Plu
     if (typeof path !== 'string') return;
   } else {
     const spec = objectRecord(target) ? target : undefined;
-    if (spec && !['github', 'url', 'git-subdir'].includes(String(spec.source))) return;
+    if (spec && spec.source !== 'github' && spec.source !== 'url' && spec.source !== 'git-subdir') return;
     const url = spec ? spec.source === 'github' ? spec.repo : spec.url : target;
     if (typeof url !== 'string') return;
     const match = /^(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]+?)(?:\.git)?(?:\/tree\/([\w.-]+)(?:\/(.+))?)?\/?$/.exec(url);

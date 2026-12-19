@@ -87,10 +87,14 @@ function installMetadata(value: unknown): PluginMarketplaceEntry['install'] {
   return { sha256: value.sha256, manifestId: requiredText(value.manifestId, 'install.manifestId') };
 }
 
+function isPluginKind(value: unknown): value is PluginMarketplaceEntry['kind'] {
+  return value === 'ui' || value === 'cli' || value === 'service' || value === 'guidance';
+}
+
 function entry(value: unknown): PluginMarketplaceEntry {
   if (!objectRecord(value)) throw new Error('Invalid plugin directory entry.');
   const { kind, licenseKind } = value;
-  if (kind !== 'ui' && kind !== 'cli' && kind !== 'service' && kind !== 'guidance') throw new Error('Unknown plugin kind.');
+  if (!isPluginKind(kind)) throw new Error('Unknown plugin kind.');
   if (licenseKind !== 'open-source' && licenseKind !== 'source-available') throw new Error('Unknown plugin license kind.');
   const sourceCommit = requiredText(value.sourceCommit, 'sourceCommit');
   const sourceUrl = httpsUrl(value.sourceUrl, 'sourceUrl');
@@ -206,10 +210,10 @@ function installedIdentity(value: unknown): InstalledPluginIdentity {
   if (!objectRecord(value) || typeof value.id !== 'string' || !value.id
     || typeof value.path !== 'string' || !value.path
     || (value.registrationId !== undefined && (typeof value.registrationId !== 'string' || !value.registrationId.trim()))
-    || !['ui', 'guidance', 'cli', 'service'].includes(String(value.kind))) {
+    || !isPluginKind(value.kind)) {
     throw new Error('Invalid installed plugin identity.');
   }
-  return { id: value.id, kind: value.kind as InstalledPluginIdentity['kind'], path: value.path,
+  return { id: value.id, kind: value.kind, path: value.path,
     ...(value.registrationId !== undefined && {registrationId:value.registrationId}) };
 }
 

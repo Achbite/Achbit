@@ -155,6 +155,8 @@ test('marketplace inventory uses installed manifest identities and skips unresol
     ] } });
   });
   assert.deepEqual(await fetchInstalledMarketplacePlugins(), [saved, legacy]);
+  mock.mock.mockImplementation(() => Response.json({ ok: true, data: { plugins: [{ ...legacy, kind: ['ui'] }] } }));
+  await assert.rejects(fetchInstalledMarketplacePlugins(), /Invalid installed plugin identity/);
   mock.mock.mockImplementation(() => Response.json({ok:true,data:{plugins:[{...saved,registrationId:''}]}}));
   await assert.rejects(fetchInstalledMarketplacePlugins(), /Invalid installed plugin identity/);
   mock.mock.mockImplementation(() => Response.json({ ok: false, message: 'Host is starting' }));
@@ -255,6 +257,8 @@ test('external source selection resolves only the advertised GitHub directory an
     {name:'bad',source:'./../elsewhere'},
     {name:'remote',source:{source:'url',url:'https://example.invalid/repo'}},
     {name:'unknown',source:{source:'script',url:'https://github.com/publisher/repo'}},
+    {name:'malformed',source:{source:['url'],url:'https://github.com/publisher/repo'}},
+    {name:'direct',source:{source:'url',url:'https://github.com/publisher/repo'}},
   ];
   t.mock.method(globalThis,'fetch',async () => Response.json({plugins:entries}));
   const { listings } = await fetchExternalDirectory('github', base + '/blob/v1/plugins.json',1,signal);
@@ -264,7 +268,8 @@ test('external source selection resolves only the advertised GitHub directory an
     {kind:'github',repo:'publisher/repo',ref:commit},
     {kind:'github',repo:'publisher/repo',path:'extensions/one'},
     {kind:'github',repo:'example/demo',ref:commit,path:'echo'},
-    undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined,
+    {kind:'github',repo:'publisher/repo'},
   ]);
 });
 
