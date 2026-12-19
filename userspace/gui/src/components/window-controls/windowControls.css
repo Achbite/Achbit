@@ -27,8 +27,8 @@
 }
 
 .window-control--close:hover {
-  background: var(--danger);
-  color: var(--ac-foreground-strong);
+  background: var(--ac-danger);
+  color: var(--ac-surface-raised);
 }
 
 .window-control { display: inline-flex; align-items: center; justify-content: center; }

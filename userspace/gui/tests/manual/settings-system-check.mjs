@@ -143,8 +143,12 @@ async function checkCustomInstructions({ evaluate, click, type, key, record }, m
   await click(actions + ':first-child');
   const retained = await evaluate(`document.querySelector('${editor}')?.value === ${JSON.stringify(draft)}
     && document.querySelector('${row} [role=alert]')?.innerText === 'fixture_instruction_write_failed'`);
-  await record('settings-instructions-retry-' + mode, { opened, guarded, cancelled, restored, retained },
-    opened && guarded && cancelled && restored && retained);
+  const feedback = await evaluate(`(() => {
+    const alert = document.querySelector('${row} [role=alert]');
+    return { error: getComputedStyle(alert).color, description: getComputedStyle(alert.parentElement).color };
+  })()`);
+  await record('settings-instructions-retry-' + mode, { opened, guarded, cancelled, restored, retained, feedback },
+    opened && guarded && cancelled && restored && retained && feedback.error !== feedback.description);
   await click(editor);
   await key('Enter', 'Enter', 2);
   const saved = await evaluate(`document.activeElement === document.querySelector('${edit}') && !window.marketplaceFixture.guards().length`);

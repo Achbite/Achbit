@@ -1,12 +1,12 @@
 const css = `
-.ac-usage {position:absolute;pointer-events:auto;width:max-content;font:12px var(--ac-font-ui,system-ui);color:var(--ac-foreground);max-width:min(var(--ac-usage-summary-room,320px),calc(100% - 32px))}
+.ac-usage {position:absolute;pointer-events:auto;width:max-content;font:var(--ac-font-caption) var(--ac-font-ui,system-ui);color:var(--ac-foreground);max-width:min(var(--ac-usage-summary-room,320px),calc(100% - 32px))}
 .ac-usage [hidden] {display:none!important}
 .ac-usage button {font:inherit;color:inherit;cursor:pointer;border:0;background:transparent;border-radius:8px;padding:9px;text-align:left}
 .ac-usage button:hover {background:var(--ac-surface-hover)}
 .ac-usage__summary {display:flex;align-items:center;min-width:182px;max-width:100%;background:var(--ac-surface-raised);border:0;border-radius:12px;box-shadow:var(--ac-shadow-small)}
 .ac-usage__summary[data-subscription] {min-width:0;border-radius:10px}
 .ac-usage__summary[data-subscription]>.ac-usage__body {display:flex;align-items:center;min-height:38px;padding:9px 9px 9px 13px}
-.ac-usage__body {flex:1;min-width:0;display:grid;gap:4px}.ac-usage strong{font-weight:600}.ac-usage small{color:var(--ac-muted);font-size:11px}
+.ac-usage__body {flex:1;min-width:0;display:grid;gap:4px}.ac-usage strong{font-weight:600}.ac-usage small{color:var(--ac-muted);font-size:var(--ac-font-micro)}
 .ac-usage__body small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ac-usage [data-usage-drag] {cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .ac-usage[data-dragging] [data-usage-drag] {cursor:grabbing}

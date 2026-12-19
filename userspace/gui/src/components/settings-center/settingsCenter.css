@@ -425,8 +425,8 @@
 
 .settings-error {
   margin: 10px 16px 14px;
-  color: var(--danger);
-  font-size: calc(12px * var(--ac-ui-font-scale, 1));
+  color: var(--ac-danger);
+  font-size: var(--ac-font-caption);
   overflow-wrap: anywhere;
 }
 
