@@ -7,7 +7,7 @@ import {
 } from '@achbit/protocol';
 import { isMediaType } from './messages';
 import { isLocalAgentError } from './activities';
-import { isArrayOf, isExactRecord, isIdentifier, isNonEmptyText, isRecord } from './shape';
+import { isArrayOf, isExactRecord, isIdentifier, isNonEmptyText, isRecord, isStringChoice } from './shape';
 
 export function decodeCommandReply(value: unknown): CommandReply {
   if (
@@ -16,7 +16,7 @@ export function decodeCommandReply(value: unknown): CommandReply {
     || typeof value.commandId !== 'string'
     || typeof value.sessionId !== 'string'
     || !Number.isSafeInteger(value.revision)
-    || !['accepted', 'replayed', 'rejected'].includes(String(value.status))
+    || !isStringChoice(value.status, ['accepted', 'replayed', 'rejected'])
   ) {
     throw new Error('conversation_command_reply_invalid');
   }
@@ -81,11 +81,11 @@ export function decodePluginCatalog(value: unknown): PluginCatalogProjection {
       || (plugin.iconRef !== undefined && !isNonEmptyText(plugin.iconRef))
       || !isArrayOf(plugin.activationMediaTypes, isMediaType)
       || new Set(plugin.activationMediaTypes).size !== plugin.activationMediaTypes.length
-      || !['builtin', 'mounted'].includes(String(plugin.source))
-      || !['functional', 'reference'].includes(String(plugin.category))
-      || !['skill', 'mcp', 'cli', 'host'].includes(String(plugin.contributionKind))
-      || !['default', 'searchOnly'].includes(String(plugin.discovery))
-      || (plugin.management !== undefined && (!isRecord(plugin.management) || !['plugins.disabled','plugins.sources','mcp.servers','skills.mounts'].includes(String(plugin.management.key)) || !isNonEmptyText(plugin.management.id)))
+      || !isStringChoice(plugin.source, ['builtin', 'mounted'])
+      || !isStringChoice(plugin.category, ['functional', 'reference'])
+      || !isStringChoice(plugin.contributionKind, ['skill', 'mcp', 'cli', 'host'])
+      || !isStringChoice(plugin.discovery, ['default', 'searchOnly'])
+      || (plugin.management !== undefined && (!isRecord(plugin.management) || !isStringChoice(plugin.management.key, ['plugins.disabled','plugins.sources','mcp.servers','skills.mounts']) || !isNonEmptyText(plugin.management.id)))
       || typeof plugin.enabled !== 'boolean'
       || typeof plugin.available !== 'boolean'
       || (plugin.error !== undefined && !isLocalAgentError(plugin.error))

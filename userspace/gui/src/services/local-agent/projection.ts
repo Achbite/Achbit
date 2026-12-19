@@ -50,6 +50,7 @@ import {
   isNaturalNumber,
   isPositiveNaturalNumber,
   isRecord,
+  isStringChoice,
 } from './shape';
 
 export function decodeProjection(value: unknown, expectedSessionId?: string): SessionProjection {
@@ -91,7 +92,7 @@ export function decodeProjection(value: unknown, expectedSessionId?: string): Se
       ['runId', 'historyThroughSequence', 'previousProfileId', 'profileId', 'status'])
       && isIdentifier(value.contextHandoff.runId) && isPositiveNaturalNumber(value.contextHandoff.historyThroughSequence)
       && isIdentifier(value.contextHandoff.previousProfileId) && isIdentifier(value.contextHandoff.profileId)
-      && ['reading', 'ready'].includes(String(value.contextHandoff.status))))
+      && isStringChoice(value.contextHandoff.status, ['reading', 'ready'])))
     || (value.subagentSettings !== undefined && !isAgentSettings(value.subagentSettings))
     || (value.recipe !== undefined && !isAgentRecipe(value.recipe))
     || (value.agentContext !== undefined && !isAgentContext(value.agentContext))
@@ -250,7 +251,7 @@ export function timelineReferencesAreValid(
         const messageId = item.messageId as string;
         const message = messagesById.get(messageId);
         return addUnique(messageIds, messageId) && Boolean(message)
-          && ['user', 'assistant'].includes(String(message!.role))
+          && isStringChoice(message!.role, ['user', 'assistant'])
           && (message!.role === 'assistant' ? isStreamId(item.streamId) : item.streamId === undefined);
       }
       case 'narrative': {
@@ -270,7 +271,7 @@ export function timelineReferencesAreValid(
         return (item.activityIds as string[]).every((activityId) => {
           const activity = activitiesById.get(activityId);
           return addUnique(activityIds, activityId) && Boolean(activity)
-            && ['tool', 'providerHosted', 'approval', 'interaction', 'agent'].includes(String(activity!.kind))
+            && isStringChoice(activity!.kind, ['tool', 'providerHosted', 'approval', 'interaction', 'agent'])
             && (item.providerRequestId !== undefined || activity!.kind === 'agent');
         });
       default:
@@ -279,11 +280,11 @@ export function timelineReferencesAreValid(
   });
   return valid
     && messageIds.size === messages.filter((message) => (
-      ['user', 'assistant'].includes(String(message.role))
+      isStringChoice(message.role, ['user', 'assistant'])
     )).length
     && narrativeIds.size === narratives.length
     && planRefs.size === plans.length
     && activityIds.size === activities.filter((activity) => (
-      ['tool', 'providerHosted', 'approval', 'interaction', 'agent'].includes(String(activity.kind))
+      isStringChoice(activity.kind, ['tool', 'providerHosted', 'approval', 'interaction', 'agent'])
     )).length;
 }

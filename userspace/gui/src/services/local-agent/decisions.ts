@@ -8,6 +8,7 @@ import {
   isNaturalNumber,
   isPositiveNaturalNumber,
   isRecord,
+  isStringChoice,
 } from './shape';
 
 export function isInteraction(value: unknown): boolean {
@@ -19,10 +20,10 @@ export function isInteraction(value: unknown): boolean {
     ],
     ['options', 'mode', 'response'],
   )
-    && ['pending', 'answered', 'closed'].includes(String(value.status))
-    && (value.mode === undefined || ['wait', 'continue'].includes(String(value.mode)))
+    && isStringChoice(value.status, ['pending', 'answered', 'closed'])
+    && (value.mode === undefined || isStringChoice(value.mode, ['wait', 'continue']))
     && (value.response === undefined || isNonEmptyText(value.response))
-    && ['question', 'confirmation'].includes(String(value.kind))
+    && isStringChoice(value.kind, ['question', 'confirmation'])
     && isNonEmptyText(value.prompt)
     && typeof value.allowFreeform === 'boolean'
     && isIdentifier(value.interactionId)
@@ -64,15 +65,15 @@ function isEffectPreview(value: unknown): boolean {
     && (!isShellAuthorizationScope(value.authorizationScope) || isRecord(value.authorizationContext))
     && (value.fileAccess === undefined || (isRecord(value.fileAccess) && isArrayOf(value.fileAccess.read, isNonEmptyText) && isArrayOf(value.fileAccess.write, isNonEmptyText)))
     && (value.authorizationScopes === undefined || isArrayOf(value.authorizationScopes, scope => isShellAuthorizationScope(scope)))
-    && (value.approvalReviewer === undefined || ['user', 'agent'].includes(String(value.approvalReviewer)))
+    && (value.approvalReviewer === undefined || isStringChoice(value.approvalReviewer, ['user', 'agent']))
     && (value.review === undefined || isApprovalReview(value.review))
     && (value.reviewPolicy === undefined || isRecord(value.reviewPolicy))
     && (value.revalidation === undefined || isExactRecord(value.revalidation, ['authorityId', 'reason'])
       && isNonEmptyText(value.revalidation.authorityId)
-      && ['revoked', 'scopeChanged', 'reviewUnavailable'].includes(String(value.revalidation.reason)))
+      && isStringChoice(value.revalidation.reason, ['revoked', 'scopeChanged', 'reviewUnavailable']))
     && isNonEmptyText(value.summary)
     && Array.isArray(value.effects)
-    && value.effects.every((effect) => effects.includes(String(effect)))
+    && value.effects.every((effect) => isStringChoice(effect, effects))
     && Array.isArray(value.logicalTargets)
     && value.logicalTargets.every(isNonEmptyText);
 }
@@ -118,14 +119,14 @@ export function isPendingPlan(value: unknown): boolean {
 
 function isPlanProjectionFields(value: Record<string, unknown>): boolean {
   if (value.review !== undefined && (!isExactRecord(value.review, ['providerRequestId', 'status'], ['decision', 'reason', 'error'])
-    || !isIdentifier(value.review.providerRequestId) || !['reviewing', 'completed'].includes(String(value.review.status))
-    || value.review.status === 'completed' && (!['allow', 'deny', 'ask'].includes(String(value.review.decision)) || !isNonEmptyText(value.review.reason))
+    || !isIdentifier(value.review.providerRequestId) || !isStringChoice(value.review.status, ['reviewing', 'completed'])
+    || value.review.status === 'completed' && (!isStringChoice(value.review.decision, ['allow', 'deny', 'ask']) || !isNonEmptyText(value.review.reason))
     || value.review.error !== undefined && !isLocalAgentError(value.review.error))) return false;
   if (value.workspaceRequests !== undefined && (!Array.isArray(value.workspaceRequests) || !value.workspaceRequests.length
     || !value.workspaceRequests.every(request => isExactRecord(request, ['workspaceId', 'rootPath'])
       && isIdentifier(request.workspaceId) && isNonEmptyText(request.rootPath))
     || new Set(value.workspaceRequests.map(request => request.workspaceId)).size !== value.workspaceRequests.length)) return false;
-  if (value.confirmationSource !== undefined && !['user', 'agent', 'parent', 'sessionWorkdir'].includes(String(value.confirmationSource))) return false;
+  if (value.confirmationSource !== undefined && !isStringChoice(value.confirmationSource, ['user', 'agent', 'parent', 'sessionWorkdir'])) return false;
   if (
     !isIdentifier(value.planId)
     || !isPositiveNaturalNumber(value.revision)
@@ -166,7 +167,7 @@ function isPlanOperation(value: unknown): boolean {
     )
       && (value.command === undefined || isNonEmptyText(value.command))
       && isArrayOf(value.writablePaths, (entry) => (
-        isExactRecord(entry, ['path', 'kind']) && isNonEmptyText(entry.path) && ['file', 'directory'].includes(String(entry.kind))
+        isExactRecord(entry, ['path', 'kind']) && isNonEmptyText(entry.path) && isStringChoice(entry.kind, ['file', 'directory'])
       ))
       && (value.terminal === undefined || (
         isExactRecord(value.terminal, ['stdin'])
@@ -177,12 +178,11 @@ function isPlanOperation(value: unknown): boolean {
   if (!isNonEmptyText(value.target)) return false;
   if (value.operation === 'fs.delete') {
     return isExactRecord(value, ['workspaceId', 'operation', 'target', 'targetKind'])
-      && ['file', 'directoryTree'].includes(String(value.targetKind));
+      && isStringChoice(value.targetKind, ['file', 'directoryTree']);
   }
   return isExactRecord(value, ['workspaceId', 'operation', 'target'], ['targetKind'])
-    && (value.targetKind === undefined || ['file', 'directoryTree'].includes(String(value.targetKind)))
-    && ['fs.write', 'fs.edit', 'document.render', 'browser.capture']
-      .includes(String(value.operation));
+    && (value.targetKind === undefined || isStringChoice(value.targetKind, ['file', 'directoryTree']))
+    && isStringChoice(value.operation, ['fs.write', 'fs.edit', 'document.render', 'browser.capture']);
 }
 
 export function isPlanReference(value: unknown): value is { planId: string; revision: number } {

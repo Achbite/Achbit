@@ -12,6 +12,7 @@ import {
   isNaturalNumber,
   isPositiveNaturalNumber,
   isRecord,
+  isStringChoice,
 } from './shape';
 
 const CONTEXT_TOOL_ORIGINS: Readonly<Record<ContextCompositionTool['origin'], true>> = {
@@ -92,8 +93,8 @@ export function isContextComposition(value: unknown): value is ContextCompositio
     && (value.outputAudience===undefined || value.purpose==='agent' && (value.outputAudience==='internal' || value.outputAudience==='user' || value.outputAudience==='progress' || value.outputAudience==='acceptance'))
     && (value.kernelCatalogSnapshotRef === undefined || isIdentifier(value.kernelCatalogSnapshotRef))
     && isIdentifier(value.providerRequestId)
-    && ['agent', 'contextCompaction', 'approvalReview'].includes(String(value.purpose))
-    && ['normal', 'answerOnly'].includes(String(value.responseConstraint))
+    && isStringChoice(value.purpose, ['agent', 'contextCompaction', 'approvalReview'])
+    && isStringChoice(value.responseConstraint, ['normal', 'answerOnly'])
     && isNaturalNumber(value.dynamicInstructionBytes)
     && isIdentifier(value.runId)
     && isNaturalNumber(value.sequence)
@@ -166,9 +167,9 @@ function isContextMessage(value: unknown, messageIndex: number): boolean {
   ])
     && value.messageIndex === messageIndex
     && isIdentifier(value.contributionId)
-    && kinds.includes(String(value.contributionKind))
+    && isStringChoice(value.contributionKind, kinds)
     && isNonEmptyText(value.label)
-    && ['system', 'user', 'assistant', 'tool'].includes(String(value.role))
+    && isStringChoice(value.role, ['system', 'user', 'assistant', 'tool'])
     && Array.isArray(value.blocks)
     && value.blocks.every((block, index) => isContextMessageBlock(block, index))
     && isArrayOf(value.filesystemReferences, isContextItem);
@@ -176,7 +177,7 @@ function isContextMessage(value: unknown, messageIndex: number): boolean {
 
 function isContextMessageBlock(value: unknown, blockIndex: number): boolean {
   if (!isRecord(value) || value.blockIndex !== blockIndex) return false;
-  if (!Object.hasOwn(CONTEXT_MESSAGE_BLOCK_KINDS, String(value.kind))) return false;
+  if (typeof value.kind !== 'string' || !Object.hasOwn(CONTEXT_MESSAGE_BLOCK_KINDS, value.kind)) return false;
   if (value.kind === 'text' || value.kind === 'reasoning') {
     return isExactRecord(value, ['blockIndex', 'kind']);
   }
@@ -212,8 +213,8 @@ function isContextTool(value: unknown): boolean {
     && isNonEmptyText(value.label)
     && isNonEmptyText(value.canonicalName)
     && isNonEmptyText(value.wireName)
-    && Object.hasOwn(CONTEXT_TOOL_ORIGINS, String(value.origin))
-    && ['callable', 'blocked'].includes(String(value.availability))
+    && typeof value.origin === 'string' && Object.hasOwn(CONTEXT_TOOL_ORIGINS, value.origin)
+    && isStringChoice(value.availability, ['callable', 'blocked'])
     && (value.pluginUri === undefined
       || typeof value.pluginUri === 'string'
         && /^plugin:\/\/[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/u

@@ -1,3 +1,7 @@
+export function isStringChoice(value: unknown, choices: readonly string[]): value is string {
+  return typeof value === 'string' && choices.includes(value);
+}
+
 export function isNullable(value: unknown, predicate: (candidate: unknown) => boolean): boolean {
   return value === null || predicate(value);
 }
