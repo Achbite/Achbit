@@ -1,4 +1,6 @@
 use super::*;
+use crate::provider_transport::STREAM_IDLE_TIMEOUT;
+use tokio::time::{timeout_at, Instant};
 
 pub(crate) fn local_agent_provider_stream_response(
     client: reqwest::Client,
@@ -143,8 +145,17 @@ pub(crate) fn local_agent_provider_stream_response(
         }
         let mut framer = ProviderEnvelopeFramer::new(kind);
         let mut accumulator = ProviderStreamAccumulator::new(kind);
+        // Each HTTP attempt owns its wait for the next framed event. A socket read
+        // can contain just an SSE comment or a fragment of an unfinished event.
+        let mut event_deadline = Instant::now() + STREAM_IDLE_TIMEOUT;
         'provider: loop {
-            let (payloads, eof) = match response.chunk().await {
+            let read = match timeout_at(event_deadline, response.chunk()).await {
+                Ok(result) => result.map_err(|error| {
+                    crate::provider_transport::network_failure(error, "responseBody", profile.api_key.as_deref())
+                }),
+                Err(_) => Err(crate::provider_transport::stream_idle_failure()),
+            };
+            let (payloads, eof) = match read {
                 Ok(Some(chunk)) => {
                     if let Err(error) = archive.bytes("response.chunk", &chunk) {
                         yield Ok::<Bytes, Infallible>(Bytes::from(provider_event(
@@ -181,17 +192,19 @@ pub(crate) fn local_agent_provider_stream_response(
                         return;
                     }
                 },
-                Err(error) => {
+                Err(failure) => {
                     let (packet, _) = archived_provider_event(
                         &mut archive,
                         &request_id, provider_attempt_id.as_deref(),
-                        "failed",
-                        crate::provider_transport::network_failure(error, "responseBody", profile.api_key.as_deref()),
+                        "failed", failure,
                     );
                     yield Ok::<Bytes, Infallible>(Bytes::from(packet));
                     return;
                 }
             };
+            if payloads.is_empty() && !eof {
+                continue;
+            }
             for payload in payloads {
                 let emissions = match accumulator.ingest_payload(&payload) {
                     Ok(emissions) => emissions,
@@ -352,6 +365,8 @@ pub(crate) fn local_agent_provider_stream_response(
                 }
                 break 'provider;
             }
+            // Complete keepalive events count even when the parser emits no text.
+            event_deadline = Instant::now() + STREAM_IDLE_TIMEOUT;
         }
         let result = match accumulator.finalize_for_request(&request_id) {
             Ok(result) => result,

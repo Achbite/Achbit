@@ -118,6 +118,81 @@ test('network recovery continues beyond five sends in the same run with capped c
   assert.deepEqual(await reader.snapshot(sessionId), result);
 });
 
+test('recovery starts a fresh stream clock after each disconnect, even beyond five retries', async t => {
+  const sessionId = 'session:stream-clocks';
+  const journal = new InMemoryCommandJournal();
+  await createSession(journal, sessionId);
+  const earlyEnd = {
+    code: 'provider_stream_read_failed', message: 'Stream ended early.',
+    diagnostics: { source: 'providerTransport', phase: 'responseBody', category: 'network',
+      retryable: true, causes: [{ kind: 'UnexpectedEof', message: 'Early EOF.' }] },
+  };
+  const idleTimeout = {
+    code: 'provider_stream_read_failed', message: 'Timed out waiting for the next complete provider stream event.',
+    diagnostics: { source: 'providerTransport', phase: 'responseBody', category: 'network',
+      retryable: true, isTimeout: true, causes: [{ kind: 'TimedOut', message: 'No complete event.' }] },
+  };
+  const failures = [earlyEnd, earlyEnd, ...Array(6).fill(idleTimeout)];
+  const starts = [];
+  const actor = actorWith(journal, sessionId, { async *stream(request) {
+    const draft = (await actor.snapshot()).assistantDraft;
+    starts.push({ id: request.providerAttemptId, requestId: request.requestId, now: new Date().toISOString(), draft });
+    const failure = failures[request.attempt - 1];
+    if (failure) {
+      yield providerEvent(request.requestId, 'text.delta', { text: 'partial' });
+      t.mock.timers.tick(failure === earlyEnd ? 60_000 : 300_000);
+      yield providerEvent(request.requestId, 'failed', failure);
+    } else {
+      yield providerEvent(request.requestId, 'text.delta', { text: 'Recovered.' });
+      yield providerEvent(request.requestId, 'completed', {});
+    }
+  } }, emptyKernel(), fakeRunPreparation().port, 'clocks');
+  t.after(() => actor.dispose());
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  // Let the actor publish journal updates while the simulated clock is stopped.
+  const waitForAttempt = async (attempt, phase) => {
+    for (let step = 0; step < 200; step++) {
+      await new Promise(resolve => setImmediate(resolve));
+      const view = await actor.snapshot();
+      const last = view.providerAttempts?.at(-1);
+      if (view.run?.status === 'failed') assert.fail(JSON.stringify(view.failureSnapshot));
+      if (last?.attempt === attempt && last.phase === phase
+        && (phase !== 'completed' || view.run?.status === 'completed')) return view;
+    }
+    assert.fail(`Attempt ${attempt} did not reach ${phase}`);
+  };
+  await actor.submit(messageCommand(sessionId, 'command:clocks', 'Recover after repeated interruptions.'));
+  const delays = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000];
+  for (const [index, delay] of delays.entries()) {
+    const view = await waitForAttempt(index + 1, 'retryWaiting');
+    const last = view.providerAttempts.at(-1);
+    assert.equal(last.phase, 'retryWaiting');
+    assert.deepEqual(last.error, failures[index]);
+    assert.equal(Date.parse(last.timing.completedAt) - Date.parse(last.timing.startedAt), index < 2 ? 60_000 : 300_000);
+    assert.equal(Number(last.retryAt) - Date.now(), delay);
+    // The retry timer is installed after the journal publishes retryWaiting.
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(delay - 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(starts.length, index + 1);
+    t.mock.timers.tick(1);
+  }
+  const result = await waitForAttempt(failures.length + 1, 'completed');
+  assert.equal(result.run.status, 'completed');
+  assert.equal(result.messages.at(-1).content, 'Recovered.');
+  assert.equal(starts.length, 9);
+  assert.equal(result.messages.some(message => message.content === 'partial'), false);
+  assert.equal(new Set(starts.map(item => item.requestId)).size, 1);
+  assert.equal(new Set(starts.map(item => item.id)).size, starts.length);
+  for (const [index, { id, now, draft }] of starts.entries()) {
+    assert.equal(draft.providerAttemptId, id);
+    assert.deepEqual(draft.blocks, []);
+    assert.deepEqual(draft.activity, { purpose: 'agent', phase: 'waitingResponse', startedAt: now });
+    assert.equal(result.providerAttempts[index].timing.startedAt, now);
+    if (index) assert.equal(Number(result.providerAttempts[index - 1].retryAt), Date.parse(now));
+  }
+});
+
 test('protocol failures and cancellation never enter a network retry loop', async (t) => {
   const { withProviderAttempts } = await import('../dist/local-agent/providerAttempts.js');
   const { ProviderReportedFailure } = await import('../dist/local-agent/loopFailure.js');

@@ -450,6 +450,121 @@ async fn provider_archive_keeps_raw_stream_wire_request_and_delivered_events() {
 }
 
 #[tokio::test]
+async fn stream_idle_wait_restarts_on_a_complete_keepalive_but_not_comments_or_fragments() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{advance, pause, resume, sleep, timeout};
+
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("attempt");
+    let log = archive.join("timeline.jsonl");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut profile = test_profile("responses");
+    profile.base_url = Some(format!("http://{}/v1", listener.local_addr().unwrap()));
+    profile.api_key = Some("fixture".into());
+    let response = local_agent_provider_stream_response(
+        crate::provider_transport::ProviderTransport::new()
+            .unwrap()
+            .client,
+        Some("attempt:idle".into()),
+        profile,
+        test_codex_context("session:idle"),
+        provider_input(json!({
+            "messages":[{"role":"user","content":"test"}], "tools":[], "hostedTools":[],
+        })),
+        "request:idle".into(),
+        archive,
+        json!({"sessionId":"session:idle","runId":"run:idle","requestId":"request:idle"}),
+        Arc::new(crate::model_usage::UsageStore::open(&temp.path().join("usage.sqlite3")).unwrap()),
+    );
+    let mut task = tokio::spawn(axum::body::to_bytes(response.into_body(), 1024 * 1024));
+    let (mut socket, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = [0; 4096];
+    assert!(socket.read(&mut request).await.unwrap() > 0);
+    socket
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+
+    // Wait for the transport to consume each write before advancing its clock.
+    let mut received = 0;
+    for (seconds, wire) in [
+        (0, "data: {\"type\":\"response.created\"}\n\n"),
+        (240, "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n"),
+        (230, ": keep-alive\n\n"),
+        (60, "data: {\"type\":"),
+    ] {
+        pause();
+        advance(Duration::from_secs(seconds)).await;
+        resume();
+        socket.write_all(wire.as_bytes()).await.unwrap();
+        received += wire.len() as u64;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                assert!(
+                    !task.is_finished(),
+                    "stream timed out before the next event was due"
+                );
+                let bytes: u64 = std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|entry| entry["type"] == "response.chunk")
+                    .map(|entry| entry["data"]["byteLength"].as_u64().unwrap())
+                    .sum();
+                if bytes == received {
+                    break;
+                }
+                sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    // 290 s since the complete event, but only milliseconds since the last byte.
+    pause();
+    assert!(timeout(Duration::from_secs(8), &mut task).await.is_err());
+    let delivered = timeout(Duration::from_secs(3), task)
+        .await
+        .expect("the stream must expire after 300 seconds without a complete event")
+        .unwrap()
+        .unwrap();
+    let lines: Vec<Value> = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let failures: Vec<_> = lines
+        .iter()
+        .filter(|line| line["type"] == "session.event" && line["data"]["type"] == "failed")
+        .collect();
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0]["data"]["data"];
+    assert_eq!(failure["code"], "provider_stream_read_failed");
+    let diagnostics = &failure["diagnostics"];
+    assert!(crate::provider_transport::valid_diagnostics(diagnostics));
+    assert_eq!(diagnostics["phase"], "responseBody");
+    assert_eq!(diagnostics["category"], "network");
+    assert_eq!(diagnostics["isTimeout"], true);
+    assert_eq!(diagnostics["retryable"], true);
+    assert_eq!(lines.last().unwrap()["data"]["outcome"], "failed");
+    assert_eq!(
+        delivered.as_ref(),
+        provider_event(
+            "request:idle",
+            Some("attempt:idle"),
+            "failed",
+            failure.clone()
+        )
+        .as_bytes()
+    );
+}
+
+#[tokio::test]
 async fn provider_usage_failures_preserve_identity_and_archive_delivered_events() {
     use axum::{routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
