@@ -8,6 +8,13 @@ export interface SandboxDiagnostic {
   operation: string;
   commandStarted: 'no' | 'yes' | 'unknown';
   networkGranted: boolean;
+  mxcProbe?: {
+    tier: string | null;
+    denyPaths: boolean;
+    enumeratePaths: boolean;
+    hostLoopbackIngress: boolean;
+    nativeCapture: boolean;
+  };
   reasonCode?: string;
   nativeError?: { domain: 'errno' | 'win32' | 'hresult'; code: number };
   processReaped?: boolean;
@@ -16,10 +23,17 @@ export interface SandboxDiagnostic {
 }
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,96}$/u.test(v);
-const keys = new Set(['v', 'selectedBackend', 'actualBackend', 'phase', 'operation', 'commandStarted', 'networkGranted', 'reasonCode', 'nativeError', 'processReaped', 'outputArchived', 'tempCleanup']);
+const keys = new Set(['v', 'selectedBackend', 'actualBackend', 'phase', 'operation', 'commandStarted', 'networkGranted', 'reasonCode', 'nativeError', 'processReaped', 'outputArchived', 'tempCleanup', 'mxcProbe']);
 export function isSandboxDiagnostic(v: unknown): v is SandboxDiagnostic {
   if (!object(v) || v.v !== 1 || !Object.keys(v).every(k => keys.has(k))) return false;
   const native = v.nativeError;
+  const probe = v.mxcProbe;
+  if (probe !== undefined && (v.selectedBackend !== 'windows-mxc'
+    || (v.actualBackend !== undefined && v.actualBackend !== v.selectedBackend)
+    || !object(probe) || Object.keys(probe).length !== 5
+    || (probe.tier !== null && !identifier(probe.tier))
+    || typeof probe.denyPaths !== 'boolean' || typeof probe.enumeratePaths !== 'boolean'
+    || typeof probe.hostLoopbackIngress !== 'boolean' || typeof probe.nativeCapture !== 'boolean')) return false;
   return identifier(v.selectedBackend) && (v.actualBackend === undefined || identifier(v.actualBackend))
     && typeof v.phase === 'string' && ['resolve', 'policy', 'launch', 'run', 'cleanup'].includes(v.phase) && identifier(v.operation)
     && typeof v.commandStarted === 'string' && ['no', 'yes', 'unknown'].includes(v.commandStarted) && typeof v.networkGranted === 'boolean'
@@ -36,7 +50,7 @@ function waitedForProgram(sandbox: SandboxDiagnostic, backend: string): boolean 
     && sandbox.phase === 'run' && sandbox.operation === 'wait' && sandbox.commandStarted === 'unknown' && sandbox.processReaped === true;
 }
 export function windowsProgramReport(sandbox: SandboxDiagnostic | undefined): 'windows_git_cwd_reported' | 'windows_git_tag_lock_reported' | 'windows_msys_init_reported' | undefined {
-  if (!sandbox || !waitedForProgram(sandbox, 'windows-lpac')) return;
+  if (!sandbox || !(waitedForProgram(sandbox, 'windows-lpac') || waitedForProgram(sandbox, 'windows-mxc'))) return;
   if (sandbox.reasonCode === 'windows_git_cwd_reported' || sandbox.reasonCode === 'windows_git_tag_lock_reported' || sandbox.reasonCode === 'windows_msys_init_reported') return sandbox.reasonCode;
 }
 /** The v1 reason refines a nonzero exit; it is not a new phase, native OS error,

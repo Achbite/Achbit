@@ -1,0 +1,140 @@
+diff --git a/winsup/cygwin/fhandler/console.cc b/winsup/cygwin/fhandler/console.cc
+--- a/winsup/cygwin/fhandler/console.cc
++++ b/winsup/cygwin/fhandler/console.cc
+@@ -476,6 +476,44 @@
+       total_read = 0;
+       if (inside_pcon && parent_pty_input_mutex)
+ 	WaitForSingleObject (parent_pty_input_mutex, mutex_timeout);
++      /* AppContainers cannot put ordinary keys back with WriteConsoleInputW.
++         Leave input queued for read/select.  While a foreground job is
++         running, consume only a terminal signal at the head of the queue.
++         The normal input mutex serializes this with the MSYS reader. */
++      if (appcontainer_sid ())
++        {
++          DWORD count = 0;
++          acquire_attach_mutex (mutex_timeout);
++          if ((ti.c_lflag & ISIG)
++              && PeekConsoleInputW (p->input_handle, input_rec, inrec_size,
++                                    &count))
++            for (DWORD k = 0; k < count; ++k)
++              {
++                const INPUT_RECORD &rec = input_rec[k];
++                if (rec.EventType != KEY_EVENT)
++                  break;
++                const KEY_EVENT_RECORD &key = rec.Event.KeyEvent;
++                if (!key.bKeyDown || key.wVirtualKeyCode == VK_CONTROL)
++                  continue;
++                WCHAR wc = key.uChar.UnicodeChar;
++                if (wc && wc < 0x80 && (CCEQ (ti.c_cc[VINTR], wc)
++                                        || CCEQ (ti.c_cc[VQUIT], wc)
++                                        || CCEQ (ti.c_cc[VSUSP], wc)))
++                  {
++                    DWORD consumed;
++                    if (ReadConsoleInputW (p->input_handle, input_tmp, k + 1,
++                                           &consumed) && consumed == k + 1)
++                      {
++                        release_attach_mutex ();
++                        process_sigs ((char) wc, ttyp, NULL);
++                        goto skip_writeback;
++                      }
++                  }
++                break;
++              }
++          release_attach_mutex ();
++          goto skip_writeback;
++        }
+       switch (cygwait (p->input_handle, (DWORD) 0))
+ 	{
+ 	case WAIT_OBJECT_0:
+@@ -794,7 +832,15 @@
+ 	 language-specific characters (umlaut, accent grave, etc.).  On
+ 	 these keyboards right <ALT> (called AltGr) is used to produce the
+ 	 shell symbols and should not be interpreted as META. */
+-      if (PRIMARYLANGID (LOWORD (GetKeyboardLayout (0))) == LANG_ENGLISH)
++      /* Do not autoload User32 for optional AltGr detection in a
++         Win32k-disabled process.  Keep the default left Alt binding. */
++      PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY policy = {};
++      bool headless = GetProcessMitigationPolicy (GetCurrentProcess (),
++                                                 ProcessSystemCallDisablePolicy,
++                                                 &policy, sizeof policy)
++                      && policy.DisallowWin32kSystemCalls;
++      if (!headless
++          && PRIMARYLANGID (LOWORD (GetKeyboardLayout (0))) == LANG_ENGLISH)
+ 	con.meta_mask |= RIGHT_ALT_PRESSED;
+       con.set_default_attr ();
+       con.backspace_keycode = CERASE;
+diff --git a/winsup/cygwin/mount.cc b/winsup/cygwin/mount.cc
+--- a/winsup/cygwin/mount.cc
++++ b/winsup/cygwin/mount.cc
+@@ -1271,7 +1271,17 @@
+     {
+       WCHAR tmp[PATH_MAX + 1];
+ 
+-      if (GetTempPathW (PATH_MAX, tmp))
++      /* Achbit gives each Shell a private scratch directory.  Windows
++         replaces TEMP and TMP at AppContainer startup, but not TMPDIR. */
++      WCHAR agent[2];
++      bool workspace = appcontainer_sid ()
++                       && GetEnvironmentVariableW (L"ACHBIT_AGENT_SHELL",
++                                                   agent, 2) == 1
++                       && agent[0] == L'1';
++      DWORD len = workspace ? GetEnvironmentVariableW (L"TMPDIR", tmp, PATH_MAX)
++                            : GetTempPathW (PATH_MAX, tmp);
++      if (len && len < PATH_MAX
++          && (!workspace || (len >= 3 && tmp[1] == L':' && tmp[2] == L'\\')))
+ 	{
+ 	  tmp_pathbuf tp;
+ 	  char *mb_tmp = tp.c_get ();
+diff --git a/winsup/cygwin/path.cc b/winsup/cygwin/path.cc
+--- a/winsup/cygwin/path.cc
++++ b/winsup/cygwin/path.cc
+@@ -67,6 +67,7 @@
+ #include "tls_pbuf.h"
+ #include "environ.h"
+ #include "msys2_path_conv.h"
++#include "security.h"
+ #undef basename
+ 
+ suffix_info stat_suffixes[] =
+@@ -5236,6 +5237,41 @@
+ 			   FILE_SHARE_VALID_FLAGS,
+ 			   FILE_DIRECTORY_FILE
+ 			   | FILE_SYNCHRONOUS_IO_NONALERT);
++      /* Older PSEC read-only trees allow listing a directory but reject
++         the traversal handle used by chdir (microsoft/mxc#1467).  MSYS
++         tracks its own cwd.  Keep a read-only directory handle for that
++         bookkeeping, only for a readable local workspace directory.
++         The token and PSEC policy still govern every open. */
++      if (status == STATUS_ACCESS_DENIED && nat_cwd && appcontainer_sid ()
++          && upath.Length >= 7 * sizeof (WCHAR)
++          && !wcsncmp (upath.Buffer, L"\\??\\", 4))
++        {
++          tmp_pathbuf tp;
++          PWCHAR root = tp.w_get ();
++          /* MSYS children inherit their POSIX environment, which need
++             not be mirrored into the Windows environment block. */
++          const char *workspace = getenv ("ACHBIT_WORKSPACE_ROOT");
++          if (workspace && strlen (workspace) < NT_MAX_PATH)
++            sys_mbstowcs (root, NT_MAX_PATH, workspace);
++          else
++            root[0] = L'\0';
++          size_t len = wcslen (root);
++          size_t chars = upath.Length / sizeof (WCHAR) - 4;
++          const WCHAR *path = upath.Buffer + 4;
++          if (len > 3 && len < NT_MAX_PATH && len <= chars
++              && root[1] == L':' && root[2] == L'\\'
++              && !wcsncmp (root, path, len)
++              && (len == chars || path[len] == L'\\'))
++            {
++              OBJECT_ATTRIBUTES local = attr;
++              local.Attributes |= 0x1000; /* OBJ_DONT_REPARSE */
++              status = NtOpenFile (&h, FILE_LIST_DIRECTORY
++                                   | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
++                                   &local, &io, FILE_SHARE_VALID_FLAGS,
++                                   FILE_DIRECTORY_FILE
++                                   | FILE_SYNCHRONOUS_IO_NONALERT);
++            }
++        }
+       if (status == STATUS_ACCESS_DENIED)
+ 	{
+ 	  status = NtOpenFile (&h, SYNCHRONIZE | FILE_TRAVERSE, &attr, &io,

@@ -6,6 +6,18 @@ import { processResult, toolResultContent } from '../dist/local-agent/modelToolR
 const trace = { v: 1, selectedBackend: 'windows-lpac', actualBackend: 'windows-lpac', phase: 'run',
   operation: 'wait', commandStarted: 'unknown', networkGranted: false, processReaped: true, tempCleanup: 'removed' };
 
+test('MXC preserves the MSYS startup report and rejects mixed or malformed probe facts', () => {
+  const mxcProbe = { tier: 'base-container', denyPaths: true, enumeratePaths: false, hostLoopbackIngress: false, nativeCapture: true };
+  const sandbox = { ...trace, selectedBackend: 'windows-mxc', actualBackend: 'windows-mxc', mxcProbe, reasonCode: 'windows_msys_init_reported' };
+  const diagnostic = sandboxDiagnosticFromOutput({ details: { sandbox } });
+  assert.deepEqual(diagnostic, sandbox);
+  assert.equal(windowsProgramReport(diagnostic), sandbox.reasonCode);
+  assert.equal(isSandboxDiagnostic({ ...trace, mxcProbe }), false);
+  assert.equal(isSandboxDiagnostic({ ...sandbox, actualBackend: 'windows-lpac' }), false);
+  assert.equal(isSandboxDiagnostic({ ...sandbox, mxcProbe: { ...mxcProbe, extra: true } }), false);
+  assert.equal(isSandboxDiagnostic({ ...sandbox, mxcProbe: { ...mxcProbe, denyPaths: 1 } }), false);
+});
+
 for (const [toolName, report, exitCode] of [['powershell','windows_git_cwd_reported',128],['powershell','windows_git_tag_lock_reported',128],['bash','windows_msys_init_reported',-1073741502]]) {
   test(`${report}: preserve the original exit and error, do not reinterpret stderr`, () => {
     const sandbox = { ...trace, reasonCode: report };

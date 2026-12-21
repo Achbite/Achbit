@@ -4311,6 +4311,14 @@
         "gitBash": "Git Bash"
       }
     },
+    "agent.windows.debugSandbox": {
+      "label": "Windows 工作区沙箱（Debug）",
+      "description": "下次本机运行生效。部分 Windows 版本限制 MXC 切换只读目录。MXC 经单次审批可为指定提交新建轻量标签。选择 Git Bash 并留空路径即可使用随包提供的运行库。",
+      "options": {
+        "windows-lpac": "LPAC（默认）",
+        "windows-mxc": "MXC（实验性）"
+      }
+    },
     "agent.windows.gitBashPath": {
       "label": "Git Bash 路径",
       "description": "留空自动检测。"

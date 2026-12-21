@@ -8,6 +8,10 @@ use std::path::Path;
 use std::path::PathBuf;
 
 pub fn validate_backend_id(id: &str) -> Result<(), String> {
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    if id == windows_mxc::ID {
+        return Ok(());
+    }
     if matches!(
         id,
         "platform-default" | "windows-lpac" | "sandbox-exec" | "bubblewrap"
@@ -141,7 +145,11 @@ impl SandboxBackendRegistry {
 impl Default for SandboxBackendRegistry {
     fn default() -> Self {
         Self {
-            backends: vec![Box::new(NativeSandboxBackend)],
+            backends: vec![
+                Box::new(NativeSandboxBackend),
+                #[cfg(all(windows, feature = "windows-mxc"))]
+                Box::new(windows_mxc::Backend),
+            ],
         }
     }
 }
@@ -196,6 +204,8 @@ mod macos;
 pub const MACOS_SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 #[cfg(windows)]
 pub mod windows;
+#[cfg(all(windows, feature = "windows-mxc"))]
+pub(crate) mod windows_mxc;
 #[cfg(any(windows, test))]
 mod windows_policy;
 
@@ -248,6 +258,20 @@ pub fn probe_for_revision(
     shell: &crate::shell_environment::ShellProgram,
     execution_path: &str,
 ) -> SandboxStatus {
+    probe_for_backend(native_backend_id(), revision, shell, execution_path)
+}
+
+pub fn probe_for_backend(
+    backend: &'static str,
+    revision: u64,
+    shell: &crate::shell_environment::ShellProgram,
+    execution_path: &str,
+) -> SandboxStatus {
+    if backend != native_backend_id() {
+        if let Err(error) = SandboxBackendRegistry::default().resolve(backend) {
+            return SandboxStatus::observed(backend, Err(error.to_string()));
+        }
+    }
     let mut probed = PROBED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -265,6 +289,7 @@ pub fn probe_for_revision(
         #[cfg(not(target_os = "macos"))]
         let current = true;
         if current
+            && cached.status.backend == backend
             && cached.revision == revision
             && cached.shell == *shell
             && cached.execution_path == execution_path
@@ -275,8 +300,13 @@ pub fn probe_for_revision(
     // This process-local cache cannot survive a binary/embedded policy update.
     #[cfg(any(windows, target_os = "macos"))]
     let status = SandboxStatus::observed(
-        native_backend_id(),
-        crate::executors::probe_workspace_shell(shell, execution_path),
+        backend,
+        crate::executors::probe_workspace_shell(
+            shell,
+            execution_path,
+            #[cfg(windows)]
+            backend,
+        ),
     );
     #[cfg(not(any(windows, target_os = "macos")))]
     let status = probe();

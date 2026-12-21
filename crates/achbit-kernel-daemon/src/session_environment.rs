@@ -2,6 +2,50 @@ use achbit_kernel_runtime::shell_environment::{self, ShellProgram};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// Only a fresh native run can opt in. Restores keep the recorded backend.
+pub(crate) fn workspace_backend() -> Result<&'static str, String> {
+    #[cfg(all(windows, feature = "debug-control"))]
+    if let Some(value) = std::env::var_os("ACHBIT_DEBUG_WINDOWS_SANDBOX") {
+        return match value.to_str() {
+            Some("windows-lpac") => Ok("windows-lpac"),
+            #[cfg(feature = "windows-mxc")]
+            Some("windows-mxc") => Ok("windows-mxc"),
+            _ => Err(
+                "Unsupported ACHBIT_DEBUG_WINDOWS_SANDBOX selection for this Debug build".into(),
+            ),
+        };
+    }
+    Ok(achbit_kernel_runtime::workspace_sandbox::native_backend_id())
+}
+
+/// A pinned Debug Host keeps the selection used by automation. Otherwise the
+/// user's choice applies to new native runs only, never to WSL or restores.
+pub(crate) fn selectable_windows_sandbox() -> bool {
+    cfg!(all(windows, feature = "windows-mxc"))
+        && std::env::var_os("ACHBIT_DEBUG_WINDOWS_SANDBOX").is_none()
+}
+
+fn native_run_backend(settings: &Value) -> Result<&'static str, String> {
+    if selectable_windows_sandbox() {
+        match settings
+            .get("agent.windows.debugSandbox")
+            .and_then(Value::as_str)
+        {
+            Some("windows-mxc") => return Ok("windows-mxc"),
+            Some("windows-lpac") | None => {}
+            _ => return Err("Unsupported Windows Debug sandbox backend".into()),
+        }
+    }
+    workspace_backend()
+}
+
+/// Session and direct Debug calls must both execute the probed backend. Keep
+/// an explicit experimental selection on resume, even if no longer installed.
+pub(crate) fn bound_workspace_backend(environment: &Value, requested: &str) -> Option<String> {
+    let captured = environment["workspaceSandbox"]["backend"].as_str()?;
+    (requested != "platform-default" || captured == "windows-mxc").then(|| captured.to_owned())
+}
+
 /// Recheck basic facts at each new run. A resumed run keeps its journaled snapshot.
 pub(crate) fn prepare(
     settings: &Value,
@@ -50,7 +94,8 @@ pub(crate) fn prepare(
     }
     let locale = system_locale();
     let preference = response_language_setting(settings)?;
-    let shell = selected_shell(settings);
+    let backend = native_run_backend(settings)?;
+    let shell = selected_shell(settings, backend)?;
     let execution_path = host_execution_path(configuration["revision"].as_u64().unwrap_or(0))?;
     let path_directories = std::env::split_paths(&execution_path).collect::<Vec<_>>();
     let command_paths: serde_json::Map<String, Value> = [
@@ -64,7 +109,8 @@ pub(crate) fn prepare(
     })
     .collect();
     let commands: Vec<_> = command_paths.keys().cloned().collect();
-    let sandbox = achbit_kernel_runtime::workspace_sandbox::probe_for_revision(
+    let sandbox = achbit_kernel_runtime::workspace_sandbox::probe_for_backend(
+        backend,
         configuration["revision"].as_u64().unwrap_or(0),
         &shell,
         &execution_path.to_string_lossy(),
@@ -205,7 +251,7 @@ fn capture(settings: &Value) -> Result<Value, String> {
     prepare(settings, None, false)
 }
 
-fn selected_shell(settings: &Value) -> ShellProgram {
+fn selected_shell(settings: &Value, _backend: &str) -> Result<ShellProgram, String> {
     let choice = settings
         .get("agent.windows.shell")
         .and_then(Value::as_str)
@@ -216,11 +262,21 @@ fn selected_shell(settings: &Value) -> ShellProgram {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
-            return ShellProgram {
+            return Ok(ShellProgram {
                 tool: "bash".into(),
                 executable: PathBuf::from(path),
                 dialect: "bash".into(),
-            };
+            });
+        }
+        #[cfg(all(windows, feature = "windows-mxc"))]
+        if _backend == "windows-mxc" {
+            if let Some(root) = shell_environment::packaged_msys2().map_err(|e| e.to_string())? {
+                return Ok(ShellProgram {
+                    tool: "bash".into(),
+                    executable: root.join("usr/bin/bash.exe"),
+                    dialect: "bash".into(),
+                });
+            }
         }
     }
     let tool = if cfg!(windows) && choice != "gitBash" {
@@ -243,11 +299,11 @@ fn selected_shell(settings: &Value) -> ShellProgram {
     } else {
         shell_environment::discover(tool).ok()
     };
-    selected.unwrap_or_else(|| ShellProgram {
+    Ok(selected.unwrap_or_else(|| ShellProgram {
         tool: tool.into(),
         executable: PathBuf::new(),
         dialect: choice.into(),
-    })
+    }))
 }
 
 pub(crate) fn validate_settings(settings: &Value) -> Result<(), String> {
@@ -258,6 +314,12 @@ pub(crate) fn validate_settings(settings: &Value) -> Result<(), String> {
         .is_some_and(Value::is_string)
     {
         project_environments(settings)?;
+    }
+    if settings
+        .get("agent.windows.debugSandbox")
+        .is_some_and(|v| !matches!(v.as_str(), Some("windows-lpac" | "windows-mxc")))
+    {
+        return Err("Windows Debug 沙箱必须为 windows-lpac 或 windows-mxc。".into());
     }
     if settings.get("agent.windows.shell").is_some_and(|value| {
         !matches!(

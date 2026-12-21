@@ -191,7 +191,7 @@ class Control:
             self.handles['gui'] = self.win.observe(v['guiPid'], self.pkg / 'Achbit-Debug.exe')
             self.action('window.focus'); self.action('ui.overlay', {'enabled': False})
 
-    def shutdown(self):
+    def shutdown(self, *, exit_timeout_ms=12000):
         receipt = self.state / 'data/agent-runtime/debug-controller.json'
         try:
             if receipt.is_file():
@@ -206,7 +206,7 @@ class Control:
                                 self.debug('task', 'cancel', params={'sessionId': sid, 'runId': run['runId']})
                     stop = self.debug('stop', timeout=100); self.report['shutdown'] = stop
                     check(stop.get('accepted') and stop.get('cleanupComplete'), 'Matching Host did not finish cleanup')
-                    self.report['osProcessExited'] = {name: self.win.wait(h, 12000) == 0 for name, h in self.handles.items()}
+                    self.report['osProcessExited'] = {name: self.win.wait(h, exit_timeout_ms) == 0 for name, h in self.handles.items()}
                     check(all(self.report['osProcessExited'].values()) and self.debug('instances') == {'instances': []}, 'Owned GUI/Host still running')
         finally:
             for h in self.handles.values(): self.win.close(h)

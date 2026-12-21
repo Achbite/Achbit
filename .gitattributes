@@ -3,6 +3,8 @@
 
 # Unified diff context starts with a literal space; git apply checks additions.
 third-party/windows-git/verified-cwd.patch -whitespace
+third-party/windows-git/experiments/msys2-private-objects.patch -whitespace
+third-party/windows-git/experiments/msys2-3.6.12-achbit.patch -whitespace
 
 # Binary artifacts.
 *.png binary

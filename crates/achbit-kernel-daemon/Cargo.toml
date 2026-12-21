@@ -9,6 +9,7 @@ description = "Achbit Kernel daemon that owns runtime, provider transport, and l
 
 [features]
 debug-control = ["achbit-host-connection/debug-control", "achbit-kernel-runtime/debug-git-verifier"]
+windows-mxc = ["debug-control", "achbit-kernel-runtime/windows-mxc"]
 
 [dependencies]
 parking_lot = "0.12"

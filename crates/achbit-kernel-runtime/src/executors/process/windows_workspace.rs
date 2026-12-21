@@ -1,7 +1,73 @@
-//! Windows uses the same output/progress/error contract as the other platforms;
-//! only process creation and termination are native LPAC operations.
+//! Both Windows launchers share stream capture, cancellation and job receipts.
 use super::*;
-use crate::workspace_sandbox::{unavailable, windows::Sandbox};
+#[cfg(feature = "windows-mxc")]
+use crate::workspace_sandbox::windows_mxc;
+use crate::workspace_sandbox::{
+    unavailable,
+    windows::{Child as LpacChild, Sandbox},
+};
+
+enum Launch<'a> {
+    Lpac(&'a mut Sandbox),
+    #[cfg(feature = "windows-mxc")]
+    Mxc(windows_mxc::Prepared),
+}
+
+enum Running {
+    Lpac(LpacChild),
+    #[cfg(feature = "windows-mxc")]
+    Mxc(mxc_sdk::v1::MxcProcess),
+    #[cfg(feature = "windows-mxc")]
+    MxcTerminal(crate::workspace_sandbox::windows::MxcTerminal),
+}
+
+impl Running {
+    fn poll(&mut self) -> Result<Option<i32>, String> {
+        match self {
+            Self::Lpac(child) => child.poll(),
+            #[cfg(feature = "windows-mxc")]
+            Self::MxcTerminal(terminal) => terminal.poll(),
+            #[cfg(feature = "windows-mxc")]
+            Self::Mxc(child) => {
+                use mxc_sdk::v1::WaitResult;
+                match child.try_wait_detailed().map_err(windows_mxc::sdk_error)? {
+                    Some(WaitResult::Exited(code)) => Ok(Some(code)),
+                    Some(WaitResult::TimedOut) => {
+                        Err("Unexpected MXC timeout before the Shell deadline".into())
+                    }
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+
+    fn stop(&mut self, _interrupt: bool) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "windows-mxc")]
+            Self::MxcTerminal(terminal) => {
+                terminal.child.stop()?;
+                terminal.child.close_console();
+                Ok(())
+            }
+            Self::Lpac(child) => {
+                child.stop()?;
+                child.close_console();
+                Ok(())
+            }
+            #[cfg(feature = "windows-mxc")]
+            Self::Mxc(child) => {
+                if _interrupt {
+                    child
+                        .kill()
+                        .map_err(|error| format!("Stop MXC process tree: {error}"))?;
+                }
+                // try_wait only observes the root. wait owns Job termination and PSEC teardown.
+                child.wait_detailed().map_err(windows_mxc::sdk_error)?;
+                Ok(())
+            }
+        }
+    }
+}
 
 pub(super) fn execute(
     invocation_id: String,
@@ -15,6 +81,75 @@ pub(super) fn execute(
     terminal_input: Option<&str>,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
+    #[cfg(feature = "windows-mxc")]
+    if workspace_backend(context) == windows_mxc::ID {
+        if let Some(grant) = &context.file_access.git_tag_grant {
+            use crate::workspace_sandbox::windows::TagTransaction;
+            if mode != "read" || terminal_input.is_some() || context.file_access.network_access {
+                return Err(KernelError::InvalidCommand(
+                    "Tag verification must be offline and non-interactive".into(),
+                ));
+            }
+            let tx = TagTransaction::bind(root, grant).map_err(KernelError::InvalidCommand)?;
+            let tag = grant
+                .creation
+                .as_ref()
+                .ok_or_else(|| KernelError::InvalidCommand("Missing tag binding".into()))?;
+            let image = std::env::current_exe().map_err(|e| KernelError::Other(e.to_string()))?;
+            let bin = windows_git::bundled_bin(&image)?
+                .ok_or_else(|| unavailable(tool_name, "Missing packaged Git verifier"))?;
+            let verification =
+                windows_mxc::verify_tag(root, temporary, &bin, &tag.oid, tool_name, trace)?;
+            let mut result = run(
+                invocation_id,
+                command,
+                timeout_seconds,
+                tool_name,
+                context,
+                None,
+                Launch::Mxc(verification),
+                trace,
+            )?;
+            if result.error.is_some()
+                || result.output["exitCode"] != 0
+                || result.output["timedOut"] != false
+            {
+                return Ok(result);
+            }
+            if result.output["stdout"].as_str().map(str::trim) != Some("commit") {
+                return Err(KernelError::InvalidCommand(
+                    "The approved object is not a commit".into(),
+                ));
+            }
+            tx.publish(|| context.cancellation.is_cancelled())
+                .map_err(KernelError::Other)?;
+            result.output["gitTagTransaction"] =
+                serde_json::json!({"created":format!("refs/tags/{}",tag.name),"oid":tag.oid});
+            // Keep the verifier's original streams consistent with their
+            // archived hashes and byte counts. The ref has its own receipt.
+            return Ok(result);
+        }
+        let request = windows_mxc::prepare(
+            &command,
+            context,
+            root,
+            mode,
+            temporary,
+            tool_name,
+            terminal_input.is_some(),
+            trace,
+        )?;
+        return run(
+            invocation_id,
+            command,
+            timeout_seconds,
+            tool_name,
+            context,
+            terminal_input,
+            Launch::Mxc(request),
+            trace,
+        );
+    }
     let mut sandbox = Sandbox::prepare(
         root,
         mode,
@@ -33,7 +168,7 @@ pub(super) fn execute(
         tool_name,
         context,
         terminal_input,
-        &mut sandbox,
+        Launch::Lpac(&mut sandbox),
         trace,
     );
     finish_shell_execution(result, sandbox.cleanup().map_err(KernelError::Other))
@@ -46,7 +181,7 @@ fn run(
     tool_name: &str,
     context: &KernelToolExecutionContext,
     terminal_input: Option<&str>,
-    sandbox: &mut Sandbox,
+    launch: Launch<'_>,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
     let archive = ShellOutputArchive::create(context)?;
@@ -54,14 +189,58 @@ fn run(
     let stderr_file = archive.open("stderr")?;
     let started = Instant::now();
     let terminal = terminal_input.is_some();
-    let mut child = sandbox
-        .spawn(&command, terminal, trace)
-        .map_err(|error| unavailable(tool_name, error))?;
+    let (mut child, mut stdin_pipe, stdout_pipe, stderr_pipe, warnings) = match launch {
+        Launch::Lpac(sandbox) => {
+            let mut child = sandbox
+                .spawn(&command, terminal, trace)
+                .map_err(|error| unavailable(tool_name, error))?;
+            let input = child.stdin.take();
+            let stdout =
+                Box::new(child.stdout.take().expect("LPAC stdout")) as Box<dyn Read + Send>;
+            let stderr = child
+                .stderr
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>);
+            (
+                Running::Lpac(child),
+                input,
+                stdout,
+                stderr,
+                sandbox.warnings().to_vec(),
+            )
+        }
+        #[cfg(feature = "windows-mxc")]
+        Launch::Mxc(windows_mxc::Prepared::Terminal(frame)) => {
+            use crate::workspace_sandbox::windows::MxcTerminal;
+            trace.at(Phase::Launch, "mxcTerminal");
+            let (mut owner, warnings) =
+                MxcTerminal::spawn(frame, trace).map_err(|error| unavailable(tool_name, error))?;
+            let input = owner.child.stdin.take();
+            let output =
+                Box::new(owner.child.stdout.take().expect("ConPTY output")) as Box<dyn Read + Send>;
+            (Running::MxcTerminal(owner), input, output, None, warnings)
+        }
+        #[cfg(feature = "windows-mxc")]
+        Launch::Mxc(windows_mxc::Prepared::Pipes(request)) => {
+            trace.at(Phase::Launch, "mxcSpawn");
+            let mut child = mxc_sdk::v1::spawn(*request, Default::default())
+                .map_err(|error| unavailable(tool_name, windows_mxc::sdk_error(error)))?;
+            drop(child.take_stdin());
+            let stdout = child
+                .take_stdout()
+                .ok_or_else(|| KernelError::Other("MXC stdout missing".into()))?;
+            let stderr = child
+                .take_stderr()
+                .ok_or_else(|| KernelError::Other("MXC stderr missing".into()))?;
+            let warnings = child.warnings();
+            (Running::Mxc(child), None, stdout, Some(stderr), warnings)
+        }
+    };
     trace.launched();
     context.progress.started();
     let stop = Arc::new(AtomicBool::new(false));
     let stdout = spawn_output_reader(
-        child.stdout.take().expect("LPAC stdout"),
+        stdout_pipe,
         stdout_file,
         BASH_OUTPUT_LIMIT_BYTES,
         stop.clone(),
@@ -69,7 +248,7 @@ fn run(
         "stdout",
         terminal,
     );
-    let stderr = child.stderr.take().map(|pipe| {
+    let stderr = stderr_pipe.map(|pipe| {
         spawn_output_reader(
             pipe,
             stderr_file,
@@ -82,7 +261,7 @@ fn run(
     });
     let input = terminal_input.map(|text| {
         let text = text.replace("\r\n", "\n").replace('\n', "\r");
-        let mut input = child.stdin.take().expect("LPAC stdin");
+        let mut input = stdin_pipe.take().expect("ConPTY input");
         thread::spawn(move || {
             input.write_all(text.as_bytes())?;
             input.flush()?;
@@ -92,19 +271,19 @@ fn run(
         })
     });
     if !terminal {
-        child.stdin.take();
+        stdin_pipe.take();
     }
     let wait = wait(
-        &child,
+        &mut child,
         timeout_seconds.map(Duration::from_secs),
         &context.cancellation,
     );
-    if let Err(error) = child.stop().map_err(KernelError::Other) {
+    let interrupt = !matches!(wait, Ok((_, false, false)));
+    if let Err(error) = child.stop(interrupt).map_err(KernelError::Other) {
         trace.at(Phase::Cleanup, "processTree");
         return shell_cleanup_failure(wait, error);
     }
     trace.reaped();
-    child.close_console();
     stop.store(true, AtomicOrdering::Release);
     let input_result = match input {
         Some(input) => input
@@ -147,16 +326,16 @@ fn run(
         stderr,
     )
     .inspect_err(|_| trace.at(Phase::Cleanup, "output"))?;
-    if !sandbox.warnings().is_empty() {
+    if !warnings.is_empty() {
         if let Some(output) = result.output.as_object_mut() {
-            output.insert("sandboxWarnings".into(), sandbox.warnings().into());
+            output.insert("sandboxWarnings".into(), warnings.into());
         }
     }
     Ok(result)
 }
 
 fn wait(
-    child: &crate::workspace_sandbox::windows::Child,
+    child: &mut Running,
     timeout: Option<Duration>,
     cancellation: &KernelCancellationToken,
 ) -> KernelResult<(i32, bool, bool)> {
@@ -252,6 +431,58 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[cfg(feature = "windows-mxc")]
+    #[test]
+    #[ignore = "requires native Windows ProcessContainer and PowerShell"]
+    fn windows_mxc_cancels_after_output_and_cleans_up() {
+        let fixture = Fixture::new();
+        let program = crate::shell_environment::discover("powershell").unwrap();
+        let path = crate::shell_environment::resolved_agent_shell_path().unwrap();
+        let mut context = fixture.context();
+        context.private_resolved_targets = vec![context.workspace_root.clone().unwrap()];
+        context.file_access.sandbox_backend = Some(windows_mxc::ID.into());
+        context
+            .file_access
+            .read
+            .push(program.executable.parent().unwrap().to_path_buf());
+        let cancel = context.cancellation.clone();
+        context.progress = KernelProgressSink::new(move |progress| {
+            if matches!(progress, KernelToolProgress::Output { ref stream, .. } if stream == "stdout")
+            {
+                cancel.cancel();
+            }
+        });
+        let executor = ConfiguredShellExecutor {
+            program: Some(program),
+            execution_path: Some(path.into_string().unwrap()),
+            temporary_root: Some(fixture.0.join("scratch")),
+            environment_revision: 0,
+            sandbox_backends: Default::default(),
+        };
+        let invocation = crate::executors::tests::invocation(
+            "mxc-cancel",
+            "powershell",
+            serde_json::json!({
+                "command":"Get-Content -LiteralPath README.txt; Start-Sleep -Seconds 20",
+                "workspaceMode":"read", "executionScope":"workspace", "timeout":10
+            }),
+        );
+        let result = executor.invoke(invocation, context).unwrap();
+        let facts = &result.output["details"]["sandbox"];
+        assert_eq!(facts["actualBackend"], windows_mxc::ID, "{}", result.output);
+        assert_eq!(facts["processReaped"], true);
+        assert_eq!(facts["tempCleanup"], "removed");
+        assert_eq!(
+            result.output["stdout"].as_str().unwrap().trim(),
+            "workspace-readable",
+            "{}",
+            result.output
+        );
+        assert_eq!(result.output["timedOut"], false);
+        assert_eq!(result.error.unwrap().code, "tool_execution_cancelled");
+        assert_eq!(fs::read_dir(fixture.0.join("scratch")).unwrap().count(), 0);
     }
 
     #[test]

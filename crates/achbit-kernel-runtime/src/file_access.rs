@@ -33,6 +33,108 @@ impl SkillReadScope {
 pub struct GitTagGrant {
     pub metadata: PathBuf,
     pub directory_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<GitTagCreation>,
+}
+
+/// Exact create-only transaction. No options, quoting, shell expressions,
+/// abbreviated object names, nested refs or replacement of existing refs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitTagCreation {
+    pub name: String,
+    pub oid: String,
+}
+
+impl GitTagCreation {
+    pub fn from_invocation(
+        input: &achbit_kernel_tools::kernel_internal::KernelCanonicalInvocation,
+    ) -> Option<Self> {
+        use achbit_kernel_tools::kernel_internal::KernelCanonicalInvocation::*;
+        match input {
+            ProcessShell {
+                command,
+                workspace_mode,
+                execution_scope,
+                terminal: None,
+                request_host_permission: None,
+                ..
+            }
+            | ProcessPowerShell {
+                command,
+                workspace_mode,
+                execution_scope,
+                terminal: None,
+                request_host_permission: None,
+                ..
+            } if workspace_mode.as_str() == "read" && execution_scope.as_str() == "workspace" => {
+                Self::parse(command)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn parse(command: &str) -> Option<Self> {
+        let words: Vec<_> = command.split(' ').collect();
+        let (name, oid) = match words.as_slice() {
+            ["git", "tag", name, oid] => (*name, *oid),
+            ["git", "update-ref", reference, oid, "0000000000000000000000000000000000000000"] => {
+                (reference.strip_prefix("refs/tags/")?, *oid)
+            }
+            _ => return None,
+        };
+        let base = name.split('.').next()?.to_ascii_uppercase();
+        if !name.as_bytes().first()?.is_ascii_alphanumeric()
+            || name.len() > 128
+            || name.contains("..")
+            || name.ends_with('.')
+            || name.to_ascii_lowercase().ends_with(".lock")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            || matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (base.len() == 4
+                && (base.starts_with("COM") || base.starts_with("LPT"))
+                && base.as_bytes()[3].is_ascii_digit())
+            || oid.len() != 40
+            || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            || oid.bytes().all(|b| b == b'0')
+        {
+            return None;
+        }
+        Some(Self {
+            name: name.into(),
+            oid: oid.to_ascii_lowercase(),
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tag_creation_only_accepts_a_literal_new_ref_and_full_object_name() {
+    let id = "f".repeat(40);
+    let valid = GitTagCreation::parse(&format!("git tag v1.0-rc_2 {id}")).unwrap();
+    assert_eq!(
+        GitTagCreation::parse(&format!(
+            "git update-ref refs/tags/v1.0-rc_2 {id} {}",
+            "0".repeat(40)
+        )),
+        Some(valid)
+    );
+    for name in [
+        "", "a.lock", "-f", "foo..bar", "a/b", "a\\b", "foo:bar", "a.", "a.LOCK", "nul",
+        "COM1.txt", "x;y", "$env:T", "lpt2", "..", "x\n",
+    ] {
+        assert!(GitTagCreation::parse(&format!("git tag {name} {id}")).is_none());
+    }
+    for s in [
+        format!("git tag v1 {id}; echo bad"),
+        format!("git update-ref refs/tags/v1 {id}"),
+        format!("git tag v1 {}", "0".repeat(40)),
+        "git tag v1 HEAD".into(),
+    ] {
+        assert!(GitTagCreation::parse(&s).is_none());
+    }
 }
 
 /// Resolved by Kernel admission; model requests are not execution grants.

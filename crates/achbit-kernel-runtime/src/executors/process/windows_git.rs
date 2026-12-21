@@ -1,4 +1,4 @@
-//! Product-owned Git for native offline LPAC only. Never discover this tool in
+//! Product-owned Git for native offline Windows workspace calls. Never discover this tool in
 //! a workspace, an environment override, the current directory, or the registry.
 use crate::file_access::{process_visible_path, FileAccessScope};
 use achbit_kernel_abi::{KernelError, KernelResult};
@@ -10,7 +10,7 @@ fn invalid() -> KernelError {
     KernelError::InvalidCommand("Missing or redirected packaged Windows workspace Git. Repair the Achbit installation; no alternative execution target was selected.".into())
 }
 
-fn bundled_bin(image: &Path) -> KernelResult<Option<PathBuf>> {
+pub(super) fn bundled_bin(image: &Path) -> KernelResult<Option<PathBuf>> {
     if !image
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("achbit-kernel.exe"))

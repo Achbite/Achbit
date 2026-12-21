@@ -16,6 +16,9 @@ use windows_sys::Win32::{
     System::{Console::*, Pipes::CreatePipe, Threading::*},
 };
 
+#[cfg(feature = "windows-mxc")]
+pub(super) mod mxc_terminal;
+
 pub(crate) struct Child {
     process: Handle,
     job: ProcessJob,
@@ -67,6 +70,30 @@ impl Drop for Child {
 }
 
 struct Console(HPCON);
+impl Console {
+    fn attach(
+        input: &Handle,
+        output: &Handle,
+        attributes: &Attributes,
+        trace: &mut super::Trace<'_>,
+    ) -> Result<Self, String> {
+        let mut raw = 0;
+        let result =
+            unsafe { CreatePseudoConsole(COORD { X: 120, Y: 30 }, input.0, output.0, 0, &mut raw) };
+        if result < 0 {
+            trace.os_error("hresult", Some(result));
+            return Err(format!("Create sandbox terminal: HRESULT {result:#x}"));
+        }
+        let console = Self(raw);
+        attributes.add(
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            raw as *const _,
+            std::mem::size_of::<HPCON>(),
+        )?;
+        Ok(console)
+    }
+}
+
 impl Drop for Console {
     fn drop(&mut self) {
         unsafe {
@@ -88,7 +115,7 @@ impl Attributes {
         let mut storage = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
         let pointer = storage.as_mut_ptr().cast();
         if unsafe { InitializeProcThreadAttributeList(pointer, count, 0, &mut size) } == 0 {
-            return Err(error("Initialize LPAC process attributes"));
+            return Err(error("Initialize sandbox process attributes"));
         }
         Ok(Self {
             _storage: storage,
@@ -108,7 +135,7 @@ impl Attributes {
             )
         } == 0
         {
-            return Err(error(&format!("Set LPAC process attribute {key:#x}")));
+            return Err(error(&format!("Set sandbox process attribute {key:#x}")));
         }
         Ok(())
     }
@@ -177,26 +204,12 @@ pub(super) fn spawn(
         // Prevent Windows from copying the worker's redirected std handles into
         // the ConPTY client. Null handles are supplied by the pseudoconsole.
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        let mut raw = 0;
-        let result = unsafe {
-            CreatePseudoConsole(
-                COORD { X: 120, Y: 30 },
-                input_read.0,
-                output_write.0,
-                0,
-                &mut raw,
-            )
-        };
-        if result < 0 {
-            trace.os_error("hresult", Some(result));
-            return Err(format!("Create sandbox terminal: HRESULT {result:#x}"));
-        }
-        console = Some(Console(raw));
-        attributes.add(
-            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-            raw as *const _,
-            std::mem::size_of::<HPCON>(),
-        )?;
+        console = Some(Console::attach(
+            &input_read,
+            &output_write,
+            &attributes,
+            trace,
+        )?);
     } else {
         let (read, write) = pipe()?;
         stderr = Some(read);

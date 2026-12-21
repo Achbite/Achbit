@@ -167,7 +167,7 @@ container_step() {
   else
     local name
     local environment=(-e ACHBIT_DEV_LANGUAGE -e ACHBIT_BUILD_COMMIT -e ACHBIT_BUILD_TIME -e ACHBIT_BUILD_KIND -e ACHBIT_BUILD_VERSION)
-    for name in PNPM_STORE_DIR ACHBIT_WINDOWS_NODE_BIN ACHBIT_NODE_LICENSE ACHBIT_DISABLE_SCCACHE ACHBIT_WINDOWS_TIMESTAMP_URL; do
+    for name in PNPM_STORE_DIR ACHBIT_WINDOWS_NODE_BIN ACHBIT_NODE_LICENSE ACHBIT_DISABLE_SCCACHE ACHBIT_WINDOWS_TIMESTAMP_URL ACHBIT_DEBUG_WINDOWS_MXC ACHBIT_DEBUG_MSYS2_DIR; do
       [ -z "${!name+x}" ] || environment+=(-e "$name")
     done
     docker exec -w "$WORKDIR_IN_CTNR" "${environment[@]}" -e ACHBIT_BUILD_PID_FILE="$(container_path "$TRANSACTION")/container.pid" "$CONTAINER_NAME" setsid --wait bash ./scripts/build-platforms.sh "$@"

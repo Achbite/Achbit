@@ -111,6 +111,14 @@ pub(crate) use state::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mxc-terminal-worker"))
+    {
+        // A single ConPTY owner. Do not start a second daemon or load user settings.
+        std::process::exit(
+            achbit_kernel_runtime::workspace_sandbox::windows::run_mxc_terminal_worker(),
+        );
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Err(error) = achbit_kernel_runtime::executors::initialize_workspace_shell_owner() {
         eprintln!("workspace_shell_owner: {error}");
@@ -298,10 +306,16 @@ async fn run() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--workspace-sandbox-status") {
+        let registry = achbit_kernel_runtime::workspace_sandbox::SandboxBackendRegistry::default();
+        let backend = session_environment::workspace_backend()
+            .and_then(|id| registry.resolve(id).map_err(|err| err.to_string()))
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(1)
+            });
         println!(
             "{}",
-            serde_json::to_string(&achbit_kernel_runtime::workspace_sandbox::probe())
-                .expect("Sandbox status")
+            serde_json::to_string(&backend.probe()).expect("Sandbox status")
         );
         return;
     }

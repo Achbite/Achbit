@@ -180,13 +180,8 @@ pub(super) fn configure_shell(
     environment: &Value,
     sandbox_backend: &str,
 ) -> Result<(), RunPreparationError> {
-    executor_config.sandbox_backend = if sandbox_backend == "platform-default" {
-        None
-    } else {
-        environment["workspaceSandbox"]["backend"]
-            .as_str()
-            .map(str::to_owned)
-    };
+    executor_config.sandbox_backend =
+        crate::session_environment::bound_workspace_backend(environment, sandbox_backend);
     executor_config.environment_revision = environment["configuration"]["revision"]
         .as_u64()
         .unwrap_or(0);

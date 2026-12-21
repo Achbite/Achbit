@@ -22,13 +22,21 @@ mod member_bridge;
 pub mod member_release;
 pub mod member_stdio;
 mod os;
+#[cfg(feature = "windows-mxc")]
+pub(super) use os::quote;
 pub mod private_temp;
 mod profile;
 mod runner;
+#[cfg(feature = "windows-mxc")]
+pub use runner::mxc_terminal::run_mxc_terminal_worker;
+#[cfg(feature = "windows-mxc")]
+pub(crate) use runner::mxc_terminal::MxcTerminal;
 mod state;
 mod token;
 
 pub use acl::capture_tag_grant;
+#[cfg(feature = "windows-mxc")]
+pub(crate) use acl::TagTransaction;
 pub(crate) use runner::Child;
 pub use state::configure;
 

@@ -763,13 +763,15 @@ class WindowsDebugPackageTests(unittest.TestCase):
                 stage = root / kind
                 args = SimpleNamespace(root=ROOT, stage=stage, platform='win64', native=native, shared=shared,
                                        node=root / 'node.exe', node_license=root / 'LICENSE', webview_loader=root / 'WebView2Loader.dll',
-                                       workspace_git=root / 'git-build')
+                                       workspace_git=root / 'git-build', workspace_msys2=None)
                 with patch.object(package.subprocess, 'run', side_effect=strip), patch.object(package, 'windows_tui_resources'), \
                         patch.dict(os.environ, {'ACHBIT_BUILD_KIND': kind, 'ACHBIT_BUILD_TIME': 'fixture'}):
                     package.assemble(args)
                 debug = kind == 'debug'
                 self.assertEqual((stage / 'libexec/workspace-git/bin/git.exe').read_bytes(), b'workspace Git')
                 self.assertTrue((stage / 'licenses/windows-workspace-git/verified-cwd.patch').is_file())
+                self.assertFalse((stage / 'libexec/workspace-msys2').exists())
+                self.assertFalse((stage / 'licenses/windows-workspace-msys2').exists())
                 self.assertFalse((stage / 'libexec/commands/git.exe').exists())
                 self.assertEqual((stage / 'Achbit-Debug.exe').exists(), debug)
                 self.assertEqual((stage / 'Achbit.exe').exists(), not debug)
@@ -793,6 +795,23 @@ class WindowsDebugPackageTests(unittest.TestCase):
                     self.assertIn('exit /b %errorlevel%', launcher)
                     self.assertIn('Achbit-Debug.exe', package.PROGRAM_ENTRIES)
                     self.assertIn('achbit-debug.cmd', package.PROGRAM_ENTRIES)
+
+            args.workspace_msys2 = root / 'msys2'
+            for name in ('usr/bin/bash.exe', 'usr/bin/msys-2.0.dll', 'etc/fstab', 'offline/git'):
+                write(args.workspace_msys2, 'runtime/' + name, name.encode())
+            write(args.workspace_msys2, 'source/README.md', b'private recipe')
+            for kind, mxc in (('normal', '1'), ('debug', '0'), ('debug', '1')):
+                args.stage = root / f'{kind}-msys2-{mxc}'
+                with self.subTest(kind=kind, mxc=mxc), patch.object(package.subprocess, 'run', side_effect=strip), \
+                        patch.object(package, 'windows_tui_resources'), patch.dict(os.environ, {
+                            'ACHBIT_BUILD_KIND': kind, 'ACHBIT_BUILD_TIME': 'fixture', 'ACHBIT_DEBUG_WINDOWS_MXC': mxc}):
+                    if kind == 'debug' and mxc == '1':
+                        package.assemble(args)
+                        self.assertTrue((args.stage / 'libexec/workspace-msys2/offline/git').is_file())
+                        self.assertTrue((args.stage / 'licenses/windows-workspace-msys2/README.md').is_file())
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Windows MXC Debug'):
+                            package.assemble(args)
 
 
 class NativeMacArgumentsTests(unittest.TestCase):
@@ -1806,7 +1825,8 @@ class WindowsSigningTests(unittest.TestCase):
             write(root, 'git-build/bin/git.exe', pe.read_bytes())
             write(root, 'git-build/source/Git-COPYING', b'Source fixture')
             args = SimpleNamespace(root=ROOT, stage=stage, platform='win64', native=native, shared=shared,
-                                   node=pe, node_license=root / 'license', webview_loader=pe, workspace_git=root / 'git-build')
+                                   node=pe, node_license=root / 'license', webview_loader=pe, workspace_git=root / 'git-build',
+                                   workspace_msys2=None)
             with patch.dict(os.environ, {windows_signing.PROFILE_ENV: str(restored), 'ACHBIT_BUILD_KIND': 'normal',
                                          'ACHBIT_BUILD_TIME': 'fixture', 'ACHBIT_WINDOWS_TIMESTAMP_URL': ''}):
                 package.assemble(args, windows_signing.build_identity(required=True))

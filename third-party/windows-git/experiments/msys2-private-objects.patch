@@ -1,0 +1,175 @@
+diff --git a/winsup/cygwin/mm/shared.cc b/winsup/cygwin/mm/shared.cc
+--- a/winsup/cygwin/mm/shared.cc
++++ b/winsup/cygwin/mm/shared.cc
+@@ -33,6 +33,40 @@
+    NT namespace used to implement global objects including shared memory. */
+ 
+ static HANDLE NO_COPY shared_parent_dir;
++bool NO_COPY msys_private_namespace;
++
++/* Experimental build only. Keep both sets of objects in the calling
++   AppContainer's own namespace. No new access for other identities. */
++static bool
++private_parent (HANDLE *result, const char *scope)
++{
++  if (!msys_private_namespace)
++    return false;
++  HANDLE token = GetCurrentProcessToken ();
++  ULONG len = 0;
++  using query_fn = BOOL (WINAPI *) (HANDLE, PSID, ULONG, LPWSTR, PULONG);
++  auto query = (query_fn) GetProcAddress (GetModuleHandleW (L"kernelbase.dll"),
++                                        "GetAppContainerNamedObjectPath");
++  WCHAR base[512], path[768];
++  PROCESS_SESSION_INFORMATION psi;
++  if (!query || !query (token, NULL, 512, base, &len)
++      || wcsncmp (base, L"AppContainerNamedObjects\\", 25)
++      || !NT_SUCCESS (NtQueryInformationProcess (NtCurrentProcess (),
++                                                 ProcessSessionInformation,
++                                                 &psi, sizeof psi, NULL)))
++    api_fatal ("Cannot resolve private AppContainer namespace");
++  __small_swprintf (path, L"\\Sessions\\%d\\%W\\%s-%s-%S",
++                    psi.SessionId, base, cygwin_version.shared_id,
++                    scope, &cygheap->installation_key);
++  UNICODE_STRING name;
++  OBJECT_ATTRIBUTES attr;
++  RtlInitUnicodeString (&name, path);
++  InitializeObjectAttributes (&attr, &name, OBJ_OPENIF, NULL, NULL);
++  NTSTATUS status = NtCreateDirectoryObject (result, CYG_SHARED_DIR_ACCESS, &attr);
++  if (!NT_SUCCESS (status))
++    api_fatal ("Creating private object directory: %y", status);
++  return true;
++}
+ 
+ HANDLE
+ get_shared_parent_dir ()
+@@ -41,7 +75,7 @@
+   OBJECT_ATTRIBUTES attr;
+   NTSTATUS status;
+ 
+-  if (!shared_parent_dir)
++  if (!shared_parent_dir && !private_parent (&shared_parent_dir, "shared"))
+     {
+       WCHAR bnoname[MAX_PATH];
+       __small_swprintf (bnoname, L"\\BaseNamedObjects\\%s%s-%S",
+@@ -68,7 +102,7 @@
+   OBJECT_ATTRIBUTES attr;
+   NTSTATUS status;
+ 
+-  if (!session_parent_dir)
++  if (!session_parent_dir && !private_parent (&session_parent_dir, "session"))
+     {
+       PROCESS_SESSION_INFORMATION psi;
+       status = NtQueryInformationProcess (NtCurrentProcess (),
+@@ -322,6 +356,12 @@
+ void
+ memory_init ()
+ {
++  ULONG ac = 0, len = 0;
++  if (!NT_SUCCESS (NtQueryInformationToken (GetCurrentProcessToken (),
++                                             TokenIsAppContainer,
++                                             &ac, sizeof ac, &len)))
++    api_fatal ("Cannot determine AppContainer identity");
++  msys_private_namespace = ac != 0;
+   shared_info::create ();	/* Initialize global shared memory */
+   cygheap->user_heap.init ();	/* Initialize user heap */
+   user_info::create (false);	/* Initialize per-user shared memory */
+diff --git a/winsup/cygwin/fhandler/pipe.cc b/winsup/cygwin/fhandler/pipe.cc
+--- a/winsup/cygwin/fhandler/pipe.cc
++++ b/winsup/cygwin/fhandler/pipe.cc
+@@ -827,8 +827,17 @@
+     psize = DEFAULT_PIPEBUFSIZE;
+ 
+   char pipename[MAX_PATH];
+-  size_t len = __small_sprintf (pipename, PIPE_INTRO "%S-",
+-				      &cygheap->installation_key);
++  extern bool msys_private_namespace;
++  SECURITY_ATTRIBUTES local = { sizeof (local), NULL,
++                                sa_ptr ? sa_ptr->bInheritHandle : FALSE };
++  bool private_pair = msys_private_namespace && r && w &&
++                      (!name || !strcmp (name, "sigwait"));
++  if (private_pair)
++    sa_ptr = &local;
++  size_t len = __small_sprintf (pipename,
++                                private_pair
++                                ? "\\\\.\\pipe\\LOCAL\\msys-%S-" : PIPE_INTRO "%S-",
++                                &cygheap->installation_key);
+   DWORD pipe_mode = PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS;
+   if (!name)
+     pipe_mode |= pipe_byte ? PIPE_TYPE_BYTE : PIPE_TYPE_MESSAGE;
+@@ -890,6 +899,8 @@
+ 	}
+ 
+       err = GetLastError ();
++      if (private_pair)
++        break;
+       switch (err)
+ 	{
+ 	case ERROR_PIPE_BUSY:
+@@ -985,11 +996,24 @@
+   int res = -1;
+   int64_t unique_id = 0; /* Compiler complains if not initialized... */
+ 
+-  NTSTATUS status = nt_create (sa, r, w, psize, &unique_id);
+-  if (!NT_SUCCESS (status))
+-    {
+-      __seterrno_from_nt_status (status);
+-      goto out;
++  extern bool msys_private_namespace;
++  if (msys_private_namespace)
++    {
++      DWORD error = create (sa, &r, &w, psize, NULL, 0, &unique_id);
++      if (error)
++        {
++          __seterrno_from_win_error (error);
++          goto out;
++        }
++    }
++  else
++    {
++      NTSTATUS status = nt_create (sa, r, w, psize, &unique_id);
++      if (!NT_SUCCESS (status))
++        {
++          __seterrno_from_nt_status (status);
++          goto out;
++        }
+     }
+   if ((fhs[0] = (fhandler_pipe *) build_fh_dev (*piper_dev)) == NULL)
+     goto err_close_rw_handle;
+diff --git a/winsup/cygwin/fork.cc b/winsup/cygwin/fork.cc
+--- a/winsup/cygwin/fork.cc
++++ b/winsup/cygwin/fork.cc
+@@ -119,7 +119,18 @@
+ {
+   if (!detached)
+     {
+-      if (!CreatePipe (&rd_proc_pipe, &wr_proc_pipe, &sec_none_nih, 16))
++      extern bool msys_private_namespace;
++      if (msys_private_namespace)
++        {
++          DWORD error = fhandler_pipe::create (&sec_none_nih, &rd_proc_pipe,
++                                                &wr_proc_pipe, 16, NULL, 0);
++          if (error)
++            {
++              SetLastError (error);
++              api_fatal ("prefork: private process tracker, %E");
++            }
++        }
++      else if (!CreatePipe (&rd_proc_pipe, &wr_proc_pipe, &sec_none_nih, 16))
+ 	api_fatal ("prefork: couldn't create pipe process tracker, %E");
+ 
+       if (!SetHandleInformation (wr_proc_pipe, HANDLE_FLAG_INHERIT,
+diff --git a/winsup/cygwin/fhandler/console.cc b/winsup/cygwin/fhandler/console.cc
+--- a/winsup/cygwin/fhandler/console.cc
++++ b/winsup/cygwin/fhandler/console.cc
+@@ -761,7 +761,10 @@
+ 	 language-specific characters (umlaut, accent grave, etc.).  On
+ 	 these keyboards right <ALT> (called AltGr) is used to produce the
+ 	 shell symbols and should not be interpreted as META. */
+-      if (PRIMARYLANGID (LOWORD (GetKeyboardLayout (0))) == LANG_ENGLISH)
++      /* A headless console has no UI keyboard layout to query. */
++      extern bool msys_private_namespace;
++      if ((!msys_private_namespace || GetModuleHandleW (L"user32.dll"))
++          && PRIMARYLANGID (LOWORD (GetKeyboardLayout (0))) == LANG_ENGLISH)
+ 	con.meta_mask |= RIGHT_ALT_PRESSED;
+       con.set_default_attr ();
+       con.backspace_keycode = CERASE;

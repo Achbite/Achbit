@@ -95,7 +95,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
     searchInput.current?.focus();
   });
   const environment = useSettingsStore((state) => state.environment);
-  const definitions = settingsSearchDefinitions(language, environment?.os);
+  const definitions = settingsSearchDefinitions(language, environment?.os, environment?.windowsSandboxSelectable === true);
   const entries = [
     ...items.map((item) => ({ id: `page-${item.key}`, title: item.label, category: item.key, keywords: t(language, `settings.search.terms.${item.key}`) })),
     { id: 'page-environment', category: 'permissions', title: t(language, 'settings.nav.environment'),

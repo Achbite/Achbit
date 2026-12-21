@@ -242,6 +242,7 @@ fn workspace_shell_rejects_lpac_only_grants_before_starting_a_native_backend() {
     context.file_access.git_tag_grant = Some(crate::file_access::GitTagGrant {
         metadata: workspace.0.join(".git"),
         directory_ids: Vec::new(),
+        creation: None,
     });
     let input = invocation(
         "unsupported",

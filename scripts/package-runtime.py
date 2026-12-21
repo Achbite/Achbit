@@ -171,6 +171,15 @@ def assemble(args, windows_identity=None):
         if windows_identity:
             windows_signing.sign(git_binary, windows_identity)
         shutil.copytree(args.workspace_git / 'source', stage / 'licenses/windows-workspace-git')
+        if args.workspace_msys2:
+            if not debug or os.environ.get('ACHBIT_DEBUG_WINDOWS_MXC') != '1':
+                raise ValueError('Workspace MSYS2 requires a Windows MXC Debug build')
+            runtime = args.workspace_msys2 / 'runtime'
+            for name in ('usr/bin/bash.exe', 'usr/bin/msys-2.0.dll', 'etc/fstab', 'offline/git'):
+                if not (runtime / name).is_file():
+                    raise ValueError(f'Missing workspace MSYS2 component {name}')
+            shutil.copytree(runtime, stage / 'libexec/workspace-msys2')
+            shutil.copytree(args.workspace_msys2 / 'source', stage / 'licenses/windows-workspace-msys2')
         for script in ('windows-environment.ps1', 'windows-command-path.ps1', 'windows-register-path.ps1'):
             shutil.copy2(root / 'scripts/installers' / script, stage / 'libexec' / script)
         if not debug:
@@ -362,6 +371,7 @@ def main():
     assembly.add_argument('--platform', required=True)
     assembly.add_argument('--webview-loader', type=Path)
     assembly.add_argument('--workspace-git', type=Path)
+    assembly.add_argument('--workspace-msys2', type=Path)
     assembly.add_argument('--require-windows-signing', action='store_true')
     check = sub.add_parser('check-windows-publish')
     check.add_argument('destination', type=Path)

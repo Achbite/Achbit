@@ -116,6 +116,13 @@ def run(ctl, srv, mode):
         wait(lambda:ctl.proj(sid)['run']['status'] in ('completed','failed','releaseFailed','indeterminate'),'run did not finish')
         ev=events(); p=ctl.proj(sid); qa.check(p['run']['status']=='completed',(mode,p.get('terminalError')))
         refs=delivered(); terms=terminal(); expected=[{k:j[k] for k in ('sessionId','runId','callId','attemptId','jobId','revision')} for e in terms for j in [e['payload']['job']]]
+        qa.check(len(terms) == len(c.work), 'unexpected number of completed jobs')
+        for event in terms:
+            result = event['payload']['job']['result']
+            sandbox = result['details']['sandbox']
+            qa.check(sandbox['actualBackend'] == ctl.report['backend'] and sandbox['networkGranted'] is False
+                     and sandbox['processReaped'] and sandbox['tempCleanup'] == 'removed'
+                     and sandbox['outputArchived'], ('missing cleanup proof', mode))
         qa.check(sorted(refs,key=lambda j:j['jobId'])==sorted(expected,key=lambda j:j['jobId']),'receipt lost, mispaired, or acknowledged twice')
         for v in c.work.values():
             act=[a for a in p['activities'] if a.get('tool',{}).get('process',{}).get('jobId')==v['job']]; qa.check(len(act)==1 and act[0]['tool']['process']['delivery']=='sent','sent projection mismatch')
@@ -131,10 +138,16 @@ def run(ctl, srv, mode):
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--artifact',required=True); ap.add_argument('--commit',required=True); ap.add_argument('--work-root'); ap.add_argument('--cases',default='approvals,wait,status,compact'); a=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--artifact',required=True); ap.add_argument('--commit',required=True); ap.add_argument('--work-root'); ap.add_argument('--cases',default='approvals,wait,status,compact')
+    ap.add_argument('--backend', choices=['windows-lpac','windows-mxc'], default='windows-lpac')
+    ap.add_argument('--headless', action='store_true')
+    a=ap.parse_args()
     ctl=qa.Control(a); srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler(ctl)); th=threading.Thread(target=srv.serve_forever,daemon=True); th.start()
     try:
-        (ctl.ws/'fixture.txt').write_text('independent read'); ctl.f.write_configuration(ctl.state,f'http://127.0.0.1:{srv.server_port}/v1',{'agent.windows.shell':'powershell7','agent.permissions.shellAccess':'workspace','agent.permissions.external':'ask','agent.permissions.networkRead':'deny','workbench.language':'zh-CN','gui.autoUpdate':False}); ctl.launch()
+        ctl.report['backend'] = a.backend
+        if a.backend == 'windows-mxc':
+            ctl.env['ACHBIT_DEBUG_WINDOWS_SANDBOX'] = a.backend
+        (ctl.ws/'fixture.txt').write_text('independent read'); ctl.f.write_configuration(ctl.state,f'http://127.0.0.1:{srv.server_port}/v1',{'agent.windows.shell':'powershell7','agent.permissions.shellAccess':'workspace','agent.permissions.external':'ask','agent.permissions.networkRead':'deny','workbench.language':'zh-CN','gui.autoUpdate':False}); ctl.launch(gui=not a.headless)
         for mode in a.cases.split(','):
             qa.check(mode in ('approvals','wait','status','compact'),'invalid case'); run(ctl,srv,mode)
     finally:
