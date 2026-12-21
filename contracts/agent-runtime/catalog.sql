@@ -1,7 +1,6 @@
 PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = DELETE;
-PRAGMA synchronous = FULL;
-PRAGMA user_version = 2;
+
+SAVEPOINT catalog_initialization;
 
 CREATE TABLE IF NOT EXISTS workspaces (
     workspace_id TEXT PRIMARY KEY NOT NULL CHECK(length(workspace_id) > 0),
@@ -38,3 +37,6 @@ CREATE TABLE IF NOT EXISTS session_catalog (
 
 CREATE INDEX IF NOT EXISTS session_catalog_project_idx
     ON session_catalog(project_id, updated_at DESC);
+
+PRAGMA user_version = 2;
+RELEASE catalog_initialization;

@@ -339,15 +339,17 @@ fn attach_journal(conn: &Connection, s: &FsPath) -> R<()> {
     }
     Ok(())
 }
-fn connection(c: &FsPath, s: &FsPath) -> R<Connection> {
-    let conn = Connection::open(c)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
-    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+pub(crate) fn install_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(vendor_routes::SCHEMA)?;
     conn.execute_batch(scope_domain::SCHEMA)?;
     conn.execute_batch(include_str!(
         "../../../contracts/agent-runtime/collaboration.sql"
-    ))?;
+    ))
+}
+
+fn connection(c: &FsPath, s: &FsPath) -> R<Connection> {
+    let conn = crate::conversation_catalog::catalog_connection(c).map_err(Failure)?;
+    install_schema(&conn)?;
     attach_journal(&conn, s)?;
     entities::seed(&conn)?;
     bus_migration::upgrade(&conn)?;
