@@ -179,7 +179,7 @@ def run_session(ctl, backend, shell, make_steps, validate_approval, prepare_sess
                 'agent.permissions.external': 'ask', 'agent.permissions.networkRead': 'ask', 'gui.autoUpdate': False}
             if select_in_settings:
                 check('ACHBIT_DEBUG_WINDOWS_SANDBOX' not in ctl.env, 'backend pinned by environment')
-                settings['agent.windows.debugSandbox'] = backend
+                settings['agent.windows.sandbox'] = backend
             ctl.f.write_configuration(ctl.state, f'http://127.0.0.1:{ctl.port}/v1', settings)
             ctl.launch(gui=False)
             params = {'text': 'Run the local sandbox comparison.', 'profileId': 'e2e-main'}

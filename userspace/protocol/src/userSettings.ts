@@ -85,7 +85,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     `agent.responseStyle.${field}`, 'default',
   ])),
   'agent.windows.shell': 'auto',
-  'agent.windows.debugSandbox': 'windows-lpac',
+  'agent.windows.sandbox': 'windows-lpac',
   'agent.windows.gitBashPath': '',
   'agent.environmentRevision': 0,
   'agent.projectEnvironments': '{}',

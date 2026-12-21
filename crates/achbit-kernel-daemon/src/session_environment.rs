@@ -22,18 +22,19 @@ pub(crate) fn workspace_backend() -> Result<&'static str, String> {
 /// user's choice applies to new native runs only, never to WSL or restores.
 pub(crate) fn selectable_windows_sandbox() -> bool {
     cfg!(all(windows, feature = "windows-mxc"))
-        && std::env::var_os("ACHBIT_DEBUG_WINDOWS_SANDBOX").is_none()
+        && (!cfg!(feature = "debug-control")
+            || std::env::var_os("ACHBIT_DEBUG_WINDOWS_SANDBOX").is_none())
 }
 
 fn native_run_backend(settings: &Value) -> Result<&'static str, String> {
     if selectable_windows_sandbox() {
         match settings
-            .get("agent.windows.debugSandbox")
+            .get("agent.windows.sandbox")
             .and_then(Value::as_str)
         {
             Some("windows-mxc") => return Ok("windows-mxc"),
             Some("windows-lpac") | None => {}
-            _ => return Err("Unsupported Windows Debug sandbox backend".into()),
+            _ => return Err("Unsupported Windows workspace sandbox backend".into()),
         }
     }
     workspace_backend()
@@ -316,10 +317,10 @@ pub(crate) fn validate_settings(settings: &Value) -> Result<(), String> {
         project_environments(settings)?;
     }
     if settings
-        .get("agent.windows.debugSandbox")
+        .get("agent.windows.sandbox")
         .is_some_and(|v| !matches!(v.as_str(), Some("windows-lpac" | "windows-mxc")))
     {
-        return Err("Windows Debug 沙箱必须为 windows-lpac 或 windows-mxc。".into());
+        return Err("Windows 工作区沙箱必须为 windows-lpac 或 windows-mxc。".into());
     }
     if settings.get("agent.windows.shell").is_some_and(|value| {
         !matches!(

@@ -151,7 +151,7 @@ def exercise(ctl, backend, terminal, fault):
                     'agent.permissions.shellAccess': 'workspace', 'agent.permissions.networkRead': 'deny',
                     'agent.permissions.workspaceMutation': 'plan', 'gui.autoUpdate': False}
         if backend == 'windows-mxc':
-            settings['agent.windows.debugSandbox'] = backend
+            settings['agent.windows.sandbox'] = backend
         ctl.f.write_configuration(ctl.state, f'http://127.0.0.1:{srv.server_port}/v1', settings)
         ctl.launch(gui=False)
         sid = ctl.debug('task', 'submit', params={'text': 'Start one bounded fixture worker.', 'profileId': 'e2e-main'})['sessionId']

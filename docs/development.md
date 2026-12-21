@@ -288,13 +288,13 @@ Product guides are ordinary Markdown files under `productDocsPath`. When selecte
 
 Project Skills need no registration: `local_agent_plugins.rs` scans each bound workspace directory and its ancestors for `.agents/skills` and `.achbit/skills`, nearest directory first, and admits `<name>/SKILL.md` bundles or flat `<name>.md` files whose frontmatter declares `name` and `description`. Run preparation captures the bound directories on the prepared record so a tool-view refresh resolves the same catalog; files are re-read per catalog build, so an edit applies to the next search. The GUI plugin picker and Settings list user-level registrations only.
 
-### Windows workspace Shell experiment
+### Windows workspace Shell backends
 
-[Issue #154](https://github.com/Achbite/Achbit/issues/154) compares LPAC with [MXC 1.2.0](https://github.com/microsoft/mxc/releases/tag/v1.2.0) ProcessContainer. LPAC remains the default. To include the experimental backend, use the development container. The SDK uses file locking APIs unavailable in the default Rust 1.88 toolchain. Install the additional toolchain once per container without changing the default.
+[Issue #154](https://github.com/Achbite/Achbit/issues/154) compares LPAC with [MXC 1.2.0](https://github.com/microsoft/mxc/releases/tag/v1.2.0) ProcessContainer. LPAC remains the default. Normal and Debug Windows builds both include MXC. Only experimental Debug packages may add the private MSYS2 runtime. The SDK uses file locking APIs unavailable in the default Rust 1.88 toolchain. The development image installs Rust 1.93.0 alongside the default. For an older image install it once before building.
 
 ```bash
 rustup toolchain install 1.93.0 --profile minimal --target x86_64-pc-windows-gnu --no-self-update
-ACHBIT_DEBUG_WINDOWS_MXC=1 bash ./build.sh -debug --stage package-windows
+bash ./build.sh -debug --stage package-windows
 ```
 
 On Windows, use a disposable account for acceptance. The following comparison starts a fresh headless Debug Host for each backend, uses a local fixture provider and the same temporary repository, and writes private receipts under the printed QA directory. It resets the fixture LPAC grants when done. Run from the checkout in PowerShell.
@@ -305,7 +305,14 @@ python -B scripts/tests/windows-mxc-debug.py --artifact bin/debug/win64 --commit
 
 Use `--shell windowsPowerShell` for Windows PowerShell 5.1. Add `--installed-tools` to compare the local Git for Windows, Git Bash as a subprocess, Node and .NET SDKs. The fixture requires PowerShell 7 for DACL observations. It records DACLs before the run, after Host shutdown and after fixture cleanup. A difference after cleanup fails the comparison even if all Shell commands pass.
 
-In an MXC-enabled Windows Debug Host, select the backend in Settings under Permissions. `agent.windows.debugSandbox` defaults to `windows-lpac`. Changes apply to new native runs. Restores use the recorded backend. WSL projects continue using the Linux worker. Setting `$env:ACHBIT_DEBUG_WINDOWS_SANDBOX = 'windows-mxc'` or `'windows-lpac'` before launching a new isolated Host pins the backend for that Host and hides the selector. Remove the variable and restart to use the preference again. The command-line status probe uses the environment or platform default. Verify the actual backend in the individual Shell receipts.
+On Windows, select the backend in Settings under Permissions. `agent.windows.sandbox` defaults to `windows-lpac`. Changes apply to new native runs. Restores use the recorded backend. WSL projects continue using the Linux worker. In Debug only, setting `$env:ACHBIT_DEBUG_WINDOWS_SANDBOX = 'windows-mxc'` or `'windows-lpac'` before launching a new isolated Host pins the backend for that Host and hides the selector. Remove the variable and restart to use the preference again. The command-line status probe uses the environment or platform default. Verify the actual backend in the individual Shell receipts.
+
+Test the preference through a fresh local Host using PowerShell 7. This checks the default and rejects invalid values, selects MXC, starts a second Host, runs one offline workspace command, then switches back to LPAC. The test accepts either a normal runtime or an extracted Debug archive. It uses synthetic data and a local provider.
+
+```powershell
+python -B scripts/tests/windows-sandbox-settings.py --artifact bin/win64 --commit (git rev-parse HEAD)
+python -B scripts/tests/windows-sandbox-settings.py --artifact bin/debug/win64 --commit (git rev-parse HEAD)
+```
 
 For the optional [private Git Bash runtime](../third-party/windows-git/experiments/README.md), set `ACHBIT_DEBUG_MSYS2_DIR` to the absolute path of the staged input in the container, together with `ACHBIT_DEBUG_WINDOWS_MXC=1`. Test the extracted Debug ZIP with the following command. It sets the backend through a disposable profile, leaves the Bash path empty, exercises Git, jobs, terminal input and timeout cleanup, and counts 32 MiB in a paced pipeline.
 
@@ -330,7 +337,7 @@ python -B scripts/tests/windows-mxc-tag-debug.py --artifact bin/debug/win64 --co
 
 The external agent CLI has its own execution contract.
 
-For a single `terminal.stdin` call the Debug kernel owns a ConPTY and launches a short-lived copy of itself in an invocation Job. A private pipe carries the prepared request. The worker starts the Shell through MXC using inherited console handles and returns startup and exit results separately from the merged terminal output. Ordinary calls use MXC pipes with stdin closed.
+For a single `terminal.stdin` call the kernel owns a ConPTY and launches a short-lived copy of itself in an invocation Job. A private pipe carries the prepared request. The worker starts the Shell through MXC using inherited console handles and returns startup and exit results separately from the merged terminal output. Ordinary calls use MXC pipes with stdin closed.
 
 The terminal owner catches its own Ctrl+C event so it can report the child's exit. MSYS dispatches terminal signals to the foreground job. Pasting Ctrl+C as the first input byte can interrupt startup before a script installs its trap. To test interactive signal handling, send the key after observing the foreground process's output on a live pseudoconsole. The one-call input field cannot synchronize on a prompt.
 
@@ -345,7 +352,7 @@ $env:ACHBIT_MXC_TEST_PACKAGE = (Resolve-Path bin/debug/win64).Path
 & $probe --ignored --exact foreground_signals --nocapture
 ```
 
-To test a trusted local HTTP proxy, set `$env:ACHBIT_DEBUG_MXC_PROXY = 'http://127.0.0.1:PORT'` with the actual listener port before starting a new MXC Debug Host. This opts approved workspace network calls into [MXC proxy-only mode](https://github.com/microsoft/mxc/blob/v1.2.0/docs/backends/process-container/networking.md). Only a numeric port from 1 through 65535 is accepted. URLs containing credentials, paths other than a trailing slash, queries or fragments fail before launch. Offline calls stay offline. Remove the variable before starting another Host to restore the previous direct policy.
+Normal builds ignore the Debug proxy and backend environment overrides. To test a trusted local HTTP proxy in Debug, set `$env:ACHBIT_DEBUG_MXC_PROXY = 'http://127.0.0.1:PORT'` with the actual listener port before starting a new MXC Debug Host. This opts approved workspace network calls into [MXC proxy-only mode](https://github.com/microsoft/mxc/blob/v1.2.0/docs/backends/process-container/networking.md). Only a numeric port from 1 through 65535 is accepted. URLs containing credentials, paths other than a trailing slash, queries or fragments fail before launch. Offline calls stay offline. Remove the variable before starting another Host to restore the previous direct policy.
 
 For a listener with a Windows identity, also set `$env:ACHBIT_DEBUG_MXC_PROXY_PEER` to the proxy's package family name or AppContainer profile. The Debug Host sends it as `allowedProxyPeer`, keeps `hostLoopback` denied and retains the exact destination address and port. A peer without an endpoint, an empty peer or a peer containing whitespace is rejected. A mismatched identity can result in a connection timeout. There is no retry with a different policy. Remove both variables before returning to direct mode.
 
@@ -377,10 +384,18 @@ foreach ($backend in 'windows-lpac', 'windows-mxc') {
 }
 ```
 
-The recovery test stalls the control path, retries cancellation on the original Host, observes both workers exiting and checks the archive after a clean restart. A separate destructive fixture deliberately terminates its own new headless Host while a job is parked. Run it only with a disposable profile as created by the script. Add `--terminal` for ConPTY. The expected result is OS process exit, no replay and an explicit `managed_process_cleanup_unconfirmed` on cancellation after restart. The interrupted run stays in `releaseFailed` because the new Host lacks the original cleanup evidence. A pass here does not establish automatic recovery.
+The recovery test stalls the control path, retries cancellation on the original Host, observes both workers exiting and checks the archive after a clean restart.
+
+For managed native Windows workspace shells, a dedicated process holds the sandbox handles. It claims a single authorized invocation over a private pipe. Closing the Host end cancels the job. The owner can finish process cleanup, archive the output and remove scratch after an ungraceful Host exit. A subsequent Host can use this result only while finalizing an accepted cancellation. It matches the original session, run, call, attempt, job, backend and latest active journal revision against the immutable ToolRecord. A successful release retires the temporary record. History reads perform no recovery. Commands and grants are never replayed.
+
+The following fixture deliberately terminates its own disposable headless Host while a job is parked. It checks both original process handles, one terminal update and release before settlement. Add `--terminal` for ConPTY. With `--fault missing`, `--fault wrong` or `--fault incomplete` the fixture deletes, mismatches or removes a cleanup fact from its own transient record. Each fault must yield `managed_process_cleanup_unconfirmed` and keep the run in `releaseFailed`. Loss of both the Host and its execution owner can also leave an unconfirmed run. WSL and Host-scope commands keep their existing lifecycle.
 
 ```powershell
 python -B scripts/tests/windows-process-host-loss-debug.py @pkg --simulate-host-loss --backend windows-mxc
+python -B scripts/tests/windows-process-host-loss-debug.py @pkg --simulate-host-loss --backend windows-lpac --terminal
+foreach ($fault in 'missing', 'wrong', 'incomplete') {
+    python -B scripts/tests/windows-process-host-loss-debug.py @pkg --simulate-host-loss --backend windows-mxc --fault $fault
+}
 ```
 
 #### WSL execution and loopback checks

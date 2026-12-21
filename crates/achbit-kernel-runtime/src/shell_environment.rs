@@ -322,6 +322,9 @@ pub fn find_windows_powershell() -> Option<PathBuf> {
 #[cfg(all(windows, feature = "windows-mxc"))]
 pub fn packaged_msys2() -> std::io::Result<Option<PathBuf>> {
     use std::os::windows::fs::MetadataExt;
+    if !cfg!(feature = "debug-windows-sandbox") {
+        return Ok(None);
+    }
     let image = std::env::current_exe()?;
     let Some(parent) = image.parent() else {
         return Ok(None);

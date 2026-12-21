@@ -123,16 +123,16 @@ case "${1:-}" in
     if [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
       [ "$platform" = windows ] || { printf 'Unsupported Debug container platform: %s\n' "$platform" >&2; exit 2; }
       cargo_features=(--features achbit-kernel-daemon/debug-control,achbit-cli/debug-control)
-      if [ "${ACHBIT_DEBUG_WINDOWS_MXC:-0}" = 1 ]; then
-        # The MXC SDK uses File::try_lock, unavailable in the regular 1.88 toolchain.
-        kernel_toolchain=(+1.93.0)
-        cargo_features+=(--features achbit-kernel-daemon/windows-mxc)
-        if [ -n "${ACHBIT_DEBUG_MSYS2_DIR:-}" ]; then
-          assembly_args+=(--workspace-msys2 "$ACHBIT_DEBUG_MSYS2_DIR")
-        fi
+      if [ "${ACHBIT_DEBUG_WINDOWS_MXC:-0}" = 1 ] && [ -n "${ACHBIT_DEBUG_MSYS2_DIR:-}" ]; then
+        assembly_args+=(--workspace-msys2 "$ACHBIT_DEBUG_MSYS2_DIR")
       fi
       gui_features=(--features debug-control)
       product=Achbit-Debug
+    fi
+    if [ "$platform" = windows ]; then
+      # MXC uses File::try_lock. Keep the default compiler for other targets.
+      kernel_toolchain=(+1.93.0)
+      cargo_features+=(--features achbit-kernel-daemon/windows-mxc)
     fi
     cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" -p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli -p achbit-tui
     if [ "$platform" = windows ]; then

@@ -235,7 +235,7 @@ for (const language of ['zh-CN', 'en-US']) test(`Windows automatic shell shows i
   initial.patchUserSetting = async (key, value) => { writes.push([key, value]); return 'nextRun'; };
   await render(fallback).field.props.onChange('agent.windows.shell', 'windowsPowerShell');
   assert.deepEqual(writes, [['agent.windows.shell', 'windowsPowerShell']]);
-  const backendKey = 'agent.windows.debugSandbox';
+  const backendKey = 'agent.windows.sandbox';
   assert.equal(settingsSearchDefinitions(language, 'windows').some(entry => entry.id === backendKey), false);
   assert.equal(settingsSearchDefinitions(language, 'windows', true).find(entry => entry.id === backendKey)?.category, 'permissions');
   assert.equal(settingsSearchDefinitions(language, 'linux', true).some(entry => entry.id === backendKey), false);

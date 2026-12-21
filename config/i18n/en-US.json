@@ -4311,9 +4311,9 @@
         "gitBash": "Git Bash"
       }
     },
-    "agent.windows.debugSandbox": {
-      "label": "Windows workspace sandbox (Debug)",
-      "description": "Applies to the next native run. Some Windows versions limit directory changes in MXC. One approval can create a lightweight tag for a specific commit. Leave the Git Bash path empty to use the bundled runtime when present.",
+    "agent.windows.sandbox": {
+      "label": "Windows workspace sandbox",
+      "description": "Applies to new native runs. WSL is unaffected. On some systems MXC cannot enter read-only directories or start Git Bash. Failures do not switch to LPAC automatically.",
       "options": {
         "windows-lpac": "LPAC (default)",
         "windows-mxc": "MXC (experimental)"

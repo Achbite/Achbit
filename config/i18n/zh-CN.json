@@ -4311,9 +4311,9 @@
         "gitBash": "Git Bash"
       }
     },
-    "agent.windows.debugSandbox": {
-      "label": "Windows 工作区沙箱（Debug）",
-      "description": "下次本机运行生效。部分 Windows 版本限制 MXC 切换只读目录。MXC 经单次审批可为指定提交新建轻量标签。选择 Git Bash 并留空路径即可使用随包提供的运行库。",
+    "agent.windows.sandbox": {
+      "label": "Windows 工作区沙箱",
+      "description": "下次在本机运行时生效，不影响 WSL。部分系统上 MXC 无法切换只读目录或启动 Git Bash。失败时不会自动切回 LPAC。",
       "options": {
         "windows-lpac": "LPAC（默认）",
         "windows-mxc": "MXC（实验性）"

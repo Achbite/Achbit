@@ -51,7 +51,7 @@ const ADVANCED_STYLE_KEYS = ['agent.responseStyle.detail', 'agent.responseStyle.
 const AGENT_RESPONSE_KEYS = ['agent.responseLanguage', ...STYLE_KEYS.filter(key => !ADVANCED_STYLE_KEYS.includes(key))];
 const AGENT_SHELL_KEYS = ['agent.windows.shell', 'agent.windows.gitBashPath'] as const;
 const windowsShellKeys = (selectable: boolean) =>
-  selectable ? [...AGENT_SHELL_KEYS, 'agent.windows.debugSandbox'] : AGENT_SHELL_KEYS;
+  selectable ? [...AGENT_SHELL_KEYS, 'agent.windows.sandbox'] : AGENT_SHELL_KEYS;
 const AGENT_WORKFLOW_KEYS = ['agent.minimalMode', 'agent.permissions.workspaceMutation', 'agent.permissions.engineeringDecisions'] as const;
 const EXECUTION_KEYS = [
   'agent.permissions.shell',

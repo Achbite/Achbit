@@ -603,7 +603,7 @@ pub(crate) fn default_user_settings() -> Value {
         "agent.contextManagement.thresholdTokens": 500_000,
         "agent.responseLanguage": "auto",
         "agent.windows.shell": "auto",
-        "agent.windows.debugSandbox": "windows-lpac",
+        "agent.windows.sandbox": "windows-lpac",
         "agent.windows.gitBashPath": "",
         "agent.environmentRevision": 0,
         "agent.projectEnvironments": "{}",

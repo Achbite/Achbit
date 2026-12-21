@@ -9,6 +9,7 @@ description = "Achbit local Kernel tool executors."
 
 [features]
 windows-mxc = ["dep:mxc-sdk"]
+debug-windows-sandbox = []
 debug-git-verifier = ["windows-sys/Win32_UI_Shell", "windows-sys/Win32_System_Com"]
 
 [dependencies]

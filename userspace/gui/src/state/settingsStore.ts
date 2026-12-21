@@ -155,7 +155,7 @@ const SETTING_DEFINITION_SCHEMAS: SettingDefinitionSchema[] = [
   { key: 'agent.contextManagement.enabled', group: 'agent', control: 'boolean' },
   { key: 'agent.contextManagement.thresholdTokens', group: 'agent', control: 'number' },
   { key: 'agent.windows.shell', group: 'agent', control: 'select', options: ['auto', 'powershell7', 'windowsPowerShell', 'gitBash'] },
-  { key: 'agent.windows.debugSandbox', group: 'agent', control: 'select', options: ['windows-lpac', 'windows-mxc'] },
+  { key: 'agent.windows.sandbox', group: 'agent', control: 'select', options: ['windows-lpac', 'windows-mxc'] },
   { key: 'agent.windows.gitBashPath', group: 'agent', control: 'text' },
   {
     key: 'agent.responseLanguage',

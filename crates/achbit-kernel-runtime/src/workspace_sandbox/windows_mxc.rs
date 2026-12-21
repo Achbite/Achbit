@@ -179,6 +179,9 @@ impl Network {
         if !approved {
             return Ok(Self::Offline);
         }
+        if !cfg!(feature = "debug-windows-sandbox") {
+            return Ok(Self::Direct);
+        }
         // The host explicitly selects the development proxy. Never infer a
         // change in loopback policy from a Shell's ambient proxy variables.
         let peer = std::env::var_os("ACHBIT_DEBUG_MXC_PROXY_PEER");

@@ -10,7 +10,7 @@ Use the run's recorded target, shell and PATH, plus the project's build instruct
 | Test/build outputs | Plan `writablePaths` for specific output directories, not the project root. An empty list grants no project write directory to the workspace shell. |
 | Optional temporary scripts and logs | Session scratch space retains files across calls. Each shell call has its own temporary directory. |
 | Additional outside files | `requestFileAccess` with exact paths and a reason |
-| Git tags in an ordinary bound repository on native Windows | Shell `requestFileAccess.gitMetadataWrite: ["refs/tags"]` with a reason and approval for this call only. LPAC supports directory entry access. MXC Debug supports creating one lightweight tag. |
+| Git tags in an ordinary bound repository on native Windows | Shell `requestFileAccess.gitMetadataWrite: ["refs/tags"]` with a reason and approval for this call only. LPAC supports directory entry access. MXC supports creating one lightweight tag. |
 | Network in the sandbox | `requestNetworkPermission`; file scope stays unchanged |
 | Host execution | `requestHostPermission`; obtain approval before executing |
 
@@ -26,7 +26,7 @@ Workspace Shell is offline by default, including loopback access. Network grants
 
 On macOS, discovered commands contribute read-only access to their executable symlink chain. An entry inside an installed Node package also contributes that package's directory for sibling modules. This does not grant the enclosing `node_modules`, user home, writes or network. Other runtime dependencies retain the normal explicit file-access path. Normal runs and direct Debug tools use the same resolver.
 
-Native workspace Shell uses macOS `sandbox-exec`, Linux Bubblewrap or Windows LPAC. Select an independent execution target explicitly. For example, a configured WSL2 project runs through its Linux worker and Bubblewrap, which requires supported namespaces. WSL1 lacks this support. A native workspace limits local operations but does not provide a separate virtual machine. A controlled operation such as Debug Git fetch has its own policy and grants no additional Shell access.
+Native workspace Shell uses macOS `sandbox-exec`, Linux Bubblewrap or Windows LPAC by default. Windows also offers experimental MXC. Select an independent execution target explicitly. For example, a configured WSL2 project runs through its Linux worker and Bubblewrap, which requires supported namespaces. WSL1 lacks this support. A native workspace limits local operations but does not provide a separate virtual machine. A controlled operation such as Debug Git fetch has its own policy and grants no additional Shell access.
 
 An unknown execution target, inconsistent saved target or unavailable selected backend never authorizes a switch to another backend, target or Host. Resumed runs retain their recorded target. Changing project settings applies to new runs. Host and independent file tools retain their own permission checks.
 
@@ -48,7 +48,7 @@ In an **offline native Windows workspace** the packaged Kernel puts `libexec/wor
 
 In automatic mode, the selector shows the detected shell name. After installing a shell, select **Refresh environment** to detect it.
 
-MXC-enabled Windows Debug builds offer a Windows workspace sandbox selector under Permissions. LPAC is the default. MXC applies to new native runs. Existing runs keep the original backend on restore. A Host pinned by the Debug environment variable hides the selector. For a package with the [private MSYS2 runtime](../../third-party/windows-git/experiments/README.md), choose MXC and Git Bash and leave the Bash path empty. A custom path takes precedence. Installed Git Bash can fail during MSYS startup. WSL projects use their own Linux environment.
+Both normal and Debug Windows builds offer a Windows workspace sandbox selector under Permissions. LPAC is the default. MXC applies to new native runs. An unavailable backend fails the call without switching backends. Existing runs keep the original backend on restore. A Host pinned by the Debug environment variable hides the selector. For an experimental Debug package with the [private MSYS2 runtime](../../third-party/windows-git/experiments/README.md), choose MXC and Git Bash and leave the Bash path empty. A custom path takes precedence. Installed Git Bash can fail during MSYS startup. WSL projects use their own Linux environment.
 
 On [affected Windows builds](https://github.com/microsoft/mxc/issues/1467), a program calling `SetCurrentDirectoryW` in a read-only workspace can receive error 5. Use PowerShell 7 `Set-Location -LiteralPath` or the private Bash `cd` before launching a new program. The native child starts in the selected directory. Neither method changes the system policy for an already running program.
 
