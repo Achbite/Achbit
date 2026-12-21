@@ -7,6 +7,7 @@
 //! through a whole tree and revoked again on every call. The ledger records them
 //! for an explicit reset (uninstall or `--workspace-sandbox-reset`).
 use super::acl::AclLock;
+use crate::executors::KernelCancellationToken;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use std::sync::OnceLock;
 pub(super) struct State {
     root: PathBuf,
     owner: String,
+    pub(super) cancellation: Option<KernelCancellationToken>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -30,7 +32,16 @@ static STATE: OnceLock<State> = OnceLock::new();
 /// Bind the sandbox to a Achbit data root before its first Shell. Without it,
 /// tools and tests use one fixed per-user default root.
 pub fn configure(root: &Path) -> Result<(), String> {
-    let state = State::open(root)?;
+    configure_with_cancellation(root, None)
+}
+
+/// Only a one-invocation Windows owner supplies a token. Shared Hosts and
+/// maintenance commands must never bind their lifetime to a single request.
+pub fn configure_with_cancellation(
+    root: &Path,
+    cancellation: Option<KernelCancellationToken>,
+) -> Result<(), String> {
+    let state = State::open_with_cancellation(root, cancellation)?;
     let configured = STATE.get_or_init(|| state);
     if configured.root != root {
         return Err(format!(
@@ -61,12 +72,24 @@ pub(super) fn stable_hash(text: &str) -> String {
 
 impl State {
     fn open(root: &Path) -> Result<Self, String> {
-        let _lock = AclLock::acquire()?;
+        Self::open_with_cancellation(root, None)
+    }
+
+    pub(super) fn check_launch(&self) -> Result<(), String> {
+        AclLock::check(self.cancellation.as_ref())
+    }
+
+    fn open_with_cancellation(
+        root: &Path,
+        cancellation: Option<KernelCancellationToken>,
+    ) -> Result<Self, String> {
+        let _lock = AclLock::acquire_for_launch(cancellation.as_ref())?;
         std::fs::create_dir_all(root)
             .map_err(|error| format!("Create Windows sandbox state {}: {error}", root.display()))?;
         let state = Self {
             root: root.to_path_buf(),
             owner: stable_hash(&root.to_string_lossy()),
+            cancellation,
         };
         state.read_entries()?;
         Ok(state)
@@ -123,7 +146,7 @@ impl State {
 
     /// Remember every profile created for this data root, so reset can delete it.
     pub(super) fn record_profile(&self, name: &str) -> Result<(), String> {
-        let _lock = AclLock::acquire()?;
+        let _lock = AclLock::acquire_for_launch(self.cancellation.as_ref())?;
         if self.profiles()?.iter().any(|known| known == name) {
             return Ok(());
         }

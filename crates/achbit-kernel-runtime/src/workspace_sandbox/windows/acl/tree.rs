@@ -17,14 +17,31 @@ fn open(path: &Path, directory: bool) -> io::Result<fs::File> {
 }
 
 pub(super) fn update(path: &Path, sid: PSID, grant: Option<u32>) -> Result<(), String> {
+    update_checked(path, sid, grant, || Ok(()))
+}
+
+pub(super) fn update_checked(
+    path: &Path,
+    sid: PSID,
+    grant: Option<u32>,
+    mut check: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    check()?;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     let root = open(path, meta.is_dir()).map_err(|e| e.to_string())?;
     let mut stack = Vec::new();
-    if node(&root, sid, grant, true)? {
-        stack.push((root, fs::read_dir(path).map_err(|e| e.to_string())?));
+    // The effective access check on the root is the fast path for future
+    // launches. Publish it only after the entire pinned subtree was visited.
+    let defer = meta.is_dir() && grant.is_some();
+    if node(&root, sid, grant, true, defer)? {
+        stack.push((
+            root.try_clone().map_err(|e| e.to_string())?,
+            fs::read_dir(path).map_err(|e| e.to_string())?,
+        ));
     }
     let mut failure = None;
     while let Some((_, children)) = stack.last_mut() {
+        check()?;
         let Some(entry) = children.next() else {
             stack.pop();
             continue;
@@ -46,7 +63,7 @@ pub(super) fn update(path: &Path, sid: PSID, grant: Option<u32>) -> Result<(), S
                 }
                 Err(e) => return Err(format!("Open {}: {e}", path.display())),
             };
-            if node(&file, sid, grant, false)? {
+            if node(&file, sid, grant, false, false)? {
                 Ok(Some((file, fs::read_dir(path).map_err(|e| e.to_string())?)))
             } else {
                 Ok(None)
@@ -60,10 +77,21 @@ pub(super) fn update(path: &Path, sid: PSID, grant: Option<u32>) -> Result<(), S
             }
         }
     }
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(()), Err)?;
+    if defer {
+        check()?;
+        node(&root, sid, grant, true, false)?;
+    }
+    Ok(())
 }
 
-fn node(file: &fs::File, sid: PSID, grant: Option<u32>, root: bool) -> Result<bool, String> {
+fn node(
+    file: &fs::File,
+    sid: PSID,
+    grant: Option<u32>,
+    root: bool,
+    validate_only: bool,
+) -> Result<bool, String> {
     let h = file.as_raw_handle();
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -102,6 +130,9 @@ fn node(file: &fs::File, sid: PSID, grant: Option<u32>, root: bool) -> Result<bo
     }
     if !root && grant.is_some() && control & SE_DACL_PROTECTED != 0 {
         return Ok(false);
+    }
+    if validate_only {
+        return Ok(meta.is_dir());
     }
     let mut retained = Vec::new();
     let mut found = false;

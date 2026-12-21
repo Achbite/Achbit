@@ -6,6 +6,7 @@ use super::os::*;
 use super::profile::sid_string;
 use super::state::{Entry, State};
 use super::windows_policy::{Access, Grant};
+use crate::executors::KernelCancellationToken;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -44,6 +45,7 @@ pub(super) fn ensure(
     let mut lock = None;
     let mut warnings = Vec::new();
     for (grant, sid) in grants {
+        state.check_launch()?;
         let skipped = |reason: String, warnings: &mut Vec<String>| {
             let mut known = UNGRANTABLE
                 .lock()
@@ -108,7 +110,11 @@ pub(super) fn ensure(
             Err(error) => return Err(error),
         }
         if lock.is_none() {
-            lock = Some(AclLock::acquire()?);
+            lock = Some(AclLock::acquire_for_launch(state.cancellation.as_ref())?);
+            // Another worker may have completed this same tree while we waited.
+            if matches!(runtime.allows(&grant.path, mask), Ok(true)) {
+                continue;
+            }
         }
         let handle = match open_for_dacl(&grant.path) {
             Ok(handle) => handle,
@@ -127,7 +133,7 @@ pub(super) fn ensure(
             })?;
         }
         let applied = if propagate {
-            tree::update(&grant.path, *sid, Some(mask))
+            tree::update_checked(&grant.path, *sid, Some(mask), || state.check_launch())
         } else {
             edit(handle.0, *sid, GRANT_ACCESS, mask, NO_INHERITANCE, false)
         }
@@ -445,6 +451,19 @@ impl RuntimeAccess {
 pub(super) struct AclLock(Handle);
 impl AclLock {
     pub(super) fn acquire() -> Result<Self, String> {
+        Self::acquire_for_launch(None)
+    }
+
+    pub(super) fn check(cancel: Option<&KernelCancellationToken>) -> Result<(), String> {
+        if cancel.is_some_and(KernelCancellationToken::is_cancelled) {
+            return Err("Windows workspace launch cancelled before resume".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn acquire_for_launch(
+        cancel: Option<&KernelCancellationToken>,
+    ) -> Result<Self, String> {
         let handle = unsafe {
             CreateMutexW(
                 null(),
@@ -455,12 +474,27 @@ impl AclLock {
         if handle.is_null() {
             return Err(error("Create sandbox ACL mutex"));
         }
-        let handle = Handle(handle);
-        let result = unsafe { WaitForSingleObject(handle.0, 30_000) };
-        if result != WAIT_OBJECT_0 && result != WAIT_ABANDONED {
-            return Err(format!("Acquire sandbox ACL mutex: wait result {result}"));
+        Self::wait(Handle(handle), cancel)
+    }
+
+    fn wait(handle: Handle, cancel: Option<&KernelCancellationToken>) -> Result<Self, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            Self::check(cancel)?;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let slice = if cancel.is_some() { 100 } else { 30_000 };
+            let result =
+                unsafe { WaitForSingleObject(handle.0, (remaining.as_millis() as u32).min(slice)) };
+            match result {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                    let lock = Self(handle);
+                    Self::check(cancel)?;
+                    return Ok(lock);
+                }
+                WAIT_TIMEOUT if std::time::Instant::now() < deadline => continue,
+                _ => return Err(format!("Acquire sandbox ACL mutex: wait result {result}")),
+            }
         }
-        Ok(Self(handle))
     }
 }
 impl Drop for AclLock {
@@ -474,6 +508,30 @@ impl Drop for AclLock {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn contended_launch_observes_cancellation_without_touching_the_global_mutex() {
+        let token = KernelCancellationToken::default();
+        let worker_token = token.clone();
+        let name = wide(&format!("Local\\Achbit.test.{}", random_text()));
+        let held = unsafe { CreateMutexW(null(), 1, name.as_ptr()) };
+        assert!(!held.is_null());
+        let guard = AclLock(Handle(held));
+        let (send, recv) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+            assert!(!handle.is_null());
+            send.send(()).unwrap();
+            AclLock::wait(Handle(handle), Some(&worker_token)).err()
+        });
+        recv.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        token.cancel();
+        let started = std::time::Instant::now();
+        assert!(worker.join().unwrap().unwrap().contains("cancelled"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        drop(guard);
+    }
 
     pub(in super::super) fn contains_sid(path: &Path, sid_text: &str) -> bool {
         let wanted = sid(sid_text).unwrap();
@@ -607,6 +665,20 @@ pub(super) mod tests {
         std::fs::write(&outside, "outside").unwrap();
         std::fs::hard_link(&outside, sub.join("linked")).unwrap();
         let before = [&root, &sub, &file, &outside].map(|p| dacl(p));
+        // Interrupt a real walk, then retry. Partial leaves are covered by
+        // the same reset ledger but the root must not advertise completion.
+        let mut checks = 0;
+        let interrupted = tree::update_checked(&root, caps.sid(0), Some(READ), || {
+            checks += 1;
+            if checks == 4 {
+                Err("cancelled".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        assert_eq!(dacl(&root), before[0]);
+        assert_eq!(dacl(&outside), before[3]);
         tree::update(&root, caps.sid(0), Some(READ)).unwrap();
         assert_eq!(dacl(&outside), before[3]);
         assert!(tree::update(&outside, caps.sid(0), Some(READ)).is_err());

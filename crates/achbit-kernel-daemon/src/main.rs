@@ -165,13 +165,15 @@ fn main() {
 #[cfg(windows)]
 pub(crate) fn configure_workspace_sandbox(
     directories: &achbit_host_connection::UserDirectories,
+    cancellation: Option<achbit_kernel_runtime::executors::KernelCancellationToken>,
 ) -> Result<(), String> {
     achbit_kernel_runtime::executors::suppress_error_dialogs();
-    achbit_kernel_runtime::workspace_sandbox::windows::configure(
+    achbit_kernel_runtime::workspace_sandbox::windows::configure_with_cancellation(
         &directories
             .data_dir
             .join("agent-runtime")
             .join("windows-sandbox"),
+        cancellation,
     )
 }
 
@@ -207,7 +209,7 @@ async fn run() {
         .expect("Resolve Achbit user directories");
     achbit_host_connection::startup::timing("kernel.directories");
     #[cfg(windows)]
-    configure_workspace_sandbox(&user_directories)
+    configure_workspace_sandbox(&user_directories, None)
         .expect("Initialize Windows workspace sandbox state");
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--workspace-sandbox-init") {

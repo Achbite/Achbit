@@ -200,7 +200,6 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
     db.execute_batch("PRAGMA synchronous=FULL;")?;
     claim(&db, &ticket, &Sha256::digest(&line))?;
     drop(line);
-    crate::configure_workspace_sandbox(&directories)?;
     let cancellation = context.cancellation.clone();
     std::thread::Builder::new()
         .name("workspace-owner-lifetime".into())
@@ -208,6 +207,9 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
             let _ = std::io::stdin().read(&mut [0u8; 1]);
             cancellation.cancel();
         })?;
+    // Start watching the control pipe before the first potentially contended
+    // ledger lock. This process owns a single invocation.
+    crate::configure_workspace_sandbox(&directories, Some(context.cancellation.clone()))?;
     context.progress = KernelProgressSink::new(|event| {
         let mut out = std::io::stdout().lock();
         // A disconnected reader cannot prevent cleanup or its durable write.

@@ -38,7 +38,7 @@ pub use acl::capture_tag_grant;
 #[cfg(feature = "windows-mxc")]
 pub(crate) use acl::TagTransaction;
 pub(crate) use runner::Child;
-pub use state::configure;
+pub use state::{configure, configure_with_cancellation};
 
 pub(crate) struct Sandbox {
     profile: profile::Profile,
@@ -149,6 +149,7 @@ impl Sandbox {
             trace,
             |token, _job| {
                 *warnings = acl::ensure(&grants, token, state)?;
+                state.check_launch()?;
                 match (binding, tag.as_slice()) {
                     (None, []) => {}
                     (Some(b), [(g, sid)]) if g.path == b.metadata.join("refs/tags") => {

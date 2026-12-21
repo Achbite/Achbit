@@ -138,7 +138,7 @@ impl TagLease {
             propagate: false,
         };
         let lease = Self { pins, entry };
-        let _lock = AclLock::acquire()?;
+        let _lock = AclLock::acquire_for_launch(state.cancellation.as_ref())?;
         // Ledger first: after an unclean worker exit this unique SID is never
         // issued again, and reset can remove its residual ACE. No broad restore.
         state.record(lease.entry.clone())?;
