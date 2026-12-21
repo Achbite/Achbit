@@ -160,6 +160,21 @@ fn main() {
     runtime.block_on(run());
 }
 
+/// Host, native execution owners and reset must use the same capability
+/// namespace and persistent grant ledger, even when TEMP differs.
+#[cfg(windows)]
+pub(crate) fn configure_workspace_sandbox(
+    directories: &achbit_host_connection::UserDirectories,
+) -> Result<(), String> {
+    achbit_kernel_runtime::executors::suppress_error_dialogs();
+    achbit_kernel_runtime::workspace_sandbox::windows::configure(
+        &directories
+            .data_dir
+            .join("agent-runtime")
+            .join("windows-sandbox"),
+    )
+}
+
 async fn run() {
     if std::env::args().nth(1).as_deref() == Some("--kernel-tool-worker") {
         if let Err(error) = kernel_tool_worker::run() {
@@ -192,17 +207,8 @@ async fn run() {
         .expect("Resolve Achbit user directories");
     achbit_host_connection::startup::timing("kernel.directories");
     #[cfg(windows)]
-    {
-        achbit_kernel_runtime::executors::suppress_error_dialogs();
-        // Sandbox identities and recorded grants belong to this data root.
-        achbit_kernel_runtime::workspace_sandbox::windows::configure(
-            &user_directories
-                .data_dir
-                .join("agent-runtime")
-                .join("windows-sandbox"),
-        )
+    configure_workspace_sandbox(&user_directories)
         .expect("Initialize Windows workspace sandbox state");
-    }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--workspace-sandbox-init") {
         if let Err(error) = achbit_kernel_runtime::workspace_sandbox::windows::request_setup() {

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -154,7 +155,12 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='achbit-win-smoke-', dir=Path(os.environ['LOCALAPPDATA'])/'Temp'))
     print('QA_ROOT=' + str(root), flush=True)
     os.environ.update(TEMP=str(root), TMP=str(root))
-    exercise(f, root, debug)
+    try:
+        exercise(f, root, debug)
+    finally:
+        subprocess.run([os.environ['ACHBIT_E2E_DAEMON'], '--workspace-sandbox-reset'],
+                       env=dict(os.environ, ACHBIT_USER_ROOT=str(root / 'state')),
+                       timeout=180, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 if __name__ == '__main__':

@@ -190,8 +190,8 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
     ) {
         return Err("Expected workspace shell".into());
     }
-    let paths =
-        crate::HostPaths::in_directories(&achbit_host_connection::UserDirectories::resolve()?);
+    let directories = achbit_host_connection::UserDirectories::resolve()?;
+    let paths = crate::HostPaths::in_directories(&directories);
     let db = Connection::open_with_flags(
         paths.tool_record_store_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -200,6 +200,7 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
     db.execute_batch("PRAGMA synchronous=FULL;")?;
     claim(&db, &ticket, &Sha256::digest(&line))?;
     drop(line);
+    crate::configure_workspace_sandbox(&directories)?;
     let cancellation = context.cancellation.clone();
     std::thread::Builder::new()
         .name("workspace-owner-lifetime".into())

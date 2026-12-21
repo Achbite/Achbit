@@ -166,6 +166,13 @@ def exercise(ctl, backend, terminal, fault):
                         and e['payload']['jobIds'] == [active['jobId']] for e in events)
                     and len(list(ctl.tmp.parent.rglob('*-witness.txt'))) == 2)
         qa.until(parked, 45, 'worker or wait not observed')
+        if backend == 'windows-lpac':
+            ledger = ctl.state / 'data/agent-runtime/windows-sandbox/acl-ledger.jsonl'
+            check(ledger.is_file() and any(qa.winpath(json.loads(row)['path']) == ctl.ws
+                                          for row in ledger.read_text(encoding='utf8').splitlines() if row),
+                  'managed workspace grant missing from the Host reset ledger')
+            check(not (ctl.tmp / 'Achbit-windows-sandbox/acl-ledger.jsonl').exists(),
+                  'owner used an independent temporary grant ledger')
         events, _ = ctl.db(sid)
         probe = next(e['payload']['record']['output'] for e in events
                      if e['type'] == 'tool.completed' and e['payload']['record']['toolName'] != 'process')

@@ -553,8 +553,9 @@ impl LocalAgentKernel {
         let start_offset_us = self.clock.origin.elapsed().as_micros();
         let start = Instant::now();
         let result = (|| {
-            #[cfg(all(windows, not(test)))]
-            if let Some((request, job_id)) = _managed {
+            // The unit-test harness cannot re-enter the packaged kernel CLI.
+            #[cfg(windows)]
+            if let Some((request, job_id)) = _managed.filter(|_| !cfg!(test)) {
                 if let Some(owner) =
                     windows_owner::Launch::native(prepared, request, job_id, &context)
                 {
