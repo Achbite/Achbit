@@ -112,6 +112,15 @@ def main():
     args = ap.parse_args()
     target = {'kind': 'wsl', 'distribution': args.distribution, 'worker': args.worker}
     ctl = qa.Control(args)
+    try:
+        exercise(ctl, args, target)
+    finally:
+        if args.native_backend == 'windows-lpac':
+            reset = ctl.run([ctl.kernel, '--workspace-sandbox-reset'], timeout=180)
+            check(reset.returncode == 0, 'Windows LPAC probe cleanup failed')
+
+
+def exercise(ctl, args, target):
     if args.native_backend:
         ctl.env['ACHBIT_DEBUG_WINDOWS_SANDBOX'] = args.native_backend
         status = json.loads(fixture.local(ctl, ctl.kernel, '--workspace-sandbox-status'))

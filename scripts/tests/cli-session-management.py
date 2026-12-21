@@ -138,6 +138,11 @@ def main():
                 finally:
                     release.set()
                     daemon.close()
+                    if os.name == "nt":
+                        # Even a settings read may probe a per-root AppContainer.
+                        subprocess.run([f.DAEMON_BINARY, "--workspace-sandbox-reset"],
+                                       env=dict(os.environ, ACHBIT_USER_ROOT=str(state)),
+                                       check=True, timeout=180, creationflags=subprocess.CREATE_NO_WINDOW)
             finally:
                 server.shutdown()
                 thread.join(5)
