@@ -1,8 +1,7 @@
 PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = DELETE;
-PRAGMA synchronous = FULL;
-PRAGMA user_version = 1;
+
+SAVEPOINT tool_record_initialization;
 
 CREATE TABLE IF NOT EXISTS tool_records (
     record_id TEXT PRIMARY KEY NOT NULL CHECK(length(record_id) > 0),
@@ -34,3 +33,6 @@ CREATE TRIGGER IF NOT EXISTS tool_records_are_not_updated
 BEFORE UPDATE ON tool_records BEGIN
     SELECT RAISE(ABORT, 'tool records are immutable');
 END;
+
+PRAGMA user_version = 1;
+RELEASE tool_record_initialization;

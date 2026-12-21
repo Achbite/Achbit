@@ -2,9 +2,8 @@ use self::admission::{permission_mode, workspace_mutation_mode};
 use self::catalog_lifecycle::catalog_error;
 use self::tool_receipts::{
     approval_reply, cancel_reply, effect_summary, execution_reply, input_rejection_reply,
-    process_effect_names, required_record_string, sqlite_is_empty, tool_record,
-    tool_record_from_execution_result, validate_record_replay, verify_tool_record_store,
-    verify_tool_record_store_version,
+    process_effect_names, required_record_string, tool_record, tool_record_from_execution_result,
+    validate_record_replay,
 };
 mod admission;
 mod catalog_lifecycle;
@@ -12,6 +11,9 @@ mod cleanup_evidence;
 mod execution;
 mod tool_preparation;
 mod tool_receipts;
+mod tool_schema;
+#[cfg(test)]
+mod tool_schema_tests;
 #[cfg(any(windows, test))]
 pub(crate) mod windows_owner;
 use crate::command_denylist::CommandDenylist;
@@ -1168,8 +1170,7 @@ impl LocalToolRecordStore {
                 )
             })?;
         }
-        let existed = path.exists();
-        let connection = Connection::open(path).map_err(|error| {
+        let mut connection = Connection::open(path).map_err(|error| {
             LocalAgentKernelError::new(
                 "tool_record_store_open_failed",
                 format!("Could not open the ToolRecord store: {error}"),
@@ -1185,38 +1186,7 @@ impl LocalToolRecordStore {
             .map_err(|error| {
                 LocalAgentKernelError::new("tool_record_store_pragma_failed", error.to_string())
             })?;
-        let version: u32 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|error| {
-                LocalAgentKernelError::new("tool_record_store_version_failed", error.to_string())
-            })?;
-        match version {
-            0 if !existed || sqlite_is_empty(&connection)? => {
-                connection
-                    .execute_batch(TOOL_RECORD_SCHEMA)
-                    .map_err(|error| {
-                        LocalAgentKernelError::new(
-                            "tool_record_schema_failed",
-                            format!("Could not create the ToolRecord schema: {error}"),
-                        )
-                    })?;
-                verify_tool_record_store(&connection)?;
-                verify_tool_record_store_version(&connection)?;
-            }
-            TOOL_RECORD_STORE_VERSION => {
-                verify_tool_record_store(&connection)?;
-                verify_tool_record_store_version(&connection)?;
-            }
-            other => {
-                let message = format!(
-                    "Unsupported ToolRecord schema {other}. Expected {TOOL_RECORD_STORE_VERSION}."
-                );
-                return Err(LocalAgentKernelError::new(
-                    "tool_record_store_version_unsupported",
-                    message,
-                ));
-            }
-        }
+        tool_schema::initialize(&mut connection, path)?;
         Self::initialize_cleanup_evidence(&connection)?;
         #[cfg(any(windows, test))]
         windows_owner::initialize(&connection)?;

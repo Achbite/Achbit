@@ -80,6 +80,7 @@ Native attempts read their exact Session and run journal. External attempts reta
 
 - If the file does not exist or the database is empty, execute its current creation contract.
 - Catalog and ToolRecord require their respective `user_version` and validate the required schema.
+- ToolRecord creates its schema and sets its version in one transaction. For version 1, it can restore missing indexes and the immutability trigger when the existing definitions match. A missing table requires evidence of an interrupted first initialization, including a pristine database header and no retained outputs or journal references. Conflicting definitions or evidence of prior use block that recovery. Recovery never replaces rows.
 - Session checks the fields it reads from sessions, workspace bindings, events and commands. It preserves the stored `user_version`, including historical values. Event admission checks the event kind.
 - Reject a store that fails its checks. Keep user data in place and surface the original error.
 
