@@ -74,6 +74,8 @@ export interface LocalAgentState {
   catalogStatus: 'pending' | 'ready' | 'error';
   catalogWatchError: string | null;
   sessionStatuses: Record<string, ConversationSessionStatus>;
+  readRunMarkers: Record<string, string>;
+  markRunRead(sessionId: string, marker: string): void;
   statusError: string | null;
   pluginCatalog: PluginCatalogProjection;
   projection: SessionProjection | null;

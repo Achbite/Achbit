@@ -14,6 +14,7 @@ import {
 import type { LocalAgentState, StoreAccess } from './types';
 import { requiredSession, errorMessage } from './selectors';
 import type { ProjectionCache } from './projectionCache';
+import { retainReadRuns } from '../readRunMarkers';
 
 interface CatalogOwner extends StoreAccess {
   subscribe(listener: (state: LocalAgentState, previous: LocalAgentState) => void): () => void;
@@ -317,11 +318,14 @@ export function createCatalog(store: CatalogOwner, cache: ProjectionCache) {
         if (!catalog.deletionFailures?.some(item => item.sessionId === sessionId)) {
           throw new Error('session_delete_retry_unavailable');
         }
-        return mutateCatalog(() => deleteSessionRequest(sessionId, undefined, undefined, source));
+      } else {
+        if (source !== 'archived') requiredSummary(catalog, sessionId);
+        deletionSelection = catalog.sessions.find(item => item.id === selected);
       }
-      if (source !== 'archived') requiredSummary(catalog, sessionId);
-      deletionSelection = catalog.sessions.find(item => item.id === selected);
-      await mutateCatalog(() => deleteSessionRequest(sessionId, undefined, inactivePreview, source === 'sidebar' ? source : undefined));
+      await mutateCatalog(() => deleteSessionRequest(sessionId, undefined,
+        source === 'retryCleanup' ? undefined : inactivePreview, source === 'archived' ? undefined : source));
+      set(state => Object.hasOwn(state.readRunMarkers, sessionId)
+        ? { readRunMarkers: retainReadRuns(state.readRunMarkers, id => id !== sessionId) } : state);
       // Listed sessions (including removed family members) retire together on publication.
       if (source !== 'archived' || get().catalog.sessions.some(item => item.id === sessionId)) return;
       retireSession(sessionId);
