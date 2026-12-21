@@ -37,6 +37,7 @@ pub(super) async fn run_chat(
     render_projection(&mut io::stdout().lock(), &projection).map_err(|error| error.to_string())?;
     println!("{}", crate::language().text("cli.navigationHelp"));
     println!("{}", crate::language().text("cli.chatHelp"));
+    println!("{}", language().text("cli.chatManagement"));
     render_action_required_if_any(&mut io::stdout().lock(), &projection)
         .map_err(|error| error.to_string())?;
     render_pending_agent_decisions(client, &projection).await?;
@@ -56,6 +57,7 @@ pub(super) async fn run_chat(
     let mut rendered_revision = projection.revision;
     let mut rendered_agent_decisions = projection.pending_agent_decisions.clone();
     let mut session_list: Option<Vec<achbit_kernel_client::ConversationSessionSummary>> = None;
+    let mut confirm_delete: Option<(String, String)> = None;
     let mut next_message_profile_id: Option<String> = initial_profile_id.map(str::to_owned);
     let mut prompt_needed = true;
     loop {
@@ -159,13 +161,31 @@ pub(super) async fn run_chat(
         let line = line.map_err(|error| error.to_string())?;
         prompt_needed = true;
         let input = line.trim();
+        if let Some((selector, id)) = confirm_delete.take() {
+            if !manage::confirmed(input) {
+                println!("{}", language().text("cli.deleteCancelled"));
+                continue;
+            }
+            match manage::target(client, &selector).await {
+                Ok(item) if item.id == id => {
+                    match manage::delete(client, &id, Some(&projection.session_id)).await {
+                        Ok(true) => return Ok(Outcome::Done),
+                        Ok(false) => session_list = None,
+                        Err(error) => eprintln!("{error}"),
+                    }
+                }
+                Ok(_) => eprintln!("{}", language().text("cli.exactSession")),
+                Err(error) => eprintln!("{error}"),
+            }
+            continue;
+        }
         if input.is_empty() {
             continue;
         }
         let (command, argument) = conversation_input::slash_command(&line).unwrap_or_default();
         match command {
-            "quit" | "exit" | "help" | "decision" | "sessions" | "new" | "show" | "cancel-plan"
-            | "cancel" | "connections"
+            "quit" | "exit" | "status" | "decision" | "sessions" | "new" | "show"
+            | "cancel-plan" | "cancel" | "connections"
                 if !argument.is_empty() =>
             {
                 eprintln!(
@@ -174,11 +194,43 @@ pub(super) async fn run_chat(
                 );
             }
             "quit" | "exit" => return Ok(Outcome::Done),
-            "help" => println!(
-                "{}\n{}",
-                language().text("cli.chatHelp"),
-                language().text("terminal.keys")
-            ),
+            "help" if !argument.is_empty() => command_help(argument),
+            "help" => {
+                command_help("chat");
+                println!("{}", language().text("terminal.keys"));
+            }
+            "status" => println!("{}", manage::status(&projection)),
+            "config" | "settings" => match settings::Setting::slash(argument) {
+                Ok(change) => match change.run(client).await {
+                    Ok(data) => println!("{data}"),
+                    Err(error) => eprintln!("{error}"),
+                },
+                Err(error) => eprintln!("{error}"),
+            },
+            "rename" | "move" => {
+                match manage::Change::parse(
+                    command,
+                    &[argument.to_string()],
+                    Some(&projection.session_id),
+                    false,
+                ) {
+                    Ok(change) => {
+                        match manage::update(client, &projection.session_id, change.operation).await
+                        {
+                            Ok(()) => session_list = None,
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                    Err(error) => eprintln!("{error}"),
+                }
+            }
+            "delete" => match manage::target(client, argument).await {
+                Ok(session) => {
+                    println!("{}", manage::confirm_prompt(&session));
+                    confirm_delete = Some((argument.into(), session.id));
+                }
+                Err(error) => eprintln!("{error}"),
+            },
             "storage" => match storage::display(client, argument, language()).await {
                 Ok(output) => println!("{output}"),
                 Err(error) => eprintln!("{error}"),
@@ -199,19 +251,24 @@ pub(super) async fn run_chat(
                     Err(error) => eprintln!("{error}"),
                 }
             }
-            "new" | "branch" | "resume" => 'navigate: {
-                let next = if command == "branch" {
+            "new" | "branch" | "fork" | "resume" => 'navigate: {
+                let next = if matches!(command, "branch" | "fork") {
                     session_navigation::branch(language(), client, &projection, argument).await
                 } else if command == "new" {
                     open_session(client, None, workspace, None, recipe, minimal)
                         .await
                         .map_err(|error| format!("/new: {error}"))
                 } else {
-                    let id = match session_navigation::resolve_selector(
-                        language(),
-                        argument,
-                        session_list.as_deref(),
-                    ) {
+                    let result = if argument.parse::<usize>().is_ok() {
+                        session_navigation::resolve_selector(
+                            language(),
+                            argument,
+                            session_list.as_deref(),
+                        )
+                    } else {
+                        manage::resolve(client, argument).await
+                    };
+                    let id = match result {
                         Ok(id) => id,
                         Err(error) => {
                             eprintln!("{error}");

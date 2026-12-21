@@ -264,9 +264,59 @@ impl HttpKernelClient {
     }
 
     pub async fn conversation_catalog(&self) -> KernelClientResult<ConversationCatalog> {
-        let value = self
-            .http
-            .get(self.url("/api/conversation/catalog"))
+        self.catalog_request(self.http.get(self.url("/api/conversation/catalog")))
+            .await
+    }
+
+    fn session_url(&self, id: &str) -> KernelClientResult<String> {
+        if !id.starts_with("session:")
+            || id.len() == "session:".len()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+        {
+            return Err(KernelClientError::Api("invalid session identifier".into()));
+        }
+        Ok(self.url(&format!("/api/conversation/sessions/{id}")))
+    }
+
+    pub async fn rename_session(
+        &self,
+        id: &str,
+        title: &str,
+    ) -> KernelClientResult<ConversationCatalog> {
+        self.catalog_request(
+            self.http
+                .patch(self.session_url(id)?)
+                .json(&json!({"title": title})),
+        )
+        .await
+    }
+
+    pub async fn move_session(
+        &self,
+        id: &str,
+        project: Option<&str>,
+    ) -> KernelClientResult<ConversationCatalog> {
+        self.catalog_request(
+            self.http
+                .patch(self.session_url(id)?)
+                .json(&json!({"projectId": project})),
+        )
+        .await
+    }
+
+    /// Synchronous deletion. Never retry or acknowledge background cleanup on the caller's behalf.
+    pub async fn delete_session(&self, id: &str) -> KernelClientResult<ConversationCatalog> {
+        self.catalog_request(self.http.delete(self.session_url(id)?))
+            .await
+    }
+
+    async fn catalog_request(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> KernelClientResult<ConversationCatalog> {
+        let value = request
             .send()
             .await?
             .error_for_status()?
