@@ -20,10 +20,14 @@ unsafe impl Sync for Profile {}
 
 impl Profile {
     pub(super) fn open(name: &str) -> Result<Self, String> {
-        Self::open_traced(name, &mut super::Trace::native(false))
+        Self::open_traced(name, &mut super::Trace::native(false), None)
     }
 
-    pub(super) fn open_traced(name: &str, trace: &mut super::Trace<'_>) -> Result<Self, String> {
+    pub(super) fn open_traced(
+        name: &str,
+        trace: &mut super::Trace<'_>,
+        cancellation: Option<&crate::executors::KernelCancellationToken>,
+    ) -> Result<Self, String> {
         let wide_name = wide(name);
         let mut sid = null_mut();
         // Userenv can report E_UNEXPECTED while another process is using the
@@ -32,7 +36,7 @@ impl Profile {
         let mut delays = [15, 35, 75].into_iter();
         let result = loop {
             let result = {
-                let _lock = super::acl::AclLock::acquire()?;
+                let _lock = super::acl::AclLock::acquire_for_launch(cancellation)?;
                 unsafe {
                     CreateAppContainerProfile(
                         wide_name.as_ptr(),
@@ -178,6 +182,18 @@ fn capability(name: &str) -> Result<Local, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelled_launch_does_not_open_a_profile() {
+        let token = crate::executors::KernelCancellationToken::default();
+        token.cancel();
+        let name = format!("Achbit.Shell.cancel.{}", std::process::id());
+        let result =
+            Profile::open_traced(&name, &mut super::super::Trace::native(false), Some(&token));
+        assert!(result
+            .err()
+            .is_some_and(|error| error.contains("cancelled")));
+    }
+
     #[test]
     fn fixed_profile_is_reused_and_capabilities_are_deterministic() {
         let name = format!("Achbit.Shell.test{}", std::process::id());

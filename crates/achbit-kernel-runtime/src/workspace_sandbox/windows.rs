@@ -79,7 +79,9 @@ impl Sandbox {
         let profile_name = state.profile_name(files.network_access);
         state.record_profile(&profile_name).map_err(unavailable)?;
         trace.at(Phase::Launch, "profile");
-        let profile = profile::Profile::open_traced(&profile_name, trace).map_err(unavailable)?;
+        let profile =
+            profile::Profile::open_traced(&profile_name, trace, state.cancellation.as_ref())
+                .map_err(unavailable)?;
         trace.at(Phase::Policy, "capabilities");
         let mut names: Vec<String> = windows_policy::capabilities(files.network_access)
             .into_iter()
