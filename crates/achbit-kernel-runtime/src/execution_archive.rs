@@ -8,6 +8,8 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+pub mod history;
+
 const TIMELINE: &str = "timeline.jsonl";
 const COMPRESSED: &str = "timeline.jsonl.gz";
 
@@ -138,35 +140,52 @@ impl ExecutionArchive {
         Ok(())
     }
 
-    /// Only the owner of a newly completed Provider timeline opts in. Keep the
+    /// The live writer opts in only after a successful Provider close. Keep the
     /// original until a verified, durable copy has been published alongside it.
     pub fn compress_completed(mut self) -> io::Result<()> {
         if !matches!(self.state, ArchiveState::Completed) {
             return Err(io::Error::other("timeline did not complete successfully"));
         }
-        let (Some(mut source), Some(path)) = (self.file.take(), self.path.as_ref()) else {
+        let (Some(source), Some(path)) = (self.file.take(), self.path.as_ref()) else {
             return Ok(());
         };
-        let directory = path.parent().expect("archive parent");
-        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-        let written = source.stream_position()?;
-        source.rewind()?;
-        let mut encoder = GzEncoder::new(&mut temp, Compression::fast());
-        if io::copy(&mut source, &mut encoder)? != written {
-            return Err(io::Error::other(
-                "timeline length changed before compression",
-            ));
-        }
-        encoder.finish()?;
-        temp.as_file().sync_all()?;
-        temp.rewind()?;
-        verify_compression(File::open(path)?, temp.as_file())?;
-        temp.persist_noclobber(directory.join(COMPRESSED))?;
-        #[cfg(unix)]
-        File::open(directory)?.sync_all()?;
-        drop(source);
-        std::fs::remove_file(path)
+        publish(source, path, || Ok(()), false).map(|_| ())
     }
+}
+
+fn publish(
+    mut source: File,
+    path: &Path,
+    check: impl Fn() -> io::Result<()>,
+    require_savings: bool,
+) -> io::Result<u64> {
+    let directory = path.parent().expect("archive parent");
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    let written = source.stream_position()?;
+    source.rewind()?;
+    let mut encoder = GzEncoder::new(&mut temp, Compression::fast());
+    if io::copy(&mut source, &mut encoder)? != written {
+        return Err(io::Error::other(
+            "timeline length changed before compression",
+        ));
+    }
+    encoder.finish()?;
+    let compressed = temp.as_file().metadata()?.len();
+    if require_savings && compressed >= written {
+        return Ok(0);
+    }
+    temp.as_file().sync_all()?;
+    temp.rewind()?;
+    check()?;
+    verify_compression(File::open(path)?, temp.as_file())?;
+    check()?;
+    temp.persist_noclobber(directory.join(COMPRESSED))?;
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
+    check()?;
+    drop(source);
+    std::fs::remove_file(path)?;
+    Ok(written.saturating_sub(compressed))
 }
 
 fn verify_compression(mut source: File, compressed: &File) -> io::Result<()> {

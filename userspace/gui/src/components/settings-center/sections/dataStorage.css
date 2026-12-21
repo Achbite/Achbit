@@ -114,3 +114,15 @@ dialog.storage-modal[open] {
   .storage-sheet--manager { height: 90vh; }
   .storage-sheet--manager .storage-scroll, .storage-scroll { flex: 1 0 88px; }
 }
+
+.storage-maintenance .storage-actions { flex-wrap: wrap; }
+.storage-maintenance summary { font-size: var(--ac-font-body); font-weight: var(--ac-weight-medium); }
+.storage-databases { width: 100%; table-layout: fixed; margin-block: 8px; font-size: var(--ac-font-caption); }
+.storage-databases :is(th, td) { padding: 5px 2px; text-align: end; overflow-wrap: anywhere; }
+.storage-databases th { color: var(--ac-muted); font-weight: var(--ac-weight-medium); }
+.storage-databases tr > :first-child { text-align: start; }
+.storage-databases tbody th { color: var(--ac-foreground); }
+.storage-archive-choices label { padding-block: 6px; }
+.storage-archive-choices label > span { flex: 1; min-width: 0; }
+.storage-archive-choices small { color: var(--ac-muted); }
+.storage-archive-choices input { flex-shrink: 0; }

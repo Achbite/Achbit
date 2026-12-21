@@ -2,6 +2,7 @@ import { t } from '../../../i18n';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button, DisclosureSummary, ModalDialog, UiIcon } from '../../../ui-components';
 import { clearPackageCache, storageCounts, storageOverview, storageSessions, type ChatCounts, type StorageFilter, type StorageOverview } from '../../../services/storageManagement';
+import { StorageMaintenance } from './storage/StorageMaintenance';
 import { HistorySettings } from './HistorySettings';
 import { useUiOwner } from '../../../ui-ownership/useUiOwner';
 import { SessionManager } from './StorageSessions';
@@ -207,6 +208,9 @@ export default function DataStorage({ chinese: zh, active }: { chinese: boolean;
       <section className="settings-group">
         <h3 className="settings-card__title">{t(language, 'settings.dataStorage.freeUpSpace')}</h3>
         <div className="settings-card settings-card__body">
+          {storage.databases && <StorageMaintenance databases={storage.databases} identity={identity} language={language}
+            active={active && ready} disabled={!ready || clearing || busy || stale} setClearing={setClearing}
+            refresh={() => { setStale(true); void scan(); }} />}
           <div className="storage-row">
             <div><strong>{cleared ? (t(language, 'settings.dataStorage.cacheCleared')) : (t(language, 'settings.dataStorage.removableCache')) + ' · ' + bytes(storage.reclaimableBytes)}</strong>
               <p className="settings-field__description">{t(language, 'settings.dataStorage.packageRemovalScope')}</p>

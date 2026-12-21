@@ -87,6 +87,10 @@ Native attempts read their exact Session and run journal. External attempts reta
 
 The Session API always publishes a complete `context.composed.messages` array. The SQLite representation can also hold a prefix descriptor in this field. Its `baseV1` identifies one preceding full receipt of the same Session and purpose. `take` and `suffix` reconstruct the array after checking the snapshot digest. Consumers that need individual contributions must resolve that snapshot within the same read transaction. Full rows remain valid. A missing, modified or chained base is a read error. Older binaries without this decoder cannot replay compact rows.
 
+The execution store builds the partial request index on first open. New Session and ToolRecord databases allow incremental vacuum. Existing files keep their vacuum mode until a user confirms maintenance on a reviewed database. Storage totals include free pages once. The Host reports these pages separately from discardable caches. Reclamation never deletes records or targets the usage store.
+
+Historical compression requires explicit selection, a reviewed file set, a settled owner and a completed Provider timeline. Revalidate identities and compare the decompressed bytes before replacing the original. Leave active, incomplete and unowned files in place.
+
 ## Deletion and history boundaries
 
 Deleting a root Session includes its owned descendants and any dedicated review Session identified by the collaboration records. A task still owned by this Host, an unconfirmed external member release, or an independent reference to a private directory blocks deletion for the whole family. The error identifies the task, service, or referencing project or Session. Stop the work or remove the reference before retrying.

@@ -184,3 +184,15 @@ test('cache cleanup distinguishes unconfirmed release from a live task and retai
   assert.match(failure('storage_cache_in_use', false), /running tasks/);
   assert.equal(failure(new Error('EIO reading cache'), true), 'EIO reading cache');
 });
+
+test('maintenance only submits selected server previews, never paths or archive titles', async t => {
+  const { storage, calls } = await fixture(t);
+  await storage.inspectArchives();
+  await storage.compressArchives({ sessionId: 'session:one', preview: 'signed-set', title: 'private', path: 'ignored' });
+  await storage.reclaimDatabase('tools', 'reviewed-pages');
+  assert.deepEqual(calls.map(c => c.body), [
+    { action: 'inspectArchives' }, { action: 'compress', sessionId: 'session:one', preview: 'signed-set' },
+    { action: 'reclaim', database: 'tools', preview: 'reviewed-pages' },
+  ]);
+  assert.ok(calls.every(c => c.method === 'POST' && c.target.pathname === '/api/conversation/storage/maintenance'));
+});
