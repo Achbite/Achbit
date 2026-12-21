@@ -4,6 +4,10 @@ mod cache;
 pub(crate) use cache::register_caches;
 mod inventory;
 mod listing;
+#[cfg(target_os = "macos")]
+mod macos_receipts;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_receipts::upgrade_private_roots;
 mod ownership;
 mod statistics;
 pub(crate) use ownership::{pending_workdir, prepare_root, verify_private_root, ReviewedRoots};

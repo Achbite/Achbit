@@ -157,7 +157,10 @@ impl ConversationCatalog {
             .execute_batch(crate::storage_management::SCHEMA)
             .map_err(|e| e.to_string())?;
         crate::collaboration::scope_domain::bootstrap(&connection)?;
-        Self::read_all(&connection)
+        let catalog = Self::read_all(&connection)?;
+        #[cfg(target_os = "macos")]
+        crate::storage_management::upgrade_private_roots(&connection, path)?;
+        Ok(catalog)
     }
 
     pub(crate) fn write_rows(

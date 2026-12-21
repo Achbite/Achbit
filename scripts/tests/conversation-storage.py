@@ -7,6 +7,7 @@ import http.server
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -303,9 +304,67 @@ def run_storage_checks(root: Path, server, provider) -> None:
                 cleanup.callback(daemon.close)
 
 
+def check_macos_directory_receipts(root: Path) -> None:
+    """Simulate a different device number at the next mount without changing the test volume."""
+    state = root / "mac-receipts"
+    fixture.write_configuration(state, "http://127.0.0.1:1/v1", {})
+    catalog = state / "data/agent-runtime/catalog.sqlite3"
+    with closing(fixture.OwnedDaemon(state)) as daemon:
+        daemon.start()
+        sessions = []
+        for _ in range(7):
+            sid = request(daemon, "/api/conversation/sessions", method="POST", body={})["sessionId"]
+            require(upload(daemon, sid, "input:test", "private")["ok"], "Could not create private attachment")
+            sessions.append(sid)
+        daemon.shutdown()
+
+    first, second, isolated, replaced, unchanged, incomplete, other_volume = sessions
+    with closing(sqlite3.connect(catalog)) as db, db:
+        records = db.execute("SELECT session_id,path,file_key FROM storage_private_roots WHERE kind='attachments'").fetchall()
+        paths = {sid: Path(path) for sid, path, _ in records}
+        original_keys = {sid: key for sid, _, key in records}
+        for sid in sessions:
+            stat = paths[sid].stat()
+            device = stat.st_dev + {unchanged: 0, isolated: 2}.get(sid, 1)
+            key = f"{device}:{stat.st_ino}"
+            if sid == incomplete:
+                key = None
+            if sid == other_volume:
+                key = f"macos:{1:032x}:{stat.st_ino}"
+            db.execute("UPDATE storage_private_roots SET file_key=? WHERE path=?", (key, str(paths[sid])))
+    original = paths[replaced].with_name("original")
+    paths[replaced].rename(original)
+    paths[replaced].mkdir()
+    sentinel = paths[replaced] / "keep"
+    sentinel.write_bytes(b"unrelated")
+
+    with closing(fixture.OwnedDaemon(state)) as daemon:
+        daemon.start()
+        for sid in (isolated, replaced, incomplete, other_volume):
+            result = fixture.api_envelope(daemon.base_url, session_path(sid), token=daemon.token, method="DELETE")
+            require(result.get("error") == "conversation_delete_cleanup_failed"
+                    and "storage_private_root_changed" in result.get("message", ""), f"Wrong deletion result: {result}")
+        with closing(fixture.sqlite_read_only(catalog)) as db:
+            upgraded = dict(db.execute("SELECT session_id,file_key FROM storage_private_roots WHERE kind='attachments'"))
+        for sid in (first, second, unchanged):
+            reply = upload(daemon, sid, "input:test", "private")
+            require(reply["ok"], f"Cannot reuse a verified directory: {reply}")
+            require(upgraded[sid] == original_keys[sid] and upgraded[sid].startswith("macos:"),
+                    "Startup did not restore the volume-bound receipt")
+            request(daemon, session_path(sid), method="DELETE")
+            require(not paths[sid].exists(), "Verified private directory was not cleaned up")
+        require(all(paths[sid].is_dir() for sid in (isolated, incomplete, other_volume))
+                and original.is_dir() and sentinel.read_bytes() == b"unrelated",
+                "Unverified directories must remain untouched")
+        daemon.shutdown()
+    print("[PASS] macOS private directories across device renumbering, insufficient evidence and replacement", flush=True)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="ac-storage-") as temporary:
         root = Path(temporary)
+        if sys.platform == "darwin":
+            check_macos_directory_receipts(root)
         provider = fixture.ProviderState(root)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), ProviderHandler) as server:
             server.provider_state = provider
