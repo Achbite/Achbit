@@ -459,6 +459,33 @@
   background: var(--achbit-context-output);
 }
 
+@media (max-width: 400px) {
+  .achbit-session-model__context-total {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 8px;
+  }
+
+  .achbit-session-model__context-total strong {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    text-align: left;
+  }
+
+  .achbit-session-model__context-sections > button {
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .achbit-session-model__context-sections > button strong {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .achbit-session-model__context-sections > button > span:last-child {
+    grid-column: 2 / -1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .achbit-session-model__composition-segment,
   .achbit-session-model__usage-track > span {

@@ -13,6 +13,7 @@ import {
   buildCapacityMetrics,
   buildCompositionSegments,
   buildRequestSections,
+  displayWindow,
   metricValue,
   metricAriaLabel,
   cacheAriaLabel,
@@ -22,6 +23,15 @@ import {
   percentOf,
   type ContextFocusKey,
 } from './contextUsageMetrics';
+
+// Rounding must not disguise a nonempty, nearly full, or over-target window.
+function windowPercentLabel(percent: number | null): string {
+  if (percent === null) return '';
+  if (percent > 0 && percent < 1) return '<1%';
+  if (percent > 99 && percent < 100) return '>99%';
+  if (percent > 100 && percent < 101) return '>100%';
+  return `${Math.round(percent)}%`;
+}
 
 interface ContextUsageControlProps {
   language: UiLanguage;
@@ -54,24 +64,17 @@ export function ContextUsageControl({
   const retained = contextUsage ? null : retainedReading;
   const displayedUsage = contextUsage ?? retained?.usage ?? null;
   const measuredLabel = retained ? t(language, 'agent.context.lastMeasured') : null;
-  const contextPercent = displayedUsage
-    ? percentOf(
-        displayedUsage.inputTokens + displayedUsage.outputTokens,
-        displayedUsage.contextWindowTokens,
-      )
-    : null;
-  const contextLabel = contextPercent === null
-    ? ''
-    : `${Math.round(contextPercent)}%`;
+  const used = displayedUsage ? displayedUsage.inputTokens + displayedUsage.outputTokens : 0;
+  const contextPercent = displayedUsage ? percentOf(used, displayWindow(displayedUsage)) : null;
+  const fill = Math.min(100, contextPercent ?? 0);
+  const contextLabel = windowPercentLabel(contextPercent);
   const contextTitle = displayedUsage
     ? t(language, 'agent.context.windowUsage', {
-        used: formatTokens(displayedUsage.inputTokens + displayedUsage.outputTokens, language),
-        capacity: formatTokens(displayedUsage.contextWindowTokens, language),
+        used: formatTokens(used, language),
+        capacity: formatTokens(displayWindow(displayedUsage), language),
       })
     : undefined;
-  const triggerPercent = contextPercent !== null && contextPercent > 0 && contextPercent < 1 ? '<1%'
-    : contextPercent !== null && contextPercent > 99 && contextPercent < 100 ? '>99%' : contextLabel;
-  const reading = [measuredLabel, triggerPercent].filter(Boolean).join(' · ');
+  const reading = [measuredLabel, contextLabel].filter(Boolean).join(' · ');
   const hint = useSettingsHelp(!contextOpen && contextTitle ? [reading, contextTitle].filter(Boolean).join(' · ') : null,
     { compact: true, above: true });
   const contextReceipt = retained ? retained.receipt
@@ -192,7 +195,7 @@ export function ContextUsageControl({
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="3.05">
             <circle cx="10" cy="10" r="8" opacity={contextPercent === null ? 0.28 : 0.2} />
             {contextPercent !== null && (
-              <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray="100 100" strokeDashoffset={100 - contextPercent}
+              <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray="100 100" strokeDashoffset={100 - fill}
                 strokeLinecap="round" transform="rotate(-90 10 10)" />
             )}
           </svg>
@@ -225,9 +228,10 @@ export function ContextUsageControl({
               aria-label={contextTitle}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={contextPercent === null ? undefined : Math.round(contextPercent)}
+              aria-valuenow={contextPercent === null ? undefined : Math.round(fill)}
+              aria-valuetext={contextLabel || undefined}
             >
-              <span style={{ width: `${contextPercent ?? 0}%` }} />
+              <span style={{ width: `${fill}%` }} />
             </div>
 
             <div {...identity.part('composition')} className="achbit-session-model__composition-stage">

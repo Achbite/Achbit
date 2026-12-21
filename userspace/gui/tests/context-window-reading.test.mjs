@@ -67,3 +67,41 @@ test('the active context window keeps one measured request across unknown snapsh
   assert.match(await read({ run: { ...run, runId: 'run:handoff', profileId: 'profile:next' }, contextUsage: null,
     contextCompositions: [] }), /disabled=""/, 'another run must not borrow the earlier measurement');
 });
+
+test('the captured working target drives the meter while physical capacity still validates receipts', async t => {
+  const [{ ContextUsageControl }, { isContextUsage }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ContextUsageControl.tsx', '/src/services/local-agent/context.ts',
+  ]);
+  const usage = { runId: 'run:working', providerRequestId: 'req:working', providerRuntimeRef: 'runtime:working',
+    sequence: 3, updatedAt: '2026-12-21T00:00:00Z', inputTokens: 500_000, outputTokens: 100_000,
+    contextWindowTokens: 1_000_000, contextTargetTokens: 512_000 };
+  const render = (sample, language = 'zh-CN', held = false) => renderToStaticMarkup(createElement(ContextUsageControl, {
+    language, contextOpen: true, contextCompositions: [], contextUsage: held ? null : sample,
+    retainedReading: held ? { usage: sample, receipt: null } : null,
+    setContextOpen() {}, rootRef: { current: null }, onToggle() {},
+  }));
+  assert.equal(isContextUsage(usage), true);
+  for (const invalid of [0, 1.5, -1, 1_000_000, 1_000_001, null]) {
+    assert.equal(isContextUsage({ ...usage, contextTargetTokens: invalid }), false);
+  }
+  assert.equal(isContextUsage({ ...usage, inputTokens: 900_001 }), false);
+  const html = render(usage);
+  assert.match(html, /600,000 \/ 512,000 Token/);
+  assert.match(html, />117%<\/span>/);
+  assert.match(html, /已用上下文/);
+  assert.doesNotMatch(html, /模型容量|超出目标|目标用量|1,000,000|88,000/);
+  assert.match(html, /role="progressbar"[^>]*aria-valuenow="100"/);
+  assert.match(html, /stroke-dashoffset="0"/);
+  assert.doesNotMatch(html, /width:117/);
+  const retained = render(usage, 'en-US', true);
+  assert.match(retained, /Last measured/);
+  assert.doesNotMatch(retained, /Model capacity|over target|Target usage|1,000,000|88,000/);
+  assert.match(render(usage, 'en-US'), /Context used/);
+  assert.match(retained, /600,000 \/ 512,000 tokens/);
+  assert.match(render({ ...usage, inputTokens: 412_001 }), /&gt;100%/);
+  const { contextTargetTokens, ...legacy } = usage;
+  assert.equal(isContextUsage(legacy), true);
+  assert.match(render(legacy), /600,000 \/ 1,000,000 Token/);
+  assert.match(render(legacy), />60%<\/span>/);
+  assert.doesNotMatch(render(legacy), /模型容量/);
+});

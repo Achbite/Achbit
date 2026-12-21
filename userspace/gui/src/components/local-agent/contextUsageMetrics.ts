@@ -1,4 +1,4 @@
-import type { ContextCompositionPartitionKind, ContextCompositionProjection, ProviderTokenUsage } from '@achbit/protocol';
+import type { ContextCompositionPartitionKind, ContextCompositionProjection, ContextUsageProjection, ProviderTokenUsage } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import type { InputCacheMetric } from '../../utils/providerUsage';
 
@@ -19,8 +19,14 @@ interface ContextBarSegment {
   truePercent: number;
 }
 
+type WindowUsage = ProviderTokenUsage & Pick<ContextUsageProjection, 'contextTargetTokens'>;
+
+export function displayWindow(usage: WindowUsage): number {
+  return usage.contextTargetTokens ?? usage.contextWindowTokens;
+}
+
 export function buildCapacityMetrics(
-  usage: ProviderTokenUsage | null,
+  usage: WindowUsage | null,
   language: UiLanguage,
 ): ContextDisplayMetric[] {
   const labels = {
@@ -35,37 +41,38 @@ export function buildCapacityMetrics(
       { key: 'free', label: labels.free, tokens: null, percent: null },
     ];
   }
+  const window = displayWindow(usage);
   const freeTokens = Math.max(
     0,
-    usage.contextWindowTokens - usage.inputTokens - usage.outputTokens,
+    window - usage.inputTokens - usage.outputTokens,
   );
   return [
     {
       key: 'input',
       label: labels.input,
       tokens: usage.inputTokens,
-      percent: percentOf(usage.inputTokens, usage.contextWindowTokens),
+      percent: percentOf(usage.inputTokens, window),
       percentScope: 'window',
     },
     {
       key: 'output',
       label: labels.output,
       tokens: usage.outputTokens,
-      percent: percentOf(usage.outputTokens, usage.contextWindowTokens),
+      percent: percentOf(usage.outputTokens, window),
       percentScope: 'window',
     },
     {
       key: 'free',
       label: labels.free,
       tokens: freeTokens,
-      percent: percentOf(freeTokens, usage.contextWindowTokens),
+      percent: percentOf(freeTokens, window),
       percentScope: 'window',
     },
   ];
 }
 
 export function buildCompositionSegments(
-  usage: ProviderTokenUsage | null,
+  usage: WindowUsage | null,
   capacityMetrics: readonly ContextDisplayMetric[],
   requestSections: readonly ContextDisplayMetric[],
 ): ContextBarSegment[] {
@@ -75,7 +82,9 @@ export function buildCompositionSegments(
   const free = capacityMetrics.find((metric) => metric.key === 'free');
   if (!input || !output || !free) return [];
 
-  const inputPercent = precisePercentOf(usage.inputTokens, usage.contextWindowTokens);
+  // The proportions still occupy a single bar after a response crosses the working target.
+  const span = Math.max(displayWindow(usage), usage.inputTokens + usage.outputTokens);
+  const inputPercent = precisePercentOf(usage.inputTokens, span);
   const sectionWeight = requestSections.reduce(
     (total, section) => total + Math.max(0, section.percent ?? 0),
     0,
@@ -91,13 +100,13 @@ export function buildCompositionSegments(
     ...inputSegments,
     {
       metric: output,
-      truePercent: precisePercentOf(usage.outputTokens, usage.contextWindowTokens),
+      truePercent: precisePercentOf(usage.outputTokens, span),
     },
     {
       metric: free,
       truePercent: precisePercentOf(
-        Math.max(0, usage.contextWindowTokens - usage.inputTokens - usage.outputTokens),
-        usage.contextWindowTokens,
+        Math.max(0, span - usage.inputTokens - usage.outputTokens),
+        span,
       ),
     },
   ];
@@ -211,7 +220,7 @@ export function formatPercent(value: number, estimated = false): string {
 
 export function percentOf(value: number, total: number): number | null {
   if (total <= 0) return null;
-  return precisePercentOf(value, total);
+  return Math.max(0, (value / total) * 100);
 }
 
 function precisePercentOf(value: number, total: number): number {
