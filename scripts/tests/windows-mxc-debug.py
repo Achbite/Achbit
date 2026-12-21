@@ -236,8 +236,12 @@ def observations(steps, events):
         out = record.get('output') or {}
         if out.get('job'):
             job_id = out['job']['jobId']
-            job = next(e['payload']['job'] for e in reversed(events) if e['type'] == 'process.updated'
-                       and e['payload']['job']['jobId'] == job_id and e['payload']['job']['status'] != 'active')
+            job = next((e['payload']['job'] for e in reversed(events) if e['type'] == 'process.updated'
+                        and e['payload']['job']['jobId'] == job_id), None)
+            check(job and job['status'] != 'active', ('missing final job receipt', label))
+            # The provider may have received only a running job. Pair the
+            # terminal error and output from that same job for all assertions.
+            record = {**record, 'error': job.get('error')}
             out = job['result'] or {}
         yield label, cid, record, out
 

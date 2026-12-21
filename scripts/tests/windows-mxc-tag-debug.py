@@ -128,7 +128,8 @@ def main():
             else:
                 reason = {'held': 'Create exclusive tag lock', 'blob': 'not a commit',
                           'existing': 'cannot replace', 'packed': 'packed ref conflicts'}[label]
-                check(reason in results[label].get('error', {}).get('message', ''), ('missing refusal', label))
+                refusal = (record.get('error') or {}).get('message', '')
+                check(reason in refusal, ('missing refusal', label))
             print('PASS', args.shell, label, flush=True)
         check({p.name for p in tags.iterdir()} == {'existing', 'held.lock', 'approved', 'update'}, 'residual file')
         check((tags / 'held.lock').read_bytes() == b'foreign' and (tags / 'existing').read_bytes() ==
