@@ -169,7 +169,7 @@ pub(super) async fn activate(app: tauri::AppHandle, page: Page) -> Result<Value,
             || page.surface.reason != "visible"
         {
             return Err(format!(
-                "native_browser_page_not_visible: {}; reason={}; session={}",
+                "native_browser_page_not_visible: {}; reason={}; session={}; activationId={activation_id}",
                 page.preview_id,
                 if page.surface.activation_ack < activation_id {
                     "surfaceNotMounted"

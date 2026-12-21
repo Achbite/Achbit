@@ -33,7 +33,14 @@ export function previewFrameConstraints(frame: PreviewFrame | undefined, width: 
   return { width: frame.contentKind === 'image' ? Math.min(width, height * frame.width / frame.height) : width, maxHeight: height };
 }
 export interface DesktopPreviewTarget { windowId: number; generation?: number; observationId?: string; pid: number; app: string; title: string; width: number; height: number }
-export interface BrowserPreviewTarget { previewId: string; url: string; title?: string; hostInstanceId: string; windowLabel: string; sessionId: string }
+export interface BrowserPreviewTarget { previewId: string; url: string; title?: string; hostInstanceId: string; windowLabel: string; sessionId: string; visibleActivationId?: number | null }
+
+/** A late native layout settles only the timeout for the exact same activation, not a focus or capture failure. */
+export function previewActivationRecovered(target: PreviewWindowTarget | undefined, error: string | undefined) {
+  if (!target || !('previewId' in target) || !target.visibleActivationId || !error) return false;
+  const failure = `native_browser_page_not_visible: ${target.previewId}; reason=surfaceNotMounted; session=${target.sessionId}; activationId=${target.visibleActivationId}`;
+  return error === failure || error === `Error: ${failure}`;
+}
 export const PREVIEW_POSITION_MAX_MS = 900;
 interface NativePointer { x: number; y: number; coordinateSpace: 'target-normalized'; remainingMs: number; sharing?: { state: string } }
 /** Workbench-local deadline. Never trust a clock or a deadline supplied by a remote Host. */

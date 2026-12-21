@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ConversationReaderLayout } from '../../components/local-agent/LocalAgentPanel';
 import type { UiLanguage } from '../../i18n';
-import { targetIdentity, type PreviewWindowTarget } from '../../services/computerPreview';
+import { previewActivationRecovered, targetIdentity, type PreviewWindowTarget } from '../../services/computerPreview';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { Button, CloseButton, ContextMenu, DisclosureSummary, IconButton, PanelHeader, UiIcon } from '../../ui-components';
 import { returnFocusTo, useInteractionFocus } from '../../components/shared/interactionFocus';
@@ -22,12 +22,9 @@ export function FloatingComputerPreview({view,sessionId,runId,language,readerLay
   const [folded,setFold]=useState(false);
   const picture = Boolean(!folded && view.state === 'active' && view.frame && view.target);
   const aspect = picture && view.frame ? view.frame.width / view.frame.height : undefined;
-  const {boundary,getPosition,onMove}=useFloatingPreviewPosition(readerLayout,index,count,aspect,concealed,overlay);
-  const grip=usePreviewMove(getPosition,onMove), interaction=useInteractionFocus();
   const [menu,setMenu]=useState<{x:number;y:number}|null>(null);
   const focusAfterFold=useRef(false);
   const fold=(value:boolean)=>{focusAfterFold.current=true;setMenu(null);setFold(value);};
-  useLayoutEffect(()=>{if(focusAfterFold.current){focusAfterFold.current=false;boundary.current?.querySelector<HTMLElement>('.computer-target-preview__target,.computer-target-preview__fold')?.focus({preventScroll:true});}},[folded,boundary]);
   const details=useRef<HTMLDetailsElement>(null), summary=useRef<HTMLElement>(null);
   const [request,setRequest]=useState<{id:string;pending:boolean;error?:string}|null>(null), busy=useRef<AbortController|null>(null);
   useLayoutEffect(()=>{setRequest(null);setMenu(null);return()=>{busy.current?.abort();busy.current=null;};},[sessionId,runId,exact]);
@@ -35,6 +32,12 @@ export function FloatingComputerPreview({view,sessionId,runId,language,readerLay
   const current=exact && request?.id===exact ? request : null;
   const {title,source,state,browser,issues}=presentWindow(view,language,current?.error,windowKey==='browser'?'browser':undefined);
   const issue=issues[0], mediaId=`${identity.instanceId}-picture`;
+  const diagnostics = picture && !!issue;
+  const {boundary,getPosition,onMove}=useFloatingPreviewPosition(readerLayout,index,count,aspect,concealed,overlay,diagnostics);
+  const grip=usePreviewMove(getPosition,onMove), interaction=useInteractionFocus();
+  useLayoutEffect(()=>{if(focusAfterFold.current){focusAfterFold.current=false;boundary.current?.querySelector<HTMLElement>('.computer-target-preview__target,.computer-target-preview__fold')?.focus({preventScroll:true});}},[folded,boundary]);
+  const recovered = previewActivationRecovered(view.target, current?.error);
+  useLayoutEffect(() => { if (recovered) setRequest(null); }, [recovered]);
   let subtitle = view.frame || !view.target || folded ? state : source;
   if (folded && issue) subtitle=issue.label;
   if (current?.pending) subtitle=label.opening;
@@ -52,9 +55,9 @@ export function FloatingComputerPreview({view,sessionId,runId,language,readerLay
   const closeControl = <CloseButton {...identity.part('close')} size="compact" className="computer-target-preview__close" aria-label={`${label.close} · ${title}`}
     onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.preventDefault();e.stopPropagation();onDismiss();}}/>;
   return <div {...identity.part('card')} ref={boundary} className="computer-target-preview__card" data-window-key={windowKey}
-    data-raised={raised} data-folded={folded} data-picture={picture ? true : undefined} hidden={concealed} aria-label={`${source} · ${title}`} style={{zIndex:level??(raised?1:0)}}
+    data-raised={raised} data-folded={folded} data-picture={picture ? true : undefined} data-diagnostics={diagnostics || undefined} hidden={concealed} aria-label={`${source} · ${title}`} style={{zIndex:level??(raised?1:0)}}
     onPointerEnter={onRaise} onPointerDownCapture={onRaise} onFocusCapture={onRaise}
-    onContextMenu={e=>{if(!picture)return;e.preventDefault();onRaise();setMenu({x:e.clientX,y:e.clientY});}}
+    onContextMenu={e=>{if(!picture||details.current?.contains(e.target as Node))return;e.preventDefault();onRaise();setMenu({x:e.clientX,y:e.clientY});}}
     onKeyDown={e=>{
       if(e.nativeEvent.isComposing||e.keyCode===229)return;
       if(picture && (e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey)){e.preventDefault();const r=e.currentTarget.getBoundingClientRect();setMenu({x:r.left+8,y:r.bottom-8});return;}

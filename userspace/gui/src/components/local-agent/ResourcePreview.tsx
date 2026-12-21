@@ -283,6 +283,9 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
     return () => { ended = true; dispose?.(); };
   }, [sessionId]);
   const activationTarget = useRef(openTarget); activationTarget.current = openTarget;
+  // Keep the request across selection, lazy mounting and bindSurface. An inactive tab
+  // cannot consume a one-shot layout event until React commits its active state.
+  const [activation, setActivation] = useState<NativePage | null>(null);
   useEffect(() => {
     if (!hasNativeBrowser()) return;
     let ended = false;
@@ -294,8 +297,8 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
           activationId: page.surface.activationId, reason: 'sessionNotSelected' }).catch(reason => setError(String(reason)));
         return;
       }
+      setActivation(page);
       activationTarget.current({ kind: 'browser', previewId: page.previewId });
-      window.dispatchEvent(new CustomEvent('achbit:browser-layout', { detail: page }));
     }).then(dispose => { if (ended) dispose(); else unlisten = dispose; })
       .catch(reason => { if (!ended) setError(String(reason)); });
     return () => { ended = true; unlisten?.(); };
@@ -380,6 +383,7 @@ export function useResourcePreview(sessionId: string | null, navigation?: Reader
   };
   return {
     ...live,
+    activation: activation?.sessionId === sessionId ? activation : null,
     expanded, pane,
     width,
     treeVisible,
@@ -550,6 +554,7 @@ export function ResourcePreview({
                 <NativeBrowserPreview
                   sessionId={preview.sessionId}
                   active={preview.visible && preview.activeId === tab.id}
+                  activation={preview.activation}
                   onReady={(page, binding) => preview.ready(tab.id, page, binding)}
                   onClosed={() => preview.removeTab(tab.id)}
                   onRequestClose={() => preview.closeTab(tab.id)}
