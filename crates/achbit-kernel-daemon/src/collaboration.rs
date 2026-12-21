@@ -335,6 +335,7 @@ fn attach_journal(conn: &Connection, s: &FsPath) -> R<()> {
             .map_err(|_| Failure("Invalid Session journal path".into()))?;
         uri.set_query(Some("mode=ro"));
         conn.execute("ATTACH DATABASE ?1 AS journal", [uri.as_str()])?;
+        crate::local_agent_store::context_storage::register(conn)?;
     }
     Ok(())
 }

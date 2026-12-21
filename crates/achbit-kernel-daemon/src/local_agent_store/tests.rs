@@ -139,6 +139,7 @@ fn settings_commit(command_id: &str) -> Value {
     })
 }
 
+mod context_storage;
 mod history;
 mod permissions;
 mod provider;

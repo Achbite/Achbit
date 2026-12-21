@@ -24,15 +24,24 @@ pub(crate) struct ReadingFactsEncoder {
 // unknown context shapes remain ordinary raw records; never search for a textual marker.
 #[derive(Deserialize)]
 struct ContextField<'a> {
+    #[serde(default, borrow)]
+    purpose: Option<&'a str>,
     #[serde(borrow)]
     messages: Vec<&'a RawValue>,
 }
 
 fn element_ranges(payload: &str) -> Option<Vec<Range<usize>>> {
+    message_ranges(payload, None)
+}
+
+pub(super) fn message_ranges(payload: &str, expected: Option<&str>) -> Option<Vec<Range<usize>>> {
     if !payload.trim_start().starts_with('{') {
         return None;
     }
     let field: ContextField = serde_json::from_str(payload).ok()?;
+    if expected.is_some() && expected != field.purpose {
+        return None;
+    }
     Some(
         field
             .messages

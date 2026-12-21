@@ -27,6 +27,7 @@ use self::session_inputs::{
 };
 mod authorizations;
 mod commands;
+pub(crate) mod context_storage;
 mod context_validation;
 mod event_validation;
 mod event_writes;
@@ -79,6 +80,7 @@ impl LocalAgentStoreError {
 pub(crate) struct LocalAgentJournal {
     path: Arc<Path>,
     connection_id: Arc<str>,
+    context_snapshots: Arc<context_storage::SnapshotCache>,
     pub(crate) reader: SessionCatalogReader,
     permissions: Arc<RwLock<KernelPermissionModel>>,
 }
@@ -360,6 +362,7 @@ fn open_session_store(path: &Path) -> Result<Connection, LocalAgentStoreError> {
         crate::history::create_empty(&connection)
             .map_err(sql_error("history_schema_create_failed"))?;
     }
+    context_storage::register(&connection).map_err(sql_error("session_context_decoder_failed"))?;
     verify_session_store(&connection)?;
     Ok(connection)
 }
@@ -480,18 +483,21 @@ impl LocalAgentJournal {
         let connection = open_session_store(path)?;
         // Index the kind together with JSON validity. Old stores build this once on the
         // execution thread; SQLite maintains it with each journal append afterwards.
-        let has_replay_index: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='session_events_permission_replay')",
+        let has_indexes: bool = connection.query_row(
+            "SELECT count(*)=2 FROM sqlite_schema WHERE type='index' AND name IN ('session_events_permission_replay','session_context_request')",
             [], |row| row.get(0),
         ).map_err(sql_error("session_store_index_create_failed"))?;
-        if !has_replay_index {
+        if !has_indexes {
             // A long transcript uses this independent connection. Finish its transaction
             // before taking SQLite's exclusive schema lock during an upgrade.
             let _catalog_guard = catalog.map(SessionCatalogReader::lock).transpose()?;
             #[cfg(target_os = "macos")]
             let _ = advise_replay_index_scan(path); // Advisory only. SQLite owns validation and errors.
             connection.execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS session_events_permission_replay ON session_events({INDEXED_EVENT_TYPE})"
+                "CREATE INDEX IF NOT EXISTS session_events_permission_replay ON session_events({INDEXED_EVENT_TYPE});
+                 CREATE INDEX IF NOT EXISTS session_context_request
+                   ON session_events(session_id,run_id,json_extract(payload_json,'$.providerRequestId'),sequence)
+                   WHERE event_type='context.composed';"
             )).map_err(sql_error("session_store_index_create_failed"))?;
         }
         let mut permissions = KernelPermissionModel::default();
@@ -544,6 +550,7 @@ impl LocalAgentJournal {
         permissions.finish_restore();
         Ok(Self {
             connection_id: random_id("journal")?.into(),
+            context_snapshots: Arc::default(),
             path: path.into(),
             reader: SessionCatalogReader(Arc::new(Mutex::new(connection))),
             permissions: Arc::new(RwLock::new(permissions)),
@@ -661,7 +668,11 @@ impl LocalAgentJournal {
             }
         });
         let event = strip_null_object_fields(event);
-        let committed = insert_event(&transaction, validate_new_event(&event, true)?)?;
+        let committed = insert_event(
+            &transaction,
+            &self.context_snapshots,
+            validate_new_event(&event, true)?,
+        )?;
         if let Some(origin) = branch {
             if agent_context.is_some() {
                 return Err(LocalAgentStoreError::new(
@@ -843,7 +854,7 @@ impl LocalAgentJournal {
             .map_err(sql_error("session_event_transaction_failed"))?;
         let mut committed = Vec::with_capacity(events.len());
         for event in validated_events {
-            committed.push(insert_event(&transaction, event)?);
+            committed.push(insert_event(&transaction, &self.context_snapshots, event)?);
         }
         self.commit_with_permissions(transaction, &committed, "session_event_commit_failed")?;
         Ok(committed)
@@ -947,6 +958,7 @@ impl LocalAgentJournal {
         for event in events {
             committed.push(insert_event(
                 &transaction,
+                &self.context_snapshots,
                 validate_new_event(event, false)?,
             )?);
         }

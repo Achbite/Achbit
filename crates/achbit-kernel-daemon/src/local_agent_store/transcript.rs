@@ -54,7 +54,10 @@ const TRANSCRIPT_EVENTS_SQL: &str = "WITH selected AS (
     CASE WHEN json_extract(e.payload_json,'$.providerRequestId') IN (SELECT request_id FROM legacy_turns)
       AND EXISTS (SELECT 1 FROM job_sources WHERE run_id=e.run_id AND sequence<e.sequence)
     THEN json_object('processResultContributionIds',(SELECT json_group_array(json_extract(m.value,'$.contributionId'))
-       FROM json_each(e.payload_json,'$.messages') m
+       FROM json_each(CASE WHEN json_type(e.payload_json,'$.messages')='object'
+            THEN achbit_context(e.payload_json,e.sequence,(SELECT b.payload_json FROM session_events b
+              WHERE b.session_id=e.session_id AND b.sequence=json_extract(e.payload_json,'$.messages.baseV1') AND b.event_type='context.composed'))
+            ELSE e.payload_json END,'$.messages') m
        WHERE json_extract(m.value,'$.contributionId') IN (
            SELECT id FROM job_sources WHERE run_id=e.run_id AND sequence<e.sequence
            UNION ALL SELECT 'process-resume:'||id FROM job_sources WHERE run_id=e.run_id AND sequence<e.sequence AND id LIKE 'tool-result:%')))
@@ -518,6 +521,7 @@ mod tests {
         let path = dir.path().join("legacy.sqlite");
         let journal = LocalAgentJournal::open(&path).unwrap();
         let conn = Connection::open(&path).unwrap();
+        context_storage::register(&conn).unwrap();
         let steps = |count: i64| {
             let id = format!("session:legacy-{count}");
             journal
@@ -590,6 +594,7 @@ mod tests {
         let path = dir.path().join("history.sqlite");
         let journal = LocalAgentJournal::open(&path).unwrap();
         let conn = Connection::open(&path).unwrap();
+        context_storage::register(&conn).unwrap();
         let steps = |count: i64| {
             let id = format!("session:tail-{count}");
             journal

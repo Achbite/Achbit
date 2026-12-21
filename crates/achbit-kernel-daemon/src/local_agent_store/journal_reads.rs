@@ -7,7 +7,9 @@ impl LocalAgentJournal {
         session_id: &str,
         after: u64,
     ) -> Result<Vec<Value>, LocalAgentStoreError> {
-        self.read_event_rows::<Value>(session_id, after).map(|rows| {
+        self.select_event_rows::<Value>(session_id, after, true, |_, _, raw, restored| {
+            serde_json::from_str(restored.as_deref().unwrap_or(raw)).map(Some)
+        }).map(|rows| {
             rows.into_iter().map(|row| {
                 let mut event = json!({"schemaVersion": row.schema_version,
                     "eventId": row.event_id, "sessionId": row.session_id,
@@ -40,7 +42,14 @@ impl LocalAgentJournal {
     ) -> Result<JournalEventPublication, LocalAgentStoreError> {
         // Stored payloads are already JSON. Validate their syntax and serialize
         // them directly, without constructing and re-encoding a second tree.
-        let value = self.read_event_rows(session_id, after)?;
+        let value = self.select_event_rows(session_id, after, true, |_, _, raw, restored| {
+            // Reuse the reconstructed allocation. RawValue validates both paths.
+            match restored {
+                Some(owned) => serde_json::value::RawValue::from_string(owned),
+                None => serde_json::from_str(raw),
+            }
+            .map(Some)
+        })?;
         let permissions = self.permission_model()?.publication(session_id, true);
         Ok(JournalEventPublication {
             value,
@@ -58,32 +67,33 @@ impl LocalAgentJournal {
         let mut created = false;
         // Validate every original payload with the same decoder, including rows
         // outside the selected view. Keep syntax errors ahead of replay errors.
-        let value = self.select_event_rows(session_id, 0, |sequence, kind, payload| {
-            revision += 1;
-            gap |= sequence != revision;
-            if revision == 1 {
-                created = kind == "session.created";
-            }
-            // Session owns editing and approval visibility in activeConversationEvents.
-            if kind == "provider.turn.settled" {
-                return message_audience(payload);
-            }
-            if matches!(
-                kind,
-                "session.created"
-                    | "run.started"
-                    | "conversation.revised"
-                    | "message.committed"
-                    | "narrative.committed"
-                    | "approval.requested"
-                    | "approval.resolved"
-                    | "approval.revoked"
-            ) {
-                return serde_json::from_str(payload).map(Some);
-            }
-            // Keep corruption diagnostics even for rows outside this view.
-            serde_json::from_str::<&serde_json::value::RawValue>(payload).map(|_| None)
-        })?;
+        let value =
+            self.select_event_rows(session_id, 0, false, |sequence, kind, payload, _| {
+                revision += 1;
+                gap |= sequence != revision;
+                if revision == 1 {
+                    created = kind == "session.created";
+                }
+                // Session owns editing and approval visibility in activeConversationEvents.
+                if kind == "provider.turn.settled" {
+                    return message_audience(payload);
+                }
+                if matches!(
+                    kind,
+                    "session.created"
+                        | "run.started"
+                        | "conversation.revised"
+                        | "message.committed"
+                        | "narrative.committed"
+                        | "approval.requested"
+                        | "approval.resolved"
+                        | "approval.revoked"
+                ) {
+                    return serde_json::from_str(payload).map(Some);
+                }
+                // Keep corruption diagnostics even for rows outside this view.
+                serde_json::from_str::<&serde_json::value::RawValue>(payload).map(|_| None)
+            })?;
         let failure = if gap {
             Some("session_event_sequence_gap")
         } else if revision == 0 {
@@ -104,21 +114,12 @@ impl LocalAgentJournal {
         })
     }
 
-    fn read_event_rows<Payload: serde::de::DeserializeOwned>(
-        &self,
-        session_id: &str,
-        after: u64,
-    ) -> Result<Vec<JournalEvent<Payload>>, LocalAgentStoreError> {
-        self.select_event_rows(session_id, after, |_, _, payload| {
-            serde_json::from_str(payload).map(Some)
-        })
-    }
-
     fn select_event_rows<Payload>(
         &self,
         session_id: &str,
         after: u64,
-        mut select: impl FnMut(i64, &str, &str) -> serde_json::Result<Option<Payload>>,
+        include_contexts: bool,
+        mut select: impl FnMut(i64, &str, &str, Option<String>) -> serde_json::Result<Option<Payload>>,
     ) -> Result<Vec<JournalEvent<Payload>>, LocalAgentStoreError> {
         validate_id("sessionId", session_id)?;
         let connection = self.lock()?;
@@ -147,6 +148,7 @@ impl LocalAgentJournal {
         let mut rows = statement
             .query(params![session_id, after])
             .map_err(&read_error)?;
+        let mut contexts = context_storage::Reader::new(&self.context_snapshots);
         let mut events = Vec::new();
         while let Some(row) = rows.next().map_err(&read_error)? {
             // Borrow the payload from the active SQLite row. In particular, an ignored
@@ -161,6 +163,11 @@ impl LocalAgentJournal {
             let occurred_at = row.get(3).map_err(&read_error)?;
             let run_id = row.get(4).map_err(&read_error)?;
             let call_id = row.get(5).map_err(&read_error)?;
+            let restored = if event_type == "context.composed" {
+                contexts.restore(&connection, session_id, sequence, payload, include_contexts)?
+            } else {
+                None
+            };
             let corrupt = |error: serde_json::Error| {
                 decode_json(payload, "session_event_corrupt")
                     .err()
@@ -171,7 +178,9 @@ impl LocalAgentJournal {
                         )
                     })
             };
-            let Some(payload) = select(sequence, &event_type, payload).map_err(corrupt)? else {
+            let Some(payload) =
+                select(sequence, &event_type, payload, restored).map_err(corrupt)?
+            else {
                 continue;
             };
             events.push(JournalEvent {

@@ -83,6 +83,10 @@ Native attempts read their exact Session and run journal. External attempts reta
 - Session checks the fields it reads from sessions, workspace bindings, events and commands. It preserves the stored `user_version`, including historical values. Event admission checks the event kind.
 - Reject a store that fails its checks. Keep user data in place and surface the original error.
 
+## Journal storage and maintenance
+
+The Session API always publishes a complete `context.composed.messages` array. The SQLite representation can also hold a prefix descriptor in this field. Its `baseV1` identifies one preceding full receipt of the same Session and purpose. `take` and `suffix` reconstruct the array after checking the snapshot digest. Consumers that need individual contributions must resolve that snapshot within the same read transaction. Full rows remain valid. A missing, modified or chained base is a read error. Older binaries without this decoder cannot replay compact rows.
+
 ## Deletion and history boundaries
 
 Deleting a root Session includes its owned descendants and any dedicated review Session identified by the collaboration records. A task still owned by this Host, an unconfirmed external member release, or an independent reference to a private directory blocks deletion for the whole family. The error identifies the task, service, or referencing project or Session. Stop the work or remove the reference before retrying.

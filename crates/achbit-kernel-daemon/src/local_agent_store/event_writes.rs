@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn insert_event(
     transaction: &Transaction<'_>,
+    snapshots: &context_storage::SnapshotCache,
     event: ValidatedNewEvent<'_>,
 ) -> Result<Value, LocalAgentStoreError> {
     let ValidatedNewEvent(event) = event;
@@ -18,6 +19,12 @@ pub(super) fn insert_event(
     let event_id = random_id("event")?;
     let occurred_at = crate::now_text();
     let payload = event.get("payload").expect("validated payload");
+    let encoded = encode_json(payload, "session_event_encode_failed")?;
+    let encoded = if event_type == "context.composed" {
+        context_storage::encode(transaction, snapshots, session_id, sequence, encoded)?
+    } else {
+        encoded
+    };
     transaction
         .execute(
             "INSERT INTO session_events(
@@ -31,7 +38,7 @@ pub(super) fn insert_event(
                 event_type,
                 event.get("runId").and_then(Value::as_str),
                 event.get("callId").and_then(Value::as_str),
-                encode_json(payload, "session_event_encode_failed")?,
+                encoded,
                 occurred_at,
             ],
         )

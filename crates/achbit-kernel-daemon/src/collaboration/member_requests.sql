@@ -25,7 +25,9 @@ SELECT json_object('id',id,'sequence',seq,'createdAt',at,'purpose',purpose,'comp
     'outcome',coalesce(json_extract(result,'$.outcome'),'awaitingSettlement'),'model',json_extract(provider,'$.model'),
     'profileId',json_extract(provider,'$.profileId'),'apiSurface',json_extract(provider,'$.apiSurface'),
     'providerRuntimeRef',coalesce(json_extract(result,'$.providerRuntimeRef'),json_extract(provider,'$.providerRuntimeRef')),
-    'inputCount',json_array_length(context,'$.messages'),'errorCode',json_extract(result,'$.error.code'),'errorMessage',substr(json_extract(result,'$.error.message'),1,2048),
+    'inputCount',CASE WHEN json_type(context,'$.messages')='object'
+        THEN json_extract(context,'$.messages.take')+json_array_length(context,'$.messages.suffix')
+        ELSE json_array_length(context,'$.messages') END,'errorCode',json_extract(result,'$.error.code'),'errorMessage',substr(json_extract(result,'$.error.message'),1,2048),
     'toolCallIds',json(coalesce(json_extract(result,'$.orderedCallIds'),
          (SELECT json_group_array(json_extract(value,'$.callId')) FROM json_each(result,'$.toolCallInputs') WHERE json_type(value,'$.callId')='text'),'[]')))
 FROM joined ORDER BY seq DESC

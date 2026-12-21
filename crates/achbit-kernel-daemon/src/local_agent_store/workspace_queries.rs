@@ -206,7 +206,7 @@ impl LocalAgentJournal {
             .prepare(
                 "SELECT sequence, payload_json FROM session_events
              WHERE session_id=?1 AND run_id=?2 AND event_type='context.composed'
-             AND json_extract(payload_json, '$.providerRequestId')=?3",
+             AND json_extract(payload_json, '$.providerRequestId')=?3 ORDER BY sequence LIMIT 1",
             )
             .map_err(sql_error("session_request_workspace_read_failed"))?
             .query_row(params![session_id, run_id, provider_request_id], |row| {
