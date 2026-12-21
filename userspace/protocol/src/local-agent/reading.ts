@@ -90,7 +90,7 @@ export type OverviewFact =
   | Extract<SessionEvent, { type: 'context.updated' | 'artifacts.presented' | 'todo.updated' | 'conversation.revised' }>
   | (Pick<SessionEvent, 'sessionId' | 'sequence' | 'occurredAt'> & {runId: string} & (
     | { type: 'provider.turn.settled'; payload: {providerRequestId: string; purpose: string; hosted: boolean} }
-    | { type: 'run.started'; payload: {boundary: number | null} }
+    | { type: 'run.started'; payload: { boundary: number | null; contextTargetTokens?: number | null } }
     | { type: 'run.settled'; payload: {outcome: RunSettlement['outcome']} }
     | { type: 'message.committed'; payload: object }
     | { type: 'tool.completed'; payload: {record: ToolExecutionRecord} }

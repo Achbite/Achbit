@@ -676,6 +676,7 @@ pub(super) fn validate_provider_runtime_snapshot(
             "inputTokenCalibrationKey",
             "continuationKey",
             "contextTargetTokens",
+            "maxInputTokens",
             "minimumOutputTokens",
         ],
     )?;
@@ -699,6 +700,15 @@ pub(super) fn validate_provider_runtime_snapshot(
     validate_runtime_identity("profileId", profile_id)?;
     let context_window_tokens = required_u64(provider, "contextWindowTokens")?;
     let max_output_tokens = required_u64(provider, "maxOutputTokens")?;
+    if provider.get("maxInputTokens").is_some() {
+        let limit = required_u64(provider, "maxInputTokens")?;
+        if limit == 0 || limit > context_window_tokens {
+            return Err(LocalAgentStoreError::new(
+                "session_event_invalid",
+                "maxInputTokens must be positive and within the model window.",
+            ));
+        }
+    }
     if provider.get("minimumOutputTokens").is_some() {
         let minimum = required_u64(provider, "minimumOutputTokens")?;
         if minimum == 0 || minimum > max_output_tokens {

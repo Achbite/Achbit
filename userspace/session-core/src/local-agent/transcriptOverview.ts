@@ -64,7 +64,9 @@ export async function ownOverview(journal: JournalPort, id: string, includeDetai
       ...(end ? { outcome: end.payload.outcome, completedAt: end.occurredAt } : {}) };
   }
   const rawReceipt = sample && includeDetails ? await journal.readWindowPartitions(id, sample.sequence) : null;
+  const target = sample && starts.get(sample.runId)?.payload.contextTargetTokens;
   const measurement = sample && rawReceipt ? { usage: { ...sample.payload, sequence: sample.sequence, runId: sample.runId,
+    ...(target != null ? { contextTargetTokens: target } : {}),
     updatedAt: sample.occurredAt }, receipt: { sequence: rawReceipt.sequence, partitions: estimatePartitionTokens(rawReceipt.partitions, sample.payload.inputTokens) } } : null;
   const deliverables = Object.values(resources.deliverables).sort(compareDeliverables);
   const surfaced = deliverables.filter(item => item.presentationRunId !== lastRun || (settlements.has(lastRun) && (settlements.get(lastRun)?.payload.outcome !== 'completed' || answered.has(lastRun))));

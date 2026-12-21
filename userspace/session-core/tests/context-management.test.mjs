@@ -7,6 +7,7 @@ import { conversationFormat } from '../dist/local-agent/productInstructions.js';
 import { buildConversationProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { prepareContextCompaction } from '../dist/local-agent/compaction.js';
 import { agentOperationDefinitions, decodeSessionControlCall } from '../dist/local-agent/sessionControls.js';
+import { ownOverview } from '../dist/local-agent/transcriptOverview.js';
 import { readConversation } from '../dist/local-agent/conversationRead.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { actorWith, createSession, emptyKernel, fakeRunPreparation, completedExecutionReply,
@@ -133,43 +134,45 @@ test('a tool burst can narrow one request without rewriting the model ceiling or
   assert.ok(requests[1].messages.some(m => m.role === 'user' && m.content === original));
 });
 
-test('Codex compacts a tool result beyond the working target and continues with the full output reserve', async t => {
-  const journal = new InMemoryCommandJournal(), sessionId = 'session:codex-window', requests = [];
-  await createSession(journal, sessionId, [workspaceBinding]);
-  const preparation = fakeRunPreparation({ apiSurface: 'responses', tools: [readTool],
-    contextWindowTokens: 872_000, maxOutputTokens: 128_000,
-    contextManagement: { enabled: true, thresholdTokens: 500_000 } });
-  const port = { ...preparation.port, async prepare(input) {
-    const prepared = await preparation.port.prepare(input);
-    Object.assign(prepared.runtimeSnapshot.provider, { contextTargetTokens: 512_000, minimumOutputTokens: 128_000 });
-    return prepared;
-  } };
-  const actor = actorWith(journal, sessionId, { async *stream(request) {
-    requests.push(request);
-    if (requests.length === 1) {
-      yield providerEvent(request.requestId, 'tool.call', {
-        callId: 'native:read', name: 'fs_read', input: { workspace: 'primary', path: 'notes.txt' },
-      });
-      yield providerEvent(request.requestId, 'completed', { usage: {
-        inputTokens: 383_471, outputTokens: 229, contextWindowTokens: 872_000,
-      } });
-      return;
-    }
-    yield answer(request, request.purpose === 'contextCompaction' ? 'Saved the tool result.' : 'Finished.');
-    yield done(request);
-  } }, emptyKernel({ async execute(request) {
-    return completedExecutionReply(request, { content: 'evidence '.repeat(2_400) });
-  } }), port, 'codex-window');
-  t.after(() => actor.dispose());
-  await actor.submit(messageCommand(sessionId, 'command:tool', oldText.repeat(3)));
-  await completed(actor);
-  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'contextCompaction', 'agent']);
-  assert.ok(requests.every(r => r.maxOutputTokens === 128_000));
-  assert.ok(requests[2].messages.some(m => m.content.includes('Saved the tool result.')));
-  const events = await readEvents(journal, sessionId);
-  assert.deepEqual(events.filter(e => e.type === 'context.compacted').map(e => e.payload.trigger), ['pressure']);
-  assert.equal(events.filter(e => e.type === 'tool.completed').length, 1);
-});
+for (const [measuredInput, compact] of [[383_471, false], [489_000, true]]) {
+  test(`Codex keeps the full output reserve and checks pressure after tools at ${measuredInput}`, async t => {
+    const journal = new InMemoryCommandJournal(), sessionId = 'session:codex-window', requests = [];
+    await createSession(journal, sessionId, [workspaceBinding]);
+    const preparation = fakeRunPreparation({ apiSurface: 'responses', tools: [readTool],
+      contextWindowTokens: 872_000, maxOutputTokens: 128_000,
+      contextManagement: { enabled: true, thresholdTokens: 500_000 } });
+    const port = { ...preparation.port, async prepare(input) {
+      const prepared = await preparation.port.prepare(input);
+      Object.assign(prepared.runtimeSnapshot.provider, { contextTargetTokens: 512_000, minimumOutputTokens: 128_000 });
+      return prepared;
+    } };
+    const actor = actorWith(journal, sessionId, { async *stream(request) {
+      requests.push(request);
+      if (requests.length === 1) {
+        yield providerEvent(request.requestId, 'tool.call', {
+          callId: 'native:read', name: 'fs_read', input: { workspace: 'primary', path: 'notes.txt' },
+        });
+        yield providerEvent(request.requestId, 'completed', { usage: {
+          inputTokens: measuredInput, outputTokens: 229, contextWindowTokens: 872_000,
+        } });
+        return;
+      }
+      yield answer(request, request.purpose === 'contextCompaction' ? 'Saved the tool result.' : 'Finished.');
+      yield done(request);
+    } }, emptyKernel({ async execute(request) {
+      return completedExecutionReply(request, { content: 'evidence '.repeat(2_400) });
+    } }), port, 'codex-window');
+    t.after(() => actor.dispose());
+    await actor.submit(messageCommand(sessionId, 'command:tool', oldText.repeat(3)));
+    await completed(actor);
+    assert.deepEqual(requests.map(r => r.purpose), compact ? ['agent', 'contextCompaction', 'agent'] : ['agent', 'agent']);
+    assert.ok(requests.every(r => r.maxOutputTokens === 128_000));
+    if (compact) assert.ok(requests[2].messages.some(m => m.content.includes('Saved the tool result.')));
+    const events = await readEvents(journal, sessionId);
+    assert.deepEqual(events.filter(e => e.type === 'context.compacted').map(e => e.payload.trigger), compact ? ['pressure'] : []);
+    assert.equal(events.filter(e => e.type === 'tool.completed').length, 1);
+  });
+}
 
 test('crossing a soft target finishes the answer, then compacts history before the next request', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:soft-window', requests = [];
@@ -199,10 +202,16 @@ test('crossing a soft target finishes the answer, then compacts history before t
   const first = await completed(actor);
   assert.equal(first.contextUsage.inputTokens + first.contextUsage.outputTokens, 512_001);
   assert.equal(first.contextUsage.contextWindowTokens, 1_000_000);
+  assert.equal(first.contextUsage.contextTargetTokens, 512_000);
+  const overview = await ownOverview(journal, sessionId, true);
+  assert.deepEqual(overview.measurement.usage, first.contextUsage);
+  const history = await readConversation(journal, { sessionId, view: 'context', limit: 10 });
+  assert.equal(JSON.parse(history.items.at(-1).usage.content).contextTargetTokens, 512_000);
   assert.equal(requests.length, 1);
   const estimated = Math.ceil(first.contextCompositions[0].partitions.reduce((sum, p) => sum + p.requestShapeUnits, 0) / 3);
   assert.ok(estimated > 512_000);
-  assert.ok(requests[0].maxOutputTokens >= 2_001 && estimated + requests[0].maxOutputTokens <= 563_200);
+  assert.equal(requests[0].maxOutputTokens, Math.min(384_000, 1_000_000 - estimated));
+  assert.ok(requests[0].maxOutputTokens >= 2_001 && estimated + requests[0].maxOutputTokens <= 1_000_000);
   await actor.dispose();
   actor = actorWith(journal, sessionId, provider, emptyKernel(), port, 'soft-resume');
   await actor.submit(messageCommand(sessionId, 'command:after-target', 'Continue after the target.'));
@@ -215,6 +224,40 @@ test('crossing a soft target finishes the answer, then compacts history before t
   const events = await readEvents(journal, sessionId);
   assert.deepEqual(events.filter(e => e.type === 'context.compacted').map(e => e.payload.trigger), ['pressure']);
   assert.ok(events.some(e => e.type === 'message.committed' && e.payload.content === 'Complete across the target.'));
+});
+
+test('a 1M Responses run retains the model input limit and resumes at 600K without compaction', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:large-window', requests = [];
+  await createSession(journal, sessionId);
+  const preparation = fakeRunPreparation({ apiSurface: 'responses', contextWindowTokens: 1_050_000,
+    maxOutputTokens: 128_000, contextManagement: { enabled: false, thresholdTokens: 500_000 } });
+  const port = { ...preparation.port, async prepare(input) {
+    const prepared = await preparation.port.prepare(input);
+    Object.assign(prepared.runtimeSnapshot.provider, { contextTargetTokens: 1_000_000, maxInputTokens: 922_000 });
+    return prepared;
+  } };
+  const provider = { async *stream(request) {
+    requests.push(request);
+    yield answer(request, 'Saved response.');
+    yield providerEvent(request.requestId, 'completed', { usage: {
+      inputTokens: 500_000, outputTokens: 100_000, contextWindowTokens: 1_050_000,
+    } });
+  } };
+  let actor = actorWith(journal, sessionId, provider, emptyKernel(), port, 'large-window');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'command:large', oldText));
+  const first = await completed(actor);
+  assert.equal(first.contextUsage.contextTargetTokens, 1_000_000);
+  assert.equal(first.contextUsage.inputTokens + first.contextUsage.outputTokens, 600_000);
+  await actor.dispose();
+  actor = actorWith(journal, sessionId, provider, emptyKernel(), port, 'large-resume');
+  await actor.submit(messageCommand(sessionId, 'command:resume', 'Continue.'));
+  await completed(actor);
+  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'agent']);
+  assert.ok(requests.every(r => r.maxOutputTokens === 128_000));
+  assert.ok(requests[1].messages.some(m => m.content === 'Saved response.'));
+  const events = await readEvents(journal, sessionId);
+  assert.equal(events.find(e => e.type === 'run.started').payload.runtimeSnapshot.provider.maxInputTokens, 922_000);
 });
 
 test('a Full Responses handoff retains only an eligible, completed conversation prefix', async t => {

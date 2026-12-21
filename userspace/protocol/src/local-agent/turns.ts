@@ -137,6 +137,8 @@ export interface ProviderTokenUsage {
 }
 
 export interface ContextUsageProjection extends ProviderTokenUsage {
+  /** Working target of the measured run when lower than the provider capacity. */
+  contextTargetTokens?: number;
   providerRequestId: string;
   providerRuntimeRef: string;
   runId: string;

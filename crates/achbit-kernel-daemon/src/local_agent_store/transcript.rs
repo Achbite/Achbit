@@ -323,7 +323,8 @@ impl SessionCatalogReader {
               'purpose',json_extract(payload_json,'$.purpose'),'hosted',json(CASE WHEN coalesce(json_array_length(payload_json,'$.hostedWebSearchCalls'),0)>0
                OR EXISTS(SELECT 1 FROM json_each(payload_json,'$.orderedOutputBlocks') WHERE json_extract(value,'$.item.type')='web_search_call')
                THEN 'true' ELSE 'false' END))
-              WHEN 'run.started' THEN json_object('boundary',json_extract(payload_json,'$.contextStart.historyThroughSequence'))
+              WHEN 'run.started' THEN json_object('boundary',json_extract(payload_json,'$.contextStart.historyThroughSequence'),
+                'contextTargetTokens',json_extract(payload_json,'$.runtimeSnapshot.provider.contextTargetTokens'))
               WHEN 'run.settled' THEN json_object('outcome',json_extract(payload_json,'$.outcome'))
               WHEN 'message.committed' THEN '{}' ELSE payload_json END
             FROM session_events WHERE session_id=?1 AND sequence<=?2 AND (event_type IN

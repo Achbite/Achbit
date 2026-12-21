@@ -20,14 +20,28 @@ export function conversationBudget(provider: ProviderRuntimeSnapshot, capacity =
   const maxInputTokens = Math.min(capacity, provider.maxInputTokens ?? capacity);
   const reserveTokens = Math.ceil(targetTokens / 10);
   const minimumOutputTokens = provider.minimumOutputTokens ?? 1;
-  const adaptive = minimumOutputTokens < provider.maxOutputTokens
+  // A known larger window lets an in-flight response use the route's real headroom.
+  // An explicit child budget can remove that headroom.
+  const daily = targetTokens === 512_000 && targetTokens < capacity;
+  const fullOutput = targetTokens === 1_000_000 && provider.maxOutputTokens <= targetTokens / 5;
+  const adaptive = !fullOutput && minimumOutputTokens < provider.maxOutputTokens
     && (targetTokens < capacity || provider.maxOutputTokens > targetTokens / 5);
   const safetyTokens = adaptive ? Math.ceil(targetTokens / 20) : 0;
-  const scheduledPressure = adaptive ? Math.floor((targetTokens - reserveTokens) * pressureRatio)
-    : Math.floor(targetTokens * pressureRatio) - provider.maxOutputTokens;
+  let scheduledPressure: number;
+  if (daily) {
+    scheduledPressure = Math.floor(500_000 * pressureRatio);
+  } else if (fullOutput) {
+    const inputLimit = Math.min(targetTokens, maxInputTokens, capacity - provider.maxOutputTokens);
+    scheduledPressure = Math.floor(inputLimit * pressureRatio);
+  } else if (adaptive) {
+    scheduledPressure = Math.floor((targetTokens - reserveTokens) * pressureRatio);
+  } else {
+    scheduledPressure = Math.floor(targetTokens * pressureRatio) - provider.maxOutputTokens;
+  }
   // At equality the floor still fits. The next input token needs a checkpoint.
-  const pressureAt = Math.min(scheduledPressure, maxInputTokens + 1, capacity - safetyTokens - minimumOutputTokens + 1);
-  return { capacity, targetTokens, maxInputTokens, reserveTokens, minimumOutputTokens, adaptive, safetyTokens, pressureAt };
+  const pressureAt = Math.min(scheduledPressure, maxInputTokens + 1,
+    capacity - (daily ? 0 : safetyTokens) - minimumOutputTokens + 1);
+  return { capacity, targetTokens, maxInputTokens, reserveTokens, minimumOutputTokens, adaptive, daily, safetyTokens, pressureAt };
 }
 
 export function fitsReviewBudget(provider: ProviderRuntimeSnapshot, inputTokens: number): boolean {
@@ -40,6 +54,10 @@ export function requestOutputLimit(
 ): number {
   const { capacity, safetyTokens, targetTokens, reserveTokens, minimumOutputTokens } = budget;
   if (estimatedInputTokens > budget.maxInputTokens) return 0;
+  if (budget.daily && !summary) {
+    const available = Math.min(ceiling, capacity - estimatedInputTokens);
+    return available >= minimumOutputTokens ? available : 0;
+  }
   const remaining = capacity - safetyTokens - estimatedInputTokens;
   let limit = Math.min(ceiling, remaining);
   if (budget.adaptive) {
@@ -51,12 +69,9 @@ export function requestOutputLimit(
   return limit >= minimumOutputTokens ? limit : 0;
 }
 
-/** Admission estimate only: never report this as Provider token usage. */
-export function estimateContextInput(
-  snapshot: { events: readonly SessionEvent[]; state: SessionState },
-  receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
-): number {
-  const units = contextShapeUnits(receipt.partitions);
+type BudgetSnapshot = { events: readonly SessionEvent[]; state: SessionState };
+
+function matchingMeasurement(snapshot: BudgetSnapshot, runtime: RunRuntimeSnapshot) {
   const usage = snapshot.state.contextUsage ?? snapshot.state.inputCalibrationBeforeSearch;
   const prior = usage && snapshot.state.contextCompositions.find((item) => item.providerRequestId === usage.providerRequestId);
   const checkpointAfterUsage = usage && snapshot.events.some((event) => event.type === 'context.compacted' && event.sequence > usage.sequence);
@@ -68,8 +83,30 @@ export function estimateContextInput(
     || previousProvider?.providerRuntimeRef === usage.providerRuntimeRef
       && runtime.provider.inputTokenCalibrationKey !== undefined
       && previousProvider.inputTokenCalibrationKey === runtime.provider.inputTokenCalibrationKey);
-  if (usage && prior && !checkpointAfterUsage && compatibleProvider
-    && usage.contextWindowTokens === runtime.provider.contextWindowTokens) {
+  return usage && prior && !checkpointAfterUsage && compatibleProvider
+    && usage.contextWindowTokens === runtime.provider.contextWindowTokens ? { usage, prior } : undefined;
+}
+
+// A completed answer may have crossed the target even if its replay is smaller.
+// Never add the previous output to the next input estimate, which already includes replay.
+export function pressureReached(
+  snapshot: BudgetSnapshot, receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
+  budget: ReturnType<typeof conversationBudget>,
+): boolean {
+  const last = snapshot.state.contextUsage;
+  if (budget.daily && last && last.inputTokens + last.outputTokens >= budget.pressureAt
+    && matchingMeasurement(snapshot, runtime)) return true;
+  return estimateContextInput(snapshot, receipt, runtime) >= budget.pressureAt;
+}
+
+/** Admission estimate only: never report this as Provider token usage. */
+export function estimateContextInput(
+  snapshot: BudgetSnapshot, receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
+): number {
+  const units = contextShapeUnits(receipt.partitions);
+  const measurement = matchingMeasurement(snapshot, runtime);
+  if (measurement) {
+    const { usage, prior } = measurement;
     const priorUnits = contextShapeUnits(prior.partitions);
     if (priorUnits > 0) {
       // A summary reuses the journal but changes the surrounding instructions.

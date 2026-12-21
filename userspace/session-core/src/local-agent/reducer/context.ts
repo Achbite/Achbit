@@ -123,6 +123,7 @@ export function applyContextUpdated(
     };
     if (turn.purpose === 'agent') {
       next.contextUsage = { ...event.payload, providerRequestId, runId: event.runId,
+        ...(provider.contextTargetTokens !== undefined ? { contextTargetTokens: provider.contextTargetTokens } : {}),
         sequence: event.sequence, updatedAt: event.occurredAt };
       if (replay?.reading) replay.reading.measurement = { usage: next.contextUsage,
         receipt: { sequence: receipt.sequence, partitions: next.contextCompositions[receiptIndex].partitions } };

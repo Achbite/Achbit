@@ -124,7 +124,8 @@ export class InMemoryCommandJournal {
           hosted:!!(e.payload.hostedWebSearchCalls?.length || e.payload.orderedOutputBlocks?.some(b=>b.item.type==='web_search_call'))}}];
         case 'message.committed':return e.payload.role==='assistant' ? [{...e,payload:{}}] : [];
         case 'tool.completed':return e.payload.record.output?.artifacts ? [e] : [];
-        case 'run.started':return [{...e,payload:{boundary:e.payload.contextStart?.historyThroughSequence ?? null}}];
+        case 'run.started':return [{...e,payload:{boundary:e.payload.contextStart?.historyThroughSequence ?? null,
+          contextTargetTokens:e.payload.runtimeSnapshot?.provider?.contextTargetTokens ?? null}}];
         case 'run.settled':return [{...e,payload:{outcome:e.payload.outcome}}];
         default:return [];
       }
