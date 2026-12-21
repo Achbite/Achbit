@@ -29,6 +29,22 @@ int main(void) {
         assert(accessory.bell.enabled && accessory.card.hidden);
         [accessory.bell performClick:nil];
         assert(expanded && !accessory.card.hidden);
+        accessory.insidePet=accessory.insidePanel=NO;
+        [accessory hideIfAway];
+        assert(accessory.panel.visible && !accessory.card.hidden && accessory.bell.hidden);
+        assert(accessory.trigger.hidden && accessory.list.hidden);
+        assert(NSHeight(accessory.card.frame)==56 && NSHeight(accessory.panel.frame)==64);
+        [accessory showTrigger];
+        assert(!accessory.bell.hidden && !accessory.card.hidden);
+        [accessory.bell performClick:nil];
+        assert(!expanded && accessory.card.hidden);
+        [accessory.bell performClick:nil];
+        [accessory hideIfAway];
+        // A fresh, unexpanded activity must never inherit the previous title's opt-in.
+        ac_quick_locale(payload.bytes, payload.length);
+        assert(!accessory.panel.visible && !expanded);
+        [accessory showTrigger];
+        [accessory.bell performClick:nil];
         [accessory.trigger performClick:nil];
         assert(accessory.panel.writing && !accessory.card.hidden);
         assert(!accessory.send.enabled);
@@ -84,7 +100,7 @@ int main(void) {
         assert(!accessory.hasText && accessory.responded);
         assert(!expanded && accessory.card.hidden && !accessory.panel.writing);
         ac_quick_detach();
-        puts("PASS activity card, IME guard and recovery, expired offer, guarded draft, exclusive retry and delayed reply");
+        puts("PASS pinned activity and toolbar, IME guard and recovery, expired offer, guarded draft, exclusive retry and delayed reply");
     }
     return 0;
 }

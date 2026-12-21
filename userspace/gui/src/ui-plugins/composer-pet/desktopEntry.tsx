@@ -10,7 +10,7 @@ import type { PetTyping } from './typing';
 import './composerPet.css';
 import './desktopPet.css';
 
-type Appearance = { id: BuiltinPet; size: number; language: UiLanguage; baseline: PetBaseline; activeCount: number };
+type Appearance = { id: BuiltinPet; size: number; language: UiLanguage; baseline: PetBaseline };
 type Update = { appearance: Appearance } | { sleeping: boolean } | { typing: PetTyping };
 const core = window.__TAURI__?.core;
 if (!core?.invoke || !core.Channel) throw new Error('pet_bridge_unavailable');
@@ -45,7 +45,7 @@ function desktopMotion(rail: HTMLElement): DesktopMotion {
   };
 }
 
-function DesktopActor({ id, size, language, baseline, activeCount }: Appearance) {
+function DesktopActor({ id, size, language, baseline }: Appearance) {
   const rail = useRef<HTMLDivElement>(null);
   const [state, setState] = useState(initialPetState);
   useLayoutEffect(() => {
@@ -62,8 +62,8 @@ function DesktopActor({ id, size, language, baseline, activeCount }: Appearance)
   useLayoutEffect(() => controls?.setBaseline(baseline), [baseline, id]);
   const name = settingText(language, PET_SETTING)?.options?.[id] ?? id;
   const pose = state.pose === 'travel' || state.pose === 'rest' ? 'pet.desktop.' : 'pet.pose.';
-  const menu = useCallback((x: number, y: number, sessionsOnly = false) => {
-    void invoke('achbit_pet_menu', { sleeping: rail.current?.dataset.pose === 'sleep', anchor: [x, y], sessionsOnly })
+  const menu = useCallback((x: number, y: number) => {
+    void invoke('achbit_pet_menu', { sleeping: rail.current?.dataset.pose === 'sleep', anchor: [x, y], sessionsOnly: false })
       .catch(error => console.error('Pet menu', error));
   }, []);
   useLayoutEffect(() => bindDesktopPetMenu(rail.current!, menu), [menu]);
@@ -82,12 +82,6 @@ function DesktopActor({ id, size, language, baseline, activeCount }: Appearance)
       {state.pose === 'sleep' && <span className="composer-pet__zzz" aria-hidden="true"><i /><i /><i /></span>}
     </div>
     <span className="composer-pet__ball" aria-hidden="true" hidden />
-    {activeCount > 0 && <button type="button" className="pet-activity" data-status={baseline}
-      aria-haspopup="menu" aria-label={t(language, baseline === 'waiting' ? 'pet.desktop.waiting' : 'pet.desktop.active', { count: activeCount })}
-      onPointerDown={event => event.preventDefault()}
-      onClick={event => menu(event.clientX, event.clientY, true)}>
-      <span aria-hidden="true" />{activeCount > 99 ? '99+' : activeCount}
-    </button>}
   </div>;
 }
 

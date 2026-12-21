@@ -31,6 +31,7 @@ struct Panel {
     composing: Cell<bool>,
     inside_pet: Cell<bool>,
     inside_button: Cell<bool>,
+    card_only: Cell<bool>,
 }
 
 thread_local! {
@@ -75,6 +76,7 @@ fn attach(owner: HWND) -> Result<(), String> {
             composing: Cell::default(),
             inside_pet: Cell::default(),
             inside_button: Cell::default(),
+            card_only: Cell::default(),
         })));
     }
     Ok(())
@@ -107,7 +109,7 @@ pub(in crate::desktop_pet) fn hover(inside: bool) {
         if inside {
             KillTimer(p.ui.popup, LEAVE);
             if !p.writing.get()
-                && IsWindowVisible(p.ui.popup) == 0
+                && (p.card_only.get() || IsWindowVisible(p.ui.popup) == 0)
                 && GetKeyState(VK_LBUTTON as i32) >= 0
             {
                 p.show_trigger();
@@ -164,6 +166,7 @@ impl Panel {
         unsafe {
             self.ui.layout(
                 self.writing.get(),
+                !self.card_only.get(),
                 self.submission.get(),
                 CHINESE.get(),
                 PREPARING.get(),
@@ -202,16 +205,23 @@ impl Panel {
     }
 
     unsafe fn hide_if_away(&self) {
-        if !self.inside_pet.get()
-            && !self.inside_button.get()
-            && !self.writing.get()
-            && !self.accepted()
-        {
-            self.collapse();
+        if surface::ac_quick_leave(
+            self.inside_pet.get() || self.inside_button.get(),
+            self.writing.get(),
+            self.accepted(),
+        ) {
+            self.hide_toolbar();
         }
     }
 
+    unsafe fn hide_toolbar(&self) {
+        self.card_only.set(true);
+        self.inside_button.set(false);
+        self.refresh();
+    }
+
     unsafe fn collapse(&self) {
+        self.card_only.set(false);
         surface::ac_quick_hide_card();
         self.writing.set(false);
         // A cancelled composition may never deliver WM_IME_ENDCOMPOSITION.
@@ -223,6 +233,7 @@ impl Panel {
     }
 
     unsafe fn show_trigger(&self) {
+        self.card_only.set(false);
         self.writing.set(false);
         self.refresh();
         ShowWindow(self.ui.popup, SW_SHOWNOACTIVATE);
@@ -326,7 +337,7 @@ unsafe extern "system" fn event(
             if p.writing.get() || p.accepted() {
                 p.refresh();
             } else {
-                p.collapse();
+                p.hide_toolbar();
             }
         }
         if msg == WM_NCDESTROY {
@@ -452,7 +463,7 @@ unsafe extern "system" fn event(
 mod tests {
     use super::*;
     use std::ptr::null_mut;
-    use windows_sys::w;
+    use windows_sys::{w, Win32::Foundation::RECT};
 
     unsafe fn test_pet() -> HWND {
         let owner = CreateWindowExW(
@@ -514,6 +525,53 @@ mod tests {
             p.show_trigger();
             MoveWindow(owner, 20, 20, 80, 80, 1);
             assert_eq!(IsWindowVisible(ui.popup), 0);
+            remove();
+            DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn leaving_keeps_only_the_opted_in_chat_until_fold_or_replacement() {
+        unsafe {
+            let owner = test_pet();
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            let p = panel().unwrap();
+            let ui = &p.ui;
+            let update = |id: &str, status: &str| {
+                surface::update(&[crate::desktop_pet::ActiveSession {
+                    id: id.into(),
+                    label: "Review".into(),
+                    heading: Some(status.into()),
+                }]);
+                refresh(false);
+            };
+            update("one", "Running");
+            p.show_trigger();
+            SendMessageW(ui.bell, BM_CLICK, 0, 0);
+            hover(false);
+            p.timer(LEAVE);
+            assert_eq!(IsWindowVisible(ui.bell), 0);
+            assert_ne!(IsWindowVisible(ui.card), 0);
+            let mut popup = RECT::default();
+            let mut card = RECT::default();
+            GetWindowRect(ui.popup, &mut popup);
+            GetWindowRect(ui.card, &mut card);
+            assert_eq!((popup.top, popup.bottom), (card.top, card.bottom));
+            MoveWindow(owner, 50, 50, 80, 80, 1);
+            update("one", "Waiting");
+            assert_ne!(IsWindowVisible(ui.card), 0);
+            assert_eq!(IsWindowVisible(ui.trigger), 0);
+            hover(true);
+            assert_ne!(IsWindowVisible(ui.bell), 0);
+            SendMessageW(ui.bell, BM_CLICK, 0, 0);
+            assert_eq!(IsWindowVisible(ui.card), 0);
+            SendMessageW(ui.bell, BM_CLICK, 0, 0);
+            hover(false);
+            p.timer(LEAVE);
+            update("two", "Running");
+            assert_eq!(IsWindowVisible(ui.popup), 0);
+            assert!(!surface::activity().expanded);
+            surface::update(&[]);
             remove();
             DestroyWindow(owner);
         }

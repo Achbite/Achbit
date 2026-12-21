@@ -52,7 +52,7 @@ Once the terminal commands below are available, run `achbit-cli connections` to 
 
 Select **View changes** below a reply to [review edits](product/conversation-reading.md#reviewing-file-changes). Set **Diff layout** and **Open files with** in **Settings → Files & preview**.
 
-On macOS or Windows with a local Host, enable a built-in [desktop pet](product/ui-plugins.md#composer-pets) in **Settings → Appearance**. Hover over the pet and select the pencil to start a separate chat with the default model. The middle button lists active chats. Select the bell to preview the first chat's title and status, then select the card to open it.
+On macOS or Windows with a local Host, enable a built-in [desktop pet](product/ui-plugins.md#composer-pets) in **Settings → Appearance**. Hover over the pet and select the pencil to start a separate chat with the default model. The middle button lists active chats. Select the bell to pin the first chat's title and status. Moving away hides just the toolbar. Select the card to open the chat, or hover over the pet and select the chevron to hide the card.
 
 ### Collaborate in a conversation (experimental)
 
@@ -165,7 +165,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 点回答下方的 **查看变更**，逐个[核对文件修改](product/conversation-reading.md#reviewing-file-changes)。在 **设置 → 文件与预览** 调整 **差异布局** 和 **文件默认打开方式**。
 
-在 macOS 或 Windows 上连接本地 Host 时，可在 **设置 → 外观** 启用内置[桌宠](product/ui-plugins.md#composer-pets)。鼠标移到桌宠上，点铅笔即可用默认模型另开一段对话。中间的按钮列出活动会话。点铃铛可以预览第一条会话的标题和状态，点击卡片即可打开该会话。
+在 macOS 或 Windows 上连接本地 Host 时，可在 **设置 → 外观** 启用内置[桌宠](product/ui-plugins.md#composer-pets)。鼠标移到桌宠上，点铅笔即可用默认模型另开一段对话。中间的按钮列出活动会话。点铃铛后，第一条会话的标题和状态会常驻，移开鼠标只隐藏操作栏。点击卡片可打开该会话，再次移入桌宠并点下箭头可收起卡片。
 
 ### 在对话中使用协作（实验性）
 

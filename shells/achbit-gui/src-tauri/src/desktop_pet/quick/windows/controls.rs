@@ -161,7 +161,14 @@ impl Controls {
         ReleaseDC(self.editor, dc);
     }
 
-    pub unsafe fn layout(&self, open: bool, submission: Submission, zh: bool, preparing: bool) {
+    pub unsafe fn layout(
+        &self,
+        open: bool,
+        toolbar: bool,
+        submission: Submission,
+        zh: bool,
+        preparing: bool,
+    ) {
         let activity = surface::activity();
         let mut pet = RECT::default();
         let mut monitor = MONITORINFO {
@@ -263,13 +270,25 @@ impl Controls {
         };
         let available = f64::from(area.right - area.left - px(14)) * 96. / f64::from(dpi);
         let layout = |text| {
-            surface::ac_quick_layout(available, open, text, notice.is_some(), activity.expanded)
+            surface::ac_quick_layout(
+                available,
+                open,
+                text,
+                notice.is_some(),
+                activity.expanded,
+                toolbar,
+            )
         };
+        let initial = layout(24.);
+        if initial.height == 0. {
+            ShowWindow(self.popup, SW_HIDE);
+            return;
+        }
         let show = |h, yes| {
             ShowWindow(h, if yes { SW_SHOWNA } else { SW_HIDE });
         };
         for child in [self.trigger, self.list, self.bell] {
-            show(child, !open);
+            show(child, !open && toolbar);
         }
         show(self.card, activity.expanded);
         for child in [self.editor, self.close, self.send] {
@@ -279,7 +298,7 @@ impl Controls {
         let text_height = if open {
             let mut rect = RECT::default();
             GetClientRect(self.editor, &mut rect);
-            let inner = (px(layout(24.).width as i32) - px(78)).max(1);
+            let inner = (px(initial.width as i32) - px(78)).max(1);
             if rect.right != inner {
                 MoveWindow(self.editor, px(39), px(10), inner, px(24), 1);
             }
@@ -288,7 +307,11 @@ impl Controls {
         } else {
             0
         };
-        let metrics = layout(f64::from(text_height));
+        let metrics = if open {
+            layout(f64::from(text_height))
+        } else {
+            initial
+        };
         let width = px(metrics.width as i32);
         let height = px(metrics.height as i32);
         let bar_width = px(metrics.bar_width as i32);
@@ -319,7 +342,7 @@ impl Controls {
                 );
             }
             SendMessageW(self.editor, EM_SCROLLCARET, 0, 0);
-        } else {
+        } else if toolbar {
             let cell = bar_width / 3;
             MoveWindow(self.trigger, bar_left, 0, cell, bar_height, 1);
             MoveWindow(self.list, bar_left + cell, 0, cell, bar_height, 1);
@@ -367,14 +390,18 @@ impl Controls {
         };
         if self.shadow.layout(self.popup, x, y, shape_key) {
             let corner = bar_height.min(px(44));
-            let shape = CreateRoundRectRgn(
-                bar_left,
-                0,
-                bar_left + bar_width + 1,
-                bar_height + 1,
-                corner,
-                corner,
-            );
+            let shape = if bar_height == 0 {
+                CreateRectRgn(0, 0, 0, 0)
+            } else {
+                CreateRoundRectRgn(
+                    bar_left,
+                    0,
+                    bar_left + bar_width + 1,
+                    bar_height + 1,
+                    corner,
+                    corner,
+                )
+            };
             if !shape.is_null() && activity.expanded {
                 let card = CreateRoundRectRgn(
                     0,

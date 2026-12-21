@@ -14,7 +14,8 @@ extern void ac_quick_list(void);
 extern bool ac_quick_can_send(bool writing, bool editable, bool composing, bool hasText);
 // Logical dimensions are owned by quick/surface.rs.
 typedef struct { double width, height, barWidth, barHeight, cardTop, cardHeight; } PetLayout;
-extern PetLayout ac_quick_layout(double available, bool open, double text, bool notice, bool expanded);
+extern PetLayout ac_quick_layout(double available, bool open, double text, bool notice, bool expanded, bool toolbar);
+extern bool ac_quick_leave(bool inside, bool writing, bool receipt);
 static NSDictionary *activity;
 static uint32_t nextRequest;
 static const NSTimeInterval submissionTimeout = 15;
@@ -116,7 +117,7 @@ static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDispla
     [paper setFill];
     CGFloat radius=MIN(22,NSHeight(self.bar)/2);
     [[NSBezierPath bezierPathWithRoundedRect:self.bar xRadius:radius yRadius:radius] fill];
-    if (!self.writing) {
+    if (!self.writing && !NSIsEmptyRect(self.bar)) {
         [NSColor.separatorColor setFill];
         for (NSInteger i=1;i<3;i++)
             NSRectFill(NSMakeRect(NSMinX(self.bar)+NSWidth(self.bar)*i/3,NSMidY(self.bar)-10,.5,20));
@@ -143,7 +144,7 @@ static BOOL preparingUpdate;
 @property(strong) QuickPanel *panel;
 @property(strong) PetButton *trigger,*send,*close,*list,*bell;
 @property(strong) PetCard *card;
-@property BOOL expanded;
+@property BOOL expanded, cardOnly;
 @property(strong) PetEditor *input;
 @property(strong) NSScrollView *scroll;
 @property(strong) NSTextField *notice;
@@ -232,11 +233,11 @@ static BOOL preparingUpdate;
 }
 - (void)follow:(NSNotification *)note {
     if (!self.panel.visible) return;
-    if (!self.panel.writing && !self.responded) [self hide];
-    else [self layout];
+    if (!self.panel.writing && !self.responded) self.cardOnly=YES;
+    [self layout];
 }
 - (void)hide {
-    ac_quick_hide_card(); self.expanded=NO;
+    ac_quick_hide_card(); self.expanded=NO; self.cardOnly=NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideIfAway) object:nil];
     self.insidePanel=NO; [self.panel orderOut:nil];
 }
@@ -244,13 +245,17 @@ static BOOL preparingUpdate;
 - (void)toggleCard { self.expanded=ac_quick_toggle(); [self layout]; }
 - (void)openCard { ac_quick_open_card(); [self collapse]; }
 - (void)hideIfAway {
-    if (!self.insidePet && !self.insidePanel && !self.panel.writing && !self.responded) [self hide];
+    if (ac_quick_leave(self.insidePet || self.insidePanel, self.panel.writing, self.responded)) {
+        self.cardOnly=YES;
+        [self layout];
+    }
 }
 - (void)mouseEntered:(NSEvent *)event {
     if (event.trackingArea==self.petTracking) self.insidePet=YES;
     else self.insidePanel=YES;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideIfAway) object:nil];
-    if (!self.panel.writing && !self.panel.visible && !(NSEvent.pressedMouseButtons & 1)) [self showTrigger];
+    if (!self.panel.writing && (!self.panel.visible || (self.insidePet && self.cardOnly))
+        && !(NSEvent.pressedMouseButtons & 1)) [self showTrigger];
 }
 - (void)mouseExited:(NSEvent *)event {
     if (event.trackingArea==self.petTracking) self.insidePet=NO;
@@ -277,7 +282,7 @@ static BOOL preparingUpdate;
     [self.trigger setAccessibilityLabel:label];
     BOOL active=[activity[@"badge"] length]>0;
     self.list.enabled=self.bell.enabled=active&&!preparingUpdate;
-    self.list.hidden=self.bell.hidden=open;
+    self.list.hidden=self.bell.hidden=open || self.cardOnly;
     self.list.toolTip=T(@"native.pet.quick.activities");
     self.bell.toolTip=self.expanded?T(@"native.pet.quick.collapseActivity"):T(@"native.pet.quick.showActivity");
     [self.list setAccessibilityLabel:self.list.toolTip];
@@ -291,21 +296,22 @@ static BOOL preparingUpdate;
     [self.input setAccessibilityLabel:T(@"native.pet.quick.newChat")];
     [self.close setAccessibilityLabel:T(@"native.pet.quick.collapseComposer")];
     [self.send setAccessibilityLabel:T(@"native.pet.quick.sendMessage")];
-    self.trigger.hidden=open; self.close.hidden=!open; self.scroll.hidden=!open;
+    self.trigger.hidden=open || self.cardOnly; self.close.hidden=!open; self.scroll.hidden=!open;
     BOOL delayed=self.state==PetUnconfirmed, showNotice=delayed||self.state==PetRejected;
     self.send.hidden=!open; self.notice.hidden=!open||!showNotice;
     self.notice.textColor=delayed?NSColor.secondaryLabelColor:NSColor.systemRedColor;
     self.notice.stringValue=delayed?T(@"native.pet.quick.pending")
         :T(@"native.pet.quick.rejected");
     CGFloat available=screen.size.width-14;
-    PetLayout layout=ac_quick_layout(available,open,24,showNotice,self.expanded);
+    PetLayout layout=ac_quick_layout(available,open,24,showNotice,self.expanded,!self.cardOnly);
+    if (!layout.height) { [self hide]; return; }
     CGFloat width=layout.width, extra=showNotice?22:0, textHeight=24;
     if (open) {
         self.scroll.frame=NSMakeRect(39,9+extra,width-78,24);
         [self.input.layoutManager ensureLayoutForTextContainer:self.input.textContainer];
         CGFloat text=ceil([self.input.layoutManager usedRectForTextContainer:self.input.textContainer].size.height)+3;
         textHeight=MAX(24,MIN(text,104));
-        layout=ac_quick_layout(available,open,textHeight,showNotice,self.expanded);
+        layout=ac_quick_layout(available,open,textHeight,showNotice,self.expanded,!self.cardOnly);
     }
     BOOL stack=self.expanded && ![activity[@"badge"] isEqual:@"1"];
     CGFloat height=layout.height+(stack?8:0);
@@ -338,6 +344,7 @@ static BOOL preparingUpdate;
     [self.input setNeedsDisplay:YES]; [p.contentView setNeedsDisplay:YES]; [p invalidateShadow];
 }
 - (void)showTrigger {
+    self.cardOnly=NO;
     [self layout];
     if (self.panel.visible) return;
     self.panel.alphaValue=still()?1:0;
