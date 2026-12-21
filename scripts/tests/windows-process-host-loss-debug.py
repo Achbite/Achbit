@@ -3,8 +3,8 @@
 
 No caller-supplied PID, state directory, existing session, or live provider.
 The original session journal and process results are never edited by the test.
-Missing cleanup evidence must block settlement even after OS exit. This
-checks fail-closed behavior and does not certify a resumable job.
+Only the transient owner proof in a disposable fixture may be faulted.
+Missing cleanup evidence must block settlement even after OS exit.
 """
 import argparse
 import ctypes
@@ -14,6 +14,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import threading
 import time
 
@@ -55,7 +56,25 @@ def interrupt_owned_host(ctl):
     ctl.endpoint = None
 
 
-def exercise(ctl, backend, terminal):
+def inject_fault(ctl, job, fault):
+    path = (ctl.state / 'data/agent-runtime/tool-record.sqlite3').resolve(strict=True)
+    check(path.is_relative_to(ctl.root) and ctl.endpoint is None, 'unsafe fault target')
+    keys = tuple(job[k] for k in ('sessionId', 'runId', 'callId', 'attemptId', 'jobId'))
+    where = " WHERE session_id=? AND run_id=? AND call_id=? AND attempt_id=? AND job_id=? AND phase='finished'"
+    with sqlite3.connect(path.as_uri()+'?mode=rw', uri=True) as db:
+        qa.until(lambda: db.execute('SELECT 1 FROM windows_workspace_owners'+where, keys).fetchone(),
+                 10, 'owner did not publish before fault injection')
+        sql = {
+            'missing': 'DELETE FROM windows_workspace_owners',
+            'wrong': "UPDATE windows_workspace_owners SET job_id=job_id||'-different'",
+            'incomplete': """UPDATE windows_workspace_owners SET result_json=
+                json_remove(result_json,'$.output.details.sandbox.processReaped')""",
+        }[fault]
+        check(db.execute(sql+where, keys).rowcount == 1, 'fixture fault did not affect exactly one job')
+    db.close()
+
+
+def exercise(ctl, backend, terminal, fault):
     model = ctl.f.ProviderState(ctl.ws)
     ready = threading.Event()
     probe_waited = threading.Event()
@@ -173,6 +192,8 @@ def exercise(ctl, backend, terminal):
             exited = [ctl.win.wait(handle, 8000) == 0 for handle in workers]
             ctl.report.update(exited=exited, observedMs=round((time.monotonic()-started)*1000))
             print('Observed worker exits', exited, flush=True)
+            if fault:
+                inject_fault(ctl, job, fault)
         finally:
             ctl.launch(gui=False)
         check(prior != ctl.ident, 'reattached to the old Host')
@@ -186,30 +207,47 @@ def exercise(ctl, backend, terminal):
         check(cold == events, 'read-only history changed on restart')
         ctl.debug('task', 'cancel', params={'sessionId': sid, 'runId': run['runId']})
 
-        def blocked():
+        def finalized():
             model.assert_healthy()
-            p = ctl.proj(sid)
-            run = p.get('run') or {}
-            return p if run.get('status') == 'releaseFailed' else None
+            current, _ = ctl.db(sid)
+            return any(e['type'] in ('run.runtime.release_failed', 'run.settled') for e in current)
         try:
-            projection = qa.until(blocked, 15, 'missing fail-closed release after loss')
+            qa.until(finalized, 20, 'missing settlement or explicit release failure after loss')
         finally:
             after, _ = ctl.db(sid)
             qa.dump(ctl.evidence / 'restart-events.json', after)
         terms = [e['payload']['job'] for e in after if e['type'] == 'process.updated'
                  and e['payload']['job']['jobId'] == job['jobId'] and e['payload']['job']['status'] != 'active']
         starts = sum(e['type'] == 'tool.requested' and e['payload']['input'].get('action') == 'start' for e in after)
-        run = projection['run']
+        run = ctl.proj(sid)['run']
         ctl.report.update(jobStates=[t['status'] for t in terms], status=run['status'], starts=starts)
         print('Original job', ctl.report['jobStates'], 'run', run['status'], 'starts', starts, flush=True)
         check(all(exited) and starts == 1 and run['runId'] == job['runId'], 'lost ownership or replayed worker')
         errors = [e['payload']['error']['message'] for e in after if e['type'] == 'run.runtime.release_failed']
-        check(errors == ['managed_process_cleanup_unconfirmed'] and not terms
-              and len(model.requests) == 3 + int(probe_waited.is_set())
-              and not any(e['type'] in ('run.runtime.released', 'run.settled') for e in after),
-              'expected explicit missing evidence, no replay and no false settlement')
-        ctl.report.update(releaseError=errors[0], probeWaited=probe_waited.is_set())
-        print('PASS', backend, 'terminal' if terminal else 'pipes', 'exit and no replay, release blocked', flush=True)
+        check(len(model.requests) == 3 + int(probe_waited.is_set()), 'unexpected replay')
+        if fault:
+            check(run['status'] == 'releaseFailed' and errors == ['managed_process_cleanup_unconfirmed']
+                  and not terms and not any(e['type'] in ('run.runtime.released', 'run.settled') for e in after),
+                  'missing or mismatched evidence must block release')
+        else:
+            check(not errors and len(terms) == 1 and terms[0]['status'] == 'cancelled'
+                  and all(terms[0][k] == job[k] for k in ('sessionId','runId','jobId','callId','attemptId')),
+                  'expected exactly one matching cancellation')
+            result = terms[0]['result']
+            facts = result['details']['sandbox']
+            check(result['environment']['terminal'] == terminal and facts['selectedBackend'] == backend
+                  and facts['actualBackend'] == backend and facts['networkGranted'] is False
+                  and facts['processReaped'] is True and facts['outputArchived'] is True
+                  and facts['tempCleanup'] == 'removed', 'incomplete cleanup receipt')
+            tail = [e['type'] for e in after[len(events):] if e['type'] in
+                    ('process.updated','run.runtime.released','run.settled')]
+            check(tail == ['process.updated','run.runtime.released','run.settled'], 'wrong cleanup order')
+            with sqlite3.connect((ctl.state/'data/agent-runtime/tool-record.sqlite3').as_uri()+'?mode=ro', uri=True) as db:
+                check(not db.execute('SELECT 1 FROM windows_workspace_owners WHERE session_id=? AND run_id=?',
+                                     (sid, job['runId'])).fetchone(), 'owner receipt not retired')
+            db.close()
+        ctl.report.update(releaseErrors=errors, fault=fault, probeWaited=probe_waited.is_set())
+        print('PASS', backend, 'terminal' if terminal else 'pipes', fault or 'recovered', flush=True)
     finally:
         for handle in workers:
             ctl.win.close(handle)
@@ -231,12 +269,13 @@ def main():
     parser.add_argument('--commit', required=True)
     parser.add_argument('--backend', choices=['windows-lpac', 'windows-mxc'], required=True)
     parser.add_argument('--terminal', action='store_true')
+    parser.add_argument('--fault', choices=['missing', 'wrong', 'incomplete'])
     parser.add_argument('--simulate-host-loss', action='store_true', required=True)
     parser.set_defaults(work_root=None)
     args = parser.parse_args()
     ctl = qa.Control(args)
     ctl.env.pop('ACHBIT_DEBUG_WINDOWS_SANDBOX', None)
-    exercise(ctl, args.backend, args.terminal)
+    exercise(ctl, args.backend, args.terminal, args.fault)
 
 
 if __name__ == '__main__':

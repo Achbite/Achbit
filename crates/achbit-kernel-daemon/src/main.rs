@@ -111,6 +111,12 @@ pub(crate) use state::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--windows-workspace-owner"))
+    {
+        std::process::exit(local_agent_kernel::windows_owner::run());
+    }
     #[cfg(all(windows, feature = "windows-mxc"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mxc-terminal-worker"))
     {

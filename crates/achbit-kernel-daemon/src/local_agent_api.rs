@@ -865,6 +865,8 @@ pub(crate) async fn local_agent_processes(
     if let Err(response) = require_session_service(&state, &headers) {
         return response;
     }
+    #[cfg(windows)]
+    let kernel = state.local_agent.kernel.clone();
     let jobs = state.local_agent.kernel.jobs.clone();
     match tokio::task::spawn_blocking(move || {
         if let Some(id) = &body.cancel_job_id {
@@ -880,12 +882,19 @@ pub(crate) async fn local_agent_processes(
         if body.cancel {
             jobs.cancel_run(&body.session_id, &body.run_id)?;
         }
-        jobs.snapshots(
+        let snapshots = jobs.snapshots(
             &body.session_id,
             &body.run_id,
             &body.revisions,
             body.wait_ms,
-        )
+        )?;
+        #[cfg(windows)]
+        let snapshots = {
+            let mut snapshots = snapshots;
+            snapshots.extend(kernel.recover_cancelled_jobs(&body)?);
+            snapshots
+        };
+        Ok::<_, String>(snapshots)
     })
     .await
     {

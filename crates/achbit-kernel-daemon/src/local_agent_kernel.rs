@@ -12,6 +12,8 @@ mod cleanup_evidence;
 mod execution;
 mod tool_preparation;
 mod tool_receipts;
+#[cfg(any(windows, test))]
+pub(crate) mod windows_owner;
 use crate::command_denylist::CommandDenylist;
 #[cfg(feature = "debug-control")]
 pub(crate) mod debug_operations;
@@ -1152,6 +1154,8 @@ impl PreparedEffect {
 #[derive(Clone)]
 struct LocalToolRecordStore {
     connection: Arc<Mutex<Connection>>,
+    #[cfg(any(windows, test))]
+    incarnation: String,
 }
 
 impl LocalToolRecordStore {
@@ -1214,10 +1218,14 @@ impl LocalToolRecordStore {
             }
         }
         Self::initialize_cleanup_evidence(&connection)?;
+        #[cfg(any(windows, test))]
+        windows_owner::initialize(&connection)?;
         #[cfg(feature = "debug-control")]
         debug_operations::initialize_store(&connection)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            #[cfg(any(windows, test))]
+            incarnation: random_id("owner")?,
         })
     }
 

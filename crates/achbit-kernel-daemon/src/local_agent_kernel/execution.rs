@@ -409,8 +409,20 @@ impl LocalAgentKernel {
                 "command": command,
                 "targets": inner.logical_targets,
             });
+            let job_id = snapshot["jobId"]
+                .as_str()
+                .ok_or("Missing job identity")?
+                .to_owned();
             let execute = move |cancellation, progress| {
-                kernel.execute_owned(&inner, &request, &authority, cancellation, progress, lease)
+                kernel.execute_owned(
+                    &inner,
+                    &request,
+                    &authority,
+                    cancellation,
+                    progress,
+                    lease,
+                    Some(&job_id),
+                )
             };
             if !explicit_start {
                 return self
@@ -450,9 +462,18 @@ impl LocalAgentKernel {
                 error: None,
             });
         }
-        self.execute_owned(prepared, request, authority, cancellation, progress, lease)
+        self.execute_owned(
+            prepared,
+            request,
+            authority,
+            cancellation,
+            progress,
+            lease,
+            None,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_owned(
         &self,
         prepared: &PreparedEffect,
@@ -461,6 +482,7 @@ impl LocalAgentKernel {
         cancellation: KernelCancellationToken,
         progress: achbit_kernel_runtime::executors::KernelProgressSink,
         lease: PhysicalAttemptLease,
+        job_id: Option<&str>,
     ) -> Result<KernelToolExecutionResult, String> {
         let workspace_authority = if authority["source"] == "composite" {
             &authority["workspaceAuthority"]
@@ -501,6 +523,7 @@ impl LocalAgentKernel {
         let result = self.invoke_measured(
             prepared,
             &request.attempt_id,
+            job_id.map(|id| (request, id)),
             KernelToolExecutionContext {
                 output_directory: Some(
                     self.session_output_directory(&request.session_id)
@@ -523,15 +546,26 @@ impl LocalAgentKernel {
         &self,
         prepared: &PreparedEffect,
         attempt_id: &str,
+        _managed: Option<(&LocalToolExecutionRequest, &str)>,
         context: KernelToolExecutionContext,
     ) -> Result<KernelToolExecutionResult, String> {
         let started_at = crate::now_text();
         let start_offset_us = self.clock.origin.elapsed().as_micros();
         let start = Instant::now();
-        let result = prepared
-            .binding
-            .invoke(attempt_id, prepared.input.clone(), context)
-            .map_err(|error| format!("{}: {}", error.code, error.message));
+        let result = (|| {
+            #[cfg(all(windows, not(test)))]
+            if let Some((request, job_id)) = _managed {
+                if let Some(owner) =
+                    windows_owner::Launch::native(prepared, request, job_id, &context)
+                {
+                    return owner.execute(&self.records, context);
+                }
+            }
+            prepared
+                .binding
+                .invoke(attempt_id, prepared.input.clone(), context)
+                .map_err(|error| format!("{}: {}", error.code, error.message))
+        })();
         let elapsed = start.elapsed();
         let timing = json!({
             "owner":"kernel", "phase":"executor", "clockDomain":self.clock.domain,
