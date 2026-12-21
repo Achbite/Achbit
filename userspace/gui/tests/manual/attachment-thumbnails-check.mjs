@@ -31,26 +31,44 @@ export async function checkAttachmentThumbnails({ navigate, evaluate, cmd, until
       });
       const rail = document.querySelector('${rail}');
       const tiles = [...rail.querySelectorAll('.local-agent__image-attachment')];
+      const track = document.querySelector('${sent}').closest('.local-agent__attachment-scroll');
+      const slots = [...track.querySelectorAll('.local-agent__message-image-slot')];
       return { sent: inspect('${sent}'), draft: inspect('${draft}'),
+        oneRow: slots.length === 4 && new Set(slots.map(s => s.offsetTop)).size === 1, sentScrolls: track.scrollWidth > track.clientWidth,
         compactTiles: tiles.every(el => Math.abs(el.getBoundingClientRect().width - Math.max(48, el.firstElementChild.getBoundingClientRect().width)) < 1),
         pageFits: document.documentElement.scrollWidth <= innerWidth, draftScrolls: rail.scrollWidth > rail.clientWidth,
         tileIsClear: tiles.every(e => {const s=getComputedStyle(e);return s.borderWidth === '0px' && s.backgroundColor === 'rgba(0, 0, 0, 0)';}) };
     })()`);
-    for (const [items, maxWidth, maxHeight] of [[geometry.sent, 256, 160], [geometry.draft, 176, 96]]) {
+    for (const [items, maxWidth, maxHeight] of [[geometry.sent, 176, 64], [geometry.draft, 176, 96]]) {
       for (const { natural: [nw, nh], image: [w, h], button: [bw, bh], noFrame } of items) {
         assert.ok(w > 0 && h > 0 && w <= Math.min(nw, maxWidth) + 1 && h <= Math.min(nh, maxHeight) + 1 && Math.abs(h - w * nh / nw) < 1, 'full image fits without distortion: ' + JSON.stringify(geometry));
         assert.ok(noFrame && Math.abs(bw - Math.max(24, w)) < 1 && Math.abs(bh - Math.max(24, h)) < 1, 'the button hugs the image, apart from the minimum hit target: ' + JSON.stringify(geometry));
       }
     }
-    assert.ok(geometry.sent[0].image[0] > 128 && geometry.draft[0].image[0] > 80 && geometry.tileIsClear && geometry.compactTiles && geometry.pageFits, JSON.stringify(geometry));
+    assert.ok(Math.abs(geometry.sent[0].image[0] - 64 * 1440 / 810) < 1 && geometry.draft[0].image[0] > 80 && geometry.tileIsClear && geometry.compactTiles && geometry.pageFits, JSON.stringify(geometry));
+    assert.ok(geometry.oneRow, JSON.stringify(geometry));
+    assert.equal(geometry.sentScrolls, width === 320);
+    if (geometry.sentScrolls) {
+      await evaluate(`document.querySelector('${sent}').focus()`);
+      await key('End');
+      assert.equal(await evaluate('document.activeElement.querySelector("img")?.naturalWidth'), 16);
+      await key('ArrowLeft');
+      assert.equal(await evaluate('document.activeElement.querySelector("img")?.naturalWidth'), 1800);
+      await key('Home');
+      assert.equal(await evaluate('document.activeElement.querySelector("img")?.naturalWidth'), 1440);
+      await click('.local-agent__rail-next');
+      await until(`document.querySelector('${sent}').closest('.local-agent__attachment-scroll').scrollLeft > 0`);
+      await click('.local-agent__rail-back');
+      await until(`document.querySelector('${sent}').closest('.local-agent__attachment-scroll').scrollLeft === 0`);
+    }
     assert.equal(geometry.draftScrolls, width === 320, 'scroll only when the thumbnails do not fit');
     await record('attachment-thumbnails-' + width, geometry, true);
   }
   // A split pane can be narrower than the transcript's usual thumbnail limit.
   await evaluate(`document.querySelector('.fixture-main').style.width = '220px'`); await frame();
   const fitsPane = await evaluate(`(() => {
-    const b = document.querySelector('${sent}'), group = b.closest('.local-agent__message-attachments').getBoundingClientRect(), r = b.querySelector('img').getBoundingClientRect();
-    return r.width < 256 && r.left >= group.left - 1 && r.right <= group.right + 1 && Math.abs(r.height - r.width * 810 / 1440) < 1;
+    const b = document.querySelector('${sent}'), group = b.closest('.local-agent__attachment-scroll').getBoundingClientRect(), r = b.querySelector('img').getBoundingClientRect();
+    return r.width <= 176 && r.left >= group.left - 1 && r.right <= group.right + 1 && Math.abs(r.height - r.width * 810 / 1440) < 1;
   })()`);
   assert.ok(fitsPane, 'a sent image also scales down to the available column width');
   await evaluate(`document.querySelector('.fixture-main').style.removeProperty('width')`); await frame();

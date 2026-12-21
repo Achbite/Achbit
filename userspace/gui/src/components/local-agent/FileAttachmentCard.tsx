@@ -12,12 +12,12 @@ type Identity = Readonly<Record<`data-ui-${string}`, string>>;
 interface FileAttachmentProps {
   attachmentId: string; source: AttachmentSource; kind: 'file' | 'directory'; name: string;
   language: UiLanguage; mediaType?: string; byteLength?: number; openIdentity: Identity; removeIdentity?: Identity;
-  onClick(): void; onRemove?(): void;
+  compact?: boolean; onClick(): void; onRemove?(): void;
 }
 
 /** The thumbnail and the separate remove action share a frame, never a button. */
 export function FileAttachmentCard({ attachmentId, source, kind, name, language, mediaType, byteLength,
-  openIdentity, removeIdentity, onClick, onRemove }: FileAttachmentProps) {
+  compact, openIdentity, removeIdentity, onClick, onRemove }: FileAttachmentProps) {
   const host = useConversationHost(), trigger = useRef<HTMLButtonElement>(null);
   const path = attachmentPath(source), format = thumbnailFormat(path, mediaType), folder = kind === 'directory';
   const key = JSON.stringify([source, kind, format, byteLength]);
@@ -25,7 +25,7 @@ export function FileAttachmentCard({ attachmentId, source, kind, name, language,
   const [failed, setFailed] = useConversationRowState<{ key: string; reason: string } | null>(`file-card:${attachmentId}:failure`, null);
   const failure = failed?.key === key ? failed : null;
   useEffect(() => {
-    if (folder || failure || !trigger.current) return;
+    if (compact || folder || failure || !trigger.current) return;
     const controller = new AbortController();
     const stop = whenPreviewVisible(trigger.current, async () => {
       try {
@@ -36,13 +36,27 @@ export function FileAttachmentCard({ attachmentId, source, kind, name, language,
       }
     });
     return () => { stop(); controller.abort(); };
-  }, [host, key, failure, setFailed]);
+  }, [compact, host, key, failure, setFailed]);
   const thumbnail = loaded?.key === key ? loaded.thumbnail : null;
   const type = folder ? (t(language, 'conversation.fileAttachmentCard.folder')) : format === 'pdf' ? 'PDF' : format === 'html' ? 'HTML'
-    : /\.([a-z\d]{1,10})$/iu.exec(path)?.[1].toUpperCase() ?? (mediaType === 'text/plain' ? 'TXT' : t(language, 'conversation.fileAttachmentCard.file'));
+    : /\.([a-z\d]{1,10})$/iu.exec(compact ? name : path)?.[1].toUpperCase() ?? (mediaType === 'text/plain' ? 'TXT' : t(language, 'conversation.fileAttachmentCard.file'));
   const status = failure ? (t(language, 'conversation.fileAttachmentCard.previewUnavailable')) : thumbnail?.kind === 'large' ? (t(language, 'conversation.fileAttachmentCard.largeFile'))
     : thumbnail?.kind === 'unsupported' ? (t(language, 'conversation.fileAttachmentCard.noThumbnail')) : thumbnail?.kind === 'text' && !thumbnail.text ? (t(language, 'conversation.fileAttachmentCard.noTextToPreview')) : null;
   const detail = [type, byteLength !== undefined ? formatBytes(byteLength, language) : null].filter(Boolean).join(' · ');
+  if (compact) {
+    const icon = folder ? 'folder' : /^(?:JSX?|TSX?|PY|RS|CSS|JSON|HTML|XML|SH|CPP|GO)$/.test(type) ? 'code' : 'file';
+    const suffix = !folder && /^(.*[^.])(\.[a-z\d]{1,10})$/iu.exec(name);
+    return <div className="attachment-card attachment-card--compact" data-attachment-id={attachmentId} data-kind={kind}>
+      <Button {...openIdentity} className="attachment-card__open" onClick={onClick} title={`${name}\n${detail}`}
+        aria-label={`${t(language, 'conversation.fileAttachmentCard.open')} ${name} · ${detail}`}>
+        <span className="attachment-card__icon" data-icon={icon}><UiIcon name={icon} size={19} /></span>
+        <span className="attachment-card__caption">
+          <strong dir="auto">{suffix ? <><span>{suffix[1]}</span>{suffix[2]}</> : name}</strong>
+          <small>{detail}</small>
+        </span>
+      </Button>
+    </div>;
+  }
   const title = [path || name, detail, failure ? localizedError(language, failure.reason) : status].filter(Boolean).join('\n');
   return <div className="attachment-card" data-attachment-id={attachmentId} data-kind={kind} data-format={folder ? undefined : format}
     data-preview-state={folder ? undefined : failure ? 'error' : thumbnail?.kind ?? 'loading'}>

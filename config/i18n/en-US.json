@@ -736,6 +736,8 @@
     "conversation.markdownTable.table": "Table",
     "conversation.markdownTable.scrollableTable": "Table, horizontally scrollable",
     "conversation.messageAttachments.annotation": "Annotation",
+    "conversation.messageAttachments.previous": "Scroll attachments left",
+    "conversation.messageAttachments.next": "Scroll attachments right",
     "conversation.messageAttachments.openOriginalReference": "Open original reference",
     "conversation.messageAttachments.previewUnavailable": "Preview unavailable",
     "conversation.messageAttachments.retryPreview": "Retry preview",

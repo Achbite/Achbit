@@ -16,6 +16,22 @@
 .attachment-card__folder { display: grid; flex: none; place-items: center; inline-size: 36px; block-size: 36px; border-radius: var(--ac-radius-control); background: var(--ac-surface-subtle); color: var(--ac-muted); }
 .attachment-card__folder > svg { width: 22px; height: 22px; }
 .attachment-card[data-kind='directory'] .attachment-card__caption { display: grid; gap: 2px; padding: 0; }
+/* Sent cards show metadata without reading the document. Draft cards still preview its first page. */
+.attachment-card.attachment-card--compact { width: max-content; max-width: 200px; margin: 0; align-self: center; }
+.attachment-card--compact .attachment-card__open.ac-button {
+  display: flex; align-items: center; justify-content: flex-start; gap: 9px; padding: 0 11px;
+  height: var(--attachment-thumbnail-height); border-radius: 10px;
+}
+.attachment-card--compact .attachment-card__icon {
+  display: grid; place-items: center; flex: none; width: 31px; height: 35px;
+  border-radius: var(--ac-radius-control); color: var(--ac-accent); background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.attachment-card--compact .attachment-card__icon[data-icon='code'] { color: var(--ac-success); }
+.attachment-card--compact .attachment-card__icon > svg { width: 19px; height: 19px; color: inherit; }
+.attachment-card--compact .attachment-card__caption { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 0; }
+.attachment-card--compact .attachment-card__caption strong:has(span) { display: flex; }
+.attachment-card--compact .attachment-card__caption strong span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.attachment-card--compact .attachment-card__caption small { white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
 .attachment-card > .attachment-card__remove { position: absolute; inset: 3px 3px auto auto; opacity: 0; pointer-events: none; border-radius: 50%; box-shadow: var(--ac-shadow-small); }
 .attachment-card:is(:hover, :focus-within) > .attachment-card__remove { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .attachment-card > .attachment-card__remove { opacity: 1; pointer-events: auto; } }

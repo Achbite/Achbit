@@ -736,6 +736,8 @@
     "conversation.markdownTable.table": "表格",
     "conversation.markdownTable.scrollableTable": "表格，可横向滚动",
     "conversation.messageAttachments.annotation": "标注",
+    "conversation.messageAttachments.previous": "向左浏览附件",
+    "conversation.messageAttachments.next": "向右浏览附件",
     "conversation.messageAttachments.openOriginalReference": "打开原引用",
     "conversation.messageAttachments.previewUnavailable": "预览不可用",
     "conversation.messageAttachments.retryPreview": "重试预览",

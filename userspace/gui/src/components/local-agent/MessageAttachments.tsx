@@ -1,7 +1,7 @@
 import { whenPreviewVisible } from './visibleImageReads';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { FilesystemReference } from '@achbit/protocol';
-import { Button, DisclosureSummary, UiIcon } from '../../ui-components';
+import { Button, DisclosureSummary, IconButton, UiIcon } from '../../ui-components';
 import { t, type UiLanguage } from '../../i18n';
 import { useConversationHost, type ConversationHost } from './ConversationHost';
 import { useConversationRowState } from './ConversationVirtualRow';
@@ -76,11 +76,73 @@ function AttachmentPreview({ sessionId, reference, references, language, label, 
   </details>;
   const url = current?.image.kind === 'image' ? current.image.url : undefined;
   const decodeError = () => { setResult(null); setFailure({ key, reason: t(language, 'content.image.decodeError') }); };
+  // The visibility queue has already scheduled the read. Decode immediately, even in a narrow rail.
   const preview = <ImageReview lightbox triggerRef={trigger} triggerIdentity={identity} source={url} alt={label ?? reference.displayName}
     className={className} title={label ?? reference.displayName} onError={decodeError}>
-    {note ?? (url ? <img src={url} alt={reference.displayName} loading="lazy" decoding="async" onError={decodeError} /> : <UiIcon name="artifact" size={14} />)}
+    {note ?? (url ? <img src={url} alt={reference.displayName} decoding="async" onError={decodeError} /> : <UiIcon name="artifact" size={14} />)}
   </ImageReview>;
   return note ? preview : <div className="local-agent__message-image-slot">{preview}</div>;
+}
+
+function AttachmentRail({ language, children }: { language: UiLanguage; children: ReactNode }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  useLayoutEffect(() => {
+    const track = viewport.current!;
+    const update = () => {
+      const left = track.scrollLeft > 1, right = track.scrollWidth - track.clientWidth - track.scrollLeft > 1;
+      setEdges(old => old.left === left && old.right === right ? old : { left, right });
+    };
+    // At either end, leave the wheel to the transcript. Never steal a pinch or horizontal gesture.
+    const wheel = (e: WheelEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.shiftKey || !e.cancelable || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      if (e.target instanceof Element && e.target.closest('dialog, details[open]')) return;
+      if (e.deltaY < 0 ? track.scrollLeft <= 1 : track.scrollLeft + track.clientWidth >= track.scrollWidth - 1) return;
+      e.preventDefault();
+      track.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? track.clientWidth : 1);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(track);
+    observer.observe(track.firstElementChild!);
+    track.addEventListener('scroll', update);
+    track.addEventListener('wheel', wheel, { passive: false });
+    update();
+    return () => {
+      observer.disconnect();
+      track.removeEventListener('scroll', update);
+      track.removeEventListener('wheel', wheel);
+    };
+  }, []);
+  const step = (direction: number) => {
+    const track = viewport.current!;
+    track.scrollBy({ left: direction * Math.max(64, track.clientWidth * .75) });
+  };
+  return <div className="local-agent__attachment-rail">
+    <div ref={viewport} className="local-agent__attachment-scroll" onKeyDown={event => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const track = event.currentTarget, target = event.target as Element;
+      if (target.closest('dialog, details')) return;
+      const actions = [...track.querySelectorAll<HTMLButtonElement>('button:enabled:not(dialog *, details *)')];
+      const index = actions.findIndex(button => button === target);
+      if (index < 0) return;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? actions.length - 1 : index + (event.key === 'ArrowLeft' ? -1 : 1);
+      event.preventDefault();
+      const button = actions[next];
+      if (button) {
+        button.focus({ preventScroll: true });
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        step(event.key === 'ArrowLeft' ? -1 : 1);
+      }
+    }}>
+      <div className="local-agent__message-attachments">{children}</div>
+    </div>
+    {edges.left && <IconButton size="compact" variant="secondary" icon="chevronLeft" className="local-agent__rail-back"
+      aria-label={t(language, 'conversation.messageAttachments.previous')} onClick={() => step(-1)} />}
+    {edges.right && <IconButton size="compact" variant="secondary" icon="chevronRight" className="local-agent__rail-next"
+      aria-label={t(language, 'conversation.messageAttachments.next')} onClick={() => step(1)} />}
+  </div>;
 }
 
 export function MessageAttachments({ sessionId, references, language, onOpen, onError, identity }: {
@@ -88,8 +150,7 @@ export function MessageAttachments({ sessionId, references, language, onOpen, on
   onOpen(reference: FilesystemReference): Promise<void>; onError(error: string): void;
 }) {
   const annotations = references.filter(isAnnotation);
-  const dense = references.filter(isImageAttachment).length > 4;
-  return <div className="local-agent__message-attachments" data-dense-images={dense || undefined}>
+  return <AttachmentRail language={language}>
     {references.map(reference => {
       const open = () => { void onOpen(reference).catch(error => onError(String(error))); };
       const annotation = isAnnotation(reference);
@@ -97,9 +158,9 @@ export function MessageAttachments({ sessionId, references, language, onOpen, on
         ? <AttachmentPreview key={reference.referenceId} sessionId={sessionId} reference={reference} references={references}
             label={annotation ? `${t(language, 'conversation.messageAttachments.annotation')} ${annotations.indexOf(reference) + 1}` : undefined}
             language={language} identity={identity(reference)} onOpen={open} />
-        : <FileAttachmentCard key={reference.referenceId} attachmentId={reference.referenceId} kind={reference.kind} name={reference.displayName}
+        : <FileAttachmentCard compact key={reference.referenceId} attachmentId={reference.referenceId} kind={reference.kind} name={reference.displayName}
             source={retainedAttachment(sessionId, reference)} mediaType={reference.mediaType} byteLength={reference.byteLength}
             language={language} openIdentity={identity(reference)} onClick={open} />;
     })}
-  </div>;
+  </AttachmentRail>;
 }
