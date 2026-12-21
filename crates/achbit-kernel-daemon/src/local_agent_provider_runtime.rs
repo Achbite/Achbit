@@ -26,6 +26,8 @@ pub(crate) struct ProviderRuntimeSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) context_target_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) minimum_output_tokens: Option<u32>,
     pub(crate) max_output_tokens: u32,
     pub(crate) api_surface: &'static str,
@@ -228,20 +230,15 @@ fn capture_binding(
         .max_output_tokens
         .filter(|value| *value > 0)
         .ok_or_else(|| "LLM profile requires positive maxOutputTokens.".to_string())?;
-    if u64::from(max_output_tokens) >= configured_window {
-        return Err(
-            "LLM profile maxOutputTokens must be less than contextWindowTokens.".to_string(),
-        );
-    }
+    let window = resolved_context_window(&profile, configured_window, max_output_tokens)?;
 
     let minimum_output_tokens =
         crate::llm_protocol::minimum_output_tokens(&profile, max_output_tokens);
     if minimum_output_tokens.is_some_and(|minimum| minimum > max_output_tokens) {
         return Err("Manual thinking requires maxOutputTokens above 1024.".into());
     }
-    let context_window_tokens = resolved_context_window(&profile, configured_window);
     // Usage from the transport and the durable runtime must describe the same window.
-    profile.context_window_tokens = Some(context_window_tokens);
+    profile.context_window_tokens = Some(window.capacity);
     let snapshot = ProviderRuntimeSnapshot {
         provider_runtime_ref: crate::new_runtime_ref("provider-runtime")?,
         input_token_calibration_key: Some(input_token_calibration_key(&profile)),
@@ -251,9 +248,9 @@ fn capture_binding(
         reasoning_effort: profile.reasoning_effort.clone(),
         reasoning_effort_override: reasoning_effort_override.map(str::to_string),
         thinking: profile.thinking.clone(),
-        context_window_tokens,
-        context_target_tokens: (configured_window < context_window_tokens)
-            .then_some(configured_window),
+        context_window_tokens: window.capacity,
+        context_target_tokens: window.target,
+        max_input_tokens: window.max_input,
         minimum_output_tokens,
         max_output_tokens,
         file_input_media_types: profile.file_input_media_types.clone(),
@@ -282,16 +279,51 @@ fn capture_binding(
     })
 }
 
-fn resolved_context_window(profile: &ResolvedLlmProfile, configured: u64) -> u64 {
-    crate::model_connections::direct_context_capacity(
-        &profile.connection.adapter_id,
-        profile
-            .base_url
-            .as_deref()
-            .unwrap_or(&profile.connection.base_url),
-        &profile.model,
-    )
-    .map_or(configured, |capacity| capacity.max(configured))
+#[derive(Debug, PartialEq)]
+struct ContextWindow {
+    capacity: u64,
+    target: Option<u64>,
+    max_input: Option<u64>,
+}
+
+fn resolved_context_window(
+    profile: &ResolvedLlmProfile,
+    configured: u64,
+    max_output: u32,
+) -> Result<ContextWindow, String> {
+    let adapter = profile.connection.adapter_id.as_str();
+    let url = profile
+        .base_url
+        .as_deref()
+        .unwrap_or(&profile.connection.base_url);
+    let direct = crate::model_connections::direct_context_windows(adapter, url)
+        .and_then(|windows| windows.get(&profile.model).copied());
+    let capacity = direct.unwrap_or(configured);
+    if u64::from(max_output) >= configured.min(capacity) {
+        return Err(
+            "LLM profile maxOutputTokens must be less than the effective contextWindowTokens."
+                .into(),
+        );
+    }
+    // Reducing the output allowance cannot buy more input than a provider accepts.
+    let max_input = match (direct, adapter, profile.model.as_str()) {
+        (Some(_), "openai", "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol") => Some(922_000),
+        (
+            Some(_),
+            "dashscope" | "dashscope-coding",
+            "qwen4-max" | "qwen3.8-flash" | "qwen3.7-plus",
+        ) => Some(if profile.thinking.as_deref() == Some("disabled") {
+            991_808
+        } else {
+            983_616
+        }),
+        _ => None,
+    };
+    Ok(ContextWindow {
+        capacity,
+        target: (configured < capacity).then_some(configured),
+        max_input,
+    })
 }
 
 // Native objects belong to a resolved service/account/model, not merely an API surface.
@@ -513,20 +545,111 @@ mod tests {
     #[test]
     fn only_direct_catalog_routes_get_headroom_above_the_management_target() {
         let mut profile = configured_profile();
+        let capacity = |profile: &ResolvedLlmProfile| {
+            resolved_context_window(profile, 512_000, 384_000)
+                .unwrap()
+                .capacity
+        };
         profile.model = "deepseek-flash".into();
         profile.connection.adapter_id = "deepseek".into();
         profile.connection.base_url = "https://api.deepseek.com/".into();
-        assert_eq!(resolved_context_window(&profile, 512_000), 1_000_000);
+        assert_eq!(capacity(&profile), 1_000_000);
         profile.model = "deepseek-v4-pro".into();
-        assert_eq!(resolved_context_window(&profile, 512_000), 1_000_000);
+        assert_eq!(capacity(&profile), 1_000_000);
         profile.base_url = Some("https://example.test/v1".into());
-        assert_eq!(resolved_context_window(&profile, 512_000), 512_000);
+        assert_eq!(capacity(&profile), 512_000);
         profile.base_url = None;
         profile.model = "other".into();
-        assert_eq!(resolved_context_window(&profile, 512_000), 512_000);
+        assert_eq!(capacity(&profile), 512_000);
         profile.connection.adapter_id = "custom".into();
         profile.model = "deepseek-flash".into();
-        assert_eq!(resolved_context_window(&profile, 512_000), 512_000);
+        assert_eq!(capacity(&profile), 512_000);
+    }
+
+    #[test]
+    fn stored_codex_targets_survive_binding_and_match_the_settings_capacity() {
+        use crate::model_connections::{document, store, summary};
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let mut settings = crate::llm_profiles::fixture_profiles();
+        settings["connections"][0] = json!({
+            "id":"connection:fixture", "name":"Codex", "adapterId":"openai-codex",
+            "billingMode":"subscription", "baseUrl":"https://chatgpt.com/backend-api/codex",
+            "credentialKind":"oauth", "credentialRef":"local-secret:connection:fixture"
+        });
+        settings["profiles"][0]["model"] = json!("gpt-6.3-astra");
+        settings["profiles"][0]["maxOutputTokens"] = json!(128_000);
+        let credential = json!({
+            "accessToken":"fixture", "refreshToken":"fixture", "expiresAt":0,
+            "accountId":"fixture", "label":"Test"
+        });
+        for configured in [512_000, 1_000_000] {
+            settings["profiles"][0]["contextWindowTokens"] = json!(configured);
+            let changes = [("connection:fixture".into(), Some(credential.to_string()))].into();
+            store(&mut gui, settings.clone(), Some(changes)).unwrap();
+            let binding = capture_binding(&gui, None, None, None).unwrap();
+            let snapshot = binding.snapshot();
+            let connection = &summary(&gui).unwrap()["connections"][0];
+            assert_eq!(connection["contextWindows"]["gpt-6.3-astra"], 872_000);
+            assert_eq!(binding.profile().context_window_tokens, Some(872_000));
+            assert_eq!(snapshot.context_window_tokens, 872_000);
+            assert_eq!(
+                snapshot.context_target_tokens,
+                (configured < 872_000).then_some(configured)
+            );
+            assert_eq!(snapshot.minimum_output_tokens, Some(128_000));
+            assert_eq!(document(&gui).unwrap(), settings);
+        }
+    }
+
+    #[test]
+    fn codex_and_metered_api_use_their_own_windows_for_the_same_model() {
+        let mut profile = configured_profile();
+        profile.kind = "responses".into();
+        profile.model = "gpt-6.3-astra".into();
+        profile.provider_flavor = Some("openai".into());
+        profile.connection.adapter_id = "openai-codex".into();
+        profile.connection.base_url = "https://chatgpt.com/backend-api/codex".into();
+        for configured in [256_000, 512_000, 872_000, 1_000_000] {
+            let window = resolved_context_window(&profile, configured, 128_000).unwrap();
+            assert_eq!(window.capacity, 872_000);
+            assert_eq!(window.target, (configured < 872_000).then_some(configured));
+            assert_eq!(window.max_input, None);
+        }
+        assert!(resolved_context_window(&profile, 1_000_000, 872_000).is_err());
+        profile.connection.adapter_id = "openai".into();
+        profile.connection.base_url = "https://api.openai.com/v1".into();
+        let api = resolved_context_window(&profile, 1_000_000, 128_000).unwrap();
+        assert_eq!(api.capacity, 1_050_000);
+        assert_eq!(api.target, Some(1_000_000));
+        assert_eq!(api.max_input, Some(922_000));
+        profile.connection.adapter_id = "custom".into();
+        let custom = resolved_context_window(&profile, 1_200_000, 128_000).unwrap();
+        assert_eq!(custom.capacity, 1_200_000);
+        assert_eq!(custom.max_input, None);
+        assert_eq!(custom.target, None);
+    }
+
+    #[test]
+    fn qwen_input_limit_tracks_thinking_only_on_known_routes() {
+        let mut profile = configured_profile();
+        profile.connection.adapter_id = "dashscope".into();
+        profile.connection.base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".into();
+        profile.model = "qwen4-max".into();
+        let limit = |p: &ResolvedLlmProfile| {
+            resolved_context_window(p, 1_000_000, 16_000)
+                .unwrap()
+                .max_input
+        };
+        assert_eq!(limit(&profile), Some(983_616));
+        profile.thinking = Some("disabled".into());
+        assert_eq!(limit(&profile), Some(991_808));
+        profile.model = "custom".into();
+        assert_eq!(limit(&profile), None);
+        profile.model = "qwen4-max".into();
+        profile.base_url =
+            Some("https://dashscope.aliyuncs.com.example.test/compatible-mode/v1".into());
+        assert_eq!(limit(&profile), None);
     }
 
     #[test]
@@ -606,6 +729,7 @@ mod tests {
                 thinking: profile.thinking.clone(),
                 context_window_tokens: 4096,
                 context_target_tokens: None,
+                max_input_tokens: None,
                 minimum_output_tokens: None,
                 max_output_tokens: 2048,
                 api_surface: "responses",

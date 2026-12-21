@@ -17,6 +17,7 @@ function contextShapeUnits(
 
 export function conversationBudget(provider: ProviderRuntimeSnapshot, capacity = provider.contextWindowTokens, pressureRatio = 1) {
   const targetTokens = Math.min(capacity, provider.contextTargetTokens ?? capacity);
+  const maxInputTokens = Math.min(capacity, provider.maxInputTokens ?? capacity);
   const reserveTokens = Math.ceil(targetTokens / 10);
   const minimumOutputTokens = provider.minimumOutputTokens ?? 1;
   const adaptive = minimumOutputTokens < provider.maxOutputTokens
@@ -25,14 +26,20 @@ export function conversationBudget(provider: ProviderRuntimeSnapshot, capacity =
   const scheduledPressure = adaptive ? Math.floor((targetTokens - reserveTokens) * pressureRatio)
     : Math.floor(targetTokens * pressureRatio) - provider.maxOutputTokens;
   // At equality the floor still fits. The next input token needs a checkpoint.
-  const pressureAt = Math.min(scheduledPressure, capacity - safetyTokens - minimumOutputTokens + 1);
-  return { capacity, targetTokens, reserveTokens, minimumOutputTokens, adaptive, safetyTokens, pressureAt };
+  const pressureAt = Math.min(scheduledPressure, maxInputTokens + 1, capacity - safetyTokens - minimumOutputTokens + 1);
+  return { capacity, targetTokens, maxInputTokens, reserveTokens, minimumOutputTokens, adaptive, safetyTokens, pressureAt };
+}
+
+export function fitsReviewBudget(provider: ProviderRuntimeSnapshot, inputTokens: number): boolean {
+  return inputTokens <= (provider.maxInputTokens ?? provider.contextWindowTokens)
+    && inputTokens + provider.maxOutputTokens < provider.contextWindowTokens;
 }
 
 export function requestOutputLimit(
   budget: ReturnType<typeof conversationBudget>, ceiling: number, estimatedInputTokens: number, summary = false,
 ): number {
   const { capacity, safetyTokens, targetTokens, reserveTokens, minimumOutputTokens } = budget;
+  if (estimatedInputTokens > budget.maxInputTokens) return 0;
   const remaining = capacity - safetyTokens - estimatedInputTokens;
   let limit = Math.min(ceiling, remaining);
   if (budget.adaptive) {

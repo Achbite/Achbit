@@ -133,6 +133,44 @@ test('a tool burst can narrow one request without rewriting the model ceiling or
   assert.ok(requests[1].messages.some(m => m.role === 'user' && m.content === original));
 });
 
+test('Codex compacts a tool result beyond the working target and continues with the full output reserve', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:codex-window', requests = [];
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const preparation = fakeRunPreparation({ apiSurface: 'responses', tools: [readTool],
+    contextWindowTokens: 872_000, maxOutputTokens: 128_000,
+    contextManagement: { enabled: true, thresholdTokens: 500_000 } });
+  const port = { ...preparation.port, async prepare(input) {
+    const prepared = await preparation.port.prepare(input);
+    Object.assign(prepared.runtimeSnapshot.provider, { contextTargetTokens: 512_000, minimumOutputTokens: 128_000 });
+    return prepared;
+  } };
+  const actor = actorWith(journal, sessionId, { async *stream(request) {
+    requests.push(request);
+    if (requests.length === 1) {
+      yield providerEvent(request.requestId, 'tool.call', {
+        callId: 'native:read', name: 'fs_read', input: { workspace: 'primary', path: 'notes.txt' },
+      });
+      yield providerEvent(request.requestId, 'completed', { usage: {
+        inputTokens: 383_471, outputTokens: 229, contextWindowTokens: 872_000,
+      } });
+      return;
+    }
+    yield answer(request, request.purpose === 'contextCompaction' ? 'Saved the tool result.' : 'Finished.');
+    yield done(request);
+  } }, emptyKernel({ async execute(request) {
+    return completedExecutionReply(request, { content: 'evidence '.repeat(2_400) });
+  } }), port, 'codex-window');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'command:tool', oldText.repeat(3)));
+  await completed(actor);
+  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'contextCompaction', 'agent']);
+  assert.ok(requests.every(r => r.maxOutputTokens === 128_000));
+  assert.ok(requests[2].messages.some(m => m.content.includes('Saved the tool result.')));
+  const events = await readEvents(journal, sessionId);
+  assert.deepEqual(events.filter(e => e.type === 'context.compacted').map(e => e.payload.trigger), ['pressure']);
+  assert.equal(events.filter(e => e.type === 'tool.completed').length, 1);
+});
+
 test('crossing a soft target finishes the answer, then compacts history before the next request', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:soft-window', requests = [];
   await createSession(journal, sessionId);

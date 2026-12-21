@@ -82,7 +82,7 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
       'maxOutputTokens',
       'apiSurface',
       'hostedWebSearch',
-    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey', 'model', 'contextTargetTokens', 'minimumOutputTokens'])
+    ], ['reasoningEffort', 'reasoningEffortOverride', 'thinking', 'fileInputMediaTypes', 'inputTokenCalibrationKey', 'continuationKey', 'model', 'contextTargetTokens', 'maxInputTokens', 'minimumOutputTokens'])
     || value.model !== undefined && !isNonEmptyText(value.model)
     || !isNonEmptyText(value.providerRuntimeRef)
     || value.inputTokenCalibrationKey !== undefined && (typeof value.inputTokenCalibrationKey !== 'string'
@@ -94,6 +94,8 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
     || !isPositiveSafeInteger(value.contextWindowTokens)
     || !isPositiveSafeInteger(value.maxOutputTokens)
     || value.maxOutputTokens >= value.contextWindowTokens
+    || value.maxInputTokens !== undefined && (!isPositiveSafeInteger(value.maxInputTokens)
+      || value.maxInputTokens > value.contextWindowTokens)
     || value.minimumOutputTokens !== undefined && (!isPositiveSafeInteger(value.minimumOutputTokens)
       || value.minimumOutputTokens > value.maxOutputTokens)
     || value.contextTargetTokens !== undefined && (!isPositiveSafeInteger(value.contextTargetTokens)
@@ -118,6 +120,7 @@ export function decodeProviderRuntime(value: unknown): ProviderRuntimeSnapshot {
     profileId: value.profileId,
     fileInputMediaTypes: [...((value.fileInputMediaTypes ?? []) as string[])],
     contextWindowTokens: value.contextWindowTokens,
+    ...(value.maxInputTokens !== undefined ? { maxInputTokens: value.maxInputTokens } : {}),
     ...(value.minimumOutputTokens !== undefined ? { minimumOutputTokens: value.minimumOutputTokens } : {}),
     ...(value.contextTargetTokens !== undefined ? { contextTargetTokens: value.contextTargetTokens } : {}),
     maxOutputTokens: value.maxOutputTokens,

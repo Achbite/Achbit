@@ -1,7 +1,7 @@
 import { ModelServiceFailure } from './ModelServiceFailure';
 import { t } from '../../../i18n';
 import { useRef, useState } from 'react';
-import type { ModelConnection, ProviderAdapterDescriptor } from '@achbit/protocol';
+import type { ConnectionSummary, ProviderAdapterDescriptor } from '@achbit/protocol';
 import { Button, CloseButton, ModalDialog, PanelHeader, SegmentedControl, UiIcon } from '../../../ui-components';
 import { useUiOwner } from '../../../ui-ownership/useUiOwner';
 import { patchLlmProfiles } from '../../../services/apiClient';
@@ -10,7 +10,7 @@ import { requireServiceData, asServiceError, useModelLanguage } from './modelSer
 import './modelPicker.css';
 
 export default function ModelPickerDialog({ connection, adapter, onClose, onSaved }: {
-  connection: ModelConnection; adapter: ProviderAdapterDescriptor; onClose(): void; onSaved(): Promise<void>;
+  connection: ConnectionSummary; adapter: ProviderAdapterDescriptor; onClose(): void; onSaved(): Promise<void>;
 }) {
   const { language } = useModelLanguage();
   const owner = useUiOwner('settings.model-picker', undefined, { connectionId: connection.id });
@@ -72,7 +72,7 @@ export default function ModelPickerDialog({ connection, adapter, onClose, onSave
           <Button {...owner.action('add', 'click')} variant="primary" disabled={busy || !preset} onClick={() => void add()}>{t(language, 'settings.modelPickerDialog.addModel')}</Button>
         </footer>
       </>}
-      {visitedCustom && <div hidden={mode !== 'custom'} className="model-picker-body model-services"><ModelEditor profile={custom} adapter={adapter} onRemove={onClose} onBusyChange={setBusy} onSaved={onSaved} /></div>}
+      {visitedCustom && <div hidden={mode !== 'custom'} className="model-picker-body model-services"><ModelEditor profile={custom} adapter={adapter} contextWindows={connection.contextWindows} onRemove={onClose} onBusyChange={setBusy} onSaved={onSaved} /></div>}
     </section>
   </ModalDialog>;
 }

@@ -59,6 +59,8 @@ export interface ProviderRuntimeSnapshot {
   contextWindowTokens: number;
   /** Local management target when the route has a larger known capacity. */
   contextTargetTokens?: number;
+  /** Route-specific input cap independent of the combined input/output budget. */
+  maxInputTokens?: number;
   /** Smallest usable request limit. Equals the ceiling on routes that cannot reduce it. */
   minimumOutputTokens?: number;
   /** Frozen output ceiling for this runtime. */

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { automaticCompactionCutoff, estimateContextInput, pressureCompactionCutoff } from '../dist/local-agent/compaction.js';
 import { emptySessionState } from '../dist/local-agent/reducer.js';
-import { conversationBudget, requestOutputLimit } from '../dist/local-agent/contextBudget.js';
+import { conversationBudget, fitsReviewBudget, requestOutputLimit } from '../dist/local-agent/contextBudget.js';
 import { decodeProviderRuntime } from '../dist/local-agent/ports/runtimeDecoders.js';
 import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
 import { runtimeSnapshot } from './local-agent-fixtures.mjs';
@@ -179,6 +179,39 @@ test('pressure and explicit ratios use the soft target while request limits resp
     assert.equal(requestOutputLimit(restricted, 384_000, 512_001), 0);
     assert.equal(requestOutputLimit(restricted, 384_000, 475_000, true), 11_400);
   }
+});
+
+test('Codex keeps the daily pressure point but can fit a larger handoff in its catalog window', () => {
+  const route = { contextWindowTokens: 872_000, minimumOutputTokens: 128_000, maxOutputTokens: 128_000 };
+  const daily = conversationBudget({ ...route, contextTargetTokens: 512_000 });
+  assert.equal(daily.pressureAt, 384_000);
+  assert.equal(requestOutputLimit(daily, 128_000, 385_063), 0);
+  assert.equal(requestOutputLimit(daily, 128_000, 389_346, true), 128_000);
+  assert.equal(requestOutputLimit(conversationBudget(route, 512_000), 128_000, 389_346, true), 0);
+  const full = conversationBudget(route);
+  assert.equal(full.pressureAt, 744_000);
+  assert.equal(requestOutputLimit(full, 128_000, 743_999), 128_000);
+  assert.equal(requestOutputLimit(full, 128_000, 744_000), 0);
+  assert.equal(requestOutputLimit(full, 128_000, 744_000, true), 128_000);
+  assert.equal(requestOutputLimit(full, 128_000, 744_001, true), 0);
+});
+
+test('a smaller output budget cannot bypass a direct provider input limit', () => {
+  const f = estimationFixture();
+  const provider = decodeProviderRuntime({ ...f.runtime.provider, maxOutputTokens: 8_000, maxInputTokens: 922_000 });
+  assert.equal(provider.maxInputTokens, 922_000);
+  for (const maxInputTokens of [0, 1.2, 1_050_001, null]) {
+    assert.throws(() => decodeProviderRuntime({ ...provider, maxInputTokens }), /provider_runtime_snapshot_invalid/);
+  }
+  const budget = conversationBudget(provider);
+  assert.equal(budget.pressureAt, 922_001);
+  for (const summary of [false, true]) {
+    assert.equal(requestOutputLimit(budget, 8_000, 922_000, summary), 8_000);
+    assert.equal(requestOutputLimit(budget, 8_000, 922_001, summary), 0);
+  }
+  assert.equal(fitsReviewBudget(provider, 922_000), true);
+  assert.equal(fitsReviewBudget(provider, 922_001), false);
+  assert.equal(requestOutputLimit(conversationBudget(provider, 512_000), 8_000, 512_000, true), 0);
 });
 
 test('pressure and request admission respect the output floor of the captured route', () => {

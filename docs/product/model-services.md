@@ -89,7 +89,7 @@ Plan billing does not imply OAuth. API-key plans never enter the Codex login flo
 
 To see what is configured on the target Host, run `achbit-cli --host-data-dir DIR connections` for connections and their profiles, or `achbit-cli --host-data-dir DIR models list` for saved profile details. See [Configure through the CLI](#configure-through-the-cli) for the data directory. Neither command queries the provider's model inventory or proves that your account can use a model.
 
-Most new profiles start with a **512,000-token** context window. The two 256K Kimi Code presets start at 262,144. Existing profiles keep their saved values. In **Models & services**, edit **Context window** and press Enter to save. For an account and endpoint that support a million tokens, you can enter `1000000`. Check the service’s input and output limits separately. See [Context management](#context-management) for the difference between a working target and model capacity.
+Most new profiles start with a **512,000-token working target**. The two 256K Kimi Code presets start at 262,144. In **Models & services**, edit **Context window** and press Enter to save. You can enter `1000000`. For a recognized direct connection the editor shows the runtime window and keeps your entry even if it exceeds that window. Check your plan before increasing the target. Longer requests and summaries can increase usage. See [Context management](#context-management).
 
 Choose a preset before creating a connection to apply the protocol, image support, output budget and reasoning settings together. If the catalog is empty, enter an ID offered by your account. Kimi and MiniMax start with an editable 32K output budget.
 
@@ -131,12 +131,25 @@ Endpoint references: [GLM](https://docs.bigmodel.cn/cn/coding-plan/quick-start),
 - Settings → Agent behavior: `agent.contextManagement.enabled` defaults to off; `agent.contextManagement.thresholdTokens` defaults to `500000`. The threshold measures estimated next input, not cumulative billing tokens.
 - Automatic checks occur at task boundaries, not on every turn past the soft threshold. Capacity-pressure compaction still applies when automatic management is off and reserves output space.
 - For a large output allowance (over 20% of the working window) or a known larger route capacity, Achbit normally checks for pressure at 90% of the working window. It adjusts the output limit for each request. For example, with a 512,000-token window and a 384,000-token output ceiling, the default pressure threshold is 460,800 input tokens. Smaller fixed allowances on routes without extra capacity keep their existing reserve.
-- On direct DeepSeek Flash and V4 Pro connections, a saved window below the catalog capacity of 1,000,000 tokens is a working target. The usage meter uses the model capacity. A reply can finish slightly past the target. Before the next request, Achbit can summarize earlier work. Custom endpoints and proxies keep their configured capacity. Explicit child budgets still apply.
+- For a known model on its direct endpoint, the working target is the smaller of the saved number and the catalog window. The usage meter shows the window. A summary can use the remaining space above the target. At the full window, an oversized summary can still fail. Custom endpoints, proxies and unknown models use the configured window. Explicit child budgets still apply.
 - On Responses routes without hosted tools, the summary request can reuse the built-in presentation header from the same model's last completed conversation request. The handoff instruction comes last and asks for text only. A change of model, active stage, tool set or visible history can reduce cache hits. A short output budget takes priority over prefix reuse. Resuming after a summary starts a different prefix.
 - For consecutive summaries on these routes, Achbit can include earlier checkpoints already seen by that request as background. It asks the model to record only new work, changed decisions and open or resolved items from the new range. Each checkpoint keeps its own source range. Repeating `/focus` without new work reads the original range again. Older cumulative summaries stay out of the background.
 - Original history remains queryable through `session.read`. Ollama currently cannot use the retained-tool-definition summary path.
 
-Codex subscription requests omit `max_output_tokens`, so Achbit reserves the full configured output allowance. Anthropic manual thinking requires at least 1,025 output tokens. When the estimated input leaves less room, Achbit checks for history to compact earlier. If no suitable history remains, reduce the input or use a shorter handoff.
+Codex subscription requests omit `max_output_tokens`, so Achbit reserves the full configured output allowance. With 128,000 reserved, the default target triggers pressure compaction at 384,000 input tokens. Entering `1000000` on a listed Codex model raises the target to 872,000 and the pressure point to 744,000. A task boundary can trigger an earlier summary if automatic management is enabled. Anthropic manual thinking requires at least 1,025 output tokens.
+
+### Direct model windows
+
+These are local limits for the listed presets. Account or plan access can be lower. For services that publish only “1M”, Achbit uses 1,000,000 conservatively. A separate provider input limit still applies when the output allowance is reduced.
+
+| Connection and presets | Runtime window | Additional constraints |
+| --- | ---: | --- |
+| [Codex](https://learn.chatgpt.com/docs/models) GPT-6 family | 872,000 | Codex catalog maximum for the seven bundled models |
+| [OpenAI API](https://developers.openai.com/api/docs/models/gpt-6.3-astra) GPT-6 family | 1,050,000 | 922,000 input on 6.3 Astra, [6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and [6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) |
+| [Kimi API](https://platform.kimi.ai/docs/pricing/chat) and [Kimi Code](https://www.kimi.com/code/docs/en/kimi-code/models.html) | 1,048,576 | Higher tiers may be required. `k3-256k` and `kimi-for-coding-highspeed` use 262,144 |
+| [Gemini 4](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon) and [3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) | 1,048,576 | Gemini 4 shares the window across input and output. For 3.8 Flash Achbit conservatively reserves output within the published input limit |
+| [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing), [GLM](https://docs.z.ai/guides/llm/glm-5.4), [Claude](https://platform.claude.com/docs/en/models/overview) and [MiniMax](https://platform.minimax.io/docs/guides/text-generation) | 1,000,000 | Output budgets vary by preset |
+| DashScope [Qwen4-Max](https://help.aliyun.com/zh/model-studio/qwen4-max), [Qwen3.8-Flash](https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash) and [Qwen3.7-Plus](https://help.aliyun.com/zh/model-studio/qwen3-7-plus) | 1,000,000 | 983,616 input by default or with thinking enabled, 991,808 with thinking explicitly disabled |
 
 ### Child context configuration
 

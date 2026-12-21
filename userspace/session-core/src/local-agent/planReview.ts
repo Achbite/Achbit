@@ -5,7 +5,7 @@ import { buildContextCompositionReceipt } from './contextComposer.js';
 import { LoopFailure } from './loopFailure.js';
 import type { LoopSnapshot } from './loop.js';
 import type { ContextMessageContribution } from './plugins.js';
-import { estimateContextInput } from './contextBudget.js';
+import { estimateContextInput, fitsReviewBudget } from './contextBudget.js';
 import { requestResourceBindings } from './workspaceBindings.js';
 import { reviewInputs } from './reviewInputs.js';
 
@@ -50,7 +50,7 @@ export function preparePlanReview(snapshot: LoopSnapshot, runtime: RunRuntimeSna
   const receipt = { ...buildContextCompositionReceipt(requestId, 'approvalReview', 'answerOnly', contributions,
     [], [], [], [], runtime, request.workspaceBindings, snapshot.events),
     reviewInput: { instructions: PLAN_REVIEW_INSTRUCTIONS, content } };
-  if (estimateContextInput(snapshot, receipt, { ...runtime, provider: reviewer }) + reviewer.maxOutputTokens >= reviewer.contextWindowTokens) {
+  if (!fitsReviewBudget(reviewer, estimateContextInput(snapshot, receipt, { ...runtime, provider: reviewer }))) {
     throw new LoopFailure('plan_review_context_too_large', 'The plan or original user constraints exceed the review model context budget. Evidence was preserved for manual confirmation.');
   }
   return { request, receipt };
